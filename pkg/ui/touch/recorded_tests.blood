@@ -1,0 +1,159 @@
+/// The finger rules on the touches a phone's own system gave, with its own times: they differ from a browser's, and that
+/// is where the speed of a flick goes wrong. `traces/android.txt` is what Android's emulator handed the host for fingers
+/// played into its console, batches and all. Its own refreshes are too few to draw by under software drawing, so the
+/// replay draws 60 a second.
+///
+/// `traces/ios.txt` is what an iPhone simulator handed the host, and after `native` how far a `UIScrollView` that had
+/// the same fingers meant to glide.
+namespace ui.recorded_tests
+
+/// What one recording turned out to be. Points are sixteenths.
+struct Ran {
+    presses: u64 = 0
+    releases: u64 = 0
+    /// Presses that a drag or a scroll took back.
+    taken_back: u64 = 0
+    /// Long presses, and how long after the finger came down the first one came, in milliseconds.
+    holds: u64 = 0
+    held_ms: u64 = 0
+    /// How far the list went while a finger was down, and how far it glided after the last one left.
+    dragged: i64 = 0
+    glided: i64 = 0
+    /// What was left of the glide when another finger came down, and what moved between that and its lift.
+    caught: u64 = 0
+}
+
+priv fn int(s: str) -> u64 { std.num.parse_u64(s) ?? 0u64 }
+
+/// Draws the frames due before `to`, 60 a second.
+priv fn draw(mut t: ui.touch.Touch, mut r: Ran, mut next: u64, to: u64, down_since: u64) {
+    let seen = ui.touch.Seen {}
+    while next <= to {
+        t.frame(next + 16_666_667, seen) { kind, mods, _, b =>
+            if kind == ui.engine.EV_BLUR { r.taken_back += 1 }
+            if kind == ui.engine.EV_SCROLL { if down_since != 0 { r.dragged += b.to_i64() } else { r.glided += b.to_i64() } }
+            if kind == ui.EV_PAN && (mods >> 28) == ui.PAN_HOLD { if r.holds == 0 { r.held_ms = (next + 16_666_667 - down_since) / 1_000_000 }; r.holds += 1 }
+            seen
+        }
+        next += 16_666_667
+    }
+}
+
+priv fn replay(lines: Vec<str>) -> Ran {
+    let t = ui.touch.Touch {}
+    let r = Ran {}
+    let seen = ui.touch.Seen {}
+    let next: u64 = 0
+    // When the finger that is down came down, 0 while none is.
+    let since: u64 = 0
+    for line in lines {
+        let p = line.split(" ")
+        let at = int(p[2]) * 1000
+        if next == 0 { next = at }
+        draw(mut t, mut r, mut next, at, since)
+        let phase = match p[1] { "down" | "0" => ui.touch.DOWN, "move" | "1" => ui.touch.MOVE, "up" | "2" => ui.touch.UP, _ => ui.touch.CANCEL }
+        if phase == ui.touch.DOWN {
+            if t.coasting() { r.caught += 1 }
+            since = at
+            r.glided = 0
+        }
+        let ev = ui.engine.HostEvent { kind: ui.touch.EV_TOUCH, mods: phase, a: int(p[3]).to_i32(), b: int(p[4]).to_i32(), t_ns: at }
+        t.hear(ev, seen) { kind, _, _, b =>
+            if kind == ui.engine.EV_DOWN { r.presses += 1 }
+            if kind == ui.engine.EV_UP { r.releases += 1 }
+            if kind == ui.engine.EV_BLUR { r.taken_back += 1 }
+            if kind == ui.engine.EV_SCROLL { r.dragged += b.to_i64() }
+            seen
+        }
+        if phase == ui.touch.UP || phase == ui.touch.CANCEL { since = 0 }
+    }
+    let end = next + 10_000_000_000
+    while t.coasting() && next < end { draw(mut t, mut r, mut next, next, 0) }
+    r
+}
+
+/// The recordings of one file by name.
+priv fn recorded(path: str, name: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(path)?
+    let mine = false
+    let lines: Vec<str> = []
+    for line in std.text.lines(text) {
+        if line.starts_with("trace ") { mine = line[6..] == name; continue }
+        if mine && line.starts_with("in ") { lines.push(line.clone()) }
+    }
+    lines
+}
+
+priv fn android(name: str) -> Ran needs { std.sys.Fs, std.sys.Stdio } {
+    let none: Vec<str> = []
+    let lines: Vec<str> = recorded("pkg/ui/touch/traces/android.txt", name) catch { _ => none }
+    assert lines.len() > 1
+    let r = replay(lines)
+    std.sys.Stdio.eprintln("${name}: ${r.presses} pressed, ${r.releases} released, ${r.taken_back} taken back, ${r.holds} held at ${r.held_ms} ms, dragged ${r.dragged / 16}, glided ${r.glided / 16}, caught ${r.caught}")
+    r
+}
+
+test "Android: a tap" { provide { std.sys.Host } {
+    let r = android("tap")
+    assert r.presses == 1u64 && r.releases == 1u64 && r.dragged == 0 && r.glided == 0
+} }
+
+test "Android: a slow drag moves the list with the finger and leaves it there" { provide { std.sys.Host } {
+    let r = android("slow drag")
+    assert r.releases == 0u64 && r.taken_back == 1u64 && r.glided == 0
+} }
+
+test "Android: a flick glides as far as its speed says" { provide { std.sys.Host } {
+    // 228 points in 134 ms, unevenly, two places a millisecond apart. Taken as told, that step was 15000 points a second
+    // and the list went 5900 far.
+    let r = android("fling")
+    assert r.releases == 0u64 && r.glided < -550 * 16 && r.glided > -1200 * 16
+} }
+
+test "Android: a finger held still is a long press" { provide { std.sys.Host } {
+    let r = android("hold")
+    assert r.holds == 1u64 && r.held_ms >= 420u64 && r.held_ms < 470u64 && r.releases == 1u64
+} }
+
+test "Android: a finger catches a gliding list and presses nothing" { provide { std.sys.Host } {
+    let r = android("caught fling")
+    assert r.caught == 1u64 && r.releases == 0u64 && r.glided == 0
+} }
+
+
+priv fn ios(name: str) -> Ran needs { std.sys.Fs, std.sys.Stdio } {
+    let none: Vec<str> = []
+    let lines: Vec<str> = recorded("pkg/ui/touch/traces/ios.txt", name) catch { _ => none }
+    assert lines.len() > 1
+    replay(lines)
+}
+
+/// Whether the list glided on as far as `UIScrollView` would have, give or take `percent` in a hundred.
+priv fn like_uikit(r: Ran, native: i64, percent: i64) -> bool {
+    let off = (0 - r.glided / 16) - native
+    off * 100 <= native * percent && off * 100 >= (0 - native) * percent
+}
+
+test "iPhone: a tap, and a finger held still" { provide { std.sys.Host } {
+    let t = ios("tap")
+    assert t.presses == 1u64 && t.releases == 1u64 && t.glided == 0
+    let h = ios("hold")
+    assert h.holds == 1u64 && h.held_ms >= 420u64 && h.held_ms < 470u64 && h.releases == 1u64
+} }
+
+test "iPhone: a slow drag leaves the list where it is, as UIScrollView does" { provide { std.sys.Host } {
+    let r = ios("slow drag")
+    assert r.taken_back == 1u64 && r.dragged < -100 * 16 && r.glided == 0
+} }
+
+test "iPhone: a flick glides as far as UIScrollView's" { provide { std.sys.Host } {
+    assert like_uikit(ios("fling"), 1266, 10)
+    assert like_uikit(ios("short drag"), 295, 10)
+    // UIScrollView itself went 210 and 242 for these same steps in two runs.
+    assert like_uikit(ios("short flick"), 242, 20)
+} }
+
+test "iPhone: a finger catches a gliding list and presses nothing" { provide { std.sys.Host } {
+    let r = ios("caught fling")
+    assert r.caught == 1u64 && r.releases == 0u64 && r.glided == 0
+} }

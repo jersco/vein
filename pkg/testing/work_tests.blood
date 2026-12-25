@@ -1,0 +1,181 @@
+/// What `draw` costs while the usual components move: after the one change that starts it, a movement should not run
+/// it again. See `ui.Work`.
+namespace testing.work_tests
+
+pub enum Msg { Tab(u64), Open, Sheet(sui.SheetTap), Flip(bool), Pressed, Menu, Picked(Option<u64>), Push, Back, Swiped }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    tab: u64 = 0
+    sheet: bool = false
+    on: bool = false
+    presses: u64 = 0
+    menu: Option<ui.Rect> = .None
+    path: sui.Path<u64> = sui.Path {}
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut s: App, msg: Msg) {
+    match msg {
+        .Tab(i) => s.tab = i
+        .Open => s.sheet = true
+        .Sheet(_) => s.sheet = false
+        .Flip(x) => s.on = x
+        .Pressed => s.presses += 1
+        .Menu => s.menu = .Some(s.system.pressed)
+        .Picked(_) => s.menu = .None
+        .Push => s.path.push(1u64)
+        .Back => s.path.pop()
+        .Swiped => ()
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    v.stack("app", ui.Box { h: .Fill }) { mut v =>
+        let tabs = [sui.Tab { words: "Home", symbol: "house" }, sui.Tab { words: "Find", symbol: "magnifyingglass" }]
+        sui.tab_view(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }) { mut v =>
+            if s.tab == 1 { sui.text(mut v, e, "other", "Another page", .Body, .Primary) }
+            else {
+                sui.navigation_stack(mut v, e, "nav", s.path, .Back, { mut v => s.list(mut v, e) }) { mut v, _level =>
+                    sui.text(mut v, e, "deeper", "Deeper", .Body, .Primary)
+                }
+            }
+        }
+        sui.sheet(mut v, e, "sheet", s.sheet, sui.SheetBar { cancel: "Close" }, { t => .Sheet(t) }) { mut v =>
+            sui.text(mut v, e, "inside", "In the sheet", .Body, .Primary)
+        }
+        sui.menu(mut v, e, "menu", s.menu, [sui.Action { words: "Share" }, sui.Action { words: "Rename" }], .None, { i => .Picked(i) })
+    }
+}
+
+pub fn App.list(s: App, mut v: ui.View<Msg>, e: sui.Env) {
+    v.col("list", ui.Box { h: .Fill }) { mut v =>
+        sui.button(mut v, e, "open", "Open the sheet", sui.ButtonSpec {}, .Open)
+        sui.toggle(mut v, e, "flip", "Wifi", s.on, { x => .Flip(x) })
+        sui.button(mut v, e, "press", "Press me", sui.ButtonSpec {}, .Pressed)
+        sui.button(mut v, e, "more", "More", sui.ButtonSpec {}, .Menu)
+        sui.button(mut v, e, "push", "Go deeper", sui.ButtonSpec {}, .Push)
+        sui.swipe_row(mut v, e, "row", [sui.RowAction<Msg> { words: "Delete", symbol: "trash", role: .Destructive, msg: .Swiped }]) { mut v =>
+            v.row("in", ui.Box { h: .Fixed(52.0), align: .Center }) { mut v => sui.text(mut v, e, "words", "Swipe this row", .Body, .Primary) }
+        }
+    }
+}
+
+/// Whether `draw` ran at most `most` times since `then`, saying what it did otherwise.
+fn spent(p: testing.Phone<Msg>, then: ui.Work, name: str, most: u64) -> bool {
+    let w = p.work().since(then)
+    p.check(w.draws() <= most, "$name: draw ran ${w.draws()} times, over $most, in ${w.frames} frames (app ${w.changes}, moving ${w.motions}, finger ${w.events}), laid out ${w.layouts}, painted only ${w.paints}")
+}
+
+fn ready() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    p.exactly()
+    (move p, move app)
+}
+
+test "a screen that stands still costs nothing" {
+    let (p, app) = ready()
+    let a = p.work()
+    p.wait(mut app, 1.0)
+    assert p.work().since(a).frames == 0
+}
+
+// How often `draw` runs for one of each movement. A limit says where a component stands: it may only go down.
+test "how often draw runs while things move" {
+    let (p, app) = ready()
+    let ok = true
+    let a = p.work()
+    // Held a moment, as a finger does.
+    assert p.touch(mut app, "Press me")
+    p.wait(mut app, 0.15)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    ok = spent(p, a, "button press", 4) && ok
+
+    a = p.work()
+    assert p.tap(mut app, "Wifi")
+    assert p.settle(mut app) && app.on
+    ok = spent(p, a, "toggle", 2) && ok
+
+    a = p.work()
+    assert p.tap(mut app, "Find")
+    assert p.settle(mut app) && app.tab == 1
+    ok = spent(p, a, "tab change", 2) && ok
+    assert p.tap(mut app, "Home") && p.settle(mut app)
+
+    a = p.work()
+    assert p.tap(mut app, "Open the sheet")
+    assert p.settle(mut app) && app.sheet
+    ok = spent(p, a, "sheet open", 5) && ok
+    a = p.work()
+    assert p.tap(mut app, "Close")
+    assert p.settle(mut app) && !app.sheet
+    ok = spent(p, a, "sheet close", 6) && ok
+
+    a = p.work()
+    assert p.tap(mut app, "More")
+    assert p.settle(mut app)
+    ok = spent(p, a, "menu open", 70) && ok
+    a = p.work()
+    assert p.tap(mut app, "Share")
+    assert p.settle(mut app)
+    ok = spent(p, a, "menu close", 70) && ok
+
+    a = p.work()
+    assert p.swipe(mut app, "Swipe this row", .Left)
+    assert p.settle(mut app)
+    ok = spent(p, a, "swipe row", 190) && ok
+    assert p.tap(mut app, "Press me") && p.settle(mut app)
+
+    a = p.work()
+    assert p.tap(mut app, "Go deeper")
+    assert p.settle(mut app)
+    ok = spent(p, a, "page push", 5) && ok
+    assert ok
+}
+
+/// Rows a finger slides over, as a menu's: the number it writes is the row it is on.
+pub struct Rows { system: sui.System = sui.System {} }
+
+impl ui.App<Msg> for Rows {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        v.stack("pad", ui.Box { w: .Fixed(300.0), h: .Fixed(400.0) }) { mut v =>
+            let row = v.slide("row", 0.0)
+            if v.pan(.Vertical) is .Some(ev) { v.slide_set(row, std.f32.floor((ev.y - ev.rect.y) / 100.0)) }
+            v.text("words", "row ${row.x.to_i32()}", v.style(ui.Style {}))
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+test "a finger that moves runs draw again only when the number it writes changes" {
+    let p = testing.phone<Msg>()
+    let app = Rows {}
+    p.show(mut app)
+    p.animations()
+    p.exactly()
+    assert p.settle(mut app)
+    let first = p.rect("row 0")
+    p.finger_down(mut app, first.x + 50.0, first.y + 10.0)
+    p.move_by(mut app, 0.0, 20.0, 0.05)
+    assert p.settle(mut app)
+    let before = p.work()
+    p.move_by(mut app, 0.0, 30.0, 0.1)
+    let along = p.work().since(before)
+    // Each move is handed to the component, which is one `draw`, and nothing comes after it.
+    assert p.check(along.events == 12 && along.changes == 0 && along.motions == 0, "within one row: ${along.events} events, ${along.changes} changes, ${along.motions} motions")
+    p.move_by(mut app, 0.0, 120.0, 0.1)
+    assert p.settle(mut app)
+    assert p.find("row 1") is .Some(_)
+    let across = p.work().since(before)
+    assert p.check(across.changes == 1, "into the next row: ${across.changes} changes")
+}

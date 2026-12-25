@@ -1,0 +1,523 @@
+/// The text paths of the real packages, one scenario per thing a person does, through the real app loop. A host is
+/// stood in for by count.c, which counts what is measured and shown. Each line is
+/// `scenario,size,variant,us_median,us_max,measures,measured_bytes,draws,layouts,view_place_bytes,shown_bytes`,
+/// the counts per frame (the median frame's).
+namespace hunt_text
+
+extern service Count {
+    fn get(which: u64) -> u64 = "hunt_get"
+    fn reset() -> u64 = "hunt_reset"
+}
+
+pub enum Msg { Draft(str), Note(str), Send, Nothing }
+
+const STREAM: u64 = 0
+const CHAT: u64 = 1
+const EDITOR: u64 = 2
+const FIELD: u64 = 3
+const LABEL: u64 = 4
+const WIDE: u64 = 5
+
+pub struct App {
+    system: sui.System = sui.System {}
+    what: u64 = 0
+    history: Vec<str> = []
+    doc: markdown.Document = markdown.Document { text: "", options: markdown.Options {} }
+    lazy: bool = false
+    draft: str = ""
+    value: str = ""
+    wide: f32 = 370.0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Draft(x) => s.draft = x.clone()
+            .Note(x) => s.value = x.clone()
+            _ => {}
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    if s.what == STREAM {
+        v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+            sui.markdown_of(mut v, e, "reply", s.doc, { move _x => .Nothing }, sui.MarkdownSpec { streaming: true, lazy: s.lazy })
+        }
+    } else if s.what == CHAT {
+        v.col("chat", ui.Box { h: .Fill }) { mut v =>
+            v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+                for i in 0..s.history.len() {
+                    v.col_ix(i, ui.Box {}) { mut v => sui.markdown(mut v, e, "m", s.history[i].clone(), { move _x => .Nothing }) }
+                }
+            }
+            sui.composer(mut v, e, "box", sui.Composer { words: s.draft.clone(), hint: "Reply", send: .Send }, { move words => .Draft(move words) }) { mut _v => }
+        }
+    } else if s.what == EDITOR {
+        sui.text_editor(mut v, e, "editor", "Notes", s.value, 10, { move x => .Note(move x) })
+    } else if s.what == FIELD {
+        v.col("fields", ui.Box { h: .Fill }) { mut v =>
+            sui.text_field(mut v, e, "field", "Name", s.value, { move x => .Note(move x) })
+        }
+    } else if s.what == LABEL {
+        v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+            let st = v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(.Primary)) })
+            v.text_box("words", s.value, .Fill, .Hug, st)
+        }
+    } else {
+        v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+            v.col("panel", ui.Box { w: .Fixed(s.wide) }) { mut v =>
+                sui.markdown_of(mut v, e, "reply", s.doc, { move _x => .Nothing }, sui.MarkdownSpec { wide: s.wide })
+            }
+        }
+    }
+}
+
+struct Wiring {}
+
+impl app_loop.Wiring<App, Msg> for hunt_text.Wiring {
+    fn follow(mut _s: hunt_text.Wiring, mut app: App, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> ui.tokens.Theme {
+        app.system.follow(mut w, ev)
+        .Light
+    }
+    fn heard(mut _s: hunt_text.Wiring, mut _app: App, mut _r: native.Reply, _bytes: [u8]) -> Option<Msg> { .None }
+}
+
+/// What a window keeps, and what the last events asked of the phone.
+struct Window {
+    w: ui.Scene<Msg>
+    sh: ui.Window
+    kept: ui.ios.Kept = ui.ios.Kept {}
+    now: u64 = 1_000_000_000
+    /// Bytes of the last `view.place`, the sum since it was last read, and the id of the editor in it.
+    placed: u64 = 0
+    editor: u64 = 0
+}
+
+const HANDLE: u64 = 1
+
+priv fn opened() -> Window {
+    Window { w: ui.Scene.open<Msg>(16384, 402.0, 874.0), sh: ui.Window.headless(.Light) }
+}
+
+priv fn Window.heard_call(mut s: Window, name: str, args: [u8]) {
+    if name != "view.place" { return }
+    s.placed += args.len()
+    let head = native.Args.new().text("").text("").flag(true).packed()
+    for b in args { head.push(b) }
+    let r = native.Reply.read(0, head)
+    let n = r.count()
+    for _ in 0..n {
+        let id = r.int().to_u64()
+        let kind = r.text()
+        let _body = r.data()
+        for _ in 0..10 { let _ = r.num() }
+        let _ = r.flag()
+        let _ = r.flag()
+        let covers = r.count()
+        for _ in 0..covers * 4 { let _ = r.num() }
+        if kind == "text.editor" { s.editor = id }
+    }
+}
+
+/// One event through the app loop, as a phone's host sends it.
+priv fn Window.event(mut s: Window, mut app: App, kind: u32, mods: u32, a: i32, b: i32, text: [u8]) needs { ui.WindowHost } {
+    s.now += 8_333_333
+    let calls: Vec<(str, Vec<u8>)> = []
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: s.now }
+    let _ = app_loop.event(mut app, mut s.w, mut s.sh, mut s.kept, ev, text, .Instant, mut Wiring {},
+        { mut w, app, mut shell => ui.ios.step(mut w, app, mut shell, HANDLE) },
+        { mut w, mut shell, mut kept => ui.ios.present(mut w, mut shell, mut kept, HANDLE) },
+        { => 1u32 },
+        { _id, name, args => calls.push((name.clone(), copied(args))) })
+    for c in calls { s.heard_call(c.0, c.1.view_of()) }
+}
+
+priv fn copied(a: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(a)
+    out
+}
+
+/// The app changed by itself, as when a piece of a reply came: draw, lay out, paint and show.
+priv fn Window.changed(mut s: Window, mut app: App) needs { ui.WindowHost } {
+    s.now += 8_333_333
+    s.w.now_ns = s.now
+    s.w.invalidate()
+    app_loop.draw(mut app, mut s.w, mut s.sh, mut s.kept,
+        { mut w, app, mut shell => ui.ios.step(mut w, app, mut shell, HANDLE) },
+        { mut w, mut shell, mut kept => ui.ios.present(mut w, mut shell, mut kept, HANDLE) })
+    let calls: Vec<(str, Vec<u8>)> = []
+    native.flush(mut s.w, { => 1u32 }) { _id, name, args => calls.push((name.clone(), copied(args))) }
+    for c in calls { s.heard_call(c.0, c.1.view_of()) }
+}
+
+priv fn Window.start(mut s: Window, mut app: App) needs { ui.WindowHost } {
+    s.event(mut app, ui.engine.EV_RESIZE, 0, 402 * 16, 874 * 16, [])
+    s.changed(mut app)
+    s.changed(mut app)
+}
+
+/// What one frame cost.
+@derive(Copy)
+struct Cost { ns: u64 = 0, measures: u64 = 0, measured: u64 = 0, draws: u64 = 0, layouts: u64 = 0, placed: u64 = 0, shown: u64 = 0 }
+
+struct Series { all: Vec<Cost> = [] }
+
+priv fn Window.begin(mut s: Window) -> (u64, ui.Work) needs { Count } {
+    let _ = Count.reset()
+    s.placed = 0
+    (std.perf.now_ns(), s.w.work())
+}
+
+priv fn Window.took(mut s: Window, mut out: Series, at: (u64, ui.Work)) needs { Count } {
+    let ns = std.perf.now_ns() - at.0
+    let did = s.w.work().since(at.1)
+    out.all.push(Cost { ns, measures: Count.get(0), measured: Count.get(1), draws: did.draws(), layouts: did.layouts, placed: s.placed, shown: Count.get(3) + Count.get(4) })
+}
+
+priv fn middle(move all: Vec<u64>) -> u64 { let ns: Vec<u64> = [x for x in all]; ns.sort(); ns[ns.len() / 2] }
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
+
+priv fn report(scenario: str, size: u64, variant: str, s: Series) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let ns: Vec<u64> = [c.ns for c in s.all]
+    let most: u64 = 0
+    for x in ns { if x > most { most = x } }
+    let us = middle(move ns) / 1000
+    let m = middle([c.measures for c in s.all])
+    let mb = middle([c.measured for c in s.all])
+    let d = middle([c.draws for c in s.all])
+    let l = middle([c.layouts for c in s.all])
+    let p = middle([c.placed for c in s.all])
+    let sh = middle([c.shown for c in s.all])
+    say("$scenario,$size,$variant,$us,${most / 1000},$m,$mb,$d,$l,$p,$sh")?
+}
+
+priv fn half(x: u64) -> i32 {
+    let low = (x & 0xFFFFFFFFu64).to_i64()
+    (if low >= 2147483648 { low - 4294967296 } else { low }).to_i32()
+}
+
+// MARK: words
+
+/// A made word: two to four syllables, the same for the same number.
+priv fn word(n: u64) -> str {
+    let syl: [str; 16] = ["ka", "lo", "mi", "ren", "ta", "su", "ve", "no", "pri", "den", "os", "al", "ing", "er", "th", "qu"]
+    let out = ""
+    let x = std.rand.splitmix_mix(n)
+    let count = 2 + x % 3
+    for i in 0..count { out.push(syl[(x >> (8 + i * 4)) % 16]) }
+    out
+}
+
+/// Words as often as in running text: few very often, many once.
+priv fn picked(seed: u64) -> str {
+    let x = std.rand.splitmix_mix(seed + 77)
+    let band = x % 10
+    let n = (x >> 8) % (if band < 5 { 40 } else if band < 8 { 400 } else { 6000 })
+    word(n)
+}
+
+priv fn sentence(mut out: str, mut seed: u64, words: u64) {
+    for i in 0..words {
+        if i > 0 { out.push(" ") }
+        seed += 1
+        if i == 3 { out.push("**"); out.push(picked(seed)); out.push("**") }
+        else if i == 9 { out.push("`"); out.push(picked(seed)); out.push("`") }
+        else { out.push(picked(seed)) }
+    }
+    out.push(". ")
+}
+
+/// A reply as a chat model writes one: headings, paragraphs, lists, now and then code and a table.
+priv fn answer(bytes: u64, salt: u64) -> str {
+    let out = ""
+    let seed = salt * 100_000
+    let part = 0u64
+    while out.len() < bytes {
+        out.push("## "); sentence(mut out, mut seed, 4); out.push("\n\n")
+        for _ in 0..3 { sentence(mut out, mut seed, 16) }
+        out.push("\n\n")
+        for _ in 0..3 { out.push("- "); sentence(mut out, mut seed, 11); out.push("\n") }
+        out.push("\n")
+        if part % 3 == 1 { out.push("```python\ndef load(path):\n    with open(path) as f:\n        return [line.split() for line in f]\n\nprint(load('a.txt'))\n```\n\n") }
+        if part % 4 == 2 { out.push("| name | value | note |\n| --- | ---: | --- |\n| alpha | 1 | first one |\n| beta | 22 | second one |\n\n") }
+        part += 1
+    }
+    out[..bytes].clone()
+}
+
+priv fn prose(bytes: u64) -> str {
+    let out = ""
+    let seed = 5u64
+    while out.len() < bytes { sentence(mut out, mut seed, 14) }
+    out[..bytes].clone()
+}
+
+/// A paragraph of Japanese: no spaces, as it is written.
+priv fn kanji(letters: u64) -> str {
+    let some: [str; 12] = ["私", "は", "毎", "朝", "公", "園", "を", "歩", "き", "ま", "す", "。"]
+    let out = ""
+    for i in 0..letters { out.push(some[std.rand.splitmix_mix(i) % 12]) }
+    out
+}
+
+// MARK: scenarios
+
+/// A long block of code in a `lazy` markdown, as a log or a diff is shown: scrolled to its end.
+priv fn code(lines: u64) needs { ui.WindowHost, Count, std.sys.Stdio } fails { std.sys.IoError } {
+    let text = "```python\n"
+    for i in 0..lines { text.push("    total_"); text.push("${i}"); text.push(" = load(path, \"a value\", ${i})  # keep it\n") }
+    text.push("```\n")
+    let app = App { what: STREAM, lazy: true }
+    app.doc.append(text)
+    let win = opened()
+    win.start(mut app)
+    let top = Series {}
+    for _ in 0..10 {
+        let b = win.begin()
+        win.event(mut app, ui.engine.EV_SCROLL, (200u32 << 16) | 400u32, 0, -12 * 16, [])
+        win.took(mut top, b)
+    }
+    report("code-scroll-top", lines, "lazy", top)?
+    win.event(mut app, ui.engine.EV_SCROLL, (200u32 << 16) | 400u32, 0, -100000000, [])
+    win.changed(mut app)
+    let end = Series {}
+    for _ in 0..20 {
+        let b = win.begin()
+        win.event(mut app, ui.engine.EV_SCROLL, (200u32 << 16) | 400u32, 0, 12 * 16, [])
+        win.took(mut end, b)
+    }
+    report("code-scroll-end", lines, "lazy", end)?
+    let still = Series {}
+    for _ in 0..10 {
+        let b = win.begin()
+        win.changed(mut app)
+        win.took(mut still, b)
+    }
+    report("code-redraw-end", lines, "lazy", still)?
+}
+
+const PIECE: u64 = 24
+
+priv fn stream(size: u64, lazy: bool) needs { ui.WindowHost, Count, std.sys.Stdio } fails { std.sys.IoError } {
+    let full = answer(size, 1)
+    let app = App { what: STREAM, lazy }
+    let win = opened()
+    let start = size - 20 * PIECE
+    app.doc.append(full[..start].clone())
+    win.start(mut app)
+    let frames = Series {}
+    let parse: Vec<u64> = []
+    let at = start
+    while at < size {
+        let more: str = full[at..at + PIECE].clone()
+        at += PIECE
+        let t = std.perf.now_ns()
+        app.doc.append(more)
+        parse.push(std.perf.now_ns() - t)
+        let b = win.begin()
+        win.changed(mut app)
+        win.took(mut frames, b)
+    }
+    let variant: str = if lazy { "lazy" } else { "all" }
+    report("stream-piece", size, variant, frames)?
+    say("stream-parse,$size,$variant,${middle(move parse) / 1000},blocks=${app.doc.blocks.len()},nodes=${win.w.slab.v.node_count()}")?
+    // The same frame again with nothing changed.
+    let still = Series {}
+    for _ in 0..10 {
+        let b = win.begin()
+        win.changed(mut app)
+        win.took(mut still, b)
+    }
+    report("stream-unchanged", size, variant, still)?
+    // Scrolling what is there.
+    let scroll = Series {}
+    for _ in 0..20 {
+        let b = win.begin()
+        win.event(mut app, ui.engine.EV_SCROLL, (200u32 << 16) | 400u32, 0, -12 * 16, [])
+        win.took(mut scroll, b)
+    }
+    report("stream-scroll", size, variant, scroll)?
+}
+
+/// The whole reply, from nothing, piece by piece.
+priv fn whole_stream(size: u64) needs { ui.WindowHost, Count, std.sys.Stdio } fails { std.sys.IoError } {
+    let full = answer(size, 1)
+    let app = App { what: STREAM }
+    let win = opened()
+    win.start(mut app)
+    let t = std.perf.now_ns()
+    let at = 0u64
+    let frames = 0u64
+    let calls = 0u64
+    while at < size {
+        let end = std.num.min<u64>(at + PIECE, size)
+        app.doc.append(full[at..end].clone())
+        at = end
+        let _ = Count.reset()
+        win.changed(mut app)
+        calls += Count.get(0)
+        frames += 1
+    }
+    say("stream-whole,$size,all,total_ms=${(std.perf.now_ns() - t) / 1_000_000},frames=$frames,measures=$calls")?
+}
+
+/// The frame of the last block alone: what a piece must cost at least, with everything else still.
+priv fn last_block(size: u64) needs { ui.WindowHost, Count, std.sys.Stdio } fails { std.sys.IoError } {
+    let full = answer(size, 1)
+    let d = markdown.parse(full)
+    let from = d.blocks[d.blocks.len() - 1].from
+    let app = App { what: STREAM }
+    let win = opened()
+    let tail: str = full[from..].clone()
+    app.doc.append(tail)
+    win.start(mut app)
+    let frames = Series {}
+    for i in 0..20 {
+        app.doc.append(" more")
+        let b = win.begin()
+        win.changed(mut app)
+        win.took(mut frames, b)
+    }
+    report("stream-lastblock", size, "floor", frames)?
+}
+
+priv fn chat(messages: u64) needs { ui.WindowHost, Count, std.sys.Stdio } fails { std.sys.IoError } {
+    let app = App { what: CHAT }
+    for i in 0..messages { app.history.push(answer(600, i + 2)) }
+    let win = opened()
+    win.start(mut app)
+    let typed = Series {}
+    let draft = "What should I cook"
+    for k in 0..12 {
+        draft.push("a")
+        let packet = native.Args.new().text("view").text("text").flag(true).packed()
+        for b in native.Args.new().text(draft).packed() { packet.push(b) }
+        let id = win.editor
+        let at = win.begin()
+        win.event(mut app, native.EV_NATIVE, 0, half(id), half(id >> 32u64), packet.view_of())
+        win.took(mut typed, at)
+    }
+    report("chat-keystroke", messages, "draft=${app.draft.len()}", typed)?
+    // The reader makes the text one size larger.
+    let size = Series {}
+    for letters in [1100i32, 1200i32, 1300i32] {
+        let at = win.begin()
+        win.event(mut app, ui.ios.EV_TRAITS, 0, letters, (34i32 << 16) | 62i32, [])
+        win.took(mut size, at)
+    }
+    report("chat-textsize", messages, "all", size)?
+}
+
+priv fn editor(bytes: u64) needs { ui.WindowHost, Count, std.sys.Stdio } fails { std.sys.IoError } {
+    let app = App { what: EDITOR }
+    app.value = prose(bytes)
+    let win = opened()
+    win.start(mut app)
+    let typed = Series {}
+    let now = app.value.clone()
+    for k in 0..12 {
+        now.push("a")
+        let packet = native.Args.new().text("view").text("text").flag(true).packed()
+        for b in native.Args.new().text(now).packed() { packet.push(b) }
+        let id = win.editor
+        let at = win.begin()
+        win.event(mut app, native.EV_NATIVE, 0, half(id), half(id >> 32u64), packet.view_of())
+        win.took(mut typed, at)
+    }
+    report("editor-keystroke", bytes, "len=${app.value.len()}", typed)?
+}
+
+priv fn field(bytes: u64) needs { ui.WindowHost, Count, std.sys.Stdio } fails { std.sys.IoError } {
+    let app = App { what: FIELD }
+    app.value = prose(bytes)
+    let win = opened()
+    win.start(mut app)
+    // A tap in the field, at its end.
+    let r: Option<ui.Rect> = .None
+    for x in ui.ios.spoken(win.w) { if r is .None && x.rect.h > 20.0 && x.rect.h < 80.0 { r = .Some(x.rect) } }
+    let at = r ?? ui.Rect.new(0.0, 0.0, 402.0, 44.0)
+    let x = ((at.x + at.w - 20.0) * 16.0).to_i32()
+    let y = ((at.y + at.h * 0.5) * 16.0).to_i32()
+    win.event(mut app, ui.engine.EV_DOWN, 0, x, y, [])
+    win.event(mut app, ui.engine.EV_UP, 0, x, y, [])
+    let typed = Series {}
+    let now = app.value.clone()
+    for k in 0..12 {
+        now.push("a")
+        let at = win.begin()
+        win.event(mut app, ui.engine.EV_COMMIT, 0, 0, 0, std.bytes.of_str(now).view_of())
+        win.took(mut typed, at)
+    }
+    report("field-keystroke", bytes, "len=${app.value.len()}", typed)?
+}
+
+priv fn label(letters: u64, other: bool) needs { ui.WindowHost, Count, std.sys.Stdio } fails { std.sys.IoError } {
+    let app = App { what: LABEL }
+    app.value = if other { kanji(letters) } else { prose(letters) }
+    let win = opened()
+    win.start(mut app)
+    let still = Series {}
+    for _ in 0..10 {
+        let b = win.begin()
+        win.changed(mut app)
+        win.took(mut still, b)
+    }
+    report("label-unchanged", letters, if other { "japanese" } else { "latin" }, still)?
+}
+
+priv fn wide(size: u64) needs { ui.WindowHost, Count, std.sys.Stdio } fails { std.sys.IoError } {
+    let app = App { what: WIDE }
+    app.doc.append(answer(size, 1))
+    let win = opened()
+    win.start(mut app)
+    let still = Series {}
+    for _ in 0..10 {
+        let b = win.begin()
+        win.changed(mut app)
+        win.took(mut still, b)
+    }
+    report("wide-still", size, "370", still)?
+    let moving = Series {}
+    for k in 0..40 {
+        app.wide = 370.0 - (k + 1).to_f32() * 2.0
+        let b = win.begin()
+        win.changed(mut app)
+        win.took(mut moving, b)
+    }
+    report("wide-moving", size, "2pt", moving)?
+}
+
+priv fn want(parts: Vec<str>, name: str) -> bool {
+    if parts.len() == 0 { return true }
+    for p in parts { if p == name { return true } }
+    false
+}
+
+fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    provide { hunt_text.Count, ui.WindowHost } { run()? }
+}
+
+fn run() needs { ui.WindowHost, Count, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let parts: Vec<str> = []
+    // Whether or not the program's own name is among them: it names no part.
+    for i in 0..args.len() { parts.push(args[i].clone()) }
+    say("scenario,size,variant,us_median,us_max,measures,measured_bytes,draws,layouts,view_place_bytes,shown_bytes")?
+    if want(parts, "stream") {
+        for size in [1000u64, 5000, 20000, 50000] { stream(size, false)?; last_block(size)? }
+        for size in [5000u64, 50000] { stream(size, true)? }
+        for size in [5000u64, 20000] { whole_stream(size)? }
+    }
+    if want(parts, "chat") { for n in [1u64, 10, 50, 200] { chat(n)? } }
+    if want(parts, "editor") { for n in [1000u64, 10000, 100000, 1000000] { editor(n)? } }
+    if want(parts, "field") { for n in [100u64, 1000, 10000, 100000] { field(n)? } }
+    if want(parts, "label") { for n in [200u64, 1000, 4000] { label(n, false)?; label(n, true)? } }
+    if want(parts, "code") { for n in [100u64, 1000, 5000] { code(n)? } }
+    if want(parts, "wide") { for n in [1000u64, 5000, 20000] { wide(n)? } }
+}

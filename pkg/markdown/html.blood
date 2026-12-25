@@ -1,0 +1,210 @@
+/// A document as HTML, written as CommonMark's and GitHub's examples have it. The tests compare against it, and an app
+/// can put it on the clipboard.
+namespace markdown
+
+/// The document as HTML. Raw HTML in the text is passed on as it is, so it is not for a web view as it stands.
+pub fn to_html(d: Document) -> str {
+    let out = ""
+    let notes: Vec<str> = []
+    for b in d.blocks { block_html(mut out, b, false, mut notes) }
+    footnotes_html(mut out, d, mut notes)
+    out
+}
+
+fn escaped(mut out: str, s: str) {
+    let done: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let with: str = if c == '&' { "&amp;" } else if c == '<' { "&lt;" } else if c == '>' { "&gt;" } else if c == '"' { "&quot;" } else { continue }
+        out.push(s[done..i])
+        out.push(with)
+        done = i + 1
+    }
+    out.push(s[done..])
+}
+
+/// An address as it goes in `href`: what may not stand there as its bytes in hex.
+fn address(mut out: str, s: str) {
+    let hex = "0123456789ABCDEF"
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if std.text.is_ascii_alnum(c) || any_of(";/?:@=+$$,-_.!~*'()#", c) { out.push_scalar(c.to_u32()) }
+        else if c == '&' { out.push("&amp;") }
+        else if c == '%' && i + 2 < s.len() && std.text.is_ascii_hexdigit(s.byte(i + 1)) && std.text.is_ascii_hexdigit(s.byte(i + 2)) { out.push("%") }
+        else {
+            out.push("%")
+            let high = (c >> 4).to_u64()
+            let low = (c & 15).to_u64()
+            out.push(hex[high..high + 1])
+            out.push(hex[low..low + 1])
+        }
+    }
+}
+
+fn line(mut out: str) { if out != "" && !out.ends_with("\n") { out.push("\n") } }
+
+fn block_html(mut out: str, b: Block, tight: bool, mut notes: Vec<str>) {
+    match b.kind {
+        .Paragraph => {
+            if tight { spans_html(mut out, b.spans, mut notes); return }
+            line(mut out)
+            out.push("<p>")
+            spans_html(mut out, b.spans, mut notes)
+            out.push("</p>\n")
+        }
+        .Heading { level, .. } => {
+            line(mut out)
+            out.push("<h$level>")
+            spans_html(mut out, b.spans, mut notes)
+            out.push("</h$level>\n")
+        }
+        .Code { info, .. } => {
+            line(mut out)
+            let end: u64 = 0
+            while end < info.len() && info.byte(end) != ' ' && info.byte(end) != '\t' { end += 1 }
+            if end > 0 { out.push("<pre><code class=\"language-"); escaped(mut out, info[..end]); out.push("\">") } else { out.push("<pre><code>") }
+            escaped(mut out, b.text)
+            out.push("</code></pre>\n")
+        }
+        .Html => { line(mut out); out.push(b.text); line(mut out) }
+        .Quote => {
+            line(mut out)
+            out.push("<blockquote>\n")
+            for k in b.kids { block_html(mut out, k, false, mut notes) }
+            line(mut out)
+            out.push("</blockquote>\n")
+        }
+        .Alert { sort } => {
+            line(mut out)
+            let (class, title) = match sort {
+                .Note => ("note", "Note")
+                .Tip => ("tip", "Tip")
+                .Important => ("important", "Important")
+                .Warning => ("warning", "Warning")
+                .Caution => ("caution", "Caution")
+            }
+            out.push("<div class=\"markdown-alert markdown-alert-$class\">\n<p class=\"markdown-alert-title\">$title</p>\n")
+            for k in b.kids { block_html(mut out, k, false, mut notes) }
+            line(mut out)
+            out.push("</div>\n")
+        }
+        .List { ordered, start, tight, .. } => {
+            line(mut out)
+            if !ordered { out.push("<ul>\n") } else if start == 1 { out.push("<ol>\n") } else { out.push("<ol start=\"$start\">\n") }
+            for k in b.kids { block_html(mut out, k, tight, mut notes) }
+            line(mut out)
+            out.push(if ordered { "</ol>\n" } else { "</ul>\n" })
+        }
+        .Item { task, .. } => {
+            line(mut out)
+            out.push("<li>")
+            if task is .Some(done) {
+                if !tight { out.push("\n<p>") }
+                out.push(if done { "<input checked=\"\" disabled=\"\" type=\"checkbox\"> " } else { "<input disabled=\"\" type=\"checkbox\"> " })
+            }
+            for i in 0..b.kids.len() {
+                if task is .Some(_) && i == 0 && !tight && b.kids[0].kind is .Paragraph {
+                    spans_html(mut out, b.kids[0].spans, mut notes)
+                    out.push("</p>\n")
+                } else {
+                    if !(tight && b.kids[i].kind is .Paragraph) { line(mut out) }
+                    block_html(mut out, b.kids[i], tight, mut notes)
+                }
+            }
+            out.push("</li>\n")
+        }
+        .Break => { line(mut out); out.push("<hr />\n") }
+        .Table { aligns } => {
+            line(mut out)
+            out.push("<table>\n<thead>\n")
+            for i in 0..b.kids.len() {
+                if i == 1 { out.push("<tbody>\n") }
+                out.push("<tr>\n")
+                for c in 0..b.kids[i].kids.len() {
+                    let tag: str = if i == 0 { "th" } else { "td" }
+                    let how: str = match aligns[c] { .Left => " align=\"left\"", .Center => " align=\"center\"", .Right => " align=\"right\"", .Plain => "" }
+                    out.push("<$tag$how>")
+                    spans_html(mut out, b.kids[i].kids[c].spans, mut notes)
+                    out.push("</$tag>\n")
+                }
+                out.push("</tr>\n")
+                if i == 0 { out.push("</thead>\n") }
+            }
+            if b.kids.len() > 1 { out.push("</tbody>\n") }
+            out.push("</table>\n")
+        }
+        .Root | .Row { .. } | .Cell | .Footnote { .. } => {}
+    }
+}
+
+fn number_of(mut notes: Vec<str>, label: str) -> u64 {
+    for i in 0..notes.len() { if notes[i] == label { return i + 1 } }
+    notes.push(label.clone())
+    notes.len()
+}
+
+fn footnotes_html(mut out: str, d: Document, mut notes: Vec<str>) {
+    if notes.len() == 0 { return }
+    line(mut out)
+    out.push("<section class=\"footnotes\" data-footnotes>\n<ol>\n")
+    let i: u64 = 0
+    // A footnote may name another, which then joins the end.
+    while i < notes.len() {
+        let label = notes[i].clone()
+        out.push("<li id=\"fn-")
+        address(mut out, label)
+        out.push("\">\n")
+        for b in d.blocks { footnote_body(mut out, b, label, mut notes) }
+        line(mut out)
+        out.push("</li>\n")
+        i += 1
+    }
+    out.push("</ol>\n</section>\n")
+}
+
+fn footnote_body(mut out: str, b: Block, label: str, mut notes: Vec<str>) {
+    if b.kind is .Footnote { label: l } {
+        if l == label { for k in b.kids { block_html(mut out, k, false, mut notes) } }
+        return
+    }
+    for k in b.kids { footnote_body(mut out, k, label, mut notes) }
+}
+
+fn spans_html(mut out: str, spans: Vec<Span>, mut notes: Vec<str>) {
+    for s in spans {
+        match s.kind {
+            .Text(t) => escaped(mut out, t)
+            .Code(t) => { out.push("<code>"); escaped(mut out, t); out.push("</code>") }
+            .Emphasis => { out.push("<em>"); spans_html(mut out, s.kids, mut notes); out.push("</em>") }
+            .Strong => { out.push("<strong>"); spans_html(mut out, s.kids, mut notes); out.push("</strong>") }
+            .Strike => { out.push("<del>"); spans_html(mut out, s.kids, mut notes); out.push("</del>") }
+            .Link { to, title } => {
+                out.push("<a href=\"")
+                address(mut out, to)
+                out.push("\"")
+                if title != "" { out.push(" title=\""); escaped(mut out, title); out.push("\"") }
+                out.push(">")
+                spans_html(mut out, s.kids, mut notes)
+                out.push("</a>")
+            }
+            .Image { to, title } => {
+                out.push("<img src=\"")
+                address(mut out, to)
+                out.push("\" alt=\"")
+                escaped(mut out, words_of(s.kids))
+                out.push("\"")
+                if title != "" { out.push(" title=\""); escaped(mut out, title); out.push("\"") }
+                out.push(" />")
+            }
+            .Html(t) => out.push(t)
+            .Soft => out.push("\n")
+            .Hard => out.push("<br />\n")
+            .FootnoteRef(label) => {
+                let n = number_of(mut notes, label)
+                out.push("<sup class=\"footnote-ref\"><a href=\"#fn-")
+                address(mut out, label)
+                out.push("\">$n</a></sup>")
+            }
+        }
+    }
+}

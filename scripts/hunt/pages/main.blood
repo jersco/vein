@@ -1,0 +1,316 @@
+/// Ordinary screens and screens with many things to read, through the real app loop, with count.c as the host.
+/// Each line: `scenario,size,us_median,us_max,visible_us,entries,nodes,told_hash,shown_bytes`.
+namespace hunt_pages
+
+extern service Count {
+    fn get(which: u64) -> u64 = "hunt_get"
+    fn reset() -> u64 = "hunt_reset"
+}
+
+const ENTRIES: u64 = 0
+const LIST: u64 = 1
+const SETTINGS: u64 = 2
+const STAND: u64 = 3
+const DEEP: u64 = 4
+
+pub enum Msg { Nothing, Name(str), Flag(bool), Amount(i64), List(sui.ListEvent) }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    what: u64 = 0
+    rows: u64 = 0
+    name: str = ""
+    flag: bool = false
+    amount: i64 = 2
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Name(x) => s.name = x.clone()
+            .Flag(on) => s.flag = on
+            .Amount(n) => s.amount = n
+            _ => {}
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn many(mut v: ui.View<Msg>, e: sui.Env, rows: u64) {
+    for i in 0..rows { sui.navigation_link(mut v, e, "r$i", "Item ${i + 1}", "", "Detail", .Nothing) }
+}
+
+priv fn nested(mut v: ui.View<Msg>, e: sui.Env, deep: u64, rows: u64) {
+    if deep == 0 { many(mut v, e, rows); return }
+    v.col("in", ui.Box {}) { mut v => nested(mut v, e, deep - 1, rows) }
+}
+
+fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    if s.what == LIST {
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            v.scroll("lines-scroll", ui.Box { h: .Fill }) { mut v =>
+                sui.list(mut v, e, "lines", sui.ListSpec { count: s.rows }, { i => i }, { x => .List(x) }) { mut v, r =>
+                    if r.part is .Row { sui.row(mut v, e, "row") { mut v => sui.span(mut v, e, "words", "Line ${r.row + 1}", .Body, .Primary) } }
+                }
+            }
+        }
+    } else if s.what == SETTINGS {
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            v.scroll("settings", ui.Box { h: .Fill }) { mut v =>
+                sui.section(mut v, e, "account", "Account", "Who is signed in.") { mut v =>
+                    sui.text_field(mut v, e, "name", "Name", s.name, { move x => .Name(move x) })
+                    sui.navigation_link(mut v, e, "plan", "Plan", "star", "Pro", .Nothing)
+                    sui.navigation_link(mut v, e, "billing", "Billing", "creditcard", "", .Nothing)
+                }
+                sui.section(mut v, e, "look", "Appearance", "") { mut v =>
+                    sui.toggle(mut v, e, "dark", "Dark mode", s.flag, { on => .Flag(on) })
+                    sui.toggle(mut v, e, "calm", "Reduce motion", !s.flag, { on => .Flag(on) })
+                    sui.stepper(mut v, e, "size", "Text size", s.amount, 0, 9, { n => .Amount(n) })
+                }
+                sui.section(mut v, e, "alerts", "Notifications", "Sent to this phone.") { mut v =>
+                    for i in 0..6u64 { sui.toggle(mut v, e, "n$i", "Notification kind ${i + 1}", i % 2 == 0, { on => .Flag(on) }) }
+                }
+                sui.section(mut v, e, "about", "About", "") { mut v =>
+                    for i in 0..4u64 { sui.navigation_link(mut v, e, "a$i", "About item ${i + 1}", "info.circle", "", .Nothing) }
+                }
+            }
+        }
+    } else {
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            sui.text_field(mut v, e, "name", "Name", s.name, { move x => .Name(move x) })
+            v.scroll("rows", ui.Box { h: .Fill }) { mut v =>
+                if s.what == STAND {
+                    // Buttons that do not fit beside each other stand one over the other.
+                    v.row("foot", ui.Box { gap: 8.0, stacks: true }) { mut v =>
+                        for i in 0..3u64 { sui.button(mut v, e, "b$i", "A button with rather a lot of words in it ${i}", sui.ButtonSpec {}, .Nothing) }
+                    }
+                }
+                if s.what == DEEP { nested(mut v, e, 60, s.rows) } else { many(mut v, e, s.rows) }
+            }
+        }
+    }
+}
+
+struct Wiring {}
+
+impl app_loop.Wiring<App, Msg> for hunt_pages.Wiring {
+    fn follow(mut _s: hunt_pages.Wiring, mut app: App, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> ui.tokens.Theme {
+        app.system.follow(mut w, ev)
+        .Light
+    }
+    fn heard(mut _s: hunt_pages.Wiring, mut _app: App, mut _r: native.Reply, _bytes: [u8]) -> Option<Msg> { .None }
+}
+
+struct GalleryWiring {}
+
+impl app_loop.Wiring<gallery.App, gallery.Msg> for hunt_pages.GalleryWiring {
+    fn follow(mut _s: hunt_pages.GalleryWiring, mut app: gallery.App, mut w: ui.Scene<gallery.Msg>, ev: ui.engine.HostEvent) -> ui.tokens.Theme {
+        app.system.follow(mut w, ev)
+        .Light
+    }
+    fn heard(mut _s: hunt_pages.GalleryWiring, mut _app: gallery.App, mut _r: native.Reply, _bytes: [u8]) -> Option<gallery.Msg> { .None }
+}
+
+struct Window {
+    w: ui.Scene<Msg>
+    sh: ui.Window
+    kept: ui.ios.Kept = ui.ios.Kept {}
+    now: u64 = 1_000_000_000
+}
+
+struct Shown {
+    w: ui.Scene<gallery.Msg>
+    sh: ui.Window
+    kept: ui.ios.Kept = ui.ios.Kept {}
+    now: u64 = 1_000_000_000
+}
+
+const HANDLE: u64 = 1
+
+priv fn Window.event(mut s: Window, mut app: App, kind: u32, mods: u32, a: i32, b: i32, text: [u8]) needs { ui.WindowHost } {
+    s.now += 8_333_333
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: s.now }
+    let _ = app_loop.event(mut app, mut s.w, mut s.sh, mut s.kept, ev, text, .Instant, mut Wiring {},
+        { mut w, app, mut shell => ui.ios.step(mut w, app, mut shell, HANDLE) },
+        { mut w, mut shell, mut kept => ui.ios.present(mut w, mut shell, mut kept, HANDLE) },
+        { => 1u32 },
+        { _id, _name, _args => () })
+}
+
+priv fn Window.changed(mut s: Window, mut app: App) needs { ui.WindowHost } {
+    s.now += 8_333_333
+    s.w.now_ns = s.now
+    s.w.invalidate()
+    app_loop.draw(mut app, mut s.w, mut s.sh, mut s.kept,
+        { mut w, app, mut shell => ui.ios.step(mut w, app, mut shell, HANDLE) },
+        { mut w, mut shell, mut kept => ui.ios.present(mut w, mut shell, mut kept, HANDLE) })
+    native.flush(mut s.w, { => 1u32 }) { _id, _name, _args => () }
+}
+
+priv fn Shown.event(mut s: Shown, mut app: gallery.App, kind: u32, mods: u32, a: i32, b: i32) needs { ui.WindowHost } {
+    s.now += 8_333_333
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: s.now }
+    let _ = app_loop.event(mut app, mut s.w, mut s.sh, mut s.kept, ev, [], .Instant, mut GalleryWiring {},
+        { mut w, app, mut shell => ui.ios.step(mut w, app, mut shell, HANDLE) },
+        { mut w, mut shell, mut kept => ui.ios.present(mut w, mut shell, mut kept, HANDLE) },
+        { => 1u32 },
+        { _id, _name, _args => () })
+}
+
+priv fn Shown.changed(mut s: Shown, mut app: gallery.App) needs { ui.WindowHost } {
+    s.now += 8_333_333
+    s.w.now_ns = s.now
+    s.w.invalidate()
+    app_loop.draw(mut app, mut s.w, mut s.sh, mut s.kept,
+        { mut w, app, mut shell => ui.ios.step(mut w, app, mut shell, HANDLE) },
+        { mut w, mut shell, mut kept => ui.ios.present(mut w, mut shell, mut kept, HANDLE) })
+    native.flush(mut s.w, { => 1u32 }) { _id, _name, _args => () }
+}
+
+priv fn middle(move all: Vec<u64>) -> u64 { let ns: Vec<u64> = [x for x in all]; ns.sort(); ns[ns.len() / 2] }
+priv fn most(all: Vec<u64>) -> u64 { let m = 0u64; for x in all { if x > m { m = x } }; m }
+priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
+
+priv fn line(scenario: str, size: u64, move ns: Vec<u64>, visible: u64, entries: u64, nodes: u64) needs { Count, std.sys.Stdio } fails { std.sys.IoError } {
+    let top = most(ns)
+    let us = middle(move ns)
+    say("$scenario,$size,${us / 1000},${top / 1000},${visible / 1000},$entries,$nodes,${Count.get(6)},${Count.get(3)}")?
+}
+
+/// What `visible` alone takes on the screen as it stands, the middle of nine.
+priv fn alone<M>(w: ui.Scene<M>) -> (u64, u64) {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let ns: Vec<u64> = []
+    for _ in 0..9 {
+        let t = std.perf.now_ns()
+        ui.ios.visible(w, mut nodes)
+        ns.push(std.perf.now_ns() - t)
+    }
+    (middle(move ns), nodes.len())
+}
+
+priv fn scene(name: str, what: u64, rows: u64, typing: bool) needs { ui.WindowHost, Count, std.sys.Stdio } fails { std.sys.IoError } {
+    let app = App { what, rows }
+    let win = Window { w: ui.Scene.open<Msg>(1024, 402.0, 874.0), sh: ui.Window.headless(.Light) }
+    let _ = Count.reset()
+    let t = std.perf.now_ns()
+    win.event(mut app, ui.engine.EV_RESIZE, 0, 402 * 16, 874 * 16, [])
+    let open = std.perf.now_ns() - t
+    let (vis, entries) = alone(win.w)
+    let first: Vec<u64> = [open]
+    line("$name-open", rows, move first, vis, entries, win.w.slab.v.node_count())?
+    win.changed(mut app)
+    let still: Vec<u64> = []
+    let _ = Count.reset()
+    for _ in 0..10 {
+        let t = std.perf.now_ns()
+        win.changed(mut app)
+        still.push(std.perf.now_ns() - t)
+    }
+    line("$name-redraw", rows, move still, vis, entries, win.w.slab.v.node_count())?
+    let scroll: Vec<u64> = []
+    let _ = Count.reset()
+    for k in 0..30 {
+        let by = if k % 20 < 10 { -12 * 16 } else { 12 * 16 }
+        let t = std.perf.now_ns()
+        win.event(mut app, ui.engine.EV_SCROLL, (200u32 << 16) | 400u32, 0, by, [])
+        scroll.push(std.perf.now_ns() - t)
+    }
+    let (vis2, entries2) = alone(win.w)
+    line("$name-scroll", rows, move scroll, vis2, entries2, win.w.slab.v.node_count())?
+    if !typing { return }
+    // A tap in the field, which is at the top, then letters.
+    let r: Option<ui.Rect> = .None
+    for x in ui.ios.spoken(win.w) { if r is .None && x.role is .TextField { r = .Some(x.rect) } }
+    let at = r ?? ui.Rect.new(0.0, 0.0, 402.0, 44.0)
+    let x = ((at.x + at.w * 0.5) * 16.0).to_i32()
+    let y = ((at.y + at.h * 0.5) * 16.0).to_i32()
+    win.event(mut app, ui.engine.EV_DOWN, 0, x, y, [])
+    win.event(mut app, ui.engine.EV_UP, 0, x, y, [])
+    let typed: Vec<u64> = []
+    let now = ""
+    let _ = Count.reset()
+    for _ in 0..12 {
+        now.push("a")
+        let t = std.perf.now_ns()
+        win.event(mut app, ui.engine.EV_COMMIT, 0, 0, 0, std.bytes.of_str(now).view_of())
+        typed.push(std.perf.now_ns() - t)
+    }
+    let (vis3, entries3) = alone(win.w)
+    line("$name-type", app.name.len(), move typed, vis3, entries3, win.w.slab.v.node_count())?
+}
+
+/// One page of the Gallery: opened, drawn again, scrolled.
+priv fn page(name: str, tab: u64, screen: str, press: str) needs { ui.WindowHost, Count, std.sys.Stdio } fails { std.sys.IoError } {
+    let app = gallery.App {}
+    let win = Shown { w: ui.Scene.open<gallery.Msg>(1024, 402.0, 874.0), sh: ui.Window.headless(.Light) }
+    win.event(mut app, ui.engine.EV_RESIZE, 0, 402 * 16, 874 * 16)
+    let _ = Count.reset()
+    let t = std.perf.now_ns()
+    if screen != "" { app.go(.Screen(screen.clone())) } else { app.go(.Tab(tab)) }
+    win.changed(mut app)
+    let opened = std.perf.now_ns() - t
+    if press != "" {
+        // It is far down the page.
+        for _ in 0..4 { win.event(mut app, ui.engine.EV_SCROLL, (200u32 << 16) | 400u32, 0, -100000000) }
+        let found: Option<ui.Id> = .None
+        for s in ui.ios.spoken(win.w) { if s.words == press { found = .Some(s.id) } }
+        let .Some(id) = found else { say("$name: no control says $press")?; return }
+        let bits = id.bits
+        let t2 = std.perf.now_ns()
+        win.event(mut app, ui.engine.EV_A11Y_ACTION, ui.engine.A11Y_ACT_PRESS, half(bits), half(bits >> 32u64))
+        opened = std.perf.now_ns() - t2
+    }
+    let (vis, entries) = alone(win.w)
+    let first: Vec<u64> = [opened]
+    line("$name-open", 0, move first, vis, entries, win.w.slab.v.node_count())?
+    win.changed(mut app)
+    let still: Vec<u64> = []
+    let _ = Count.reset()
+    for _ in 0..10 {
+        let t = std.perf.now_ns()
+        win.changed(mut app)
+        still.push(std.perf.now_ns() - t)
+    }
+    line("$name-redraw", 0, move still, vis, entries, win.w.slab.v.node_count())?
+    let scroll: Vec<u64> = []
+    let _ = Count.reset()
+    for k in 0..30 {
+        let by = if k % 20 < 10 { -12 * 16 } else { 12 * 16 }
+        let t = std.perf.now_ns()
+        win.event(mut app, ui.engine.EV_SCROLL, (200u32 << 16) | 400u32, 0, by)
+        scroll.push(std.perf.now_ns() - t)
+    }
+    let (vis2, entries2) = alone(win.w)
+    line("$name-scroll", 0, move scroll, vis2, entries2, win.w.slab.v.node_count())?
+}
+
+priv fn half(x: u64) -> i32 {
+    let low = (x & 0xFFFFFFFFu64).to_i64()
+    (if low >= 2147483648 { low - 4294967296 } else { low }).to_i32()
+}
+
+fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    provide { hunt_pages.Count, ui.WindowHost } { run()? }
+}
+
+fn run() needs { ui.WindowHost, Count, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let part = ""
+    for i in 0..args.len() { part = args[i].clone() }
+    say("scenario,size,us_median,us_max,visible_us,entries,nodes,told_hash,shown_bytes")?
+    if part == "entries" { for n in [100u64, 1000, 5000] { scene("entries", ENTRIES, n, true)? } }
+    if part == "stand" { for n in [100u64, 1000, 5000] { scene("stand", STAND, n, false)? } }
+    if part == "deep" { for n in [100u64, 1000, 5000] { scene("deep", DEEP, n, false)? } }
+    if part == "ordinary" {
+        scene("list", LIST, 1000, false)?
+        scene("settings", SETTINGS, 0, true)?
+    }
+    if part == "gallery" {
+        for i in 0..5u64 { page("gallery-tab$i", i, "", "")? }
+        for name in ["Inbox", "Groups", "Big list"] { page("gallery-$name", 1, name, "")? }
+        page("gallery-components", 0, "", "Components")?
+    }
+}

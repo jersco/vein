@@ -1,0 +1,79 @@
+namespace sui.pulse_tests
+
+test "a pulse line puts a stroke on every step" {
+    let p = sui.Pulse { pitch: 6.0 }
+    assert p.count(300.0, 0) == (50, 0)
+    // Ten steps with five strokes each, or one each where they are close, or none where they do not fit.
+    assert p.count(300.0, 10) == (50, 5)
+    assert p.count(300.0, 40) == (40, 1)
+    assert p.count(300.0, 400) == (50, 0)
+    assert p.count(0.0, 10) == (1, 0)
+}
+
+test "the rise is whole at the value and gone past the reach" {
+    let p = sui.Pulse { reach: 3.0 }
+    assert p.rise(0.0) == 1.0
+    assert p.rise(1.0) > p.rise(2.0)
+    assert p.rise(2.0) == p.rise(-2.0)
+    assert p.rise(4.0) == 0.0
+    assert p.rise(40.0) == 0.0
+}
+
+/// The strokes of `g` as a canvas that follows `at` and `swell` has them: (middle, height) of each upright one, left to
+/// right, and of the dashed lines where they begin and end.
+priv fn strokes_at(g: ui.canvas.Ctx, at: f32, swell: f32) -> (Vec<(f32, f32)>, Vec<(f32, f32)>) {
+    let (upright, level) = (Vec<(f32, f32)>.new(), Vec<(f32, f32)>.new())
+    for i in 0..g.len() {
+        let (st, d) = g.stroke(i)
+        let moved = st
+        if !ui.canvas.followed(d, ui.canvas.Numbers { at, swell }, mut moved) { continue }
+        let c = std.simd.f32x4.to_array(moved.ctrl)
+        let e = std.simd.f32x4.to_array(moved.end_w)
+        if c[0u64] == e[0u64] { upright.push((c[0u64], std.f32.abs(e[1u64] - c[1u64]))) } else { level.push((c[0u64], e[0u64])) }
+    }
+    (upright, level)
+}
+
+test "a pulse line's strokes rise around the value it follows and lie flat past the reach" {
+    let p = sui.Pulse { pitch: 6.0, width: 2.0, rest: 8.0, crest: 14.0, reach: 3.0, needle: 20.0 }
+    let full = sui.Pulse { crest: 24.0, reach: 4.5, needle: 26.0, ..p }
+    let g = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 300.0, 40.0), 0)
+    let red = ui.Color.from_rgb(0xff0000u32, 1.0)
+    p.draw(mut g, 0.0, 300.0, 40.0, full, 0, red, ui.Color.from_rgb(0x000000u32, 1.0), red)
+    // In the middle: none under the needle, the nearest the highest, and the dashed lines stop short of them.
+    let (upright, level) = strokes_at(g, 0.5, 0.0)
+    let needle = [s for s in upright if s.0 == 150.0]
+    assert needle.len() == 1 && needle[0u64].1 == 17.0
+    let others = [s for s in upright if s.0 != 150.0]
+    assert others.len() == 8
+    assert [s.0 for s in others] == [126.0f32, 132.0, 138.0, 144.0, 156.0, 162.0, 168.0, 174.0]
+    assert others[3u64].1 > others[2u64].1 && others[0u64].1 == 8.0 && others[3u64].1 < 14.0
+    assert level == [(-1.0f32, 121.0f32), (179.0f32, 301.0f32)]
+    // With the whole swell it rises higher, farther out.
+    let (swollen, _) = strokes_at(g, 0.5, 1.0)
+    assert swollen.len() > upright.len()
+    assert [s.1 for s in swollen if s.0 == 144.0][0u64] > others[3u64].1
+    // At either end only one side has a dashed line, and no stroke stands outside the line.
+    let (first, one) = strokes_at(g, 0.0, 0.0)
+    assert one == [(29.0f32, 301.0f32)] && first[0u64].0 == 6.0
+    let (last, other) = strokes_at(g, 1.0, 0.0)
+    assert other == [(-1.0f32, 271.0f32)] && [s for s in last if s.0 > 300.0].len() == 0
+}
+
+test "a stroke that swells keeps its middle and comes back to its whole length" {
+    let g = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 20.0, 20.0), 0)
+    let d: ui.canvas.Drift = .Swell { period_ns: 1000, low: 0.5, phase: 0.0 }
+    g.line(ui.canvas.Pt.new(2.0, 0.0), ui.canvas.Pt.new(2.0, 20.0), ui.canvas.StrokeStyle { drift: d })
+    let whole = std.simd.f16x4.to_array(ui.canvas.drifted(g.stroke(0).0, d, 0).arc)
+    let half = std.simd.f16x4.to_array(ui.canvas.drifted(g.stroke(0).0, d, 500).arc)
+    let again = std.simd.f16x4.to_array(ui.canvas.drifted(g.stroke(0).0, d, 1000).arc)
+    assert whole[0].to_f32() == 0.0 && whole[1].to_f32() == 1.0
+    assert half[0].to_f32() == 0.25 && half[1].to_f32() == 0.75
+    assert again[0].to_f32() == 0.0 && again[1].to_f32() == 1.0
+}
+
+test "a range knows how many steps it has" {
+    assert sui.Range { min: 0.0, max: 10.0, step: 1.0 }.steps() == 10
+    assert sui.Range {}.steps() == 0
+    assert sui.Range { min: 1.0, max: 1.0, step: 1.0 }.steps() == 0
+}

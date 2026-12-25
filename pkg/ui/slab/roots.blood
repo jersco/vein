@@ -1,0 +1,86 @@
+/// A declaration of several roots: the screen's, and each layer that lies over it (`View.present`).
+namespace ui.engine
+
+priv fn reserve_tail<T>(src_len: u64, from: u64, mut dst: Vec<T>) {
+    if src_len > from { dst.reserve(src_len - from) }
+}
+
+fn append_tail<T: std.Copy>(src: Vec<T>, from: u64, mut dst: Vec<T>) {
+    let n = src.len() - from
+    if n == 0 { return }
+    let at = dst.len()
+    dst.reserve(n)
+    std.buf.copy_from_slice(mut dst.items, at, src, from, n)
+}
+
+@inline(always)
+@budget(max_heap_allocs: 0)
+fn shifted_index(i: u32, from: u64, base: u64) -> u32 {
+    (i.to_u64() - from + base).to_u32()
+}
+
+/// What shifts, zooms, turns or follows a number goes along, in tree order.
+priv fn append_moves(src: Decl, a: MemoStart, base: u64, mut dst: Decl) {
+    reserve_tail(src.shifts.len(), a.shifts, mut dst.shifts)
+    for i in a.shifts..src.shifts.len() {
+        let s = src.shifts[i]
+        dst.shifts.push(ShiftAt { node: shifted_index(s.node, a.nodes, base), ..s })
+    }
+    reserve_tail(src.zooms.len(), a.zooms, mut dst.zooms)
+    for i in a.zooms..src.zooms.len() {
+        let s = src.zooms[i]
+        dst.zooms.push(ZoomAt { node: shifted_index(s.node, a.nodes, base), ..s })
+    }
+    reserve_tail(src.turns.len(), a.turns, mut dst.turns)
+    for i in a.turns..src.turns.len() {
+        let s = src.turns[i]
+        dst.turns.push(TurnAt { node: shifted_index(s.node, a.nodes, base), ..s })
+    }
+    reserve_tail(src.follows.len(), a.follows, mut dst.follows)
+    for i in a.follows..src.follows.len() {
+        let s = src.follows[i]
+        dst.follows.push(FollowAt { node: shifted_index(s.node, a.nodes, base), ..s })
+    }
+}
+
+/// Appends the whole of `src` to `dst` as a root of its own, after what is there. `remap` is left naming where each
+/// of `src`'s styles went.
+fn append_root(src: Decl, mut remap: Vec<u32>, mut dst: Decl, parent: u32) {
+    remap.clear()
+    remap.push(0)
+    let tail = src.palette.tail_node
+    for i in 1..src.styles.len() {
+        let private_tail = i + 1 == src.styles.len() && tail != NO_SLOT
+        let node = if private_tail { dst.len().to_u32() + tail } else { NO_SLOT }
+        let slot = dst.intern_style(node, src.styles[i])
+        remap.push(slot)
+    }
+    let base = dst.len()
+    let start = MemoStart {}
+    if has_extras(src, start) { append_extras(src, start, 0, mut dst) }
+    let _ = append_nodes_with(src, start, parent, 0, remap, false, mut dst)
+    // Clocks stay in tree order: what is appended comes after everything else.
+    for c in src.clocks { dst.clocks.push(ClockAt { node: (c.node.to_u64() + base).to_u32(), ..c }) }
+    if src.has_routes { dst.has_routes = true }
+}
+
+/// Every root has the window to itself: the screen's, and each layer over it.
+@budget(max_heap_allocs: 0)
+fn give_roots(decl: ui.engine.Decl, vw: f32, vh: f32, mut laid: ui.engine.Laid) {
+    let window = ui.Rect.new(0.0, 0.0, ui.nonneg_f32(vw), ui.nonneg_f32(vh))
+    let r: u64 = 0
+    while r < decl.len() {
+        laid.target[r] = window
+        let next = decl.end[r].to_u64()
+        if next <= r { break }
+        r = next
+    }
+}
+
+/// Whether node `i` is on its way out, where nothing answers.
+@inline(always)
+@budget(max_heap_allocs: 0)
+fn Decl.is_inert(d: ui.engine.Decl, i: u64) -> bool {
+    for r in d.inert { if r.to_u64() <= i && i < d.end[r.to_u64()].to_u64() { return true } }
+    false
+}

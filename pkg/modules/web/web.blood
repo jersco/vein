@@ -1,0 +1,286 @@
+/// Web pages in the app: a browser of the app's own (`Browser`), a page inside a screen (`page`), the system's browser
+/// over the app (`open`) and signing in on the web (`sign_in`).
+namespace web
+
+/// Why a page could not be shown.
+@derive(Copy, Eq, native.Data)
+pub enum Cause { Offline, NotFound, Certificate, Refused, Other }
+
+/// A page that could not be shown: the `cause`, the system's `words` and the address it was.
+@derive(Eq, native.Data)
+pub struct Trouble { pub cause: Cause = .Other, pub words: str = "", pub url: str = "" }
+
+/// Where a page is.
+@derive(Eq, native.Data)
+pub struct Page {
+    pub url: str = ""
+    pub title: str = ""
+    /// How much of it has loaded, from 0 to 1. It is told in tenths.
+    pub progress: f64 = 0.0
+    pub loading: bool = false
+    /// There is a page to go back to, or forward to.
+    pub back: bool = false
+    pub forward: bool = false
+    /// All of it came over a connection nobody else can read or change.
+    pub secure: bool = false
+    /// Loading has gone on for ten seconds with little to show.
+    pub slow: bool = false
+    /// What the system's browser is called here, such as "Safari".
+    pub browser: str = ""
+}
+
+/// What a page may do. Plain data: the host follows it at every link.
+@derive(Eq, native.Data)
+pub struct Rules {
+    /// The only hosts shown in the app, each with its subdomains: "example.com". Links to any other open in the system's
+    /// browser. Empty shows every host.
+    pub hosts: Vec<str> = []
+    /// Nothing of the page is kept: no cookies, no storage, no cache.
+    pub private: bool = false
+    /// The page may ask for the camera and the microphone. The system still asks the person.
+    pub camera: bool = false
+    /// The page may ask where the phone is.
+    pub location: bool = false
+    /// A swipe from the edge of the page goes back and forward.
+    pub swipes: bool = false
+}
+
+/// What to do with a link.
+@derive(Copy, Eq)
+pub enum Verdict { Here, Out, Refused }
+
+/// What happens to a link under `rules`. A web address is shown `Here`, unless `rules.hosts` leaves it out. A link of
+/// another kind, such as `tel:`, `mailto:` or an app's own, goes `Out` to the system. An address that could run code or
+/// read a file of the app's is `Refused`.
+///
+/// The page's own links, redirects, forms and new windows are held to the same rules by the host code.
+pub fn judge(rules: Rules, url: str) -> Verdict {
+    let kind = scheme_of(url)
+    if kind == "" || kind == "javascript" || kind == "data" || kind == "file" || kind == "blob" || kind == "vbscript" || kind == "about" || kind == "content" || kind == "intent" { return .Refused }
+    if kind != "http" && kind != "https" { return .Out }
+    let host = host_of(url)
+    // No host is written with "%": such an address is made to be read two ways.
+    if host.contains("%") { return .Refused }
+    if rules.hosts.len() == 0 { return .Here }
+    for h in rules.hosts {
+        let own = host_name(h)
+        if host == own || host.ends_with(".$own") { return .Here }
+    }
+    .Out
+}
+
+/// "https" of "HTTPS://Example.com/a", or "" when the address starts with no scheme.
+pub fn scheme_of(url: str) -> str {
+    let out = ""
+    for i in 0..url.len() {
+        let c = url.byte(i)
+        if c == ':' { return out }
+        let letter = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+        if !letter && !(i > 0 && (c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.')) { return "" }
+        out.push_byte(if c >= 'A' && c <= 'Z' { c + 32u8 } else { c })
+    }
+    ""
+}
+
+/// Who a web address is from: "evil.com" of "https://bank.com:pw@Evil.com.:8080/a?b". In small letters, without a port or
+/// a closing dot, and in other scripts in its "xn--" form, so that no letter passes for another. This, and never a
+/// page's own title, is who a page is from. "" for an address with no host.
+pub fn host_of(url: str) -> str {
+    // A browser drops tabs and line breaks wherever they stand.
+    let at = ""
+    for c in url.chars() { if c != '\t' && c != '\n' && c != '\r' { at.push_char(c) } }
+    let kind = scheme_of(at)
+    let from = 0u64
+    if kind == "http" || kind == "https" {
+        // Any number of slashes of either kind, as a browser reads it.
+        from = kind.len() + 1
+        while from < at.len() && (at.byte(from) == '/' || at.byte(from) == '\\') { from += 1 }
+    } else {
+        for i in 0..at.len() {
+            if at.byte(i) == ':' && i + 2 < at.len() && at.byte(i + 1) == '/' && at.byte(i + 2) == '/' { from = i + 3; break }
+        }
+    }
+    if from == 0 { return "" }
+    // It ends at a backslash as at a slash, and what stands before the last "@" is a name to sign in with.
+    let end = from
+    while end < at.len() && at.byte(end) != '/' && at.byte(end) != '?' && at.byte(end) != '#' && at.byte(end) != '\\' { end += 1 }
+    let start = from
+    for i in from..end { if at.byte(i) == '@' { start = i + 1 } }
+    let v6 = start < end && at.byte(start) == '['
+    let stop = start
+    while stop < end && (v6 || at.byte(stop) != ':') {
+        stop += 1
+        if v6 && at.byte(stop - 1) == ']' { break }
+    }
+    host_name(at[start..stop])
+}
+
+/// A host as it is shown and compared: small letters, no closing dot, "xn--" for a part in another script.
+pub fn host_name(host: str) -> str {
+    let out = ""
+    let from = 0u64
+    let other = false
+    for i in 0..=host.len() {
+        if i == host.len() || host.byte(i) == '.' {
+            let label = small(host[from..i])
+            let part = if other { "xn--${punycode(label)}" } else { label }
+            out.push(part)
+            if i < host.len() { out.push_byte('.') }
+            from = i + 1
+            other = false
+        } else if host.byte(i) >= 128u8 { other = true }
+    }
+    let n = out.len()
+    while n > 0 && out.byte(n - 1) == '.' { n -= 1 }
+    out[0..n].clone()
+}
+
+/// With its Latin capitals small.
+priv fn small(label: str) -> str {
+    let out = ""
+    let from = 0u64
+    for i in 0..label.len() {
+        let c = label.byte(i)
+        if c >= 'A' && c <= 'Z' {
+            out.push(label[from..i])
+            out.push_byte(c + 32u8)
+            from = i + 1
+        }
+    }
+    out.push(label[from..label.len()])
+    out
+}
+
+/// RFC 3492, by which a name in any script is written in letters and digits.
+priv fn punycode(label: str) -> str {
+    let points: Vec<u64> = []
+    // The code points, out of UTF-8.
+    for i in 0..label.len() {
+        let c = label.byte(i).to_u64()
+        if c < 0x80 { points.push(c) }
+        else if c >= 0xf0 { points.push(c - 0xf0) }
+        else if c >= 0xe0 { points.push(c - 0xe0) }
+        else if c >= 0xc0 { points.push(c - 0xc0) }
+        else if points.len() > 0 { points[points.len() - 1] = points[points.len() - 1] * 64 + (c - 0x80) }
+    }
+    let out = ""
+    for p in points { if p < 128 { out.push_byte(p.to_u8()) } }
+    let basic = out.len()
+    let done = basic
+    if basic > 0 { out.push_byte('-') }
+    let n = 128u64
+    let delta = 0u64
+    let bias = 72u64
+    while done < points.len() {
+        let next = 0x110000u64
+        for p in points { if p >= n && p < next { next = p } }
+        delta += (next - n) * (done + 1)
+        n = next
+        for p in points {
+            if p < n { delta += 1 }
+            if p == n {
+                let q = delta
+                let k = 36u64
+                loop {
+                    let t = if k <= bias { 1u64 } else if k >= bias + 26 { 26u64 } else { k - bias }
+                    if q < t { break }
+                    out.push_byte(digit(t + (q - t) % (36 - t)))
+                    q = (q - t) / (36 - t)
+                    k += 36
+                }
+                out.push_byte(digit(q))
+                let d = if done == basic { delta / 700 } else { delta / 2 }
+                d += d / (done + 1)
+                let steps = 0u64
+                while d > 455 { d /= 35; steps += 36 }
+                bias = steps + 36 * d / (d + 38)
+                delta = 0
+                done += 1
+            }
+        }
+        delta += 1
+        n += 1
+    }
+    out
+}
+
+priv fn digit(d: u64) -> u8 { if d < 26 { 'a' + d.to_u8() } else { '0' + (d - 26).to_u8() } }
+
+/// What to tell a page inside a screen.
+@derive(Eq, native.Data)
+pub enum Do {
+    Back
+    Forward
+    Reload
+    Stop
+    Go(str)
+    /// Shows the next place the words stand.
+    Find(str)
+    Unfind
+}
+
+/// What an app can ask for.
+@derive(native.Calls)
+pub enum Call {
+    Open { url: str }
+    SignIn { url: str, scheme: str, private: bool }
+    @native.Calls(silent: true)
+    Tell { page: str, what: Do }
+    @native.Calls(silent: true)
+    Outside { url: str }
+}
+
+/// What the web tells the app.
+@derive(native.Events)
+pub enum Event {
+    /// The person closed the page of `open`.
+    Closed
+    /// The sign-in page sent them back to this link.
+    Back(str)
+    Failed(native.Error)
+    /// A page inside a screen: where it is now.
+    Changed(Page)
+    /// It could not be shown.
+    Broke(Trouble)
+    /// Its main frame called `window.webkit.messageHandlers.app.postMessage(text)`. It is a stranger's word: any page
+    /// that is shown can send anything, so check it as you would what someone typed.
+    Said(str)
+    /// It was scrolled down, or back up, far enough to put bars out of the way or bring them back.
+    Scrolled(bool)
+    /// A link left the app, by `Rules`.
+    Left(str)
+    /// It cannot be shown inside another page, so it opens in a tab of its own. Only on the web.
+    Elsewhere(str)
+}
+
+/// What an app can put in a screen.
+@derive(native.Views)
+pub enum View {
+    /// Until the page has drawn, what is behind it shows.
+    Page { name: str, url: str, rules: Rules }
+}
+
+/// Opens a page in the system's browser over the app: Safari's sheet, or a Custom Tab.
+pub fn open<Msg>(mut c: ui.Cmds<Msg>, url: str) -> u64 { native.send(mut c, Call.Open { url: url.clone() }) }
+
+/// Opens a sign-in page and waits for it to return to `scheme://…`. Shares cookies with Safari unless `private`.
+pub fn sign_in<Msg>(mut c: ui.Cmds<Msg>, url: str, scheme: str, private: bool) -> u64 {
+    native.send(mut c, Call.SignIn { url: url.clone(), scheme: scheme.clone(), private })
+}
+
+/// Opens a link in the system's own browser, outside the app.
+pub fn outside<Msg>(mut c: ui.Cmds<Msg>, url: str) { let _ = native.send(mut c, Call.Outside { url: url.clone() }) }
+
+/// Tells the page `name` to go back, reload, find words.
+pub fn tell<Msg>(mut c: ui.Cmds<Msg>, name: str, what: Do) { let _ = native.send(mut c, Call.Tell { page: name.clone(), what: what.clone() }) }
+
+/// What the web told. Call it from `App.heard`.
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }
+
+/// A web page inside a screen, without bars. `source` is an address, or HTML when it starts with "<". `key` is also the
+/// name `tell` knows it by.
+@inline
+pub fn page<Msg>(mut v: ui.View<Msg>, key: str, source: str, w: ui.Sizing, h: ui.Sizing, radius: f32, send: |Event| -> Option<Msg>) {
+    let what: View = .Page { name: key.clone(), url: source.clone(), rules: Rules { swipes: true } }
+    native.show(mut v, key, what, w, h, radius) { e => send(e) }
+}

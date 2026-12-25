@@ -1,0 +1,41 @@
+/// `vein test --on web`: the tests that say `replayable()` also tap and check in a real browser, in the built app.
+/// The playing is pkg/testing/replay.mjs.
+namespace vein
+
+/// Plays the tests of `s` that allow it, and adds what failed there to the suite.
+pub fn Project.on_web(p: Project, mut s: Suite) needs { Mac } fails { Stop } {
+    let app: Option<App> = .None
+    for a in p.apps { if a.folder == s.folder || p.apps.len() == 1 { app = .Some(a.clone()) } }
+    // A package of code has no app to open.
+    let a = app ?? return
+    let tests: Vec<Data> = []
+    // A test that fails already would only say the same again.
+    for c in s.cases { if !c.failed && c.does.len() > 0 { tests.push(make([("name", text(c.name)), ("lines", texts(c.does.clone()))])) } }
+    if tests.len() == 0 { say(dim("  Nothing to play on the web. A test that starts from the launched app says: p.replayable()")); return }
+    p.build_web(a)?
+    let folder = p.path(".vein/web-tests/${a.name}")
+    make_dir(folder)?
+    let job = make([("site", text(p.build("web/${a.name}"))), ("out", text(folder)), ("tests", .List(tests))])
+    write("$folder/job.json", job.json())?
+    let r = run_command(command(["node", p.path("${p.pkg}/testing/replay.mjs"), "$folder/job.json"], p.root, []))
+    let failed: Vec<Case> = []
+    let passed: u64 = 0
+    let why = ""
+    for l in r.out.lines() {
+        if l.starts_with("      ") && failed.len() > 0 { say(l); failed[failed.len() - 1].detail.push("\n${l.trim()}"); continue }
+        let part = l.split("\t")
+        if part.len() != 3 { say(l); why.push("$l\n"); continue }
+        let (kind, name, note) = (part[0].clone(), part[1].clone(), part[2].clone())
+        if kind == "pass" { passed += 1; say("  ${green("✓")} on the web: $name  ${dim(note)}") }
+        else {
+            say("  ${red("✗")} on the web: $name\n      $note")
+            failed.push(Case { name: "$name (web)", ms: 0, failed: true, unchanged: false, detail: "✗ $note" })
+        }
+    }
+    if !r.ok && failed.len() == 0 {
+        let words = if why == "" { "Node is needed to play tests on the web.\n${r.words()}" } else { why.clone() }
+        if why == "" { say(red(words)) }
+        failed.push(Case { name: "on the web", ms: 0, failed: true, unchanged: false, detail: words })
+    }
+    for c in failed { s.cases.push(c.clone()) }
+}

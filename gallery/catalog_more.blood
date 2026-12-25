@@ -1,0 +1,177 @@
+/// The stages of the parts for choosing, waiting and finding the way.
+namespace gallery
+
+fn more_shown(mut v: ui.View<Msg>, e: sui.Env, c: Catalog, name: str) {
+    match name {
+        "Toasts" => {
+            sui.button(mut v, e, "remove", "Delete a note", sui.ButtonSpec { style: .Bordered }, .Components(.Remove))
+            sui.toasts(mut v, e, "toasts", c.toasts, { move t => .Components(.Toasts(t)) })
+        }
+        "Skeletons" => {
+            sui.section(mut v, e, "coming", "", "") { mut v => for i in 0..3 { sui.skeleton_row(mut v, e, "coming $i") } }
+            sui.skeleton_card(mut v, e, "plan")
+        }
+        "Avatar group" => {
+            let team: Vec<sui.Member> = [sui.Member { name: "Ann Lee" }, sui.Member { name: "Bo Cruz" }, sui.Member { name: "Cam Diaz" }]
+            sui.avatar_group(mut v, e, "few", team)
+            let all: Vec<sui.Member> = [sui.Member { name: "Ann Lee" }, sui.Member { name: "Bo Cruz" }, sui.Member { name: "Cam Diaz" }, sui.Member { name: "Dee Kim" }, sui.Member { name: "Eli Fox" }, sui.Member { name: "Fay Ng" }, sui.Member { name: "Gus Orr" }]
+            sui.avatar_group(mut v, e, "many", all, 40.0)
+        }
+        "Combobox" => {
+            let cities: [str; 9] = ["Amsterdam", "Barcelona", "Berlin", "Lisbon", "London", "Madrid", "Melbourne", "Porto", "San Francisco"]
+            sui.combobox(mut v, e, "city", sui.ComboSpec { label: "City", hint: "Type a city", note: "Or any other place.", most: 4 }, c.combo, cities, { move t => .Components(.Combo(t)) })
+        }
+        "Breadcrumb" => {
+            let names: Vec<str> = ["Library", "Recipes", "Soups", "Lentil soup"]
+            let trail: Vec<str> = [names[i].clone() for i in 0..std.num.min<u64>(c.depth, 4)]
+            sui.breadcrumb(mut v, e, "path", trail, c.path, { move t => .Components(.Path(t)) })
+        }
+        "Split button" => {
+            let others: Vec<sui.Action> = [sui.Action { words: "Save as…" }, sui.Action { words: "Save a copy" }]
+            sui.split_button(mut v, e, "save", "Save", sui.ButtonSpec { style: .Prominent }, .Components(.Did("Saved")), c.save, others, { move t => .Components(.SaveMenu(t)) })
+        }
+        "Panes" => v.col("split", ui.Box { h: .Fixed(280.0) }) { mut v =>
+            sui.panes(mut v, e, "divided", sui.PanesSpec { start: 140.0, min: 100.0, other: 140.0 }, c.divide, { t => .Components(.Divide(t)) }, { mut v, e => pane_places(mut v, e) }, { mut v, e =>
+                sui.panes(mut v, e, "stacked", sui.PanesSpec { below: true, start: 190.0, min: 80.0, other: 70.0 }, c.shelve, { t => .Components(.Shelve(t)) }, { mut v, e => pane_words(mut v, e) }, { mut v, e => pane_places(mut v, e) })
+            })
+        }
+        "Tree" => v.col("tree", ui.Box { h: .Fixed(264.0) }) { mut v =>
+            sui.editable_tree(mut v, e, "files", c.lines, c.files, { move t => .Components(.Files(t)) })
+        }
+        "Time field" => {
+            sui.time_field(mut v, e, "starts", "Starts", c.starts, c.time, { move t => .Components(.Starts(t)) })
+        }
+        "Date range" => sui.date_range(mut v, e, "weeks", c.weeks, { t => .Components(.Weeks(t)) }, sui.RangeSpec { spans: true })
+        "Drop area" => {
+            sui.drop_area(mut v, e, "drop", { move t => .Components(.Drop(t)) }, sui.DropSpec { kinds: ["public.image"], hint: "Pictures only" })
+            sui.text(mut v, e, "dropped", c.dropped, .Footnote, .Secondary)
+        }
+        "Color picker" => sui.color_panel(mut v, e, "ink", c.ink, { move t => .Components(.Ink(t)) }, sui.ColorSpec { opacity: true, swatches: [0xef4444u32, 0xf59e0bu32, 0x22c55eu32, 0x3b82f6u32, 0x8b5cf6u32, 0x111111u32], names: ["Red", "Amber", "Green", "Blue", "Violet", "Black"] })
+        "Mention field" => {
+            v.col("card", ui.Box { pad: ui.Insets.all(e.space(.Group)), gap: e.space(.Item), style: v.style(e.field_box(false, false)) }) { mut v =>
+                sui.mention_field(mut v, e, "note", sui.MentionField { words: c.mention.clone(), names: crew(), hint: "Type @ to name someone", behind: .Some(e.theme.colors.field) }, { move w => .Components(.Mention(w)) })
+                let who = sui.mentioned(c.mention, crew())
+                let named = ""
+                for i in who { named = if named == "" { crew()[i].name.clone() } else { "$named, ${crew()[i].name}" } }
+                sui.text(mut v, e, "named", if who.len() == 0 { "Nobody named yet." } else { "Named: $named" }, .Footnote, .Secondary)
+            }
+        }
+        "Tile and viewer" => {
+            // A strip of attachments is a row of tiles.
+            sui.scroll_row(mut v, "strip", 92.0, e.space(.Item)) { mut v =>
+                for i in 0..c.pictures.len() {
+                    let n = c.pictures[i]
+                    v.col_ix(n, ui.Box {}) { mut v =>
+                        let what = sui.StateTile { words: "Photo ${i + 1}", state: tile_state(c, n), removable: true, from: "gallery.photo.$n" }
+                        sui.state_tile(mut v, e, "tile", what, { x => .Components(.Tiled(n, x)) }) { mut v, side =>
+                            sui.picture(mut v, e, "p", "asset:hills.jpg", "", side, side, sui.PictureSpec {})
+                        }
+                    }
+                }
+            }
+            if c.pictures.len() == 0 { sui.button(mut v, e, "again", "Add the pictures again", sui.ButtonSpec {}, .Components(.Restore)) }
+            let shape = v.picture_shape("asset:hills.jpg") ?? ui.Size { w: 3.0, h: 2.0 }
+            let what = sui.Viewer { open: c.looking, count: c.pictures.len(), from: ["gallery.photo.$n" for n in c.pictures], shapes: [shape for _ in c.pictures] }
+            sui.viewer(mut v, e, "look", what, { at => .Components(.Look(at)) }) { mut v, _i, w, h => v.picture("p", ui.Size { w, h }, "asset:hills.jpg", .Contain) }
+        }
+        "Writing box" => {
+            // Each place takes what an app draws there; a place left empty takes no room.
+            let written = c.note.trim() != ""
+            sui.entry_box(mut v, e, "note", sui.EntryBox { words: c.note.clone(), hint: "Add a note" }, { move w => .Components(.Note(move w)) },
+                { mut v => if c.kept != "" { sui.text(mut v, e, "kept", "Kept: ${c.kept}", .Footnote, .Secondary) } },
+                { mut v => sui.hold_button(mut v, e, "clear", "Clear", if written { "xmark" } else { "" }, .Some(.Components(.NoteCleared)), false, .None, .None, ["xmark"]) },
+                { mut v, _wide => if c.listening { sui.text(mut v, e, "listens", "Listening.", .Body, .Secondary) } },
+                { mut v => keep_key(mut v, e, written, c.listening) })
+        }
+        "Code field" => {
+            let wrong = if c.code.len() == 6 && c.code != "123456" { "That is not the code. Try 123456." } else { "" }
+            sui.code_field(mut v, e, "code", c.code, { move x => .Components(.Code(x)) }, sui.CodeSpec { label: "Code from the message", wrong })
+        }
+        "Carousel" => sui.pager(mut v, e, "tips", 4, c.slide, sui.Pages { height: 130.0, peek: 24.0 }, { i => .Components(.Slide(i)) }) { mut v, i => tip(mut v, e, i) }
+        "Board" => v.col("board", ui.Box { h: .Fixed(300.0) }) { mut v =>
+            sui.board(mut v, e, "plan", c.columns, c.plan, { t => .Components(.Plan(t)) }, { id => card_name(id) }, { mut v, e, id => plan_card(mut v, e, id) })
+        }
+        _ => {
+            sui.pagination(mut v, e, "pages", c.page, 20, { i => .Components(.Page(i)) })
+            sui.pagination(mut v, e, "few", std.num.min<u64>(c.page, 4), 5, { i => .Components(.Page(i)) })
+        }
+    }
+}
+
+/// Whom the mention stage offers.
+/// The second picture is on its way, and the third failed until it is tried again.
+fn tile_state(c: Catalog, n: u64) -> sui.TileState {
+    if n == 1 { .Going(0.4) } else if n == 2 && !c.retried { .Failed } else if n == 2 { .Going(0.1) } else { .Done }
+}
+
+fn crew() -> Vec<sui.Mention> {
+    [
+        sui.Mention { name: "Ann Lee", detail: "Design" }
+        sui.Mention { name: "Bo Cruz", detail: "Engineering" }
+        sui.Mention { name: "Cam Diaz", detail: "Support" }
+        sui.Mention { name: "Dee Kim", detail: "Engineering" }
+    ]
+}
+
+/// The tree stage starts with a folder open and a file chosen.
+fn first_tree() -> sui.Tree { sui.opened_tree([1u64], .Some(5u64)) }
+
+/// What the tree stage shows.
+fn project() -> Vec<sui.TreeItem> {
+    [
+        sui.TreeItem { id: 1u64, words: "Sources", folder: true }
+        sui.TreeItem { id: 2u64, words: "Screens", depth: 1u64, folder: true }
+        sui.TreeItem { id: 3u64, words: "Home.blood", depth: 2u64 }
+        sui.TreeItem { id: 4u64, words: "Settings.blood", depth: 2u64 }
+        sui.TreeItem { id: 5u64, words: "App.blood", depth: 1u64 }
+        sui.TreeItem { id: 6u64, words: "Pictures", folder: true }
+        sui.TreeItem { id: 7u64, words: "Icon.png", depth: 1u64, symbol: "photo" }
+        sui.TreeItem { id: 8u64, words: "Read me.md" }
+    ]
+}
+
+fn pane_places(mut v: ui.View<Msg>, e: sui.Env) {
+    v.col("list", ui.Box { pad: ui.Insets.xy(e.space(.Item), e.space(.Near)), gap: e.space(.Near) }) { mut v =>
+        for name in ["Inbox", "Drafts", "Sent"] { sui.text(mut v, e, name, name, .Body, .Primary) }
+    }
+}
+
+fn pane_words(mut v: ui.View<Msg>, e: sui.Env) {
+    v.col("text", ui.Box { pad: ui.Insets.xy(e.space(.Item), e.space(.Near)) }) { mut v =>
+        sui.text(mut v, e, "words", "Drag the line between, or double click it to put it back.", .Body, .Secondary)
+    }
+}
+
+/// One page of the carousel stage.
+fn tip(mut v: ui.View<Msg>, e: sui.Env, i: u64) {
+    let inks: [sui.Ink; 4] = [.Blue, .Green, .Orange, .Purple]
+    let st = v.style(ui.Style { bg: .Some(e.color(inks[i])), corners: .Squircle, radius: e.theme.shape.card, pad: ui.Insets.zero() })
+    v.row("tip", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: st }) { mut v =>
+        sui.span(mut v, e, "words", "Tip ${i + 1} of 4", .Headline, .White)
+    }
+}
+
+fn first_board() -> Vec<sui.BoardColumn> {
+    [
+        sui.BoardColumn { id: 1u64, title: "To do", cards: [1u64, 2u64] }
+        sui.BoardColumn { id: 2u64, title: "Doing", cards: [3u64] }
+        sui.BoardColumn { id: 3u64, title: "Done", cards: [4u64] }
+    ]
+}
+
+fn card_name(id: u64) -> str {
+    let names: [str; 4] = ["Write the release notes", "Draw the icon", "Test on a phone", "Pick a name"]
+    if id >= 1 && id <= 4 { names[id - 1].clone() } else { "Card" }
+}
+
+fn plan_card(mut v: ui.View<Msg>, e: sui.Env, id: u64) { sui.text(mut v, e, "words", card_name(id), .Subheadline, .Primary) }
+
+/// The key at the end of the writing box: it listens while held, or from one press to the next, and once there are
+/// words it keeps them.
+priv fn keep_key(mut v: ui.View<Msg>, e: sui.Env, written: bool, listening: bool) {
+    let words = if written { "Keep" } else if listening { "Done" } else { "Talk" }
+    let sign = if written { "arrow.up" } else if listening { "checkmark" } else { "mic" }
+    let press: Msg = if written { .Components(.NoteKept) } else { .Components(.Listen(!listening)) }
+    let starts: Option<Msg> = if written { .None } else { .Some(.Components(.Listen(true))) }
+    sui.hold_button(mut v, e, "go", words, sign, .Some(move press), written || listening, starts, .Some(.Components(.Listen(false))), ["mic", "arrow.up", "checkmark"])
+}

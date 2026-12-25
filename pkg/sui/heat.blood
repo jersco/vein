@@ -1,0 +1,160 @@
+/// A heat map: a cell for each value, darker the more it holds. Rows and columns with names, or days as a calendar.
+namespace sui
+
+pub struct Heat {
+    /// What it is, for a screen reader.
+    pub words: str = ""
+    /// A value for each cell: row by row, or a day after another. Cells with 0 or less are empty.
+    pub values: Vec<f32> = []
+    pub columns: Vec<str> = []
+    pub rows: Vec<str> = []
+    /// The day of the first value, counted from 1970: the values are then days, drawn as a calendar with a column a week.
+    pub first: Option<i64> = .None
+    pub ink: Ink = .Primary
+}
+
+/// A calendar or a grid of how much.
+///
+/// ```blood
+/// sui.heat(mut v, e, "year", sui.Heat { words: "Steps", values: s.steps.clone(), first: .Some(s.first_day) })
+/// ```
+pub fn heat<Msg>(mut v: ui.View<Msg>, e: Env, key: str, h: sui.Heat) {
+    heat_with(mut v, e, key, h) { mut _v, move _at => () }
+}
+
+/// A heat map with something over it that hears which cell a finger is on: its place among the values.
+pub fn heat_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, h: sui.Heat, head: |mut ui.View<Msg>, move Option<u64>| -> ()) {
+    let calendar = h.first is .Some(_)
+    let n = h.values.len()
+    let lead: u64 = if h.first is .Some(d) { weekday_after(d, e.first_weekday()) } else { 0 }
+    let columns: u64 = if calendar { (lead + n + 6) / 7 } else { std.num.max<u64>(h.columns.len(), 1) }
+    let rows: u64 = if calendar { 7 } else { (n + columns - 1) / columns }
+    let most = 0.0f32
+    for x in h.values { most = std.num.max<f32>(most, x) }
+    let font = e.type_at(11.0, ui.FACE_REGULAR, .Left)
+    let line_high = std.f32.ceil(e.pt(11.0) * 1.3)
+    let (box, side) = in_card(v, e)
+    v.col(key, ui.Box { gap: e.space(.Near), ..box }) { mut v =>
+        let all = ui.nonneg_f32(v.room(ui.Size { w: v.width() - 32.0, h: 0.0 }).w - side * 2.0)
+        let row_names: Vec<str> = if calendar { [if r % 2 == 1 { e.weekday_name((r + e.first_weekday()) % 7, true) } else { "" } for r in 0..7u64] } else { [if r < h.rows.len() { h.rows[r].clone() } else { "" } for r in 0..rows] }
+        let widest = 0.0f32
+        for name in row_names { widest = std.num.max<f32>(widest, v.measure_text(name, font)) }
+        let name_w = if widest > 0.0 { std.num.min<f32>(std.f32.ceil(widest) + 8.0, all * 0.32) } else { 0.0 }
+        let room = ui.nonneg_f32(all - name_w)
+        let gap: f32 = if calendar { 2.0 } else { 3.0 }
+        // A calendar shows as many of the last weeks as leave a day big enough to see.
+        let shown_columns = if calendar { std.num.min<u64>(columns, std.num.max<u64>(((room + gap) / (11.0 + gap)).to_u64(), 1)) } else { columns }
+        let first_column = columns - shown_columns
+        let wide = std.num.max<f32>(std.num.min<f32>((room + gap) / shown_columns.to_f32() - gap, if calendar { 16.0 } else { 64.0 }), 1.0)
+        let high = if calendar { wide } else { std.num.max<f32>(std.num.min<f32>(wide, 36.0), line_high + 4.0) }
+        let at: Option<u64> = cell_at(mut v, h, name_w + side, wide + gap, high + gap, line_high + 6.0 + (if side > 0.0 { 14.0 } else { 0.0 }), shown_columns, rows, first_column, lead)
+        let shown = at
+        head(mut v, move shown)
+
+        let ground = e.card(v)
+        let ink = e.fill_ink(h.ink)
+        let groove = e.of(e.theme.colors.groove)
+        let quiet = v.style(ui.Style { font, color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+        // MARK: Over the columns
+        v.stack("over", ui.Box { h: .Fixed(line_high) }) { mut v =>
+            let free = 0.0f32
+            for c in 0..shown_columns {
+                let k = c + first_column
+                // A month over the week it begins in, a column's name over its column.
+                let words = if h.first is .Some(d) {
+                    let day = d + (k * 7).to_i64() - lead.to_i64()
+                    let (from, to) = (std.time.civil_from_days(day), std.time.civil_from_days(day + 6))
+                    if from.month != to.month || from.day.to_i64() == 1 { e.month_name(to.month.to_u64(), true) } else { "" }
+                } else if k < h.columns.len() { h.columns[k].clone() } else { "" }
+                if words == "" { continue }
+                let need = std.f32.ceil(v.measure_text(words, font)) + 1.0
+                let x = name_w + c.to_f32() * (wide + gap) + (if calendar { 0.0 } else { (wide - need) * 0.5 })
+                // One that would touch the last, or leave the edge, is left out.
+                if x < free || x + need > all + 0.5 { continue }
+                free = x + need + 4.0
+                v.col_ix(k, ui.Box { w: .Fixed(need) }) { mut v => v.shift(std.num.max<f32>(x, 0.0), 0.0); v.text_box("t", words, .Fill, .Hug, quiet) }
+                v.decorative()
+            }
+        }
+        // MARK: The cells
+        for r in 0..rows {
+            v.stack_ix(r, ui.Box {}) { mut v =>
+                v.row("cells", ui.Box { gap, align: .Center, h: .Fixed(high), pad: ui.Insets.zero() }) { mut v =>
+                    if name_w > 0.0 {
+                        v.col("name", ui.Box { w: .Fixed(std.num.max<f32>(name_w - gap, 1.0)), h: .Fixed(high), justify: .Center }) { mut v => v.text_box("t", row_names[r], .Fill, .Hug, quiet) }
+                        v.decorative()
+                    }
+                    for c in 0..shown_columns {
+                        let k = c + first_column
+                        let i = if calendar { k * 7 + r } else { r * columns + k }
+                        let held = i >= lead && i - lead < n
+                        if calendar && !held { v.col_ix(k, ui.Box { w: .Fixed(wide), h: .Fixed(high) }) { mut _v => () }; continue }
+                        let j = if calendar { i - lead } else { i }
+                        let value = if j < n { h.values[j] } else { 0.0 }
+                        // Five steps of darkness, which are told apart without colour.
+                        let level: u64 = if !(value > 0.0) || !(most > 0.0) { 0 } else { std.num.min<u64>((value / most * 4.0).to_u64(), 3) + 1 }
+                        let shade: [f32; 5] = [0.0, 0.26, 0.48, 0.72, 1.0]
+                        let color = if level == 0 { groove } else { ui.Color.mix_srgb(ground, ink, shade[level]) }
+                        let round = std.num.min<f32>(wide * 0.24, 6.0)
+                        let st = v.style(ui.Style { bg: .Some(color), corners: .Rounded, radius: round, pad: ui.Insets.zero(), border_w: if at == .Some(j) { 2.0 } else { 0.0 }, border: .Some(e.color(.Primary)) })
+                        v.col_ix(k, ui.Box { w: .Fixed(wide), h: .Fixed(high), style: st, align: .Center, justify: .Center }) { mut v =>
+                            // Its number on it, where the cell has room.
+                            if !calendar && j < n {
+                                let words = e.amount(value.to_f64(), if std.f32.abs(value - std.f32.round(value)) < 0.05 { 0u64 } else { 1u64 }, "")
+                                if std.f32.ceil(v.measure_text(words, font)) + 4.0 <= wide {
+                                    let on = v.style(ui.Style { font: font.tabular(), color: .Some(if level == 0 { e.color(.Secondary) } else { e.on_fill(color) }), pad: ui.Insets.zero() })
+                                    v.text_box("t", words, .Hug, .Hug, on)
+                                }
+                            }
+                        }
+                    }
+                }
+                v.decorative()
+                aloud(mut v, "told", row_words(e, h, r, rows, columns, lead, first_column, row_names[r]))
+            }
+        }
+        if h.words != "" { v.describe(0u8, h.words) }
+    }
+}
+
+/// The cell under a finger sliding over the map.
+priv fn cell_at<Msg>(mut v: ui.View<Msg>, h: sui.Heat, left: f32, across_one: f32, down_one: f32, top: f32, columns: u64, rows: u64, first_column: u64, lead: u64) -> Option<u64> {
+    let held = v.kept("on", 1)
+    let now = held[0] - 1.0
+    if v.pan(.Sideways) is .Some(ev) {
+        if ev.kind is .End | .Cancel { now = -1.0 } else {
+            let (x, y) = (ev.x - ev.rect.x - left, ev.y - ev.rect.y - top)
+            if x >= 0.0 && y >= 0.0 {
+                let (c, r) = ((x / across_one).to_u64(), (y / down_one).to_u64())
+                if c < columns && r < rows {
+                    let k = c + first_column
+                    let i = if h.first is .Some(_) { k * 7 + r } else { r * std.num.max<u64>(h.columns.len(), 1) + k }
+                    if i >= lead && i - lead < h.values.len() {
+                        if (i - lead).to_f32() != now { v.feel(.Tick) }
+                        now = (i - lead).to_f32()
+                    }
+                }
+            }
+        }
+    }
+    held[0] = now + 1.0
+    v.keep("on", move held)
+    if now < 0.0 || now.to_u64() >= h.values.len() { .None } else { .Some(now.to_u64()) }
+}
+
+/// What a row says to a screen reader: its name and each column's number. A calendar's row is a day of the week.
+priv fn row_words(e: Env, h: sui.Heat, r: u64, rows: u64, columns: u64, lead: u64, first_column: u64, name: str) -> str {
+    let calendar = h.first is .Some(_)
+    let out = if calendar { e.weekday_name((r + e.first_weekday()) % rows, false) } else { name.clone() }
+    for k in first_column..columns {
+        let i = if calendar { k * 7 + r } else { r * columns + k }
+        if i < lead || i - lead >= h.values.len() || (calendar && !(h.values[i - lead] > 0.0)) { continue }
+        let value = h.values[i - lead]
+        let about = if h.first is .Some(d) {
+            let date = std.time.civil_from_days(d + (i - lead).to_i64())
+            "${e.month_name(date.month.to_u64(), true)} ${date.day.to_i64()}"
+        } else if k < h.columns.len() { h.columns[k].clone() } else { "" }
+        out = "${out}, ${about} ${e.amount(value.to_f64(), if std.f32.abs(value - std.f32.round(value)) < 0.05 { 0u64 } else { 1u64 }, "")}"
+    }
+    out
+}

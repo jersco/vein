@@ -1,0 +1,270 @@
+/// `sui.card_grid`: cards in columns that a person lays out.
+namespace testing.card_grid_tests
+
+pub enum Msg { Cards(sui.CardEvent), Open(u64), Menu, Arrange(bool) }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    order: Vec<u64> = [1u64, 2u64, 3u64, 4u64, 5u64]
+    arranging: bool = false
+    opened: u64 = 0
+    menu: bool = false
+    events: u64 = 0
+}
+
+fn name(id: u64) -> str {
+    match id { 1 => "Energy", 2 => "Protein", 3 => "Water", 4 => "Steps", 5 => "Sleep", _ => "Card $id" }
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        sui.form(mut v, e, "page") { mut v =>
+            let cards: Vec<sui.Card> = [sui.Card { id, wide: id == 1, label: name(id) } for id in s.order]
+            sui.card_grid(mut v, e, "home", sui.CardGrid { cards, arranging: s.arranging }, { x => .Cards(x) }) { mut v, at =>
+                if at.id == 3 {
+                    sui.context_menu(mut v, e, "hold", [sui.RowAction { words: "Fill it", msg: .Menu }]) { mut v =>
+                        sui.text(mut v, e, "name", name(at.id), .Headline, .Primary)
+                        sui.text(mut v, e, "more", "Today", .Body, .Secondary)
+                    }
+                } else {
+                    sui.text(mut v, e, "name", name(at.id), .Headline, .Primary)
+                    sui.text(mut v, e, "more", "Today", .Body, .Secondary)
+                    if at.id == 2 { sui.button(mut v, e, "go", "Open protein", sui.ButtonSpec {}, .Open(at.id)) }
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Cards(.Move(from, to)) => { sui.move_item(mut s.order, from, to); s.events += 1 }
+            .Cards(.Remove(i)) => { try { let _ = s.order.remove(i)? } catch { NotFound {} => () }; s.events += 1 }
+            .Cards(.Resize(_)) => ()
+            .Open(id) => s.opened = id
+            .Menu => s.menu = true
+            .Arrange(on) => s.arranging = on
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+fn shown(mut p: testing.Phone<Msg>, mut app: App) {
+    app.system = p.system
+    p.show(mut app)
+    let _ = p.settle(mut app)
+}
+
+fn order_is(s: App, want: [u64]) -> bool {
+    if s.order.len() != want.len() { return false }
+    for i in 0..want.len() { if s.order[i] != want[i] { return false } }
+    true
+}
+
+fn order_words(s: App) -> str {
+    let out = ""
+    for id in s.order { out = "$out $id" }
+    out
+}
+
+test "halves stand side by side, a wide card takes the row, and a lone half stretches unless the page is arranged" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    shown(mut p, mut app)
+    let energy = p.rect("Energy")
+    let protein = p.rect("Protein")
+    let water = p.rect("Water")
+    let sleep = p.rect("Sleep")
+    assert p.check(protein.y > energy.y && std.f32.abs(protein.y - water.y) < 1.0 && water.x > protein.x + 100.0, "two halves: ${protein.x} ${water.x}")
+    assert p.check(std.f32.abs(energy.x - protein.x) < 1.0, "in line")
+    let lone = p.rect("Move up Sleep")
+    assert p.check(sleep.y > water.y, "after them")
+    p.picture(mut app, "cards")
+    app.arranging = true
+    shown(mut p, mut app)
+    p.picture(mut app, "cards arranged")
+    assert p.check(p.sees("Remove Protein"), "a key to take it away")
+    let _ = lone
+}
+
+test "a held card goes with the finger, the others make room, and one message says where it went" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { arranging: true }
+    shown(mut p, mut app)
+    let from = p.rect("Protein")
+    let water = p.rect("Water")
+    let steps = p.rect("Steps")
+    let (x, y) = (from.x + 30.0, from.y + from.h / 2.0)
+    p.finger_down(mut app, x, y)
+    p.wait(mut app, 1.0)
+    p.move_to(mut app, x + 12.0, y + 6.0, 0.2)
+    let before = p.work()
+    p.move_to(mut app, x + 20.0, y + 12.0, 0.3)
+    assert p.equals(p.work().since(before).draws(), 0u64, "draws within its place")
+    let now = p.rect("Protein")
+    assert p.check(std.f32.abs(now.x - from.x - 20.0) < 5.0 && std.f32.abs(now.y - from.y - 12.0) < 5.0, "under the finger: ${now.x - from.x}, ${now.y - from.y}")
+    // Down to where Steps is.
+    p.move_to(mut app, x + steps.x - from.x, y + steps.y - from.y, 0.5)
+    p.wait(mut app, 1.0)
+    p.picture(mut app, "cards held")
+    let moved = p.rect("Water")
+    assert p.check(std.f32.abs(moved.x - from.x) < 2.0, "Water made room: ${moved.x} was ${water.x}")
+    p.lift(mut app)
+    p.wait(mut app, 1.5)
+    assert p.check(app.events == 1u64, "told once: ${app.events}")
+    assert p.check(order_is(app, [1u64, 3u64, 4u64, 2u64, 5u64]), "order: ${order_words(app)}")
+    p.settle(mut app)
+    // Second row now, beside Sleep: the first one, without Protein's button, is the lower of the two.
+    let (now_at, beside) = (p.rect("Protein"), p.rect("Sleep"))
+    assert p.check(std.f32.abs(now_at.x - from.x) < 2.0 && std.f32.abs(now_at.y - beside.y) < 2.0 && now_at.y > p.rect("Water").y + 40.0, "in its new place: ${now_at.x}, ${now_at.y} beside ${beside.y}")
+}
+
+test "what is on a card is touched, except while the page is arranged" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    shown(mut p, mut app)
+    p.tap(mut app, "Open protein")
+    assert p.check(app.opened == 2u64, "opened")
+    app.opened = 0
+    app.arranging = true
+    shown(mut p, mut app)
+    let at = p.rect("Open protein")
+    p.finger_down(mut app, at.x + at.w / 2.0, at.y + at.h / 2.0)
+    p.lift(mut app)
+    p.settle(mut app)
+    assert p.check(app.opened == 0u64, "not opened: ${app.opened}")
+}
+
+test "a key takes a card away, and VoiceOver moves one with the place it goes to" {
+    let p = testing.phone<Msg>()
+    let app = App { arranging: true }
+    shown(mut p, mut app)
+    p.tap(mut app, "Remove Water")
+    p.settle(mut app)
+    assert p.check(order_is(app, [1u64, 2u64, 4u64, 5u64]), "order: ${order_words(app)}")
+    assert p.check(p.gone("Water"), "gone")
+    p.tap(mut app, testing.By { exact: "Move up Steps", spoken: true })
+    p.settle(mut app)
+    assert p.check(order_is(app, [1u64, 4u64, 2u64, 5u64]), "order: ${order_words(app)}")
+    app.arranging = false
+    shown(mut p, mut app)
+    p.tap(mut app, testing.By { exact: "Move down Steps", spoken: true })
+    p.settle(mut app)
+    assert p.check(order_is(app, [1u64, 2u64, 4u64, 5u64]), "order: ${order_words(app)}")
+}
+
+test "a hold lifts a card when the page is not arranged, and one with a menu of its own keeps its menu" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App {}
+    shown(mut p, mut app)
+    let steps = p.rect("Steps")
+    let sleep = p.rect("Sleep")
+    let (x, y) = (steps.x + 40.0, steps.y + 10.0)
+    p.finger_down(mut app, x, y)
+    p.wait(mut app, 1.0)
+    p.move_to(mut app, x + sleep.x - steps.x, y + sleep.y - steps.y, 0.5)
+    p.wait(mut app, 0.5)
+    assert p.check(!p.sees("Remove Steps"), "no keys")
+    p.lift(mut app)
+    p.settle(mut app)
+    assert p.check(order_is(app, [1u64, 2u64, 3u64, 5u64, 4u64]), "order: ${order_words(app)}")
+    p.hold(mut app, "Water")
+    p.settle(mut app)
+    assert p.check(p.sees("Fill it"), "its menu")
+    p.tap(mut app, "Fill it")
+    assert p.check(app.menu, "chosen")
+}
+
+test "a card held at the foot of the screen scrolls the page to the places below" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { order: [i for i in 1u64..25u64] }
+    shown(mut p, mut app)
+    let from = p.rect("Protein")
+    let at = p.rect("Card 8").y
+    p.finger_down(mut app, from.x + 30.0, from.y + 10.0)
+    p.wait(mut app, 1.0)
+    p.move_to(mut app, from.x + 30.0, 790.0, 0.5)
+    p.wait(mut app, 3.0)
+    assert p.check(p.rect("Card 8").y < at - 300.0, "scrolled: ${p.rect("Card 8").y - at}")
+    let held = p.rect("Protein")
+    assert p.check(std.f32.abs(held.y + 10.0 - 790.0) < 30.0, "still under the finger: ${held.y}")
+    p.lift(mut app)
+    p.settle(mut app)
+    let at_end = 0u64
+    for i in 0..app.order.len() { if app.order[i] == 2u64 { at_end = i } }
+    assert p.check(at_end > 8u64, "went far down: $at_end")
+}
+
+test "a lone stretched half takes its own width under the finger" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { order: [1u64, 2u64, 3u64, 4u64] }
+    shown(mut p, mut app)
+    let steps = p.rect("Steps")
+    assert p.check(steps.w > 300.0, "stretched across: ${steps.w}")
+    p.finger_down(mut app, 300.0, steps.y + 10.0)
+    p.wait(mut app, 1.0)
+    p.move_to(mut app, 306.0, steps.y + 16.0, 0.2)
+    p.wait(mut app, 1.0)
+    let now = p.rect("Steps")
+    assert p.check(now.w < 200.0 && now.x < 300.0 && now.x + now.w > 270.0, "under the finger: ${now.x} ${now.w}")
+    p.lift(mut app)
+    p.settle(mut app)
+    assert p.check(order_is(app, [1u64, 2u64, 3u64, 4u64]) && p.rect("Steps").w > 300.0, "stretched again: ${order_words(app)}, ${p.rect("Steps").w}")
+}
+
+test "a wide window holds more columns, and a wide card takes two of them" {
+    let p = testing.phone_of<Msg>(844, 390)
+    let app = App {}
+    shown(mut p, mut app)
+    let (energy, protein, water, steps) = (p.rect("Energy"), p.rect("Protein"), p.rect("Water"), p.rect("Steps"))
+    assert p.check(std.f32.abs(energy.y - water.y) < 1.0 && std.f32.abs(protein.y - water.y) < 1.0 && steps.y > protein.y + 40.0, "four columns: ${energy.y} ${protein.y} ${water.y} ${steps.y}")
+    assert p.check(protein.x > energy.x + 300.0, "two for the wide one: ${protein.x}")
+}
+
+// The example of docs/components.md, "Cards a person lays out": it has to stay one that compiles.
+
+pub enum Told { Cards(sui.CardEvent) }
+
+pub fn home(mut v: ui.View<Told>, e: sui.Env, order: Vec<u64>, half: bool, arranging: bool) {
+    let cards: Vec<sui.Card> = [sui.Card { id, wide: id == 0 && !half, label: card_name(id), resizes: id == 0 } for id in order]
+    sui.card_grid(mut v, e, "home", sui.CardGrid { cards, arranging }, { x => .Cards(x) }) { mut v, at =>
+        sui.text(mut v, e, "name", card_name(at.id), .Headline, .Primary)
+    }
+}
+
+pub fn card_name(id: u64) -> str { match id { 0 => "Energy", 1 => "Protein", _ => "Water" } }
+
+pub fn moved(mut order: Vec<u64>, mut half: bool, x: sui.CardEvent) {
+    match x {
+        .Move(from, to) => sui.move_item(mut order, from, to)
+        .Remove(i) => { try { let _ = order.remove(i)? } catch { NotFound {} => () } }
+        .Resize(i) => if order[i] == 0 { half = !half }
+    }
+}
+
+pub struct Docs {
+    system: sui.System = sui.System {}
+    order: Vec<u64> = [0u64, 1u64, 2u64]
+    half: bool = false
+}
+
+impl ui.App<Told> for Docs {
+    fn draw(s: Self, mut v: ui.View<Told>) {
+        let e = s.system.env(sui.Theme {})
+        sui.form(mut v, e, "form") { mut v => home(mut v, e, s.order.clone(), s.half, true) }
+    }
+    fn on(mut s: Self, msg: Told, mut _cmds: ui.Cmds<Told>) { match msg { .Cards(x) => moved(mut s.order, mut s.half, x) } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Told>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "the example of the docs compiles and works" {
+    let p = testing.phone<Told>()
+    let app = Docs { system: p.system }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    p.tap(mut app, "Remove Protein")
+    assert p.check(app.order.len() == 2u64, "one less")
+}

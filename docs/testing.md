@@ -1,0 +1,374 @@
+# Testing
+
+A test uses your app the way a person does. It runs without a screen or a simulator, in milliseconds, and time passes
+only when the test says so. `vein test` runs every `*_tests.blood` file of the app. A file that ends in
+`_slow_tests.blood`, such as a benchmark that a busy computer fails, runs only with `vein test --slow`.
+
+```blood
+namespace tasks.app_tests
+
+priv fn start() -> (testing.Phone<tasks.Msg>, tasks.App) {
+    let p = testing.phone<tasks.Msg>()
+    let app = tasks.App { system: p.system }
+    (p, app)
+}
+
+test "a task can be added and checked off" {
+    let (p, app) = start()
+    assert p.tap(mut app, "New task")
+    p.write(mut app, "Buy milk")
+    assert p.tap(mut app, "Add")
+    assert p.tap(mut app, "Buy milk")
+    assert p.equals(app.done_count(), 1u64, "tasks done")
+}
+```
+
+The phone is 402 by 874 points. `testing.phone_of(375, 667)` makes another, `p.dark()`, `p.text_size(1.35)`, `p.less_motion()` and
+`p.turn(mut app)` change it. `p.keyboard(mut app, true)` brings up the keyboard: the page ends at its top, and the field
+being typed in scrolls above it, as on a phone. It does not come up by itself: `p.typing()` says that a field has taken it,
+such as after a scroll that should have left every field alone.
+
+The test phone runs the same app loop as a real phone (`pkg/app_loop`), so what happens between a tap and the frame is what
+ships. Only the window, the measuring of text and the phone's own functions are the test's.
+
+Words in Inter, the font `vein new` gives an app, take the room they take on a phone, so a button whose words do not fit
+in a test does not fit on the screen either. An app with more fonts in app.json says which, all of them in their order,
+before the app is made:
+
+```blood
+let p = testing.phone<tasks.Msg>()
+p.fonts(["Space Grotesk", "Inter"])
+let app = tasks.App { system: p.system }
+```
+
+Only Inter is measured as itself; other families take the room of the system font. `p.fonts([])` is an app without Inter.
+
+`fn system_event` in `impl ui.App` lets the test phone tell your app what a real one does, and `fn reply` brings it
+faked answers: `let r = native.Reply.read(id, bytes); s.heard(mut r)`. The templates
+have what they need.
+
+## Running them
+
+```
+vein test                  every test of the app
+vein test -k "water"       only tests with these words in their name
+vein test --watch          again after every change, only what the change can affect
+vein test --junit out.xml  also as JUnit XML, for CI
+vein test --report         also a page, .vein/report/index.html
+vein test --on web         taps and checks in a real browser
+vein test --part 2/3       the second of three equal parts, for several machines at once
+```
+
+A second run only repeats the tests that the change since the last one can affect; the others are counted as
+"unchanged". A test that failed always runs again.
+
+The output of a failed test starts with a `step:` line for each thing the test did. When one of the phone's own checks
+fails (`p.tap` found nothing, `p.sees`, `p.equals`, `p.accessible`), the report also shows the screen before each of
+the last six actions, with a mark where the finger went, and the screen at the failure. A plain `assert` or a crash has
+the lines alone, so prefer `p.equals(got, want, "what")` to `assert got == want`. The pictures need Node and
+Playwright, as `--pictures` does.
+
+## Every screen, from any state
+
+Screens that were written against sample data break on a new account with nothing in it. A walk starts the app in a
+state you make and goes through it as someone exploring would:
+
+```blood
+test "every screen with nothing in it" {
+    let w = testing.walk<tasks.App, tasks.Msg>("empty", { system => tasks.App { system: system.clone() } })
+    assert w.screens.len() > 0
+}
+
+test "every screen with a lot in it" {
+    let w = testing.walk<tasks.App, tasks.Msg>("a lot", { system =>
+        let many: Vec<tasks.Task> = []
+        for i in 0..200u64 { many.push(tasks.Task { id: i, text: "Task $i with rather more words than fit on a line" }) }
+        tasks.App { system: system.clone(), kept: tasks.Kept { tasks: many } }
+    })
+    assert w.screens.len() > 0
+}
+```
+
+It taps everything that can be tapped, then everything on each new screen it reaches, three taps deep, and scrolls
+every screen to its end. A crash anywhere fails the test, and the last `walk:` line of the output says which taps led
+there. "Empty", "one of each" and "a lot" are three such tests that differ in the state they give the app. With
+`vein test --pictures` every screen the walk finds is drawn, named after the walk and the taps.
+
+`w.screens` lists the taps that reach each screen, so a test can also say that a screen is reachable:
+`assert w.screens.contains("Settings")`. The last two arguments, `deep` and `most`, set how many taps deep it goes (3)
+and how many ways it tries (150). It does not type, drag or swipe.
+
+## Every phone at once
+
+```blood
+test "a task can be added on every phone" {
+    testing.everywhere<tasks.Msg> { mut p =>
+        let app = tasks.App { system: p.system }
+        assert p.tap(mut app, "New task")
+        p.write(mut app, "Buy milk")
+        assert p.tap(mut app, "Add")
+        assert p.scroll_to(mut app, "Buy milk")
+    }
+}
+```
+
+The steps run on a phone in light and in dark mode, a small phone, a small phone with large text and a tablet in dark
+mode. A failure starts with the name of the one it was on. `testing.looks()` lists them, and
+`testing.phone_as<Msg>(testing.Look { name: "narrow", wide: 320 })` makes one of your own. Right to left is not among
+them, because `ui` cannot lay out that way yet. `p.safe_area(0, 0)` takes away the status bar and the home indicator,
+as in a browser.
+
+## When something is wrong
+
+An action or a check that fails answers `false` and says why in the test's output: what it looked for, what came
+closest, and the screen as a tree. The `assert` then names the line. Write one step to a line, and compare values with
+`p.equals`, which says both of them:
+
+```blood
+test "a failure explains itself" {
+    let (p, app) = start()
+    p.show(mut app)
+    assert p.sees("Nothing yet")
+    assert p.equals(app.kept.tasks.len(), 0u64, "tasks at the start")
+    assert p.check(!app.dirty, "nothing to save yet")
+}
+```
+
+`dbg(p.screen())` prints the screen while you write a test.
+
+## Finding things
+
+A thing is named by what VoiceOver says for it. Where a name is not enough:
+
+| | |
+|---|---|
+| `testing.containing("milk")` | part of the words, in small or capital letters |
+| `testing.button("Add")`, `switch`, `heading`, `role(.TextField)` | by what it is |
+| `testing.words("Delete").inside("Tasks")` | within a card, or the section or row with that title |
+| `testing.words("Edit").near("Goal")` | the closest one |
+| `testing.containing("Item").below("Items")` | the first one under |
+| `testing.words("Edit").nth(1)` | the second from the top |
+
+When several things fit, the one in front is meant. `p.sees`, `p.gone`, `p.chosen`, `p.disabled`, `p.value`, `p.rect`
+and `p.find_all` look without touching. Use `p.gone` rather than `!p.sees`.
+
+What a screen reader is told without being asked (`v.announce`, a toast) is counted by `p.heard("Saved")`.
+
+## Hands
+
+```blood
+test "a hand can do more than tap" {
+    let (p, app) = start()
+    assert p.tap(mut app, "New task")
+    p.write(mut app, "Buy milk")
+    p.enter(mut app)
+    assert p.drag_by(mut app, "Daily goal", 120.0, 0.0)
+    assert p.check(app.kept.goal > 3.0, "the goal slid up")
+    assert p.hold(mut app, "Buy milk")
+    p.fling(mut app, .Up)
+    assert p.scroll_to(mut app, "Buy milk")
+}
+```
+
+`tap`, `double_tap`, `hold`, `swipe(mut app, on, .Left)`, `swipe_across` (the full width), `fling`, `drag(from, to)`,
+`hold_and_drag(from, to)` (to move a row), `drag_by`, `scroll`, `scroll_to`, `write`, `enter`, `key("cmd+n")`,
+`more` and `less` (a slider or a wheel by one, as with VoiceOver or the arrow keys: `p.more(mut app, "hour")`),
+`activate` (what VoiceOver's double tap does) and `back` (Android's gesture, and the swipe from the left edge).
+
+`write` replaces all of a field's words. To type where the caret is, `insert(mut app, "@")`; `caret(mut app, 4)` puts it
+after four bytes of the words, as a tap between two letters does.
+
+To stop halfway, put the finger down yourself: `p.touch(mut app, "Row")`, `p.move_by(mut app, -60.0, 0.0)`,
+`p.rest(mut app, 0.5)`, then `p.lift(mut app)`, or `p.lose_touch(mut app)` as when a call comes in.
+
+Vein has one finger: there is no pinch or rotate to test yet.
+
+## Accessibility
+
+```blood
+test "everyone can use the first screen, on every phone" {
+    testing.everywhere<tasks.Msg> { mut p =>
+        let app = tasks.App { system: p.system }
+        p.smallest_target(28.0)
+        assert p.accessible(mut app)
+    }
+}
+```
+
+`p.accessible(mut app)` looks at the screen as it is and says every one of these:
+
+- something that can be tapped and has no name for VoiceOver,
+- a target under 44 points wide or high,
+- words that do not fit: they end in "…", are cut away, or a word or a number is broken in two,
+- something painted outside its card or off the side of the screen, and words that lie on other words,
+- a canvas that leaves shapes out because it is full,
+- words that are hard to read: under 3 in contrast with what is behind them.
+
+`p.accessible(mut app, ["Terms of use"])` excuses what has those words. `p.smallest_target(28.0)` and
+`p.least_contrast(4.5)` change the limits. Apple asks for 44 points, and its own small buttons, steppers and pickers
+are about 34, which `sui`'s are too: 28 is the least it allows. `p.problems(mut app)` gives the list instead of saying it.
+
+It looks at what is on the screen, so scroll and ask again for the rest. What lies on a gradient or a picture
+is not judged for contrast. Words are measured as the phone lays them out.
+
+## Nothing out of its place
+
+A page that looks right on your phone can still break a number in two on a smaller one. One call walks it for you:
+
+```blood
+test "the log fits every phone" {
+    let p = testing.phone<tasks.Msg>()
+    let app = tasks.App { system: p.system }
+    assert p.fits(mut app)
+}
+```
+
+`p.fits(mut app)` scrolls the page from top to bottom on screens 320, 375, 402 and 440 points wide, with the usual text
+and the larger one, and twice more in long words (`testing.LONG`), and says what is cut off, broken, sticking out of
+its card or lying on other words, with the screen it was first seen on. `p.fits(mut app, ["words"])` excuses what has
+those words, and `p.misfits(mut app)` gives the list. Give it the hard data: long names, big numbers, years of history.
+
+The layout keeps most of this from happening: a row narrows no child under its widest word while another can give
+way, a height in points around text is the least height, a width in points is held to its column, and a card with a
+ground cuts off what still sticks out. `bleed: true` in a style lets a box or a canvas paint outside.
+
+## Pictures
+
+```blood
+test "what the first screen looks like" {
+    testing.everywhere<tasks.Msg> { mut p =>
+        let app = tasks.App { system: p.system }
+        p.picture(mut app, "tasks")
+    }
+}
+```
+
+`p.picture(mut app, "tasks")` takes the screen as it is, under that name (with `everywhere`, the phone's name is
+added). `vein test` only checks that it can be drawn. `vein test --pictures` draws each one and compares it with the
+saved one in the package's `pictures` folder:
+
+- a picture that looks the same passes,
+- one that changed fails, with a picture in `.vein/pictures` that shows before, after and the changed pixels,
+- a new one fails until it is saved.
+
+`vein test --update` saves what the screens look like now. Look at them before you keep them, and keep the folder in
+git, so that a change of a screen shows in a review.
+
+The drawing is done by the web build's renderer in a browser without a window, so it needs Node and Playwright
+(`npm i -g playwright && npx playwright install chromium`) and says so when they are missing. No simulator is started.
+The same computer draws the same pixels each time. Another system has other fonts, so compare on one kind of machine:
+the one your CI uses. Icons are the web's drawings, not Apple's. A picture from the app's own `assets` folder is in the
+picture, fitted as on a phone; one that the app downloads shows its placeholder.
+
+## In a real browser
+
+The phone without a screen is fast because nothing on it is real. `vein test --on web` runs a test against the
+built web app in a browser without a window: the same taps, typing and swipes, sent as touches, and the same `p.sees`
+and `p.gone`. A test asks for it where its app is as it is when launched:
+
+```
+test "a task can be added" {
+    let p = testing.phone<tasks.Msg>()
+    let app = tasks.App { system: p.system }
+    p.replayable()
+    assert p.tap(mut app, "New task")
+    p.write(mut app, "Buy milk")
+    assert p.tap(mut app, "Add") && p.sees("Buy milk")
+}
+```
+
+It finds things by what a screen reader hears, waits for them, waits for the page to stop moving, and scrolls to them.
+A failure says what was on the screen and keeps a picture of it in `.vein/web-tests/`.
+
+The browser starts the app from nothing, with no network. So a test that sets up state in code, or fakes what a server
+says, cannot be played there. Files without a `p.replayable()` are left out of such a run, so run `vein test` too. Of the checks, only `p.sees` and `p.gone` with words travel: `assert` on your own values
+stays on the test phone. `p.open_address` and `p.browser_back` travel too. It needs Node and Playwright, like pictures.
+
+## Time
+
+Animations end at once, until a test asks to see them:
+
+```blood
+test "the new task slides in smoothly" {
+    let (p, app) = start()
+    p.animations()
+    assert p.tap(mut app, "New task")
+    p.write(mut app, "Buy milk")
+    assert p.tap(mut app, "Add")
+    assert p.settle(mut app)
+    p.wait(mut app, 1.0)
+    assert p.check(!p.moving(), "nothing moves on its own")
+}
+```
+
+`p.wait(mut app, 0.2)` lets 0.2 seconds pass, frame by frame at 120 a second. `p.settle` waits until nothing moves.
+`p.wait_for(mut app, "Saved")` and `p.wait_until_gone` wait for what comes later. A tap on something that is still
+on its way waits for it, as a person does.
+
+To check how something moves, record it right after what starts it. This one is for the Tabs template:
+
+```blood
+namespace tabs.app_tests
+
+test "the sheet comes up smoothly" {
+    let p = testing.phone<tabs.Msg>()
+    let app = tabs.App { system: p.system }
+    p.animations()
+    assert p.tap(mut app, "New note")
+    let way = p.watch(mut app, "New Note")
+    assert p.check(way.smooth(), "no jump and nothing past its end")
+}
+```
+
+A `testing.Movement` holds where the thing was on every frame: `frames`, `distance()`, `steps()`, `overshoot()`
+(how far it went past where it ended) and `smooth(1.0)`.
+
+To check the whole screen, film it. `p.roll` starts, `p.cut` gives the `testing.Film`, and the film says what a person
+would see go wrong. Interrupt what moves, at a few points on its way, as a person does:
+
+```blood
+p.animations()
+p.roll(mut app)
+assert p.tap(mut app, "New note")
+for _ in 0..6 { p.frame(mut app) }
+p.tap_at(mut app, 200.0, 30.0)
+assert p.settle(mut app)
+let film = p.cut()
+assert film.smooth()                 // nothing jumped
+assert film.prompt()                 // something moved within 3 frames of the touch
+assert film.quiet(10)                // draw ran for the changes, never to move something
+assert film.stayed("Notes")          // this never shifted by a quarter of a point
+```
+
+The test clock is never late, so a film says nothing about how long a frame takes; `vein measure` on the phone does.
+
+## How long a start takes
+
+`vein measure APP android`, `vein measure APP web` and `vein measure APP phone` (or `sim`) say how long it is from a cold
+start to the first frame with the app in it: the middle of five, with the steps of the last one. On the web it also says
+how much is loaded. Time it on a real phone: an emulator draws on the processor, where building the shaders at the first
+picture takes seconds, and a simulator loads the system's libraries in its own slow way.
+
+## The phone's answers
+
+A call to the device or the network waits until the test answers it. Say the answer before the call, or give it at the
+moment you choose:
+
+```blood
+test "a slow and a failing answer" {
+    let (p, app) = start()
+    p.fake("http.send", testing.offline(), "example.com")
+    p.fake("location.once", testing.place(59.3, 18.1).slowly(2.0))
+    p.show(mut app)
+    assert p.equals(p.asked("http.send"), 0u64, "calls made")
+}
+```
+
+`testing.http(200, "{...}")`, `offline()`, `place(lat, lon)`, `notifications(false)`, `photo(path)`, `picked(paths)`,
+`loud(decibels)`, `spoken(settled, unsure)` and `silent()` for speech, `failure(module, code, words)` and, for any other module, `answer(module, event, args)`. A third argument makes a
+fake fit only calls with that text in them. `p.answer(mut app, "http.send", testing.http(500, ""))` answers a call that is
+waiting, and `p.asked("http.send")` counts the calls. `p.says(mut app, event)` says something that no
+call asked for, and `p.view_says(mut app, "maps.map", event)` speaks for a plugin's view in the screen.
+
+Text editors and password fields are the phone's own views. A test finds them by their hint and types into them, but
+cannot see how they look.

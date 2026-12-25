@@ -1,0 +1,88 @@
+/// NFC tags: reading what is written on one held to the phone, and writing to it. A tag holds records in the NDEF form
+/// that every phone reads: words, a link, or bytes of a kind you name.
+///
+/// ```blood
+/// .Tap => { let _ = nfc.read(mut cmds) }
+/// .Nfc(.Read(tag)) => if tag.records.len() > 0u64 { s.words = tag.records[0].text.clone() }
+/// .Label => { let _ = nfc.write(mut cmds, [nfc.link("https://example.com/box/7")]) }
+/// ```
+namespace nfc
+
+/// What a record is.
+@derive(native.Data)
+pub enum Kind { Text, Link, Data }
+
+/// One of the things a tag holds. `text`, `link` and `data` make them.
+@derive(native.Data)
+pub struct Record {
+    pub kind: Kind
+    /// The type of a `Data` record, such as "application/json". "" for the others.
+    pub mime: str
+    /// The words of a `Text` record, or the address of a `Link` one.
+    pub text: str
+    /// What a `Data` record holds.
+    pub bytes: Vec<u8>
+}
+
+/// A tag that was held to the phone.
+@derive(native.Data)
+pub struct Tag {
+    /// The number it was made with, in hex. "" on an iPhone, which does not say.
+    pub id: str
+    /// None on a blank tag.
+    pub records: Vec<Record>
+    pub writable: bool
+    /// How many bytes its records may take up together. 0 when that is not known.
+    pub room: i64
+}
+
+/// What the phone says.
+@derive(native.Events)
+pub enum Event {
+    /// From `here`: whether this device can reach tags.
+    Here(bool)
+    /// From `read`.
+    Read(Tag)
+    /// From `write`.
+    Written
+    Failed(native.Error)
+}
+
+/// What an app can ask for. The functions below ask in their own words.
+@derive(native.Calls)
+pub enum Call {
+    Here
+    @native.Calls(stays: true)
+    Read { message: str }
+    @native.Calls(stays: true)
+    Write { records: Vec<Record>, message: str }
+}
+
+/// Asks whether this device can reach tags, and answers `Here`. Ask before you show a button for it.
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Here) }
+
+/// Waits for a tag to be held to the phone and answers `Read`, once. An iPhone shows its own sheet with `message` on it;
+/// elsewhere say on your screen that the app is waiting. `native.stop` of the number this returns stops waiting.
+pub fn read<Msg>(mut c: ui.Cmds<Msg>, message: str = "Hold your phone near the tag.") -> u64 {
+    native.send(mut c, Call.Read { message: message.clone() })
+}
+
+/// Waits for a tag like `read`, puts `records` in place of what it held, and answers `Written`.
+pub fn write<Msg>(mut c: ui.Cmds<Msg>, records: Vec<Record>, message: str = "Hold your phone near the tag.") -> u64 {
+    native.send(mut c, Call.Write { records: records.clone(), message: message.clone() })
+}
+
+/// Words, in the phone's language.
+pub fn text(words: str) -> Record { Record { kind: .Text, mime: "", text: words.clone(), bytes: [] } }
+
+/// A web address, or any other link. A phone that is held to the tag without your app open offers to follow it.
+pub fn link(url: str) -> Record { Record { kind: .Link, mime: "", text: url.clone(), bytes: [] } }
+
+/// Bytes of a kind you name with a MIME type, such as "application/json".
+pub fn data(mime: str, bytes: [u8]) -> Record {
+    let all: Vec<u8> = []
+    for b in bytes { all.push(b) }
+    Record { kind: .Data, mime: mime.clone(), text: "", bytes: all }
+}
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

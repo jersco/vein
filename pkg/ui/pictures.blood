@@ -1,0 +1,252 @@
+/// Pictures by name: `View.picture` shows a file, an asset or a web address, and the book here keeps the ones on
+/// screen in the renderer. `draw` stays pure: it only names the picture. A frame that shows one the book does not
+/// have asks the host to load it, and the picture appears in the frame after it arrives.
+namespace ui
+
+/// How a picture meets a box of another shape.
+@derive(Copy, Eq)
+pub enum Fit {
+    /// Covers the box and crops what is left over.
+    Fill
+    /// Shows all of the picture and leaves room at the sides.
+    Contain
+    /// Takes the shape of the box.
+    Stretch
+}
+
+/// Marks an `ImageId` that names a picture. Two bits of fit and 28 bits of name follow.
+const PICTURE: u32 = 1073741824u32
+
+/// The picture `source` in a box `size` points large: a web address, or a path as in the `files` module.
+/// The box is empty until the picture is there, so give it a background or draw something under it.
+/// `live:module` is a picture that moves, such as the camera. The same one can be shown in many places at once.
+pub fn View.picture<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, source: str, fit: ui.Fit) {
+    v.picture_styled(key, size, source, fit, ui.StyleId.none())
+}
+
+/// The shape of the picture `source`, as its size in pixels once the host has loaded it, or `.None` before that: for a
+/// box that is to take the picture's own shape. Only iOS says it so far: on web and Android it stays `.None`, so give
+/// the shape yourself where you know it, and draw with `.Contain`.
+pub fn View.picture_shape<Msg>(v: ui.View<Msg>, source: str) -> Option<ui.Size> {
+    let name = (source.hash() & 0xFFFFFFFu64).to_u32()
+    for i in 0..v.lazies.shapes.len() {
+        let s = v.lazies.shapes[i]
+        if s.name == name { return .Some(ui.Size { w: s.w, h: s.h }) }
+    }
+    .None
+}
+
+/// The box that says it is `tag` (`View.shared`) in this draw, so far: for something that opens out of it, together
+/// with `View.where_is`.
+pub fn View.shared_node<Msg>(v: ui.View<Msg>, tag: str) -> Option<ui.Id> {
+    let wanted = ui.key(tag)
+    for i in 0..v.decl.shares.len() {
+        let s = v.decl.shares[v.decl.shares.len() - 1 - i]
+        if s.tag == wanted { return .Some(v.decl.id[s.node.to_u64()]) }
+    }
+    .None
+}
+
+/// The host loaded a picture into `slot`: the views learn its shape.
+fn Scene.learn_shape<Msg>(mut w: ui.Scene<Msg>, slot: u32) {
+    for i in 0..w.pictures.items.len() {
+        if w.pictures.items[i].slot != slot || !(w.pictures.items[i].w > 0.0) { continue }
+        let shape = ui.engine.PictureShape { name: w.pictures.items[i].name, w: w.pictures.items[i].w, h: w.pictures.items[i].h }
+        // The book that drew last is the one the next draw takes.
+        if w.draft.lazies.draw > w.slab.v.lazies.draw { keep_shape(mut w.draft.lazies.shapes, shape) }
+        else { keep_shape(mut w.slab.v.lazies.shapes, shape) }
+    }
+}
+
+priv fn keep_shape(mut shapes: Vec<ui.engine.PictureShape>, shape: ui.engine.PictureShape) {
+    for i in 0..shapes.len() { if shapes[i].name == shape.name { shapes[i] = shape; return } }
+    shapes.push(shape)
+}
+
+/// Like `View.picture`, attaching `style` upfront.
+pub fn View.picture_styled<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, source: str, fit: ui.Fit, style: ui.StyleId) {
+    let node = put_styled(mut v, key, ui.engine.Kind.Icon, ui.Sizing.Fixed { pt: size.w }, ui.Sizing.Fixed { pt: size.h }, 0.0, Option<u32>.None, source, style)
+    let bits: u32 = match fit { .Fill => 0u32, .Contain => 1u32, .Stretch => 2u32 }
+    let name = (source.hash() & 0xFFFFFFFu64).to_u32()
+    v.decl.images.push(ui.engine.ImageAt { node, image: ui.ImageId { raw: PICTURE | (bits << 28u32) | name } })
+}
+
+namespace ui.engine
+
+@derive(Copy, Eq)
+priv enum Loading { Asked, Ready, Failed }
+
+/// What `View.picture_shape` answers for the picture named `name`.
+@derive(Copy)
+struct PictureShape { name: u32, w: f32, h: f32 }
+
+struct Picture {
+    name: u32
+    source: str
+    state: Loading = .Asked
+    /// The renderer's slot, 1 to 256.
+    slot: u32
+    w: f32 = 0.0
+    h: f32 = 0.0
+    /// The size in points it was asked for. A larger box asks again.
+    want: f32
+    /// The last frame that showed it.
+    seen: u64
+    /// When it arrived, to fade it in.
+    since: u64 = 0
+}
+
+/// The host loads `source` large enough to cover `w` by `h` points into `slot`, or frees `slot` when `source` is empty.
+pub struct PictureCall { pub slot: u32, pub source: str, pub w: f32, pub h: f32 }
+
+/// `live:camera?front` is `live:camera`, whatever comes after.
+priv fn live_name(source: str) -> str {
+    if !source.starts_with("live:") { return "" }
+    try { source.split_once("?")?.before.clone() } catch { NotFound {} => source.clone() }
+}
+
+pub struct PictureBook {
+    items: Vec<ui.engine.Picture> = []
+    pub calls: Vec<ui.engine.PictureCall> = []
+    frame: u64 = 0
+    /// The pixels the renderer holds.
+    held: f32 = 0.0
+    /// A test's: it has no size of a file, so a loaded picture keeps the whole of its box, with how it is to fit
+    /// beside the slot, and does not fade in. The runner that draws the test's pictures fits it.
+    pub unfitted: bool = false
+}
+
+/// About 128 MB of textures. Pictures on screen stay, however large they are.
+priv const HOLD: f32 = 32_000_000.0
+priv const FADE_NS: u64 = 180_000_000
+
+/// Makes room for one more picture and returns its slot, or 0 when every slot is on screen.
+priv fn PictureBook.room(mut b: ui.engine.PictureBook) -> u32 {
+    loop {
+        if b.items.len() < 256 && b.held < HOLD { break }
+        let oldest: Option<u64> = .None
+        for i in 0..b.items.len() {
+            if b.items[i].seen + 1 >= b.frame || b.items[i].state is .Asked { continue }
+            if oldest is .Some(k) && b.items[k].seen <= b.items[i].seen { continue }
+            oldest = .Some(i)
+        }
+        let .Some(k) = oldest else { break }
+        b.held -= b.items[k].w * b.items[k].h
+        let slot = b.items[k].slot
+        b.calls.push(ui.engine.PictureCall { slot, source: "", w: 0.0, h: 0.0 })
+        b.items.retain { p => p.slot != slot }
+    }
+    for slot in 1u32..257u32 {
+        let free = true
+        for p in b.items { if p.slot == slot { free = false } }
+        if free { return slot }
+    }
+    0u32
+}
+
+/// Turns the pictures named in this frame into the renderer's, asks for the missing ones, and says whether one
+/// is still fading in.
+pub fn PictureBook.show(mut b: ui.engine.PictureBook, decl: ui.engine.Decl, mut images: Vec<ui.engine.ImageInst>, now_ns: u64) -> bool {
+    b.frame += 1
+    let fading = false
+    for im in mut images {
+        if (im.image & ui.IMAGE_EXTERNAL) != 0u32 || im.image == 0u32 { continue }
+        if (im.image & ui.PICTURE) == 0u32 {
+            // A frame shown twice holds slots already.
+            for p in mut b.items { if p.slot == im.image { p.seen = b.frame } }
+            continue
+        }
+        let asked = im.image
+        let r = im.rect.to_array()
+        im.image = 0u32
+        let name = asked & 0xFFFFFFFu32
+        let at: Option<u64> = .None
+        for i in 0..b.items.len() { if b.items[i].name == name { at = .Some(i) } }
+        let size = std.num.max<f32>(r[2], r[3])
+        if at is .None {
+            let .Some(source) = source_of(decl, asked) else { continue }
+            let live = live_name(source)
+            // Other options for one that moves: it keeps its slot, and what it shows until the change is there.
+            let same: Option<u64> = .None
+            if live != "" { for i in 0..b.items.len() { if b.items[i].seen < b.frame && live_name(b.items[i].source) == live { same = .Some(i) } } }
+            if same is .Some(i) {
+                b.calls.push(ui.engine.PictureCall { slot: b.items[i].slot, source: source.clone(), w: r[2], h: r[3] })
+                b.items[i].name = name
+                b.items[i].source = source
+                at = .Some(i)
+            }
+        }
+        if at is .None {
+            let .Some(source) = source_of(decl, asked) else { continue }
+            let slot = b.room()
+            if slot == 0u32 { continue }
+            b.calls.push(ui.engine.PictureCall { slot, source: source.clone(), w: r[2], h: r[3] })
+            b.items.push(ui.engine.Picture { name, source, slot, want: size, seen: b.frame })
+            continue
+        }
+        let i = at ?? 0
+        let (state, slot, pw, ph, since) = (b.items[i].state, b.items[i].slot, b.items[i].w, b.items[i].h, b.items[i].since)
+        let back = b.items[i].seen + 1 < b.frame
+        b.items[i].seen = b.frame
+        // One that failed gets another try each time it comes back on screen.
+        let sharper = !b.items[i].source.starts_with("live:")
+        if !(state is .Asked) && ((sharper && size > b.items[i].want * 1.25) || (state is .Failed && back)) {
+            b.items[i].want = size
+            if state is .Failed { b.items[i].state = .Asked }
+            b.calls.push(ui.engine.PictureCall { slot, source: b.items[i].source.clone(), w: r[2], h: r[3] })
+        }
+        if !(pw > 0.0 && ph > 0.0 && r[2] > 0.0 && r[3] > 0.0) { continue }
+        im.image = slot
+        let wide = pw / ph
+        let box = r[2] / r[3]
+        let fit = (asked >> 28u32) & 3u32
+        if b.unfitted { im.image = slot | fit << 28u32; continue }
+        if fit == 0u32 {
+            let (x, y): (f32, f32) = if wide > box { ((1.0 - box / wide) * 0.5, 0.0) } else { (0.0, (1.0 - wide / box) * 0.5) }
+            im.uv = std.simd.f32x4.from_array([x, y, 1.0 - x, 1.0 - y])
+        } else if fit == 1u32 {
+            let (w, h): (f32, f32) = if wide > box { (r[2], r[2] / wide) } else { (r[3] * wide, r[3]) }
+            im.rect = std.simd.f32x4.from_array([r[0] + (r[2] - w) * 0.5, r[1] + (r[3] - h) * 0.5, w, h])
+        }
+        let age = now_ns.saturating_sub(since)
+        if age < FADE_NS {
+            fading = true
+            let k = (age.to_f32() / FADE_NS.to_f32()).to_f16()
+            let t = im.tint.to_array()
+            im.tint = std.simd.f16x4.from_array([t[0] * k, t[1] * k, t[2] * k, t[3] * k])
+        }
+    }
+    // One that moves keeps the camera on, so it ends with the last place that shows it.
+    for p in b.items {
+        if p.seen >= b.frame || !p.source.starts_with("live:") { continue }
+        b.held -= p.w * p.h
+        b.calls.push(ui.engine.PictureCall { slot: p.slot, source: "", w: 0.0, h: 0.0 })
+    }
+    let now = b.frame
+    b.items.retain { p => p.seen >= now || !p.source.starts_with("live:") }
+    fading
+}
+
+priv fn source_of(decl: ui.engine.Decl, image: u32) -> Option<str> {
+    for im in decl.images {
+        if im.image.raw != image { continue }
+        let i = im.node.to_u64()
+        let from = decl.text_at[i].to_u64()
+        return .Some((std.text.from_utf8_slice(decl.bytes[from..from + decl.text_len[i].to_u64()]) ?? "").clone())
+    }
+    .None
+}
+
+/// The host loaded slot `slot`, `w` by `h` pixels, or could not when both are 0.
+pub fn PictureBook.arrived(mut b: ui.engine.PictureBook, slot: u32, w: u32, h: u32, now_ns: u64) {
+    for p in mut b.items {
+        if p.slot != slot { continue }
+        if w == 0u32 || h == 0u32 { if p.w == 0.0 { p.state = .Failed } else { p.state = .Ready }; continue }
+        // A sharper copy takes over without a fade.
+        if p.w == 0.0 { p.since = now_ns }
+        b.held += w.to_f32() * h.to_f32() - p.w * p.h
+        p.w = w.to_f32()
+        p.h = h.to_f32()
+        p.state = .Ready
+    }
+}

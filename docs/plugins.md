@@ -1,0 +1,797 @@
+# Plugins
+
+A plugin is one folder that brings something to any Vein app: a feature of the device, somebody's service, or
+components. This page takes you from nothing to a plugin that others add with one line. You make `confetti`: a call, an
+event, a view, and a library on the iPhone and on Android.
+
+```sh
+vein add camera                             # one of ours
+vein add github.com/you/vein-confetti       # anybody's
+vein new plugin vein-confetti               # your own, with an app to try it in
+```
+
+## In five minutes
+
+What `vein new plugin` makes is a whole plugin: a call, events, a view, a test and an app that shows it. From nothing
+to using it in an app of your own:
+
+```sh
+vein new plugin vein-confetti
+cd vein-confetti && vein test                  # no phone needed
+cd .. && vein new notes "My Notes" && cd notes
+vein add ../vein-confetti                      # prints the lines to paste into app.blood
+vein check && vein test                        # after pasting them
+vein build web                                 # also: vein build android, vein build sim
+```
+
+`vein build sim` needs Xcode and no Apple team: it shows that the Swift compiles. The rest of this page turns the
+plugin into one that throws confetti.
+
+## 1. Make it
+
+```sh
+vein new plugin vein-confetti
+cd vein-confetti
+vein dev           # runs example/ and builds it again as you save
+```
+
+It already works. `vein dev sim`, `vein dev phone`, `vein dev android` and `vein dev web` pick where. `vein test` runs
+the tests with the phone's answers faked, and `vein check` finds mistakes without building.
+
+| File | What it is |
+|---|---|
+| `confetti.blood` | What apps see, in Blood: what they can ask, what they are told, what goes in their screens |
+| `Confetti.swift`, `Confetti.kt`, `confetti.js` | The iPhone and Mac side, Android, the web |
+| `confetti_tests.blood`, `example/` | Tests, and an app that shows the plugin |
+
+Inside an app, the same command makes a folder of that app. `--only-blood` is for components without native code, and
+`--platforms ios,android` for a plugin that is not on the web: there its calls fail with `unavailable`.
+
+## 2. Make it yours
+
+Replace each file with what follows. It is the whole plugin.
+
+`confetti.blood` says it once, in three enums: what an app can ask for, what it is told, and what it can put in a
+screen. `vein` writes the Swift, Kotlin and JavaScript side of them, so a name or a value that does not match is an
+error before the app runs.
+
+<!-- file: confetti.blood -->
+```blood
+/// Confetti: a burst across the screen, and a box that throws its own when tapped.
+namespace confetti
+
+/// What an app can ask for. Each is answered once, with an `Event`.
+@derive(native.Calls)
+pub enum Call {
+    /// Throws `pieces` pieces across the screen.
+    Burst { pieces: i64 }
+}
+
+/// What the plugin tells the app.
+@derive(native.Events)
+pub enum Event {
+    /// This many pieces were thrown.
+    Burst(i64)
+    /// They have all fallen.
+    Settled
+    /// The box was tapped.
+    Tapped
+    /// Why it could not. `code` is "denied", "missing", "cancelled", "unavailable" or "failed".
+    Failed(native.Error)
+}
+
+/// What an app can put in a screen.
+@derive(native.Views)
+pub enum View {
+    /// A box that throws confetti when it is tapped.
+    Cannon { label: str }
+}
+
+/// What the phone said, or nothing when it is not this plugin's.
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }
+```
+
+An app asks with `native.send(mut cmds, confetti.Call.Burst { pieces: 60 })`. If you would rather offer
+`confetti.burst(mut cmds)`, write that function, and put any default in it and not in the enum: then a forgotten field
+does not compile.
+
+`module.json` is only for what the files cannot say: libraries and permissions. `vein` takes `Confetti.swift`,
+`Confetti.kt` and `confetti.js` by their names. A library is a name and a version: `vein` works out what it needs itself
+and writes it all, with checksums, into `vein.lock`. A Swift package's `products` are the names in its `Package.swift`.
+
+<!-- file: module.json -->
+```json
+{
+  "packages": [
+    { "url": "https://github.com/simibac/ConfettiSwiftUI", "from": "2.0.0", "products": ["ConfettiSwiftUI"] }
+  ],
+  "android": {
+    "permissions": ["VIBRATE"],
+    "libraries": ["nl.dionsegijn:konfetti-xml:2.0.4"]
+  }
+}
+```
+
+A permission that asks the person for something also says why, in the words they read:
+`"plist": { "NSCameraUsageDescription": "…" }`. Entitlements go under `"entitlements"`, Apple's frameworks under
+`"frameworks"`. An Android permission that only older phones need says so after its name, `"BLUETOOTH maxSdkVersion=30"`;
+when anything else asks for the same one without a limit, it has none.
+
+`Confetti.swift`: the class is the plugin's name and `Plugin`, with one function for each call and each view. What it
+returns answers the call, `emit` tells the app something it did not ask for, `say` speaks for a view, and `screen` is
+the screen on top. The names `Confetti…` are made from your enums; to read them, open
+`.vein/made/confetti_example/Plugins.swift` after a build.
+
+<!-- file: Confetti.swift -->
+```swift
+import ConfettiSwiftUI
+import SwiftUI
+import UIKit
+
+final class ConfettiPlugin: Plugin, ConfettiCalls, ConfettiViews {
+    func burst(pieces: Int) async throws -> ConfettiEvent {
+        guard let window = screen?.view else { throw Failure(.unavailable, "The app is not on screen.") }
+        let cannon = CannonView(frame: window.bounds)
+        cannon.isUserInteractionEnabled = false
+        window.addSubview(cannon)
+        cannon.fire(pieces)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            cannon.removeFromSuperview()
+            self.emit(ConfettiEvent.settled)
+        }
+        return .burst(pieces)
+    }
+
+    func cannon() -> any ConfettiCannonView { CannonView(frame: .zero) }
+}
+
+private final class Shots: ObservableObject {
+    @Published var count = 0
+    var pieces = 40
+}
+
+private struct Cannon: View {
+    @ObservedObject var shots: Shots
+    var body: some View { Color.clear.confettiCannon(trigger: $shots.count, num: shots.pieces) }
+}
+
+private final class CannonView: NativeView, ConfettiCannonView {
+    private let shots = Shots()
+    private let label = UILabel()
+    private var confetti: UIViewController!
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        confetti = UIHostingController(rootView: Cannon(shots: shots))
+        confetti.view.backgroundColor = .clear
+        confetti.view.isUserInteractionEnabled = false
+        label.textAlignment = .center
+        addSubview(label)
+        addSubview(confetti.view)
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        label.frame = bounds
+        confetti.view.frame = bounds
+    }
+
+    /// Once after it is made, and again whenever the app's values change.
+    func update(label: String) { self.label.text = label }
+
+    func fire(_ pieces: Int) {
+        // SwiftUI sees a change only once its view is on screen.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            self.shots.pieces = pieces
+            self.shots.count += 1
+        }
+    }
+
+    @objc private func tapped() {
+        fire(40)
+        say(ConfettiEvent.tapped)
+    }
+}
+```
+
+`Confetti.kt`: the same, in Kotlin. `activity` is the screen.
+
+<!-- file: Confetti.kt -->
+```kotlin
+package blood
+
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.TextView
+import java.util.concurrent.TimeUnit
+import nl.dionsegijn.konfetti.core.Party
+import nl.dionsegijn.konfetti.core.Position
+import nl.dionsegijn.konfetti.core.emitter.Emitter
+import nl.dionsegijn.konfetti.xml.KonfettiView
+
+private fun party(pieces: Int) = Party(position = Position.Relative(0.5, 0.4), emitter = Emitter(100L, TimeUnit.MILLISECONDS).max(pieces))
+
+class ConfettiPlugin : Plugin(), ConfettiCalls, ConfettiViews {
+    override suspend fun burst(pieces: Long): ConfettiEvent {
+        val confetti = KonfettiView(activity)
+        activity.addContentView(confetti, ViewGroup.LayoutParams(-1, -1))
+        confetti.start(party(pieces.toInt()))
+        context.getSystemService(Vibrator::class.java).vibrate(VibrationEffect.createOneShot(40, VibrationEffect.DEFAULT_AMPLITUDE))
+        confetti.postDelayed({
+            (confetti.parent as? ViewGroup)?.removeView(confetti)
+            emit(ConfettiEvent.Settled)
+        }, 3000)
+        return ConfettiEvent.Burst(pieces)
+    }
+
+    override fun cannon(): ConfettiCannonView = CannonView(this)
+}
+
+private class CannonView(plugin: Plugin) : ConfettiCannonView(plugin) {
+    private val words = TextView(context).apply { gravity = Gravity.CENTER }
+    private val confetti = KonfettiView(context)
+
+    init {
+        addView(words, LayoutParams(-1, -1))
+        addView(confetti, LayoutParams(-1, -1))
+        setOnClickListener {
+            confetti.start(party(40))
+            say(ConfettiEvent.Tapped)
+        }
+    }
+
+    override fun update(label: String) { words.text = label }
+}
+```
+
+`confetti.js`: the web, without a library. An event with one value is `{ burst: 60 }`, one with none is `'settled'`.
+
+<!-- file: confetti.js -->
+```js
+const throwPieces = (pieces) => {
+    for (let i = 0; i < Math.min(pieces, 300); i++) {
+        const bit = document.createElement('i')
+        bit.style.cssText = `position:fixed;left:50%;top:40%;width:8px;height:12px;pointer-events:none;z-index:999;background:hsl(${Math.random() * 360} 90% 60%)`
+        document.body.append(bit)
+        const to = `translate(${(Math.random() - 0.5) * 90}vw, ${Math.random() * 60}vh) rotate(${Math.random() * 720}deg)`
+        bit.animate([{ transform: 'none' }, { transform: to, opacity: 0 }], 1500 + Math.random() * 1000).onfinish = () => bit.remove()
+    }
+}
+
+export default {
+    async burst({ pieces }) {
+        throwPieces(pieces)
+        navigator.vibrate?.(40)
+        setTimeout(() => this.emit('settled'), 3000)
+        return { burst: pieces }
+    },
+
+    views: {
+        cannon({ say }) {
+            const box = document.createElement('button')
+            box.style.cssText = 'width:100%;height:100%;border:0;background:transparent;font:16px system-ui;color:inherit'
+            box.onclick = () => { throwPieces(40); say('tapped') }
+            return { element: box, update({ label }) { box.textContent = label } }
+        },
+    },
+}
+```
+
+`example/app.blood`: how an app uses it. A call goes out from `update`, what the plugin tells comes back through
+`heard`, and the view sends its own.
+
+<!-- file: example/app.blood -->
+```blood
+/// Shows what confetti does. `vein dev` in the folder above runs it.
+namespace confetti_example
+
+pub enum Msg { Throw, Heard(confetti.Event) }
+
+pub struct App {
+    said: str = "Nothing thrown yet"
+    /// Dark mode, text size, the time and more, kept up to date for you.
+    system: sui.System = sui.System {}
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    /// The phone's answers, on a device and in tests.
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> {
+        let r = native.Reply.read(id, bytes)
+        s.heard(mut r)
+    }
+}
+
+/// What the phone said, as a message of the app's.
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if confetti.heard(mut r) is .Some(e) { return .Some(.Heard(e)) }
+    .None
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    sui.navigation(mut v, e, "home", sui.Bar { title: "Confetti" }, { _t => .Throw }) { mut v =>
+        sui.section(mut v, e, "start", "", "Tap the button, or the box below.") { mut v =>
+            sui.labeled_content(mut v, e, "said", "Last", s.said)
+            sui.button(mut v, e, "throw", "Throw confetti", sui.ButtonSpec { style: .Prominent, size: .Large }, .Throw)
+        }
+        native.show(mut v, "cannon", confetti.View.Cannon { label: "Tap me" }, .Fill, .Fixed(160.0), 12.0) { x => .Some(.Heard(x)) }
+    }
+}
+
+pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Throw => { let _ = native.send(mut cmds, confetti.Call.Burst { pieces: 60 }) }
+        .Heard(.Burst(pieces)) => s.said = "$pieces pieces"
+        .Heard(.Settled) => s.said = "All fallen"
+        .Heard(.Tapped) => s.said = "Tapped"
+        .Heard(.Failed(e)) => s.said = e.words.clone()
+    }
+}
+```
+
+## 3. Test it without a phone
+
+`p.fake` says what the phone answers, with the plugin's own events, `p.says` says something by itself, and
+`p.view_says` speaks for a view in the screen. A fake of a call that the plugin does not have fails the test.
+
+<!-- file: confetti_tests.blood -->
+```blood
+namespace confetti.confetti_tests
+
+test "what the phone says is read" {
+    let .Some(.Burst(pieces)) = confetti.heard(mut native.reply(confetti.Event.Burst(60))) else { assert false; return }
+    assert pieces == 60
+    assert confetti.heard(mut native.reply(confetti.Event.Settled)) is .Some(.Settled)
+}
+```
+
+<!-- file: example/app_tests.blood -->
+```blood
+namespace confetti_example.app_tests
+
+test "what the phone answers is shown" {
+    let p = testing.phone<confetti_example.Msg>()
+    let app = confetti_example.App { system: p.system }
+    p.fake("confetti.burst", confetti.Event.Burst(60))
+    assert p.tap(mut app, "Throw confetti") && p.wait_for(mut app, "60 pieces")
+    p.says(mut app, confetti.Event.Settled)
+    assert p.sees("All fallen")
+    assert p.view_says(mut app, "confetti.cannon", confetti.Event.Tapped) && p.sees("Tapped")
+}
+
+test "and what goes wrong" {
+    let p = testing.phone<confetti_example.Msg>()
+    let app = confetti_example.App { system: p.system }
+    p.fake("confetti.burst", confetti.Event.Failed(native.Error { code: "unavailable", words: "Not on this phone." }))
+    assert p.tap(mut app, "Throw confetti") && p.wait_for(mut app, "Not on this phone.")
+}
+```
+
+```sh
+vein test && vein check && vein dev
+```
+
+## 4. Share it
+
+Fill in `LICENSE`, then make a GitHub repository with the topic `vein-plugin`, so that people find it:
+
+```sh
+git init && git add -A && git commit -m "Confetti"
+git tag v0.1.0
+git remote add origin https://github.com/you/vein-confetti && git push -u origin HEAD --tags
+```
+
+The workflow in `.github/` checks and tests every push.
+
+## 5. Use it
+
+In any app:
+
+```sh
+vein add github.com/you/vein-confetti          # the newest version
+vein add github.com/you/vein-confetti@v0.1.0   # or one of your choosing; a folder works too: vein add ../vein-confetti
+vein update                                    # newer versions, and what they newly ask for
+vein remove confetti
+```
+
+`vein add` shows what the plugin brings before it says "Added": native files, permissions, entitlements, background
+modes, libraries and the platforms it has not got. `package.lock` holds the exact commit and checksum, `vein.lock` those
+of the libraries. Keep both with your app: a build takes exactly what they say, or stops and says why, and works
+without a network once it has fetched.
+
+Then use it as `example/app.blood` does: `native.send` in `update`, `confetti.heard(mut r)` in `App.heard`, and
+`native.show` in a screen.
+
+A plugin or a package of components that says words of its own says them with `e.say`, and may bring them in other
+languages in `words/<lang>.json` of its folder. See [other languages](translations.md).
+
+## More: several answers, a moving picture, the background, a permission
+
+A second plugin, `pulse`, with one short example of each. `vein new plugin vein-pulse`, then these files.
+
+| | Where to look |
+|---|---|
+| Several answers to one call | `count`. The call is marked `stays: true` and sends until the app says `native.stop` |
+| Work in the background | `wake` in place of `emit`: `update` runs while the app is away, until it says `native.done` |
+| A permission | `allow`, and what `module.json` says about it |
+| A moving picture | `live`, which Blood draws like any box |
+
+<!-- pulse: pulse.blood -->
+```blood
+/// A clock that ticks, a permission, a moving picture and a word from the background.
+namespace pulse
+
+@derive(native.Calls)
+pub enum Call {
+    /// Ticks every `seconds`, until the app says `native.stop` with the number `native.send` gave it.
+    @native.Calls(stays: true)
+    Count { seconds: f64 }
+    /// Asks the person whether the app may use the camera.
+    Allow
+}
+
+@derive(native.Events)
+pub enum Event {
+    Tick(i64)
+    Allowed(bool)
+    /// The app left the screen. Say `native.done(mut cmds, job)` when you have saved what you must.
+    Left(i64)
+    Failed(native.Error)
+}
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }
+
+/// The moving picture, `size` points large.
+pub fn picture<Msg>(mut v: ui.View<Msg>, key: str, size: f32) { v.picture(key, ui.Size { w: size, h: size }, "live:pulse", .Fill) }
+```
+
+A permission that asks the person says why, in the words they read. Android's is asked for with `ask`.
+
+<!-- pulse: module.json -->
+```json
+{
+  "plist": { "NSCameraUsageDescription": "To show that a plugin can ask." },
+  "android": { "permissions": ["CAMERA"] }
+}
+```
+
+A call that stays gets `answers`, with `send`, `fail`, `onStop` and `end`. A moving picture is a `LivePicture`: `update`
+starts it, `show` puts a frame on screen and `stop` ends it.
+
+<!-- pulse: Pulse.swift -->
+```swift
+import AVFoundation
+import UIKit
+
+final class PulsePlugin: Plugin, PulseCalls {
+    /// Runs once, when the app first asks the plugin for something.
+    override func setup() {
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.wake { job in PulseEvent.left(job) } }
+        }
+    }
+
+    func count(seconds: Double, answers: Answers<PulseEvent>) async throws {
+        let ticking = Task { @MainActor in
+            var ticks = 0
+            while true {
+                try await Task.sleep(for: .seconds(seconds))
+                ticks += 1
+                answers.send(.tick(ticks))
+            }
+        }
+        answers.onStop { ticking.cancel() }
+    }
+
+    func allow() async throws -> PulseEvent { .allowed(await AVCaptureDevice.requestAccess(for: .video)) }
+
+    override func live() -> LivePicture? { Colors() }
+}
+
+private final class Colors: LivePicture {
+    private var painting: Task<Void, Error>?
+
+    override func update(_ options: [String]) {
+        painting?.cancel()
+        painting = Task { @MainActor [weak self] in
+            var step = 0
+            while true {
+                self?.paint(step)
+                step += 1
+                try await Task.sleep(for: .milliseconds(33))
+            }
+        }
+    }
+
+    override func stop() { painting?.cancel() }
+
+    private func paint(_ step: Int) {
+        var made: CVPixelBuffer?
+        let surface = [kCVPixelBufferIOSurfacePropertiesKey: [String: Any]()] as CFDictionary
+        CVPixelBufferCreate(nil, 64, 64, kCVPixelFormatType_32BGRA, surface, &made)
+        guard let frame = made else { return }
+        CVPixelBufferLockBaseAddress(frame, [])
+        memset(CVPixelBufferGetBaseAddress(frame), Int32(step * 4 % 256), CVPixelBufferGetDataSize(frame))
+        CVPixelBufferUnlockBaseAddress(frame, [])
+        show(frame)
+    }
+}
+```
+
+On Android a moving picture is a texture that you draw into, here with a canvas.
+
+<!-- pulse: Pulse.kt -->
+```kotlin
+package blood
+
+import android.Manifest
+import android.graphics.Color
+import android.graphics.SurfaceTexture
+import android.os.Handler
+import android.os.Looper
+import android.view.Surface
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
+
+class PulsePlugin : Plugin(), PulseCalls {
+    private val later = Handler(Looper.getMainLooper())
+    private var front = true
+
+    /** The app came to the front, or left it. */
+    override fun active(on: Boolean) {
+        front = on
+        if (!on) wake { job -> PulseEvent.Left(job.toLong()) }
+    }
+
+    override suspend fun count(seconds: Double, answers: Answers<PulseEvent>) {
+        var ticks = 0L
+        val tick = object : Runnable {
+            override fun run() {
+                answers.send(PulseEvent.Tick(++ticks))
+                later.postDelayed(this, (seconds * 1000).toLong())
+            }
+        }
+        later.postDelayed(tick, (seconds * 1000).toLong())
+        answers.onStop { later.removeCallbacks(tick) }
+    }
+
+    override suspend fun allow(): PulseEvent =
+        PulseEvent.Allowed(suspendCoroutine { c -> ask(Manifest.permission.CAMERA) { c.resume(it) } })
+
+    override fun live(): LivePicture = Colors(later) { front }
+}
+
+private class Colors(private val later: Handler, private val front: () -> Boolean) : LivePicture() {
+    private var texture = 0
+    private var frames: SurfaceTexture? = null
+    private var surface: Surface? = null
+    private var step = 0
+    private val paint = object : Runnable {
+        override fun run() {
+            val to = surface ?: return
+            if (front()) {
+                val canvas = to.lockCanvas(null)
+                canvas.drawColor(Color.HSVToColor(floatArrayOf(step++ * 6f % 360, 0.8f, 1f)))
+                to.unlockCanvasAndPost(canvas)
+            }
+            later.postDelayed(this, 33)
+        }
+    }
+
+    override fun update(options: List<String>) {
+        if (frames != null) return
+        texture = texture()
+        if (texture == 0) return
+        val made = SurfaceTexture(texture)
+        made.setDefaultBufferSize(64, 64)
+        val matrix = FloatArray(16)
+        made.setOnFrameAvailableListener({
+            if (open && front()) {
+                made.updateTexImage()
+                made.getTransformMatrix(matrix)
+                show(texture, matrix, 64, 64)
+            }
+        }, later)
+        frames = made
+        surface = Surface(made)
+        later.post(paint)
+    }
+
+    override fun stop() {
+        later.removeCallbacks(paint)
+        surface?.release()
+        frames?.release()
+        surface = null
+        frames = null
+        if (texture != 0) drop(texture)
+    }
+}
+```
+
+On the web a call that stays gets the same `answers`, and `start` runs once when the app first asks for something.
+
+<!-- pulse: pulse.js -->
+```js
+export default {
+    start() {
+        document.addEventListener('visibilitychange', () => document.hidden && this.emit({ left: 0 }))
+    },
+
+    async count({ seconds }, answers) {
+        let ticks = 0
+        const timer = setInterval(() => answers.send({ tick: ++ticks }), seconds * 1000)
+        answers.onStop(() => clearInterval(timer))
+    },
+
+    async allow() {
+        try {
+            const camera = await navigator.mediaDevices.getUserMedia({ video: true })
+            for (const track of camera.getTracks()) track.stop()
+            return { allowed: true }
+        } catch {
+            return { allowed: false }
+        }
+    },
+
+    live({ show }) {
+        const canvas = Object.assign(document.createElement('canvas'), { width: 64, height: 64 })
+        const paint = canvas.getContext('2d')
+        let timer, step = 0
+        return {
+            update() {
+                clearInterval(timer)
+                timer = setInterval(() => {
+                    paint.fillStyle = `hsl(${step++ * 6} 80% 60%)`
+                    paint.fillRect(0, 0, 64, 64)
+                    show(canvas, 64, 64)
+                }, 33)
+            },
+            stop() { clearInterval(timer) },
+        }
+    },
+}
+```
+
+<!-- pulse: example/app.blood -->
+```blood
+/// Shows what pulse does.
+namespace pulse_example
+
+pub enum Msg { Count, Allow, Heard(pulse.Event) }
+
+pub struct App {
+    ticks: i64 = 0
+    camera: str = "Not asked yet"
+    system: sui.System = sui.System {}
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> {
+        let r = native.Reply.read(id, bytes)
+        s.heard(mut r)
+    }
+}
+
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if pulse.heard(mut r) is .Some(e) { return .Some(.Heard(e)) }
+    .None
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    sui.navigation(mut v, e, "home", sui.Bar { title: "Pulse" }, { _t => .Count }) { mut v =>
+        sui.section(mut v, e, "start", "", "") { mut v =>
+            sui.labeled_content(mut v, e, "ticks", "Ticks", "${s.ticks} so far")
+            sui.labeled_content(mut v, e, "camera", "Camera", s.camera)
+            sui.button(mut v, e, "count", "Start counting", sui.ButtonSpec { style: .Prominent, size: .Large }, .Count)
+            sui.button(mut v, e, "allow", "Ask for the camera", sui.ButtonSpec { size: .Large }, .Allow)
+        }
+        pulse.picture(mut v, "picture", 160.0)
+    }
+}
+
+pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Count => { let _ = native.send(mut cmds, pulse.Call.Count { seconds: 1.0 }) }
+        .Allow => { let _ = native.send(mut cmds, pulse.Call.Allow) }
+        .Heard(.Tick(ticks)) => s.ticks = ticks
+        .Heard(.Allowed(yes)) => s.camera = if yes { "Allowed" } else { "Refused" }
+        .Heard(.Left(job)) => native.done(mut cmds, job.to_u64())
+        .Heard(.Failed(error)) => s.camera = error.words.clone()
+    }
+}
+```
+
+<!-- pulse: pulse_tests.blood -->
+```blood
+namespace pulse.pulse_tests
+
+test "what the phone says is read" {
+    assert pulse.heard(mut native.reply(pulse.Event.Tick(3))) is .Some(.Tick(3))
+}
+```
+
+`p.says` also stands for the answers of a call that stays.
+
+<!-- pulse: example/app_tests.blood -->
+```blood
+namespace pulse_example.app_tests
+
+test "several answers, a permission and a word from the background" {
+    let p = testing.phone<pulse_example.Msg>()
+    let app = pulse_example.App { system: p.system }
+    p.fake("pulse.allow", pulse.Event.Allowed(true))
+    assert p.tap(mut app, "Ask for the camera") && p.wait_for(mut app, "Allowed")
+    assert p.tap(mut app, "Start counting")
+    p.says(mut app, pulse.Event.Tick(1))
+    p.says(mut app, pulse.Event.Tick(2))
+    assert p.sees("2 so far")
+    p.says(mut app, pulse.Event.Left(7))
+    assert p.asked("native.done") == 1
+}
+```
+
+## Privacy
+
+Apple wants every app to say why it uses a few APIs that could be used to tell one phone from another, what it collects,
+and whether it tracks, in a file called `PrivacyInfo.xcprivacy`. App Store Connect refuses an upload that leaves out a
+reason. `vein` writes that file at every build for an iPhone or a Mac, from what Vein's own host says, what each plugin
+the app uses says in its `module.json`, and what the app says in `app.json`. A plugin says it under `"privacy"`:
+
+```json
+{ "privacy": { "UserDefaults": ["CA92.1"] } }
+```
+
+| Kind | What in your Swift asks for it | The reasons an app usually has |
+|---|---|---|
+| `UserDefaults` | `UserDefaults`, `@AppStorage` | `CA92.1`: only your app reads what it writes. `1C8F.1`: your app and its widgets or share page do |
+| `FileTimestamp` | `creationDateKey`, `attributes[.modificationDate]`, `stat` | `C617.1`: files of your app's own. `3B52.1`: files the person picked. `DDA9.1`: to show the person the date |
+| `SystemBootTime` | `systemUptime`, `mach_absolute_time` | `35F9.1`: to measure time within the app |
+| `DiskSpace` | `volumeAvailableCapacity…`, `systemFreeSize`, `statfs` | `E174.1`: to see that there is room to write. `85F4.1`: to show it to the person |
+| `ActiveKeyboards` | `activeInputModes` | `54BD.1`: to fit your screen to the keyboard |
+
+`vein` reads the plugin's Swift. Where it finds one of these and no reason, the build stops and names the plugin, the
+file and the word. Give only a reason that is true: Apple holds you to it, and
+[lists what each one allows](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api).
+
+What a plugin sends off the phone goes beside it, in Apple's own words: `"NSPrivacyCollectedDataTypes"`,
+`"NSPrivacyTracking"` and `"NSPrivacyTrackingDomains"`. An app says the same in `app.json`, also under `"privacy"`: what
+your own app collects, and a reason for a plugin that gives none and that you cannot change.
+
+`vein` does not look inside Swift packages, which bring manifests of their own, or at what your own Blood code calls.
+Whether Apple takes the file is seen only at an upload, which `vein` does not do.
+
+## What runs on your computer
+
+- `vein add` and `vein update` run nothing that the plugin brings: no scripts, hooks or Makefiles. When it names a Swift
+  package, Xcode reads that package's `Package.swift`, which is a program that Xcode runs in a sandbox.
+- To write the Swift, Kotlin and JavaScript side, `vein check`, `test`, `dev` and a build run a few lines of Blood that
+  ask each plugin what its enums say. A plugin's Blood code therefore runs on your computer at the first of these.
+- A build compiles the plugin's code into your app. From then on it runs where your app runs, `vein dev` on your Mac
+  and your tests included. Add what you would put into your app yourself.
+- A Swift package can carry macros and build plugins. Xcode builds them only after you allow them (`vein xcode`); vein
+  never passes the switches that skip that question.
+- An Android library brings rules for R8, which shrinks the app you give to people. A rule that would read or write
+  files on your computer is refused: by vein in a library's `proguard.txt`, and by R8 itself in the rules inside a
+  jar. The others, such as what to keep, apply to your app.
+
+## Further
+
+- **No answer**: `@native.Calls(silent: true)`. `pkg/modules/haptics` does.
+- **Values of your own** that travel: `@derive(native.Data)` on a struct or an enum.
+- **Entitlements** go under `"entitlements"` in `module.json`, Apple's frameworks under `"frameworks"`.
+- **Privacy.** If your Swift uses `UserDefaults` or a file's date, say why under `"privacy"`: [Privacy](#privacy).
+- **A view**, at length: `pkg/modules/video`.
+
+Vein's own modules in `pkg/modules` are plugins like yours and use nothing that you cannot.

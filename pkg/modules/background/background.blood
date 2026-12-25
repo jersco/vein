@@ -1,0 +1,100 @@
+/// Work while the app is not on screen: now and then, finishing what was begun, and downloads and uploads that go on
+/// without the app.
+///
+/// What wakes the app runs `update` without drawing. An event with a `job` wants `native.done(cmds, job)` when its work
+/// is finished; an app that asks the phone for nothing in that `update` is finished already.
+namespace background
+
+@derive(native.Data)
+pub struct Schedule {
+    /// The least time between two runs, in minutes, and never under 15. The phone decides when, and may wait hours.
+    pub every: f64 = 60.0
+    /// The run may take minutes, not half a minute. An iPhone then picks a quiet time, usually at night on the charger.
+    pub long: bool = false
+    /// Only with a connection. On iPhone this counts only for a long one.
+    pub network: bool = false
+    /// Only while charging. On iPhone this counts only for a long one.
+    pub charging: bool = false
+}
+
+@derive(native.Data)
+pub struct Transfer {
+    /// What you call it. It comes back with every answer, also after the app was closed in between.
+    pub name: str
+    pub url: str
+    /// Where a download is written, or what is uploaded as it is, named as in `files`.
+    pub file: str
+    /// "GET" for a download and "POST" for an upload unless said otherwise.
+    pub method: str = ""
+    pub headers: Vec<http.Header> = []
+    /// Waits for Wi-Fi, or another network that does not count what is sent.
+    pub wifi_only: bool = false
+}
+
+@derive(native.Events)
+pub enum Event {
+    /// Whether the phone runs a `schedule` here, after `here`.
+    Here(bool)
+    /// The scheduled time has come.
+    Due { job: u64 }
+    /// `hold` took.
+    Held
+    /// The time `hold` gave is up: put away what matters now.
+    Expiring
+    /// How far a transfer is, 0 to 1, while the app is on screen.
+    Progress { name: str, value: f64 }
+    /// A download is in its file, or an upload has its answer: `status` and `body` are the server's.
+    Finished { name: str, status: i64, body: Vec<u8>, job: u64 }
+    /// "unavailable" when there was no answer, "failed" when the server refused a download, "cancelled" when the
+    /// person closed the app in a way that stops its transfers.
+    TransferFailed { name: str, error: native.Error, job: u64 }
+    /// The names still under way, after `transfers`.
+    Transfers(Vec<str>)
+    Failed(native.Error)
+}
+
+@derive(native.Calls)
+pub enum Call {
+    /// Answered with `Here`.
+    Here
+    @native.Calls(silent: true)
+    Schedule { schedule: Schedule }
+    @native.Calls(silent: true)
+    Unschedule
+    /// Answered with `Held`, and with `Expiring` when the time is up.
+    @native.Calls(stays: true)
+    Hold
+    @native.Calls(silent: true)
+    Download { transfer: Transfer }
+    @native.Calls(silent: true)
+    Upload { transfer: Transfer }
+    @native.Calls(silent: true)
+    Cancel { name: str }
+    /// Answered with `Transfers`.
+    Transfers
+}
+
+/// Not in a browser, not on the iPhone simulator, and not when the person has turned background refresh off.
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Here) }
+/// Runs the app now and then from here on, also after a restart of the phone. There is one schedule: asking again with
+/// the same one changes nothing, so it can be asked for at every start.
+pub fn schedule<Msg>(mut c: ui.Cmds<Msg>, s: Schedule) -> u64 { native.send(mut c, Call.Schedule { schedule: s.clone() }) }
+/// Stops the runs that `schedule` asked for.
+pub fn unschedule<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Unschedule) }
+
+/// Keeps the app running after it leaves the screen, to finish what it has begun: about half a minute on iPhone, a few
+/// minutes on Android. Let go with `release` as soon as you have finished.
+pub fn hold<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Hold) }
+/// Lets go of the `hold` with this id.
+pub fn release<Msg>(mut c: ui.Cmds<Msg>, id: u64) { native.stop(mut c, id) }
+
+/// Hands a download to the phone, which carries on when the app is closed. One with the same name starts over.
+pub fn download<Msg>(mut c: ui.Cmds<Msg>, t: Transfer) -> u64 { native.send(mut c, Call.Download { transfer: t.clone() }) }
+/// The same for an upload. The file must stay until the answer is in.
+pub fn upload<Msg>(mut c: ui.Cmds<Msg>, t: Transfer) -> u64 { native.send(mut c, Call.Upload { transfer: t.clone() }) }
+/// Stops the download or upload of this name.
+pub fn cancel<Msg>(mut c: ui.Cmds<Msg>, name: str) -> u64 { native.send(mut c, Call.Cancel { name: name.clone() }) }
+/// The names of the downloads and uploads still under way, answered with `Transfers`.
+pub fn transfers<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Transfers) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

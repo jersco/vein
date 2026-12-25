@@ -1,0 +1,89 @@
+/// Notifications the app schedules itself. They arrive whether or not it is running.
+namespace notify
+
+@derive(native.Data)
+pub struct Note {
+    /// A new note with the same id replaces the old one.
+    pub id: str
+    pub title: str
+    pub body: str = ""
+    /// Comes back in `Tapped`.
+    pub data: str = ""
+    pub sound: bool = true
+    /// The number on the app's icon. Negative leaves it alone.
+    pub badge: i64 = -1
+    /// Buttons under the notification.
+    pub buttons: Vec<Button> = []
+    /// The Android channel it belongs to, made with `channel`. "" is the app's own.
+    pub channel: str = ""
+}
+/// How much a channel may interrupt: in the list only, with a sound, or also dropping in from the top.
+@derive(native.Data)
+pub enum Importance { Low, Normal, High }
+/// A kind of notification, which people can turn off by itself in Android's settings. Android keeps what the channel was
+/// first made with, apart from its name.
+@derive(native.Data)
+pub struct Channel { pub id: str, pub name: str, pub importance: Importance = .High, pub sound: bool = true, pub vibrate: bool = true }
+@derive(native.Data)
+pub struct Button { pub id: str, pub words: str, pub destructive: bool = false }
+
+@derive(native.Events)
+pub enum Event {
+    Allowed(bool)
+    /// The person tapped the note, or the button `button`.
+    Tapped { id: str, button: str, data: str }
+    /// It came while the app was open. It is shown anyway.
+    Arrived(str)
+    Scheduled(str)
+    /// The ids still to come.
+    Waiting(Vec<str>)
+    Failed(native.Error)
+}
+
+@derive(native.Calls)
+pub enum Call {
+    /// Answered with `Allowed`.
+    Ask
+    /// Answered with `Scheduled`.
+    After { note: Note, seconds: f64 }
+    /// Answered with `Scheduled`.
+    Daily { note: Note, hour: i64, minute: i64 }
+    /// Answered with `Scheduled`.
+    At { note: Note, time: f64 }
+    @native.Calls(silent: true)
+    Cancel { id: str }
+    @native.Calls(silent: true)
+    CancelAll
+    /// Answered with `Waiting`.
+    Waiting
+    @native.Calls(silent: true)
+    Badge { count: i64 }
+    @native.Calls(silent: true)
+    Category { id: str, buttons: [Button] }
+    @native.Calls(silent: true)
+    Channel { channel: Channel }
+}
+
+/// Asks for permission the first time. Later it answers right away.
+pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Ask) }
+/// Shows the note once, this many seconds from now. Answered with `Scheduled`.
+pub fn after<Msg>(mut c: ui.Cmds<Msg>, note: Note, seconds: f64) -> u64 { native.send(mut c, Call.After { note: note.clone(), seconds }) }
+/// Every day at this time.
+pub fn daily<Msg>(mut c: ui.Cmds<Msg>, note: Note, hour: i64, minute: i64) -> u64 { native.send(mut c, Call.Daily { note: note.clone(), hour, minute }) }
+/// Once, at this moment in seconds since 1970.
+pub fn at<Msg>(mut c: ui.Cmds<Msg>, note: Note, time: f64) -> u64 { native.send(mut c, Call.At { note: note.clone(), time }) }
+/// Takes back a note, waiting or shown.
+pub fn cancel<Msg>(mut c: ui.Cmds<Msg>, id: str) { let _ = native.send(mut c, Call.Cancel { id: id.clone() }) }
+/// Takes back every note, waiting or shown.
+pub fn cancel_all<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.send(mut c, Call.CancelAll) }
+/// The ids of the notes still to come, answered with `Waiting`.
+pub fn waiting<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Waiting) }
+/// The number on the app's icon, 0 for none. Android counts the notes shown by itself: there only 0 does something,
+/// and takes them all away.
+pub fn badge<Msg>(mut c: ui.Cmds<Msg>, n: i64) { let _ = native.send(mut c, Call.Badge { count: n }) }
+/// Names a set of buttons that a message from a server can ask for by `id`, as its "category".
+pub fn category<Msg>(mut c: ui.Cmds<Msg>, id: str, buttons: Vec<Button>) { let _ = native.send(mut c, Call.Category { id: id.clone(), buttons }) }
+/// Makes or renames an Android channel. Elsewhere it does nothing.
+pub fn channel<Msg>(mut c: ui.Cmds<Msg>, ch: Channel) { let _ = native.send(mut c, Call.Channel { channel: ch.clone() }) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

@@ -1,0 +1,115 @@
+/// The three screens a frame was slowest on, to time in a browser and on an Android emulator.
+namespace big
+
+pub enum Msg { Pick(u64), Draft(str), Name(str), Send, Nothing }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    what: u64 = 0
+    history: Vec<str> = []
+    doc: markdown.Document = markdown.Document { text: "", options: markdown.Options {} }
+    draft: str = ""
+    name: str = ""
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Draft(x) => s.draft = x.clone()
+            .Name(x) => s.name = x.clone()
+            .Pick(what) => {
+                s.what = what
+                if what == 1 {
+                    let text = "```python\n"
+                    for i in 0..5000u64 { text.push("    total_"); text.push("${i}"); text.push(" = load(path, \"a value\", ${i})  # keep it\n") }
+                    text.push("```\n")
+                    s.doc.append(text)
+                } else if what == 2 {
+                    for i in 0..200u64 { s.history.push(answer(600, i + 2)) }
+                }
+            }
+            _ => {}
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    if s.what == 0 {
+        v.col("pick", ui.Box { h: .Fill, gap: 24.0, pad: ui.Insets { left: 16.0, top: 80.0, right: 16.0, bottom: 16.0 } }) { mut v =>
+            sui.button(mut v, e, "code", "Code", sui.ButtonSpec { size: .Large }, .Pick(1))
+            sui.button(mut v, e, "chat", "Chat", sui.ButtonSpec { size: .Large }, .Pick(2))
+            sui.button(mut v, e, "rows", "Rows", sui.ButtonSpec { size: .Large }, .Pick(3))
+        }
+    } else if s.what == 1 {
+        v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+            sui.markdown_of(mut v, e, "reply", s.doc, { move _x => .Nothing }, sui.MarkdownSpec { lazy: true })
+        }
+    } else if s.what == 2 {
+        v.col("chat", ui.Box { h: .Fill }) { mut v =>
+            v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+                for i in 0..s.history.len() {
+                    v.col_ix(i, ui.Box {}) { mut v => sui.markdown(mut v, e, "m", s.history[i].clone(), { move _x => .Nothing }) }
+                }
+            }
+            sui.composer(mut v, e, "box", sui.Composer { words: s.draft.clone(), hint: "Reply", send: .Send }, { move words => .Draft(move words) }) { mut _v => }
+        }
+    } else {
+        v.col("page", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 60.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            sui.text_field(mut v, e, "name", "Name", s.name, { move x => .Name(move x) })
+            v.scroll("rows", ui.Box { h: .Fill }) { mut v =>
+                for i in 0..5000u64 { sui.navigation_link(mut v, e, "r$i", "Item ${i + 1}", "", "Detail", .Nothing) }
+            }
+        }
+    }
+}
+
+/// A made word: two to four syllables, the same for the same number.
+priv fn word(n: u64) -> str {
+    let syl: [str; 16] = ["ka", "lo", "mi", "ren", "ta", "su", "ve", "no", "pri", "den", "os", "al", "ing", "er", "th", "qu"]
+    let out = ""
+    let x = std.rand.splitmix_mix(n)
+    let count = 2 + x % 3
+    for i in 0..count { out.push(syl[(x >> (8 + i * 4)) % 16]) }
+    out
+}
+
+/// Words as often as in running text: few very often, many once.
+priv fn picked(seed: u64) -> str {
+    let x = std.rand.splitmix_mix(seed + 77)
+    let band = x % 10
+    let n = (x >> 8) % (if band < 5 { 40 } else if band < 8 { 400 } else { 6000 })
+    word(n)
+}
+
+priv fn sentence(mut out: str, mut seed: u64, words: u64) {
+    for i in 0..words {
+        if i > 0 { out.push(" ") }
+        seed += 1
+        if i == 3 { out.push("**"); out.push(picked(seed)); out.push("**") }
+        else if i == 9 { out.push("`"); out.push(picked(seed)); out.push("`") }
+        else { out.push(picked(seed)) }
+    }
+    out.push(". ")
+}
+
+/// A reply as a chat model writes one: headings, paragraphs, lists, now and then code and a table.
+priv fn answer(bytes: u64, salt: u64) -> str {
+    let out = ""
+    let seed = salt * 100_000
+    let part = 0u64
+    while out.len() < bytes {
+        out.push("## "); sentence(mut out, mut seed, 4); out.push("\n\n")
+        for _ in 0..3 { sentence(mut out, mut seed, 16) }
+        out.push("\n\n")
+        for _ in 0..3 { out.push("- "); sentence(mut out, mut seed, 11); out.push("\n") }
+        out.push("\n")
+        if part % 3 == 1 { out.push("```python\ndef load(path):\n    with open(path) as f:\n        return [line.split() for line in f]\n\nprint(load('a.txt'))\n```\n\n") }
+        if part % 4 == 2 { out.push("| name | value | note |\n| --- | ---: | --- |\n| alpha | 1 | first one |\n| beta | 22 | second one |\n\n") }
+        part += 1
+    }
+    out[..bytes].clone()
+}
+

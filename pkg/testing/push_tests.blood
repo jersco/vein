@@ -1,0 +1,104 @@
+/// A page is pushed and popped without `draw` running while it moves: it can be turned back on the way, and pulled
+/// from the edge by a finger.
+namespace testing.push_tests
+
+pub enum Msg { Push, Back }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    path: sui.Path<u64> = sui.Path {}
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut s: App, msg: Msg) {
+    match msg {
+        .Push => s.path.push(1u64)
+        .Back => s.path.pop()
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    sui.navigation_stack(mut v, e, "stack", s.path, .Back, { mut v =>
+        sui.navigation(mut v, e, "home", sui.Bar { title: "Home" }, { _t => .Back }) { mut v => sui.text(mut v, e, "first", "First page", .Body, .Primary) }
+    }, { mut v, _level =>
+        sui.navigation(mut v, e, "deep", sui.Bar { title: "Deeper", back: true }, { _t => .Back }) { mut v => sui.text(mut v, e, "second", "Second page", .Body, .Primary) }
+    })
+}
+
+fn ready() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+/// The largest step between two frames, in points.
+fn largest(way: testing.Movement) -> f32 {
+    let most: f32 = 0.0
+    for k in 1..way.frames.len() { most = std.num.max<f32>(most, std.f32.abs(way.frames[k].x - way.frames[k - 1].x)) }
+    most
+}
+
+test "a page slides in and out while draw runs only for the changes" {
+    let (p, app) = ready()
+    p.exactly()
+    let before = p.work()
+    app.path.push(1u64)
+    p.w.invalidate()
+    let inward = p.watch(mut app, "Second page")
+    assert p.check(inward.frames.len() > 20 && inward.frames[0].x > 200.0 && inward.frames[inward.frames.len() - 1].x == 16.0, "came in from the right")
+    assert p.settle(mut app)
+    assert !p.sees("First page")
+    app.path.pop()
+    p.w.invalidate()
+    let out = p.watch(mut app, "Second page")
+    assert p.check(out.frames[out.frames.len() - 1].x > 300.0, "went out")
+    assert p.settle(mut app)
+    assert p.sees("First page") && !p.sees("Second page")
+    let spent = p.work().since(before)
+    assert p.check(spent.motions == 0 && spent.draws() <= 10, "draw ran ${spent.draws()} times, ${spent.motions} to move, in ${spent.frames} frames")
+}
+
+test "turned back halfway it goes on from where it is" {
+    let (p, app) = ready()
+    app.path.push(1u64)
+    p.w.invalidate()
+    let inward = p.watch(mut app, "Second page", 0.1)
+    let part = inward.frames[inward.frames.len() - 1].x
+    assert p.check(part > 20.0 && part < 380.0, "partway: $part")
+    app.path.pop()
+    p.w.invalidate()
+    let out = p.watch(mut app, "Second page")
+    assert p.check(std.f32.abs(out.frames[0].x - part) <= largest(inward) * 2.0, "no jump: $part then ${out.frames[0].x}")
+    assert p.check(largest(out) <= largest(inward) * 1.5, "no jump: ${largest(out)} against ${largest(inward)}")
+    assert p.settle(mut app)
+    assert p.sees("First page") && !p.sees("Second page")
+}
+
+test "a finger pulls it back from the edge without draw" {
+    let (p, app) = ready()
+    app.path.push(1u64)
+    p.w.invalidate()
+    assert p.settle(mut app)
+    p.exactly()
+    let before = p.work()
+    p.finger_down(mut app, 4.0, 400.0)
+    p.move_to(mut app, 150.0, 400.0, 0.3)
+    let held = p.watch(mut app, "Second page", 0.0001).frames[0].x
+    p.move_to(mut app, 300.0, 400.0, 0.3)
+    let further = p.watch(mut app, "Second page", 0.0001).frames[0].x
+    assert p.check(std.f32.abs(further - held - 150.0) < 2.0, "under the finger: $held then $further")
+    p.rest(mut app, 0.1)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    let spent = p.work().since(before)
+    // One of them is for the page underneath, when the finger takes hold.
+    assert p.check(app.path.len() == 0 && spent.motions <= 1 && spent.draws() <= 8, "${app.path.len()} pushed, draw ran ${spent.draws()} times, ${spent.motions} to move, in ${spent.frames} frames")
+}

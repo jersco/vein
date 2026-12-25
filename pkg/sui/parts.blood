@@ -1,0 +1,197 @@
+/// Which component is which, and drawing their parts yourself.
+namespace sui
+
+/// For `Theme.only` and `Env.tuned`, which change the look of one kind of component.
+@derive(Copy, Eq)
+pub enum Component {
+    Button, IconButton, Toggle, Check, Slider, Stepper, Segmented, Picker, Swatches, Field, Search, Progress, Activity, Gauge
+    Date, Wheel, Chart, Chip, Rating, Skeleton, Badge, Toast, Popover, Menu, Dialog, Alert, Sheet, NavBar, TabBar
+    Link, Disclosure, Picture, Text
+}
+
+/// The parts of components that you can draw yourself. `sui.part_of(p)` says which one `App.paint` is asked for.
+@derive(Copy, Eq)
+pub enum PartKind {
+    Button, IconButton, ToggleTrack, ToggleKnob, SliderTrack, SliderFill, SliderThumb, Segment, TabHighlight, Groove
+    ProgressTrack, ProgressFill, Grabber, Sheet, Panel, Toast, TabBar, Chip, Badge, Field
+}
+
+/// Which part of a component `App.paint` is asked for.
+pub fn part_of(p: ui.Painted) -> PartKind {
+    match p.part {
+        0u32 => .Button
+        1u32 => .IconButton
+        2u32 => .ToggleTrack
+        3u32 => .ToggleKnob
+        4u32 => .SliderTrack
+        5u32 => .SliderFill
+        6u32 => .SliderThumb
+        7u32 => .Segment
+        8u32 => .TabHighlight
+        9u32 => .Groove
+        10u32 => .ProgressTrack
+        11u32 => .ProgressFill
+        12u32 => .Grabber
+        13u32 => .Sheet
+        14u32 => .Panel
+        15u32 => .Toast
+        16u32 => .TabBar
+        17u32 => .Chip
+        18u32 => .Badge
+        _ => .Field
+    }
+}
+
+priv fn number_of(k: PartKind) -> u32 {
+    match k {
+        .Button => 0u32
+        .IconButton => 1u32
+        .ToggleTrack => 2u32
+        .ToggleKnob => 3u32
+        .SliderTrack => 4u32
+        .SliderFill => 5u32
+        .SliderThumb => 6u32
+        .Segment => 7u32
+        .TabHighlight => 8u32
+        .Groove => 9u32
+        .ProgressTrack => 10u32
+        .ProgressFill => 11u32
+        .Grabber => 12u32
+        .Sheet => 13u32
+        .Panel => 14u32
+        .Toast => 15u32
+        .TabBar => 16u32
+        .Chip => 17u32
+        .Badge => 18u32
+        .Field => 19u32
+    }
+}
+
+priv const OVER: u32 = 0x80000000u32
+
+/// Painter `n` draws on top of the part and keeps what the theme draws: a ripple over a button.
+pub fn over(n: u32) -> u32 { n | OVER }
+
+/// Which painter draws each part: a number of your own, from 1, that `App.paint` is called with. 0 draws the part as the
+/// theme says. A painter draws all of the part's background, unless the number is wrapped in `sui.over`.
+///
+/// ```blood
+/// const SQUARE: u32 = 1
+/// sui.Theme { parts: sui.Parts { toggle_knob: SQUARE } }
+///
+/// impl ui.App<Msg> for App {
+///     fn paint(_s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
+///         if p.painter != SQUARE { return false }
+///         g.capsule(ui.canvas.Pt.new(p.h * 0.5, p.h * 0.5), ui.canvas.Pt.new(p.w - p.h * 0.5, p.h * 0.5), p.h, p.fill)
+///         true
+///     }
+///     ...
+/// }
+/// ```
+@derive(Copy)
+pub struct Parts {
+    /// The body of a `button`, and of an `icon_button`. `p.index` is the `ButtonStyle`, in the order they are declared.
+    pub button: u32 = 0u32
+    pub icon_button: u32 = 0u32
+    pub toggle_track: u32 = 0u32
+    pub toggle_knob: u32 = 0u32
+    pub slider_track: u32 = 0u32
+    pub slider_fill: u32 = 0u32
+    pub slider_thumb: u32 = 0u32
+    /// The plate under the chosen segment, and under the chosen tab.
+    pub segment: u32 = 0u32
+    pub tab_highlight: u32 = 0u32
+    /// The groove of a segmented picker and a stepper.
+    pub groove: u32 = 0u32
+    pub progress_track: u32 = 0u32
+    pub progress_fill: u32 = 0u32
+    /// The little bar at the top of a sheet, and the sheet itself.
+    pub grabber: u32 = 0u32
+    pub sheet: u32 = 0u32
+    /// Alerts, dialogs, menus and popovers.
+    pub panel: u32 = 0u32
+    pub toast: u32 = 0u32
+    pub tab_bar: u32 = 0u32
+    pub chip: u32 = 0u32
+    pub badge: u32 = 0u32
+    pub field: u32 = 0u32
+}
+
+/// What a part is doing, for its painter.
+@derive(Copy)
+priv struct Doing {
+    on: f32 = 0.0
+    press: f32 = 0.0
+    index: u64 = 0u64
+    hovered: bool = false
+}
+
+/// The style for the words that lie over a painted box: everything in `s` but its background, which is the box's.
+priv fn bare(s: ui.Style) -> ui.Style {
+    ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), border_w: 0.0, border: .None, shadow_alpha: 0.0, gradient: .None, ..s }
+}
+
+/// What painter `n` is told. `look` is how the theme would draw the part. Give it to `v.painted`, which draws on the
+/// box that is open, or `v.painted_last`, on the one just declared. Neither does anything for painter 0.
+fn Env.told(e: Env, n: u32, part: PartKind, look: ui.Style, d: Doing) -> ui.Painted {
+    if n == 0u32 { return ui.Painted {} }
+    let c = e.theme.colors
+    ui.Painted {
+        painter: n & (OVER - 1u32), over: n >= OVER, part: number_of(part), on: d.on, press: d.press, index: d.index, hovered: d.hovered
+        touch_x: e.touch_x, touch_y: e.touch_y, disabled: e.is_disabled(), loading: e.busy, night: e.dark_share()
+        tint: e.of(c.tint), on_tint: e.of(c.on_tint), ink: e.of(c.primary), faint: e.of(c.secondary)
+        fill: look.bg ?? e.of(c.fill), surface: e.of(c.card), outline: e.of(c.outline), radius: look.radius
+    }
+}
+
+/// For a part with words of its own, such as a button: the box behind them, which painter `n` draws. It goes first in a
+/// stack, and the words over it in the style `bare` gives. A painter's strokes would cover the words of the same box.
+priv fn backing<Msg>(mut v: ui.View<Msg>, look: ui.Style, told: ui.Painted) {
+    let st = v.style(look)
+    v.rect("back", ui.Box { h: .Fill, style: st })
+    v.painted_last(told)
+    v.decorative()
+}
+
+/// One rectangle of a component, `look` its style, drawn by painter `n` if there is one.
+priv fn piece<Msg>(mut v: ui.View<Msg>, e: Env, key: str, b: ui.Box, n: u32, part: PartKind, look: ui.Style, d: Doing) {
+    let st = v.style(look)
+    if n == 0u32 { v.rect(key, ui.Box { style: st, ..b }); return }
+    let g = v.open_col(key, ui.Box { style: st, ..b })
+    v.painted(e.told(n, part, look, d))
+    v.end(move g)
+}
+
+/// A filled rectangle with round corners, for a painter.
+pub fn fill_rect(mut g: ui.canvas.Ctx, r: ui.Rect, radius: f32, ink: ui.Color) {
+    let c = std.num.max<f32>(std.num.min<f32>(radius, std.num.min<f32>(r.w, r.h) * 0.5), 0.0)
+    let (right, bottom, mid) = (r.x + r.w, r.y + r.h, r.y + r.h * 0.5)
+    // One wide stroke down the middle and one at each side, then the four corners.
+    g.line(ui.canvas.Pt.new(r.x + c, mid), ui.canvas.Pt.new(right - c, mid), ui.canvas.StrokeStyle { width: r.h, ink })
+    if !(c > 0.0) { return }
+    for x in [r.x + c * 0.5, right - c * 0.5] { g.line(ui.canvas.Pt.new(x, r.y + c), ui.canvas.Pt.new(x, bottom - c), ui.canvas.StrokeStyle { width: c, ink }) }
+    // Quarter discs, so that nothing is laid twice and a see-through ink stays even.
+    let q = ui.motion.TAU * 0.25
+    let corner = ui.canvas.StrokeStyle { width: c, ink }
+    g.arc(ui.canvas.Pt.new(r.x + c, r.y + c), c * 0.5, 2.0 * q, 3.0 * q, corner)
+    g.arc(ui.canvas.Pt.new(right - c, r.y + c), c * 0.5, 3.0 * q, 4.0 * q, corner)
+    g.arc(ui.canvas.Pt.new(right - c, bottom - c), c * 0.5, 0.0, q, corner)
+    g.arc(ui.canvas.Pt.new(r.x + c, bottom - c), c * 0.5, q, 2.0 * q, corner)
+}
+
+/// The outline of the same, `width` points wide, inside `r`.
+pub fn stroke_rect(mut g: ui.canvas.Ctx, r: ui.Rect, radius: f32, width: f32, ink: ui.Color) {
+    if !(width > 0.0) { return }
+    let h = width * 0.5
+    let (left, top, right, bottom) = (r.x + h, r.y + h, r.x + r.w - h, r.y + r.h - h)
+    let c = std.num.max<f32>(std.num.min<f32>(radius - h, std.num.min<f32>(right - left, bottom - top) * 0.5), 0.0)
+    let st = ui.canvas.StrokeStyle { width, ink }
+    for y in [top, bottom] { g.line(ui.canvas.Pt.new(left + c, y), ui.canvas.Pt.new(right - c, y), st) }
+    for x in [left, right] { g.line(ui.canvas.Pt.new(x, top + c), ui.canvas.Pt.new(x, bottom - c), st) }
+    if !(c > 0.0) { return }
+    let q = ui.motion.TAU * 0.25
+    g.arc(ui.canvas.Pt.new(left + c, top + c), c, 2.0 * q, 3.0 * q, st)
+    g.arc(ui.canvas.Pt.new(right - c, top + c), c, 3.0 * q, 4.0 * q, st)
+    g.arc(ui.canvas.Pt.new(right - c, bottom - c), c, 0.0, q, st)
+    g.arc(ui.canvas.Pt.new(left + c, bottom - c), c, q, 2.0 * q, st)
+}

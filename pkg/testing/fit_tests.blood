@@ -1,0 +1,163 @@
+/// Boxes that show what fits: `first_that_fits`, `fit_rows` with `left_out`, `wrap_row`, and `room` without a guess.
+namespace testing.fit_tests
+
+pub enum Msg { Pick(u64), Rows(u64), Width(u64) }
+
+pub struct App {
+    system: sui.System = sui.System {}
+    picked: u64 = 0
+    rows: u64 = 10
+    wide: u64 = 300
+    case: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Pick(i) => s.picked = i
+            .Rows(n) => s.rows = n
+            .Width(w) => s.wide = w
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn row_of(mut v: ui.View<Msg>, i: u64) {
+    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(40.0) }) { mut v => v.button("pick", "Meal $i", Msg.Pick(i)) }
+}
+
+priv fn kept(mut v: ui.View<Msg>) {
+    v.first_that_fits("head", ui.Box { w: .Fixed(120.0) }) { mut v =>
+        v.row("wide", ui.Box { gap: 8.0 }) { mut v => v.button("a", "Words that are far too wide", Msg.Pick(1)) }
+        v.col("tall", ui.Box {}) { mut v => v.button("b", "Short", Msg.Pick(2)) }
+    }
+    v.fit_rows("rows", ui.Box { w: .Fill, h: .Fixed(90.0) }) { mut v => for i in 0..6u64 { row_of(mut v, i) } }
+}
+
+priv fn tag_of(mut v: ui.View<Msg>, i: u64) {
+    v.row_ix(i, ui.Box { w: .Fixed(100.0), h: .Fixed(30.0) }) { mut v => v.button("t", "Tag $i", Msg.Pick(i)) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(0.0, 80.0) }) { mut v =>
+        if s.case == 0 {
+            v.first_that_fits("head", ui.Box { w: .Fixed(s.wide.to_f32()) }) { mut v =>
+                v.row("wide", ui.Box { gap: 8.0 }) { mut v =>
+                    v.text("title", "Breakfast and everything after it", ui.StyleId.none())
+                    v.button("add", "Add food", Msg.Pick(1))
+                }
+                v.col("tall", ui.Box { gap: 8.0 }) { mut v =>
+                    v.text("title", "Breakfast", ui.StyleId.none())
+                    v.button("add", "Add", Msg.Pick(2))
+                }
+            }
+        }
+        if s.case == 1 {
+            v.col("card", ui.Box { w: .Fill, h: .Fixed(160.0) }) { mut v =>
+                v.fit_rows("meals", ui.Box { w: .Fill, h: .Fill }) { mut v => for i in 0..s.rows { row_of(mut v, i) } }
+                let more = v.left_out("meals")
+                if more > 0 { v.row("more", ui.Box { h: .Fixed(20.0) }) { mut v => v.text("t", "and $more more", ui.StyleId.none()) } }
+            }
+            v.button("fewer", "Fewer", Msg.Rows(2))
+        }
+        if s.case == 2 {
+            v.wrap_row("tags", ui.Box { w: .Fixed(250.0), gap: 10.0 }) { mut v =>
+                for i in 0..5u64 { tag_of(mut v, i) }
+                v.row("rest", ui.Box { w: .Fill, h: .Fixed(30.0) }) { mut v => v.button("t", "Rest", Msg.Pick(9)) }
+            }
+            v.col("under", ui.Box { h: .Fixed(20.0) }) { mut v => v.text("t", "Under", ui.StyleId.none()) }
+        }
+        if s.case == 4 {
+            v.memo("kept", 1u64) { mut v, _ => kept(mut v) }
+            v.text("t", "Picked ${s.picked}", ui.StyleId.none())
+        }
+        if s.case == 3 {
+            v.col("card", ui.Box { w: .Fixed(220.0), pad: ui.Insets.all(10.0) }) { mut v =>
+                let wide = v.room().w - 20.0
+                v.text("t", "Inside is ${wide.to_i32()}", ui.StyleId.none())
+            }
+        }
+    }
+}
+
+test "the first that fits shows, and the other is not there to see, touch or hear" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.sees("Breakfast and everything after it")
+    assert p.gone("Add")
+    assert p.tap(mut app, "Add food")
+    assert p.check(app.picked == 1, "the wide one's button")
+    app.wide = 200
+    p.show(mut app)
+    assert p.sees("Breakfast")
+    assert p.gone("Add food")
+    assert p.gone("Breakfast and everything after it")
+    assert p.tap(mut app, "Add")
+    assert p.check(app.picked == 2, "the tall one's button")
+    // What is left out is not words that do not fit.
+    for x in p.problems(mut app) { assert p.check(x.kind != "cut off" && x.kind != "broken", "${x.words}: ${x.why}") }
+}
+
+test "rows that do not fit are left out and counted, and the count's own line takes room" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, case: 1 }
+    p.show(mut app)
+    // 160 points hold four rows of 40; the line under them takes 20, which leaves three.
+    assert p.sees("Meal 2")
+    assert p.gone("Meal 3")
+    assert p.sees("and 7 more")
+    assert p.tap(mut app, "Fewer")
+    assert p.sees("Meal 1")
+    assert p.gone("Meal 2")
+    assert p.check(p.find("and 7 more") is .None && p.find("and 1 more") is .None, "everything fits, so there is no line")
+}
+
+test "a wrapping row goes on to the next line, and what fills takes the rest of it" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, case: 2 }
+    p.show(mut app)
+    let (a, b, c, e) = (p.rect("Tag 0"), p.rect("Tag 1"), p.rect("Tag 2"), p.rect("Tag 4"))
+    assert p.check(a.y == b.y && b.x > a.x, "two to a line")
+    assert p.check(std.f32.abs(c.y - a.y - 40.0) < 0.5 && c.x == a.x, "the third starts the next line, a gap below")
+    let rest = p.rect("Rest")
+    assert p.check(rest.y == e.y && std.f32.abs(rest.x - (e.x + 110.0)) < 1.0, "the rest follows the fifth on its line")
+    assert p.check(p.rect("Under").y >= rest.y + 30.0, "the box is as high as its lines")
+    assert p.tap(mut app, "Rest")
+    assert p.check(app.picked == 9, "and can be tapped")
+}
+
+test "the keyboard does not find what was left out" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    // Tab goes to the one button that shows, and Enter presses it, twice over.
+    for _ in 0..2 {
+        assert p.key(mut app, "tab")
+        assert p.key(mut app, "enter")
+        assert p.check(app.picked == 1, "only the shown button has the keyboard")
+        app.picked = 0
+    }
+}
+
+test "room needs no guess" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, case: 3 }
+    p.show(mut app)
+    assert p.sees("Inside is 200")
+}
+
+test "what was left out stays left out when a memoised part is taken as it was" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, case: 4 }
+    p.show(mut app)
+    for n in 0..3u64 {
+        assert p.gone("Words that are far too wide") && p.gone("Meal 2")
+        assert p.sees("Meal 1")
+        assert p.tap(mut app, "Short")
+        assert p.sees("Picked 2")
+        app.picked = n
+        p.show(mut app)
+    }
+}

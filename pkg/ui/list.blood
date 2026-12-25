@@ -1,0 +1,846 @@
+/// Lists whose rows keep their identity. `View.list_place` says which rows are near the screen and where each one is,
+/// and moves them there: rows make room for new ones, close up over the ones that left, follow a row that is being
+/// dragged, and stay where the eye is when rows come in above it. Rows are found by a key, so only the rows near the
+/// screen are ever looked at, at any length. `sui.list` is what draws one.
+namespace ui
+
+/// Keys of headers and footers carry these, so your own keys have to stay below them.
+pub const LIST_HEADER: u64 = 9223372036854775808u64
+pub const LIST_FOOTER: u64 = 4611686018427387904u64
+
+/// Rows that belong together, with room above for a header and below for a footer. `keeps` holds its rows in, and
+/// `closed` lets none of the others in.
+@derive(Copy)
+pub struct ListGroup {
+    pub count: u64
+    pub header: bool = false
+    pub footer: bool = false
+    pub keeps: bool = false
+    pub closed: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum ListKind { Row, Header, Footer }
+
+/// What the list's item `at` is: rows, headers and footers counted together.
+@derive(Copy)
+pub struct ListItem {
+    pub at: u64
+    pub kind: ListKind
+    pub group: u64
+    /// The row's place among all rows, and among those of its group.
+    pub row: u64
+    pub in_group: u64
+}
+
+/// The groups of a list, with where each one starts.
+pub struct ListShape {
+    pub groups: Vec<ListGroup>
+    /// The first item of each group, and how many rows come before it.
+    starts: Vec<u64>
+    before: Vec<u64>
+    pub items: u64
+    pub rows: u64
+}
+
+pub fn ListShape.new(groups: [ListGroup]) -> ListShape {
+    let s = ListShape { groups: [g for g in groups], starts: [], before: [], items: 0, rows: 0 }
+    for g in groups {
+        s.starts.push(s.items)
+        s.before.push(s.rows)
+        s.items += g.count + (if g.header { 1u64 } else { 0u64 }) + (if g.footer { 1u64 } else { 0u64 })
+        s.rows += g.count
+    }
+    s
+}
+
+/// The group the item `at` is in.
+pub fn ListShape.group_of(s: ListShape, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = s.starts.len()
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if s.starts[mid] <= at { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+pub fn ListShape.start(s: ListShape, group: u64) -> u64 { s.starts[group] }
+/// The item after the group's last.
+pub fn ListShape.end(s: ListShape, group: u64) -> u64 { if group + 1 < s.starts.len() { s.starts[group + 1] } else { s.items } }
+
+pub fn ListShape.item(s: ListShape, at: u64) -> ListItem {
+    let g = s.group_of(at)
+    let group = s.groups[g]
+    let first = s.starts[g] + (if group.header { 1u64 } else { 0u64 })
+    if group.header && at == s.starts[g] { return ListItem { at, kind: .Header, group: g, row: s.before[g], in_group: 0 } }
+    if at >= first + group.count { return ListItem { at, kind: .Footer, group: g, row: s.before[g] + group.count, in_group: group.count } }
+    ListItem { at, kind: .Row, group: g, row: s.before[g] + (at - first), in_group: at - first }
+}
+
+/// The item that shows row `row`, counted over all groups.
+pub fn ListShape.at_of_row(s: ListShape, row: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = s.before.len()
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if s.before[mid] <= row { lo = mid } else { hi = mid }
+    }
+    s.starts[lo] + (if s.groups[lo].header { 1u64 } else { 0u64 }) + (row - s.before[lo])
+}
+
+priv fn ListShape.sign(s: ListShape) -> u64 {
+    let h: u64 = 1469598103934665603u64
+    for g in s.groups {
+        let bits = g.count * 4u64 + (if g.header { 1u64 } else { 0u64 }) + (if g.footer { 2u64 } else { 0u64 })
+        h = (h ^ bits).wrapping_mul(1099511628211u64)
+    }
+    h
+}
+
+/// How high the items are about to be, and whether that is all they ever are. A list of thousands is exact and a
+/// little faster with fixed heights.
+@derive(Copy)
+pub struct ListHeights {
+    pub row: f32
+    pub header: f32 = 40.0
+    pub footer: f32 = 32.0
+    pub fixed: bool = false
+}
+
+/// How a list's rows move.
+@derive(Copy)
+pub struct ListSprings {
+    /// Making room and closing up.
+    pub make_room: ui.motion.Token
+    /// A new row, from 0 to 1.
+    pub appear: ui.motion.Token
+    /// Scrolling to a row.
+    pub scroll: ui.motion.Token
+}
+
+/// One item to declare, `y` points below `ListPlan.base`.
+@derive(Copy)
+pub struct ListPlaced {
+    pub item: ListItem
+    pub key: u64
+    pub y: f32
+    pub h: f32
+    /// From 0 for a row that just appeared to 1.
+    pub came: f32
+    /// The row is under a finger, or on its way to its place after one.
+    pub lifted: f32
+    pub dragged: bool
+    /// A header or footer that is held at the edge of the screen instead of its own place.
+    pub stuck: bool
+}
+
+pub struct ListPlan {
+    /// In the order to declare them: what is dragged or stuck comes last, on top.
+    pub items: Vec<ListPlaced> = []
+    /// The height of everything, how much of it comes before the first placed item, and the height the placed ones are in.
+    pub total: f32 = 0.0
+    pub base: f32 = 0.0
+    pub span: f32 = 0.0
+    /// The top of the screen in the list's own points, and the screen's height.
+    pub from: f32 = 0.0
+    pub tall: f32 = 0.0
+    /// The data is not what the last frame showed.
+    pub changed: bool = false
+    /// The page moved since the last draw.
+    pub scrolled: bool = false
+}
+
+/// Asked for as the item of a jump, it is the end of the list, wherever that comes to be.
+pub const LIST_END: u64 = 0xffffffffffffffffu64
+/// How long after a jump the page is still taken to its row, which a page that is still growing may not reach yet.
+const AIM_NS: u64 = 1_000_000_000u64
+
+/// What `View.list_place` needs to know.
+pub struct ListQuery {
+    pub shape: ListShape
+    pub heights: ListHeights
+    pub springs: ListSprings
+    /// Keep the header of the group at the top, or the footer at the bottom, on screen. The points are what a bar over
+    /// the page covers there.
+    pub pin_headers: Option<f32> = .None
+    pub pin_footers: Option<f32> = .None
+    /// Redraw while the page scrolls, for something that follows it.
+    pub follow: bool = false
+    /// Points of the screen's top and bottom that bars cover, where a drag already scrolls.
+    pub covered: ui.Insets = ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
+    /// Scroll until this item is at the top, once for each new `turn`.
+    pub jump: Option<(u64, u64)> = .None
+    /// Post this code once the end is this many points or fewer below the screen, again after the number of items
+    /// changes.
+    pub near_end: Option<(f32, u64)> = .None
+    /// Start at the end and stay there as items come in, unless the finger has gone back up.
+    pub stays_at_end: bool = false
+    /// Points, and a code to post once the end goes further than that below the screen, and another once it is back.
+    pub beyond: Option<(f32, u64, u64)> = .None
+}
+
+/// Where a dragged row is and would go.
+@derive(Copy)
+pub struct ListDrag {
+    pub key: u64
+    /// The item it was picked up from, and the item it would go before.
+    pub from: u64
+    pub to: u64
+    /// Its top, in the list's points, and its height.
+    pub y: f32
+    pub h: f32
+    /// Where on it the finger is, and the finger on the screen.
+    pub grab: f32
+    pub x: f32
+    pub finger: f32
+    /// Where the finger was when the row was picked up.
+    pub start: f32 = 0.0
+    /// Let go: the data has not caught up with it yet.
+    pub dropped: bool
+}
+
+/// A row moved: `from` and `to` count rows over all groups, so `items.insert(to, items.remove(from))` does it.
+@derive(Copy)
+pub struct ListMove {
+    pub key: u64
+    pub from: u64
+    pub to: u64
+    pub from_group: u64
+    pub to_group: u64
+    /// Its place among the rows of the group it went to.
+    pub to_index: u64
+}
+
+/// Declares nothing: says which items of the list `id` to declare, and where. The item with key `k` has to be declared
+/// as `col_ix(k, …)` in the container `rows_id`, so that its height can be read back. `key` gives a row's key by its
+/// place among all rows.
+pub fn View.list_place<Msg>(mut v: ui.View<Msg>, id: ui.Id, rows_id: ui.Id, q: ListQuery, key: |u64| -> u64) -> ListPlan {
+    v.memo.recording = .None
+    v.memo_poisoned = true
+    let k = v.lazies.list_at(id, v.height())
+    v.lazies.lists[k].rows_id = rows_id
+    let view = v.lazies.lists[k].tall
+    let probe = v.is_probe
+    v.lazies.lists[k].shape_to(q.shape, q.heights)
+    v.lazies.lists[k].follow = q.follow
+    let now = v.now_ns
+    let still = !(v.springs.pref is .Full)
+    let plan = ListPlan { tall: view }
+
+    // What was on screen is compared with the data as it is now.
+    let changed = v.lazies.lists[k].count_was != q.shape.items
+    for s in v.lazies.lists[k].live {
+        if s.at >= q.shape.items { changed = true; continue }
+        let item = q.shape.item(s.at)
+        let now_key = if item.kind is .Row { key(item.row) } else { header_key(item) }
+        if now_key != s.key { changed = true }
+    }
+    let ready = v.lazies.lists[k].draws > 1
+    // Items that move only because a guess was put right are there at once: sliding there, they would lie over one
+    // another on the way. A move already under way goes on.
+    let learned = v.lazies.lists[k].learned
+
+    // Rows that come or go above the screen must not move what is being looked at.
+    let from = v.lazies.lists[k].from
+    let shift: f32 = v.lazies.lists[k].moved
+    if changed && !probe && ready && from > 0.5 {
+        let anchored: Option<f32> = .None
+        for s in v.lazies.lists[k].live {
+            if anchored is .Some(_) { break }
+            if s.top + s.h <= from || (s.key & (LIST_HEADER | LIST_FOOTER)) != 0u64 { continue }
+            // Look near where it was first: that is where a change usually leaves it.
+            let found: Option<u64> = .None
+            let d: u64 = 0
+            while d < 2000 && found is .None {
+                for way in [false, true] {
+                    if found is .Some(_) { continue }
+                    let at = if way { s.at + d } else if s.at >= d { s.at - d } else { continue }
+                    if at >= q.shape.items { continue }
+                    let item = q.shape.item(at)
+                    if item.kind is .Row && key(item.row) == s.key { found = .Some(at) }
+                }
+                d += 1
+            }
+            if found is .Some(at) { anchored = .Some(ui.engine.points(v.lazies.lists[k].rows.top(at)) - s.top) }
+        }
+        if anchored is .Some(by) && by != 0.0 {
+            v.lazies.lists[k].due += by
+            from += by
+            shift += by
+        }
+    }
+
+    // A finger holding a row near an edge moves the page under it, and a jump to a row is one spring.
+    // The app has answered, or never will.
+    if v.lazies.lists[k].drag is .Some(d) && d.dropped && !probe { v.lazies.lists[k].drag = .None }
+    // Data that changes under a drag takes the dragged row along.
+    if changed && !probe && v.lazies.lists[k].drag is .Some(d) {
+        let found: Option<u64> = .None
+        for way in 0..400u64 {
+            let at = if way % 2 == 0 { d.from + way / 2 } else if d.from >= way / 2 + 1 { d.from - way / 2 - 1 } else { continue }
+            if at >= q.shape.items { continue }
+            let item = q.shape.item(at)
+            if item.kind is .Row && key(item.row) == d.key { found = .Some(at); break }
+        }
+        v.lazies.lists[k].drag = if found is .Some(at) { .Some(ListDrag { from: at, to: at, ..d }) } else { .None }
+    }
+    if !probe { v.lazies.lists[k].advance(now, q.shape, q.jump, q.springs.scroll, still, q.covered) }
+    let due = v.lazies.lists[k].due
+    from += due - (if changed { shift - v.lazies.lists[k].moved } else { 0.0 })
+    if v.lazies.lists[k].drag is .Some(d) && !d.dropped && !probe {
+        let y = d.finger - v.lazies.lists[k].screen.y + (from - v.lazies.lists[k].from) - d.grab
+        v.lazies.lists[k].drag = .Some(ListDrag { y, ..d })
+        v.lazies.lists[k].aim(q.shape)
+    }
+    plan.from = from
+    plan.changed = changed
+    plan.scrolled = std.f32.abs(from - v.lazies.lists[k].drawn) > 0.5
+
+    let count = v.lazies.lists[k].count
+    let first: u64 = 0
+    let end: u64 = 0
+    if count > 0 {
+        first = v.lazies.lists[k].rows.seek(ui.engine.height_units(ui.nonneg_f32(from - view * 0.5))).row
+        end = std.num.min<u64>(v.lazies.lists[k].rows.seek(ui.engine.height_units(ui.nonneg_f32(from + view * 1.5))).row + 1, count)
+        first = std.num.min<u64>(first, end)
+    }
+    // Which items, in order: the ones near the screen, then what is dragged or stuck, on top.
+    let want: Vec<u64> = [i for i in first..end]
+    let drag = v.lazies.lists[k].drag
+    if drag is .Some(d) && d.from < count {
+        want = [i for i in want if i != d.from]
+    }
+    let stuck_top: Option<u64> = .None
+    let stuck_bottom: Option<u64> = .None
+    if count > 0 && q.shape.groups.len() > 0 {
+        if q.pin_headers is .Some(inset) && from + inset > 0.0 {
+            let g = q.shape.group_of(v.lazies.lists[k].rows.seek(ui.engine.height_units(ui.nonneg_f32(from + inset))).row)
+            if q.shape.groups[g].header { stuck_top = .Some(q.shape.start(g)) }
+        }
+        if q.pin_footers is .Some(inset) {
+            let edge = from + view - inset
+            let g = q.shape.group_of(v.lazies.lists[k].rows.seek(ui.engine.height_units(ui.nonneg_f32(edge))).row)
+            if q.shape.groups[g].footer && edge > 0.0 { stuck_bottom = .Some(q.shape.end(g) - 1) }
+        }
+    }
+    for s in [stuck_top, stuck_bottom] {
+        if s is .Some(at) { want = [i for i in want if i != at]; want.push(at) }
+    }
+    if drag is .Some(d) && d.from < count { want.push(d.from) }
+
+    let base = if count > 0 && end > first { v.lazies.lists[k].rows.top(first) } else { 0i64 }
+    plan.base = ui.engine.points(base)
+    let live: Vec<ui.engine.ListSlot> = []
+    let moving = false
+    let span: f32 = 0.0
+    for at in want {
+        let item = q.shape.item(at)
+        let ky = if item.kind is .Row { key(item.row) } else { header_key(item) }
+        let h = ui.engine.points(v.lazies.lists[k].rows.height(at))
+        let top_units = v.lazies.lists[k].rows.top(at)
+        let top = ui.engine.points(top_units)
+        let dragged = drag is .Some(d) && d.from == at
+        // Rows between where the dragged one was and where it would go give it room.
+        if drag is .Some(d) {
+            if dragged { top = d.y }
+            else {
+                if at > d.from { top -= d.h }
+                if at >= d.to { top += d.h }
+            }
+        }
+        let slot = ui.engine.ListSlot { key: ky, at, top, h, born: v.lazies.lists[k].draws, off: ui.motion.Track.rest(0.0), came: ui.motion.Track.rest(1.0), lift: ui.motion.Track.rest(0.0) }
+        let old: Option<u64> = .None
+        for i in 0..v.lazies.lists[k].live.len() { if v.lazies.lists[k].live[i].key == ky { old = .Some(i); break } }
+        if old is .Some(i) {
+            let was = v.lazies.lists[k].live[i]
+            slot.born = was.born
+            slot.off = was.off
+            slot.came = was.came
+            slot.lift = was.lift
+            // Where it was on screen, told in the list's points as they are now.
+            let moved_by = top - (was.top + shift)
+            if dragged && drag is .Some(d) && !d.dropped {
+                slot.off.snap(0.0)
+            } else if learned {
+            } else if std.f32.abs(moved_by) > 0.01 && !still && ready {
+                let p = was.off.sample(now)
+                slot.off.start_from(ui.motion.Pose { x: p.x - moved_by, v: p.v }, 0.0, .Spring(q.springs.make_room.enter), now)
+            } else if std.f32.abs(moved_by) > 0.01 {
+                slot.off.snap(0.0)
+            }
+        } else if changed && ready && !still && item.kind is .Row {
+            // Not seen before. A row that came over the edge of what was shown slides in with its neighbors, and one
+            // that turns up among them is new.
+            let beyond = v.lazies.lists[k].end_was < v.lazies.lists[k].count_was && at + 1 >= v.lazies.lists[k].end_was && at + 1 >= end
+            let above = v.lazies.lists[k].first_was > 0 && at <= v.lazies.lists[k].first_was && at <= first
+            if !beyond && !above { slot.came.snap(0.0); slot.came.start_from(ui.motion.Pose { x: 0.0, v: 0.0 }, 1.0, .Spring(q.springs.appear.enter), now) }
+        }
+        let came = slot.came.sample(now).x
+        let lifted: f32 = if dragged { let want_lift = if drag is .Some(d) && !d.dropped { 1.0 } else { 0.0 }; if slot.lift.target() != want_lift { if still { slot.lift.snap(want_lift) } else { let p = slot.lift.sample(now); slot.lift.start_from(p, want_lift, .Spring(q.springs.make_room.enter), now) } }; slot.lift.sample(now).x } else {
+            if slot.lift.target() != 0.0 { let p = slot.lift.sample(now); if still { slot.lift.snap(0.0) } else { slot.lift.start_from(p, 0.0, .Spring(q.springs.make_room.enter), now) } }
+            slot.lift.sample(now).x
+        }
+        let off = slot.off.sample(now).x
+        if slot.off.is_active(now) || slot.came.is_active(now) || slot.lift.is_active(now) { moving = true }
+        let y = ui.engine.points(top_units - base) + (top - ui.engine.points(top_units)) + off
+        let stuck = false
+        if stuck_top == .Some(at) && q.pin_headers is .Some(inset) {
+            let g = item.group
+            let last = ui.engine.points(v.lazies.lists[k].rows.top(q.shape.end(g) - 1) - base) + ui.engine.points(v.lazies.lists[k].rows.height(q.shape.end(g) - 1)) - h
+            let held = from + inset - plan.base
+            if held > y { y = std.num.min<f32>(held, last); stuck = true }
+        }
+        if stuck_bottom == .Some(at) && q.pin_footers is .Some(inset) {
+            let held = from + view - inset - h - plan.base
+            let start = ui.engine.points(v.lazies.lists[k].rows.top(q.shape.start(item.group)) - base)
+            if held < y { y = std.num.max<f32>(held, start); stuck = true }
+        }
+        live.push(slot)
+        if y + h > span { span = y + h }
+        plan.items.push(ListPlaced { item, key: ky, y, h, came, lifted: std.num.max<f32>(lifted, 0.0), dragged, stuck })
+    }
+    plan.span = std.num.max<f32>(span, 0.0)
+
+    // The page gets shorter and longer as smoothly as the rows move, so that a scroll to the end does not jump.
+    let all = ui.engine.points(if count > 0 { v.lazies.lists[k].rows.top(count) } else { 0i64 })
+    if !probe {
+        let t = v.lazies.lists[k].total
+        if t.target() != all {
+            if changed && ready && !still { let p = t.sample(now); v.lazies.lists[k].total.start_from(p, all, .Spring(q.springs.make_room.enter), now) } else { v.lazies.lists[k].total.snap(all) }
+        }
+        v.lazies.lists[k].keep(live, first, end, q.shape.items)
+        v.lazies.lists[k].near_end = q.near_end
+        v.lazies.lists[k].beyond = q.beyond
+        v.lazies.lists[k].stays = q.stays_at_end
+        v.lazies.lists[k].covered_end = q.covered.bottom
+        v.lazies.lists[k].drawn = from
+        v.lazies.lists[k].moved = 0.0
+        v.lazies.lists[k].learned = false
+        v.lazies.lists[k].follow = q.follow || stuck_top is .Some(_) || stuck_bottom is .Some(_)
+    }
+    plan.total = v.lazies.lists[k].total.sample(now).x
+    if v.lazies.lists[k].total.is_active(now) { moving = true }
+    if moving || v.lazies.lists[k].busy() { v.keep_drawing() }
+    plan
+}
+
+priv fn header_key(item: ListItem) -> u64 { (if item.kind is .Header { LIST_HEADER } else { LIST_FOOTER }) | item.group }
+
+/// Picks up the row with `key` of the list `id`. `x`, `y` is the finger on the screen. True when it could.
+pub fn View.list_lift<Msg>(mut v: ui.View<Msg>, id: ui.Id, key: u64, x: f32, y: f32) -> bool {
+    let .Some(k) = v.lazies.list_find(id) else { return false }
+    for i in 0..v.lazies.lists[k].live.len() {
+        let s = v.lazies.lists[k].live[i]
+        if s.key != key { continue }
+        let top = ui.engine.points(v.lazies.lists[k].rows.top(s.at))
+        let grab = y - v.lazies.lists[k].screen.y - top
+        v.lazies.lists[k].drag = .Some(ListDrag { key, from: s.at, to: s.at, y: top, h: s.h, grab, x, finger: y, start: y, dropped: false })
+        v.lazies.lists[k].last_ns = 0
+        return true
+    }
+    false
+}
+
+/// The finger of a drag went to `x`, `y`. True when the row would now go elsewhere.
+pub fn View.list_drag_to<Msg>(mut v: ui.View<Msg>, id: ui.Id, shape: ListShape, x: f32, y: f32) -> bool {
+    let .Some(k) = v.lazies.list_find(id) else { return false }
+    let .Some(d) = v.lazies.lists[k].drag else { return false }
+    let top = y - v.lazies.lists[k].screen.y - d.grab
+    v.lazies.lists[k].drag = .Some(ListDrag { x, finger: y, y: top, ..d })
+    let before = d.to
+    v.lazies.lists[k].aim(shape)
+    v.keep_drawing()
+    if v.lazies.lists[k].drag is .Some(now) { now.to != before } else { false }
+}
+
+/// Where the list `id` can be seen on the screen: its scroll view's frame.
+pub fn View.list_window<Msg>(v: ui.View<Msg>, id: ui.Id) -> Option<ui.Rect> {
+    let .Some(k) = v.lazies.list_find(id) else { return .None }
+    if v.lazies.lists[k].view.h > 0.0 { .Some(v.lazies.lists[k].view) } else { .None }
+}
+
+/// Something for the list `id` to tell the app in a draw of its own, after this one: a draw cannot send a message.
+pub fn View.list_notify<Msg>(mut v: ui.View<Msg>, id: ui.Id, code: u64, key: u64) {
+    let n = ui.engine.ListNotice { list: id, code, key }
+    for x in v.lazies.notices { if x.list == id && x.code == code && x.key == key { return } }
+    v.lazies.notices.push(n)
+    v.keep_drawing()
+}
+
+/// What this draw is to tell the app for the list `id`.
+pub fn View.list_notice<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> Option<(u64, u64)> {
+    let .Some(n) = v.lazies.telling else { return .None }
+    if n.list != id { return .None }
+    v.lazies.telling = .None
+    .Some((n.code, n.key))
+}
+
+/// What is being dragged in the list `id`.
+pub fn View.list_dragged<Msg>(v: ui.View<Msg>, id: ui.Id) -> Option<ListDrag> {
+    let .Some(k) = v.lazies.list_find(id) else { return .None }
+    v.lazies.lists[k].drag
+}
+
+/// Where a dragged row would be put if it were let go now.
+pub fn View.list_target<Msg>(v: ui.View<Msg>, id: ui.Id, shape: ListShape) -> Option<ListMove> {
+    let .Some(k) = v.lazies.list_find(id) else { return .None }
+    let .Some(d) = v.lazies.lists[k].drag else { return .None }
+    shape.move_to(d.key, d.from, d.to)
+}
+
+/// Lets go. The row slides into its place, and the answer is what to do to the data when it moved.
+pub fn View.list_drop<Msg>(mut v: ui.View<Msg>, id: ui.Id, shape: ListShape, back: bool) -> Option<ListMove> {
+    let .Some(k) = v.lazies.list_find(id) else { return .None }
+    let .Some(d) = v.lazies.lists[k].drag else { return .None }
+    let to = if back { d.from } else { d.to }
+    let got = shape.move_to(d.key, d.from, to)
+    let moved = got is .Some(_)
+    // Without a move there is nothing to wait for.
+    let at = ui.engine.points(v.lazies.lists[k].rows.top(to)) - (if to > d.from { d.h } else { 0.0 })
+    v.lazies.lists[k].drag = .Some(ListDrag { to, y: at, dropped: true, ..d })
+    if !moved { v.lazies.lists[k].drag = .None }
+    v.keep_drawing()
+    got
+}
+
+/// The row moved to before the item `to`, which is none when it stays where it was.
+pub fn ListShape.move_to(shape: ListShape, key: u64, from: u64, to: u64) -> Option<ListMove> {
+    if to == from || to == from + 1 { return .None }
+    let was = shape.item(from)
+    // The group is the one of what is before the gap.
+    let before = if to > 0 { shape.item(to - 1) } else { shape.item(0) }
+    let g = before.group
+    let rows = if to < shape.items { let next = shape.item(to); if next.group == g { next.row } else { before.row + (if before.kind is .Row { 1u64 } else { 0u64 }) } } else { shape.rows }
+    let new_row = if rows > was.row { rows - 1 } else { rows }
+    let first = shape.item(shape.start(g) + (if shape.groups[g].header { 1u64 } else { 0u64 })).row
+    let in_group = rows - first - (if g == was.group && was.row < rows { 1u64 } else { 0u64 })
+    if g == was.group && new_row == was.row { return .None }
+    .Some(ListMove { key, from: was.row, to: new_row, from_group: was.group, to_group: g, to_index: in_group })
+}
+
+namespace ui.engine
+
+/// How close to the top or bottom of the screen a drag scrolls the page, and how fast at the very edge.
+priv const EDGE: f32 = 80.0
+priv const EDGE_SPEED: f32 = 900.0
+
+/// Lists off screen keep what they measured until this many others are newer.
+priv const KEPT_LISTS: u64 = 16
+
+@derive(Copy)
+struct ListNotice { list: ui.Id, code: u64, key: u64 }
+
+/// A first draw and the ones that may follow it in the same frame.
+const SETTLING_DRAWS: u64 = 4
+
+struct ListSlot {
+    key: u64
+    at: u64
+    /// Where layout puts it, in the list's points, and how high it is.
+    top: f32
+    h: f32
+    /// The draw that first placed it.
+    born: u64
+    /// How far it is drawn from there.
+    off: ui.motion.Track
+    came: ui.motion.Track
+    lift: ui.motion.Track
+}
+
+struct ListState {
+    id: ui.Id
+    rows_id: ui.Id = ui.Id.none()
+    rows: ui.engine.Fenwick
+    /// What the heights were made for.
+    sign: u64 = 0
+    guess: i64 = 0
+    header: i64 = 0
+    footer: i64 = 0
+    fixed: bool = false
+    count: u64 = 0
+    /// The items the last draw declared, and where they were.
+    live: Vec<ListSlot> = []
+    first_was: u64 = 0
+    end_was: u64 = 0
+    count_was: u64 = 0
+    first: u64 = 0
+    end: u64 = 0
+    /// The top of the screen in the list's points, the screen's height, and where the list's content is on the screen.
+    from: f32 = 0.0
+    tall: f32 = 600.0
+    screen: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    view: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// What `from` was when the last draw placed the items.
+    drawn: f32 = 0.0
+    /// How far the page still has to scroll, and how far it did without the draw having seen it.
+    due: f32 = 0.0
+    moved: f32 = 0.0
+    follow: bool = false
+    total: ui.motion.Track = ui.motion.Track.rest(0.0)
+    drag: Option<ui.ListDrag> = .None
+    /// The time of the last frame of a drag.
+    last_ns: u64 = 0
+    jump: ui.motion.Track = ui.motion.Track.rest(0.0)
+    jump_at: f32 = 0.0
+    jump_turn: u64 = 0
+    jumping: bool = false
+    /// The item a jump goes to, where it was when the jump set out, and until when the page is still taken there
+    /// after the spring is done. `aim_from` is where the screen was left: a finger that moves it ends the jump.
+    jump_row: u64 = 0
+    jump_want: f32 = 0.0
+    aim_until: u64 = 0
+    aim_from: f32 = 0.0
+    near_end: Option<(f32, u64)> = .None
+    beyond: Option<(f32, u64, u64)> = .None
+    far: bool = false
+    /// Whether to follow the end, whether it does at the moment, where the screen was left, and what bars cover there.
+    stays: bool = false
+    at_end: bool = true
+    left_at: f32 = -1000000000.0
+    covered_end: f32 = 0.0
+    /// The number of items the end was last reported at.
+    asked: u64 = 0
+    draws: u64 = 0
+    seen: u64 = 0
+    /// An item turned out to have another height than guessed, and the items have not been placed since.
+    learned: bool = false
+}
+
+/// Takes in the shape of the list: how many items there are and how high each is thought to be.
+fn ListState.shape_to(mut s: ListState, shape: ui.ListShape, h: ui.ListHeights) {
+    let row = std.num.max<i64>(ui.engine.height_units(h.row), 1)
+    let header = ui.engine.height_units(h.header)
+    let footer = ui.engine.height_units(h.footer)
+    let sign = shape.sign()
+    let same = s.sign == sign && s.count == shape.items && s.guess == row && s.header == header && s.footer == footer && s.fixed == h.fixed
+    if same { return }
+    // Rows keep what was measured at their place. Headers and footers move, so they are set again.
+    let keep = !h.fixed && s.guess == row
+    let all: Vec<i64> = Vec.filled(shape.items, row)
+    if keep { for i in 0..std.num.min<u64>(shape.items, s.rows.len()) { all[i] = s.rows.height(i) } }
+    for g in 0..shape.groups.len() {
+        if shape.groups[g].header { all[shape.start(g)] = header }
+        if shape.groups[g].footer { all[shape.end(g) - 1] = footer }
+    }
+    s.rows = ui.engine.Fenwick.from(shape.items + 16, 0, all)
+    s.sign = sign
+    s.count = shape.items
+    s.guess = row
+    s.header = header
+    s.footer = footer
+    s.fixed = h.fixed
+}
+
+fn ListState.keep(mut s: ListState, move live: Vec<ListSlot>, first: u64, end: u64, count: u64) {
+    s.live = move live
+    s.first_was = first
+    s.end_was = end
+    s.first = first
+    s.end = end
+    s.count_was = count
+    s.draws += 1
+}
+
+/// Where the gap for the dragged row is now: before the item under the middle of the row.
+fn ListState.aim(mut s: ListState, shape: ui.ListShape) {
+    let .Some(d) = s.drag else { return }
+    if d.dropped || s.count == 0 || d.from >= s.count { return }
+    let middle = d.y + d.h * 0.5
+    let old = ui.engine.points(s.rows.top(d.from))
+    // Below its old place, everything has moved up by its height.
+    let real = if middle > old { middle + d.h } else { middle }
+    let at = s.rows.seek(ui.engine.height_units(ui.nonneg_f32(real))).row
+    let to = if real > ui.engine.points(s.rows.top(at)) + ui.engine.points(s.rows.height(at)) * 0.5 { at + 1 } else { at }
+    // Never above the first header, below a footer, or in a group that does not take it.
+    let from = shape.item(d.from).group
+    let g = if to == 0 { 0u64 } else { let before = shape.item(to - 1); if before.kind is .Footer { if to >= s.count { before.group } else { shape.group_of(to) } } else { before.group } }
+    let group = shape.groups[g]
+    if g != from && (group.closed || shape.groups[from].keeps) { return }
+    let lo = shape.start(g) + (if group.header { 1u64 } else { 0u64 })
+    let hi = shape.end(g) - (if group.footer { 1u64 } else { 0u64 })
+    let to = std.num.max<u64>(lo, std.num.min<u64>(to, hi))
+    s.drag = .Some(ui.ListDrag { to, ..d })
+}
+
+/// Moves the page under a drag near an edge, and toward the row it was asked to show.
+fn ListState.advance(mut s: ListState, now: u64, shape: ui.ListShape, jump: Option<(u64, u64)>, token: ui.motion.Token, still: bool, covered: ui.Insets) {
+    if s.drag is .Some(d) && !d.dropped {
+        let dt: f32 = if s.last_ns == 0 || now <= s.last_ns { 0.0 } else { std.num.min<f32>((now - s.last_ns).to_f32() / 1_000_000_000.0, 0.05) }
+        s.last_ns = now
+        // Only toward an edge the finger has moved to: a row picked up beside one stays put.
+        let near_top = if d.finger < d.start - 4.0 { ui.clamp01((s.view.y + covered.top + EDGE - d.finger) / EDGE) } else { 0.0 }
+        let near_end = if d.finger > d.start + 4.0 { ui.clamp01((d.finger - (s.view.y + s.view.h - covered.bottom - EDGE)) / EDGE) } else { 0.0 }
+        // Only as far as the list goes.
+        let most = ui.nonneg_f32(ui.engine.points(s.rows.total()) - (s.from + s.tall))
+        let by = (near_end * near_end - near_top * near_top) * EDGE_SPEED * dt
+        s.due += std.num.max<f32>(0.0 - ui.nonneg_f32(s.from), std.num.min<f32>(by, most))
+    }
+    if jump is .Some((at, turn)) && turn != s.jump_turn && (at < s.count || at == ui.LIST_END) && s.draws > 0 {
+        s.jump_turn = turn
+        s.jump_row = at
+        // A jump away from the end is the screen moving off it.
+        s.at_end = at == ui.LIST_END
+        let want = s.top_wanted(covered)
+        s.jump_want = want
+        // Far away, the way there is cut short: the rows in between would be drawn for nothing.
+        let start = std.num.max<f32>(want - s.tall, std.num.min<f32>(s.from, want + s.tall))
+        s.jump = ui.motion.Track.rest(start)
+        if still { s.jump.snap(want) } else { s.jump.start_from(ui.motion.Pose { x: start, v: 0.0 }, want, .Spring(token.enter), now) }
+        s.aim_from = s.from
+        s.aim_until = 0
+        s.jumping = true
+    }
+    // The page is moved to where the spring says, not by what the spring moved: what a short page did not take is
+    // still owed. The row may move under it as the rows above are measured.
+    if s.jumping {
+        s.due = s.jump.sample(now).x + (s.top_wanted(covered) - s.jump_want) - s.from
+        if !s.jump.is_active(now) { s.jumping = false; s.aim_until = now + ui.AIM_NS }
+    } else if s.aim_until > 0 {
+        let gap = s.top_wanted(covered) - s.from
+        if std.f32.abs(gap) > 0.5 { s.due = gap }
+        if now >= s.aim_until { s.aim_until = 0 }
+    }
+}
+
+/// Where the screen's top is to be for the jump under way.
+fn ListState.top_wanted(s: ListState, covered: ui.Insets) -> f32 {
+    if s.jump_row == ui.LIST_END { return ui.engine.points(s.rows.top(s.count)) - s.tall + covered.bottom }
+    // Under a bar that covers the screen's top, not behind it.
+    ui.engine.points(s.rows.top(std.num.min<u64>(s.jump_row, s.count))) - covered.top
+}
+
+fn ListState.busy(s: ListState) -> bool { s.jumping || (s.drag is .Some(d) && !d.dropped) }
+
+fn LazyBook.list_find(b: ui.engine.LazyBook, id: ui.Id) -> Option<u64> {
+    for i in 0..b.lists.len() { if b.lists[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The state of the list `id`, made when it is new.
+fn LazyBook.list_at(mut b: ui.engine.LazyBook, id: ui.Id, guess: f32) -> u64 {
+    b.draw += 1
+    if b.list_find(id) is .Some(i) { b.lists[i].seen = b.draw; return i }
+    if b.lists.len() >= KEPT_LISTS {
+        let old: u64 = 0
+        for k in 1..b.lists.len() { if b.lists[k].seen < b.lists[old].seen { old = k } }
+        let gone = b.lists[old].id
+        b.lists.retain { x => x.id != gone }
+    }
+    let none: Vec<i64> = []
+    b.lists.push(ui.engine.ListState { id, rows: ui.engine.Fenwick.from(16, 0, none), tall: std.num.max<f32>(guess, 100.0), seen: b.draw })
+    b.lists.len() - 1
+}
+
+/// Reads what the last layout gave the items, scrolls the page where a list asked for it, and says whether the draw
+/// has to run again: items are missing, one turned out higher, or something follows the scroll.
+fn settle_lists<Msg>(mut w: ui.Scene<Msg>) -> bool {
+    let again = false
+    for k in 0..w.slab.v.lazies.lists.len() {
+        let id = w.slab.v.lazies.lists[k].id
+        let .Some(node) = w.slab.v.decl.find(id) else { continue }
+        let owner: Option<(ui.Id, u64)> = .None
+        for h in w.slab.out.hits { if h.kind is .Scroll && h.node < node && node < w.slab.v.decl.end[h.node.to_u64()] { owner = .Some((h.id, h.node.to_u64())) } }
+        let .Some((scroll, o)) = owner else { continue }
+        let list = w.slab.laid.target[node.to_u64()]
+        let view = w.slab.laid.target[o]
+        let tall = ui.engine.scroll_viewport_h(w.slab.v.decl, o, view)
+        if !(tall > 0.0) { continue }
+        let limit = ui.nonneg_f32(ui.engine.content_h_laid(w.slab.v.decl, o, w.slab.laid.target) - tall)
+        // A screen that is not where a jump left it was moved by a finger, which ends the jump.
+        if w.slab.v.lazies.lists[k].jumping || w.slab.v.lazies.lists[k].aim_until > 0 {
+            let left = w.eph.scroll_of(scroll) - (list.y - view.y)
+            let was = w.slab.v.lazies.lists[k].aim_from
+            if std.f32.abs(left - was) > 2.0 && w.eph.scroll_of(scroll) < limit - 0.5 && w.eph.scroll_of(scroll) > 0.5 {
+                w.slab.v.lazies.lists[k].jumping = false
+                w.slab.v.lazies.lists[k].aim_until = 0
+                w.slab.v.lazies.lists[k].due = 0.0
+            }
+        }
+        let due = w.slab.v.lazies.lists[k].due
+        if due != 0.0 {
+            let _ = w.eph.scroll_by(scroll, due, limit, w.now_ns)
+            w.slab.v.lazies.lists[k].due = 0.0
+            w.pending = w.pending.join(.Paint)
+        }
+        let from = w.eph.scroll_of(scroll) - (list.y - view.y)
+        let shown = w.slab.shown.presented[o]
+        w.slab.v.lazies.lists[k].from = from
+        w.slab.v.lazies.lists[k].tall = tall
+        w.slab.v.lazies.lists[k].view = ui.Rect { x: shown.x, y: shown.y, w: shown.w, h: tall }
+        w.slab.v.lazies.lists[k].screen = ui.Rect { x: shown.x + (list.x - view.x), y: shown.y - from, w: list.w, h: list.h }
+        // A list that stays at its end goes there again when it has grown, unless the screen was moved up.
+        if w.slab.v.lazies.lists[k].stays {
+            // How far the page still could go toward the list's end.
+            let short = ui.engine.points(w.slab.v.lazies.lists[k].rows.total()) - (from + tall - w.slab.v.lazies.lists[k].covered_end)
+            let gap = std.num.min<f32>(short, ui.nonneg_f32(limit - w.eph.scroll_of(scroll)))
+            if gap <= 4.0 { w.slab.v.lazies.lists[k].at_end = true }
+            else if from < w.slab.v.lazies.lists[k].left_at - 2.0 { w.slab.v.lazies.lists[k].at_end = false }
+            if w.slab.v.lazies.lists[k].at_end && gap > 0.5 && w.slab.v.lazies.lists[k].drag is .None {
+                let before = w.eph.scroll_of(scroll)
+                let _ = w.eph.scroll_by(scroll, gap, limit, w.now_ns)
+                // Only what the page did move counts: a scroll view that is new has not taken its place yet.
+                let by = w.eph.scroll_of(scroll) - before
+                if by > 0.5 {
+                    from += by
+                    w.slab.v.lazies.lists[k].from = from
+                    w.slab.v.lazies.lists[k].moved += by
+                    if w.slab.v.lazies.lists[k].draws <= SETTLING_DRAWS { w.slab.v.lazies.lists[k].learned = true } // Just come in: no sliding to the end.
+                    w.pending = w.pending.join(.Paint); again = true
+                }
+            }
+            w.slab.v.lazies.lists[k].left_at = from
+        }
+        // What the items turned out to be.
+        let rows_id = w.slab.v.lazies.lists[k].rows_id
+        let fixed = w.slab.v.lazies.lists[k].fixed
+        let shift: f32 = 0.0
+        let off = false
+        if !fixed {
+            for s in 0..w.slab.v.lazies.lists[k].live.len() {
+                let slot = w.slab.v.lazies.lists[k].live[s]
+                let .Some(n) = w.slab.v.decl.find(rows_id.index(slot.key)) else { continue }
+                let h = ui.engine.height_units(w.slab.laid.target[n.to_u64()].h)
+                if slot.at >= w.slab.v.lazies.lists[k].rows.len() { continue }
+                let was = w.slab.v.lazies.lists[k].rows.height(slot.at)
+                if h == was { continue }
+                // A row is first laid out in the room guessed for the list, so a tall one is found out in a few draws.
+                if w.slab.v.lazies.lists[k].draws <= slot.born + SETTLING_DRAWS { w.slab.v.lazies.lists[k].learned = true }
+                // Rows above the screen that turn out higher would push the rest down.
+                if ui.engine.points(w.slab.v.lazies.lists[k].rows.top(slot.at) + was) <= from { shift += ui.engine.points(h - was) }
+                let _ = w.slab.v.lazies.lists[k].rows.set(slot.at, h)
+                off = true
+            }
+        }
+        if shift != 0.0 {
+            let _ = w.eph.scroll_by(scroll, shift, std.num.max<f32>(limit, limit + shift), w.now_ns)
+            w.slab.v.lazies.lists[k].moved += shift
+            w.slab.v.lazies.lists[k].from += shift
+            w.pending = w.pending.join(.Paint)
+        }
+        if off { again = true }
+        if w.slab.v.lazies.lists[k].near_end is .Some((px, code)) && w.slab.v.lazies.lists[k].asked != w.slab.v.lazies.lists[k].count_was && ui.engine.points(w.slab.v.lazies.lists[k].rows.total()) - (from + tall) <= px {
+            w.slab.v.lazies.lists[k].asked = w.slab.v.lazies.lists[k].count_was
+            w.slab.v.lazies.notices.push(ui.engine.ListNotice { list: id, code, key: 0 })
+            again = true
+        }
+        let count = w.slab.v.lazies.lists[k].rows.len()
+        if count == 0 { continue }
+        let near = w.slab.v.lazies.lists[k].rows.seek(ui.engine.height_units(ui.nonneg_f32(from))).row
+        let far = std.num.min<u64>(w.slab.v.lazies.lists[k].rows.seek(ui.engine.height_units(ui.nonneg_f32(from + tall))).row + 1, count)
+        let drawn = w.slab.v.lazies.lists[k].drawn
+        if from + tall >= 0.0 && from <= ui.engine.points(w.slab.v.lazies.lists[k].rows.total()) && (near < w.slab.v.lazies.lists[k].first || far > w.slab.v.lazies.lists[k].end) { again = true }
+        w.slab.v.lazies.lists[k].aim_from = w.slab.v.lazies.lists[k].from
+        // Not while heights are still being found out: the page has not got to where it is going.
+        if !off && w.slab.v.lazies.lists[k].beyond is .Some((px, away, back)) {
+            let far = ui.engine.points(w.slab.v.lazies.lists[k].rows.total()) - (from + tall - w.slab.v.lazies.lists[k].covered_end) > px
+            if far != w.slab.v.lazies.lists[k].far {
+                w.slab.v.lazies.lists[k].far = far
+                w.slab.v.lazies.notices.push(ui.engine.ListNotice { list: id, code: if far { away } else { back }, key: 0 })
+                again = true
+            }
+        }
+        if w.slab.v.lazies.lists[k].follow && std.f32.abs(from + shift - drawn) > 0.5 { again = true }
+    }
+    again
+}

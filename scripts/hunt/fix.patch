@@ -1,0 +1,60 @@
+diff --git a/pkg/ui/slab/layout.blood b/pkg/ui/slab/layout.blood
+index 8afa38eb..e3b471c7 100644
+--- a/pkg/ui/slab/layout.blood
++++ b/pkg/ui/slab/layout.blood
+@@ -1134,9 +1134,19 @@ fn place_axes<T: TextSystem>(decl: Decl, widths: Vec<ui.Sizing>, heights: Vec<ui
+     }
+ }
+ 
+-/// The node declared with `id`, if this frame has one.
++/// Makes `Decl.find` answer at once, however many nodes there are: after the last one is declared.
++fn Decl.place_ids(mut d: ui.engine.Decl) {
++    d.places.fill(d.id)
++    d.placed = d.len()
++}
++
++/// The first node declared with `id`, if this frame has one.
+ @budget(max_heap_allocs: 0)
+ pub fn Decl.find(d: ui.engine.Decl, id: ui.Id) -> Option<u32> {
++    if d.placed != 0 && d.placed == d.len() {
++        return match d.places.find(d.id, id) { .Some(i) => .Some(i.to_u32()), .None => .None }
++    }
++    // While a draw goes on.
+     let found = Option<u32>.None
+     for i in 0..d.len() {
+         if d.id[i] == id { found = Option<u32>.Some { value: i.to_u32() }; break }
+diff --git a/pkg/ui/slab/slab.blood b/pkg/ui/slab/slab.blood
+index 852c5deb..bf457ca2 100644
+--- a/pkg/ui/slab/slab.blood
++++ b/pkg/ui/slab/slab.blood
+@@ -888,6 +888,10 @@ pub struct Decl {
+     /// Style deduplication index owned by `ui.engine`; private so external callers cannot swap it
+     /// out from under `styles` or construct a `Decl` literal outside `ui.engine`.
+     priv palette: StyleIndex = StyleIndex.new(0)
++    /// Where each id is first, for `Decl.find`: filled when a draw ends. `clear` empties it and it answers only while
++    /// there are as many nodes as it was filled with, so it is never out of date.
++    priv places: ui.engine.IdIndex = ui.engine.IdIndex { slots: [], mask: 0 }
++    priv placed: u64 = 0
+     /// Monotonic wrapping counter incremented whenever `Decl.intern_style` mutates `styles`
+     /// (including private-tail truncation/reuse); intentionally never reset by `Decl.clear`.
+     palette_gen: u64 = 0u64
+@@ -1047,6 +1051,7 @@ pub fn Decl.len(d: ui.engine.Decl) -> u64 { d.id.len() }
+ @budget(max_heap_allocs: 0)
+ pub fn Decl.clear(mut d: ui.engine.Decl) {
+     d.id.clear()
++    d.placed = 0
+     d.kind.clear()
+     d.w.clear()
+     d.h.clear()
+diff --git a/pkg/ui/view.blood b/pkg/ui/view.blood
+index 248189f6..7aebe6a0 100644
+--- a/pkg/ui/view.blood
++++ b/pkg/ui/view.blood
+@@ -137,6 +137,7 @@ priv fn require_view_closed(unclosed_groups: u64, unclosed_memos: u64, unclosed_
+ pub fn View.finish_build<Msg>(mut v: ui.View<Msg>) {
+     require_view_closed(v.open.len(), v.memo.stack.len(), v.scopes.len())
+     ui.engine.compose_layers(mut v)
++    v.decl.place_ids()
+ }
+ 
+ /// Opens a window of `vw` by `vh` with the default initial node capacity (64).

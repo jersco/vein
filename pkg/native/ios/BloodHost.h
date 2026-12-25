@@ -1,0 +1,42 @@
+// What Swift modules see of the Objective-C side.
+#import <UIKit/UIKit.h>
+#import "BloodViewController.h"
+
+// The link that started the app, or nil.
+extern NSURL *_Nullable BloodLaunchURL;
+
+// The quick action on the icon that started the app, or nil. The shortcuts module takes it.
+extern UIApplicationShortcutItem *_Nullable BloodLaunchShortcut;
+
+// Where the app's state is written down.
+NSURL *_Nonnull BloodStateURL(void);
+
+// What the system tells an app goes to these. A module that wants to hear of something adds the method in an extension,
+// so an app without the module does not answer to it.
+@interface AppDelegate : UIResponder <UIApplicationDelegate>
+@end
+@interface SceneDelegate : UIResponder <UIWindowSceneDelegate>
+@property(nonatomic, nullable) UIWindow *window;
+@end
+
+// Fills the menu bar: an id, whether it is gray, a title, its menu's title ("" for File) and its shortcut as `sui`
+// writes it, for each line.
+void blood_menu_set(NSArray<NSArray *> *_Nonnull lines);
+
+// The handle of the app, opened without a view if there is none yet. 0 when it cannot be.
+uint64_t blood_native_unseen(void);
+// Runs `update` for an answer or event while the app may not be on screen, without drawing. 0: not taken. 1: done.
+// 2: the app asked the phone for more.
+int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *_Nonnull packet, size_t size);
+// Gives a view an answer. False if it cannot take one now: it is off screen or in the middle of a frame.
+bool blood_native_deliver(uint64_t host, uint64_t id, const uint8_t *packet, size_t size);
+// The view Blood draws in, or nil. It covers the native views, which it leaves holes for, but for those on top.
+UIView *_Nullable blood_native_surface(void);
+// Scrolls what is under a point, as a finger moving by `dy` would.
+void blood_native_scroll(CGPoint at, CGFloat dy);
+// Puts a picture in a slot that Blood draws from. `pixels` is sRGB RGBA with straight alpha. Null empties the slot.
+bool blood_native_picture(uint64_t host, uint32_t slot, uint32_t width, uint32_t height, const uint8_t *_Nullable pixels);
+// Puts the next frame of a moving picture in a slot, without copying it: one 8-bit BGRA plane in an IOSurface.
+bool blood_native_frame(uint64_t host, uint32_t slot, CVPixelBufferRef frame);
+// Tells Blood the picture is there, or with 0 by 0 that it cannot be loaded. False like `blood_native_deliver`.
+bool blood_native_pictured(uint64_t host, uint32_t slot, int32_t width, int32_t height);

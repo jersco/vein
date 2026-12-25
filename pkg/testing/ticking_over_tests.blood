@@ -1,0 +1,46 @@
+/// A clock on what lies over the screen: the rest timer in an alert or a sheet.
+namespace testing.ticking_over_tests
+
+pub enum Msg { Rest, Close }
+
+pub struct App { system: sui.System = sui.System {}, ends: f64 = 0.0, open: bool = false }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("page", ui.Box { w: .Fill, h: .Fill, align: .Start, pad: ui.Insets.all(60.0) }) { mut v =>
+            sui.ticking(mut v, e, "under", .Up(s.ends - 90.0), .Body, .Primary)
+            sui.button(mut v, e, "rest", "Rest", sui.ButtonSpec {}, .Rest)
+        }
+        let left = v.present("resting", ui.Layer { open: s.open }) { mut v, move at =>
+            v.col("card", ui.Box { pad: ui.Insets.all(200.0) }) { mut v =>
+                v.follow(at.shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+                sui.span(mut v, e, "words", "Time to rest", .Headline, .Primary)
+                sui.ticking(mut v, e, "left", .Down(s.ends), .Title, .Primary)
+            }
+        }
+        if left is .Some(_) { v.answer(.Close) }
+    }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Rest => { s.ends = cmds.now() + 90.0; s.open = true }
+            .Close => s.open = false
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a clock in an overlay counts, without draw" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.tap(mut app, "Rest")
+    p.wait(mut app, 1.0)
+    let before = p.work()
+    assert p.sees("1:29")
+    p.wait(mut app, 30.0)
+    assert p.check(p.sees("0:59"), "a minute left")
+    assert p.check(p.work().since(before).draws() <= 1, "draw ran ${p.work().since(before).draws()} times")
+    p.wait(mut app, 70.0)
+    assert p.sees("0:00")
+}

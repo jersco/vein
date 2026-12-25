@@ -1,0 +1,207 @@
+/// Numbers and dates as the owner writes them. The expected words are what a Mac's formatters print (`scripts/locales.swift`);
+/// where Vein writes something else on purpose, the line says so.
+namespace testing.locales_tests
+
+fn of(words: str) -> sui.Env {
+    let s = sui.System {}
+    s.locale = ui.Locale.read(std.bytes.of_str(words))
+    s.env(sui.Theme {})
+}
+
+/// 24 December 2026, a Thursday.
+fn eve() -> std.time.Date { std.time.Date { year: 2026, month: std.time.Month(12u8), day: std.time.Day(24u8) } }
+fn at(hour: i64, minute: i64) -> f64 { (std.time.days_from_civil(eve()) * 86400 + hour * 3600 + minute * 60).to_f64() }
+
+fn numbers(e: sui.Env) -> str {
+    let a = e.whole(1234567.0)
+    let b = e.decimal(-1234.5, 2)
+    let c = e.whole(9300.0)
+    let d = e.percent(0.25)
+    "${a} | ${b} | ${c} | ${d}"
+}
+
+fn dates(e: sui.Env) -> str {
+    let a = e.date(eve(), .Short)
+    let b = e.date(eve(), .Medium)
+    let c = e.date(eve(), .Long)
+    let d = e.date(eve(), .DayMonth)
+    "${a} | ${b} | ${c} | ${d}"
+}
+
+fn clocks(e: sui.Env) -> str {
+    let a = e.clock(at(14, 5))
+    let b = e.clock(at(9, 5))
+    "${a} | ${b}"
+}
+
+test "a phone that said nothing writes as an american one" {
+    let e = sui.System {}.env(sui.Theme {})
+    assert numbers(e) == numbers(of(testing.us())) && dates(e) == dates(of(testing.us())) && clocks(e) == clocks(of(testing.us())) && e.first_weekday() == 0
+}
+
+test "united states" {
+    let e = of(testing.us())
+    assert numbers(e) == "1,234,567 | -1,234.50 | 9,300 | 25%"
+    assert dates(e) == "12/24/2026 | Dec 24, 2026 | Thursday, December 24, 2026 | Dec 24"
+    assert clocks(e) == "2:05\u{202F}PM | 9:05\u{202F}AM"
+}
+
+test "germany" {
+    let e = of(testing.germany())
+    assert numbers(e) == "1.234.567 | -1.234,50 | 9.300 | 25\u{A0}%"
+    // With English names a Mac writes "24. Dec"; the dot belongs to German words, so it waits for them.
+    assert dates(e) == "24.12.2026 | 24 Dec 2026 | Thursday, 24 December 2026 | 24 Dec"
+    assert clocks(e) == "14:05 | 09:05" && e.first_weekday() == 1
+}
+
+test "france" {
+    let e = of(testing.france())
+    assert numbers(e) == "1\u{202F}234\u{202F}567 | -1\u{202F}234,50 | 9\u{202F}300 | 25\u{A0}%"
+    // A Mac leaves out the comma after "Thursday" here.
+    assert dates(e) == "24/12/2026 | 24 Dec 2026 | Thursday, 24 December 2026 | 24 Dec"
+    assert clocks(e) == "14:05 | 09:05" && e.first_weekday() == 1
+}
+
+test "india" {
+    let e = of(testing.india())
+    assert numbers(e) == "12,34,567 | -1,234.50 | 9,300 | 25%"
+    assert e.whole(100000.0) == "1,00,000" && e.whole(123456789.0) == "12,34,56,789"
+    assert dates(e) == "24/12/2026 | 24 Dec 2026 | Thursday, 24 December 2026 | 24 Dec"
+    assert clocks(e) == "2:05\u{202F}PM | 9:05\u{202F}AM" && e.first_weekday() == 0
+}
+
+test "egypt begins its week on saturday" {
+    let e = of(testing.egypt())
+    assert e.first_weekday() == 6 && e.date(eve(), .Short) == "24/12/2026"
+}
+
+test "what other hosts send" {
+    // Sweden: a minus sign that is not a hyphen, and the year first.
+    let sv = of("1\n\u{2212}1\u{A0}234\u{A0}567,8\n1\u{A0}234\n25\u{A0}%\n2026-01-05\n13:05\n09:05")
+    assert sv.decimal(-1234.5, 2) == "\u{2212}1\u{A0}234,50" && sv.date(eve(), .Short) == "2026-12-24"
+    // Spain leaves four figures whole, and its clock has no zero before the nine.
+    let es = of("1\n-1.234.567,8\n1234\n25\u{A0}%\n5/1/2026\n13:05\n9:05")
+    assert es.whole(9300.0) == "9300" && es.whole(19300.0) == "19.300" && es.clock(at(9, 5)) == "9:05"
+    // Turkey puts the percent sign first. Korea ends its date with a dot, and writes its own morning and afternoon,
+    // for which the app has its words.
+    assert of("1\n-1.234.567,8\n1.234\n%25\n5.01.2026\n13:05\n09:05").percent(0.25) == "%25"
+    let ko = of("0\n-1,234,567.8\n1,234\n25%\n2026. 1. 5.\n\u{C624}\u{D6C4} 1:05\n\u{C624}\u{C804} 9:05")
+    assert ko.date(eve(), .Short) == "2026. 12. 24." && ko.clock(at(14, 5)) == "2:05\u{202F}PM" && ko.date(eve(), .Medium) == "Dec 24, 2026"
+}
+
+test "nothing round to minus nothing" {
+    let e = of(testing.us())
+    // A Mac writes "-0".
+    assert e.whole(-0.4) == "0" && e.decimal(-0.004, 2) == "0.00" && e.decimal(-0.005, 2) == "-0.01"
+    assert e.whole(1.0 / 0.0) == "–" && e.decimal(0.0 / 0.0, 1) == "–" && e.percent(1.0 / 0.0) == "–"
+}
+
+test "short numbers and amounts" {
+    let us = of(testing.us())
+    let de = of(testing.germany())
+    assert us.short(950.0) == "950" && us.short(1200.0) == "1.2K" && de.short(12500.0) == "12,5K" && us.short(1000.0) == "1K"
+    assert us.short(125_300.0) == "125K" && us.short(999_960.0) == "1M" && us.short(3_400_000.0) == "3.4M" && us.short(-1500.0) == "-1.5K"
+    assert de.amount(82.5, 1, "kg") == "82,5\u{A0}kg" && de.amount(80.0, 1, "kg") == "80\u{A0}kg" && us.amount(5.0, 2, "") == "5"
+}
+
+test "days near today" {
+    let s = sui.System { now: at(0, 30), zone: -3600.0 }
+    let e = s.env(sui.Theme {})
+    // Half past midnight UTC is still the 23rd an hour to the west.
+    let day = e.date_of(at(0, 30))
+    assert std.time.days_from_civil(day) == std.time.days_from_civil(eve()) - 1
+    assert std.time.days_from_civil(e.today()) == std.time.days_from_civil(day) && e.day(day, .Medium) == "Today" && e.day(eve(), .Medium) == "Tomorrow" && e.day(std.time.add_days(eve(), -2), .Medium) == "Yesterday"
+    assert e.day(std.time.add_days(eve(), 6), .DayMonth) == "Dec 30"
+}
+
+test "what is typed into a field" {
+    let us = of(testing.us())
+    let de = of(testing.germany())
+    let fr = of(testing.france())
+    let india = of(testing.india())
+    assert us.parse_decimal("82.5") == .Some(82.5) && de.parse_decimal("82,5") == .Some(82.5) && de.parse_decimal("82.5") == .Some(82.5)
+    // A lone "." before three figures is a group where the owner groups with it, and only there.
+    assert de.parse_decimal("1.234") == .Some(1234.0) && us.parse_decimal("1.234") == .Some(1.234) && fr.parse_decimal("1.234") == .Some(1.234)
+    assert de.parse_decimal("1.234,5") == .Some(1234.5) && de.parse_decimal("1,234.5") == .Some(1234.5) && us.parse_decimal("1,234") == .Some(1234.0)
+    assert fr.parse_decimal("1\u{202F}234,5") == .Some(1234.5) && fr.parse_decimal(" 1 234,5 ") == .Some(1234.5)
+    assert india.parse_decimal("12,34,567") == .Some(1234567.0) && de.parse_decimal("-,5") == .Some(-0.5) && de.parse_decimal("5,") == .Some(5.0)
+    for bad in ["", "-", ",", "abc", "1.2.3", "1,2,3", "82,5kg", "1,23,4"] { assert us.parse_decimal(bad) is .None }
+    assert us.parse_decimal("82,5") is .None
+}
+
+pub enum Msg { Never }
+
+pub struct App { system: sui.System = sui.System {} }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            sui.span(mut v, e, "steps", e.whole(9300.0), .Body, .Primary)
+            sui.span(mut v, e, "month", e.month_name(12, false), .Body, .Primary)
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "the phone tells the app and it follows a change" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.sees("9,300") && p.sees("December")
+    p.locale(testing.germany())
+    p.show(mut app)
+    assert p.sees("9.300")
+    p.locale(testing.us())
+    p.show(mut app)
+    assert p.sees("9,300")
+    // A host that sends names of its own.
+    p.locale("0\n1.8\n1\n1%\n1/5/2026\n13\n09\nm1\nm2\nm3\nm4\nm5\nm6\nm7\nm8\nm9\nm10\nm11\nDezember\na\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nSo\nMo\nDi\nMi\nDo\nFr\nSa\nSo\nMo\nDi\nMi\nDo\nFr\nSa")
+    p.show(mut app)
+    assert p.sees("Dezember")
+}
+
+pub struct Charted { system: sui.System = sui.System {} }
+
+impl ui.App<Msg> for Charted {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("page", ui.Box { w: .Fixed(370.0), pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+            sui.chart(mut v, e, "bars", sui.Chart { words: "Steps", names: ["Mo", "Tu"], marks: [.Bars { values: [8_000.0, 12_540.0] }] })
+            sui.progress_view(mut v, e, "done", "Done", 0.25)
+            sui.reading(mut v, e, "water", e.decimal(2.5, 1), sui.ReadingSpec { unit: "l" })
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub struct Dated { system: sui.System = sui.System {} }
+
+impl ui.App<Msg> for Dated {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(sui.Theme {})
+        v.col("page", ui.Box { h: .Fill }) { mut v => sui.span(mut v, e, "today", e.date(e.today(), .Medium), .Body, .Primary) }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "an app's own today moves with the phone's clock" {
+    let p = testing.phone<Msg>()
+    let app = Dated { system: p.system }
+    p.set_time(mut app, at(12, 0))
+    assert p.wait_for(mut app, "Dec 24, 2026")
+    p.set_time(mut app, at(36, 0))
+    assert p.wait_for(mut app, "Dec 25, 2026")
+}
+
+test "components write as the owner does, and a screen reader hears the full number" {
+    let p = testing.phone<Msg>()
+    p.locale(testing.germany())
+    let app = Charted { system: p.system }
+    p.show(mut app)
+    assert p.wait_for(mut app, "Tu: 12.540") && p.sees("2,5 l")
+    assert !p.sees("Tu: 13K")
+}

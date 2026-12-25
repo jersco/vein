@@ -1,0 +1,158 @@
+namespace gallery
+
+test "the screen rows show only what the phone can do, and ask the phone for it" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, testing.answer("phone", "started", native.Args.new()))
+    assert p.asked("screen.here") == 1u64 && p.asked("compose.here") == 1u64
+    assert p.tap(mut app, "Device")
+    assert !p.sees("Turn it sideways")
+    assert p.answer(mut app, "screen.here", testing.screen_can())
+    assert p.scroll_to(mut app, "Turn it sideways") && p.tap(mut app, "Turn it sideways") && p.asked("screen.lock") == 1u64
+    assert p.scroll_to(mut app, "No screenshots") && p.tap(mut app, "No screenshots") && p.asked("screen.protect") == 1u64
+    p.fake("screen.brightness", testing.brightness(0.3))
+    assert p.scroll_to(mut app, "Dim") && p.tap(mut app, "Dim") && p.wait_for(mut app, "Undim") && p.value("Undim") == "30%"
+    assert p.scroll_to(mut app, "Watch for screenshots") && p.tap(mut app, "Watch for screenshots")
+    assert p.answer(mut app, "screen.capture", testing.screenshot())
+    assert p.value("Watch for screenshots") == "You took a screenshot"
+}
+
+test "a PDF is made and said so, and what cannot send mail has no button" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, testing.answer("phone", "started", native.Args.new()))
+    assert p.tap(mut app, "Device")
+    assert p.answer(mut app, "compose.here", compose.Event.Can(compose.Can { mail: false, message: true }))
+    assert p.scroll_to(mut app, "Write a message") && !p.sees("Write an email")
+    p.fake("printing.pdf", printing.Event.Made { path: "tmp:gallery.pdf", pages: 2 })
+    assert p.scroll_to(mut app, "Make a PDF") && p.tap(mut app, "Make a PDF")
+    p.wait(mut app, 0.5)
+    assert p.value("Make a PDF") == "A PDF of 2 pages"
+}
+
+test "a sensor the device has can be read, and a second tap stops it" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, testing.answer("phone", "started", native.Args.new()))
+    assert p.asked("motion.here") == 1u64
+    assert p.tap(mut app, "Device")
+    assert !p.sees("Gyroscope")
+    assert p.answer(mut app, "motion.here", testing.motion_here())
+    assert p.scroll_to(mut app, "Gyroscope") && p.tap(mut app, "Gyroscope") && p.asked("motion.sense") == 1u64
+    assert p.answer(mut app, "motion.sense", testing.reading(1, 0.25, -1.04, 0.0))
+    assert p.value("Gyroscope") == "0.3 -1.0 0.0"
+    // Stopped, it is no longer asked for.
+    assert p.tap(mut app, "Gyroscope") && p.asked("motion.sense") == 0u64 && p.value("Gyroscope") == ""
+}
+
+test "the voices are counted, and reading slowly asks for it" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, testing.answer("phone", "started", native.Args.new()))
+    assert p.tap(mut app, "Device")
+    assert p.scroll_to(mut app, "Read it slowly") && p.tap(mut app, "Read it slowly") && p.asked("sound.speak") == 1u64
+    p.fake("sound.voices", testing.voices(["Ava", "Daniel"]))
+    assert p.scroll_to(mut app, "Voices") && p.tap(mut app, "Voices")
+    p.wait(mut app, 0.5)
+    assert p.value("Voices") == "2 voices"
+}
+
+test "the phone says where its person is and what it is" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, testing.answer("phone", "started", native.Args.new()))
+    assert p.tap(mut app, "Device")
+    p.fake("phone.locale", testing.locale())
+    p.fake("phone.device", testing.device(true))
+    assert p.scroll_to(mut app, "Language and place") && p.tap(mut app, "Language and place")
+    p.wait(mut app, 0.5)
+    assert p.value("Language and place") == "fr-FR; EUR 24h"
+    assert p.scroll_to(mut app, "What it is") && p.tap(mut app, "What it is")
+    p.wait(mut app, 0.5)
+    assert p.value("What it is") == "Tablet, 9 GB, 6 cores"
+}
+
+test "a tune is played, paused and stopped, and says where it is" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, testing.answer("phone", "started", native.Args.new()))
+    assert p.tap(mut app, "Device")
+    p.fake("player.play", testing.track_at(65.0, 180.0))
+    assert p.scroll_to(mut app, "Play a tune") && p.tap(mut app, "Play a tune")
+    p.wait(mut app, 0.5)
+    assert p.value("Stop the tune") == "1:05 of 3:00"
+    assert p.scroll_to(mut app, "Pause") && p.tap(mut app, "Pause") && p.asked("player.pause") == 1u64
+    assert p.scroll_to(mut app, "Stop the tune") && p.tap(mut app, "Stop the tune")
+    assert p.sees("Play a tune") && !p.sees("Pause")
+}
+
+test "a device with a scanner gets a row for it, and says how many pages came back" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, testing.answer("phone", "started", native.Args.new()))
+    assert p.tap(mut app, "Device")
+    assert !p.sees("Scan a document")
+    assert p.answer(mut app, "scanner.here", testing.scanner_here())
+    p.fake("scanner.scan", testing.scanned(["tmp:1.jpg", "tmp:2.jpg"]))
+    assert p.scroll_to(mut app, "Scan a document") && p.tap(mut app, "Scan a document")
+    p.wait(mut app, 0.5)
+    assert p.value("Scan a document") == "2 pages"
+}
+
+test "a Live Photo is picked where there are Live Photos, and shown" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, testing.answer("phone", "started", native.Args.new()))
+    assert p.tap(mut app, "Device")
+    assert p.answer(mut app, "livephoto.here", testing.livephoto_here())
+    p.fake("livephoto.pick", testing.live_picked())
+    assert p.scroll_to(mut app, "Pick a Live Photo") && p.tap(mut app, "Pick a Live Photo")
+    p.wait(mut app, 0.5)
+    assert p.value("Pick a Live Photo") == "Press it"
+}
+
+test "the picked photo is cut on the crop screen: pinched, dragged by a corner, turned, and asked for once" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, testing.answer("phone", "started", native.Args.new()))
+    assert p.tap(mut app, "Device")
+    p.fake("photos.pick", testing.picked(["tmp:photos/a.jpg"]))
+    assert p.scroll_to(mut app, "Pick a photo") && p.tap(mut app, "Pick a photo")
+    assert p.scroll_to(mut app, "Crop the photo") && p.tap(mut app, "Crop the photo")
+    p.wait(mut app, 0.6)
+    assert p.sees("Turn") && p.sees("Square")
+
+    // The frame lies in the middle of the picture's stage, with a corner to take at each of its four.
+    let (stage, tl, br) = (p.rect("Picture"), p.rect("Top left corner"), p.rect("Bottom right corner"))
+    assert std.f32.abs((tl.x + br.x + br.w) / 2.0 - (stage.x + stage.w / 2.0)) < 1.0
+    assert std.f32.abs((tl.y + br.y + br.h) / 2.0 - (stage.y + stage.h / 2.0)) < 1.0
+    assert br.x - tl.x > 300.0 && br.y - tl.y > 200.0
+
+    assert p.pinch(mut app, "Picture", 2.0)
+    let close = app.device.more.crop.area()
+    assert close.width > 560 && close.width < 640 && close.height > 420 && close.height < 480
+    assert p.drag_by(mut app, "Picture", 60.0, 0.0)
+    assert app.device.more.crop.area().x < close.x
+
+    assert p.tap(mut app, "Square")
+    let square = app.device.more.crop.area()
+    assert square.width == square.height
+    assert p.drag_by(mut app, "Bottom right corner", -60.0, -60.0)
+    let small = app.device.more.crop.area()
+    assert small.width < square.width && small.width == small.height && small.x == square.x && small.y == square.y
+
+    assert p.tap(mut app, "Turn") && app.device.more.crop.turns == 1
+    assert p.tap(mut app, "Done") && p.asked("photos.edit") == 1u64
+}
+
+test "the phone's model is asked, and its answer shows as it is written" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.says(mut app, testing.answer("phone", "started", native.Args.new()))
+    assert p.tap(mut app, "Device")
+    p.fake("model.ask", model.Event.Writing("Tomato"))
+    assert p.scroll_to(mut app, "Ask the phone's model") && p.tap(mut app, "Ask the phone's model")
+    assert p.asked("model.ask") == 1
+    p.wait(mut app, 0.5)
+    assert p.value("Ask the phone's model") == "Tomato"
+}

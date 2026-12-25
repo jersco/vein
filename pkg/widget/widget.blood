@@ -1,0 +1,201 @@
+/// Widgets and Live Activities, described in Blood.
+///
+/// iOS runs a widget in a small process of its own and keeps only its picture. So a widget is not a `ui` app:
+/// it is a function from a `Context` to a tree, which `ios/Draw.swift` shows with SwiftUI. The Blood code runs
+/// in that process, natively. Nothing is sent to the app, and the app does not have to be running.
+///
+/// ```blood
+/// pub fn draw(mut v: widget.View, c: widget.Context) {
+///     v.column(widget.Stack { gap: 6.0 }) { mut v =>
+///         v.symbol("figure.walk", 22.0, .Tint)
+///         v.text(c.data, widget.Font { size: 28.0, weight: .Bold })
+///     }
+/// }
+/// ```
+namespace widget
+
+/// Where the widget is. `Circular`, `Rectangular` and `Inline` are on the Lock Screen. `Control` is not a picture but a
+/// button or a switch in Control Center or Quick Settings: draw it with `v.control`, and nothing else.
+@derive(Copy, Eq)
+pub enum Size { Small, Medium, Large, Circular, Rectangular, Inline, Control }
+
+pub struct Context {
+    /// The widget's name in app.json.
+    pub kind: str
+    pub size: Size
+    /// Seconds since 1970 that this picture is for. iOS asks for several ahead of time.
+    pub now: f64
+    /// What the app last gave `home.publish`, or `tap` returned. "" at first.
+    pub data: str
+    /// Shown in the widget gallery, where sample values look better than none.
+    pub preview: bool
+}
+
+/// `Pair` is one color for light and one for dark. iOS may draw everything in one tint on the Lock Screen.
+@derive(Copy)
+pub enum Ink { Primary, Secondary, Tint, White, Black, Clear, Rgb(u32), Pair { light: u32, dark: u32 } }
+@derive(Copy)
+pub enum Weight { Regular, Medium, Semibold, Bold, Heavy }
+@derive(Copy)
+pub enum Design { Plain, Rounded, Serif, Mono }
+@derive(Copy)
+pub enum Align { Start, Center, End }
+
+@derive(Copy)
+pub struct Font { pub size: f64 = 15.0, pub weight: Weight = .Regular, pub design: Design = .Plain, pub ink: Ink = .Primary, pub lines: i64 = 1 }
+/// How a stack lays out what is in it. `fill` takes all the room there is.
+@derive(Copy)
+pub struct Stack {
+    pub gap: f64 = 8.0, pub align: Align = .Start, pub fill: bool = false, pub pad: f64 = 0.0, pub bg: Ink = .Clear, pub radius: f64 = 0.0
+}
+
+/// The tree, packed as it is built.
+pub struct View {
+    priv w: Vec<u8> = []
+    /// How many times `control` was called, and where the last one begins and ends.
+    priv controls: u64 = 0
+    priv control_at: u64 = 0
+    priv control_end: u64 = 0
+}
+
+pub fn View.new() -> View { View {} }
+/// The bytes `Draw.swift` reads.
+pub fn View.packed(v: View) -> Vec<u8> { v.w.clone() }
+pub fn View.is_empty(v: View) -> bool { v.w.is_empty() }
+
+priv const OP_END: u8 = 0u8
+priv const OP_COLUMN: u8 = 1u8
+priv const OP_ROW: u8 = 2u8
+priv const OP_LAYERS: u8 = 3u8
+priv const OP_TEXT: u8 = 4u8
+priv const OP_SYMBOL: u8 = 5u8
+priv const OP_RING: u8 = 6u8
+priv const OP_BAR: u8 = 7u8
+priv const OP_CLOCK: u8 = 8u8
+priv const OP_CHART: u8 = 9u8
+priv const OP_BUTTON: u8 = 10u8
+priv const OP_LINK: u8 = 11u8
+priv const OP_SPACER: u8 = 12u8
+priv const OP_LINE: u8 = 13u8
+priv const OP_BACKGROUND: u8 = 14u8
+priv const OP_OPENS: u8 = 15u8
+priv const OP_REFRESH: u8 = 16u8
+priv const OP_IMAGE: u8 = 17u8
+priv const OP_CONTROL: u8 = 18u8
+
+priv fn View.num(mut v: View, x: f64) { v.w.push_u64_le(x.to_bits()) }
+priv fn View.int(mut v: View, x: i64) { v.w.push_u64_le(x.to_u64()) }
+priv fn View.words(mut v: View, s: str) {
+    v.w.push_u64_le(s.len())
+    for i in 0..s.len() { v.w.push(s.byte(i)) }
+}
+priv fn View.ink(mut v: View, i: Ink) {
+    let (tag, a, b): (u8, u32, u32) = match i {
+        .Primary => (0u8, 0u32, 0u32), .Secondary => (1u8, 0u32, 0u32), .Tint => (2u8, 0u32, 0u32), .White => (4u8, 0xffffffu32, 0xffffffu32)
+        .Black => (4u8, 0u32, 0u32), .Clear => (3u8, 0u32, 0u32), .Rgb(c) => (4u8, c, c), .Pair { light, dark } => (4u8, light, dark)
+    }
+    v.w.push(tag)
+    v.w.push_u32_le(a)
+    v.w.push_u32_le(b)
+}
+priv fn align_of(a: Align) -> u8 { match a { .Start => 0u8, .Center => 1u8, .End => 2u8 } }
+priv fn View.stack(mut v: View, op: u8, s: Stack) {
+    v.w.push(op)
+    v.num(s.gap)
+    v.w.push(align_of(s.align))
+    v.w.push(if s.fill { 1u8 } else { 0u8 })
+    v.num(s.pad)
+    v.ink(s.bg)
+    v.num(s.radius)
+}
+priv fn View.font(mut v: View, f: Font) {
+    v.num(f.size)
+    v.w.push(match f.weight { .Regular => 0u8, .Medium => 1u8, .Semibold => 2u8, .Bold => 3u8, .Heavy => 4u8 })
+    v.w.push(match f.design { .Plain => 0u8, .Rounded => 1u8, .Serif => 2u8, .Mono => 3u8 })
+    v.ink(f.ink)
+    v.int(f.lines)
+}
+
+@inline
+pub fn View.column(mut v: View, s: Stack, body: |mut View| -> ()) { v.stack(1u8, s); body(mut v); v.w.push(0u8) }
+@inline
+pub fn View.row(mut v: View, s: Stack, body: |mut View| -> ()) { v.stack(2u8, s); body(mut v); v.w.push(0u8) }
+/// One on top of the other, the last in front.
+@inline
+pub fn View.layers(mut v: View, s: Stack, body: |mut View| -> ()) { v.stack(3u8, s); body(mut v); v.w.push(0u8) }
+/// Runs `tap` in the widget when touched, without opening the app.
+@inline
+pub fn View.button(mut v: View, action: str, body: |mut View| -> ()) { v.w.push(10u8); v.words(action); body(mut v); v.w.push(0u8) }
+/// Opens the app with this link when touched. The app hears it as `phone.Event.Opened`.
+@inline
+pub fn View.link(mut v: View, url: str, body: |mut View| -> ()) { v.w.push(11u8); v.words(url); body(mut v); v.w.push(0u8) }
+
+pub fn View.text(mut v: View, words: str, f: Font) { v.w.push(OP_TEXT); v.words(words); v.font(f) }
+/// One of Apple's SF Symbols.
+pub fn View.symbol(mut v: View, name: str, size: f64, ink: Ink) { v.w.push(OP_SYMBOL); v.words(name); v.num(size); v.ink(ink) }
+/// A ring that is `value` full, 0 to 1, with something in the middle.
+@inline
+pub fn View.ring(mut v: View, value: f64, width: f64, ink: Ink, body: |mut View| -> ()) {
+    v.w.push(6u8); v.num(value); v.num(width); v.ink(ink); body(mut v); v.w.push(0u8)
+}
+pub fn View.bar(mut v: View, value: f64, height: f64, ink: Ink) { v.w.push(OP_BAR); v.num(value); v.num(height); v.ink(ink) }
+/// Counts to or from a moment by itself, second by second.
+pub fn View.clock(mut v: View, moment: f64, f: Font) { v.w.push(OP_CLOCK); v.num(moment); v.font(f) }
+/// A small bar chart. The last bar is in full color.
+pub fn View.chart(mut v: View, values: [f64], ink: Ink) {
+    v.w.push(OP_CHART)
+    v.int(values.len().to_i64())
+    for x in values { v.num(x) }
+    v.ink(ink)
+}
+/// A picture the app wrote with `home.share_picture`.
+pub fn View.image(mut v: View, name: str, radius: f64) { v.w.push(OP_IMAGE); v.words(name); v.num(radius) }
+pub fn View.spacer(mut v: View) { v.w.push(OP_SPACER) }
+pub fn View.line(mut v: View) { v.w.push(OP_LINE) }
+
+/// What a control shows, and all it can show: a symbol, and words beside the name that app.json gives it, which screen
+/// readers say too. A touch runs `tap` with `action`. Leave `on` out for a button. Give it for a switch, a kind that
+/// has `"switch": true` in app.json.
+pub fn View.control(mut v: View, action: str, symbol: str, words: str, on: Option<bool> = .None) {
+    v.controls += 1
+    v.control_at = v.w.len()
+    v.w.push(OP_CONTROL)
+    v.words(action)
+    v.words(symbol)
+    v.words(words)
+    v.w.push(match on { .None => 0u8, .Some(false) => 1u8, .Some(true) => 2u8 })
+    v.control_end = v.w.len()
+}
+/// What is wrong with `v` as a picture of `size`, or "" if nothing is. `vein test` asks this of every kind in app.json
+/// that has a control, with `switch` as app.json says.
+pub fn View.control_fault(v: View, size: Size, switch: bool) -> str {
+    if size != .Control { return if v.controls == 0 { "" } else { "v.control is for the .Control size only, and ${size_name(size)} calls it" } }
+    if v.controls == 0 { return "the .Control size calls no v.control" }
+    if v.controls > 1 { return "the .Control size calls v.control ${v.controls} times: a control is one button or one switch" }
+    if v.control_at != 0 || v.control_end != v.w.len() { return "the .Control size draws more than v.control, and a control can show nothing else" }
+    let on = v.w[v.w.len() - 1]
+    if switch && on == 0u8 { return "app.json says this control is a switch, so v.control needs on:" }
+    if !switch && on != 0u8 { return "v.control is given on:, so app.json needs \"switch\": true for this kind" }
+    ""
+}
+priv fn size_name(s: Size) -> str {
+    match s { .Small => "small", .Medium => "medium", .Large => "large", .Circular => "circular", .Rectangular => "rectangular", .Inline => "inline", .Control => "control" }
+}
+
+/// The widget's own background, from top to bottom.
+pub fn View.background(mut v: View, top: Ink, bottom: Ink) { v.w.push(OP_BACKGROUND); v.ink(top); v.ink(bottom) }
+/// The link the whole widget opens the app with.
+pub fn View.opens(mut v: View, url: str) { v.w.push(OP_OPENS); v.words(url) }
+/// Draws again after this many minutes. iOS allows about 40 to 70 times a day.
+pub fn View.refresh_after(mut v: View, minutes: f64) { v.w.push(OP_REFRESH); v.num(minutes) }
+
+/// What the exported functions in a widget's bridge.blood are made of.
+pub fn context(kind: [u8], size: u32, now: f64, preview: bool, data: [u8]) -> Context {
+    let s: Size = match size { 0u32 => .Small, 1u32 => .Medium, 2u32 => .Large, 3u32 => .Circular, 4u32 => .Rectangular, 5u32 => .Inline, _ => .Control }
+    Context { kind: std.text.from_utf8_slice(kind) ?? "", size: s, now, data: std.text.from_utf8_slice(data) ?? "", preview }
+}
+/// Copies bytes out and returns how many there are, so the caller can come back with more room.
+pub fn give(bytes: [u8], mut out: [u8]) -> u64 {
+    if bytes.len() <= out.len() { for i in 0..bytes.len() { out[i] = bytes[i] } }
+    bytes.len()
+}

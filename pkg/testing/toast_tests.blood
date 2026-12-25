@@ -1,0 +1,71 @@
+/// A toast with an action, and what a screen reader can do with it.
+namespace testing.toast_tests
+
+@derive(Eq, Show)
+pub enum Msg { Undo, Gone }
+
+pub struct App { system: sui.System, open: bool = true, got: Vec<Msg> = [] }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.open = false; s.got.push(msg.clone()) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(sui.Theme {})
+    sui.navigation(mut v, e, "page", sui.Bar { title: "Toast" }, { _t => .Gone }) { mut v =>
+        sui.toast(mut v, e, "toast", s.open, "Meal deleted", "trash", .Gone, .Some(sui.ToastSpec { action: .Some(sui.ToastAction { words: "Undo", msg: .Undo }) }))
+    }
+}
+
+fn open(mut p: testing.Phone<Msg>) -> App {
+    let app = App { system: p.system }
+    p.show(mut app)
+    app
+}
+
+test "without a screen reader there is nothing to dismiss it but the push down" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    assert p.sees("Undo") && p.gone(testing.button("Dismiss"))
+    assert app.got.len() == 0
+}
+
+test "with an action it sends closed after eight seconds, once" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    p.wait(mut app, 7.0)
+    assert app.got.len() == 0
+    p.wait(mut app, 3.0)
+    assert app.got.len() == 1 && app.got[0] == .Gone
+}
+
+test "it lies twelve points above what the app keeps the bottom free for" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    assert p.settle(mut app)
+    // An iPhone keeps 34 points at the bottom free.
+    let foot = 874.0 - 34.0
+    let words = p.rect("Undo")
+    let middle = words.y + words.h * 0.5
+    let tall = sui.Theme {}.size.toast_h
+    assert std.f32.abs(foot - 12.0 - tall * 0.5 - middle) < 2.0
+}
+
+test "its action sends the action's own message" {
+    let p = testing.phone<Msg>()
+    let app = open(mut p)
+    assert p.tap(mut app, "Undo")
+    assert app.got.len() == 1 && app.got[0] == .Undo
+}
+
+test "a screen reader can dismiss it" {
+    let p = testing.phone<Msg>()
+    p.screen_reader()
+    let app = open(mut p)
+    p.wait(mut app, 30.0)
+    assert app.got.len() == 0 && p.sees("Undo")
+    assert p.activate(mut app, "Dismiss")
+    assert app.got.len() == 1 && app.got[0] == .Gone
+}

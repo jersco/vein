@@ -1,0 +1,52 @@
+/// Who an address is from, and what becomes of a link.
+namespace web.web_tests
+
+test "the host is read from the address as a browser reads it, not from what comes before the @" {
+    assert web.host_of("https://bank.com@evil.com/login") == "evil.com"
+    assert web.host_of("https://bank.com:secret@evil.com") == "evil.com"
+    // Slashes of either kind, odd case, a closing dot and a port.
+    assert web.host_of("HTTPS:\\\\bank.com@EviL.CoM.:8443\\sign-in") == "evil.com"
+    assert web.host_of("https:/\\/bank.com@evil.com./") == "evil.com"
+    assert web.host_of("https:bank.com@evil.com") == "evil.com"
+    assert web.host_of("https://evil.com\\@bank.com/") == "evil.com"
+    assert web.host_of("https://evil.com/@bank.com") == "evil.com"
+    assert web.host_of("https://evil.com?u=@bank.com") == "evil.com"
+    assert web.host_of("https://evil.com#@bank.com") == "evil.com"
+    assert web.host_of("https://ev\til.com") == "evil.com"
+    assert web.host_of("https://[::1]:8080/a") == "[::1]"
+    assert web.host_of("mailto:someone@example.com") == ""
+}
+
+test "a name in other letters is shown as what it is sent as" {
+    // The first letter here is the Cyrillic one that looks like a Latin "a".
+    assert web.host_of("https://аpple.com") == "xn--pple-43d.com"
+    assert web.host_of("https://bücher.de/") == "xn--bcher-kva.de"
+    assert web.host_of("https://例え.jp") == "xn--r8jz45g.jp"
+    assert web.host_of("https://apple.com") == "apple.com"
+}
+
+test "the allowed hosts are themselves and their subdomains, and nothing that only looks like them" {
+    let rules = web.Rules { hosts: ["Example.com", "bücher.de"] }
+    for url in ["https://example.com", "https://a.example.com/x", "http://EXAMPLE.COM.", "https://xn--bcher-kva.de"] {
+        assert web.judge(rules, url) is .Here
+    }
+    for url in ["https://notexample.com", "https://example.com.evil.com", "https://example.com@evil.com", "https://evil.com\\@example.com"] {
+        assert web.judge(rules, url) is .Out
+    }
+    assert web.judge(rules, "https://evil.com%2F.example.com") is .Refused
+}
+
+test "no address runs code or reads a file, and other kinds go to the system" {
+    for url in ["file:///etc/passwd", "javascript:alert(1)", "JavaScript:alert(1)", "data:text/html,<b>hi</b>", "blob:https://a.com/1", "content://x/y", "intent://x#Intent;end", "about:blank", "vbscript:x", " javascript:x", "no kind"] {
+        assert web.judge(web.Rules {}, url) is .Refused
+    }
+    for url in ["tel:+441234567", "mailto:someone@example.com", "sms:123", "fb://profile/1"] { assert web.judge(web.Rules {}, url) is .Out }
+}
+
+test "what someone types is taken as an address" {
+    assert web.address("  example.com/a ") == "https://example.com/a"
+    assert web.address("localhost:3000") == "https://localhost:3000"
+    assert web.address("example.com:8080") == "https://example.com:8080"
+    assert web.address("http://example.com") == "http://example.com"
+    assert web.address("tel:123") == "tel:123"
+}
