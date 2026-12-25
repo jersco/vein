@@ -1,0 +1,69 @@
+/// The other programs inside an app, such as its widgets: each is a target of its own that the app carries.
+namespace tool
+
+/// Adds the target `side` and has the app `owner` build it and carry it.
+fn Xcode.carried(mut x: Xcode, owner: str, side: str, what: str, phases: Vec<str>, configs: str, mut targets: Vec<str>, mut products: Vec<str>, mut app_phases: Vec<str>, mut after: Vec<str>) {
+    let made = x.target(side, "app-extension", phases, configs, [])
+    targets.push(made.0.clone())
+    products.push(made.1.clone())
+    let proxy = x.add("proxy $side", "PBXContainerItemProxy", make([("containerPortal", text("PROJECT")), ("proxyType", text("1")), ("remoteGlobalIDString", text(made.0)), ("remoteInfo", text(side))]))
+    after.push(x.add("needs $side", "PBXTargetDependency", make([("target", text(made.0)), ("targetProxy", text(proxy))])))
+    let put = x.built(owner, made.1, make([("ATTRIBUTES", texts(["RemoveHeadersOnCopy"]))]))
+    app_phases.push(x.phase(owner, "PBXCopyFilesBuildPhase", [put], make([("dstPath", text("")), ("dstSubfolderSpec", text("13")), ("name", text("Embed $what"))])))
+}
+
+const RECEIVES: [str; 5] = ["text", "link", "image", "video", "file"]
+
+/// `"receives"` in app.json: what people can share into the app.
+pub fn receives(config: Data) -> Vec<str> fails { Stop } {
+    let all = config.words("receives")
+    for k in all {
+        let known = false
+        for i in 0..RECEIVES.len() { if k == RECEIVES[i] { known = true } }
+        if !known { fail Stop { words: "\"receives\" in app.json takes \"text\", \"link\", \"image\", \"video\" and \"file\": not \"$k\"." } }
+    }
+    all
+}
+
+/// The same in the web manifest: a form the browser sends to the app's service worker.
+pub fn share_target(kinds: Vec<str>) -> Data {
+    let accept: Vec<str> = []
+    if has(kinds, "image") { accept.push("image/*") }
+    if has(kinds, "video") { accept.push("video/*") }
+    if has(kinds, "file") { accept = ["*/*"] }
+    let params = make([("text", text("text")), ("url", text("url"))])
+    if accept.len() > 0 { params.set("files", .List([make([("name", text("files")), ("accept", texts(accept))])])) }
+    make([("action", text("./share-target")), ("method", text("POST")), ("enctype", text("multipart/form-data")), ("params", params)])
+}
+
+/// What has the share sheet offer the app.
+fn share_plist(kinds: Vec<str>, group: str) -> Data {
+    let rule = dict()
+    for k in kinds {
+        if k == "text" { rule.set("NSExtensionActivationSupportsText", .Flag(true)) }
+        if k == "link" { rule.set("NSExtensionActivationSupportsWebURLWithMaxCount", .Number("1")) }
+        if k == "image" { rule.set("NSExtensionActivationSupportsImageWithMaxCount", .Number("20")) }
+        if k == "video" { rule.set("NSExtensionActivationSupportsMovieWithMaxCount", .Number("5")) }
+        if k == "file" { rule.set("NSExtensionActivationSupportsFileWithMaxCount", .Number("20")) }
+    }
+    make([("NSExtension", make([("NSExtensionPointIdentifier", text("com.apple.share-services")), ("NSExtensionPrincipalClass", text("BloodShare")),
+        ("NSExtensionAttributes", make([("NSExtensionActivationRule", rule)]))])), ("BloodAppGroup", text(group))])
+}
+
+/// The same for Android: the filters of the app's screen.
+pub fn share_filters(kinds: Vec<str>) -> str {
+    let one: Vec<str> = []
+    let many: Vec<str> = []
+    for k in kinds {
+        let mime = if k == "text" || k == "link" { "text/plain" } else if k == "image" { "image/*" } else if k == "video" { "video/*" } else { "*/*" }
+        if !one.any({ x => x.ends_with("\"$mime\"/>") }) {
+            one.push("<data android:mimeType=\"$mime\"/>")
+            if mime != "text/plain" { many.push("<data android:mimeType=\"$mime\"/>") }
+        }
+    }
+    let out = ""
+    for f in [("SEND", std.text.join(one, "")), ("SEND_MULTIPLE", std.text.join(many, ""))] {
+        if f.1 != "" { out.push("<intent-filter><action android:name=\"android.intent.action.${f.0}\"/><category android:name=\"android.intent.category.DEFAULT\"/>${f.1}</intent-filter>") }
+    }
+    out
+}

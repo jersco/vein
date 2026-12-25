@@ -1,0 +1,248 @@
+/// The document as the rows a page is built of, top to bottom, which a long list builds one at a time. `parse`,
+/// `append` and `set` keep them, and redo only those of the blocks they read again.
+namespace markdown
+
+/// Lines of code and rows of a table that one row of the page holds at most.
+pub const CODE_PART: u64 = 60
+pub const TABLE_PART: u64 = 30
+/// Rows of one quote stand on its ground together, and so are built together, up to this many.
+const GROUP_MOST: u64 = 40
+
+/// What a row draws.
+@derive(Copy, Eq)
+pub enum Shows { Text, Code, Table, Rule, Picture, Html, Title, Empty }
+
+/// The room above a row, from none to what a new part of the text gets.
+@derive(Copy, Eq)
+pub enum Space { None, Tight, Item, Group, Part }
+
+/// What stands before a row. A task's `at` is where its space or `x` is in the text.
+@derive(Copy, Eq)
+pub enum Mark { None, Dot, Number(u64), Task { done: bool, at: u64 }, Note(u64) }
+
+pub struct PageRow {
+    /// The block it draws: its place in `Document.blocks`, then among its kids.
+    pub path: Vec<u64>
+    pub shows: Shows
+    /// The lines of code or rows of a table it holds, when a long block is several rows.
+    pub from: u64 = 0
+    pub to: u64 = 0
+    /// How many steps of lists it stands in.
+    pub deep: u64 = 0
+    /// One for each quote it is in: 0, or 1 to 5 for a note, a tip, an important one, a warning and a caution.
+    pub bars: Vec<u64> = []
+    pub mark: Mark = .None
+    pub space: Space = .None
+    /// The same for rows of one quote, and 0 outside one.
+    pub quote: u64 = 0
+    /// The same while the text before it stays.
+    pub key: u64 = 0
+}
+
+/// Where a block is while its rows are laid out.
+struct Place {
+    deep: u64 = 0
+    bars: Vec<u64> = []
+    tight: bool = false
+    mark: Mark = .None
+    quote: u64 = 0
+}
+
+/// The block a row draws.
+pub fn Document.block(d: Document, path: Vec<u64>) -> view Block from { d } { block_under(d.blocks[path[0]], path, 1) }
+
+fn block_under(b: Block, path: Vec<u64>, k: u64) -> view Block from { b } {
+    if k >= path.len() { return b }
+    block_under(b.kids[path[k]], path, k + 1)
+}
+
+/// Lays the rows again from block `keep` on. `cut` is the byte of the text that block's reading began at.
+fn lay(mut d: Document, keep: u64, cut: u64) {
+    let keep = if keep < d.starts.len() { keep } else { 0 }
+    let at = if keep == 0 { 0 } else { d.starts[keep] }
+    d.rows.truncate(at)
+    d.starts.truncate(keep)
+    d.named.truncate(keep)
+    while d.groups.len() > 0 && d.groups[d.groups.len() - 1].1 > at { d.groups.truncate(d.groups.len() - 1) }
+    if keep == 0 { d.long.clear() } else { d.long.retain { from => from < cut } }
+    let path: Vec<u64> = []
+    let place = Place {}
+    for i in keep..d.blocks.len() {
+        d.starts.push(d.rows.len())
+        path.push(i)
+        walk(mut d.rows, mut d.long, d.blocks[i], mut path, mut place)
+        path.truncate(path.len() - 1)
+        let names: Vec<str> = []
+        if d.footnotes.len() > 0 { named(mut names, d.blocks[i]) }
+        d.named.push(names)
+    }
+    d.starts.push(d.rows.len())
+    d.notes.clear()
+    for names in d.named { for n in names { if !d.notes.contains(n) { d.notes.push(n.clone()) } } }
+    if d.notes.len() > 0 { notes(mut d) }
+    if at == 0 && d.rows.len() > 0 { d.rows[0].space = .None }
+    group(mut d, at)
+}
+
+fn group(mut d: Document, from: u64) {
+    let from = from
+    while from < d.rows.len() {
+        let to = from + 1
+        while d.rows[from].quote != 0 && to < d.rows.len() && d.rows[to].quote == d.rows[from].quote && to - from < GROUP_MOST { to += 1 }
+        d.groups.push((from, to))
+        from = to
+    }
+}
+
+/// Adds a row for `b`, taking the mark that waits for the first of a list item.
+fn put(mut rows: Vec<PageRow>, b: Block, path: Vec<u64>, mut at: Place, shows: Shows, space: Space, from: u64 = 0, to: u64 = 0, part: u64 = 0) {
+    let space: Space = if at.mark != .None && at.tight { .Tight } else { space }
+    rows.push(PageRow { path: path.clone(), shows, from, to, deep: at.deep, bars: at.bars.clone(), mark: at.mark, space, quote: at.quote, key: b.from * 64 + part })
+    at.mark = .None
+}
+
+/// The rows of `b` and what is in it.
+fn walk(mut rows: Vec<PageRow>, mut long: Vec<u64>, b: Block, mut path: Vec<u64>, mut at: Place) {
+    let space: Space = if at.tight { .Tight } else { .Item }
+    match b.kind {
+        .Paragraph => put(mut rows, b, path, mut at, if b.picture() is .Some(_) { .Picture } else { .Text }, space)
+        .Heading { level, .. } => put(mut rows, b, path, mut at, .Text, if level <= 2 { .Part } else { .Group })
+        .Code { info, .. } => {
+            let lines = b.shown_lines(0)
+            // A kind that is no language, such as `chart`, is likely drawn by the app, and stays whole.
+            let part: u64 = if info == "" || language(info) != .Words { CODE_PART } else { std.num.max<u64>(lines, 1) }
+            parts(mut rows, mut long, b, path, mut at, .Code, space, lines, part)
+        }
+        .Table { .. } => parts(mut rows, mut long, b, path, mut at, .Table, space, b.kids.len(), TABLE_PART)
+        .Html => put(mut rows, b, path, mut at, .Html, space)
+        .Break => put(mut rows, b, path, mut at, .Rule, .Group)
+        .Quote | .Alert { .. } => {
+            let sort: u64 = if b.kind is .Alert { sort } { 1 + match sort { .Note => 0u64, .Tip => 1, .Important => 2, .Warning => 3, .Caution => 4 } } else { 0 }
+            at.bars.push(sort)
+            let tight = at.tight
+            at.tight = false
+            let outer = at.quote
+            if outer == 0 { at.quote = b.from + 1 }
+            if sort > 0 { put(mut rows, b, path, mut at, .Title, .Item) }
+            for i in 0..b.kids.len() {
+                path.push(i)
+                walk(mut rows, mut long, b.kids[i], mut path, mut at)
+                path.truncate(path.len() - 1)
+            }
+            if b.kids.len() == 0 && sort == 0 { put(mut rows, b, path, mut at, .Empty, space) }
+            at.bars.truncate(at.bars.len() - 1)
+            at.tight = tight
+            at.quote = outer
+        }
+        .List { ordered, start, tight, .. } => {
+            let was = at.tight
+            let deep = at.deep
+            let first = rows.len()
+            for i in 0..b.kids.len() {
+                path.push(i)
+                at.deep = deep + 1
+                at.tight = tight
+                at.mark = item_mark(b.kids[i], ordered, start + i)
+                for k in 0..b.kids[i].kids.len() {
+                    path.push(k)
+                    walk(mut rows, mut long, b.kids[i].kids[k], mut path, mut at)
+                    path.truncate(path.len() - 1)
+                }
+                if at.mark != .None { put(mut rows, b.kids[i], path, mut at, .Empty, space) }
+                path.truncate(path.len() - 1)
+            }
+            at.tight = was
+            at.deep = deep
+            // A list keeps the distance of a paragraph from what is above it.
+            if first < rows.len() && !was { rows[first].space = .Item }
+        }
+        .Root | .Item { .. } | .Row { .. } | .Cell | .Footnote { .. } => {}
+    }
+}
+
+/// A block of `count` lines or rows, `part` of them to a row of the page.
+fn parts(mut rows: Vec<PageRow>, mut long: Vec<u64>, b: Block, path: Vec<u64>, mut at: Place, shows: Shows, space: Space, count: u64, part: u64) {
+    let n = std.num.max<u64>((count + part - 1) / part, 1)
+    if n > 1 && !long.contains(b.from) { long.push(b.from) }
+    for p in 0..n { put(mut rows, b, path, mut at, shows, if p == 0 { space } else { .None }, p * part, std.num.min<u64>((p + 1) * part, count), std.num.min<u64>(p, 63)) }
+}
+
+fn item_mark(item: Block, ordered: bool, number: u64) -> Mark {
+    if item.kind is .Item { task, mark_at } { if task is .Some(done) { return .Task { done, at: mark_at } } }
+    if ordered { .Number(number) } else { .Dot }
+}
+
+/// The footnotes under a rule at the end, in the order they are named.
+fn notes(mut d: Document) {
+    let found: Vec<Vec<u64>> = []
+    for _ in 0..d.notes.len() { found.push([]) }
+    let path: Vec<u64> = []
+    for i in 0..d.blocks.len() {
+        path.push(i)
+        find_notes(d.blocks[i], d.notes, mut found, mut path)
+        path.truncate(path.len() - 1)
+    }
+    let shown = false
+    for n in 0..found.len() {
+        if found[n].len() == 0 { continue }
+        let under = found[n].clone()
+        let b = block_under(d.blocks[under[0]], under, 1)
+        if !shown { d.rows.push(PageRow { path: under.clone(), shows: .Rule, space: .Group, key: b.from * 64 + 62 }); shown = true }
+        let at = Place { deep: 1, mark: .Note(n + 1) }
+        for k in 0..b.kids.len() {
+            under.push(k)
+            walk(mut d.rows, mut d.long, b.kids[k], mut under, mut at)
+            under.truncate(under.len() - 1)
+        }
+    }
+}
+
+fn find_notes(b: Block, labels: Vec<str>, mut found: Vec<Vec<u64>>, mut path: Vec<u64>) {
+    if b.kind is .Footnote { label } {
+        for n in 0..labels.len() { if labels[n] == label && found[n].len() == 0 { found[n] = path.clone() } }
+        return
+    }
+    for k in 0..b.kids.len() {
+        path.push(k)
+        find_notes(b.kids[k], labels, mut found, mut path)
+        path.truncate(path.len() - 1)
+    }
+}
+
+/// The labels of the footnotes named in `b`, each once.
+fn named(mut names: Vec<str>, b: Block) {
+    named_in(mut names, b.spans)
+    for k in b.kids { named(mut names, k) }
+}
+
+fn named_in(mut names: Vec<str>, spans: Vec<Span>) {
+    for s in spans {
+        if s.kind is .FootnoteRef(label) { if !names.contains(label) { names.push(label.clone()) } }
+        named_in(mut names, s.kids)
+    }
+}
+
+/// The picture a paragraph is, when it is nothing else: its address and its words.
+pub fn Block.picture(b: Block) -> Option<(str, str)> {
+    if b.spans.len() != 1 { return .None }
+    if b.spans[0].kind is .Image { to, .. } { return .Some((to.clone(), words_of(b.spans[0].kids))) }
+    // A picture that is a link.
+    if b.spans[0].kind is .Link { .. } {
+        if b.spans[0].kids.len() == 1 { if b.spans[0].kids[0].kind is .Image { to, .. } { return .Some((to.clone(), words_of(b.spans[0].kids[0].kids))) } }
+    }
+    .None
+}
+
+/// The lines of a code block that show. While the text is coming in, `coming` is its length, and a last line that is
+/// the closing fence half written does not show. Else it is 0.
+pub fn Block.shown_lines(b: Block, coming: u64) -> u64 {
+    let lines: u64 = 0
+    for i in 0..b.text.len() { if b.text.byte(i) == '\n' { lines += 1 } }
+    if b.text.len() > 0 && b.text.byte(b.text.len() - 1) != '\n' { lines += 1 }
+    if coming == 0 || b.to + 1 < coming || lines == 0 || !(b.kind is .Code { fenced: true, .. }) { return lines }
+    let end = b.text.len()
+    if b.text.byte(end - 1) == '\n' { end -= 1 }
+    let at = end
+    while at > 0 && (b.text.byte(at - 1) == '`' || b.text.byte(at - 1) == '~') { at -= 1 }
+    if at < end && (at == 0 || b.text.byte(at - 1) == '\n') { lines - 1 } else { lines }
+}

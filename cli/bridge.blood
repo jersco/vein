@@ -1,0 +1,154 @@
+/// The code between an app and the system. It is the same for every app, so `vein` writes it, into .vein/bridge.
+namespace tool
+
+pub const BRIDGES: str = ".vein/bridge"
+
+/// The package that Xcode and the web build compile. It has the app in it.
+pub fn App.entry(a: App) -> str { "${a.name}.bridge" }
+
+/// The package this command compiles. The one with `drive` in it stands beside the one for people, so that a build never
+/// takes what another command, such as `vein dev`, has just written.
+pub fn Project.entry(p: Project, a: App) -> str { if p.drive { "${a.name}.driven" } else { a.entry() } }
+
+/// What an event does, in a build for people.
+const PLAIN: str = "            asked = APP.bridge.pass(mut it, mut surface, ev, text, motion, now, zone, handle)"
+
+/// The same in a `vein dev` build, where `drive` hears every event and may play a finger of its own. A build for people
+/// has none of it: it does not even depend on `drive`.
+const DRIVEN: str = "            asked = APP.bridge.driven(mut it, mut surface, ev, text, motion, now, zone, handle)"
+
+/// What `DRIVEN` calls. A function of its own, as a closure may not read `it` inside the block that lends it.
+const DRIVER: str = """
+    fn driven(mut it: APP.App, mut surface: ui.ios.Surface<APP.Msg>, ev: ui.engine.HostEvent, text: [u8], motion: ui.MotionPref, now: f64, zone: f64, handle: u64) -> u32 needs { ui.WindowHost, native.Phone } {
+        let asked = 0u32
+        surface.window.watching = true
+        // From the first event, as a password may be typed long before a tool asks.
+        ui.engine.note_for_tools(mut surface.window)
+        // Literals `vein dev` saw changed, to draw with until their compile is done: see `live/`.
+        if ev.kind == ui.EV_TELL { surface.window.tell(std.text.from_utf8_slice(text) ?? "") }
+        let sent: Vec<drive.Sent> = []
+        if ev.kind != drive.wire.EV_DRIVE {
+            drive.before(surface.window, mut surface.kept, ev, text)
+            asked = APP.bridge.pass(mut it, mut surface, ev, text, motion, now, zone, handle, mut sent)
+        }
+        let more = drive.step(surface.window, mut surface.kept, ev, text, sent, { => STATE })
+        let later: Vec<drive.Sent> = []
+        for e in more.feed {
+            drive.before(surface.window, mut surface.kept, e.0, std.bytes.of_str(e.1))
+            asked = asked | APP.bridge.pass(mut it, mut surface, e.0, std.bytes.of_str(e.1), motion, now, zone, handle, mut later)
+        }
+        let heard: Vec<str> = []
+        for NAMED in surface.window.take_heard() { heard.push(NAME_OF) }
+        drive.note(mut surface.kept, later, heard, ev.t_ns)
+        for r in more.replies { native.Phone.call(handle, r.0, "@drive", std.bytes.of_str(r.1)) }
+        for s in more.states { native.Phone.call(handle, s.0, "@drive", std.bytes.of_str(drive.wire.struck(drive.wire.state_reply(STATE, s.1), ui.engine.private_values(surface.window)))) }
+        for x in more.fields { native.Phone.call(handle, x.0, "@drive.field", native.Args.new().word(x.1).text(x.2).text(x.3).packed()) }
+        for x in more.pictures { native.Phone.call(handle, x.0, "@drive.picture", native.Args.new().num(x.1.x.to_f64()).num(x.1.y.to_f64()).num(x.1.w.to_f64()).num(x.1.h.to_f64()).packed()) }
+        if more.busy { asked = asked | 1u32 }
+        asked
+    }
+
+    """
+
+/// Also only in a `vein dev` build: new code forgets what was told to the old, having its own literals.
+const FORGET: str = "let _ = ui.ios.with<APP.App, APP.Msg, u32>(handle, 0u32) { mut _it, mut surface => { surface.window.tell(\"\"); 0u32 } }\n    "
+
+/// What a bridge says that differs when the app is built with `drive`: for people, nothing of it.
+pub fn driven_words(drive: bool) -> Vec<(str, str)> {
+    [
+        ("EVENT", if drive { DRIVEN } else { PLAIN })
+        ("DRIVER", if drive { DRIVER } else { "" })
+        ("FORGET", if drive { FORGET } else { "" })
+        // In a `vein dev` build, what the app asks of the phone is noted on its way, for `requests`.
+        ("CALL_NOTES", if drive { ", mut sent: Vec<drive.Sent>" } else { "" })
+        ("TO_PHONE", if drive { "{ drive.hear_call(mut sent, id, name, args); native.Phone.call(handle, id, name, args) }" } else { "native.Phone.call(handle, id, name, args)" })
+    ]
+}
+
+/// The packages a bridge is built from.
+pub fn bridge_deps(app: str, drive: bool) -> Vec<str> {
+    let deps: Vec<str> = [app.clone(), "ui", "vein", "native", "app_loop"]
+    if drive { deps.push("drive") }
+    deps
+}
+
+/// Brings an app's bridge up to date. `App.save` with `App.load`, and `App.heard`, are used when the app has them.
+pub fn Project.bridge(p: Project, a: App) needs { Mac } fails { Stop } {
+    let code = ""
+    for f in code_in(p.path(a.folder)) { if !f.ends_with("_tests.blood") { code.push(uncommented(read_text(p.path(a.path(f)))?)) } }
+    let saves = code.contains("fn App.save(")
+    let msgs = msg_names(code.clone())
+    let schemes = a.config.words("links")
+    schemes.push("vein-search")
+    let words: Vec<(str, str)> = [
+        ("OPEN", if saves { "APP.App.load(std.text.from_utf8_slice(_data) ?? \"\")" } else { "APP.App {}" })
+        ("HEARD", if code.contains("fn App.heard(") { "it.heard(mut r)" } else { ".None" })
+        ("DIRTY", if saves { "let dirty = it.dirty\n        it.dirty = false" } else { "let dirty = false" })
+        ("SAVED", if saves { "_it.save()" } else { "\"\"" })
+    ]
+    let rest: Vec<(str, str)> = [
+        // What `state` shows: what the app says of itself, else what it saves.
+        ("STATE", if code.contains("fn App.state(") { "it.state()" } else if saves { "it.save()" } else { "\"\"" })
+        ("APP", a.name.clone())
+        // Whose links are the app's, see `ui.History.claim`. Last, so that no name in them is taken for one above.
+        ("DOMAINS", names_listed(web_domains(a.config)?.map { d => "$d${a.web_base()}" }))
+        // And the scheme under which a hit in the phone's search comes in, which nothing outside the app is told of.
+        ("SCHEMES", names_listed(schemes))
+        // The app's messages by name, for `why`. After the rest, so that no name of the app's is taken for one above.
+        ("NAMED", if msgs.len() == 0 { "_m" } else { "m" })
+        ("NAME_OF", msg_named(msgs))
+    ]
+    let template = read_text(p.path("${p.pkg}/native/bridge/app.txt"))?
+    // Both are written by every command.
+    for drive in [false, true] {
+        let text = template.clone()
+        for w in words { text = text.replace(w.0, w.1) }
+        // Before the words that what these put in has in turn.
+        for w in driven_words(drive) { text = text.replace(w.0, w.1) }
+        // A namespace of its own: the workspace holds both.
+        if drive { text = text.replace("APP.bridge", "APP.driven") }
+        for w in rest { text = text.replace(w.0, w.1) }
+        let folder = if drive { "$BRIDGES/${a.name}.driven" } else { "$BRIDGES/${a.name}" }
+        write(p.path("$folder/bridge.blood"), text)?
+        write(p.path("$folder/package.blood"), pack_text(if drive { "${a.name}.driven" } else { a.entry() }, bridge_deps(a.name, drive), "\"blood_ui_*\", \"blood_ios_*\", \"blood_native_*\""))?
+    }
+    if p.pack("${a.name}.widget") is .None { return }
+    let widget = read_text(p.path("${p.pkg}/widget/bridge.txt"))?.replace("APP", a.name)
+    write(p.path("$BRIDGES/${a.name}.widget/bridge.blood"), widget)?
+    write(p.path("$BRIDGES/${a.name}.widget/package.blood"), pack_text("${a.name}.widget.bridge", ["${a.name}.widget", "widget"], "\"blood_widget_*\""))?
+    let check = p.path("$BRIDGES/${a.name}.widget/control_tests.blood")
+    if home_controls(a).len() == 0 { remove(check) } else { write(check, control_test(a))? }
+}
+
+/// What `vein test` asks of an app with controls: that each kind draws what a control can show in that size, and no
+/// `v.control` in the others.
+fn control_test(a: App) -> str {
+    let cases: Vec<str> = []
+    let sizes = [("small", "Small"), ("medium", "Medium"), ("large", "Large"), ("circular", "Circular"), ("rectangular", "Rectangular"), ("inline", "Inline"), ("control", "Control")]
+    for w in a.config.at("widgets").fields() {
+        let asked: Vec<str> = if w.value.has("sizes") { w.value.words("sizes") } else { ["small", "medium"] }
+        for s in sizes { if has(asked, s.0) { cases.push("(${quoted(w.key)}, widget.Size.${s.1}, ${w.value.flag("switch")})") } }
+    }
+    "namespace ${a.name}.widget.bridge.control_tests\n\ntest \"each control of app.json draws one v.control, and no other size does\" {\n    for c in [${std.text.join(cases, ", ")}] {\n        let v = widget.View.new()\n        ${a.name}.widget.draw(mut v, widget.Context { kind: c.0.clone(), size: c.1, now: 0.0, data: \"\", preview: true })\n        let wrong = v.control_fault(c.1, c.2)\n        assert \"$${c.0}: $$wrong\" == \"$${c.0}: \"\n    }\n}\n"
+}
+
+/// Names of sites and schemes as Blood's strings. One with a mark that neither can have is left out, so that nothing
+/// in app.json is read as code.
+fn names_listed(names: Vec<str>) -> str {
+    let kept: Vec<str> = []
+    for n in names {
+        let plain = n.len() > 0
+        for i in 0..n.len() {
+            let c = n.byte(i)
+            if !(std.text.is_ascii_alnum(c) || c == '.' || c == '-' || c == '+' || c == '_' || c == '/' || c == '~') { plain = false }
+        }
+        if plain { kept.push(quoted(n.clone())) }
+    }
+    std.text.join(kept, ", ")
+}
+
+fn pack_text(name: str, deps: Vec<str>, symbols: str) -> str {
+    // A name, or the whole `Dep { ... }` of one that is not found by its name: see `Project.dep_of`.
+    let all = std.text.join(deps.map { d => if d.starts_with("Dep {") { d.clone() } else { "Dep { name: \"$d\", allow_ffi: true }" } }, ", ")
+    "Package {\n    name: \"$name\"\n    deps: [$all]\n    ffi: .Some { value: Ffi { symbols: [$symbols] } }\n}\n"
+}

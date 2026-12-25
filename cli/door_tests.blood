@@ -1,0 +1,161 @@
+/// The phone's door over real sockets on this computer, and what gets past it.
+namespace tool
+
+fn key() -> Vec<u8> { key_of("000102030405060708090a0b0c0d0e0f") ?? [] }
+
+/// A door on a port of its own, and what hears it.
+fn open_one() -> (Door, Watch, u16) needs { Mac, Wires } fails { std.sys.IoError, std.os.Errno } {
+    let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?
+    std.sys.Net.set_nonblocking(l, true) ?? ()
+    let port = std.sys.Net.local_port(l) ?? 0u16
+    let fd = std.os.into_raw(move l)
+    let w = Watch { kinds: [], tops: [], queue: -1, poll: std.sys.Poll.open()?, seen: Map.new() }
+    w.add(fd, PHONE_DOOR)
+    (Door { listener: fd, port, key: key(), hosts: [], name: "Test" }, w, port)
+}
+
+/// Waits for what has arrived and lets the door hear it.
+fn turn(mut d: Door, mut w: Watch) -> Vec<(Caller, drive.door.Hello)> needs { Mac, Wires } {
+    let _ = w.wait(30)
+    d.turn(mut w)
+}
+
+fn dial(port: u16) -> i32 needs { Mac, Wires } fails { std.sys.IoError } {
+    let c = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    std.sys.Net.set_nonblocking(c, true) ?? ()
+    std.os.into_raw(move c)
+}
+
+/// What a phone sends. `send_within` leaves a socket waiting, and this one is read before anything may be there.
+fn send_now(fd: i32, bytes: [u8]) needs { Mac, Wires } {
+    let _ = send_within(fd, bytes)
+    let c = std.os.from_raw(fd)
+    std.sys.Net.set_nonblocking(c, true) ?? ()
+    let _ = std.os.into_raw(move c)
+}
+
+/// A phone that knows the key, with its greeting sent.
+fn call_in(port: u16, n: u8) -> (i32, drive.door.Link) needs { Mac, Wires } fails { std.sys.IoError } {
+    let fd = dial(port)?
+    let link = drive.door.door_link(key().view_of(), .Phone, drive.door.door_nonce([n; 16]))
+    send_now(fd, link.greeting().view_of())
+    (fd, link)
+}
+
+/// Says `hello` once the computer has answered, and gives back who the door let through.
+fn say_hello(mut d: Door, mut w: Watch, fd: i32, mut link: drive.door.Link) -> Vec<str> needs { Mac, Wires } {
+    let came: Vec<str> = []
+    let said = false
+    for _ in 0..100 {
+        for c in turn(mut d, mut w) { came.push(c.1.device.clone()); w.drop(c.0.fd); shut(c.0.fd) }
+        if came.len() > 0 { break }
+        if said { continue }
+        let .Some(bytes) = arrived(fd) else { break }
+        for heard in link.take(bytes.view_of()) {
+            if heard is .Greeted(_) {
+                let hello = drive.door.Hello { device: "Ana", system: "iOS 27", version: VERSION.clone(), target: "ios-sim-arm64" }
+                let .Some(frame) = link.say("hello", std.bytes.of_str(hello.write())) else { break }
+                send_now(fd, frame.view_of())
+                said = true
+            }
+        }
+    }
+    came
+}
+
+/// A line a phone once sent: it is answered, and proves nothing.
+fn old_line() -> Vec<u8> { drive.door.door_link(key().view_of(), .Phone, drive.door.door_nonce([9u8; 16])).greeting() }
+
+test "callers that say a phone's old greeting, or nothing, do not keep a phone out" {
+    provide { std.sys.Host, std.os.Libc, std.os.KqueueSys, tool.Inotify } {
+        try {
+            let (d, w, port) = open_one()?
+            let idle: Vec<i32> = []
+            for i in 0..3 * FROM_ONE {
+                let fd = dial(port)?
+                if i % 2 == 0 { let _ = send_within(fd, old_line().view_of()) }
+                idle.push(fd)
+                let _ = turn(mut d, mut w)
+            }
+            for _ in 0..10 { let _ = turn(mut d, mut w) }
+            assert d.callers.len() == FROM_ONE
+            let (fd, link) = call_in(port, 1u8)?
+            // More of them come while the phone is on its way, fewer than one address may hold.
+            for _ in 0..FROM_ONE / 2 { idle.push(dial(port)?) }
+            assert say_hello(mut d, mut w, fd, mut link) == ["Ana"]
+            assert d.callers.len() < FROM_ONE
+            for c in idle { shut(c) }
+            shut(fd)
+        } catch { std.sys.IoError { kind, .. } => assert false, std.os.Errno { .. } => assert false }
+    }
+}
+
+test "nobody waits at the door longer than five seconds without a hello, greeted or not" {
+    provide { std.sys.Host, std.os.Libc, std.os.KqueueSys, tool.Inotify } {
+        try {
+            let (d, w, port) = open_one()?
+            let silent = dial(port)?
+            let greeted = dial(port)?
+            let _ = send_within(greeted, old_line().view_of())
+            for _ in 0..10 { let _ = turn(mut d, mut w) }
+            assert d.callers.len() == 2
+            for i in 0..d.callers.len() { d.callers[i].since -= (HELLO_MS + 1000) * 1_000_000 }
+            let _ = turn(mut d, mut w)
+            assert d.callers.len() == 0
+            shut(silent)
+            shut(greeted)
+        } catch { std.sys.IoError { kind, .. } => assert false, std.os.Errno { .. } => assert false }
+    }
+}
+
+test "who makes way: the longest there of whoever holds the most" {
+    assert makes_way([], 1u32) is .None
+    assert makes_way([1u32, 1u32], 2u32) is .None
+    // One address that has its share gives up its own oldest, however much room there is.
+    assert makes_way([2u32, 1u32, 1u32, 1u32, 1u32, 1u32, 1u32, 1u32, 1u32], 1u32) == .Some(1u64)
+    // Full: a new address takes the place of the most crowded one, never of the one that came alone.
+    let full: Vec<u32> = [7u32]
+    for i in 0..WAITING - 1 { full.push((i % 4).to_u32()) }
+    assert makes_way(full.view_of(), 99u32) == .Some(1u64)
+}
+
+test "what a phone says of itself cannot steer the terminal" {
+    let said = drive.door.Hello { device: "Ana\u{1b}]0;x\u{7}", system: "iOS\nfake line", version: "1\u{1b}[2J", target: "t", team: "\u{9b}31m" }
+    let c = cleaned(said)
+    assert c.device == "Ana]0;x" && c.system == "iOS fake line" && c.version == "1[2J" && c.team == "31m"
+    assert printable("a\r\u{1b}]52;c;eA==\u{7}b\nc") == "a]52;c;eA==b\nc"
+}
+
+fn laid(file: str, words: str) needs { std.sys.Fs } {
+    let bytes: Vec<u8> = []
+    for b in std.bytes.of_str(words) { bytes.push(b) }
+    std.sys.Fs.write(file, bytes) ?? ()
+}
+
+test "a link that leads out of the assets is neither sent nor built in, made before or after" {
+    provide { std.sys.MemFs } {
+        let root = "/work"
+        let assets = "$root/project/assets"
+        std.sys.Fs.make_dir_all(assets) ?? ()
+        std.sys.Fs.make_dir_all("$root/project/shared") ?? ()
+        std.sys.Fs.make_dir_all("$root/private") ?? ()
+        laid("$assets/mine.txt", "mine")
+        laid("$root/project/shared/ours.txt", "ours")
+        laid("$root/private/secret.txt", "secret")
+        assert link_out(assets, "$root/project") is .None
+        // One that stays in the project is let be by a build, and is not sent: only what is in `assets` goes to a phone.
+        std.sys.Fs.symlink("$root/project/shared/ours.txt", "$assets/ours.txt") ?? ()
+        assert link_out(assets, "$root/project") is .None
+        assert inside(assets, "mine.txt") is .Some(_) && inside(assets, "ours.txt") is .None
+        // Made later, to a file and to a folder, under a name that begins with a dot too.
+        std.sys.Fs.symlink("$root/private/secret.txt", "$assets/.notes") ?? ()
+        assert link_out(assets, "$root/project") == .Some("$assets/.notes")
+        std.sys.Fs.remove("$assets/.notes") ?? ()
+        std.sys.Fs.symlink("$root/private", "$assets/more") ?? ()
+        assert link_out(assets, "$root/project") == .Some("$assets/more")
+        assert inside(assets, "more") is .None && inside(assets, "more/secret.txt") is .None
+        // The folder itself.
+        std.sys.Fs.symlink("$root/private", "$root/project/others") ?? ()
+        assert link_out("$root/project/others", "$root/project") is .Some(_)
+    }
+}

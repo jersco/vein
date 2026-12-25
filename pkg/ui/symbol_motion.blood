@@ -1,0 +1,124 @@
+/// How icons move. An icon that becomes another cross-fades into it by itself, growing as it comes; `View.symbol`
+/// makes one bounce or pulse. The painter plays it all: `draw` runs once for the change.
+namespace ui
+
+/// What an icon does besides standing there.
+@derive(Copy, Eq)
+pub enum SymbolEffect {
+    /// Swells and settles, each time the number changes: a like counted, an item dropped in the bag.
+    Bounce(u64)
+    /// Grows faint and strong again for as long as it says so: recording, listening.
+    Pulse
+}
+
+/// Has the icon declared last bounce or pulse.
+///
+/// ```blood
+/// v.system_symbol("bag", "bag", 24.0, 17.0, ui.FACE_REGULAR, .StyleInk)
+/// v.symbol(.Bounce(s.added))
+/// ```
+///
+/// With Reduce Motion on, nothing bounces or pulses. A pulse goes on only while its icon can be seen: scrolled out
+/// of sight or under a full cover it asks the screen for nothing.
+pub fn View.symbol<Msg>(mut v: ui.View<Msg>, effect: ui.SymbolEffect) {
+    let n = v.decl.icons.len()
+    if n == 0 || v.decl.icons[n - 1].node.to_u64() + 1 != v.decl.len() { return }
+    match effect {
+        .Bounce(trigger) => { v.decl.icons[n - 1].fx = 1u8; v.decl.icons[n - 1].trigger = trigger }
+        .Pulse => v.decl.icons[n - 1].fx = 2u8
+    }
+}
+
+namespace ui.engine
+
+priv const SWAP_NS: u64 = 280_000_000
+priv const BOUNCE_NS: u64 = 450_000_000
+priv const PULSE_NS: u64 = 1_600_000_000
+
+/// What is kept of an icon on the screen, to tell when it becomes another.
+struct IconMove { id: ui.Id, name: Vec<u8>, old: Vec<u8>, trigger: u64, swapped_ns: u64 = 0, bounced_ns: u64 = 0, seen: u64 }
+
+/// How icon `icon` of `Decl.icons` is painted in this frame, and what it takes the place of.
+@derive(Copy)
+pub struct IconPose { icon: u32, s: f32, a: f32, old_at: u32, old_len: u32, old_s: f32, old_a: f32 }
+
+/// Works out where each icon that moves is at `now_ns`, after `place_letters`. `s` is what `decl` has just put on a
+/// screen `w` by `h`.
+fn place_icons(mut decl: ui.engine.Decl, mut book: ui.engine.SpringBook, now_ns: u64, s: ui.engine.Shown, w: f32, h: f32) {
+    decl.icon_poses.clear()
+    book.icons_until = 0
+    book.pulsing = false
+    if book.pref is .Instant { book.icons.clear(); return }
+    let calm = book.pref is .Reduced
+    book.icon_pass += 1
+    let cursor: u64 = 0
+    for i in 0..decl.icons.len() {
+        let ic = decl.icons[i]
+        let node = ic.node.to_u64()
+        if node >= decl.len() || ic.spec.kind is ui.IconKind.Prewarm { continue }
+        let id = decl.id[node]
+        let at = decl.text_at[node].to_u64()
+        let len = decl.text_len[node].to_u64()
+        // Icons come in the same order from one frame to the next: looking on from the last one finds it at once.
+        let found: Option<u64> = .None
+        let count = book.icons.len()
+        for step in 0..count {
+            let k = (cursor + step) % count
+            if book.icons[k].id == id { found = .Some(k); break }
+        }
+        // A new one goes on from here too: a pulse on a page that is not drawn again starts with its first frame.
+        if found is .None {
+            let name: Vec<u8> = [decl.bytes[j] for j in at..at + len]
+            book.icons.push(IconMove { id, name, old: [], trigger: ic.trigger, seen: book.icon_pass })
+        }
+        let k = found ?? book.icons.len() - 1
+        cursor = k + 1
+        book.icons[k].seen = book.icon_pass
+        let same = book.icons[k].name.len() == len && for j in 0..len { if book.icons[k].name[j] != decl.bytes[at + j] { break false } } else { true }
+        if !same {
+            let name: Vec<u8> = [decl.bytes[j] for j in at..at + len]
+            book.icons[k].old = std.mem.replace(mut book.icons[k].name, move name)
+            book.icons[k].swapped_ns = now_ns
+        }
+        if ic.fx == 1u8 && ic.trigger != book.icons[k].trigger { book.icons[k].bounced_ns = now_ns }
+        book.icons[k].trigger = ic.trigger
+
+        let pose = IconPose { icon: i.to_u32(), s: 1.0, a: 1.0, old_at: 0, old_len: 0, old_s: 1.0, old_a: 0.0 }
+        let moving = false
+        let swapped = book.icons[k].swapped_ns
+        if swapped != 0 && now_ns < swapped + SWAP_NS {
+            let p = ((now_ns - swapped).to_f64() / SWAP_NS.to_f64()).to_f32()
+            let e = 1.0 - (1.0 - p) * (1.0 - p) * (1.0 - p)
+            pose.a = e
+            pose.s = if calm { 1.0 } else { 0.7 + 0.3 * e }
+            pose.old_a = 1.0 - e
+            pose.old_s = if calm { 1.0 } else { 1.0 - 0.3 * e }
+            if decl.letters_from == std.u32.MAX { decl.letters_from = decl.bytes.len().to_u32() }
+            pose.old_at = decl.bytes.len().to_u32()
+            pose.old_len = book.icons[k].old.len().to_u32()
+            for c in book.icons[k].old { decl.bytes.push(c) }
+            book.icons_until = std.num.max<u64>(book.icons_until, swapped + SWAP_NS)
+            moving = true
+        }
+        let bounced = book.icons[k].bounced_ns
+        if !calm && bounced != 0 && now_ns < bounced + BOUNCE_NS {
+            let p = ((now_ns - bounced).to_f64() / BOUNCE_NS.to_f64()).to_f32()
+            pose.s *= 1.0 + 0.25 * std.f32.sin(p * ui.motion.TAU * 0.5) * (1.0 - p * 0.5)
+            book.icons_until = std.num.max<u64>(book.icons_until, bounced + BOUNCE_NS)
+            moving = true
+        }
+        // It goes on for ever, so only while it can be seen: the rule of a drifting stroke.
+        if !calm && ic.fx == 2u8 && decl.seen(s, node, w, h) {
+            let p = ((now_ns % PULSE_NS).to_f64() / PULSE_NS.to_f64()).to_f32()
+            pose.a *= 0.7 + 0.3 * std.f32.cos(p * ui.motion.TAU)
+            book.pulsing = true
+            moving = true
+        }
+        if moving { decl.icon_poses.push(pose) }
+    }
+    let pass = book.icon_pass
+    book.icons.retain { m => m.seen == pass }
+}
+
+/// Whether an icon is still moving at `now_ns`: the screen has to be painted again.
+fn SpringBook.icons_busy(b: ui.engine.SpringBook, now_ns: u64) -> bool { b.pulsing || now_ns < b.icons_until }

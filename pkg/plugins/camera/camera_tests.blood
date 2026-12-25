@@ -1,0 +1,46 @@
+namespace camera.camera_tests
+
+test "what the camera tells reaches the app" {
+    let photo = native.reply(camera.Event.Photo { path: "tmp:a.jpg", width: 40, height: 30 })
+    let .Some(.Photo { path, width, height }) = camera.heard(mut photo) else { assert false; return }
+    assert path == "tmp:a.jpg" && width == 40 && height == 30
+    let code = native.reply(camera.Event.Code("4006381333931"))
+    let .Some(.Code(words)) = camera.heard(mut code) else { assert false; return }
+    assert words == "4006381333931"
+    let problem = native.reply(camera.Event.Failed(native.Error { code: "denied", words: "Camera access is off." }))
+    let .Some(.Failed(why)) = camera.heard(mut problem) else { assert false; return }
+    assert why.code == "denied" && why.words == "Camera access is off."
+}
+
+test "a photo is asked for by the declared name" {
+    let c = ui.Cmds<bool>.new()
+    camera.shoot(mut c)
+    assert c.calls.len() == 1 && c.calls[0].name == "camera.shoot"
+}
+
+test "the camera app, and what may be asked, go by their names" {
+    let c = ui.Cmds<bool>.new()
+    let _ = camera.take(mut c)
+    let _ = camera.take_video(mut c, 10)
+    let _ = camera.here(mut c)
+    let _ = camera.access(mut c)
+    let _ = camera.ask(mut c)
+    assert c.calls.len() == 5 && c.calls[0].name == "camera.take" && c.calls[1].name == "camera.take_video" && c.calls[4].name == "camera.ask"
+    let .Some(.Access(may)) = camera.heard(mut native.reply(camera.Event.Access(native.Access.SettingsOnly))) else { assert false; return }
+    assert may is .SettingsOnly
+}
+
+test "a video is started, ended and arrives as a path" {
+    let c = ui.Cmds<bool>.new()
+    camera.record(mut c)
+    camera.finish(mut c)
+    assert c.calls[0].name == "camera.record" && c.calls[1].name == "camera.finish"
+    assert camera.heard(mut native.reply(camera.Event.Recording)) is .Some(.Recording)
+    let .Some(.Video(path)) = camera.heard(mut native.reply(camera.Event.Video("tmp:a.mp4"))) else { assert false; return }
+    assert path == "tmp:a.mp4"
+}
+
+test "the camera says what it can do as it opens" {
+    let .Some(.Opened { most_zoom, flash, torch }) = camera.heard(mut native.reply(camera.fake.opened(5.0, false))) else { assert false; return }
+    assert most_zoom == 5.0 && !flash && torch
+}

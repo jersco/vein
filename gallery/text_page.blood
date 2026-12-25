@@ -1,0 +1,128 @@
+/// Text and symbols that move when they change, each with "Play again" and the line that makes it, and text that
+/// stops after a number of lines.
+namespace gallery
+
+pub enum WordsTap { Play(u64), Chunk(u64), More }
+
+pub struct Words {
+    /// How often each effect was played.
+    played: [u64; 12] = [0; 12]
+    /// How much of the streamed answer is there, for words, lines and letters.
+    words: u64 = 4
+    lines: u64 = 4
+    letters: u64 = 4
+    /// Whether the long note is shown whole.
+    open: bool = false
+}
+
+priv const ANSWER: [str; 4] = [
+    "A squat works the thighs and the hips, and the trunk holds."
+    " Stand with your feet a little wider than your hips."
+    " Go down until your thighs are level, then stand up again."
+    " Breathe out as you rise."
+]
+
+priv const NOTE: str = "Oats with a spoon of peanut butter, a sliced banana and a little honey, with milk on the side, and a coffee that went cold while the porridge was still too hot to eat."
+
+priv const NUMBERS: [str; 3] = ["1,285 kcal", "1,341 kcal", "999 kcal"]
+
+fn Words.on(mut t: Words, x: WordsTap, mut cmds: ui.Cmds<Msg>) {
+    match x {
+        .Play(i) => if i < 12 {
+            t.played[i] += 1
+            // A streamed answer starts again with nothing, and arrives in pieces.
+            if i == 4 { t.words = 0 }
+            if i == 5 { t.lines = 0 }
+            if i == 6 { t.letters = 0 }
+            if i >= 4 && i <= 6 { cmds.after(std.time.millis(250), .Words(.Chunk(i))) }
+        }
+        .Chunk(i) => {
+            let at = if i == 4 { t.words } else if i == 5 { t.lines } else { t.letters }
+            if at >= 4 { return }
+            if i == 4 { t.words += 1 } else if i == 5 { t.lines += 1 } else { t.letters += 1 }
+            cmds.after(std.time.millis(600), .Words(.Chunk(i)))
+        }
+        .More => t.open = !t.open
+    }
+}
+
+/// One effect: what it moves, its line of code and a button that plays it.
+priv fn effect(mut v: ui.View<Msg>, e: vein.Env, i: u64, title: str, code: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col_at("effect", i, ui.Box {}) { mut v =>
+        vein.section(mut v, e, "it", title, "") { mut v =>
+            v.col("stage", ui.Box { gap: 8.0, pad: ui.Insets { left: 16.0, top: 14.0, right: 16.0, bottom: 4.0 } }) { mut v => body(mut v) }
+            v.col("code", ui.Box { pad: ui.Insets { left: 16.0, top: 6.0, right: 16.0, bottom: 2.0 } }) { mut v =>
+                v.text_box("line", code, .Fill, .Hug, v.style(ui.Style { font: e.type_at(e.pt(12.0), ui.FACE_MONO, .Left).shrinks(e.theme.text.figure_least), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() }))
+            }
+            vein.button(mut v, e, "play", "Play again", .Words(.Play(i)))
+        }
+    }
+}
+
+/// A large line of the page, set smaller where it would not show whole.
+priv fn big(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str) {
+    v.text_box(key, words, .Hug, .Hug, v.style(ui.Style { font: e.type_at(e.pt(30.0), ui.FACE_SEMIBOLD, .Left).shrinks(e.theme.text.figure_least), color: .Some(e.color(.Primary)), pad: ui.Insets.zero() }))
+}
+
+priv fn streamed(mut v: ui.View<Msg>, e: vein.Env, parts: u64, by: ui.TextUnit) {
+    let said = ""
+    for i in 0..parts { said = "$said${ANSWER[i]}" }
+    v.text_box("answer", said, .Fill, .Hug, v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(.Primary)), pad: ui.Insets.zero() }))
+    v.fade_in(by)
+}
+
+fn App.words_screen(s: App, mut v: ui.View<Msg>, e: vein.Env, title: str) -> bool {
+    if title != "Text" { return false }
+    let n = s.words.played
+    vein.navigation(mut v, e, "words", vein.Bar { title: "Text", large: false, back: true }, { x => if x is .Back { .Back } else { .None } }) { mut v =>
+        effect(mut v, e, 0, "Numbers roll", "v.transition(.Number)") { mut v =>
+            big(mut v, e, "n", NUMBERS[n[0] % 3])
+            v.transition(.Number)
+        }
+        effect(mut v, e, 1, "Fade", "v.transition(.Fade)") { mut v =>
+            big(mut v, e, "n", if n[1] % 2 == 0 { "Saved" } else { "Draft" })
+            v.transition(.Fade)
+        }
+        effect(mut v, e, 2, "Swap", "v.transition(.Swap)") { mut v =>
+            big(mut v, e, "n", if n[2] % 2 == 0 { "Monday" } else { "Tuesday" })
+            v.transition(.Swap)
+        }
+        effect(mut v, e, 3, "Push", "v.transition(.Push)") { mut v =>
+            big(mut v, e, "n", if n[3] % 2 == 0 { "Breathe in" } else { "Breathe out" })
+            v.transition(.Push)
+        }
+        effect(mut v, e, 4, "Words come in", "v.fade_in(.Words)") { mut v => streamed(mut v, e, s.words.words, .Words) }
+        effect(mut v, e, 5, "Lines come in", "v.fade_in(.Lines)") { mut v => streamed(mut v, e, s.words.lines, .Lines) }
+        effect(mut v, e, 6, "Letters come in", "v.fade_in(.Letters)") { mut v => streamed(mut v, e, s.words.letters, .Letters) }
+        effect(mut v, e, 7, "Letters your way", "v.letters([ui.Letter { at: 0.0, dy: 14.0, scale: 0.8, alpha: 0.0, each: 0.04 }, ui.Letter { at: 0.35 }])") { mut v =>
+            // Another key each time, so that it comes as a new text does.
+            big(mut v, e, "n${n[7]}", "Well done")
+            v.letters([ui.Letter { at: 0.0, dy: 14.0, scale: 0.8, alpha: 0.0, each: 0.04 }, ui.Letter { at: 0.35 }])
+        }
+        effect(mut v, e, 8, "A symbol becomes another", "v.system_symbol(\"like\", if liked { \"heart.fill\" } else { \"heart\" }, …)") { mut v =>
+            v.system_symbol("s", if n[8] % 2 == 0 { "heart" } else { "heart.fill" }, 44.0, 34.0, ui.FACE_REGULAR, .Color { color: e.color(.Red) })
+            v.decorative()
+        }
+        effect(mut v, e, 9, "Bounce", "v.symbol(.Bounce(count))") { mut v =>
+            v.system_symbol("s", "bell", 44.0, 34.0, ui.FACE_REGULAR, .Color { color: e.color(.Tint) })
+            v.symbol(.Bounce(n[9]))
+            v.decorative()
+        }
+        effect(mut v, e, 10, "Pulse", "if listening { v.symbol(.Pulse) }") { mut v =>
+            v.system_symbol("s", "mic", 44.0, 34.0, ui.FACE_REGULAR, .Color { color: e.color(.Tint) })
+            if n[10] % 2 == 1 { v.symbol(.Pulse) }
+            v.decorative()
+        }
+        effect(mut v, e, 11, "Size and weight", "v.transition(.Fade)   // the font changed, not the words") { mut v =>
+            let large = n[11] % 2 == 1
+            v.text_box("n", "Total", .Hug, .Hug, v.style(ui.Style { font: e.type_at(e.pt(if large { 40.0 } else { 20.0 }), if large { ui.FACE_BOLD } else { ui.FACE_REGULAR }, .Left), color: .Some(e.color(.Primary)), pad: ui.Insets.zero() }))
+            v.transition(.Fade)
+        }
+        vein.section(mut v, e, "stops", "Stops after lines", "vein.text(mut v, e, \"note\", note, .Body, .Primary, 2)") { mut v =>
+            let open = s.words.open
+            vein.text(mut v, e, "note", NOTE, .Body, .Primary, if open { 0 } else { 2 })
+            if v.cut_off("note") || open { vein.button(mut v, e, "more", if open { "Less" } else { "More" }, .Words(.More)) }
+        }
+    }
+    true
+}

@@ -1,0 +1,33 @@
+// For a component that opens boxes in one function and closes them in a later one, so that it can call its caller's
+// closure from one place in between (`@inline` needs that), and holds its messages ahead of what answers them.
+
+namespace ui
+
+/// Whether the body of the box just opened is to be drawn: a probe draw skips what is not on the way to what it looks
+/// for. `View.col` and the rest ask this themselves. Who opens a box by a call asks before it calls the app's closure.
+pub fn View.draws_inside<Msg>(v: ui.View<Msg>) -> bool { !v.is_probe || ui.engine.probe_enter(v) }
+
+/// Closes boxes, innermost first, until `depth` are open: `v.open.len()` as it was before they were opened.
+@budget(max_heap_allocs: 0)
+pub fn View.end_to<Msg>(mut v: ui.View<Msg>, depth: u64) {
+    while v.open.len() > depth {
+        let k = v.open.len() - 1
+        let node = v.open[k]
+        v.last_closed = node
+        v.decl.end[node.to_u64()] = v.decl.id.len().to_u32()
+        v.open.truncate(k)
+        if v.next_ord.len() > k + 1 { v.next_ord.truncate(k + 1) }
+        v.edit_gen = v.edit_gen.wrapping_add(1u64)
+    }
+}
+
+/// `View.key` that answers the message `View.hold_msg` kept at `at`.
+pub fn View.key_held<Msg>(mut v: ui.View<Msg>, key: ui.KeyIn, mods: ui.Mods, at: u32) {
+    v.decl.has_routes = true
+    let depth = v.open.len()
+    let scope = if depth == 0 { ui.Id.none() } else { v.decl.id[v.open[depth - 1].to_u64()] }
+    let id_base = if depth == 0 && v.scopes.len() == 0 { ui.Id.none() } else { scope_id(v) }
+    let id = id_base.child("key").index(key.hash()).index(mods.hash())
+    v.decl.keys.push(ui.engine.KeyBind { key, mods, msg: at, id, scope })
+    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+}

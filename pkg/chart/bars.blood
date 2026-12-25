@@ -1,0 +1,260 @@
+/// Bars over the steps of a chart, one series or several: side by side, or each on the one before.
+namespace chart
+
+/// The colour of each mark, by its place among the marks: bars and slices of one ink are told apart by their shade.
+fn mark_colors(e: vein.Env, ground: ui.Color, marks: [chart.Mark]) -> Vec<ui.Color> {
+    let inks: Vec<ui.Color> = []
+    for m in marks { if m is .Bars { ink, .. } { inks.push(e.fill_ink(ink)) } }
+    let one = for c in inks { if !c.eq(inks[0]) { break false } } else { true }
+    // Ranges under a line of their average stand back, so that the line is seen.
+    let lined = for m in marks { if m is .Line { .. } { break true } } else { false }
+    let out: Vec<ui.Color> = []
+    let k: u64 = 0
+    for m in marks {
+        match m {
+            .Bars { ink, .. } => { out.push(if one { series_shade(ground, e.fill_ink(ink), k) } else { e.fill_ink(ink) }); k += 1 }
+            .Line { ink, faint, aside, .. } => out.push(if faint { ui.Color.mix_srgb(ground, e.fill_ink(ink), 0.45) } else if aside { ui.Color.mix_srgb(ground, e.fill_ink(ink), 0.55) } else { e.fill_ink(ink) })
+            .Candles { ink, .. } => out.push(e.fill_ink(ink))
+            .Ranges { ink, .. } => out.push(if lined { ui.Color.mix_srgb(ground, e.fill_ink(ink), 0.3) } else { e.fill_ink(ink) })
+            .Points { ink, .. } => out.push(e.fill_ink(ink))
+            _ => out.push(e.color(.Primary))
+        }
+    }
+    out
+}
+
+/// What the scale must hold of bars: each value, or each step's sum where they stand on each other.
+fn bar_reach(marks: [chart.Mark], stacked: bool, xs: [f32], from: f32, to: f32, mut seen: Vec<f32>) {
+    let (over, under): (Vec<f32>, Vec<f32>) = ([0.0 for _ in 0..xs.len()], [0.0 for _ in 0..xs.len()])
+    for m in marks {
+        if m is .Bars { values, .. } {
+            for i in 0..std.num.min<u64>(values.len(), xs.len()) {
+                if !seen_at(xs, i, from, to) { continue }
+                if !stacked { seen.push(values[i]) } else if values[i] > 0.0 { over[i] += values[i] } else { under[i] += values[i] }
+            }
+        }
+    }
+    if !stacked { return }
+    for i in 0..xs.len() { if seen_at(xs, i, from, to) { seen.push(over[i]); seen.push(under[i]) } }
+}
+
+/// The bottom, top and step of bars, some of which go under 0.
+fn signed_scale(seen: [f32], rule: f32) -> (f32, f32, f32) {
+    let (low, high) = (std.num.min<f32>(rule, 0.0), std.num.max<f32>(rule, 0.0))
+    for x in seen { low = std.num.min<f32>(low, x); high = std.num.max<f32>(high, x) }
+    let step = step_of(high - low, 3.0)
+    (std.f32.floor(low / step + 0.001) * step, std.f32.ceil(high / step - 0.001) * step, step)
+}
+
+/// Draws the bars of every mark of bars. `heights` are each mark's, in parts of the way up the plot, and `held` what
+/// they stand for. A bar stands for `per` steps, and the one under a finger leaves the others pale.
+fn bar_series(mut g: ui.canvas.Ctx, e: vein.Env, up: Upright, marks: [chart.Mark], colors: [ui.Color], heights: [Vec<f32>], held: [Vec<f32>], stacked: bool, inner: f32, laid: f32, per: u64, at: Option<u64>, ground: ui.Color) {
+    let series: Vec<u64> = []
+    for k in 0..marks.len() { if marks[k] is .Bars { .. } { series.push(k) } }
+    if series.len() == 0 { return }
+    let count = heights[series[0]].len()
+    let beside = if stacked { 1u64 } else { series.len() }
+    let slot = inner / std.num.max<f32>(count.to_f32(), 1.0)
+    // Side by side they share the step's room, a hair apart.
+    let group = std.num.max<f32>(std.num.min<f32>(slot * (if beside > 1 { 0.76 } else { 0.62 }), 34.0 * beside.to_f32()), 1.0)
+    let apart: f32 = if beside > 1 && group / beside.to_f32() > 4.0 { 1.5 } else { 0.0 }
+    let bar = std.num.max<f32>((group - apart * (beside - 1).to_f32()) / beside.to_f32(), 0.5)
+    let zero = std.f32.round(up.at(0.0))
+    let foot = up.part(0.0)
+    // A rounded bar is four strokes of the canvas's 256, five when it is cut short.
+    let round = if count > 40 || count * series.len() > 50 || bar < 6.0 { 0.0f32 } else if count > 14 || bar < 12.0 { 3.0 } else { 5.0 }
+    for i in 0..count {
+        let x = across((i.to_f32() + 0.5) / count.to_f32(), laid, inner)
+        let (over, under) = (0.0f32, 0.0f32)
+        // The last up and down of a stack end it: only they are rounded.
+        let (top_of, foot_of) = (end_of(series, held, i, 1.0), end_of(series, held, i, -1.0))
+        for n in 0..series.len() {
+            let k = series[n]
+            if i >= heights[k].len() || held[k][i] == 0.0 { continue }
+            let size = heights[k][i] - foot
+            let ups = held[k][i] > 0.0
+            let base = if !stacked { foot } else if ups { foot + over } else { foot + under }
+            if ups { over += size } else { under += size }
+            let ends = !stacked || n == (if ups { top_of } else { foot_of })
+            let from = if base == foot { zero } else { up.of(base) }
+            let to = up.of(std.num.max<f32>(std.num.min<f32>(base + size, 1.0), 0.0))
+            // At least a sliver, and between stacked pieces a hair of the ground.
+            let tall = std.num.max<f32>(std.f32.abs(from - to) - (if stacked && base != foot { 1.5 } else { 0.0 }), if stacked { 0.75 } else { 2.0 })
+            let near = if stacked && base != foot { from + (if ups { -1.5 } else { 1.5 }) } else { from }
+            let middle = if beside > 1 { x - group * 0.5 + bar * 0.5 + n.to_f32() * (bar + apart) } else { x }
+            let color = if at is .Some(j) && j / per != i { ui.Color.mix_srgb(ground, colors[k], 0.35) } else { colors[k] }
+            solid(mut g, middle, bar, if ups { near - tall } else { near + tall }, near, if ends { round } else { 0.0 }, color)
+            // Cut short: a notch of the ground near its top.
+            if ends && base + size > 1.001 {
+                let cut = near - tall * 0.88
+                g.line(ui.canvas.Pt.new(middle - bar * 0.5, cut), ui.canvas.Pt.new(middle + bar * 0.5, cut), ui.canvas.StrokeStyle { width: 2.0, ink: ground })
+            }
+        }
+    }
+}
+
+/// Which series ends the stack of step `i` upwards, or downwards with a `way` of -1.
+fn end_of(series: [u64], held: [Vec<f32>], i: u64, way: f32) -> u64 {
+    for n in 0..series.len() {
+        let back = series.len() - 1 - n
+        if i < held[series[back]].len() && held[series[back]][i] * way > 0.0 { return back }
+    }
+    0
+}
+
+/// What each colour of a chart stands for, on as many rows as `width` needs.
+fn legend<Msg>(mut v: ui.View<Msg>, e: vein.Env, names: [str], colors: [ui.Color], width: f32) {
+    let font = key_font(e, ui.FACE_REGULAR, .Left)
+    // The row each stands on, and whether its name alone is wider than the chart: then it wraps.
+    let rows: Vec<u64> = []
+    let long: Vec<bool> = []
+    let (row, used) = (0u64, 0.0f32)
+    for name in names {
+        let wide = 15.0 + std.f32.ceil(v.measure_text(name, font))
+        if used > 0.0 && used + 14.0 + wide > width { row += 1; used = 0.0 }
+        used += if used > 0.0 { 14.0 + wide } else { wide }
+        rows.push(row)
+        long.push(wide > width)
+    }
+    v.col("names", ui.Box { gap: e.space(.Tight) }) { mut v =>
+        for r in 0..row + 1 {
+            v.row_ix(r, ui.Box { gap: e.space(.Item), align: .Center }) { mut v =>
+                for k in 0..names.len() {
+                    if rows[k] != r { continue }
+                    let written = name_font(mut v, names[k], font, width - 9.0 - e.space(.Tight))
+                    let st = v.style(ui.Style { font: written, color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+                    v.row_ix(k, ui.Box { w: if long[k] { .Fill } else { .Hug }, gap: e.space(.Tight), align: .Center }) { mut v =>
+                        vein.shape(mut v, "dot", .Fixed(9.0), .Fixed(9.0), colors[k], .Circle, 0.0)
+                        if long[k] { v.col("name", ui.Box { w: .Fill }) { mut v => v.text_box("t", names[k], .Fill, .Hug, st) } } else { v.text("name", names[k], st) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The names and colours of the marks that have one.
+fn named_marks(marks: [chart.Mark], colors: [ui.Color], ground: ui.Color, mut names: Vec<str>, mut named: Vec<ui.Color>) {
+    for k in 0..marks.len() {
+        match marks[k] {
+            .Line { name, aside, .. } => { if name != "" { names.push(if aside { "← ${name}" } else { name.clone() }); named.push(colors[k]) } }
+            .Bars { name, .. } => { if name != "" { names.push(name.clone()); named.push(colors[k]) } }
+            .Candles { name, .. } => { if name != "" { names.push(name.clone()); named.push(colors[k]) } }
+            .Ranges { name, .. } => { if name != "" { names.push(name.clone()); named.push(colors[k]) } }
+            .Points { name, kinds, .. } => {
+                if name != "" && kinds.len() == 0 { names.push(name.clone()); named.push(colors[k]) }
+                for j in 0..kinds.len() { names.push(kinds[j].clone()); named.push(series_shade(ground, colors[k], j)) }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A chart of bars lying down: a row for each step with its name before the bars and what they stand for after them.
+/// Every number is written, so there is nothing to read under a finger.
+fn lying<Msg>(mut v: ui.View<Msg>, e: vein.Env, c: chart.Plot) {
+    let n = steps_of(c)
+    let series: Vec<u64> = []
+    for k in 0..c.marks.len() { if c.marks[k] is .Bars { .. } { series.push(k) } }
+    let steps: Vec<f32> = [0.5 for _ in 0..n]
+    let seen: Vec<f32> = []
+    bar_reach(c.marks, c.stacked, steps, 0.0, 1.0, mut seen)
+    let (low, high) = (0.0f32, 0.0f32)
+    for x in seen { low = std.num.min<f32>(low, x); high = std.num.max<f32>(high, x) }
+    if c.scale.range is .Some(r) { low = std.num.min<f32>(r.0, 0.0); high = std.num.max<f32>(r.1, 0.0) }
+    let span = std.num.max<f32>(high - low, 0.001)
+    let font = key_font(e, ui.FACE_REGULAR, .Left)
+    let figured = font.tabular()
+    v.col("rows", ui.Box { gap: e.space(.Near) }) { mut v =>
+        let all = if c.width > 0.0 { c.width } else { v.room(ui.Size { w: v.width() - 32.0, h: 0.0 }).w }
+        // The numbers each row writes: its sum where its bars stand on each other.
+        let totals: Vec<Vec<str>> = []
+        let (widest_name, widest) = (0.0f32, 0.0f32)
+        for i in 0..n {
+            let words: Vec<str> = []
+            if c.stacked {
+                let sum = 0.0f32
+                for k in series { if c.marks[k] is .Bars { values, .. } { if i < values.len() { sum += values[i] } } }
+                words.push(amount_words(e, c, sum))
+            } else {
+                for k in series { if c.marks[k] is .Bars { values, .. } { words.push(if i < values.len() { amount_words(e, c, values[i]) } else { "" }) } }
+            }
+            for w in words { widest = std.num.max<f32>(widest, v.measure_text(w, figured)) }
+            if i < c.names.len() { widest_name = std.num.max<f32>(widest_name, v.measure_text(c.names[i], font)) }
+            totals.push(move words)
+        }
+        let number_w = std.f32.ceil(widest) + 2.0
+        let between = e.space(.Near)
+        let column = std.num.min<f32>(std.f32.ceil(widest_name) + 2.0, all * 0.34)
+        // A name stands over its bar where a word of it has no room beside, or the bar none, as with large text.
+        let over = widest_word(mut v, c.names, font) > column || all - column - number_w - between * 2.0 < all * 0.25
+        let name_w = if over { 0.0 } else { column }
+        let room = ui.nonneg_f32(all - name_w - number_w - (if name_w > 2.0 { between * 2.0 } else { between }))
+        let zero = std.f32.round(0.0 - low / span * room)
+        let colors = mark_colors(e, e.card(v), c.marks)
+        let secondary = v.style(ui.Style { font, color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+        let primary = v.style(ui.Style { font: figured, color: .Some(e.color(.Primary)), pad: ui.Insets.zero() })
+        let thick: f32 = if c.stacked || series.len() < 2 { 16.0 } else { 9.0 }
+        if n == 0 { name_alone(mut v, c.words) }
+        for i in 0..n {
+            // A screen reader hears a row as one thing, laid over what is seen of it.
+            v.stack_ix(i, ui.Box {}) { mut v =>
+                if i == 0 && c.words != "" { vein.aloud(mut v, "name", c.words) }
+                v.col("seen", ui.Box { gap: e.space(.Lines), pad: ui.Insets.xy(0.0, e.space(.Tight)) }) { mut v =>
+                    if over && i < c.names.len() {
+                    let written = name_font(mut v, c.names[i], font, all)
+                    let over_st = v.style(ui.Style { font: written, color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+                    v.text_box("name", c.names[i], .Fill, .Hug, over_st)
+                    v.decorative()
+                    }
+                    v.row("bar", ui.Box { gap: between, align: .Center }) { mut v =>
+                        if name_w > 2.0 {
+                            v.col("name", ui.Box { w: .Fixed(name_w) }) { mut v => v.text_box("t", if i < c.names.len() { c.names[i] } else { "" }, .Fill, .Hug, secondary) }
+                            v.decorative()
+                        }
+                        v.col("bars", ui.Box { gap: e.space(.Lines), w: .Fixed(room + between + number_w) }) { mut v =>
+                            for line in 0..(if c.stacked { 1u64 } else { series.len() }) {
+                                v.row_ix(line, ui.Box { gap: between, align: .Center }) { mut v =>
+                                    v.stack("line", ui.Box { w: .Fixed(room), h: .Fixed(thick) }) { mut v =>
+                                        let (over, under) = (zero, zero)
+                                        for s in 0..series.len() {
+                                            if !c.stacked && s != line { continue }
+                                            let k = series[s]
+                                            let value = if c.marks[k] is .Bars { values, .. } { if i < values.len() { values[i] } else { 0.0 } } else { 0.0 }
+                                            let wide = vein.glide(mut v, "wide.${s}.${i}", 0.0, std.f32.abs(value) / span * room, e.theme.motion.reflow)
+                                            if value == 0.0 || wide < 0.25 { continue }
+                                            let x = if value > 0.0 { over } else { under - wide }
+                                            let gap: f32 = if c.stacked && std.f32.abs(x - zero) > 0.5 && std.f32.abs(x + wide - zero) > 0.5 { 1.5 } else { 0.0 }
+                                            if value > 0.0 { over += wide } else { under -= wide }
+                                            let color = if c.mark is .Some(j) && j != i { ui.Color.mix_srgb(e.card(v), colors[k], 0.35) } else { colors[k] }
+                                            v.col_ix(s, ui.Box { w: .Fixed(std.num.max<f32>(wide - gap, 1.0)), h: .Fixed(thick) }) { mut v =>
+                                                v.shift(x + (if value > 0.0 { gap } else { 0.0 }), 0.0)
+                                                vein.shape(mut v, "bar", .Fill, .Fill, color, .Rounded, std.num.min<f32>(thick * 0.25, wide * 0.5))
+                                            }
+                                        }
+                                    }
+                                    v.col("n", ui.Box { w: .Fixed(number_w) }) { mut v => v.text_box("t", if line < totals[i].len() { totals[i][line] } else { "" }, .Fill, .Hug, primary) }
+                                }
+                                v.decorative()
+                            }
+                        }
+                    }
+                }
+                v.decorative()
+                vein.aloud(mut v, "told", step_words(e, c, i))
+            }
+        }
+        let (names, named): (Vec<str>, Vec<ui.Color>) = ([], [])
+        named_marks(c.marks, colors, e.card(v), mut names, mut named)
+        if names.len() > 0 { legend(mut v, e, names, named, all) }
+    }
+}
+
+/// The box of a chart: its padding when it stands as a row of a card, how far that is in from each side, and the ring
+/// color of its plot, which the keyboard reaches.
+fn in_card<Msg>(mut v: ui.View<Msg>, e: vein.Env) -> (ui.Box, f32) {
+    let rows = vein.in_section(v)
+    let side = if rows { e.theme.space.group } else { 0.0 }
+    let style = v.style(e.ringed(ui.Style {}))
+    (ui.Box { pad: ui.Insets.xy(side, if rows { 14.0 } else { 0.0 }), style }, side)
+}

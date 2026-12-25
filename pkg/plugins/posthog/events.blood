@@ -1,0 +1,223 @@
+/// Events on their way into `report`'s queue, and from it to PostHog. Each is stamped with who the person was and what
+/// was registered when it happened, and with the app and the phone when it is sent.
+namespace posthog
+
+/// What `$lib_version` says.
+const VERSION: str = "1.0.0"
+
+fn Client.record<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, name: str, props: Vec<posthog.Prop>) { c.enqueue(mut cmds, name, props, false) }
+/// "$identify" and its kind, which PostHog drops when they say that no person is to be processed.
+fn Client.identity<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, name: str, props: Vec<posthog.Prop>) { c.enqueue(mut cmds, name, props, true) }
+
+fn Client.enqueue<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, name: str, props: Vec<posthog.Prop>, identity: bool) {
+    let all = merged(c.stamps(), props)
+    if identity { all.retain { p => p.name != "$$process_person_profile" } }
+    else { all = merged(all, [prop("$$process_person_profile", c.processes())]) }
+    let fields: Vec<report.Field> = [
+        report.Field { name: "$$posthog", value: c.state.dice.uuid() },
+        report.Field { name: "distinct_id", value: c.state.kept.distinct.clone() },
+        report.Field { name: "properties", value: inner(all) },
+    ]
+    // Not `report.event`, which cuts a value at 500 characters.
+    let _ = native.send(mut cmds, report.Call.Add { kind: .Event, name: name.clone(), fields })
+}
+
+/// Whether what the person does makes or changes a person in PostHog.
+fn Client.processes(c: posthog.Client) -> bool {
+    match c.profiles {
+        .Always => true,
+        .Never => false,
+        .IdentifiedOnly => c.state.kept.identified || c.state.kept.person || c.state.kept.groups.len() > 0u64,
+    }
+}
+
+/// What goes with every event as things stand now.
+fn Client.stamps(c: posthog.Client) -> Vec<posthog.Prop> {
+    let out: Vec<posthog.Prop> = c.state.kept.supers.clone()
+    if c.state.screen != "" { out = merged(out, [prop("$$screen_name", c.state.screen.clone())]) }
+    if c.state.kept.groups.len() > 0u64 { out = merged(out, [posthog.Prop { name: "$$groups", json: object(c.state.kept.groups) }]) }
+    if c.state.kept.flags.len() > 0u64 {
+        let active: Vec<str> = []
+        for i in 0u64..c.state.kept.flags.len() {
+            let k = c.state.kept.flags[i].clone()
+            if k.on { active.push(std.json.encode(k.key)) }
+            out = merged(out, [posthog.Prop { name: "$$feature/${k.key}", json: k.response() }])
+        }
+        out = merged(out, [posthog.Prop { name: "$$active_feature_flags", json: "[${std.text.join(active, ",")}]" }])
+    }
+    merged(out, [prop("$$is_identified", c.state.kept.identified)])
+}
+
+/// A batch that `report` gives.
+fn Client.batch<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, entries: Vec<report.Entry>) {
+    // What an earlier run left is given at once, perhaps before the phone has answered us.
+    if !c.state.ready { c.state.held = entries.clone(); return }
+    if c.state.quiet || c.state.out() { let _ = report.sent(mut cmds, entries); return }
+    // Given again while it is on the way: the answer settles it.
+    if c.state.sending is .None { c.post(mut cmds, entries, []) }
+}
+
+fn Client.post<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, entries: Vec<report.Entry>, rest: Vec<report.Entry>) {
+    // `report` gives them oldest first, crashes apart, which is the order sessions are worked out in.
+    let session = posthog.Session { id: c.state.kept.session.clone(), start: c.state.kept.session_start, last: c.state.kept.session_last }
+    let events: Vec<str> = []
+    for i in 0u64..entries.len() { events.push(c.event(entries[i], mut session)) }
+    let body = "{\"api_key\":${std.json.encode(c.key)},\"batch\":[${std.text.join(events, ",")}]}"
+    let id = http.send(mut cmds, c.request("/batch/", body, 20.0))
+    c.state.sending = .Some(posthog.Sending { id, entries: entries.clone(), rest: rest.clone(), session })
+}
+
+fn Client.request(c: posthog.Client, path: str, body: str, timeout: f64) -> http.Request {
+    let host = match c.host { .US => "https://us.i.posthog.com", .EU => "https://eu.i.posthog.com", .Own(url) => url.clone() }
+    while host.ends_with("/") { let shorter: str = host[0u64..host.len() - 1u64].clone(); host = shorter }
+    http.Request { url: "$host$path", method: "POST", headers: [http.Header { name: "Content-Type", value: "application/json" }], body: std.bytes.of_str(body), timeout }
+}
+
+/// The server's answer to a batch, 0 for none.
+fn Client.answered<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, status: i64) {
+    let taken: Option<posthog.Sending> = .None
+    std.mem.swap(mut taken, mut c.state.sending)
+    let .Some(sent) = taken else { return }
+    let ok = status >= 200 && status < 300
+    // What the server will never take is dropped, so that it does not hold up what comes after it.
+    if ok || status == 400 || (status == 413 && sent.entries.len() == 1u64) {
+        let _ = report.sent(mut cmds, sent.entries)
+        if ok {
+            c.state.kept.session = sent.session.id.clone()
+            c.state.kept.session_start = sent.session.start
+            c.state.kept.session_last = sent.session.last
+            c.save(mut cmds)
+        }
+        if sent.rest.len() > 0u64 { c.post(mut cmds, sent.rest.clone(), []) }
+    } else if status == 413 {
+        let first: Vec<report.Entry> = []
+        let second: Vec<report.Entry> = []
+        for i in 0u64..sent.entries.len() {
+            if i < sent.entries.len() / 2u64 { first.push(sent.entries[i].clone()) } else { second.push(sent.entries[i].clone()) }
+        }
+        for i in 0u64..sent.rest.len() { second.push(sent.rest[i].clone()) }
+        c.post(mut cmds, first, second)
+    }
+    // Anything else: `report` gives the batch again after a pause.
+}
+
+/// One entry of the queue as PostHog takes it.
+fn Client.event(mut c: posthog.Client, e: report.Entry, mut session: posthog.Session) -> str {
+    let name = e.name.clone()
+    let distinct = c.state.kept.distinct.clone()
+    let uuid = ""
+    let properties = ""
+    if e.fields.len() == 3u64 && e.fields[0].name == "$$posthog" {
+        uuid = e.fields[0].value.clone()
+        distinct = e.fields[1].value.clone()
+        properties = e.fields[2].value.clone()
+    } else {
+        // The app's own `report.event` or `report.error`, or a crash: as things stand now. The same entry gets the same
+        // id each time it is sent, so that PostHog counts it once.
+        uuid = uuid7(e.at, "${e.number} ${c.state.kept.anonymous}")
+        let said: Vec<posthog.Prop> = []
+        for i in 0u64..e.fields.len() { said.push(prop(e.fields[i].name, e.fields[i].value.clone())) }
+        if e.kind is .Crash {
+            name = "$$exception"
+            said = merged(said, [posthog.Prop { name: "$$exception_list", json: crash_list(e) }, prop("$$exception_level", "fatal")])
+        } else if e.kind is .Error {
+            name = "$$exception"
+            let words = ""
+            for i in 0u64..e.fields.len() { if e.fields[i].name == "words" { words = e.fields[i].value.clone() } }
+            said = merged(said, [posthog.Prop { name: "$$exception_list", json: exception_list(e.name, words, true, "") }, prop("$$exception_level", "error")])
+        }
+        if e.count > 1u64 { said = merged(said, [prop("count", e.count)]) }
+        properties = inner(merged(merged(c.stamps(), said), [prop("$$process_person_profile", c.processes())]))
+    }
+    // A crash goes ahead of older events: it takes the session it fell in and moves none along.
+    let visit = posthog.Session { id: session.id.clone(), start: session.start, last: session.last }
+    let id = visit.at(e.at, c.state.kept.anonymous)
+    if !(e.kind is .Crash) { session.id = visit.id.clone(); session.start = visit.start; session.last = visit.last }
+    let all: Vec<str> = [inner(merged(c.context(e.version), [prop("$$session_id", id)]))]
+    if properties != "" { all.push(properties) }
+    "{\"event\":${std.json.encode(name)},\"distinct_id\":${std.json.encode(distinct)},\"uuid\":${std.json.encode(uuid)},\"timestamp\":${std.json.encode(iso(e.at))},\"properties\":{${std.text.join(all, ",")}}}"
+}
+
+/// A session ends after half an hour with nothing, and after a day.
+fn Session.at(mut s: posthog.Session, at: u64, anonymous: str) -> str {
+    if s.id == "" || at > s.last + 1_800_000u64 || at > s.start + 86_400_000u64 {
+        s.start = at
+        s.last = at
+        s.id = uuid7(at, "session $anonymous")
+    } else if at > s.last { s.last = at }
+    s.id.clone()
+}
+
+/// The app and the phone, under the names PostHog's libraries use.
+fn Client.context(c: posthog.Client, version: str) -> Vec<posthog.Prop> {
+    let out: Vec<posthog.Prop> = [prop("$$lib", "posthog-vein"), prop("$$lib_version", VERSION)]
+    if c.state.about is .Some(a) {
+        out.push(prop("$$app_name", a.name.clone()))
+        out.push(prop("$$app_namespace", a.id.clone()))
+        out.push(prop("$$app_version", version.clone()))
+        // The queue keeps the version an event happened in, and no build.
+        if version == a.version { out.push(prop("$$app_build", a.build.clone())) }
+    }
+    if c.state.device is .Some(d) {
+        let system = d.system.clone()
+        // A browser says "Safari 26 on iOS".
+        if std.text.find_sub_in(system, 0u64, system.len(), " on ") is .Some(on) {
+            let browser: str = system[0u64..on].clone()
+            let os: str = system[on + 4u64..system.len()].clone()
+            let (name, number) = words(browser)
+            out.push(prop("$$browser", name))
+            out.push(prop("$$browser_version", number))
+            out.push(prop("$$os", os.clone()))
+            out.push(prop("$$os_name", os.clone()))
+            out.push(prop("$$device_type", if d.tablet { "Tablet" } else if os == "iOS" || os == "Android" { "Mobile" } else { "Desktop" }))
+        } else {
+            let (os, number) = words(system)
+            out.push(prop("$$os_name", os.clone()))
+            out.push(prop("$$os_version", number))
+            out.push(prop("$$device_type", if os == "macOS" { "Desktop" } else if d.tablet { "Tablet" } else { "Mobile" }))
+        }
+        if d.maker != "" { out.push(prop("$$device_manufacturer", d.maker.clone())) }
+        if d.model != "" { out.push(prop("$$device_name", d.model.clone())) }
+        out.push(prop("$$is_emulator", d.simulator))
+    }
+    if c.state.locale is .Some(l) { if l.languages.len() > 0u64 { out.push(prop("$$locale", l.languages[0].clone())) } }
+    if c.state.zone != "" { out.push(prop("$$timezone", c.state.zone.clone())) }
+    out
+}
+
+/// Cuts "iOS 27.0" into the name and the number after the last space.
+fn words(s: str) -> (str, str) {
+    let at = s.len()
+    while at > 0u64 && s.byte(at - 1u64) != ' ' { at -= 1u64 }
+    if at == 0u64 { return (s.clone(), "") }
+    let name: str = s[0u64..at - 1u64].clone()
+    let number: str = s[at..s.len()].clone()
+    (name, number)
+}
+
+fn exception_list(kind: str, value: str, handled: bool, frames: str) -> str {
+    let stack = if frames == "" { "" } else { ",\"stacktrace\":{\"type\":\"raw\",\"frames\":[$frames]}" }
+    "[{\"type\":${std.json.encode(kind)},\"value\":${std.json.encode(value)},\"mechanism\":{\"type\":\"generic\",\"handled\":$handled,\"synthetic\":false,\"exception_id\":0}$stack}]"
+}
+
+/// A stop of the app's Blood code, with the one place Blood names: "trap: bounds_check in app:app.update at app.blood:42".
+fn crash_list(e: report.Entry) -> str {
+    let words = ""
+    let file = ""
+    let line = ""
+    for i in 0u64..e.fields.len() {
+        if e.fields[i].name == "words" { words = e.fields[i].value.clone() }
+        if e.fields[i].name == "file" { file = e.fields[i].value.clone() }
+        if e.fields[i].name == "line" { line = e.fields[i].value.clone() }
+    }
+    let frame = ""
+    if file != "" {
+        let function = ""
+        if std.text.find_sub_in(words, 0u64, words.len(), " in ") is .Some(from) {
+            if std.text.find_sub_in(words, from + 4u64, words.len(), " at ") is .Some(to) { let part: str = words[from + 4u64..to].clone(); function = part }
+        }
+        let number = (try std.num.parse_u64(line)).ok() ?? 0u64
+        frame = "{\"platform\":\"custom\",\"lang\":\"blood\",\"function\":${std.json.encode(function)},\"filename\":${std.json.encode(file)},\"lineno\":$number,\"resolved\":true,\"in_app\":true}"
+    }
+    exception_list(e.name, words, false, frame)
+}

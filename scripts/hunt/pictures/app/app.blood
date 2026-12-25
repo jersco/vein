@@ -1,0 +1,104 @@
+/// A probe for loading pictures: a strip that pictures scroll past, a grid of large photos, and there and back. See
+/// ../run.sh.
+namespace memprobe
+
+pub enum Msg {
+    /// `Go(mode, steps)`: 1 the strip, 2 the strip there and back, 3 the grid.
+    Go(u64, u64)
+    Step
+}
+
+pub struct App {
+    mode: u64 = 0
+    left: u64 = 0
+    done: u64 = 0
+    /// The strip's steps back, after those forward.
+    back: u64 = 0
+    system: vein.System = vein.System {}
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box.fill()) { mut v =>
+        match s.mode {
+            1 => s.strip(mut v)
+            2 => s.strip(mut v)
+            3 => s.grid(mut v)
+            _ => s.menu(mut v)
+        }
+        v.col("status", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.text("status", "done ${s.done} left ${s.left + s.back}", ui.StyleId.none())
+        }
+    }
+}
+
+fn App.menu(s: App, mut v: ui.View<Msg>) {
+    v.col("menu", ui.Box.fill()) { mut v =>
+        v.spacer("top", .Fill, .Fixed(60.0))
+        v.button("still", "Still", .Go(1, 0))
+        v.button("fling", "Fling", .Go(1, 100))
+        v.button("half", "Half", .Go(1, 50))
+        v.button("back", "Back", .Go(2, 50))
+        v.button("grid", "Grid", .Go(3, 0))
+    }
+}
+
+/// The driver serves them here: a bare path would name a file of the app's.
+fn source(n: u64) -> str { "https://localhost:8931/p/$n.jpg" }
+
+/// Twelve pictures of thumbnail size, of which four are new at each step: a long strip scrolled by.
+fn App.strip(s: App, mut v: ui.View<Msg>) {
+    let first = s.done * 4
+    v.col("strip", ui.Box.fill()) { mut v =>
+        for r in 0u64..4u64 {
+            v.row_ix(r, ui.Box { gap: 4.0 }) { mut v =>
+                for c in 0u64..3u64 {
+                    v.col_ix(c, ui.Box {}) { mut v => v.picture("p", ui.Size { w: 120.0, h: 90.0 }, source(first + r * 3 + c), .Fill) }
+                }
+            }
+        }
+    }
+}
+
+/// Twenty-four pictures at once, as the grid of a photo screen.
+fn App.grid(s: App, mut v: ui.View<Msg>) {
+    v.col("grid", ui.Box.fill()) { mut v =>
+        for r in 0u64..8u64 {
+            v.row_ix(r, ui.Box { gap: 4.0 }) { mut v =>
+                for c in 0u64..3u64 {
+                    v.col_ix(c, ui.Box {}) { mut v => v.picture("p", ui.Size { w: 120.0, h: 90.0 }, source(1000000 + r * 3 + c), .Fill) }
+                }
+            }
+        }
+    }
+}
+
+pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Go(m, n) => {
+            s.mode = m
+            s.left = n
+            s.back = if m == 2 { n } else { 0 }
+            s.done = 0
+            // There and back begins after a look at the screen it starts from.
+            if n > 0 { cmds.after(std.time.millis(if m == 2 { 3000 } else { 0 }), .Step) }
+        }
+        .Step => {
+            if s.left > 0 {
+                s.left -= 1
+                s.done += 1
+            } else if s.back > 0 {
+                s.back -= 1
+                s.done -= 1
+            } else {
+                return
+            }
+            if s.left + s.back > 0 { cmds.after(std.time.millis(0), .Step) }
+        }
+    }
+}

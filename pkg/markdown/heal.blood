@@ -1,0 +1,152 @@
+/// For a text that is still being written: the last words as they will read once their marks are closed, so that stars
+/// and backticks do not show for a moment and then turn into something else.
+namespace markdown
+
+/// The spans of `b`, a block at the end of `d`, with what is half written closed or left out. `.None` when the block
+/// reads the same as it is.
+pub fn healed(d: Document, b: Block) -> Option<Vec<Span>> {
+    if !(b.kind is .Paragraph | .Heading { .. } | .Cell) { return .None }
+    let text = closed(b.text)
+    if text == b.text { return .None }
+    .Some(read_inline(text, b.segments, d.references, d.footnotes, d.options))
+}
+
+/// `text` with the box at `at`, as a task's `mark_at` says, ticked or not.
+pub fn tick(text: str, at: u64, done: bool) -> str from {} {
+    let out = ""
+    if at >= text.len() { out.push(text); return out }
+    out.push(text[..at])
+    out.push(if done { "x" } else { " " })
+    out.push(text[at + 1..])
+    out
+}
+
+/// An emphasis mark that has opened and not closed: its byte and how many of it.
+@derive(Copy)
+priv struct Waiting { mark: u8, count: u64 }
+
+priv fn space_at(text: str, i: u64) -> bool { i >= text.len() || text.byte(i) == ' ' || text.byte(i) == '\n' || text.byte(i) == '\t' }
+priv fn mark_at(text: str, i: u64) -> bool {
+    let c = text.byte(i)
+    c >= 33 && c < 127 && !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z')
+}
+
+priv fn run_end(text: str, i: u64) -> u64 {
+    let k = i
+    while k < text.len() && text.byte(k) == text.byte(i) { k += 1 }
+    k
+}
+
+/// The text with its open marks closed, its half links turned to their words and marks with nothing yet dropped.
+priv fn closed(text: str) -> str {
+    let end = text.len()
+    while end > 0 && space_at(text, end - 1) { end -= 1 }
+    // Marks at the very end with a space before them have nothing inside them yet.
+    let cut = end
+    while cut > 0 && any_of("*_~`[!", text.byte(cut - 1)) { cut -= 1 }
+    if cut < end && (cut == 0 || space_at(text, cut - 1)) {
+        end = cut
+        while end > 0 && space_at(text, end - 1) { end -= 1 }
+    }
+    let waiting: Vec<Waiting> = []
+    // Where each open `[` stands.
+    let brackets: Vec<u64> = []
+    let drop: Vec<u64> = []
+    let code = ""
+    let i: u64 = 0
+    while i < end {
+        let c = text.byte(i)
+        if c == '\\' { i += 2; continue }
+        if c == '`' {
+            let after = run_end(text, i)
+            let k = after
+            let found = false
+            while k < end {
+                if text.byte(k) == '`' {
+                    let stop = run_end(text, k)
+                    if stop - k == after - i { found = true; k = stop; break }
+                    k = stop
+                } else { k += 1 }
+            }
+            if !found {
+                if after >= end { end = i } else { for _ in i..after { code.push("`") } }
+                break
+            }
+            i = k
+            continue
+        }
+        if c == '*' || c == '_' || c == '~' {
+            let after = run_end(text, i)
+            let n = after - i
+            let before_space = i == 0 || space_at(text, i - 1)
+            let before_mark = i > 0 && mark_at(text, i - 1)
+            let after_space = after >= end || space_at(text, after)
+            let after_mark = after < end && mark_at(text, after)
+            let left = !after_space && (!after_mark || before_space || before_mark)
+            let right = !before_space && (!before_mark || after_space || after_mark)
+            // An underscore inside a word is only a letter of it, and one tilde is rarely a mark.
+            if (c == '_' && left && right) || (c == '~' && n < 2) { i = after; continue }
+            if right {
+                while n > 0 && waiting.len() > 0 {
+                    let top = waiting[waiting.len() - 1]
+                    if top.mark != c { break }
+                    let used = std.num.min<u64>(top.count, n)
+                    n -= used
+                    if used == top.count { waiting.truncate(waiting.len() - 1) } else { waiting[waiting.len() - 1] = Waiting { mark: c, count: top.count - used } }
+                }
+            }
+            if n > 0 && left { waiting.push(Waiting { mark: c, count: n }) }
+            i = after
+            continue
+        }
+        if c == '[' { brackets.push(i) }
+        if c == ']' && brackets.len() > 0 {
+            let open = brackets[brackets.len() - 1]
+            brackets.truncate(brackets.len() - 1)
+            if i + 1 < end && text.byte(i + 1) == '(' {
+                let k = i + 2
+                let depth: u64 = 1
+                while k < end && depth > 0 {
+                    if text.byte(k) == '(' { depth += 1 }
+                    if text.byte(k) == ')' { depth -= 1 }
+                    k += 1
+                }
+                // The address is still coming: the words alone, until it is whole.
+                if depth > 0 {
+                    drop.push(open)
+                    if open > 0 && text.byte(open - 1) == '!' { drop.push(open - 1) }
+                    end = i
+                    break
+                }
+                i = k
+                continue
+            }
+        }
+        i += 1
+    }
+    for open in brackets {
+        if open >= end { continue }
+        // A footnote's name is nothing until it is whole.
+        if open + 1 < end && text.byte(open + 1) == '^' { end = open; continue }
+        drop.push(open)
+        if open > 0 && text.byte(open - 1) == '!' { drop.push(open - 1) }
+    }
+    while end > 0 && space_at(text, end - 1) { end -= 1 }
+    if end == text.trim_end().len() && drop.len() == 0 && waiting.len() == 0 && code == "" { return owned(text) }
+    let out = ""
+    let from: u64 = 0
+    for k in 0..end {
+        let gone = false
+        for d in drop { if d == k { gone = true } }
+        if gone { out.push(text[from..k]); from = k + 1 }
+    }
+    if from < end { out.push(text[from..end]) }
+    out.push(code)
+    let w = waiting.len()
+    while w > 0 {
+        w -= 1
+        let one: str = if waiting[w].mark == '*' { "*" } else if waiting[w].mark == '_' { "_" } else { "~" }
+        for _ in 0..std.num.min<u64>(waiting[w].count, 8) { out.push(one) }
+    }
+    out
+}

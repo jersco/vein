@@ -1,0 +1,127 @@
+/// A flow of questions and the cards that answer them.
+namespace testing.flow_tests
+
+pub enum Msg { Step(vein.StepEvent), Milk(u64), Day(u64) }
+
+pub struct App { system: vein.System = vein.System {}, at: u64 = 0, milk: Vec<u64> = [], days: Vec<u64> = [], skipped: u64 = 0, done: bool = false, left: bool = false }
+
+const TITLES: [str; 3] = ["Which milk?", "Which days?", "Anything else?"]
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        let ready = if s.at == 0 { s.milk.len() > 0 } else { true }
+        let flow = vein.Steps { at: s.at, of: 3, title: TITLES[s.at], hint: if s.at == 0 { "For the coffee" } else { "" }, skip: if s.at == 1 { "Skip" } else { "" }, ready }
+        vein.steps(mut v, e, "ask", flow, { x => .Step(x) }) { mut v, at =>
+            if at == 0 {
+                let options: Vec<vein.Choice> = [vein.Choice { title: "Oat" }, vein.Choice { title: "Soy", detail: "More protein" }, vein.Choice { title: "Cow", disabled: true }]
+                vein.choices(mut v, e, "milk", vein.Choices { options, picked: s.milk.clone() }, { i => .Milk(i) })
+            } else if at == 1 {
+                let options: Vec<vein.Choice> = [vein.Choice { title: "Monday" }, vein.Choice { title: "Tuesday" }]
+                vein.choices(mut v, e, "days", vein.Choices { options, picked: s.days.clone(), many: true }, { i => .Day(i) })
+            } else {
+                vein.text(mut v, e, "none", "Nothing more", .Body, .Primary)
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Milk(i) => s.milk = [i]
+            .Day(i) => if s.days.any({ d => d == i }) { s.days.retain { d => d != i } } else { s.days.push(i) }
+            .Step(.Next) => if s.at == 2 { s.done = true } else { s.at += 1 }
+            .Step(.Skip) => { s.skipped += 1; s.at += 1 }
+            .Step(.Back) => if s.at == 0 { s.left = true } else { s.at -= 1 }
+        }
+    }
+}
+
+priv fn start() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    (p, app)
+}
+
+test "a flow goes on once there is an answer, and back" {
+    let (p, app) = start()
+    assert p.sees("Which milk?") && p.sees("For the coffee") && p.gone("Skip")
+    assert p.disabled("Continue")
+    assert p.tap(mut app, "Soy, More protein")
+    assert p.tap(mut app, "Continue")
+    assert p.settle(mut app)
+    assert p.sees("Which days?") && p.gone("Which milk?")
+    assert p.tap(mut app, "Skip")
+    assert p.settle(mut app)
+    assert p.sees("Nothing more") && p.check(app.skipped == 1, "skipped once")
+    assert p.tap(mut app, "Back")
+    assert p.settle(mut app)
+    assert p.sees("Which days?")
+}
+
+test "Android's Back and the edge swipe go back a question" {
+    let (p, app) = start()
+    assert p.tap(mut app, "Oat") && p.tap(mut app, "Continue")
+    assert p.settle(mut app)
+    assert p.back(mut app)
+    assert p.settle(mut app)
+    assert p.sees("Which milk?") && p.check(app.at == 0, "back at the first")
+    // From the first there is only the way out of the flow.
+    assert p.back(mut app)
+    assert p.check(app.left, "left the flow")
+}
+
+test "a page follows the finger from the edge, and stays where it is let go too soon" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.animations()
+    p.show(mut app)
+    assert p.tap(mut app, "Oat") && p.tap(mut app, "Continue")
+    p.wait(mut app, 1.0)
+    let home = p.rect("Which days?").x
+    p.finger_down(mut app, 4.0, 400.0)
+    p.move_to(mut app, 30.0, 400.0, 0.1)
+    p.move_to(mut app, 90.0, 400.0, 0.3)
+    assert p.check(p.rect("Which days?").x > home + 60.0, "the page moved with the finger")
+    // What shows under it is only looked at: a screen reader stays with the page that is there.
+    assert p.gone("Which milk?")
+    p.move_to(mut app, 30.0, 400.0, 0.4)
+    p.lift(mut app)
+    p.wait(mut app, 1.5)
+    assert p.sees("Which days?") && p.gone("Which milk?") && p.check(app.at == 1, "still the second")
+}
+
+test "one of is said as radio buttons, several as checkboxes, and each step is said once" {
+    let (p, app) = start()
+    assert p.sees(testing.role(.Radio)) && p.gone(testing.role(.Checkbox))
+    assert p.check(p.heard("Step 1 of 3, Which milk?") == 1, "the first step said")
+    assert p.tap(mut app, "Oat")
+    assert p.check(p.heard("Step 1 of 3, Which milk?") == 1, "not said again")
+    assert p.tap(mut app, "Continue")
+    assert p.settle(mut app)
+    assert p.check(p.heard("Step 2 of 3, Which days?") == 1, "the second step said")
+    assert p.sees(testing.role(.Checkbox)) && p.gone(testing.role(.Radio))
+}
+
+test "a keyboard moves through the cards, picks with space and goes on with Return" {
+    let (p, app) = start()
+    // Tab reaches Back first, then the cards.
+    assert p.key(mut app, "tab") && p.key(mut app, "tab")
+    assert p.key(mut app, "down") && p.key(mut app, "space")
+    assert p.check(app.milk.len() == 1 && app.milk[0] == 1, "the second card")
+    // Down again passes the one that is off and comes round.
+    assert p.key(mut app, "down") && p.key(mut app, "space")
+    assert p.check(app.milk[0] == 0, "round to the first")
+    assert p.key(mut app, "up") && p.key(mut app, "space")
+    assert p.check(app.milk[0] == 1, "up, the other way round")
+    assert p.key(mut app, "enter")
+    assert p.settle(mut app)
+    assert p.check(app.at == 1, "gone on")
+}
+
+test "several are picked and let go one by one" {
+    let (p, app) = start()
+    assert p.tap(mut app, "Oat") && p.tap(mut app, "Continue")
+    assert p.settle(mut app)
+    assert p.tap(mut app, "Monday") && p.tap(mut app, "Tuesday") && p.tap(mut app, "Monday")
+    assert p.check(app.days.len() == 1 && app.days[0] == 1, "Tuesday alone")
+}

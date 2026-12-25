@@ -1,0 +1,75 @@
+/// Records the microphone to an .m4a file. Paths are as in `files`; play what was recorded with `sound.play`.
+///
+/// ```blood
+/// .Start => { let _ = recorder.start(mut cmds, "note.m4a") }
+/// .Done => recorder.finish(mut cmds)
+/// .Recorder(.At { seconds, level, .. }) => { s.seconds = seconds; s.level = level }
+/// .Recorder(.Recorded(path)) => s.note = path.clone()
+/// ```
+namespace recorder
+
+/// What the phone says. Hand it to the app from `App.heard`.
+@derive(native.Events)
+pub enum Event {
+    /// How far a recording is, in seconds, and how loud it is now, 0 to 1. Ten times a second.
+    @native.Events(newest: true)
+    At { seconds: f64, level: f64 }
+    /// The file is whole, at the path given to `start`.
+    Recorded(str)
+    /// Whether this device has a microphone, from `here`.
+    Here(native.Here)
+    /// Whether the app may use it, from `access` and `ask`.
+    Access(native.Access)
+    Failed(native.Error)
+}
+
+/// What an app can ask for. The functions below ask in their own words.
+@derive(native.Calls)
+pub enum Call {
+    @native.Calls(stays: true)
+    Start { path: str }
+    @native.Calls(silent: true)
+    Finish
+    @native.Calls(silent: true)
+    Cancel
+    @native.Calls(silent: true)
+    Pause
+    @native.Calls(silent: true)
+    Resume
+    Here
+    Access
+    Ask
+}
+
+/// Starts recording into the file at `path`, and asks for the microphone the first time. `At` follows until `finish`,
+/// `cancel` or `native.stop`, which keeps the file as `finish` does. One recording at a time, and not while
+/// `dictation` listens. What plays in the app pauses meanwhile, and other apps' sound stops and comes back after.
+///
+/// When the app is left, iPhone ends the recording (`Recorded` follows) and Android goes on but hears only silence,
+/// unless app.json says `"background_recording": true` (or the words Android's notification should say, in place of
+/// "Recording"). Then it goes on hearing: iPhone shows its orange dot, Android its own and a notification that leads back.
+/// Ask for that only where people mean to keep recording: the stores ask why. A phone call or an alarm ends a
+/// recording, and `Recorded` follows with what came before. Swiping the app out of the recent apps ends it, and `Recorded`
+/// may then never arrive: at the next start, look for the file with `files.list`.
+///
+/// Android answers `Failed` where the phone has no room, and leaves what was there. A recording that fills the phone
+/// ends with `Recorded` and then `Failed`, which says why.
+pub fn start<Msg>(mut c: ui.Cmds<Msg>, path: str) -> u64 { native.send(mut c, Call.Start { path: path.clone() }) }
+/// Stops hearing for a while, until `resume` goes on in the same file. No `At` comes meanwhile, and the microphone stays
+/// the app's. `finish` keeps what there is.
+pub fn pause<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.send(mut c, Call.Pause) }
+/// Goes on after `pause`.
+pub fn resume<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.send(mut c, Call.Resume) }
+/// Ends the recording and keeps the file: `Recorded` follows.
+pub fn finish<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.send(mut c, Call.Finish) }
+/// Ends the recording and throws the file away. Nothing follows.
+pub fn cancel<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.send(mut c, Call.Cancel) }
+
+/// Whether this device has a microphone: `Here(native.Here)`.
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Here) }
+/// Whether the app may use the microphone, without asking the person: `Access(native.Access)`.
+pub fn access<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Access) }
+/// Asks the person for the microphone, at a moment of your own, and answers like `access`. `start` asks by itself.
+pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Ask) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

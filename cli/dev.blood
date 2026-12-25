@@ -1,0 +1,344 @@
+/// `vein dev`: runs the app and swaps in new Blood code every time you save a file.
+///
+/// How a save gets to the screen: the system says which file changed, a Blood compiler that stays in memory builds it
+/// without optimizing, and the result goes to the app over a connection that is already open. When you pause, the same
+/// code is built again, optimized, and swapped in too, so animations run at full speed.
+namespace tool
+
+/// Whether a change to this file can go into the running app.
+fn swaps(p: Project, file: str) -> bool {
+    kind_of(file) == ".blood" && name_of(file) != "package.blood" && !has(p.short(file).split("/"), "widget")
+}
+
+/// Whether a saved file is part of what runs on `kind`: an iPhone has nothing of the Kotlin, Android nothing of the Swift.
+pub fn built_for(kind: Kind, file: str) -> bool {
+    let k = kind_of(file)
+    if kind == .Android { k != ".swift" && k != ".m" } else { k != ".kt" && k != ".cpp" }
+}
+
+fn names_of(files: Vec<str>) -> str {
+    let names: Vec<str> = []
+    for f in files { if !has(names, name_of(f)) { names.push(name_of(f)) } }
+    names.sort()
+    // The code is what someone wants to read about; of a folder of pictures its number is enough.
+    if names.len() > 6 {
+        let code = names.filter { n => kind_of(n) == ".blood" }
+        let first = if code.len() > 0 { code } else { names.clone() }
+        let shown = [first[i].clone() for i in 0..std.num.min<u64>(first.len(), 4)]
+        return "${std.text.join(shown, ", ")} and ${names.len() - shown.len()} more"
+    }
+    std.text.join(names, ", ")
+}
+
+/// Milliseconds without a save before the optimized build.
+fn pause() -> u64 needs { std.sys.Env } {
+    let s = try { std.num.parse_f64(std.sys.Env.var("BLOOD_DEV_PAUSE") ?? "1")? } catch { std.Malformed { .. } => 1.0 }
+    (s * 1000.0).to_u64()
+}
+
+struct Dev {
+    p: Project
+    a: App
+    d: Device
+    wire: Wire
+    /// Which one it is in the session.
+    slot: u64 = 0
+    /// Where this target's code is built: shared by the places with the same target.
+    out: str
+    /// What Xcode is told besides the app.
+    settings: Vec<str>
+    /// The languages the build on the screen says it is in.
+    languages: str
+    sdk: str = ""
+    clang: str = "clang"
+    /// The app as it was last built, to start it again.
+    app: str = ""
+    /// The app on screen lacks native code that the Blood code needs.
+    behind: bool = false
+    /// The newest code made for it.
+    latest: Option<Sent> = .None
+    /// When to optimize the newest code. 0: it is.
+    rough: u64 = 0
+    /// Whether lines have to say which place they are about.
+    several: bool = false
+    /// The drawing files the code the app runs was built from, and what it has been told since (`shadow.blood`).
+    base: Vec<(str, str)> = []
+    said: str = ""
+}
+
+/// Code for a native app, and the drawing files it was built from.
+struct Sent { file: str, number: u64, from: Vec<(str, str)> }
+
+/// Whether an app's answer to new code says that it runs it.
+pub fn runs_it(words: str) -> bool {
+    words == "state kept" || words == "data kept, view state reset" || words.starts_with("restarted from saved data")
+}
+
+/// What became of a compile. `Shown`: the pages were given the new code. `Kept`: they run what they ran.
+enum Made { Code(str), Wrong(str), Stopped, Shown, Kept }
+
+/// The compile of the code this place runs.
+fn Dev.command(mut s: Dev, number: u64, fast: bool) -> std.sys.Command needs { Mac } fails { Stop } {
+    s.p.bridge(s.a)?
+    if s.d.kind == .Android { return s.p.android_code(s.a, kit(s.p.home), "${s.out}/$number.so", true, fast)? }
+    let lib = "${s.out}/${s.a.name}-${s.d.platform()}.a"
+    let args: Vec<str> = [s.p.blood(), "build", s.p.entry(s.a), "--emit", "staticlib", "--target", s.d.target(), "-o", lib.clone()]
+    // A release build strips `dbg()`, so this is a dev build either way; optimized when there is time.
+    args.push("--dev")
+    if !fast { args.push("--opt"); args.push("2") }
+    command(own_store(args), s.p.cwd(), s.p.env(false))
+}
+
+/// Makes what `command` compiled into a file the running app can load.
+fn Dev.linked(mut s: Dev, number: u64, r: Ran) -> Made needs { Mac } fails { Stop } {
+    if !r.ok { return .Wrong(s.p.short(r.words())) }
+    if s.d.kind == .Android { return .Code("${s.out}/$number.so") }
+    let lib = "${s.out}/${s.a.name}-${s.d.platform()}.a"
+    let state = "${s.out}/state-${s.d.platform()}.o"
+    let base: Vec<str> = [s.clang.clone(), "-target", s.d.triple(), "-isysroot", s.sdk.clone()]
+    if !exists(state) {
+        let one = base.clone()
+        for x in ["-O1", "-DBLOOD_RELOAD=1", "-c", s.p.path("${s.p.pkg}/ui/ios/BloodState.c"), "-o", state.clone()] { one.push(x.clone()) }
+        let r = run(one)
+        if !r.ok { return .Wrong(r.words()) }
+    }
+    let file = "${s.out}/$number.dylib"
+    let two = base
+    for x in ["-dynamiclib", "-Wl,-undefined,dynamic_lookup", "-Wl,-w", "-Wl,-exported_symbol,_blood_ios_*", "-Wl,-exported_symbol,_blood_hot_*",
+        "-install_name", "@rpath/hot$number.dylib", state.clone(), "-Wl,-force_load,$lib", "-o", file.clone()] { two.push(x.clone()) }
+    let linked = run(two)
+    if !linked.ok { return .Wrong(linked.words()) }
+    let signed = s.d.sign(file)
+    if !signed.ok { return .Wrong(signed.words()) }
+    .Code(file)
+}
+
+/// Builds the whole app and opens it.
+fn Dev.make(mut s: Dev, mut w: Watch) -> bool needs { Mac, Wires } fails { Stop } {
+    say("Building ${s.a.title()} for ${s.d.name}...")
+    // The app that opens has the code as written, which nothing can be told to.
+    s.base = []
+    s.said = ""
+    try {
+        s.p.look()?
+        s.a = s.p.app(s.a.name)?
+        let app = if s.d.kind == .Android { s.p.android(s.a, true, false)? } else {
+            s.p.generate()?
+            s.p.xcode(s.a, s.d, false, s.p.work("dev/xcode"), s.settings)?
+        }
+        s.wire.close()
+        s.app = app.clone()
+        s.d.start(app, s.a.bundle(), s.wire.args())?
+    } catch { Stop { words } => { say(red(words)); return false } }
+    let runs = s.wire.open(s.d, 10_000)
+    // `vein do` comes in through the same door as new code.
+    if let_in(s.d) { s.p.drive_open(s.a, place(s.d), s.wire.port, s.wire.token, s.d.id.clone(), s.d.signer.clone())? } else { s.p.drive_close(s.a, place(s.d)) }
+    if runs is .None && s.d.kind == .Phone { say(yellow("No direct connection to the phone. Changes take a second or two longer.")) }
+    s.listen(mut w)
+    true
+}
+
+/// Whether `vein do` reaches apps here yet.
+fn let_in(d: Device) -> bool { d.kind != .Phone }
+
+/// What `vein do --on` calls where an app runs.
+fn place(d: Device) -> str { match d.kind { .Simulator => "sim", .Mac => "mac", .Phone => "phone", .Android => "android" } }
+
+/// Notices when the app goes away.
+fn Dev.listen(s: Dev, mut w: Watch) needs { Wires } { if s.wire.fd >= 0 { w.add(s.wire.fd, APPS + s.slot) } }
+
+fn Dev.send(mut s: Dev, mut w: Watch, file: str, number: u64, kind: str) -> str needs { Mac, Wires } {
+    if s.wire.fd >= 0 { w.drop(s.wire.fd) }
+    let words = s.wire.send(file, number, kind)
+    if words is .None && s.wire.open(s.d, 300) is .Some(_) { words = s.wire.send(file, number, kind) }
+    s.listen(mut w)
+    if words is .Some(said) { return said.clone() }
+    if s.d.kind == .Phone { s.d.send_file(file, number, kind, s.a.bundle()) } else { "" }
+}
+
+fn clean(folder: str, kinds: Vec<str>, but: str) needs { Mac } {
+    for f in list(folder) { if has(kinds, kind_of(f.name)) && f.name != but { remove("$folder/${f.name}") } }
+}
+
+/// Sends the newest code. `base` is what the app runs, so it moves only when the app says it took it. Its answer.
+fn Dev.give(mut s: Dev, mut w: Watch) -> str needs { Mac, Wires } {
+    let file = ""
+    let number: u64 = 0
+    let from: Vec<(str, str)> = []
+    if s.latest is .Some(l) { file = l.file.clone(); number = l.number; from = l.from.clone() } else { return "" }
+    let code = s.code()
+    let words = s.send(mut w, file, number, code)
+    if runs_it(words) { s.base = from; s.said = "" }
+    words
+}
+
+/// Builds the app, opens it there and gets ready to send it new code. `first`: no other place has the same target.
+fn Project.native(p: Project, a: App, d: Device, register: bool, first: bool, slot: u64, mut w: Watch) -> Dev needs { Mac, Wires } fails { Stop } {
+    let out = p.work("dev/${d.platform()}")
+    make_dir(out)?
+    if first { clean(out, [".txt", ".dylib", ".so", ".o"], "") }
+    let droid = d.kind == .Android
+    if !droid { p.generate()? }
+    let settings = p.destination(a, d, register)?
+    // Xcode hands this on to `vein for-xcode`, its build step, which writes the bridge.
+    if p.drive { settings.push("VEIN_DRIVE=1") }
+    let s = Dev { p: p.clone(), a: a.clone(), d: d.clone(), wire: Wire.new(a.bundle())?, slot, out, settings, languages: std.text.join(p.languages(a), " ") }
+    // Asked once: it takes a while, and every save needs it.
+    if !droid {
+        s.clang = run(["xcrun", "-f", "clang"]).out.trim()
+        s.sdk = run(["xcrun", "--sdk", s.d.sdk(), "--show-sdk-path"]).out.trim()
+    }
+    if !s.make(mut w)? { fail Stop { words: "" } }
+    // The first build fills the compiler's memory. With a copy, the session makes it and sends it (`Session.prime`).
+    if p.build_in == "" { let c = s.command(0, true)?; let _ = s.linked(0, run_command(c))? }
+    let hint = if std.sys.Stdio.is_tty(0) { dim("  ? lists the keys, q quits.") } else { "" }
+    say("${green("Running on ${s.d.name}.")} Save a .blood file to see it change.$hint")
+    s
+}
+
+/// The kind of file the code for it is.
+fn Dev.code(s: Dev) -> str { if s.d.kind == .Android { "so" } else { "dylib" } }
+
+/// " on the Mac" and the like, when it has to be said.
+fn Dev.where(s: Dev) -> str { if s.several { ", ${s.d.name}" } else { "" } }
+
+/// How long it can be left alone: until the newest code is due to be optimized.
+fn Dev.patience(s: Dev) -> u64 needs { std.sys.Clock } {
+    if s.rough == 0 { return 1000 }
+    let now = std.sys.Clock.now()
+    if s.rough <= now { 0 } else { std.num.min((s.rough - now) / 1_000_000 + 1, 1000) }
+}
+
+/// Notices that the app has gone.
+fn Dev.lost(mut s: Dev, mut w: Watch) needs { Wires } {
+    if w.has(APPS + s.slot) { w.drop(s.wire.fd); s.wire.close() }
+}
+
+/// Nothing was saved: opens the line to an app that came back. True when there may be literals to tell it again.
+fn Dev.idle(mut s: Dev, mut w: Watch) -> bool needs { Mac, Wires } fails { Stop } {
+    if s.wire.fd >= 0 { return false }
+    let runs = s.wire.open(s.d, 0)
+    s.listen(mut w)
+    let .Some(n) = runs else { return false }
+    if s.latest is .Some(l) {
+        if n == l.number { s.base = l.from.clone(); s.said = ""; return true }
+        if n < l.number {
+            // Opened again by hand, the app starts with the code it was built with.
+            s.base = []
+            let words = s.give(mut w)
+            say("Opened again${s.where()}: $words")
+            return true
+        }
+    }
+    false
+}
+
+/// `r`: builds the app again and opens it.
+fn Dev.rebuild(mut s: Dev, mut w: Watch) needs { Mac, Wires } fails { Stop } {
+    s.behind = !s.make(mut w)?
+    s.latest = .None
+    s.rough = 0
+    if !s.behind { say(green("Opened again${s.where()}.")) }
+}
+
+/// `R`: the app as built, started new, and then given the newest code.
+fn Dev.afresh(mut s: Dev, mut w: Watch) needs { Mac, Wires } fails { Stop } {
+    if s.app == "" || s.behind { s.rebuild(mut w)?; return }
+    s.wire.close()
+    try { s.d.start(s.app, s.a.bundle(), s.wire.args())? } catch { Stop { words } => { say(red(words)); return } }
+    let _ = s.wire.open(s.d, 10_000)
+    s.listen(mut w)
+    // What runs now is the app as built, until it takes what was made since.
+    s.base = []
+    s.said = ""
+    let _ = s.give(mut w)
+    say(green("Started again${s.where()}."))
+}
+
+/// What a save asks of this place. `build`: the app has to be made again.
+struct Plan { names: str, build: bool }
+
+/// Looks at what was saved. Nothing when none of it is for this place.
+fn Dev.plan(mut s: Dev, all: Vec<str>) -> Option<Plan> needs { Mac } fails { Stop } {
+    let watched = all.filter { f => has(native_kinds(), kind_of(f)) }
+    if watched.len() == 0 { return .None }
+    let on = s.d.kind
+    let theirs = watched.filter { f => !built_for(on, f) }
+    let files = watched.filter { f => built_for(on, f) }
+    if files.len() == 0 {
+        say(dim("${names_of(theirs)}  is no part of what runs on ${s.d.name}."))
+        return .None
+    }
+    let names = names_of(files)
+    if files.any({ f => is_words(f) }) {
+        // A file saved halfway says what is wrong with it, and the next save is tried again.
+        try { s.p.write_words()? } catch { Stop { words } => { say("${red(names)}\n$words"); return .None } }
+    }
+    // A language more or less is in what the system reads of the app, which only a build writes.
+    let now = std.text.join(s.p.languages(s.a), " ")
+    let native = now != s.languages || files.any { f => !swaps(s.p, f) && !is_words(f) }
+    s.languages = now
+    .Some(Plan { names, build: s.behind || native })
+}
+
+/// The app is built again for what was saved.
+fn Dev.again(mut s: Dev, names: str, start: u64, mut w: Watch) needs { Mac, Wires } fails { Stop } {
+    s.behind = !s.make(mut w)?
+    s.latest = .None
+    s.rough = 0
+    if !s.behind { let ms = ms_since(start); say("${green(names)}  built and opened again in ${ms / 1000}.${ms / 100 % 10}s${s.where()}") }
+}
+
+/// Shows the compiler's words in the app, which goes on with the code it had.
+fn Dev.wrong(mut s: Dev, words: str, number: u64, mut w: Watch) needs { Mac, Wires } fails { Stop } {
+    s.rough = 0
+    let note = "${s.out}/error.txt"
+    write(note, words)?
+    let _ = s.send(mut w, note, number, "txt")
+}
+
+/// Sends the literals that differ from the code on screen. Whether they were taken: a phone without a direct connection
+/// cannot be told, and gets them with the code.
+fn Dev.tell(mut s: Dev, mut w: Watch, words: str) -> bool needs { Mac, Wires } {
+    if words == s.said || s.wire.fd < 0 { return false }
+    let note = "${s.out}/tell.txt"
+    try { write(note, std.bytes.of_str(words))? } catch { Stop { .. } => return false }
+    w.drop(s.wire.fd)
+    let taken = s.wire.send(note, 0, "tell")
+    s.listen(mut w)
+    if !(taken is .Some(t) && t == "told") { return false }
+    s.said = words.clone()
+    true
+}
+
+/// Sends new code to the screen. `quiet`: what was saved is on it already, and only something to know is said.
+/// `seen` is how long the save took to be noticed, in milliseconds. Whether the app took it.
+fn Dev.show(mut s: Dev, move made: Sent, names: str, built: u64, seen: u64, start: u64, quiet: bool, mut w: Watch) -> bool needs { Mac, Wires } fails { Stop } {
+    s.latest = .Some(made)
+    let words = s.give(mut w)
+    if words.contains("symbol not found") || words.contains("cannot locate symbol") {
+        s.latest = .None
+        s.behind = !s.make(mut w)?
+        return false
+    }
+    s.rough = std.sys.Clock.now() + pause() * 1_000_000
+    if quiet && words == "state kept" { return true }
+    let total = ms_since(start)
+    say("${green(names)}  on screen in ${seen + total} ms (seen $seen, compiled $built, sent ${total - std.num.min<u64>(built, total)})${s.where()}: ${if words == "" { "the app is closed or in the background. It gets this when it is back." } else { words }}")
+    runs_it(words)
+}
+
+/// Sends the optimized code of what already runs. Whether the app took it.
+fn Dev.optimized(mut s: Dev, move made: Sent, mut w: Watch) -> bool needs { Mac, Wires } {
+    s.latest = .Some(made)
+    runs_it(s.give(mut w))
+}
+
+/// Removes the code before this one.
+fn Dev.tidy(s: Dev, file: str) needs { Mac } { clean(s.out, [".dylib", ".so"], name_of(file)) }
+
+/// Quits the app this run opened on the Mac, whose window would stay, and forgets how `vein do` reaches it.
+fn Dev.close(s: Dev) needs { Mac } {
+    if s.d.kind == .Mac { quit_mac(s.wire.port, s.wire.token.clone()) }
+    s.p.drive_close(s.a, place(s.d))
+}
