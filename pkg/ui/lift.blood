@@ -1,0 +1,64 @@
+/// A held menu over something that can be moved: the finger that opened the menu can still go on and take the thing with
+/// it. The menu listens with `.Menu` and what picks up with `.Lift` around it.
+namespace ui
+
+/// How far a finger may drift from where it was as the menu opened before the thing comes along: iOS's.
+const LIFT_AFTER: f32 = 10.0
+
+/// What would lift under the menu that has the finger, and where on screen the finger was as it opened.
+@derive(Copy)
+struct Underneath { id: ui.Id, x: f32, y: f32 }
+
+/// The innermost `.Lift` around the box of `menu` that `x`, `y` is on.
+fn lift_under<Msg>(w: ui.Scene<Msg>, menu: ui.PanAt, x: f32, y: f32) -> Option<Underneath> {
+    if !(menu.how is .Menu) { return .None }
+    let at = menu.node.to_u64()
+    let found: Option<Underneath> = .None
+    // The pans of a box come before those of what is drawn in it, so the last one found is the innermost.
+    for p in w.slab.v.pans {
+        if !(p.how is .Lift) || !(p.hears is .Finger) { continue }
+        let i = p.node.to_u64()
+        if i <= at && at < w.slab.v.decl.end[i].to_u64() && w.slab.shown.holds(i, x, y) { found = .Some(Underneath { id: p.id, x, y }) }
+    }
+    found
+}
+
+/// Where a finger now at `x`, `y` went past `LIFT_AFTER` from where the menu found it, if it has. A lift begins there, as
+/// a drag does where its play ends: a busy phone says few places, and the first may be far.
+fn Underneath.left(u: Underneath, x: f32, y: f32) -> Option<(f32, f32)> {
+    let (dx, dy) = (x - u.x, y - u.y)
+    if dx * dx + dy * dy <= LIFT_AFTER * LIFT_AFTER { return .None }
+    let part = LIFT_AFTER / std.f32.sqrt(dx * dx + dy * dy)
+    .Some((u.x + dx * part, u.y + dy * part))
+}
+
+/// The listener of `under`, as it is drawn now.
+fn lifter<Msg>(w: ui.Scene<Msg>, under: Underneath) -> Option<ui.PanAt> {
+    for p in w.slab.v.pans { if p.id == under.id && p.how is .Lift && p.hears is .Finger { return .Some(p) } }
+    .None
+}
+
+fn start_pan<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, p: ui.PanAt, move now: ui.PanNow) {
+    let first = now.last
+    w.pan = .Some(now)
+    ui.send_pan(mut w, mut app, ui.PanRequest { id: p.id, how: p.how, event: first })
+    // From where the draw that heard the start left it.
+    if w.pan is .Some(cur) && (p.moves_x is .Some(_) || p.moves_y is .Some(_)) {
+        let began_x = if p.moves_x is .Some(of) { w.slide_at(of) ?? 0.0 } else { 0.0 }
+        let began_y = if p.moves_y is .Some(of) { w.slide_at(of) ?? 0.0 } else { 0.0 }
+        w.pan = .Some(ui.PanNow { moves_x: p.moves_x, moves_y: p.moves_y, began_x, began_y, ..cur })
+    }
+}
+
+/// The held menu gives its finger to what lies under it, which begins at `x`, `y`. False when that is gone.
+fn lift_off<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, menu: ui.PanNow, under: Underneath, x: f32, y: f32, t_ns: u64) -> bool {
+    let .Some(p) = lifter(w, under) else { return false }
+    let i = p.node.to_u64()
+    let (rect, turn) = (w.slab.shown.presented[i], w.slab.shown.turn_at(i))
+    w.pan = .None
+    ui.send_pan(mut w, mut app, ui.PanRequest { id: menu.id, how: menu.how, event: ui.PanEvent { kind: .Cancel, vx: 0.0, vy: 0.0, ..menu.last } })
+    let (lx, ly) = turn.back(x, y)
+    let first = ui.PanEvent { kind: .Start, x: lx, y: ly, rect }
+    start_pan(mut w, mut app, p, ui.PanNow { id: p.id, how: p.how, last: first, from_x: lx, from_y: ly, t_ns, since_ns: t_ns, turn })
+    true
+}

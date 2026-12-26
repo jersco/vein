@@ -1,0 +1,123 @@
+/// The forms most apps have: signing in, signing up and an address. Each field says what it `holds`, so the phone
+/// fills it in and shows the right keyboard, and the button says that it `sends`.
+namespace gallery
+
+@derive(Copy)
+pub enum Slot { Email, Password, Name, NewEmail, NewPassword, Code, Recipient, Street, Street2, PostalCode, City, Country, Phone }
+
+pub enum FormTap { Typed(Slot, str), SignIn, SignOut, SignUp, Confirm, Save }
+
+pub struct Forms {
+    email: str = ""
+    password: str = ""
+    /// What the server said to the last sign-in: never a field's fault, which no typing could clear.
+    refused: str = ""
+    signed_in: bool = false
+    name: str = ""
+    new_email: str = ""
+    new_password: str = ""
+    code: str = ""
+    /// The account is made and waits for the code.
+    made: bool = false
+    welcome: bool = false
+    recipient: str = ""
+    street: str = ""
+    street2: str = ""
+    postal_code: str = ""
+    city: str = ""
+    country: str = ""
+    phone: str = ""
+    saved: bool = false
+}
+
+pub fn Forms.on(mut f: Forms, tap: FormTap) {
+    match tap {
+        .Typed(slot, x) => {
+            f.refused = ""
+            f.saved = false
+            match slot {
+                .Email => f.email = x.clone()
+                .Password => f.password = x.clone()
+                .Name => f.name = x.clone()
+                .NewEmail => f.new_email = x.clone()
+                .NewPassword => f.new_password = x.clone()
+                .Code => f.code = x.clone()
+                .Recipient => f.recipient = x.clone()
+                .Street => f.street = x.clone()
+                .Street2 => f.street2 = x.clone()
+                .PostalCode => f.postal_code = x.clone()
+                .City => f.city = x.clone()
+                .Country => f.country = x.clone()
+                .Phone => f.phone = x.clone()
+            }
+        }
+        // A real app asks its server here.
+        // The fields go only when the server has said yes, which is when the phone offers to keep the password.
+        .SignIn => {
+            f.signed_in = f.password == "correct horse"
+            f.refused = if f.signed_in { "" } else { "Wrong email or password. The password here is “correct horse”." }
+        }
+        .SignOut => {
+            f.signed_in = false
+            f.password = ""
+        }
+        .SignUp => f.made = true
+        .Confirm => f.welcome = true
+        .Save => f.saved = true
+    }
+}
+
+priv fn email_fault(email: str) -> str {
+    if email == "" { "Enter your email address" } else if !email.contains("@") { "That is not an email address" } else { "" }
+}
+
+priv fn missing(x: str, what: str) -> str { if x == "" { "Enter $what" } else { "" } }
+
+priv fn form_field(mut v: ui.View<Msg>, e: vein.Env, slot: Slot, o: vein.FieldOptions, value: str) {
+    vein.field(mut v, e, o.name.clone(), o, value) { move x => .Form(.Typed(slot, move x)) }
+}
+
+fn App.form_screen(s: App, mut v: ui.View<Msg>, e: vein.Env, title: str) -> bool {
+    let f = s.forms
+    if title == "Sign in" && f.signed_in {
+        vein.section(mut v, e, "signedin", "", "") { mut v =>
+            vein.text(mut v, e, "who", "Signed in as ${f.email}.", .Body, .Primary)
+            vein.button(mut v, e, "out", "Sign out", .Form(.SignOut))
+        }
+    } else if title == "Sign in" {
+        vein.section(mut v, e, "signin", "", "") { mut v =>
+            form_field(mut v, e, .Email, vein.FieldOptions { name: "Email", hint: "Email", holds: .Email, wrong: email_fault(f.email) }, f.email)
+            form_field(mut v, e, .Password, vein.FieldOptions { name: "Password", hint: "Password", holds: .Password, wrong: missing(f.password, "your password") }, f.password)
+            vein.button(mut v, e, "go", "Sign in", .Form(.SignIn), vein.ButtonSpec { sends: .Go })
+            if f.refused != "" { vein.text(mut v, e, "refused", f.refused, .Footnote, .Secondary) }
+        }
+    } else if title == "Sign up" && !f.made {
+        vein.section(mut v, e, "signup", "", "") { mut v =>
+            form_field(mut v, e, .Name, vein.FieldOptions { name: "Name", hint: "Name", holds: .Name, wrong: missing(f.name, "your name") }, f.name)
+            form_field(mut v, e, .NewEmail, vein.FieldOptions { name: "Email", hint: "Email", holds: .Email, wrong: email_fault(f.new_email) }, f.new_email)
+            let short = if f.new_password.len() < 8 { "Use 8 characters or more" } else { "" }
+            form_field(mut v, e, .NewPassword, vein.FieldOptions { name: "Password", hint: "Password", holds: .NewPassword, wrong: short }, f.new_password)
+            vein.button(mut v, e, "create", "Create account", .Form(.SignUp), vein.ButtonSpec { sends: .Go })
+        }
+    } else if title == "Sign up" {
+        vein.section(mut v, e, "confirm", "Check your messages", "We sent you a code.") { mut v =>
+            form_field(mut v, e, .Code, vein.FieldOptions { name: "Code", hint: "123456", holds: .Code, wrong: missing(f.code, "the code") }, f.code)
+            vein.button(mut v, e, "ok", "Confirm", .Form(.Confirm), vein.ButtonSpec { sends: .Done })
+            if f.welcome { vein.text(mut v, e, "welcome", "Welcome, ${f.name}.", .Body, .Primary) }
+        }
+    } else if title == "Address" {
+        vein.section(mut v, e, "address", "", "") { mut v =>
+            form_field(mut v, e, .Recipient, vein.FieldOptions { name: "Full name", hint: "Full name", holds: .Name, wrong: missing(f.recipient, "a name") }, f.recipient)
+            // Among the others, so that its number pad has a field to go back to and one to go on to.
+            form_field(mut v, e, .Phone, vein.FieldOptions { name: "Phone", hint: "Phone", holds: .Phone }, f.phone)
+            form_field(mut v, e, .Street, vein.FieldOptions { name: "Street", hint: "Street and number", holds: .Street, wrong: missing(f.street, "the street") }, f.street)
+            form_field(mut v, e, .Street2, vein.FieldOptions { name: "Apartment", hint: "Apartment (optional)", holds: .Street2 }, f.street2)
+            form_field(mut v, e, .PostalCode, vein.FieldOptions { name: "Postal code", hint: "Postal code", holds: .PostalCode, wrong: missing(f.postal_code, "the postal code") }, f.postal_code)
+            form_field(mut v, e, .City, vein.FieldOptions { name: "City", hint: "City", holds: .City, wrong: missing(f.city, "the city") }, f.city)
+            form_field(mut v, e, .Country, vein.FieldOptions { name: "Country", hint: "Country", holds: .Country }, f.country)
+            vein.button(mut v, e, "save", "Save", .Form(.Save), vein.ButtonSpec { sends: .Done })
+            if f.saved { vein.text(mut v, e, "saved", "Saved.", .Body, .Primary) }
+        }
+    } else { return false }
+    true
+}

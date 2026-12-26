@@ -1,0 +1,73 @@
+/// The smallest app with PostHog, as the docs have it, with a button for each thing.
+namespace posthog.try
+
+pub enum Msg { Heard(posthog.Event), Start, Buy, Twice, Open, SignIn, Alias, Team, Register, SignOut, Out, In, Read, Flush, Fail, Source, About(application.Event), Allowed }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    ph: posthog.Client = posthog.Client { key: "phc_test", host: .Own("http://ph.test/") }
+    said: str = ""
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> {
+        let r = native.Reply.read(id, bytes)
+        s.heard(mut r)
+    }
+}
+
+pub fn App.heard(s: App, mut r: native.Reply) -> Option<Msg> {
+    if s.ph.heard(mut r) is .Some(e) { return .Some(.Heard(e)) }
+    if native.life(mut r) is .Some(.Started) { return .Some(.Start) }
+    if application.heard(mut r) is .Some(e) { return .Some(.About(e)) }
+    .None
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    vein.navigation(mut v, e, "home", vein.Bar { title: "PostHog" }, { _t => .Source }) { mut v =>
+        vein.section(mut v, e, "all", "", "") { mut v =>
+            vein.row(mut v, e, "said", vein.Row { title: "Said", value: s.said.clone() })
+            vein.row(mut v, e, "color", vein.Row { title: "Color", value: if s.ph.peek("color") is .Some(f) { f.variant() } else { "none" } })
+            for label in ["Buy", "Twice", "Open", "Sign in", "Alias", "Team", "Register", "Sign out", "Out", "In", "Read", "Flush", "Fail", "Source"] {
+                vein.button(mut v, e, label, label, msg(label))
+            }
+        }
+    }
+}
+
+priv fn msg(label: str) -> Msg {
+    match label {
+        "Buy" => .Buy, "Twice" => .Twice, "Open" => .Open, "Sign in" => .SignIn, "Alias" => .Alias, "Team" => .Team, "Register" => .Register,
+        "Sign out" => .SignOut, "Out" => .Out, "In" => .In, "Read" => .Read, "Flush" => .Flush, "Fail" => .Fail, _ => .Source,
+    }
+}
+
+pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Start => s.ph.start(mut cmds),
+        .Heard(e) => {
+            s.ph.take(mut cmds, e)
+            if e is .Active { s.said = "back" }
+        },
+        .Buy => s.ph.capture(mut cmds, "checkout", [posthog.prop("seats", 3i64), posthog.prop("plan", "a \"big\" one")]),
+        .Twice => { s.ph.capture(mut cmds, "tap"); s.ph.capture(mut cmds, "tap") },
+        .Open => s.ph.screen(mut cmds, "Cart"),
+        .SignIn => s.ph.identify(mut cmds, "user-7", [posthog.prop("plan", "pro")], [posthog.prop("first", "today")]),
+        .Alias => s.ph.alias(mut cmds, "other-7"),
+        .Team => s.ph.group(mut cmds, "company", "id7", [posthog.prop("name", "Acme")]),
+        .Register => s.ph.register(mut cmds, [posthog.prop("tier", 2i64)]),
+        .SignOut => s.ph.reset(mut cmds),
+        .Out => s.ph.opt_out(mut cmds),
+        .In => s.ph.opt_in(mut cmds),
+        .Read => { s.said = if s.ph.flag(mut cmds, "beta") is .Some(f) { if f.on() { "on" } else { "off" } } else { "unknown" } },
+        .Flush => s.ph.flush(mut cmds),
+        .Fail => s.ph.exception(mut cmds, "upload", native.Error { code: "failed", words: "offline", their_code: "card_declined" }),
+        .Source => { let _ = application.about(mut cmds) },
+        .About(e) => if e is .About(a) { s.said = a.source.clone() },
+        .Allowed => {},
+    }
+}

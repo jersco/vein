@@ -1,0 +1,81 @@
+/// Every page of the Gallery by the keyboard alone, and as a screen reader hears it.
+namespace gallery.keyboard_tests
+
+/// The Gallery's tabs, its families of parts and its settings window.
+priv const PAGES: u64 = 12
+
+priv fn named(page: u64) -> str {
+    let names = ["Controls", "Lists", "Overlays", "Device", "Style", "Cards", "Folding", "Messages", "Facts", "Choosing", "Places", "Settings"]
+    names[page].clone()
+}
+
+priv fn page(mut p: testing.Phone<gallery.Msg>, at: u64) -> gallery.App {
+    let app = gallery.App {}
+    if at < 5 { app.tab = at }
+    else if at < 11 { app.components = true; app.catalog.side.chosen = at - 5 }
+    else { app.windowed = true }
+    p.show(mut app)
+    assert p.settle(mut app)
+    app
+}
+
+/// The words a screen reader has for what has the keyboard, with where it stands. `.None` for nothing it can name.
+priv fn at_hand(p: testing.Phone<gallery.Msg>) -> Option<(str, ui.Rect)> {
+    for s in ui.ios.spoken(p.w) { if s.id == p.w.focused() { return .Some((s.words.clone(), s.rect)) } }
+    .None
+}
+
+test "keyboard: Tab goes through every page and back to where it began, and each stop is in sight and has a name" {
+    for at in 0..PAGES {
+        let p = testing.phone_of<gallery.Msg>(1440, 900)
+        p.mouse()
+        let app = page(mut p, at)
+        let seen: Vec<ui.Id> = []
+        let wrong: Vec<str> = []
+        let round = false
+        for _ in 0..400 {
+            assert p.key(mut app, "tab")
+            // Not until nothing moves: Tab scrolls to a busy button, whose spinner turns for as long as it shows.
+            p.wait(mut app, 1.0)
+            let now = p.w.focused()
+            if now == ui.Id.none() { continue }
+            if seen.any({ id => id == now }) { round = true; break }
+            seen.push(now)
+            match at_hand(p) {
+                .Some((words, r)) => {
+                    if words == "" { wrong.push("a stop with no name at ${r.x.to_i32()}, ${r.y.to_i32()}") }
+                    if r.x + r.w < 0.0 || r.y + r.h < 0.0 || r.x > 1440.0 || r.y > 900.0 { wrong.push("\"$words\" is out of sight") }
+                }
+                .None => { wrong.push("stop ${seen.len()} is not heard by a screen reader") }
+            }
+        }
+        let said = std.text.join(wrong, "; ")
+        assert p.check(round, "${named(at)}: Tab comes round again, after ${seen.len()} stops")
+        assert p.check(seen.len() > 1, "${named(at)}: there is something to go to")
+        assert p.check(wrong.len() == 0, "${named(at)}: $said")
+    }
+}
+
+test "keyboard: Shift and Tab goes the other way on every page" {
+    for at in 0..PAGES {
+        let p = testing.phone_of<gallery.Msg>(1440, 900)
+        p.mouse()
+        let app = page(mut p, at)
+        assert p.key(mut app, "tab") && p.key(mut app, "tab") && p.settle(mut app)
+        let second = p.w.focused()
+        assert p.key(mut app, "tab") && p.key(mut app, "shift+tab") && p.settle(mut app)
+        assert p.check(p.w.focused() == second && second != ui.Id.none(), "${named(at)}: back to the stop it came from")
+    }
+}
+
+test "keyboard: every page is heard and fits, on a 320 point phone with large words and on a desk in the dark" {
+    for at in 0..PAGES {
+        for desk in 0u64..2u64 {
+            let p = if desk == 0 { testing.phone_of<gallery.Msg>(320, 640) } else { testing.phone_of<gallery.Msg>(1440, 900) }
+            // A pointer is finer than a finger: on the desk 24 points is enough (WCAG 2.2, target size).
+            if desk == 0 { p.text_size(1.35) } else { p.mouse(); p.dark(); p.smallest_target(24.0) }
+            let app = page(mut p, at)
+            assert p.check(p.accessible(mut app), named(at))
+        }
+    }
+}

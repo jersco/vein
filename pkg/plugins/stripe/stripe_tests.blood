@@ -1,0 +1,54 @@
+namespace stripe.stripe_tests
+
+const KEY: str = "pk_test_123"
+
+test "a secret or restricted key is refused, and says to roll it" {
+    for key in ["sk_test_123", "sk_live_123", "rk_live_123"] {
+        let words = stripe.wrong(key.clone(), .Payment("pi_1_secret_2"), .None, false, "")
+        assert words.contains("secret key") && words.contains("Roll")
+    }
+    assert stripe.wrong("whsec_1", .Payment("pi_1_secret_2"), .None, false, "").contains("pk_test_")
+}
+
+test "what a sheet is given is looked at before Stripe is asked" {
+    assert stripe.wrong(KEY, .Payment("pi_1_secret_2"), .None, false, "") == ""
+    assert stripe.wrong(KEY, .Setup("seti_1_secret_2"), .Some(stripe.Customer { id: "cus_1", session_client_secret: "cuss_secret_1" }), true, "US") == ""
+    // A secret of the other kind, an id, and nothing at all.
+    for bad in ["seti_1_secret_2", "pi_123", ""] { assert stripe.wrong(KEY, .Payment(bad.clone()), .None, false, "").contains("client secret") }
+    assert stripe.wrong(KEY, .Payment("pi_1_secret_2"), .Some(stripe.Customer { id: "cus_1", session_client_secret: "" }), false, "").contains("CustomerSession")
+    assert stripe.wrong(KEY, .Payment("pi_1_secret_2"), .None, true, "").contains("merchant_country_code")
+}
+
+test "the sheet takes the theme's colors for light and dark" {
+    let look = stripe.look(vein.Theme { colors: vein.Colors { tint: vein.tone(0x112233u32, 0x445566u32) } })
+    assert look.light.tint == 0xff112233u32 && look.dark.tint == 0xff445566u32
+    // A line that lets the ground through keeps doing so.
+    assert look.light.divider >> 24u32 == 20u32
+    assert look.font == ui.ios.family_key(std.bytes.of_str("Inter").view_of())
+}
+
+test "a secret key is not handed to the phone's side" {
+    let c = ui.Cmds<bool>.new()
+    let _ = stripe.payment_sheet(mut c, stripe.PaymentSheet { publishable_key: "sk_live_not_a_real_key", merchant_display_name: "Shop", intent: .Payment("pi_1_secret_2") })
+    assert c.calls[0].name == "stripe.payment_sheet"
+    assert !holds(c.calls[0].args, "sk_live") && holds(c.calls[0].args, "secret key")
+}
+
+fn holds(bytes: Vec<u8>, part: str) -> bool {
+    if part.len() > bytes.len() { return false }
+    for i in 0..=bytes.len() - part.len() {
+        let same = true
+        for k in 0..part.len() { if bytes[i + k] != part.byte(k) { same = false; break } }
+        if same { return true }
+    }
+    false
+}
+
+test "an app's test says how the sheet ended" {
+    let c = ui.Cmds<bool>.new()
+    let _ = stripe.payment_sheet(mut c, stripe.PaymentSheet { publishable_key: KEY, merchant_display_name: "Shop", intent: .Payment("pi_1_secret_2") })
+    assert c.calls[0].name == "stripe.payment_sheet" && holds(c.calls[0].args, KEY)
+    assert stripe.heard(mut native.reply(stripe.Event.Completed)) is .Some(.Completed)
+    let .Some(.Failed(no)) = stripe.heard(mut native.reply(stripe.fake.declined("insufficient_funds"))) else { assert false; return }
+    assert no.code == "failed" && no.their_code == "insufficient_funds"
+}

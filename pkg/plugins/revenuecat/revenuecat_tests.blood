@@ -1,0 +1,58 @@
+namespace revenuecat.revenuecat_tests
+
+fn thrown(their_code: str) -> revenuecat.Event {
+    let sent = native.reply(revenuecat.Event.Failed(native.Error { code: "failed", words: "Their words.", their_code: their_code.clone() }))
+    let .Some(said) = revenuecat.heard(mut sent) else { assert false; return .Cancelled }
+    said
+}
+
+test "their error numbers are told apart, and kept" {
+    assert thrown("1") is .Cancelled
+    assert thrown("20") is .Waiting
+    assert thrown("3") is .Failed(no) && no.code == "denied" && no.their_code == "3" && no.words == "Their words."
+    assert thrown("5") is .Failed(gone) && gone.code == "missing"
+    assert thrown("10") is .Failed(off) && off.code == "unavailable"
+    assert thrown("35") is .Failed(dark) && dark.code == "unavailable"
+    assert thrown("11") is .Failed(key) && key.code == "failed" && key.their_code == "11"
+    assert thrown("") is .Failed(own) && own.code == "failed"
+}
+
+test "a secret key is refused before anything is set up" {
+    let c = ui.Cmds<bool>.new()
+    let _ = revenuecat.configure(mut c, revenuecat.Configuration { apple: "appl_ok", web: "sk_secret" })
+    assert c.calls.len() == 1u64 && c.calls[0].name == "native.refuse"
+    assert !c.calls[0].args.is_empty()
+    let _ = revenuecat.configure(mut c, revenuecat.Configuration { apple: "appl_ok", google: "goog_ok", web: "test_ok" })
+    assert c.calls[1].name == "revenuecat.configure"
+}
+
+test "what is asked for goes by the declared name" {
+    let c = ui.Cmds<bool>.new()
+    let _ = revenuecat.purchase(mut c, revenuecat.Package { id: "$$rc_monthly", offering: "sale", product: revenuecat.Product { id: "pro", name: "Pro", about: "", price: "$$1" } })
+    let _ = revenuecat.log_in(mut c, "person-7")
+    assert c.calls[0].name == "revenuecat.purchase" && c.calls[0].args == native.Args.new().text("sale").text("$$rc_monthly").packed()
+    assert c.calls[1].name == "revenuecat.log_in" && c.calls[1].args == native.Args.new().text("person-7").packed()
+}
+
+test "what there is to sell arrives whole, and its packages are found by name" {
+    let month = revenuecat.Package { id: "$$rc_monthly", offering: "default", product: revenuecat.Product { id: "m", name: "Monthly", about: "All of it", price: "9,99 €",
+        period: .Some(revenuecat.Period { count: 1, unit: "month" }), trial: .Some(revenuecat.Period { count: 3, unit: "day" }) } }
+    let offering = revenuecat.Offering { id: "default", about: "Standard", available_packages: [month] }
+    let sent = native.reply(revenuecat.Event.Offerings(revenuecat.Offerings { current: .Some(offering.clone()), all: [offering] }))
+    let .Some(.Offerings(o)) = revenuecat.heard(mut sent) else { assert false; return }
+    let .Some(now) = o.current else { assert false; return }
+    let .Some(m) = now.monthly() else { assert false; return }
+    assert m.product.price == "9,99 €"
+    assert m.product.trial is .Some(t) && t.words() == "3 days"
+    assert m.product.period is .Some(p) && p.words() == "1 month"
+    assert now.annual() is .None && o.offering("default") is .Some(_) && o.offering("sale") is .None
+}
+
+test "what a person has is asked of by name" {
+    let info = revenuecat.CustomerInfo { original_app_user_id: "a", active_entitlements: [revenuecat.Entitlement { id: "pro", product: "m", expiration_date: 1900000000, will_renew: true }],
+        active_subscriptions: ["m"], all_purchased_product_ids: ["m"] }
+    let sent = native.reply(revenuecat.Event.Purchased("m", info))
+    let .Some(.Purchased(product, got)) = revenuecat.heard(mut sent) else { assert false; return }
+    assert product == "m" && got.has("pro") && !got.has("gold")
+    assert got.entitlement("pro") is .Some(e) && e.expiration_date == 1900000000 && !e.trial
+}

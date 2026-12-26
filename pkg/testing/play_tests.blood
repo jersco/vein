@@ -1,0 +1,148 @@
+/// A finger may wander 7 points, the play, and still tap. A drag counts from where the play ends, however few places
+/// the system says on the way: a busy phone's first place past it may be hundreds of points off.
+namespace testing.play_tests
+
+pub enum Msg { Pressed, Page(u64), Sheet(vein.SheetTap), Slid(f32) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    at: u64 = 0
+    open: bool = false
+    dismissed: u64 = 0
+    pressed: u64 = 0
+    level: f32 = 0.5
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Pressed => s.pressed += 1
+            .Page(i) => s.at = i
+            .Sheet(t) => if t is .Dismiss { s.open = false; s.dismissed += 1 }
+            .Slid(x) => s.level = x
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+        vein.slider(mut v, e, "level", "Volume", s.level, { x => .Slid(x) })
+        vein.pager(mut v, e, "pager", 3, s.at, vein.Pages { height: 200.0 }, { i => .Page(i) }) { mut v, i => vein.text(mut v, e, "words", "Page ${i}", .Body, .Primary) }
+        v.button_box("row", "Row", .Fill, .Fixed(50.0), ui.StyleId.none(), .Pressed)
+        vein.text(mut v, e, "mark", "Mark", .Body, .Primary)
+        v.col("below", ui.Box { h: .Fixed(2000.0) }) { mut _v => () }
+    }
+    vein.sheet(mut v, e, "notice", s.open, vein.SheetBar { detent: .Large }, { t => .Sheet(t) }) { mut v => vein.text(mut v, e, "agree", "Agree", .Body, .Primary) }
+}
+
+priv fn sixteenths(v: f32) -> i32 { std.f32.floor(v * 16.0 + 0.5).to_i32() }
+
+priv fn tell(mut p: testing.Phone<Msg>, mut app: App, phase: u32, x: f32, y: f32) {
+    let _ = p.happen(mut app, ui.engine.HostEvent { kind: ui.touch.EV_TOUCH, mods: phase, a: sixteenths(x), b: sixteenths(y), t_ns: p.w.now_ns }, [])
+}
+
+/// A finger, or with `mouse` a mouse, that comes down at `x`, `y` and is said `ways` from there, a frame after each,
+/// then rests and lifts.
+priv fn drag(mut p: testing.Phone<Msg>, mut app: App, x: f32, y: f32, ways: Vec<(f32, f32)>, mouse: u32 = 0) {
+    tell(mut p, mut app, ui.touch.DOWN | mouse, x, y)
+    let (dx, dy) = (0.0f32, 0.0f32)
+    for (ax, ay) in ways {
+        p.w.now_ns += 16_000_000
+        dx = ax
+        dy = ay
+        tell(mut p, mut app, ui.touch.MOVE | mouse, x + dx, y + dy)
+        p.frame(mut app)
+    }
+    p.w.now_ns += 150_000_000
+    tell(mut p, mut app, ui.touch.UP | mouse, x + dx, y + dy)
+    for _ in 0..600 { p.frame(mut app) }
+    p.show(mut app)
+}
+
+/// `moves` places evenly on the way to `dx`, `dy`.
+priv fn evenly(dx: f32, dy: f32, moves: u64) -> Vec<(f32, f32)> {
+    [(dx * k.to_f32() / moves.to_f32(), dy * k.to_f32() / moves.to_f32()) for k in 1..=moves]
+}
+
+/// `moves` places to four fifths of the way, and one for the rest, as the last places before a finger lifts.
+priv fn lifting(moves: u64, dx: f32, dy: f32) -> Vec<(f32, f32)> {
+    let w = evenly(dx * 0.8, dy * 0.8, moves)
+    w.push((dx, dy))
+    move w
+}
+
+priv fn opened(open: bool = false) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, open }
+    p.show(mut app)
+    for _ in 0..120 { p.frame(mut app) }
+    (move p, move app)
+}
+
+/// At 200 points a second a finger is said every 3.3 points at 60 places a second and every 1.7 at 120. The first place
+/// past the play is the third (10 points) and the fifth (8.3): the page starts by 3 points and by 1.3.
+test "a slow drag starts by less than one step of the finger" {
+    for (rate, start) in [(60u64, 3.0f32), (120u64, 1.3125f32)] {
+        let (p, app) = opened()
+        let was = p.rect("Mark").y
+        tell(mut p, mut app, ui.touch.DOWN, 200.0, 600.0)
+        let moved = 0.0f32
+        for k in 1..=rate / 4 {
+            p.w.now_ns += 1_000_000_000 / rate
+            tell(mut p, mut app, ui.touch.MOVE, 200.0, 600.0 - 200.0 * k.to_f32() / rate.to_f32())
+            p.frame(mut app)
+            let now = was - p.rect("Mark").y
+            if moved == 0.0 && now != 0.0 { assert p.check(std.f32.abs(now - start) < 0.2, "at ${rate} a second it starts by ${now}") }
+            moved = now
+        }
+        assert p.check(std.f32.abs(moved - 43.0) < 0.2, "at ${rate} a second it went ${moved} of 50")
+    }
+}
+
+test "a drag said in one far place goes as far as one said in many" {
+    for moves in [1u64, 30u64] {
+        let (p, app) = opened()
+        let was = p.rect("Mark").y
+        drag(mut p, mut app, 200.0, 600.0, lifting(moves, 0.0, -300.0))
+        let moved = was - p.rect("Mark").y
+        assert p.check(std.f32.abs(moved - 293.0) < 0.5, "${moves} places: the page moved ${moved} of 300")
+
+        let (p, app) = opened()
+        let at = p.rect("Page 0")
+        drag(mut p, mut app, 340.0, at.y + 100.0, lifting(moves, -260.0, 0.0))
+        assert p.check(app.at == 1, "${moves} places: the page is ${app.at}")
+
+        let (p, app) = opened(true)
+        let at = p.rect("Agree")
+        drag(mut p, mut app, 200.0, at.y + 10.0, lifting(moves, 0.0, 470.0))
+        assert p.check(app.dismissed == 1, "${moves} places: the sheet was put away ${app.dismissed} times")
+
+        // Taken by the thumb, which stands in the middle.
+        let (p, app) = opened()
+        let at = p.rect("Volume")
+        drag(mut p, mut app, at.x + at.w * 0.5, at.y + at.h * 0.5, lifting(moves, 100.0, 0.0))
+        // 93 points of a line about 380 long.
+        assert p.check(app.level > 0.72 && app.level < 0.78, "${moves} places: the slider is at ${app.level}")
+    }
+}
+
+test "a wobble inside the play is still a tap, of a finger and of a mouse" {
+    for mouse in [0u32, ui.touch.MOUSE] {
+        let (p, app) = opened()
+        let was = p.rect("Mark").y
+        let at = p.rect("Row")
+        drag(mut p, mut app, 200.0, at.y + 25.0, [(3.0, 4.0), (0.0, 6.0)], mouse)
+        assert p.check(app.pressed == 1 && was == p.rect("Mark").y, "mouse ${mouse}: pressed ${app.pressed}")
+    }
+}
+
+test "a mouse that drags scrolls nothing and presses nothing" {
+    let (p, app) = opened()
+    let was = p.rect("Mark").y
+    let at = p.rect("Row")
+    drag(mut p, mut app, 200.0, at.y + 25.0, evenly(0.0, -200.0, 5), ui.touch.MOUSE)
+    assert p.check(app.pressed == 0 && was == p.rect("Mark").y, "pressed ${app.pressed}, the page at ${p.rect("Mark").y}")
+}

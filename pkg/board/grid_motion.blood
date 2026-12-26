@@ -1,0 +1,297 @@
+/// How the grid moves. A page being arranged comes to stand from where the finger is, cards make room the nearest
+/// first, one that is let go flies on as fast as the hand was and is felt where it lands, and one that is taken away
+/// goes to where it can be had back. All of it is springs the painter follows: `draw` says where things go.
+namespace board
+
+/// What the grid waits for is told on a clock that starts over, as a number on a spring has less room than the time.
+priv const WRAP: f64 = 1024.0
+
+fn clock<Msg>(v: ui.View<Msg>) -> f32 {
+    let t = v.now()
+    (t - std.f64.floor(t / WRAP) * WRAP).to_f32()
+}
+
+/// Seconds from `then` to `now` on that clock: less than 0 while `then` is still to come.
+fn since(now: f32, then: f32) -> f32 {
+    let d = now - then
+    if d < -512.0 { d + 1024.0 } else if d > 512.0 { d - 1024.0 } else { d }
+}
+
+fn far(dx: f32, dy: f32) -> f32 { std.f32.sqrt(dx * dx + dy * dy) }
+
+/// The spring a card comes to stand free on, and fills its place again.
+fn standing(e: vein.Env) -> ui.motion.Token {
+    let s = e.theme.motion.settle.enter
+    vein.spring(s.duration * 1.5, s.bounce)
+}
+
+/// The spring a card makes room on. One near the gap goes first: the farther, the slower it sets off and arrives.
+fn parting(e: vein.Env, from: Option<(f32, f32)>, spot: Spot) -> ui.motion.Token {
+    let own = e.theme.feel.room
+    let base = if own is .Some(s) { vein.spring(s.duration, s.bounce) } else { e.theme.motion.reflow }
+    if from is .Some(p) {
+        let s = base.enter
+        let (x, y) = spot.mid()
+        let k = 0.72 + std.num.min<f32>(far(x - p.0, y - p.1), 600.0) / 600.0 * 0.8
+        vein.spring(s.duration * k, s.bounce + (if own is .Some(_) { 0.0 } else { 0.12 }))
+    } else {
+        base
+    }
+}
+
+/// The spring a card that was let go flies home on: it may pass its place a little.
+fn dropping(e: vein.Env) -> ui.motion.Token {
+    if e.theme.feel.drop is .Some(s) { return vein.spring(s.duration, s.bounce) }
+    let s = e.theme.motion.lift.enter
+    vein.spring(s.duration * 1.6, s.bounce + 0.18)
+}
+
+/// The spring a card rises into the hand on.
+fn rising(e: vein.Env) -> ui.motion.Token {
+    if e.theme.feel.rise is .Some(s) { return vein.spring(s.duration, s.bounce) }
+    e.theme.motion.lift
+}
+
+/// One card of a page that wobbles: each out of step with the next, and a large one by less.
+fn sway<Msg>(mut v: ui.View<Msg>, id: u64, degrees: f32, side: f32) {
+    let step = (id % 1000).to_f32() * 0.618
+    let of = v.wave("sway", 0.27 + (id % 3).to_f32() * 0.022, step - std.f32.floor(step))
+    let turn = degrees * std.num.max<f32>(std.num.min<f32>(90.0 / std.num.max<f32>(side, 1.0), 1.0), 0.3)
+    v.follow(of, [ui.Stop { at: -1.0, turn: 0.0 - turn }, ui.Stop { at: 1.0, turn }])
+}
+
+/// A hand's speed, kept to what a card can show.
+fn flung(speed: f32) -> f32 { std.num.max<f32>(std.num.min<f32>(speed, 1600.0), -1600.0) }
+
+/// `speed`, or as much of it as keeps a card on its way from `from` to `to` between `low` and `high`. Where it starts
+/// and where it goes are allowed whatever they are.
+fn within(s: ui.motion.Spring, from: f32, speed: f32, to: f32, low: f32, high: f32) -> f32 {
+    let (low, high) = (std.num.min<f32>(low, std.num.min<f32>(from, to)), std.num.max<f32>(high, std.num.max<f32>(from, to)))
+    let keep: f32 = 1.0
+    for k in 1..48u64 {
+        let t = k.to_f32() / 60.0
+        let still = ui.motion.sample(s, from, 0.0, to, t).x
+        // A spring is straight in its speed: what the speed adds here shrinks with it.
+        let more = ui.motion.sample(s, from, speed, to, t).x - still
+        if still + more > high && more > 0.0 { keep = std.num.min<f32>(keep, std.num.max<f32>((high - still) / more, 0.0)) }
+        if still + more < low && more < 0.0 { keep = std.num.min<f32>(keep, std.num.max<f32>((low - still) / more, 0.0)) }
+    }
+    speed * keep
+}
+
+/// When a card let go at `from` with `speed` is as good as at `to`: what the hand feels it at.
+fn arrival(s: ui.motion.Spring, from: f32, speed: f32, to: f32) -> f32 {
+    for k in 1..48u64 {
+        let t = k.to_f32() / 60.0
+        if std.f32.abs(ui.motion.sample(s, from, speed, to, t).x - to) < 2.5 { return t }
+    }
+    0.8
+}
+
+/// The card at place `to` gets there in `secs`.
+fn land_in<Msg>(mut v: ui.View<Msg>, to: u64, secs: f32) {
+    let due = v.slide("land.due", -1.0)
+    let at = v.slide("land.to", 0.0)
+    let t = clock(v) + secs
+    v.slide_set(due, if t >= 1024.0 { t - 1024.0 } else { t })
+    v.slide_set(at, to.to_f32())
+}
+
+/// Nothing is on its way any more: a card was picked up again.
+fn land_never<Msg>(mut v: ui.View<Msg>) {
+    let due = v.slide("land.due", -1.0)
+    v.slide_set(due, -1.0)
+}
+
+/// The place of the card that has just landed. Asked in every draw: it has the screen drawn when the time comes.
+fn landing_now<Msg>(mut v: ui.View<Msg>) -> Option<u64> {
+    let due = v.slide("land.due", -1.0)
+    let at = v.slide("land.to", 0.0)
+    let due_at = v.slide_now(due).x
+    if due_at < 0.0 { return .None }
+    let wait = 0.0 - since(clock(v), due_at)
+    if wait > 0.002 {
+        v.draw_in(wait)
+        return .None
+    }
+    v.slide_set(due, -1.0)
+    .Some(v.slide_now(at).x.to_u64())
+}
+
+/// Whether two places touch across a gap.
+fn beside(a: Spot, b: Spot, gap: f32) -> bool {
+    let across = std.num.max<f32>(a.x, b.x) - std.num.min<f32>(a.x + a.w, b.x + b.w)
+    let down = std.num.max<f32>(a.y, b.y) - std.num.min<f32>(a.y + a.h, b.y + b.h)
+    across < gap * 1.5 && down < gap * 1.5 && (across < 0.0 || down < 0.0)
+}
+
+/// What the page does when it starts or stops being arranged, and the light that passes over it now and then.
+@derive(Copy)
+struct Show {
+    /// The page has just started or stopped standing free.
+    turned: bool
+    /// The light sets off in this draw: 1 from where it was touched, 2 across the page.
+    light: u32
+    /// Where the finger or the button was, from the grid's corner.
+    ox: f32
+    oy: f32
+    across: f32
+}
+
+/// How long after the first card the one at `spot` follows, in steps of its spring's way.
+fn Show.after(s: Show, spot: Spot) -> f32 {
+    let (x, y) = spot.mid()
+    std.num.min<f32>(far(x - s.ox, y - s.oy) / 260.0, 2.4)
+}
+
+/// The same for the light: out from the finger, or in a slant across the page.
+fn Show.lit(s: Show, spot: Spot) -> f32 {
+    if s.light == 1 { return s.after(spot) }
+    let (x, y) = spot.mid()
+    std.num.min<f32>(std.num.max<f32>((x + y) / (s.across * 1.4), 0.0) * 1.6, 3.0)
+}
+
+/// `free` is whether the cards stand free, `arranging` whether the page is, and `quiet` that no card is in a hand.
+/// `every` is the seconds between one light over a page at rest and the next, 0 for none.
+fn staging<Msg>(mut v: ui.View<Msg>, e: vein.Env, free: bool, arranging: bool, quiet: bool, across: f32, every: f32) -> Show {
+    let me = v.where_is(v.scope_id(), ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, false)
+    let (px, py) = v.pointer_at()
+    let ox: f32 = 0.0
+    let oy: f32 = 0.0
+    if px != 0.0 || py != 0.0 { ox = px - me.x; oy = py - me.y }
+    let was = v.slide("looked", if free { 1.0 } else { 0.0 })
+    let turned = (was.x > 0.5) != free
+    v.slide_set(was, if free { 1.0 } else { 0.0 })
+    let beat = v.slide("beat", -1.0)
+    let light = 0u32
+    // Only remembered for the next draw: `slide_set` would ask for one more, every six seconds.
+    if !arranging || !quiet || e.look.calm || every <= 0.0 {
+        v.slide_note(beat, -1.0)
+    } else {
+        let now = clock(v)
+        let last = v.slide_now(beat).x
+        let waited = if last < 0.0 { 0.0 } else { since(now, last) }
+        if turned { light = 1 } else if last >= 0.0 && waited >= every - 0.01 { light = 2 }
+        if light != 0 || last < 0.0 {
+            v.slide_note(beat, now)
+            v.draw_in(every)
+        } else {
+            v.draw_in(every - waited)
+        }
+    }
+    Show { turned, light, ox, oy, across }
+}
+
+/// Where the middle of `tray` is, from the grid's corner, once it has been laid out. `.None` without one.
+fn tray_of<Msg>(mut v: ui.View<Msg>, grid: ui.Id, tray: ui.Id, flying: bool) -> Option<(f32, f32)> {
+    if tray.is_none() { return .None }
+    let me = v.where_is(grid, ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, false)
+    let at = v.where_is(tray, ui.Rect { x: 0.0, y: 0.0, w: -1.0, h: 0.0 }, flying)
+    if at.w < 0.0 { return .None }
+    .Some((at.x + at.w * 0.5 - me.x, at.y + at.h * 0.5 - me.y))
+}
+
+/// What has changed among the cards since the last draw.
+struct Came {
+    /// Cards that were not there, by id.
+    born: Vec<u64>
+    /// Where those were that are gone.
+    gone: Vec<Spot>
+    /// Of the cards that change rows, those with farthest to go, by id.
+    over: Vec<u64>
+}
+
+/// An id is kept as four numbers of 16 bits, each of which a number on the screen holds exactly.
+priv const ID_PARTS: u64 = 4
+/// What is kept of each card: its id, and where it was.
+priv const KEPT: u64 = 8
+
+priv fn id_part(id: u64, k: u64) -> f32 { ((id >> (16 * k)) & 0xffff).to_f32() }
+
+priv fn id_of(was: Vec<f32>, at: u64) -> u64 {
+    let id = 0u64
+    for k in 0..ID_PARTS { id = id | (was[at + k].to_u64() << (16 * k)) }
+    id
+}
+
+/// What changed since the last draw, and keeps what is there now for the next. `told` is false while the grid is still
+/// measuring what it has: nothing comes or goes then.
+fn changes<Msg>(mut v: ui.View<Msg>, ids: Vec<u64>, at: Vec<Spot>, told: bool) -> Came {
+    let came = Came { born: [], gone: [], over: [] }
+    // Those that change rows, and how far each goes.
+    let rows: Vec<(u64, f32)> = []
+    if !told { return came }
+    let count = v.slide("count", -1.0)
+    let n = ids.len()
+    if count.x >= 0.0 {
+        let old = count.x.to_u64()
+        let was = v.kept("was", old * KEPT)
+        let stays: Vec<bool> = [false for _ in 0..n]
+        for o in 0..old {
+            let base = o * KEPT
+            let id = id_of(was, base)
+            let found: Option<u64> = .None
+            for i in 0..n { if ids[i] == id { found = .Some(i); break } }
+            if found is .Some(i) {
+                stays[i] = true
+                if std.f32.abs(was[base + 5] - at[i].y) > 1.0 { rows.push((id, far(was[base + 4] - at[i].x, was[base + 5] - at[i].y))) }
+            } else {
+                came.gone.push(Spot { x: was[base + 4], y: was[base + 5], w: was[base + 6], h: was[base + 7] })
+            }
+        }
+        for i in 0..n { if !stays[i] { came.born.push(ids[i]) } }
+        // A whole new page is not an arrival: only one or two cards at a time are.
+        if came.born.len() + came.gone.len() > 2 {
+            came.born.clear()
+            came.gone.clear()
+            rows.clear()
+        }
+        let longest: f32 = 0.0
+        for r in rows { longest = std.num.max<f32>(longest, r.1) }
+        for r in rows { if r.1 > longest - 4.0 { came.over.push(r.0) } }
+    }
+    let now = Vec.with_capacity<f32>(n * KEPT)
+    for i in 0..n {
+        for k in 0..ID_PARTS { now.push(id_part(ids[i], k)) }
+        now.push(at[i].x)
+        now.push(at[i].y)
+        now.push(at[i].w)
+        now.push(at[i].h)
+    }
+    v.keep("was", move now)
+    v.slide_set(count, n.to_f32())
+    came
+}
+
+/// How far a handle is pulled before letting go gives the card its other size, and how far back before it does not.
+priv const PULL: f32 = 40.0
+priv const UNPULL: f32 = 26.0
+
+/// A pan of the handle of card `i`, which letting go would make `bigger`, or smaller. True when it is to be resized.
+/// `pulled` is the card whose handle is held, and `armed` whether it has gone far enough.
+fn pulling<Msg>(mut v: ui.View<Msg>, e: vein.Env, ev: ui.PanEvent, i: u64, bigger: bool, pulled: ui.Slide, armed: ui.Slide, px: ui.Slide, py: ui.Slide, mirrored: bool) -> bool {
+    if ev.kind is .Start {
+        v.slide_set(pulled, i.to_f32())
+        v.slide_set(armed, 0.0)
+    }
+    // Along the corner's slant: out to grow, in to shrink.
+    let out = if mirrored { ev.dy - ev.dx } else { ev.dx + ev.dy }
+    let gone = out * 0.707 * (if bigger { 1.0 } else { -1.0 })
+    let was = v.slide_now(armed).x > 0.5
+    let is_far = if was { gone > UNPULL } else { gone >= PULL }
+    if ev.kind is .Start | .Move {
+        if is_far != was {
+            v.slide_set(armed, if is_far { 1.0 } else { 0.0 })
+            if e.theme.feel.haptics { v.feel(.Tick) }
+        }
+        // Nothing more to say until the finger comes near where the answer changes: the painter follows it.
+        let s = std.f32.abs(gone - (if is_far { UNPULL } else { PULL })) * 0.5
+        if s > 0.5 { v.quiet_within(ui.Rect { x: ev.x - s, y: ev.y - s, w: s * 2.0, h: s * 2.0 }) }
+        return false
+    }
+    v.slide_set(pulled, -1.0)
+    v.slide_set(armed, 0.0)
+    v.slide_to(px, 0.0, dropping(e))
+    v.slide_to(py, 0.0, dropping(e))
+    ev.kind is .End && was
+}

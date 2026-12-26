@@ -1,0 +1,221 @@
+/// What comes back: each call is remembered with what it was for, and `take` turns its answer into an `Event`.
+namespace betterauth
+
+priv enum What {
+    /// The kept session, and on the web the address of `back.html`.
+    Load, Address, Kept
+    /// The randomness a link back needs, for what then goes out.
+    Seed(Flow)
+    Session, SignedIn, SignOut, Social, Page, Sent, Done, Options, Fetch, Yours
+    /// Nothing was asked of anybody: something to tell or to do in a moment.
+    Refused(native.Error)
+    Link(str)
+}
+
+priv enum Flow {
+    SignUp(str, str, str)
+    Social(str)
+    MagicLink(str)
+    Reset(str)
+}
+
+priv struct Pending { id: u64, what: What, epoch: u64 }
+
+/// What `r` holds for this client, in `App.heard`. It takes only answers to its own calls, and of the links that open
+/// the app only those that come back from the server.
+pub fn Auth.heard(a: betterauth.Auth, mut r: native.Reply) -> Option<betterauth.Step> {
+    if native.life(mut r) is .Some(.Opened(link)) {
+        if a.ours(link) { return .Some(betterauth.Step { id: 0u64, got: .Link(link) }) }
+        return .None
+    }
+    let id = r.id
+    if id == 0 || !a.waiting.any({ w => w.id == id }) { return .None }
+    if r.plugin == "http" { return http.heard(mut r).map { move e => betterauth.Step { id, got: .Http(e) } } }
+    if r.plugin == "secure" { return secure.heard(mut r).map { move e => betterauth.Step { id, got: .Secure(e) } } }
+    if r.plugin == "web" { return web.heard(mut r).map { move e => betterauth.Step { id, got: .Web(e) } } }
+    .None
+}
+
+/// Takes what `heard` found, in `update`. What the app has to know comes back.
+pub fn Auth.take<Msg>(mut a: betterauth.Auth, step: betterauth.Step, mut c: ui.Cmds<Msg>) -> Option<betterauth.Event> {
+    if step.got is .Link(link) {
+        // Not before the kept session is read: the link's secret is in it.
+        if !a.known { a.held = link.clone(); return .None }
+        return a.opened(mut c, link, false)
+    }
+    let what: Option<What> = .None
+    let epoch = 0u64
+    for w in a.waiting { if w.id == step.id { what = .Some(w.what.clone()); epoch = w.epoch } }
+    let .Some(kind) = what else { return .None }
+    let id = step.id
+    a.waiting.retain { w => w.id != id }
+    let old = epoch != a.epoch
+    let told = a.took(mut c, step, kind, old)
+    // No page is to come any more. A window that got its page stays.
+    if a.window != 0 && !a.waiting.any({ w => w.what is .Social || w.what is .Seed(.Social(_)) }) { native.stop(mut c, a.window); a.window = 0 }
+    a.save(mut c)
+    told
+}
+
+fn Auth.took<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, step: betterauth.Step, kind: What, old: bool) -> Option<betterauth.Event> {
+    let id = step.id
+    match step.got {
+        .Secure(e) => a.from_secure(mut c, kind, e),
+        .Web(e) => if old { .None } else { a.from_web(mut c, kind, e) },
+        .Http(e) => {
+            // Signing out is done here whatever the server says.
+            if kind is .SignOut { return .Some(.Session(.None)) }
+            if old { return .None }
+            a.from_server(mut c, id, kind, e)
+        },
+        .Link(_) => .None,
+    }
+}
+
+fn Auth.from_secure<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, kind: What, e: secure.Event) -> Option<betterauth.Event> {
+    match kind {
+        .Load => {
+            if e is .Value { value, .. } { if value is .Some(kept) { a.restore(kept) } }
+            a.known = true
+            if a.held != "" { let _ = a.later(mut c, .Link(a.held.clone())); a.held = "" }
+            // A browser may hold a cookie this app never saw, from a link in an email.
+            if a.web || a.jar.len() > 0 || a.bearer != "" { a.ask_for(mut c, "/get-session", .Session) }
+            if e is .Failed(why) { return .Some(.Failed(why.clone())) }
+            .Some(.Session(a.user.clone()))
+        },
+        .Refused(why) => .Some(.Failed(why.clone())),
+        .Link(link) => a.opened(mut c, link, false),
+        .Seed(flow) => {
+            let .Seed(dice) = e else { return if e is .Failed(why) { .Some(.Failed(why.clone())) } else { .None } }
+            let fresh = dice.clone()
+            a.go(mut c, flow, fresh.secret())
+            .None
+        },
+        _ => if e is .Failed(why) { .Some(.Failed(why.clone())) } else { .None },
+    }
+}
+
+fn Auth.from_web<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, kind: What, e: web.Event) -> Option<betterauth.Event> {
+    match e {
+        .ReturnAddress(page) => { a.back_page = page.clone(); .None },
+        .Back(link) => a.opened(mut c, link, true),
+        .Failed(why) => .Some(.Failed(why.clone())),
+        .Closed => .None,
+    }
+}
+
+fn Auth.from_server<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, id: u64, kind: What, e: http.Event) -> Option<betterauth.Event> {
+    let res = match e {
+        .Got(res) => res.clone(),
+        // The session kept from before still shows when the server cannot be reached.
+        .Failed(why) => return if kind is .Session { .None } else { .Some(.Failed(why.clone())) },
+        _ => return .None,
+    }
+    a.absorb(res.header("set-cookie"), res.header("set-auth-token"))
+    let body = object_in(res.text())
+    match kind {
+        .Session => {
+            if res.status == 401 { return a.ended(mut c) }
+            if !res.ok() { return .None }
+            let user = body.and_then({ move v => user_in(v) })
+            if user.is_none() { return a.ended(mut c) }
+            a.signed_in(mut c, user, false)
+        },
+        .Yours => {
+            if res.status == 401 && a.user.is_some() { a.ask_for(mut c, "/get-session", .Session) }
+            .Some(.Answer { id, response: res })
+        },
+        _ => {
+            if !res.ok() { return .Some(.Failed(error_in(res.status, res.text()))) }
+            match kind {
+                .Fetch => .Some(.Answer { id, response: res }),
+                .Sent => .Some(.Sent),
+                .Done => .Some(.Done),
+                .Options => .Some(.Passkey(res.text())),
+                .Social => { a.to_provider(mut c, body); .None },
+                .SignedIn => {
+                    let .Some(v) = body else { return .Some(.Failed(native.Error { code: "failed", words: "The server's answer was not understood." })) }
+                    if flag_of(v, "twoFactorRedirect") {
+                        a.two_factor = true
+                        return .Some(.TwoFactor(strings_of(v, "twoFactorMethods")))
+                    }
+                    // An account that has to verify its email first is made, and nobody is signed in.
+                    if v.get_view("token") is .Some(t) { if t.is_null() { return .Some(.Done) } }
+                    let user = user_in(v)
+                    if user.is_none() { return .Some(.Done) }
+                    a.two_factor = false
+                    a.signed_in(mut c, user, true)
+                },
+                _ => .None,
+            }
+        },
+    }
+}
+
+/// The provider's page. On iPhone and Android it goes by way of the server's `expo()` plugin, which gives the sign-in
+/// page the cookie it will ask for.
+fn Auth.to_provider<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, body: Option<std.json.Value>) {
+    let .Some(v) = body else { return }
+    let url = text_of(v, "url")
+    if url == "" { return }
+    let page = url.clone()
+    if !a.web {
+        let state = ""
+        for k in a.jar { if k.name.ends_with(".oauth_state") { state = decoded(k.value) } }
+        page = "${a.base}/expo-authorization-proxy?authorizationURL="
+        std.enc.push_percent(mut page, url, .Component)
+        if state != "" {
+            page.push("&oauthState=")
+            std.enc.push_percent(mut page, state, .Component)
+        }
+    }
+    let id = web.sign_in(mut c, page, a.scheme, false)
+    a.wait(id, .Page)
+}
+
+/// Whether `link` is a way back from the server into this app.
+fn Auth.ours(a: betterauth.Auth, link: str) -> bool {
+    let back = "${a.scheme}://sign-in"
+    link == back || link.starts_with("${back}?")
+}
+
+/// A way back: from a sign-in page, or from a link in an email. Outside the web it counts only with the secret this app
+/// put in when it asked, so that no other app or page can sign the person in to an account of its choosing.
+fn Auth.opened<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, link: str, from_page: bool) -> Option<betterauth.Event> {
+    let query = query_of(link)
+    if !a.web {
+        if !a.ours(link) { return .None }
+        let state = value_of(query, "state")
+        if state == "" || !a.states.any({ s => s == state }) { return .None }
+        a.states.retain { s => s != state }
+    }
+    let error = value_of(query, "error")
+    if error != "" {
+        let words = value_of(query, "error_description")
+        let kind = if error == "access_denied" { "cancelled" } else { "failed" }
+        return .Some(.Failed(native.Error { code: kind, words: if words == "" { error.clone() } else { words }, their_code: error }))
+    }
+    let token = value_of(query, "token")
+    let cookie = value_of(query, "cookie")
+    if cookie != "" { a.absorb(cookie, "") }
+    if token != "" { return .Some(.ResetPassword(token)) }
+    if a.web || cookie != "" { a.ask_for(mut c, "/get-session", .Session); return .None }
+    // A server without `expo()` comes back without the session.
+    if from_page || value_of(query, "session") == "1" { return .Some(.Failed(native.Error { code: "failed", words: "The server did not send the session back. It needs Better Auth's expo() plugin." })) }
+    .Some(.Done)
+}
+
+fn Auth.signed_in<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, user: Option<betterauth.User>, say: bool) -> Option<betterauth.Event> {
+    let same = match (a.user, user) { (.Some(old), .Some(new)) => old.json == new.json && old.id == new.id, (.None, .None) => true, _ => false }
+    a.user = user.clone()
+    if same && !say { return .None }
+    .Some(.Session(a.user.clone()))
+}
+
+/// The server says nobody is signed in.
+fn Auth.ended<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>) -> Option<betterauth.Event> {
+    let was = a.user.is_some()
+    a.forget()
+    a.user = .None
+    if was { .Some(.Session(.None)) } else { .None }
+}

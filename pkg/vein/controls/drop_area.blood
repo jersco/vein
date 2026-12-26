@@ -1,0 +1,63 @@
+// A place to let files go, with the picker behind a press: `View.on_drop` for what is dragged in, a button for where
+// there is nothing to drag, as on most phones.
+
+namespace vein
+
+/// What `vein.drop_area` reports: it was pressed, so ask for files (`files.pick`), or something was let go on it.
+pub enum DropTap { Press, Got(ui.Dropped) }
+
+pub struct DropSpec {
+    /// What it takes, as `files.pick` names kinds, plus "public.plain-text" for words and "public.url" for a link. Any
+    /// file when empty. Give the picker the same.
+    pub kinds: Vec<str> = []
+    /// What it says at rest, and under that. It has words of its own for both.
+    pub title: str = ""
+    pub hint: str = ""
+}
+
+/// A box that takes files dragged onto it and reports a press, for the picker. While something is held over it, it says
+/// whether it will take it.
+///
+/// ```blood
+/// vein.drop_area(mut v, e, "photos", { move t => .Photos(t) }, vein.DropSpec { kinds: ["public.image"], hint: "PNG or JPEG" })
+/// ```
+pub fn drop_area<Msg>(mut v: ui.View<Msg>, e: Env, key: str, send: |move DropTap| -> Msg, spec: DropSpec = DropSpec {}) {
+    let title = if spec.title != "" { spec.title.clone() } else if e.look.mouse { e.say("Drop files here") } else { e.say("Choose files") }
+    let hint = if spec.hint != "" { spec.hint.clone() } else if e.look.mouse { e.say("or click to choose") } else { "" }
+    let kinds: Vec<str> = []
+    for i in 0..spec.kinds.len() { kinds.push(spec.kinds[i].clone()) }
+    if kinds.len() == 0 { kinds.push("public.item") }
+    let off = e.is_disabled()
+    let said = if hint == "" { title.clone() } else { "$title, $hint" }
+    let tint = e.color(.Tint)
+    let red = e.color(.Red)
+
+    let area = v.open_stack(key, ui.Box { w: .Fill, h: .Hug })
+    let press = send(.Press)
+    let lit = if off { let _ = move press; v.slide("off", 0.0) } else {
+        let touched = v.scope_id().child("open")
+        let st = v.style(ui.Style { corners: e.corners(DROP_ROUND), radius: DROP_ROUND, ..e.unseen() })
+        let got = v.on_drop(kinds.view_of(), { move d => send(.Got(move d)) })
+        drop_face(mut v, e, "rest", got, 0.0, title, "square.and.arrow.up", hint, e.of(e.theme.colors.field), e.of(e.theme.colors.outline))
+        drop_face(mut v, e, "held", got, 1.0, e.say("Let go to add"), "square.and.arrow.up", "", tint.with_alpha(0.14), tint)
+        drop_face(mut v, e, "refused", got, -1.0, e.say("Not this kind of file"), "xmark.circle", "", red.with_alpha(0.12), red)
+        v.button_box("open", said, .Fill, .Fill, st, move press)
+        got
+    }
+    if off { drop_face(mut v, e, "rest", lit, 0.0, title, "square.and.arrow.up", hint, e.of(e.theme.colors.field), e.of(e.theme.colors.outline)) }
+    v.end(area)
+}
+
+const DROP_ROUND: f32 = 14.0
+
+/// One of the faces of a drop area: seen while its slide is at `at`, which is -1 refused, 0 at rest and 1 held over.
+priv fn drop_face<Msg>(mut v: ui.View<Msg>, e: Env, key: str, lit: ui.Slide, at: f32, title: str, symbol: str, hint: str, bg: ui.Color, ring: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(bg), border_w: if at == 0.0 { 1.0 } else { 2.0 }, border: .Some(ring), corners: e.corners(DROP_ROUND), radius: DROP_ROUND, opacity: e.faint() })
+    let face = v.open_col(key, ui.Box { w: .Fill, h: if at == 0.0 { ui.Sizing.Hug } else { ui.Sizing.Fill }, justify: .Center, pad: ui.Insets.xy(0.0, e.space(.Item)), style: st })
+    v.follow(lit, [ui.Stop { at: -1.0, opacity: shown(at == -1.0) }, ui.Stop { at: 0.0, opacity: shown(at == 0.0) }, ui.Stop { at: 1.0, opacity: shown(at == 1.0) }])
+    v.decorative()
+    content_unavailable_with(mut v, e, "words", title, symbol, hint, { mut _v => () }, true)
+    v.end(face)
+}
+
+priv fn shown(yes: bool) -> f32 { if yes { 1.0 } else { 0.0 } }

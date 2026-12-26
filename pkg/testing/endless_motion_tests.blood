@@ -1,0 +1,197 @@
+/// What moves for ever moves only while it can be seen: a pulsing icon, what breathes while it loads, the pulse line of
+/// a wait and ticking words. Scrolled away or under a full cover, none of them asks the screen for anything.
+namespace testing.endless_motion_tests
+
+pub enum Msg { Close(vein.SheetTap) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    /// Which of them the page has.
+    what: str = ""
+    /// Below the last row, and not above the first.
+    below: bool = false
+    /// What comes over the page: "", "a cover", "a half sheet", or one of those with the thing on it and not on the
+    /// page: "it on a cover", "it on a half sheet".
+    over: str = ""
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Close(_) => s.over = "" } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn mover<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, what: str) {
+    if what == "a pulsing icon" {
+        v.system_symbol("mic", "mic", 24.0, 17.0, ui.FACE_REGULAR, .StyleInk)
+        v.symbol(.Pulse)
+    } else if what == "activity" {
+        vein.activity(mut v, e, "spin")
+    } else if what == "skeleton" {
+        vein.skeleton(mut v, e, "wait", 2)
+    } else if what == "skeleton_row" {
+        vein.skeleton_row(mut v, e, "coming")
+    } else if what == "skeleton_card" {
+        vein.skeleton_card(mut v, e, "plan")
+    } else if what == "ticking" {
+        v.ticking("since", .Up(1_798_027_200.0), v.style(ui.Style {}))
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    let on_page = !s.over.starts_with("it on")
+    v.scroll("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if on_page && !s.below { mover(mut v, e, s.what) }
+        for i in 0..100u64 { vein.row(mut v, e, "${i}", vein.Row { title: "Row ${i}", value: "value" }) }
+        if on_page && s.below { mover(mut v, e, s.what) }
+    }
+    vein.sheet(mut v, e, "sheet", s.over == "a half sheet" || s.over == "it on a half sheet", vein.SheetBar { title: "Half" }, { t => .Close(t) }) { mut v =>
+        if s.over == "it on a half sheet" { mover(mut v, e, s.what) }
+    }
+    vein.cover(mut v, e, "cover", s.over == "a cover" || s.over == "it on a cover", vein.SheetBar { title: "Over", cancel: "Close" }, { t => .Close(t) }) { mut v, move clear =>
+        v.col("in", ui.Box { h: .Fill, pad: clear }) { mut v => if s.over == "it on a cover" { mover(mut v, e, s.what) } }
+    }
+}
+
+/// The frames of ten seconds nobody touches it, once it has come to rest.
+priv fn frames(mut p: testing.Phone<Msg>, mut app: App) -> u64 {
+    p.wait(mut app, 2.0)
+    let before = p.work()
+    p.wait(mut app, 10.0)
+    p.work().since(before).frames
+}
+
+/// What `what` does at the top of a long page: moving while it is seen, at rest once scrolled away, and moving again.
+priv fn seen_only(what: str) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, what: what.clone() }
+    p.animations()
+    p.exactly()
+    p.show(mut app)
+    let moving = frames(mut p, mut app)
+    assert p.equals(moving > 0, true, "$what moves while it is seen")
+    p.scroll(mut app, 100000.0)
+    assert p.equals(frames(mut p, mut app), 0, "frames in 10 s, $what scrolled away")
+    p.scroll(mut app, -100000.0)
+    assert p.equals(frames(mut p, mut app), moving, "frames in 10 s, $what back in sight")
+}
+
+/// And when the page opens with it out of sight: nothing until it is scrolled to.
+priv fn starts_unseen(what: str) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, what: what.clone(), below: true }
+    p.animations()
+    p.exactly()
+    p.show(mut app)
+    assert p.equals(frames(mut p, mut app), 0, "frames in 10 s, $what below the page")
+    p.scroll(mut app, 100000.0)
+    assert p.equals(frames(mut p, mut app) > 0, true, "$what moves once it is scrolled to")
+}
+
+test "a pulsing icon moves only while it can be seen" { seen_only("a pulsing icon"); starts_unseen("a pulsing icon") }
+
+/// A pulsing icon that comes to a page which nothing draws a second time.
+pub struct Still { on: bool = false }
+
+impl ui.App<Msg> for Still {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        if s.on {
+            v.system_symbol("mic", "mic", 24.0, 17.0, ui.FACE_REGULAR, .StyleInk)
+            v.symbol(.Pulse)
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { }
+}
+
+test "a pulse that appears on a page that is not drawn again starts by itself" {
+    let p = testing.phone<Msg>()
+    let app = Still {}
+    p.animations()
+    p.exactly()
+    p.show(mut app)
+    p.wait(mut app, 2.0)
+    app.on = true
+    p.show(mut app)
+    let before = p.work()
+    p.wait(mut app, 10.0)
+    assert p.equals(p.work().since(before).frames, 1201, "frames in 10 s after a pulsing icon appears")
+}
+
+// One test for each: they run beside each other, and one alone takes some seconds.
+test "a skeleton breathes only while it can be seen" { seen_only("skeleton"); starts_unseen("skeleton") }
+
+test "and so does a skeleton row" { seen_only("skeleton_row"); starts_unseen("skeleton_row") }
+
+test "and a skeleton card" { seen_only("skeleton_card"); starts_unseen("skeleton_card") }
+
+test "a pulse line runs only while it can be seen" { seen_only("activity"); starts_unseen("activity") }
+
+test "ticking words wake the screen only while they can be seen" { seen_only("ticking"); starts_unseen("ticking") }
+
+test "nothing moves under a full cover, and it moves again when the cover goes" {
+    for what in ["a pulsing icon", "skeleton_row", "activity", "ticking"] {
+        let p = testing.phone<Msg>()
+        let app = App { system: p.system, what: what.clone(), over: "a cover" }
+        p.animations()
+        p.exactly()
+        p.show(mut app)
+        assert p.equals(frames(mut p, mut app), 0, "frames in 10 s, $what under a cover")
+        assert p.tap(mut app, "Close")
+        assert p.equals(frames(mut p, mut app) > 0, true, "$what moves once the cover is gone")
+    }
+}
+
+test "what is on a sheet or a cover itself keeps moving" {
+    for what in ["a pulsing icon", "skeleton_row", "activity"] {
+        for over in ["it on a half sheet", "it on a cover"] {
+            let p = testing.phone<Msg>()
+            let app = App { system: p.system, what: what.clone(), over: over.clone() }
+            p.animations()
+            p.exactly()
+            p.show(mut app)
+            assert p.equals(frames(mut p, mut app) > 0, true, "$what moves, $over")
+        }
+    }
+}
+
+/// The page behind a sheet is under its dimming, which counts as covered: the rule the pulse line always had.
+test "behind a half sheet what is on the page holds still" {
+    for what in ["a pulsing icon", "skeleton_row", "activity"] {
+        let p = testing.phone<Msg>()
+        let app = App { system: p.system, what: what.clone(), over: "a half sheet" }
+        p.animations()
+        p.exactly()
+        p.show(mut app)
+        assert p.equals(frames(mut p, mut app), 0, "frames in 10 s, $what behind a half sheet")
+    }
+}
+
+test "a pulse that was out of sight comes back in step with the clock" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, what: "a pulsing icon", below: true }
+    p.animations()
+    p.show(mut app)
+    p.wait(mut app, 3.3)
+    p.scroll(mut app, 100000.0)
+    p.wait(mut app, 0.45)
+    let now = p.w.now_ns
+    let part = ((now % 1_600_000_000u64).to_f64() / 1_600_000_000.0).to_f32()
+    let want = 0.7 + 0.3 * std.f32.cos(part * ui.motion.TAU)
+    assert p.equals(p.w.slab.v.decl.icon_poses.len() == 1, true, "the icon is posed")
+    assert p.equals(std.f32.abs(p.w.slab.v.decl.icon_poses[0].a - want) < 0.02, true, "as faint as the clock says")
+}
+
+test "with Reduce Motion nothing breathes or pulses, seen or not" {
+    for what in ["a pulsing icon", "skeleton"] {
+        for below in [false, true] {
+            let p = testing.phone<Msg>()
+            let app = App { system: p.system, what: what.clone(), below }
+            p.animations()
+            p.less_motion()
+            p.exactly()
+            p.show(mut app)
+            assert p.equals(frames(mut p, mut app), 0, "frames in 10 s, $what with less motion")
+        }
+    }
+}

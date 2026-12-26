@@ -1,0 +1,77 @@
+/// `vein.reorder`: rows of any height change places, under a finger or with VoiceOver.
+namespace testing.reorder_tests
+
+pub enum Msg { Move(u64, u64) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    order: Vec<u64> = [1u64, 2u64, 3u64, 4u64]
+}
+
+/// Row 2 is three lines high.
+fn words(id: u64) -> str { if id == 2 { "Row 2\nwith more\nto say" } else { "Row $id" } }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.form(mut v, e, "form") { mut v =>
+            vein.section(mut v, e, "rows", "", "") { mut v =>
+                vein.reorder(mut v, e, "list", s.order.len(), { from, to => .Move(from, to) }) { mut v, i =>
+                    vein.cell(mut v, e, "row", vein.Cell {}) { mut v => vein.text(mut v, e, "words", words(s.order[i]), .Body, .Primary) }
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Move(a, b) => vein.move_item(mut s.order, a, b) } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+fn order_words(s: App) -> str {
+    let out = ""
+    for id in s.order { out = "$out $id" }
+    out
+}
+
+test "a row passes a taller one at the middle of the place it would take there" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    let first = p.rect("Row 1")
+    let second = p.rect("Row 2\nwith more\nto say")
+    let third = p.rect("Row 3")
+    // Texts stand in the middle of their rows, so a row's height is read off rows of one kind.
+    let short = p.rect("Row 4").y - p.rect("Row 3").y
+    let taller = third.y - first.y - short
+    assert p.check(taller > short * 1.4, "the second is taller: $taller $short")
+    let y = first.y + first.h / 2.0
+    p.finger_down(mut app, 100.0, y)
+    p.wait(mut app, 1.0)
+    // Past half of its own height, and short of half the tall one's: nothing has made room.
+    p.move_to(mut app, 100.0, y + short * 0.6, 0.3)
+    p.wait(mut app, 1.0)
+    assert p.check(std.f32.abs(p.rect("Row 3").y - third.y) < 1.0 && std.f32.abs(p.rect("Row 2\nwith more\nto say").y - second.y) < 1.5, "stayed: ${p.rect("Row 2\nwith more\nto say").y - second.y}")
+    p.move_to(mut app, 100.0, y + taller * 0.7, 0.3)
+    p.wait(mut app, 1.0)
+    // The tall one moved up by the height of the row in the hand.
+    assert p.check(std.f32.abs(second.y - p.rect("Row 2\nwith more\nto say").y - short) < 1.5, "made room: ${second.y - p.rect("Row 2\nwith more\nto say").y} of $short")
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(app.order[0] == 2u64 && app.order[1] == 1u64, "order: ${order_words(app)}")
+    assert p.check(std.f32.abs(p.rect("Row 1").y - first.y - taller) < 1.5, "below the tall one: ${p.rect("Row 1").y - first.y}")
+}
+
+test "VoiceOver moves a row up and down" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    // The first of each is the row nearest the top that has it.
+    p.activate(mut app, testing.By { exact: "Move down", spoken: true, place: .Some(0) })
+    let _ = p.settle(mut app)
+    assert p.check(app.order[0] == 2u64 && app.order[1] == 1u64, "down: ${order_words(app)}")
+    p.activate(mut app, testing.By { exact: "Move up", spoken: true, place: .Some(0) })
+    let _ = p.settle(mut app)
+    assert p.check(app.order[0] == 1u64, "up: ${order_words(app)}")
+}

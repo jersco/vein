@@ -1,0 +1,267 @@
+/// One set of blocks, several looks: `board.grid` as Vein draws it, as a home screen, as a dashboard and as bare boxes,
+/// and things carried between two places of the app's own with the same feel.
+namespace gallery
+
+pub enum GridsMsg { Show(u64), Cards(board.Event), Home(board.Event), Dash(board.Event), Boxes(board.Event), Put(u64, u64), Arrange, Restore }
+
+pub struct Grids {
+    /// Which of the five is on the page.
+    shown: u64 = 0
+    arranging: bool = false
+    cards: Vec<u64> = [0u64, 1u64, 2u64, 3u64, 4u64]
+    apps: Vec<u64> = [0u64, 1u64, 2u64, 3u64, 4u64, 5u64, 6u64, 7u64, 8u64, 9u64, 10u64, 11u64]
+    tiles: Vec<u64> = [0u64, 1u64, 2u64, 3u64, 4u64, 5u64, 6u64]
+    /// By tile: 0 is one by one, 1 two across, 2 two by two.
+    sizes: Vec<u64> = [2u64, 0u64, 0u64, 1u64, 0u64, 0u64, 1u64]
+    boxes: Vec<u64> = [0u64, 1u64, 2u64, 3u64, 4u64, 5u64, 6u64]
+    /// By thing: which of the two shelves it is on.
+    shelf: Vec<u64> = [0u64, 0u64, 0u64, 1u64, 1u64]
+}
+
+fn Grids.on(mut g: Grids, x: GridsMsg) {
+    match x {
+        .Show(at) => { g.shown = at; g.arranging = false }
+        .Cards(x) => grid_said(mut g.cards, x)
+        .Home(x) => grid_said(mut g.apps, x)
+        .Dash(x) => {
+            if x is .Resize(i) { g.sizes[g.tiles[i]] = (g.sizes[g.tiles[i]] + 1) % 3 }
+            else { grid_said(mut g.tiles, x) }
+        }
+        .Boxes(x) => grid_said(mut g.boxes, x)
+        .Put(thing, shelf) => g.shelf[thing] = shelf
+        .Arrange => g.arranging = !g.arranging
+        .Restore => {
+            for id in 0u64..5u64 { if !g.cards.contains(id) { g.cards.push(id) } }
+            for id in 0u64..12u64 { if !g.apps.contains(id) { g.apps.push(id) } }
+            for id in 0u64..7u64 { if !g.tiles.contains(id) { g.tiles.push(id) } }
+            for id in 0u64..7u64 { if !g.boxes.contains(id) { g.boxes.push(id) } }
+        }
+    }
+}
+
+priv fn grid_said(mut ids: Vec<u64>, x: board.Event) {
+    match x {
+        .Move(from, to) => vein.move_item(mut ids, from, to)
+        .Remove(i) => { try { let _ = ids.remove(i)? } catch { NotFound {} => () } }
+        .Resize(_) => ()
+    }
+}
+
+fn App.grids_screen(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let g = s.grids
+    let arranges = g.shown < 4
+    let bar = vein.Bar { title: "Grids", large: false, back: true, action: if !arranges { "" } else if g.arranging { "checkmark" } else { "square.grid.2x2" }, action_words: if g.arranging { e.say("Done") } else { e.say("Arrange") } }
+    vein.navigation(mut v, e, "Grids", bar, { t => match t { .Back => .Back, .Action => .Grids(.Arrange), .Refresh => .None } }) { mut v =>
+        vein.picker(mut v, e, "shown", ["Cards", "Home", "Dash", "Boxes", "Carry"], g.shown) { i => .Grids(.Show(i)) }
+        let gone = g.cards.len() < 5 || g.apps.len() < 12 || g.tiles.len() < 7 || g.boxes.len() < 7
+        // Cards taken away go to the button that brings them back.
+        let tray = v.scope_id().child("restore")
+        match g.shown {
+            0 => s.vein_cards(mut v, e, tray)
+            1 => s.home_screen(mut v, e, tray)
+            2 => s.dashboard(mut v, e, tray)
+            3 => s.plain_boxes(mut v, e, tray)
+            _ => s.shelves(mut v, e)
+        }
+        if arranges && (g.arranging || gone) { vein.button(mut v, e, "restore", "Bring back the others", .Grids(.Restore), vein.ButtonSpec { style: .Plain }) }
+    }
+}
+
+/// Vein's own look: nothing but what is on each card.
+priv fn App.vein_cards(s: App, mut v: ui.View<Msg>, e: vein.Env, tray: ui.Id) {
+    let g = s.grids
+    let cards: Vec<board.Card> = [board.Card { id, wide: id == 0, label: card_words(e, id).0 } for id in g.cards]
+    board.grid(mut v, e, "cards", board.Grid { cards, arranging: g.arranging, tray }, { x => .Grids(.Cards(x)) }) { mut v, at =>
+        let (name, figure, of) = card_words(e, at.id)
+        vein.text(mut v, e, "name", name, .Subheadline, .Secondary)
+        vein.text(mut v, e, "figure", figure, .Title2, .Primary)
+        vein.text(mut v, e, "of", of, .Footnote, .Secondary)
+    }
+}
+
+priv const APPS: [(str, str, u32); 12] = [
+    ("Messages", "message", 0x30d158), ("Photos", "photo", 0xff9f0a), ("Camera", "camera", 0x636366), ("Maps", "map", 0x32ade6),
+    ("Clock", "clock", 0x2c2c2e), ("Health", "heart.fill", 0xff375f), ("Wallet", "creditcard", 0x5e5ce6), ("Videos", "play.rectangle", 0xbf5af2),
+    ("Notes", "doc.text", 0xffcc00), ("Mail", "envelope", 0x0a84ff), ("Files", "folder", 0x40c8e0), ("Settings", "gear", 0x8e8e93)
+]
+
+/// A phone's home screen: the same grid with no look of its own, four columns, round icons that sway while arranged.
+priv fn App.home_screen(s: App, mut v: ui.View<Msg>, e: vein.Env, tray: ui.Id) {
+    let g = s.grids
+    let home = e.with { t =>
+        t.feel.lift = .Some(1.18)
+        t.feel.wobble = 2.4
+        t.feel.stand = 0.0
+    }
+    let cards: Vec<board.Card> = [board.Card { id, label: APPS[id].0.clone() } for id in g.apps]
+    let layout = board.Layout { columns: .Count(4), gap: .Some(6.0), row: .Fixed(96.0), stretch: false }
+    let round = v.style(ui.Style { clip_children: true, corners: e.corners(28.0), radius: 28.0, pad: ui.Insets.zero() })
+    v.stack("wall", ui.Box { h: .Fixed(360.0), style: round }) { mut v =>
+        let wide = v.room(ui.Size { w: v.width() - 32.0, h: 0.0 }).w
+        vein.picture(mut v, e, "paper", "asset:hills.jpg", "Hills", wide, 360.0, vein.PictureSpec { radius: .Some(28.0) })
+        v.rect("dim", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0b1030, 0.28)), pad: ui.Insets.zero() }) })
+        v.col("icons", ui.Box { h: .Fill, pad: ui.Insets.xy(4.0, 20.0) }) { mut v =>
+            board.bare.grid(mut v, home, "home", board.Grid { cards, arranging: g.arranging, tray, bare: true, layout }, { x => .Grids(.Home(x)) }) { mut v, at => app_icon(mut v, home, at) }
+        }
+    }
+}
+
+priv fn app_icon(mut v: ui.View<Msg>, e: vein.Env, at: board.CardAt) {
+    let (name, sign, color) = APPS[at.id]
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    match at.part {
+        .Card => v.col("app", ui.Box { h: .Fixed(96.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.stack("icon", ui.Box.fixed(60.0, 60.0)) { mut v =>
+                // A shadow that comes as the icon comes into the hand.
+                let lifted = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(color, 1.0)), corners: .Capsule, shadow_blur: 22.0, shadow_dy: 10.0, shadow_alpha: 0.45, pad: ui.Insets.zero() })
+                v.rect("cast", ui.Box { h: .Fill, style: lifted })
+                v.follow_last(at.lift, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+                v.rect("face", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(color, 1.0)), border_w: 1.0, border: .Some(white.with_alpha(0.22)), corners: .Capsule, pad: ui.Insets.zero() }) })
+                v.col("sign", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.system_symbol("s", sign, 34.0, 27.0, ui.FACE_BOLD, .Color { color: white })
+                    v.decorative()
+                }
+            }
+            v.text("name", name, v.style(ui.Style { font: e.font(.Caption), color: .Some(white), pad: ui.Insets.zero() }))
+        }
+        // Where the icon in the hand would land.
+        .Place => v.col("place", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.rect("there", ui.Box { w: .Fixed(60.0), h: .Fixed(60.0), style: v.style(ui.Style { bg: .Some(white.with_alpha(0.2)), corners: .Capsule, pad: ui.Insets.zero() }) })
+        }
+        .Remove => v.col("key", ui.Box { h: .Fill, align: if at.mirrored { .Start } else { .End }, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+            v.stack("chip", ui.Box.fixed(22.0, 22.0)) { mut v =>
+                v.rect("face", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xe5e5ea, 0.96)), corners: .Capsule, pad: ui.Insets.zero() }) })
+                v.col("sign", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.system_symbol("s", "minus", 16.0, 12.0, ui.FACE_BOLD, .Color { color: ui.Color.from_rgb(0x1c1c1e, 1.0) })
+                    v.decorative()
+                }
+            }
+        }
+        _ => ()
+    }
+}
+
+/// A tile's name, its figure, its color and a week of numbers from 0 to 1.
+priv fn tile_of(id: u64) -> (str, str, u32, [f32; 7]) {
+    match id {
+        0 => ("Revenue", "$48.2k", 0x0a84ff, [0.35, 0.5, 0.42, 0.66, 0.58, 0.8, 1.0])
+        1 => ("Orders", "318", 0x30d158, [0.6, 0.4, 0.7, 0.5, 0.8, 0.7, 0.9])
+        2 => ("Refunds", "4", 0xff453a, [0.2, 0.5, 0.3, 0.1, 0.4, 0.2, 0.15])
+        3 => ("Visitors", "12,904", 0xbf5af2, [0.4, 0.55, 0.5, 0.7, 0.9, 0.6, 0.75])
+        4 => ("Basket", "$36", 0xff9f0a, [0.5, 0.52, 0.6, 0.55, 0.62, 0.7, 0.68])
+        5 => ("Stock", "87%", 0x40c8e0, [0.9, 0.88, 0.86, 0.9, 0.87, 0.85, 0.87])
+        _ => ("Open", "12", 0x8e8e93, [0.7, 0.5, 0.6, 0.4, 0.3, 0.35, 0.25])
+    }
+}
+
+/// A dense dashboard: the same grid, four columns of square cells, tiles of one, two and four of them.
+priv fn App.dashboard(s: App, mut v: ui.View<Msg>, e: vein.Env, tray: ui.Id) {
+    let g = s.grids
+    let dense = e.with { t =>
+        t.shape.card = 16.0
+        t.space.group = 10.0
+        t.feel.stand = 3.0
+    }
+    let cards: Vec<board.Card> = []
+    for id in g.tiles {
+        let size = g.sizes[id]
+        cards.push(board.Card { id, label: tile_of(id).0.clone(), resizes: true, grows: .Some(size < 2), across: if size == 0 { 1u64 } else { 2u64 }, down: if size == 2 { 2u64 } else { 1u64 } })
+    }
+    let layout = board.Layout { columns: .Count(4), gap: .Some(8.0), row: .Square, stretch: false }
+    board.grid(mut v, dense, "dash", board.Grid { cards, arranging: g.arranging, tray, layout }, { x => .Grids(.Dash(x)) }) { mut v, at => tile(mut v, dense, at, g.sizes[at.id]) }
+}
+
+priv fn tile(mut v: ui.View<Msg>, e: vein.Env, at: board.CardAt, size: u64) {
+    let (name, figure, color, week) = tile_of(at.id)
+    let ink = ui.Color.from_rgb(color, 1.0)
+    v.col("tile", ui.Box { h: .Fixed(at.h), justify: .SpaceBetween }) { mut v =>
+        v.col("words", ui.Box { gap: 1.0 }) { mut v =>
+            vein.text(mut v, e, "name", name, .Caption, .Secondary)
+            vein.text(mut v, e, "figure", figure, if size == 2 { .Title } else { .Headline }, .Primary)
+        }
+        let tall = if size == 2 { std.num.max<f32>(at.h - 64.0, 20.0) } else { std.num.max<f32>(at.h - 44.0, 8.0) * 0.6 }
+        v.row("week", ui.Box { h: .Fixed(tall), gap: if size == 0 { 2.0 } else { 4.0 }, align: .End }) { mut v =>
+            for k in 0..7u64 {
+                let st = v.style(ui.Style { bg: .Some(if k == 6 { ink } else { ink.with_alpha(0.35) }), corners: e.corners(3.0), radius: 3.0, pad: ui.Insets.zero() })
+                v.col_ix(k, ui.Box { w: .Fill, h: .Fixed(std.num.max<f32>(tall * week[k], 3.0)), style: st }) { mut _v => () }
+            }
+        }
+    }
+}
+
+/// The same grid with no look at all: only boxes.
+priv fn App.plain_boxes(s: App, mut v: ui.View<Msg>, e: vein.Env, tray: ui.Id) {
+    let g = s.grids
+    let cards: Vec<board.Card> = [board.Card { id, wide: id == 0 } for id in g.boxes]
+    let layout = board.Layout { columns: .Count(3), row: .Fixed(72.0) }
+    let plain = e.with { t => t.shape.card = 0.0 }
+    board.bare.grid(mut v, plain, "boxes", board.Grid { cards, arranging: g.arranging, tray, bare: true, layout }, { x => .Grids(.Boxes(x)) }) { mut v, at =>
+        let line = e.color(.Secondary)
+        match at.part {
+            .Card => {
+                let st = v.style(ui.Style { border_w: 1.0, border: .Some(line), bg: .Some(e.card(v)), pad: ui.Insets.zero() })
+                v.col("box", ui.Box { h: .Fixed(at.h), align: .Center, justify: .Center, style: st }) { mut v => vein.text(mut v, e, "n", "${at.id + 1}", .Body, .Primary) }
+            }
+            .Place => v.rect("there", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(line.with_alpha(0.2)), pad: ui.Insets.zero() }) })
+            .Remove => v.col("x", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => vein.text(mut v, e, "x", "✕", .Body, .Primary) }
+            _ => ()
+        }
+    }
+}
+
+priv const THINGS: [(str, u32); 5] = [("Apple", 0xff453a), ("Pear", 0x30d158), ("Plum", 0xbf5af2), ("Lemon", 0xffcc00), ("Fig", 0x8e6e53)]
+priv const SIDEWAYS: [ui.Stop; 2] = [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: 1.0 }]
+priv const UPRIGHT: [ui.Stop; 2] = [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, y: 1.0 }]
+
+/// Two shelves of the app's own, and things carried between them: no grid and no list, only public calls and the
+/// theme's feel. The finger costs no `draw`: the painter follows `x` and `y`.
+priv fn App.shelves(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let feel = e.theme.feel
+    let comes_down = if feel.drop is .Some(d) { vein.spring(d.duration, d.bounce) } else { e.theme.motion.lift }
+    let held = v.slide("held", -1.0)
+    let hx = v.slide("hx", 0.0)
+    let hy = v.slide("hy", 0.0)
+    v.stack("shelves", ui.Box { h: .Fixed(232.0) }) { mut v =>
+        let me = v.where_is(v.scope_id(), ui.Rect.zero(), held.x >= 0.0)
+        for k in 0..2u64 {
+            let ground = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.field)), corners: e.corners(18.0), radius: 18.0, pad: ui.Insets.zero() })
+            v.col_ix(k, ui.Box { h: .Fixed(108.0), style: ground }) { mut v => v.shift(0.0, k.to_f32() * 124.0) }
+        }
+        let on: [u64; 2] = [0u64, 0u64]
+        for i in 0..5u64 {
+            let shelf = s.grids.shelf[i]
+            let (tx, ty) = (12.0 + on[shelf].to_f32() * 68.0, 24.0 + shelf.to_f32() * 124.0)
+            on[shelf] += 1
+            let mine = held.x == i.to_f32()
+            let x = v.live("x.$i", tx, comes_down, tx)
+            let y = v.live("y.$i", ty, comes_down, ty)
+            let up = v.live("up.$i", if mine { 1.0 } else { 0.0 }, e.theme.motion.lift, 0.0)
+            v.col_ix(2u64 + i, ui.Box.fixed(60.0, 60.0)) { mut v =>
+                if v.pan(.Lift, .Some(hx), .Some(hy)) is .Some(ev) {
+                    if ev.kind is .Start && held.x < 0.0 {
+                        v.slide_set(held, i.to_f32())
+                        v.slide_hold(hx, v.slide_now(x).x, 0.0)
+                        v.slide_hold(hy, v.slide_now(y).x, 0.0)
+                        if feel.haptics { v.feel(.Knock) }
+                    } else if held.x == i.to_f32() && (ev.kind is .End | .Cancel) {
+                        let over: u64 = if ev.kind is .End && ev.y - me.y > 116.0 { 1 } else if ev.kind is .End { 0 } else { shelf }
+                        v.slide_set(held, -1.0)
+                        v.slide_hold(x, v.slide_now(hx).x, ev.vx)
+                        v.slide_hold(y, v.slide_now(hy).x, ev.vy)
+                        v.slide_to(x, tx, comes_down)
+                        v.slide_to(y, ty, comes_down)
+                        if over != shelf { v.answer(.Grids(.Put(i, over))) }
+                    }
+                }
+                v.follow(if mine { hx } else { x }, SIDEWAYS)
+                v.follow(if mine { hy } else { y }, UPRIGHT)
+                let (thing, color) = THINGS[i]
+                let chip = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(color, 1.0)), corners: .Capsule, overlay: mine || up.x > 0.01, shadow_blur: 12.0, shadow_dy: 5.0, shadow_alpha: 0.25, pad: ui.Insets.zero() })
+                v.col("thing", ui.Box { w: .Fixed(60.0), h: .Fixed(60.0), align: .Center, justify: .Center, style: chip }) { mut v =>
+                    v.follow(up, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: feel.lift ?? 1.12 }])
+                    v.text("name", thing, v.style(ui.Style { font: e.font(.Caption), color: .Some(ui.Color.from_rgb(0xffffff, 1.0)), pad: ui.Insets.zero() }))
+                }
+            }
+        }
+    }
+}

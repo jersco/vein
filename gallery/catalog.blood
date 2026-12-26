@@ -1,0 +1,282 @@
+/// The Components window: a page for each family of parts, found by search. Every part stands on a stage as wide as you
+/// drag it, in its states, with the line that makes it and a key that copies the line.
+namespace gallery
+
+pub enum CatalogMsg {
+    Side(vein.SidebarTap), Find(str), Close, Width(f32), Large(bool), Off(bool), Copy(str, str)
+    /// A part was used: `last` says how.
+    Did(str), Open(Option<u64>), Fold(bool), Replying(bool), Dismiss(u64), Restore
+    Combo(vein.ComboTap), Toasts(vein.ToastTap), Remove, Page(u64), Path(vein.CrumbTap)
+    SaveMenu(vein.SplitButtonTap), Divide(vein.PaneTap), Shelve(vein.PaneTap), Files(vein.TreeEdit)
+    Starts(vein.TimeTap), Weeks(vein.RangeTap), Code(str), Slide(u64), Plan(board.Tap), Ink(vein.ColorTap), Drop(vein.DropTap), Mention(str)
+    Tiled(u64, vein.TileEvent), Look(Option<u64>), Note(str), NoteKept, NoteCleared, Listen(bool)
+}
+
+pub struct Catalog {
+    pub side: vein.Sidebar = vein.Sidebar {}
+    pub find: str = ""
+    /// How wide the stages are in points, 0 for all the room there is.
+    pub wide: f32 = 0.0
+    /// Text 1.35 times as large.
+    pub large: bool = false
+    /// Every control switched off.
+    pub off: bool = false
+    pub copied: vein.Copied = vein.Copied {}
+    pub open: Option<u64> = .Some(0)
+    pub fold: bool = false
+    pub replying: bool = false
+    /// The callouts that were taken away, a bit each.
+    pub gone: u64 = 0
+    pub last: str = ""
+    pub combo: vein.Combobox = vein.Combobox {}
+    pub toasts: vein.Toasts = vein.Toasts {}
+    /// How many things were removed on the Toasts stage, so each has its own number.
+    pub removed: u64 = 0
+    pub page: u64 = 4
+    /// How many names the breadcrumb shows.
+    pub depth: u64 = 4
+    pub path: vein.Breadcrumb = vein.Breadcrumb {}
+    pub save: vein.SplitButton = vein.SplitButton {}
+    pub divide: vein.Panes = vein.Panes {}
+    pub shelve: vein.Panes = vein.Panes {}
+    pub files: vein.Tree = first_tree()
+    pub lines: Vec<vein.TreeItem> = project()
+    /// Minutes after midnight.
+    pub starts: i64 = 870
+    pub time: vein.TimeField = vein.TimeField {}
+    pub weeks: vein.DateRange = vein.DateRange {}
+    pub code: str = ""
+    pub ink: vein.ColorPanel = vein.ColorPanel { rgb: 0x3b82f6 }
+    /// What the drop area was last given.
+    pub dropped: str = ""
+    pub mention: str = ""
+    /// The pictures on the tile stage, the one that shows full screen, and whether the failed one goes up again.
+    pub pictures: Vec<u64> = [0, 1, 2]
+    pub looking: Option<u64> = .None
+    pub note: str = ""
+    pub kept: str = ""
+    pub listening: bool = false
+    pub retried: bool = false
+    pub slide: u64 = 0
+    pub columns: Vec<board.Column> = first_board()
+    pub plan: board.Board = board.Board {}
+}
+
+priv const FAMILIES: [(str, str); 6] = [("Cards", "square.grid.2x2"), ("Folding", "list.bullet"), ("Messages", "info.circle"), ("Facts", "doc.text"), ("Choosing", "magnifyingglass"), ("Places", "map")]
+
+/// Every part: its name, its family, and other words it is found by.
+const PARTS: [(str, u64, str); 28] = [
+    ("Card", 0, "panel ground box head foot actions link"), ("Stat tile", 0, "number metric kpi change trend grid tiles dashboard")
+    ("Accordion", 1, "fold disclosure expand collapse faq"), ("Row that opens", 1, "fold expand collapse advanced"), ("Unfold", 1, "open reveal reply read more block")
+    ("Callout", 2, "banner alert inline warning error note notice"), ("Empty state", 2, "content unavailable nothing blank no results")
+    ("Description list", 3, "details facts names values key value properties")
+    ("Toasts", 2, "queue undo snackbar notification message"), ("Skeletons", 2, "loading placeholder shimmer row card")
+    ("Avatar group", 3, "people faces stack team members"), ("Combobox", 4, "autocomplete suggest search pick list dropdown type ahead")
+    ("Breadcrumb", 5, "path trail up back hierarchy"), ("Pagination", 5, "pages previous next numbers")
+    ("Split button", 4, "menu dropdown more choices action"), ("Panes", 5, "resizable split divider drag columns")
+    ("Tree", 5, "folders files outline hierarchy finder nested")
+    ("Time field", 4, "time picker clock hour minute wheel"), ("Date range", 4, "calendar days span from to last week month period")
+    ("Code field", 4, "one time code otp verification digits sms"), ("Color picker", 4, "colour hue saturation hex opacity swatch"), ("Carousel", 5, "pager slides swipe dots gallery peek")
+    ("Board", 5, "kanban columns cards drag move planner"), ("Drop area", 4, "files upload attach drag and drop picker"), ("Mention field", 4, "at sign names people tag autocomplete suggest")
+    ("Tile and viewer", 3, "attachments photos pictures thumbnails upload progress retry lightbox full screen zoom")
+    ("Writing box", 4, "composer input bar message comment note reply chat field keys hold to talk")
+    ("Spoken action", 0, "screen reader voiceover accessibility action gesture hold like")
+]
+
+pub fn Catalog.on(mut s: Catalog, m: CatalogMsg, pressed: ui.Rect, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Side(t) => { s.side.follow(t); if t is .Chosen(_) { s.find = "" } }
+        .Find(x) => s.find = x.clone()
+        .Close => {}
+        .Width(w) => s.wide = w
+        .Large(on) => s.large = on
+        .Off(on) => s.off = on
+        .Copy(key, code) => { clipboard.copy(mut cmds, code); s.copied.mark(key) }
+        .Did(x) => s.last = x.clone()
+        .Open(i) => s.open = i
+        .Fold(on) => s.fold = on
+        .Replying(on) => s.replying = on
+        .Dismiss(i) => s.gone |= 1u64 << i
+        .Restore => { s.gone = 0; s.pictures = [0, 1, 2]; s.retried = false }
+        .Combo(t) => s.combo.follow(t)
+        .Toasts(t) => if s.toasts.follow(t) is .Some(n) { s.last = "Put back note $n" }
+        .Remove => { s.removed += 1; s.last = ""; s.toasts.add(vein.Notice { words: "Note ${s.removed} deleted", symbol: "trash", undo: .Some(s.removed) }) }
+        .Page(i) => s.page = i
+        .Path(t) => if s.path.follow(t, pressed) is .Some(i) { s.depth = if i + 1 == s.depth { 4 } else { i + 1 } }
+        .SaveMenu(t) => if s.save.follow(t, pressed) is .Some(i) { s.last = if i == 0 { "Saved under a new name" } else { "Saved a copy" } }
+        .Divide(t) => s.divide.follow(t)
+        .Shelve(t) => s.shelve.follow(t)
+        .Files(t) => if s.files.edit(t, mut s.lines) is .Some(news) { if news is .Open(id) { s.last = "Opened file $id" } }
+        .Starts(t) => if s.time.follow(t) is .Some(m) { s.starts = m }
+        .Weeks(t) => { let _ = s.weeks.follow(t) }
+        .Code(x) => s.code = x.clone()
+        .Ink(t) => s.ink.follow(t)
+        .Drop(t) => s.dropped = if t is .Got(d) { std.text.join(d.files, ", ") } else { "An app asks files.pick here." }
+        .Mention(x) => s.mention = x.clone()
+        .Tiled(n, x) => match x {
+            .Open => for i in 0..s.pictures.len() { if s.pictures[i] == n { s.looking = .Some(i) } }
+            .Remove => s.pictures.retain { p => p != n }
+            .Retry => s.retried = true
+        }
+        .Look(at) => s.looking = at
+        .Note(x) => s.note = x.clone()
+        .NoteKept => { s.kept = s.note.trim(); s.note = "" }
+        .NoteCleared => s.note = ""
+        .Listen(on) => s.listening = on
+        .Slide(i) => s.slide = i
+        .Plan(t) => if s.plan.follow(t, mut s.columns) is .Some(id) { s.last = "Opened card $id" }
+    }
+}
+
+pub fn App.catalog_window(s: App, mut v: ui.View<Msg>) {
+    let c = s.catalog
+    let e = s.system.env(s.style.theme())
+    if c.large { e.look.text_scale = 1.35 }
+    let places = [vein.SidebarItem { words: words.clone(), symbol: symbol.clone() } for (words, symbol) in FAMILIES]
+    let spec = vein.SidebarSpec { width: 200.0, footer: true, button_symbol: "lucide:panel-left" }
+    let narrow = spec.drawer(e, v.width())
+    vein.sidebar_view(mut v, e, "components", places, c.side, spec, { t => .Components(.Side(t)) }) { mut v, move part =>
+        match part {
+            .Top => vein.find_field(mut v, e, "find", "Search parts", c.find, 0, { move x => .Components(.Find(move x)) }, "")
+            .Foot => vein.button(mut v, e, "close", "Back to the Gallery", .Components(.Close), vein.ButtonSpec { size: .Small })
+            .Actions => if narrow { vein.icon_button(mut v, e, "leave", "Back to the Gallery", "xmark", .Components(.Close)) }
+            .Page(i) => catalog_page(mut v, e, c, i, narrow)
+            _ => {}
+        }
+    }
+}
+
+/// The parts of family `i`, or what the search finds in all of them.
+priv fn catalog_page(mut v: ui.View<Msg>, e: vein.Env, c: Catalog, i: u64, narrow: bool) {
+    let side = e.theme.space.margin
+    let st = v.style(ui.Style { pad: ui.Insets { left: side, top: 8.0, right: side, bottom: side + e.look.safe.bottom } })
+    v.scroll("page ${i}", ui.Box { w: .Fill, h: .Fill, style: st }) { mut v =>
+        // A width of its own, not a largest one: a column that fills and is capped stays at the start.
+        let measure = std.num.min<f32>(960.0, v.room(ui.Size { w: v.width(), h: 0.0 }).w - side * 2.0)
+        v.col("across", ui.Box { align: .Center }) { mut v => v.col("measure", ui.Box { w: .Fixed(measure), gap: 24.0 }) { mut v =>
+        // A drawer's search is out of sight, so a narrow window has one on the page too.
+        if narrow { vein.search_field(mut v, e, "search", "Search parts", c.find, { move x => .Components(.Find(move x)) }) }
+        stage_controls(mut v, e, c)
+        let shown = [name.clone() for (name, family, more) in PARTS if if c.find == "" { family == i } else { vein.found("${name} ${more}", c.find) }]
+        if shown.len() == 0 { vein.content_unavailable(mut v, e, "none", "No component found", "magnifyingglass", "Try another word.") }
+        for name in shown { stage(mut v, e, c, name) }
+    } } }
+}
+
+/// How wide the stages are, how large the words and whether the controls are off.
+priv fn stage_controls(mut v: ui.View<Msg>, e: vein.Env, c: Catalog) {
+    let at: u64 = if c.wide == 320.0 { 0 } else if c.wide == 402.0 { 1 } else if c.wide == 0.0 { 2 } else { 3 }
+    v.col("controls", ui.Box { gap: 8.0 }) { mut v =>
+        v.row("widths", ui.Box { w: .Fill, max_w: 420.0 }) { mut v =>
+            vein.picker(mut v, e, "width", ["320", "402", "Full"], at, { i => .Components(.Width(if i == 0 { 320.0 } else if i == 1 { 402.0 } else { 0.0 })) })
+        }
+        v.row("switches", ui.Box { gap: 8.0, full: .Wrap }) { mut v =>
+            vein.chip(mut v, e, "large", "Large text", c.large, .Components(.Large(!c.large)))
+            vein.chip(mut v, e, "off", "Switched off", c.off, .Components(.Off(!c.off)))
+        }
+    }
+}
+
+priv fn about(name: str) -> (str, str) {
+    match name {
+        "Card" => ("Things that belong together, with a head and a foot if you like. One can be a button.", "vein.card(mut v, e, \"plan\", vein.CardSpec { title: \"This week\" }) { mut v => ... }")
+        "Spoken action" => ("What a gesture does, offered to a screen reader by name.", "v.spoken_action(\"Like\", .Like)")
+        "Stat tile" => ("One number and how it changed, in as many columns as fit.", "vein.stat(mut v, e, \"steps\", vein.Stat { name: \"Steps\", value: \"8,240\" }) { mut v, wide => ... }")
+        "Accordion" => ("Heads in one card, one open at a time.", "vein.accordion(mut v, e, \"faq\", folds, s.open, { i => .Open(i) }) { mut v, i => ... }")
+        "Row that opens" => ("One head that opens what is under it.", "vein.row(mut v, e, \"more\", vein.Row { title: \"Advanced\", tap: .Some(.Fold), ends: .Open(s.open) }), then vein.unfold")
+        "Unfold" => ("What opens out from under anything, here a reply under a message.", "vein.unfold(mut v, e, \"reply\", s.replying) { mut v => ... }")
+        "Callout" => ("Something to know, where it matters.", "vein.callout(mut v, e, \"trial\", \"Your trial ends on Friday.\", vein.CalloutSpec { kind: .Warning }) { mut _v => () }")
+        "Empty state" => ("What to say where there is nothing yet, and what to do about it.", "vein.content_unavailable_with(mut v, e, \"none\", \"No runs yet\", \"figure.run\", \"\") { mut v => ... }")
+        "Toasts" => ("Short messages that wait their turn, with a way to take back what was done.", "vein.toasts(mut v, e, \"toasts\", s.toasts, { move t => .Toasts(t) })")
+        "Skeletons" => ("The shape of what is on its way.", "vein.skeleton_row(mut v, e, \"coming\")")
+        "Avatar group" => ("Who is here, in little room.", "vein.avatar_group(mut v, e, \"team\", [vein.Member { name: \"Ann Lee\" }, vein.Member { name: \"Bo Cruz\" }])")
+        "Combobox" => ("A field that suggests as you type, and takes your own words too.", "vein.combobox(mut v, e, \"city\", spec, s.city, cities, { move t => .City(t) })")
+        "Breadcrumb" => ("The way down to where you are, and back up it.", "vein.breadcrumb(mut v, e, \"path\", names, s.path, { move t => .Path(t) })")
+        "Pagination" => ("Which page you are on, and the others.", "vein.pagination(mut v, e, \"pages\", s.page, 20, { i => .Page(i) })")
+        "Split button" => ("The usual way, and the others one press further.", "vein.split_button(mut v, e, \"save\", \"Save\", .Save, s.save, others, { move t => .SaveMenu(t) }, vein.ButtonSpec { style: .Prominent })")
+        "Panes" => ("Two things side by side or one above the other, and a divider a person moves.", "vein.panes(mut v, e, \"editor\", vein.PanesSpec {}, s.panes, { t => .Panes(t) }, files, text)")
+        "Tree" => ("Folders that open and close. Hold a line to carry it, or let go to rename it.", "vein.editable_tree(mut v, e, \"files\", s.items, s.files, { move t => .Files(t) })")
+        "Time field" => ("A wheel under a finger, a field to type in with a mouse.", "vein.time_field(mut v, e, \"starts\", \"Starts\", s.minutes, s.starts, { move t => .Starts(t) })")
+        "Date range" => ("A first day and a last one, or a ready-made run.", "vein.date_range(mut v, e, \"weeks\", s.weeks, { t => .Weeks(t) }, vein.RangeSpec { spans: true })")
+        "Color picker" => ("Any color: shades, hue, opacity, its code and ready-made ones.", "vein.color_panel(mut v, e, \"ink\", s.ink, { move t => .Ink(t) }, vein.ColorSpec { opacity: true })")
+        "Drop area" => ("Where files are let go, or chosen with a press.", "vein.drop_area(mut v, e, \"photos\", { move t => .Photos(t) }, vein.DropSpec { kinds: [\"public.image\"] })")
+        "Tile and viewer" => ("A tile for one thing with a state, and anything full screen with a pinch and a pull to leave.", "vein.state_tile(mut v, e, \"photo\", vein.StateTile { words: \"Photo\", state: s.state, removable: true }, { x => .Tile(x) }) { mut v, side => picture(side) }")
+        "Writing box" => ("A box to write in with places above and at both ends, and keys that can be held.", "chat.entry_box(mut v, e, \"note\", chat.EntryBox { words: s.note }, { move w => .Note(move w) }, above, before, middle, after)")
+        "Mention field" => ("Type @ and a few letters to name someone, in words that stay plain.", "chat.mention_field(mut v, e, \"note\", chat.MentionField { words: s.note.clone(), names }, { move w => .Note(move w) })")
+        "Code field" => ("The code from a message, filled at once.", "vein.code_field(mut v, e, \"code\", s.code, { move x => .Code(x) })")
+        "Carousel" => ("Pages that slide and settle, the next one peeking in.", "vein.pager(mut v, e, \"tips\", 4, s.page, vein.Pages { peek: 24.0 }, { i => .Page(i) }) { mut v, i => ... }")
+        "Board" => ("Cards in columns, carried from one to the next.", "board.columns(mut v, e, \"plan\", s.columns, s.plan, { t => .Plan(t) }, { id => title(id) }, { mut v, e, id => ... })")
+        _ => ("Names with their values, side by side where there is room.", "vein.description_list(mut v, e, \"order\", [vein.Entry { name: \"Order\", value: \"#4821\" }])")
+    }
+}
+
+/// One part: its name with a key that copies its line, what it is for, the line that makes it, and the part itself on
+/// a stage.
+priv fn stage(mut v: ui.View<Msg>, e: vein.Env, c: Catalog, name: str) {
+    let (words, code) = about(name)
+    v.col(name, ui.Box { gap: 8.0 }) { mut v =>
+        v.col("head", ui.Box { gap: 2.0 }) { mut v =>
+            v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.text_box("name", name, .Fill, .Hug, v.style(ui.Style { font: e.font(.Title3), color: .Some(e.color(.Primary)) }))
+                vein.copy_button(mut v, e, "copy", "Copy the code of ${name}", c.copied.at(name), .Components(.Copy(name.clone(), code.clone())))
+            }
+            v.text_box("about", words, .Fill, .Hug, v.style(ui.Style { font: e.font(.Subheadline), color: .Some(e.color(.Secondary)) }))
+        }
+        code_box(mut v, e, code)
+        stage_frame(mut v, e, c) { mut v => specimens(mut v, e, c, name) }
+    }
+}
+
+/// The code in a field of its own, on one line.
+priv fn code_box(mut v: ui.View<Msg>, e: vein.Env, code: str) {
+    let r = e.theme.shape.inner
+    let back = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.field)), corners: .Rounded, radius: r, pad: ui.Insets.zero() })
+    v.col("code", ui.Box { style: back, pad: ui.Insets.all(12.0) }) { mut v =>
+        let room = v.room(ui.Size { w: v.width() - 56.0, h: 0.0 }).w - 24.0
+        let face = e.type_of(.Mono, e.pt(e.theme.text.footnote), ui.FACE_REGULAR, .Left)
+        let font = v.style(ui.Style { font: face, color: .Some(e.color(.Secondary)) })
+        // One line, which a finger slides when it is wider than the box.
+        let wide = v.measure_text(code, face)
+        if wide <= room {
+            v.text_box("line", code, .Fill, .Hug, font)
+        } else {
+            // The fade is to the colour the box is seen in: the field's is see-through, and would double.
+            let field = e.of(e.theme.colors.field)
+            let shown = ui.Color.over_srgb(e.of(e.theme.colors.background), field.with_alpha(1.0), field.a)
+            vein.side_scroll(mut v, e, "scroll", wide + 8.0, e.pt(e.theme.text.footnote) * 1.6, { mut v => v.text("line", code, font) }, room, 8.0, 0.0, .None, .Some(shown))
+        }
+    }
+}
+
+/// An outline as wide as the stages are set to, with a grip at its end that a finger, a mouse or the arrow keys drag.
+priv fn stage_frame(mut v: ui.View<Msg>, e: vein.Env, c: Catalog, body: |mut ui.View<Msg>| -> ()) {
+    let narrowest: f32 = 240.0
+    v.col("stage", ui.Box {}) { mut v =>
+        let room = v.room(ui.Size { w: v.width() - e.theme.space.margin * 2.0, h: 0.0 }).w
+        // The grip is a finger wide. A screen with next to nothing to give does without it.
+        let grip_w: f32 = if room >= narrowest + 100.0 { 44.0 } else { 0.0 }
+        let most = std.num.max<f32>(room - grip_w, narrowest)
+        let wide = if c.wide > 0.0 { std.num.min<f32>(c.wide, most) } else { most }
+        v.row("frame", ui.Box {}) { mut v =>
+            let edge = v.style(ui.Style { border_w: 1.0, border: .Some(e.of(e.theme.colors.line)), corners: .Rounded, radius: e.theme.shape.card + 4.0, pad: ui.Insets.zero() })
+            v.col("body", ui.Box { w: .Fixed(wide), gap: 12.0, style: edge, pad: ui.Insets.xy(0.0, 12.0) }) { mut v => body(mut v) }
+            if grip_w > 0.0 {
+                v.stack("grip", ui.Box { w: .Fixed(grip_w), h: .Fill }) { mut v =>
+                    let from = v.slide("from", 0.0)
+                    let clear = ui.Color.clear()
+                    let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.zero() })
+                    v.button_box("press", "Width of the stage, ${wide.to_u64()} points", .Fill, .Fill, st, .Components(.Width(0.0)))
+                    v.adjusts(.Components(.Width(std.num.max<f32>(wide - 20.0, narrowest))), .Components(.Width(std.num.min<f32>(wide + 20.0, most))))
+                    v.row("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.rect("bar", ui.Box { w: .Fixed(4.0), h: .Fixed(40.0), style: v.style(ui.Style { bg: .Some(e.color(.Tertiary)), corners: .Capsule, radius: 2.0, pad: ui.Insets.zero() }) })
+                    }
+                    if v.pan(.Sideways) is .Some(ev) {
+                        let base = if ev.kind is .Start { wide } else { from.x }
+                        v.slide_set(from, base)
+                        v.answer(.Components(.Width(std.num.min<f32>(std.num.max<f32>(base + ev.dx, narrowest), most))))
+                    }
+                }
+            }
+        }
+    }
+}

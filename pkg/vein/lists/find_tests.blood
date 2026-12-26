@@ -1,0 +1,84 @@
+namespace vein.lists.find_tests
+
+test "a found row is shaded once for each jump" {
+    let phase = vein.flash_step(.Dark, 0, 0.0)
+    assert phase == vein.Flash.Dark
+    phase = vein.flash_step(phase, 1, 0.0)
+    assert phase == vein.Flash.Lit(1)
+    phase = vein.flash_step(phase, 1, 1.0)
+    assert phase == vein.Flash.Lit(1)
+    phase = vein.flash_step(phase, 1, 1.5)
+    assert phase == vein.Flash.Done(1)
+    // Drawn again long after, it stays as it is.
+    phase = vein.flash_step(phase, 1, 0.0)
+    assert phase == vein.Flash.Done(1)
+    phase = vein.flash_step(phase, 2, 0.0)
+    assert phase == vein.Flash.Lit(2)
+}
+
+test "a jump to another row while one is shaded starts over, and clearing it is dark" {
+    assert vein.flash_step(.Lit(1), 2, 1.0) == vein.Flash.Lit(2)
+    assert vein.flash_step(.Done(2), 0, 0.0) == vein.Flash.Dark
+}
+
+test "a search finds every word, whatever its case" {
+    assert vein.found("Sound effects", "sound")
+    assert vein.found("Sound effects", "EFF sou")
+    assert !vein.found("Sound effects", "sound mute")
+    assert !vein.found("Sound effects", "")
+}
+
+test "a jump remembers its row, clears the words and shades it again each time" {
+    let f = vein.Find { words: "so" }
+    f.jump("sound")
+    assert f.words == "" && f.flash("sound") == 1 && f.flash("mute") == 0
+    f.jump("sound")
+    assert f.flash("sound") == 2
+}
+
+struct Side { system: vein.System = vein.System {}, side: vein.Sidebar = vein.Sidebar {} }
+
+enum Msg { Find(str) }
+
+impl ui.App<Msg> for Side {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        let spec = vein.SidebarSpec { width: 200.0 }
+        vein.sidebar_view(mut v, e, "places", [vein.SidebarItem { words: "General" }], s.side, spec, { _t => .Find("") }) { mut v, move part =>
+            if part is .Top { vein.find_field(mut v, e, "find", "Search settings", "", 0, { move x => .Find(move x) }, "") }
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "find field: in a narrow side at twice the text the hint is set smaller, not cut short" {
+    let p = testing.phone_of<Msg>(1024, 768)
+    p.text_size(2.0)
+    let app = Side { system: p.system }
+    p.show(mut app)
+    assert p.settle(mut app)
+    for x in p.problems(mut app) { assert p.check(x.kind != "cut off", "${x.words}: ${x.why}") }
+}
+
+struct Looking { system: vein.System = vein.System {} }
+
+impl ui.App<Msg> for Looking {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { h: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
+            vein.search_field(mut v, e, "search", "Search fruit", "", { move x => .Find(move x) }, .Some(vein.FieldButton { symbol: "barcode.viewfinder", words: "Scan a barcode", msg: .Find("") }))
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "search field: on a narrow phone at twice the text the hint beside a button is set smaller, not cut short" {
+    let p = testing.phone_of<Msg>(320, 568)
+    p.text_size(2.0)
+    let app = Looking { system: p.system }
+    p.show(mut app)
+    assert p.settle(mut app)
+    for x in p.problems(mut app) { assert p.check(x.kind != "cut off", "${x.words}: ${x.why}") }
+}

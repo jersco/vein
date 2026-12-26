@@ -1,0 +1,86 @@
+/// What a list keeps still when its rows change above the screen or move about.
+namespace testing.anchor_tests
+
+priv enum Msg { Row(vein.ListEvent) }
+
+/// `uneven` gives no two neighbours the same height.
+priv struct App { system: vein.System = vein.System {}, ids: Vec<u64> = [], uneven: bool = false }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.scroll("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            vein.list(mut v, e, "items", vein.ListSpec { count: s.ids.len() }, { i => s.ids[i] }, { x => .Row(x) }) { mut v, r =>
+                if r.part is .Row {
+                    vein.text(mut v, e, "words", "Item ${r.key}", .Body, .Primary)
+                    for i in 0..(if s.uneven { r.key % 3 } else { 0u64 }) { vein.text(mut v, e, "more $i", "and more about it", .Footnote, .Secondary) }
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// A page of a hundred items, scrolled a good way down, and the first item that is wholly on screen.
+priv fn down(mut p: testing.Phone<Msg>) -> (App, u64) {
+    let app = App { system: p.system, ids: [i + 1 for i in 0..100u64] }
+    p.show(mut app)
+    assert p.settle(mut app)
+    p.wheel(mut app, 200.0, 300.0, 1000.0)
+    assert p.settle(mut app)
+    let top: u64 = 0
+    for i in 1..100u64 { if top == 0 && p.sees("Item $i") && p.rect("Item $i").y > 0.0 { top = i } }
+    (app, top)
+}
+
+test "a row moved away from the top of the screen does not take the page with it" {
+    let p = testing.phone<Msg>()
+    let (app, top) = down(mut p)
+    let after = "Item ${top + 3}"
+    let before = p.rect(after).y
+    let ids: Vec<u64> = []
+    for x in app.ids {
+        if x != top { ids.push(x) }
+        if x == top + 8 { ids.push(top) }
+    }
+    app.ids = ids
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.check(std.f32.abs(p.rect(after).y - before) < 1.0, "${after} was at ${before} and is at ${p.rect(after).y}")
+}
+
+test "rows that come above what is looked at do not move it" {
+    let p = testing.phone<Msg>()
+    let (app, top) = down(mut p)
+    let seen = "Item $top"
+    let before = p.rect(seen).y
+    let ids: Vec<u64> = [500u64, 501u64]
+    for x in app.ids { ids.push(x) }
+    app.ids = ids
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.check(std.f32.abs(p.rect(seen).y - before) < 1.0, "${seen} was at ${before} and is at ${p.rect(seen).y}")
+}
+
+test "items made for the first time on the way back up do not push what is on screen" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, ids: [i + 1 for i in 0..400u64], uneven: true }
+    p.show(mut app)
+    assert p.settle(mut app)
+    // Far past anything that has been measured.
+    p.wheel(mut app, 200.0, 300.0, 6000.0)
+    assert p.settle(mut app)
+    for step in 0..30u64 {
+        let at: u64 = 0
+        let y: f32 = 0.0
+        for id in 1..401u64 {
+            if p.find("Item $id") is .Some(f) && f.rect.y > 200.0 && at == 0 { at = id; y = f.rect.y }
+        }
+        assert at > 0
+        p.wheel(mut app, 200.0, 300.0, -90.0)
+        assert p.settle(mut app)
+        let moved = p.rect("Item $at").y - y
+        assert p.check(std.f32.abs(moved - 90.0) < 1.0, "step $step: item $at moved by $moved")
+    }
+}

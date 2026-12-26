@@ -1,0 +1,27 @@
+namespace gallery.sign_in_recipe_tests
+
+test "the recipe asks with a challenge, trades only the code of its own sign-in, and keeps the token" {
+    let p = testing.phone<gallery.sign_in_recipe.Msg>()
+    let app = gallery.sign_in_recipe.App { system: p.system }
+    p.says(mut app, native.Life.Started)
+    assert p.asked("web.return_address", "myapp") == 1u64
+    assert p.answer(mut app, "web.return_address", web.Event.ReturnAddress("myapp://sign-in"))
+    // Not before the phone has given randomness.
+    assert p.tap(mut app, "Sign in") && p.asked("web.sign_in") == 0u64
+    let same = secure.Dice.new([1, 2, 3])
+    let _ = same.secret()
+    let state = same.secret()
+    assert p.answer(mut app, "secure.seed", secure.Event.Seed(secure.Dice.new([1, 2, 3])))
+    assert p.tap(mut app, "Sign in") && p.asked("web.sign_in") == 1u64
+    // An answer to somebody else's sign-in leads nowhere.
+    assert p.answer(mut app, "web.sign_in", web.Event.Back("myapp://sign-in?code=abc&state=other"))
+    assert p.asked("http.send") == 0u64
+    assert p.tap(mut app, "Sign in")
+    let _ = same.secret()
+    let again = same.secret()
+    assert again != state
+    assert p.answer(mut app, "web.sign_in", web.Event.Back("myapp://sign-in?code=a%2Fb&state=$again"))
+    assert p.asked("http.send", "code=a%2Fb&code_verifier=") == 1u64
+    p.says(mut app, http.fake.got(200, "{\"id_token\":\"t.o.k\",\"token_type\":\"bearer\"}"))
+    assert p.sees("Signed in") && p.asked("secure.put") == 1u64
+}

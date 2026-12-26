@@ -1,0 +1,99 @@
+/// The browser as it looks. There is no web view without a phone, so a simple page is painted where one would be, and
+/// the bars are judged against it.
+namespace gallery.browser_shots_tests
+
+pub enum Msg { Browser(webview.BrowserTap) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    browser: webview.Browser = webview.Browser {}
+    /// Whether a page is painted in the page's place.
+    painted: bool = true
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { match msg { .Browser(t) => s.browser.follow(t, mut cmds) } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.col("page", ui.Box { h: .Fill }) { mut _v => }
+    webview.browser(mut v, e, s.browser) { move t => .Browser(t) }
+    if !s.painted { return }
+    let safe = e.look.safe
+    let wide = v.width() >= 700.0
+    let top = safe.top + e.theme.size.icon_button + 14.0 + e.theme.shape.line
+    let bottom = safe.bottom + if wide { 0.0 } else { 52.0 + e.theme.shape.line }
+    let _ = v.present("painted", ui.Layer { open: true }) { mut v, move _at =>
+        v.col("around", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top, right: 0.0, bottom } }) { mut v => painted(mut v, e) }
+    }
+}
+
+priv fn painted(mut v: ui.View<Msg>, e: vein.Env) {
+    let paper = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xfbf7f0u32, 1.0)), corners: .Sharp, pad: ui.Insets.zero() })
+    let band = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x1d2430u32, 1.0)), corners: .Sharp, pad: ui.Insets.zero() })
+    let ink = ui.Color.from_rgb(0x1d2430u32, 1.0)
+    let soft = ui.Color.from_rgb(0xc9c2b6u32, 1.0)
+    v.col("sheet", ui.Box { h: .Fill, style: paper }) { mut v =>
+        v.col("band", ui.Box { h: .Fixed(64.0), justify: .Center, pad: ui.Insets.xy(20.0, 0.0), style: band }) { mut v =>
+            v.text("site", "The Blood book", v.style(ui.Style { font: e.type_at(17.0, ui.FACE_SEMIBOLD, .Left), color: .Some(ui.Color.from_rgb(0xfbf7f0u32, 1.0)) }))
+        }
+        v.col("body", ui.Box { gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+            v.text("title", "Getting started", v.style(ui.Style { font: e.type_at(28.0, ui.FACE_SEMIBOLD, .Left), color: .Some(ink) }))
+            v.rect("picture", ui.Box { h: .Fixed(150.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x8a1f2bu32, 1.0)), pad: ui.Insets.zero() }) })
+            for i in 0..14u64 {
+                let part: f32 = if i % 5 == 4 { 120.0 } else if i % 2 == 0 { 24.0 } else { 0.0 }
+                v.col("l$i", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: part, bottom: 0.0 } }) { mut v =>
+                    v.rect("words", ui.Box { h: .Fixed(9.0), style: v.style(ui.Style { bg: .Some(soft), pad: ui.Insets.zero() }) })
+                }
+            }
+        }
+    }
+}
+
+priv fn page(url: str, title: str, loading: bool) -> webview.Event {
+    webview.Event.Changed(webview.Page { url: url.clone(), title: title.clone(), progress: if loading { 0.6 } else { 1.0 }, loading, back: true, secure: true, browser: "Safari" })
+}
+
+test "the browser as it looks on a phone, light, dark, with big text and a very long host" {
+    for i in 0..4u64 {
+        let p = testing.phone<Msg>()
+        if i == 1 { p.dark() }
+        if i == 2 { p.text_size(1.6) }
+        let app = App { system: p.system }
+        let url = if i == 3 { "https://accounts.google.com.verify-your-account.signin.login.example.com/x" } else { "https://blood-lang.org/book/start" }
+        app.browser.open(url)
+        p.show(mut app)
+        p.settle(mut app)
+        assert p.view_says(mut app, "webview.page", page(url, "Getting started", i == 0 || i == 1))
+        p.settle(mut app)
+        p.picture(mut app, ["browser-light", "browser-dark", "browser-big-text", "browser-long-host"][i])
+    }
+}
+
+test "the browser as it looks when a page cannot be shown" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, painted: false }
+    app.browser.open("https://blod-lang.org")
+    p.show(mut app)
+    assert p.view_says(mut app, "webview.page", webview.Event.Broke(webview.Trouble { cause: .NotFound, url: "https://blod-lang.org" }))
+    p.settle(mut app)
+    p.picture(mut app, "browser-not-found")
+}
+
+test "the browser as it looks in a window at a desk, and as a sheet" {
+    for i in 0..2u64 {
+        let p = if i == 0 { testing.phone_of<Msg>(1100, 700) } else { testing.phone<Msg>() }
+        if i == 0 { p.mouse() }
+        let app = App { system: p.system, painted: i == 0 }
+        if i == 1 { app.browser.shown = .Sheet }
+        app.browser.open("https://blood-lang.org")
+        p.show(mut app)
+        p.settle(mut app)
+        assert p.view_says(mut app, "webview.page", page("https://blood-lang.org/book/start", "Getting started", false))
+        p.settle(mut app)
+        p.picture(mut app, if i == 0 { "browser-desk" } else { "browser-sheet" })
+    }
+}

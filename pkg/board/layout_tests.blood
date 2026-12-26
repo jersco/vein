@@ -1,0 +1,185 @@
+/// `Grid.layout`, the spans of a card, `board.bare.grid`, `board.held` and `vein.Feel`.
+namespace board.layout_tests
+
+pub enum Msg { Cards(board.Event) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    order: Vec<u64> = [0u64, 1u64, 2u64, 3u64, 4u64]
+    /// By card.
+    across: Vec<u64> = [1u64, 1u64, 1u64, 1u64, 1u64]
+    down: Vec<u64> = [1u64, 1u64, 1u64, 1u64, 1u64]
+    wide: Vec<bool> = [false, false, false, false, false]
+    /// How high what is on each card is.
+    high: Vec<f32> = [40.0, 40.0, 40.0, 40.0, 40.0]
+    layout: board.Layout = board.Layout { columns: .Count(3), stretch: false }
+    arranging: bool = false
+    mirrored: bool = false
+    /// Drawn by `board.bare.grid`.
+    plain: bool = false
+    feel: vein.Feel = vein.Feel {}
+    events: u64 = 0
+}
+
+priv fn body(mut v: ui.View<Msg>, e: vein.Env, s: App, at: board.CardAt) {
+    match at.part {
+        .Card => {
+            v.col("in", ui.Box { h: .Fixed(s.high[at.id]) }) { mut v => vein.text(mut v, e, "name", "n${at.id}", .Body, .Primary) }
+        }
+        // The whole cell, to be measured.
+        .Under => v.text_box("cell", "cell ${at.id}", .Fill, .Fill, ui.StyleId.none())
+        .Remove => v.text_box("away", "away ${at.id}", .Fill, .Fill, ui.StyleId.none())
+        _ => ()
+    }
+}
+
+priv fn page(mut v: ui.View<Msg>, e: vein.Env, s: App) {
+    if board.held(mut v, "home") is .Some(up) { vein.text(mut v, e, "moving", "moving ${up.from} to ${up.to}", .Body, .Primary) } else { vein.text(mut v, e, "moving", "nothing in the hand", .Body, .Primary) }
+    let cards: Vec<board.Card> = [board.Card { id, label: "Card $id", across: s.across[id], down: s.down[id], wide: s.wide[id] } for id in s.order]
+    let grid = board.Grid { cards, arranging: s.arranging, layout: s.layout }
+    if s.plain { board.bare.grid(mut v, e, "home", grid, { x => .Cards(x) }) { mut v, at => body(mut v, e, s, at) } }
+    else {
+        let own: Vec<board.Part> = [.Under, .Over, .Place, .Remove]
+        board.grid(mut v, e, "home", board.Grid { own, ..grid }, { x => .Cards(x) }) { mut v, at => body(mut v, e, s, at) }
+    }
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme { feel: s.feel })
+        let way = v.style(ui.Style { direction: if s.mirrored { .RightToLeft } else { .LeftToRight } })
+        v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0), style: way }) { mut v => page(mut v, e, s) }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Cards(.Move(from, to)) => { vein.move_item(mut s.order, from, to); s.events += 1 }
+            .Cards(.Remove(i)) => { try { let _ = s.order.remove(i)? } catch { NotFound {} => () }; s.events += 1 }
+            .Cards(.Resize(_)) => ()
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn shown(mut p: testing.Phone<Msg>, mut app: App) {
+    app.system = p.system
+    p.show(mut app)
+    let _ = p.settle(mut app)
+}
+
+priv fn cell(mut p: testing.Phone<Msg>, id: u64) -> ui.Rect { p.rect("cell $id") }
+
+priv fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 1.0 }
+
+test "cards take the columns and rows they ask for, and a card of two rows covers both and the gap between" {
+    let p = testing.phone<Msg>()
+    let app = App { down: [2u64, 1u64, 1u64, 1u64, 1u64] }
+    shown(mut p, mut app)
+    let (tall, one, under) = (cell(mut p, 0), cell(mut p, 1), cell(mut p, 3))
+    let gap = under.y - one.y - one.h
+    assert p.check(near(under.x, one.x) && near(under.y, cell(mut p, 4).y), "two beside it in the second row")
+    assert p.check(near(tall.y, one.y) && near(tall.h, one.h * 2.0 + gap), "as tall as two rows: ${tall.h} of ${one.h}")
+    // More on it than two rows hold: it makes them taller, and by the last one.
+    app.high = [300.0, 40.0, 40.0, 40.0, 40.0]
+    shown(mut p, mut app)
+    let (higher, first, second) = (cell(mut p, 0), cell(mut p, 1), cell(mut p, 3))
+    assert p.check(near(first.h, one.h) && higher.h > 300.0 && near(second.y + second.h, higher.y + higher.h), "the last row grows: ${first.h}, ${second.h}, ${higher.h}")
+    // In rows of their own height, what is on them changes nothing.
+    app.layout = board.Layout { columns: .Count(3), row: .Fixed(80.0), stretch: false }
+    shown(mut p, mut app)
+    assert p.check(near(cell(mut p, 1).h, 80.0) && near(cell(mut p, 0).h, 160.0 + gap), "fixed: ${cell(mut p, 0).h}")
+    app.layout = board.Layout { columns: .Count(3), row: .Square, stretch: false }
+    shown(mut p, mut app)
+    assert p.check(near(cell(mut p, 1).h, cell(mut p, 1).w), "square: ${cell(mut p, 1).w} by ${cell(mut p, 1).h}")
+}
+
+test "no card is wider than the grid, a wide one takes at least two columns, and a small one fills the hole left before it" {
+    let p = testing.phone<Msg>()
+    let app = App { across: [9u64, 1u64, 1u64, 3u64, 1u64], wide: [false, false, true, true, false], layout: board.Layout { columns: .Count(4), stretch: false } }
+    app.order = [0u64, 1u64]
+    shown(mut p, mut app)
+    let (full, one) = (cell(mut p, 0), cell(mut p, 1))
+    assert p.check(near(full.w, p.rect("nothing in the hand").w), "as wide as the grid: ${full.w}")
+    app.order = [2u64, 3u64]
+    shown(mut p, mut app)
+    let (two, three) = (cell(mut p, 2), cell(mut p, 3))
+    assert p.check(two.w > one.w * 1.9 && three.w > one.w * 2.9, "wide is two, and the larger counts: ${two.w}, ${three.w}")
+    // Two columns: one card, then a wide one that does not fit beside it, then a small one.
+    app.order = [1u64, 2u64, 4u64]
+    app.layout = board.Layout { columns: .Count(2), stretch: false }
+    shown(mut p, mut app)
+    assert p.check(near(cell(mut p, 4).y, cell(mut p, 1).y) && cell(mut p, 2).y > cell(mut p, 1).y, "the small one beside the first")
+    app.layout = board.Layout { columns: .Count(2), stretch: false, fill: false }
+    shown(mut p, mut app)
+    assert p.check(cell(mut p, 4).y > cell(mut p, 2).y, "and in its turn with `fill` off")
+}
+
+test "as many columns as fit of the least width, and at least one" {
+    let p = testing.phone<Msg>()
+    let app = App { layout: board.Layout { columns: .Least(100.0), stretch: false } }
+    shown(mut p, mut app)
+    assert p.check(near(cell(mut p, 2).y, cell(mut p, 0).y) && cell(mut p, 3).y > cell(mut p, 0).y, "three of 100 points")
+    app.layout = board.Layout { columns: .Least(2000.0), stretch: false }
+    shown(mut p, mut app)
+    assert p.check(cell(mut p, 1).y > cell(mut p, 0).y && near(cell(mut p, 0).w, p.rect("nothing in the hand").w), "one")
+}
+
+test "right to left the first card is at the right, with its key at its left" {
+    let p = testing.phone<Msg>()
+    let app = App { mirrored: true, arranging: true }
+    shown(mut p, mut app)
+    let (first, third, key) = (cell(mut p, 0), cell(mut p, 2), p.rect("away 0"))
+    assert p.check(first.x > third.x + 100.0 && near(first.y, third.y), "mirrored: ${first.x}, ${third.x}")
+    assert p.check(key.x < first.x + first.w * 0.5, "the key at the left: ${key.x} of ${first.x}")
+    app.mirrored = false
+    shown(mut p, mut app)
+    assert p.check(cell(mut p, 0).x < cell(mut p, 2).x && p.rect("away 0").x > cell(mut p, 0).x + cell(mut p, 0).w * 0.5, "and the other way round")
+}
+
+test "the app is told which card is in the hand and where it would go" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { arranging: true }
+    shown(mut p, mut app)
+    let (from, to) = (cell(mut p, 0), cell(mut p, 1))
+    let (x, y) = (from.x + from.w * 0.5, from.y + from.h * 0.5)
+    p.finger_down(mut app, x, y)
+    p.wait(mut app, 0.8)
+    assert p.check(p.sees("moving 0 to 0"), "lifted")
+    p.move_to(mut app, x + to.x - from.x, y, 0.4)
+    p.wait(mut app, 0.6)
+    assert p.check(p.sees("moving 0 to 1"), "over its neighbour")
+    p.lift(mut app)
+    p.wait(mut app, 1.0)
+    assert p.settle(mut app)
+    assert p.check(p.sees("nothing in the hand") && app.events == 1u64, "let go")
+}
+
+test "board.bare.grid draws nothing of its own and keeps all it does" {
+    let p = testing.phone<Msg>()
+    let app = App { plain: true, arranging: true }
+    shown(mut p, mut app)
+    p.picture(mut app, "grid bare")
+    assert p.check(p.sees("Remove Card 2"), "a key to press, whatever is drawn in it")
+    assert p.tap(mut app, "Remove Card 2")
+    assert p.settle(mut app)
+    assert p.check(app.order.len() == 4, "taken away")
+    p.activate(mut app, testing.By { exact: "Move up Card 1", spoken: true })
+    assert p.settle(mut app)
+    assert p.check(app.order[0] == 1u64, "moved by VoiceOver")
+}
+
+test "with a feel that takes at once, a finger that moves carries a card of an arranged page" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { arranging: true, feel: vein.Feel { take: .Touch } }
+    shown(mut p, mut app)
+    let (from, to) = (cell(mut p, 0), cell(mut p, 1))
+    let (x, y) = (from.x + from.w * 0.5, from.y + from.h * 0.5)
+    p.finger_down(mut app, x, y)
+    p.move_to(mut app, x + to.x - from.x, y, 0.2)
+    p.wait(mut app, 0.5)
+    p.lift(mut app)
+    p.wait(mut app, 1.0)
+    assert p.settle(mut app)
+    assert p.check(app.order[0] == 1u64 && app.order[1] == 0u64, "carried without a hold")
+}
