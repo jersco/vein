@@ -1,0 +1,70 @@
+/// One finger that two take in turns, by where each stands: a container moved by `View.drag` with `shares` and the list
+/// inside it, or a list and the one it lies in. Neither jumps or changes speed where one hands over to the other, and
+/// the finger can go back without lifting.
+namespace ui
+
+/// Scroll view `s` takes what it has room for of `by`, how far the content goes back under a finger, and returns the
+/// rest. With `all` it takes everything, past its end like a rubber band.
+fn Scene.scroll_take<Msg>(mut w: ui.Scene<Msg>, s: ui.engine.ScrollRange, by: f32, all: bool = false) -> f32 {
+    let id = ui.Id { bits: s.key }
+    let most = ui.nonneg_f32(s.most)
+    let at = ui.engine.unband(w.eph.scroll_at(id, w.now_ns).x, most, s.height)
+    let take = if all { by }
+        else if by > 0.0 { std.num.min<f32>(by, std.num.max<f32>(most - at, 0.0)) }
+        else { std.num.max<f32>(by, std.num.min<f32>(0.0 - at, 0.0)) }
+    if take == 0.0 || !w.eph.pan(id, take, s.most, s.height, w.now_ns, w.motion.spring(.Scroll)) { return by }
+    w.scroll_moved = true
+    by - take
+}
+
+/// The up and down lists under `x`, `y` that lie in node `i` and have somewhere to scroll, the innermost first, three at
+/// the most.
+fn Scene.lists_in<Msg>(w: ui.Scene<Msg>, i: u64, x: f32, y: f32) -> ([u64; 3], u64) {
+    let keys = [0u64; 3]
+    let n = 0u64
+    let end = w.slab.v.decl.end[i].to_u64()
+    let cursor = w.pointer_routes_len()
+    while n < 3u64 {
+        let .Some((s, idx)) = w.scroll_range_below(x, y, cursor) else { break }
+        cursor = idx
+        if !(s.most > 0.0) || s.along(0.0, 1.0) == 0.0 { continue }
+        for h in w.slab.out.hits {
+            if h.kind is .Scroll && h.id.bits == s.key && h.node.to_u64() > i && h.node.to_u64() < end { keys[n] = s.key; n += 1u64; break }
+        }
+    }
+    (keys, n)
+}
+
+/// Whether every list the finger shares is at its top.
+fn Scene.lists_at_top<Msg>(w: ui.Scene<Msg>, keys: [u64; 3], n: u64) -> bool {
+    for k in 0..n { if w.eph.scroll_at(ui.Id { bits: keys[k] }, w.now_ns).x > 0.5 { return false } }
+    true
+}
+
+/// Gives the lists `by` in turn, and returns what none of them has room for.
+priv fn Scene.lists_take<Msg>(mut w: ui.Scene<Msg>, keys: [u64; 3], n: u64, by: f32) -> f32 {
+    let left = by
+    for k in 0..n {
+        if left == 0.0 { break }
+        if w.scroll_range_for(keys[k]) is .Some(s) { left = w.scroll_take(s, left) }
+    }
+    left
+}
+
+/// Moves a drag that shares its finger by `d` points down the screen, and returns where its number is now, as far as the
+/// finger took it. A finger going up takes the container to its end and then scrolls; going down it scrolls to the top
+/// and then takes the container.
+fn Scene.share_move<Msg>(mut w: ui.Scene<Msg>, now: ui.PanNow, b: ui.Bound, d: f32) -> f32 {
+    let raw = now.raw
+    if d < 0.0 {
+        let end = if b.per < 0.0 { b.rests[b.count - 1] } else { b.rests[0u64] }
+        let mine = std.num.max<f32>(d, std.num.min<f32>((end - raw) * b.per, 0.0))
+        raw += mine / b.per
+        let left = w.lists_take(now.under, now.deep, mine - d)
+        // At the end of both, the list gives like a rubber band.
+        if left > 0.001 && w.scroll_range_for(now.under[0u64]) is .Some(s) { let _ = w.scroll_take(s, left, true) }
+    } else if d > 0.0 {
+        raw += (0.0 - w.lists_take(now.under, now.deep, 0.0 - d)) / b.per
+    }
+    raw
+}

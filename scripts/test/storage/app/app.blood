@@ -1,0 +1,132 @@
+/// The app of scripts/test/storage: it asks files, the database and the place for secrets for one thing after another on a
+/// real host, and says which answer was not the one every host has to give.
+namespace storing
+
+pub enum Msg { Go, Files(files.Event), Sqlite(sqlite.Event), Secure(secure.Event) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    at: u64 = 0
+    going: bool = false
+    wrong: str = ""
+    /// On the phone without a screen, which keeps nothing: the test is played there first, and only its taps and what it
+    /// looks for go to the real app.
+    alone: bool = false
+}
+
+/// Everything asked, in order. The answer to each is looked at in `right`.
+const STEPS: u64 = 30
+
+fn ask(at: u64, mut cmds: ui.Cmds<Msg>) {
+    let _ = match at {
+        0 => files.write_text(mut cmds, "storing/a.txt", "hé"),
+        1 => files.read_text(mut cmds, "storing/a.txt"),
+        2 => files.info(mut cmds, "storing/a.txt"),
+        3 => files.info(mut cmds, "storing/none.txt"),
+        4 => files.info(mut cmds, "storing"),
+        5 => files.copy(mut cmds, "storing/a.txt", "storing/deep/b.txt"),
+        6 => files.copy(mut cmds, "storing/a.txt", "storing/deep/b.txt"),
+        7 => files.rename(mut cmds, "storing/deep", "storing/far"),
+        8 => files.read_text(mut cmds, "storing/far/b.txt"),
+        9 => files.info(mut cmds, "storing/deep"),
+        10 => files.copy(mut cmds, "storing", "stored"),
+        11 => files.read_text(mut cmds, "stored/far/b.txt"),
+        12 => files.rename(mut cmds, "storing/none.txt", "storing/some.txt"),
+        13 => files.write(mut cmds, "storing/bad.txt", [0xffu8, 0xfeu8, 0u8]),
+        14 => files.read_text(mut cmds, "storing/bad.txt"),
+        15 => files.remove(mut cmds, "stored"),
+        16 => files.info(mut cmds, "stored"),
+        17 => sqlite.run(mut cmds, "CREATE TABLE notes (id INTEGER PRIMARY KEY, words TEXT, weight REAL)", []),
+        18 => sqlite.batch(mut cmds, [
+            sqlite.Statement { sql: "INSERT INTO notes (words, weight) VALUES (?, ?)", values: [.Text("milk"), .Num(1.5)] },
+            sqlite.Statement { sql: "INSERT INTO notes (words) VALUES (?), (?)", values: [.Text("eggs"), .Null] },
+        ]),
+        19 => sqlite.batch(mut cmds, [sqlite.Statement { sql: "DELETE FROM notes" }, sqlite.Statement { sql: "INSERT INTO nowhere VALUES (1)" }]),
+        20 => sqlite.run(mut cmds, "SELECT weight, words FROM notes ORDER BY id", []),
+        21 => sqlite.run(mut cmds, "UPDATE notes SET words = 'bread' WHERE id > ?", [.Int(1)]),
+        22 => sqlite.run(mut cmds, "CREATE TABLE more (id INTEGER)", []),
+        23 => sqlite.batch(mut cmds, [sqlite.Statement { sql: "DROP TABLE more" }, sqlite.Statement { sql: "PRAGMA user_version = 7" }]),
+        24 => sqlite.run(mut cmds, "PRAGMA user_version", []),
+        25 => secure.put(mut cmds, "storing", "å"),
+        26 => secure.get(mut cmds, "storing"),
+        27 => { secure.remove(mut cmds, "storing"); secure.get(mut cmds, "storing") },
+        // Where no face or finger is set up, and in a browser, it is refused and says so.
+        28 => secure.put_locked(mut cmds, "storing", "locked"),
+        _ => secure.get_locked(mut cmds, "never kept", "read it"),
+    }
+}
+
+fn right(at: u64, msg: Msg) -> bool {
+    match msg {
+        .Files(.Text { text, .. }) => (at == 1 || at == 8 || at == 11) && text == "hé"
+        .Files(.Info(i)) => {
+            if at == 2 { return i.exists && !i.folder && i.size == 3 && i.mime == "text/plain" && i.modified > 1_700_000_000.0 && i.modified < 10_000_000_000.0 }
+            if at == 4 { return i.exists && i.folder && i.size == 0 }
+            (at == 3 || at == 9 || at == 16) && !i.exists
+        }
+        .Files(.Done(path)) => (at == 0 && path == "storing/a.txt") || (at == 5 && path == "storing/deep/b.txt") || (at == 7 && path == "storing/far") || (at == 10 && path == "stored") || at == 13 || at == 15
+        .Files(.Failed(e)) => (at == 6 && e.code == "failed") || (at == 12 && e.code == "missing") || (at == 14 && e.code == "failed")
+        .Sqlite(.Rows(r)) => {
+            if at == 17 || at == 22 { return r.changed == 0 }
+            if at == 18 { return r.changed == 2 && r.last_id == 3 }
+            if at == 20 { return r.rows.len() == 3 && r.get(0u64, r.column("words")).text() == "milk" && r.get(0u64, r.column("weight")).num() == 1.5 && r.get(1u64, r.column("weight")) is .Null }
+            if at == 21 { return r.changed == 2 }
+            at == 23 || (at == 24 && r.get(0u64, 0u64).int() == 7)
+        }
+        .Sqlite(.Failed(e)) => at == 19 && e.words.starts_with("Statement 2")
+        .Secure(.Kept(key)) => (at == 25 || at == 28) && key == "storing"
+        .Secure(.Value { value, .. }) => (at == 26 && value == .Some("å")) || ((at == 27 || at == 29) && value.is_none())
+        .Secure(.Failed(e)) => (at == 28 || at == 29) && e.code == "unavailable"
+        _ => false
+    }
+}
+
+/// What came, for whoever reads the failure.
+fn words(msg: Msg) -> str {
+    match msg {
+        .Files(.Failed(e)) | .Sqlite(.Failed(e)) | .Secure(.Failed(e)) => "Failed ${e.code}: ${e.words}"
+        .Files(.Info(i)) => "exists ${i.exists}, folder ${i.folder}, ${i.size} bytes, \"${i.mime}\", ${i.modified}"
+        .Files(.Text { text, .. }) => "\"$text\""
+        .Files(.Done(path)) => "Done $path"
+        .Sqlite(.Rows(r)) => "${r.rows.len()} rows, changed ${r.changed}, last_id ${r.last_id}"
+        .Secure(.Value { value, .. }) => "value ${value.clone() ?? "none"}"
+        _ => "another answer"
+    }
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> {
+        let r = native.Reply.read(id, bytes)
+        s.heard(mut r)
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    vein.screen(mut v, e, "storing", vein.Bar { title: "Storing" }) { mut v =>
+        vein.section(mut v, e, "all", "", "") { mut v =>
+            vein.button(mut v, e, "go", "Go", .Go)
+            let said = if s.wrong != "" { s.wrong.clone() } else if s.at == STEPS { "All answers are right" } else { "Step ${s.at}" }
+            vein.text(mut v, e, "said", said, .Body, .Primary)
+        }
+    }
+}
+
+pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if msg is .Go && s.alone { s.at = STEPS; return }
+    if msg is .Go { if !s.going { s.going = true; ask(0u64, mut cmds) }; return }
+    if s.wrong != "" { return }
+    if !right(s.at, msg) { s.wrong = "Step ${s.at} was answered ${words(msg)}"; return }
+    s.at += 1
+    if s.at < STEPS { ask(s.at, mut cmds) }
+}
+
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if files.heard(mut r) is .Some(e) { return .Some(.Files(e.clone())) }
+    if sqlite.heard(mut r) is .Some(e) { return .Some(.Sqlite(e.clone())) }
+    if secure.heard(mut r) is .Some(e) { return .Some(.Secure(e.clone())) }
+    .None
+}

@@ -1,0 +1,240 @@
+/// Ways into the animations: read or drive a component's own, run yours in sequence, and give any part of a page a
+/// way to appear and change. With Reduce Motion on, everything here goes straight to its end.
+namespace vein
+
+/// The number that moves a component, so that you can follow it or take it over. `.None` before the component was
+/// drawn, and for kinds that have none to give.
+///
+/// Call it where you draw the component, with the same `key`: a toggle's knob is 0 off and 1 on, a slider's thumb 0 to
+/// 1, and a sheet, menu, alert, popover, toast or disclosure group 0 gone and 1 all there.
+///
+/// ```blood
+/// let open = vein.live(v, "filters", .Sheet)
+/// let dim = if open is .Some(s) { s.x } else { 0.0 }
+/// ```
+pub fn live<Msg>(v: ui.View<Msg>, key: str, kind: Component) -> Option<ui.Slide> {
+    let .Some(id) = moving_part(v, key, kind) else { return .None }
+    for k in v.springs.slides { if k.id == id { return .Some(k.read(v.now_ns)) } }
+    .None
+}
+
+/// Puts a component's animation at `x` and holds it there, as a finger would: a sheet half open, or a disclosure group
+/// opened by how far the page was scrolled. Call it in every draw while you drive it, then `release` it.
+pub fn drive<Msg>(mut v: ui.View<Msg>, key: str, kind: Component, x: f32) {
+    let .Some(id) = moving_part(v, key, kind) else { return }
+    v.slide_hold(ui.Slide { id, x, v: 0.0, to: x, held: false }, x, 0.0)
+}
+
+/// Lets go of a driven animation, which springs on to `to`. The component still goes where its own state says once you
+/// stop asking, so change that state too (open the sheet, set the toggle).
+pub fn release<Msg>(mut v: ui.View<Msg>, key: str, kind: Component, to: f32, token: ui.motion.Token) {
+    let .Some(id) = moving_part(v, key, kind) else { return }
+    v.slide_to(ui.Slide { id, x: to, v: 0.0, to, held: false }, to, token)
+}
+
+/// Where a component keeps its number, from where it is drawn.
+priv fn moving_part<Msg>(v: ui.View<Msg>, key: str, kind: Component) -> Option<ui.Id> {
+    let at = v.scope_id()
+    let id = match kind {
+        .Toggle => at.child(key).child("row").child("content").child("switch").child("at")
+        .Slider => at.child(key).child("content").child("slider").child("at")
+        .Sheet | .Toast => at.child(key)
+        .Alert | .Dialog | .Menu | .Popover => at.child("${key}.in")
+        .Disclosure => at.child("${key}.inside")
+        _ => return .None
+    }
+    .Some(id)
+}
+
+/// A number on its way to `target`, and how the trip is going.
+@derive(Copy)
+pub struct Anim {
+    pub x: f32
+    pub moving: bool = false
+    /// True in one draw: the one in which it got there.
+    pub arrived: bool = false
+}
+
+/// `v.spring` that also says when it has finished, to start the next thing.
+///
+/// ```blood
+/// let a = vein.animate(mut v, "fill", s.progress, e.theme.motion.settle)
+/// if a.arrived { v.answer(.Filled) }
+/// ```
+pub fn animate<Msg>(mut v: ui.View<Msg>, name: str, target: f32, token: ui.motion.Token) -> Anim {
+    let at = v.slide(name, target)
+    let was = v.slide("${name}.moving", 0.0)
+    v.slide_to(at, target, token)
+    let now = v.slide_now(at)
+    let moving = now.x != target
+    let arrived = !moving && was.x > 0.5
+    v.slide_set(was, if moving { 1.0 } else { 0.0 })
+    Anim { x: now.x, moving, arrived }
+}
+
+/// Seconds since `running` turned true, 0 while it is false. The page is drawn in every frame while it runs, so stop it
+/// (`running: false`) when what you show is done. With Reduce Motion on it is already long past every end.
+pub fn clock<Msg>(mut v: ui.View<Msg>, name: str, running: bool) -> f32 {
+    // Under Reduce Motion no start is noted, so that it starts from 0 once motion is back.
+    if running && !(v.springs.pref is .Full) { v.slide(name, -1.0); return 1.0e6 }
+    let secs = seconds_running(mut v, name, running)
+    if running { v.keep_drawing() }
+    secs
+}
+
+/// Milliseconds that start over before an `f32` stops counting them one by one.
+priv const MS_WRAP: u64 = 16_000_000
+
+/// Seconds since `running` turned true, noted under `name`; 0 while it is false.
+priv fn seconds_running<Msg>(mut v: ui.View<Msg>, name: str, running: bool) -> f32 {
+    let at = v.slide(name, -1.0)
+    if !running { v.slide_set(at, -1.0); return 0.0 }
+    let now = (v.now_ns / 1_000_000u64) % MS_WRAP
+    if at.x < 0.0 { v.slide_set(at, now.to_f32()); return 0.0 }
+    ((now + MS_WRAP - at.x.to_u64()) % MS_WRAP).to_f32() / 1000.0
+}
+
+/// Whether `secs` seconds have passed since `running` turned true; false while it is false. For something that only
+/// waits: nothing is drawn meanwhile, and one draw is asked for when the time is up. Waiting is not
+/// moving, so it takes as long under Reduce Motion.
+pub fn waited<Msg>(mut v: ui.View<Msg>, name: str, running: bool, secs: f32) -> bool {
+    let left = secs - seconds_running(mut v, name, running)
+    if !running { return false }
+    if !(left > 0.0) { return true }
+    // The clock is read in whole milliseconds, so a little more than is left.
+    v.draw_in(left + 0.002)
+    false
+}
+
+/// How a keyframe is reached from the one before it. `Hold` jumps there at its time.
+@derive(Copy, Eq)
+pub enum Ease { Linear, In, Out, InOut, Hold }
+
+/// A value at a time in seconds.
+@derive(Copy)
+pub struct Key { pub at: f32, pub value: f32, pub ease: Ease = .InOut }
+
+/// The value at `t` seconds of keyframes in order of time. Before the first it is the first, after the last the last.
+///
+/// ```blood
+/// let t = vein.clock(mut v, "shake", s.wrong)
+/// let x = vein.keyframes(t, [vein.Key { at: 0.0, value: 0.0 }, vein.Key { at: 0.08, value: -10.0 }, vein.Key { at: 0.16, value: 8.0 }, vein.Key { at: 0.26, value: 0.0 }])
+/// ```
+pub fn keyframes(t: f32, keys: [Key]) -> f32 {
+    if keys.len() == 0 { return 0.0 }
+    if t <= keys[0].at { return keys[0].value }
+    for i in 1..keys.len() {
+        let (a, b) = (keys[i - 1], keys[i])
+        if t >= b.at { continue }
+        let p = ui.clamp01((t - a.at) / std.num.max<f32>(b.at - a.at, 0.0001))
+        let q = match b.ease {
+            .Linear => p
+            .In => p * p
+            .Out => 1.0 - (1.0 - p) * (1.0 - p)
+            .InOut => p * p * (3.0 - 2.0 * p)
+            .Hold => 0.0
+        }
+        return a.value + (b.value - a.value) * q
+    }
+    keys[keys.len() - 1].value
+}
+
+/// How far a spring from 0 to 1 is that starts `delay` seconds into the clock `t`. For sequences: give each step its
+/// own delay. For a list, `vein.after(t, i.to_f32() * 0.04, spring)` staggers the rows.
+pub fn after(t: f32, delay: f32, token: ui.motion.Token) -> f32 {
+    let since = t - delay
+    if !(since > 0.0) { return 0.0 }
+    // Long past, it is exactly there.
+    if since > token.enter.duration * 4.0 + 1.0 { return 1.0 }
+    ui.motion.sample(token.enter, 0.0, 0.0, 1.0, since).x
+}
+
+/// How something looks on its way: moved, scaled and faded.
+@derive(Copy)
+pub struct Pose { pub dx: f32 = 0.0, pub dy: f32 = 0.0, pub scale: f32 = 1.0, pub opacity: f32 = 1.0 }
+
+/// The ways to appear that come with the framework. Each takes how far along it is, 0 gone and 1 there, so writing your
+/// own is writing one more of these:
+///
+/// ```blood
+/// fn swing(p: f32) -> vein.Pose { vein.Pose { dx: (1.0 - p) * -60.0, scale: 0.8 + 0.2 * p, opacity: p } }
+/// vein.appear(mut v, e, "card", s.shown, vein.Appear { pose: .Some(swing) }) { mut v => ... }
+/// ```
+pub fn fade(p: f32) -> Pose { Pose { opacity: p } }
+/// Comes up into its place as it fades in.
+pub fn rise(p: f32) -> Pose { Pose { dy: (1.0 - p) * 24.0, opacity: p } }
+/// Comes down into its place as it fades in.
+pub fn fall(p: f32) -> Pose { Pose { dy: (p - 1.0) * 24.0, opacity: p } }
+/// Comes in from the left.
+pub fn from_left(p: f32) -> Pose { Pose { dx: (p - 1.0) * 80.0, opacity: p } }
+/// Comes in from the right.
+pub fn from_right(p: f32) -> Pose { Pose { dx: (1.0 - p) * 80.0, opacity: p } }
+/// Grows to its size as it fades in.
+pub fn pop(p: f32) -> Pose { Pose { scale: 0.6 + 0.4 * p, opacity: p } }
+
+/// How to appear. `pose` is `vein.fade` when left out, and `token` the theme's `settle`. `delay` is in seconds.
+@derive(Copy)
+pub struct Appear {
+    pub pose: Option<fn(f32) -> Pose> = .None
+    pub delay: f32 = 0.0
+    pub token: Option<ui.motion.Token> = .None
+}
+
+/// Any piece of the page that comes and goes its own way. Keep calling it with `shown: false` so that it can leave: it
+/// is gone from the page once it has. A spring with bounce overshoots a little, as `pop` shows well.
+@inline
+pub fn appear<Msg>(mut v: ui.View<Msg>, e: Env, key: str, shown: bool, how: Appear, body: |mut ui.View<Msg>| -> ()) {
+    let on = shown
+    if how.delay > 0.0 {
+        let t = clock(mut v, "${key}.wait", shown && v.slide("${key}.in", 0.0).to < 0.5)
+        on = shown && (v.slide("${key}.in", 0.0).to > 0.5 || t >= how.delay)
+    }
+    let p = glide(mut v, "${key}.in", 0.0, if on { 1.0 } else { 0.0 }, how.token ?? e.theme.motion.settle)
+    if !shown && !(p > 0.001) { return }
+    posed(mut v, key, pose_of(how.pose, p)) { mut v => body(mut v) }
+}
+
+priv fn pose_of(f: Option<fn(f32) -> Pose>, p: f32) -> Pose {
+    let .Some(own) = f else { return fade(p) }
+    own(p)
+}
+
+/// `body` moved, scaled and faded as `at` says.
+@inline
+priv fn posed<Msg>(mut v: ui.View<Msg>, key: str, at: Pose, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { opacity: ui.clamp01(at.opacity), transition: .Snap, pad: ui.Insets.zero() })
+    v.col(key, ui.Box { style: st }) { mut v =>
+        v.shift(at.dx, at.dy)
+        v.zoom(at.scale)
+        body(mut v)
+    }
+}
+
+/// Content that changes: when `which` does, the old leaves as the new one comes, both by `how.pose`. `body` draws the
+/// content for a number, such as a step of a form or the chosen segment.
+@inline
+pub fn swap<Msg>(mut v: ui.View<Msg>, e: Env, key: str, which: u64, how: Appear, body: |mut ui.View<Msg>, u64| -> ()) {
+    let now = v.slide("${key}.now", which.to_f32())
+    let was = v.slide("${key}.was", which.to_f32())
+    let at = v.slide("${key}.turn", 1.0)
+    let old = was.x.to_u64()
+    if now.x.to_u64() != which {
+        old = now.x.to_u64()
+        v.slide_set(was, now.x)
+        v.slide_set(now, which.to_f32())
+        v.slide_set(at, 0.0)
+    }
+    let p = glide(mut v, "${key}.turn", 1.0, 1.0, how.token ?? e.theme.motion.settle)
+    v.stack(key, ui.Box {}) { mut v =>
+        let both = old != which && p < 0.999
+        for n in 0..(if both { 2u64 } else { 1u64 }) {
+            let leaving = both && n == 0
+            let which_one = if leaving { old } else { which }
+            v.col_ix(which_one, ui.Box {}) { mut v =>
+                // What is leaving is only a picture.
+                if leaving { v.decorative() }
+                posed(mut v, "turn", pose_of(how.pose, if leaving { 1.0 - p } else { p })) { mut v => body(mut v, which_one) }
+            }
+        }
+    }
+}

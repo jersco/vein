@@ -1,0 +1,90 @@
+/// A number that goes up and down by steps.
+namespace vein
+
+/// The value stays from `min` to `max`. `by` is how far one press goes. `name` is what VoiceOver calls the value, when
+/// `words` also shows it: with `name: "Calories"` the buttons are "Decrement Calories" and "Increment Calories".
+pub struct StepSpec {
+    pub min: i64 = 0
+    pub max: i64 = 100
+    pub by: i64 = 1
+    pub name: str = ""
+}
+
+/// A label with minus and plus. `send` gets the new value. Holding one repeats it. With no `words` it is the minus and
+/// plus alone, to stand after a value of your own.
+///
+/// ```blood
+/// vein.stepper(mut v, e, "guests", "Guests", s.guests, { n => .Guests(n) }, vein.StepSpec { min: 1, max: 9 })
+/// ```
+pub fn stepper<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: i64, send: |i64| -> Msg, spec: StepSpec = StepSpec {}) {
+    let e = around.tuned(.Stepper)
+    let (min, max) = (spec.min, spec.max)
+    let by = std.num.max<i64>(spec.by, 1)
+    let less = if value - by > min { value - by } else { min }
+    let more = if value + by < max { value + by } else { max }
+    let said: str = if spec.name == "" { words.clone() } else { spec.name.clone() }
+    let row = e
+    inset(mut v, row, key, 0.0, 4.0) { mut v =>
+        if words != "" {
+            span(mut v, e, "label", words, .Body, .Primary)
+            rolls(mut v, e, words)
+            spacer(mut v)
+        }
+        let s = e.theme.size
+        let base = e.outlined(ui.Style { bg: .Some(e.of(e.theme.colors.groove)), clip_children: true, pad: ui.Insets.zero() }, e.theme.shape.control)
+        let groove = e.theme.parts.groove
+        let st = v.style(ui.Style { opacity: e.faint(), ..base })
+        let half = (s.stepper_w - 1.0) * 0.5
+        let reach = e.reach(s.stepper_h)
+        let tall = reach > s.stepper_h
+        v.stack("stepper", ui.Box { w: .Fixed(s.stepper_w), h: .Fixed(reach) }) { mut v =>
+        if tall { shown_ground(mut v, s.stepper_h, ui.Style { opacity: e.faint(), ..base }) }
+        let holds = if tall { ui.StyleId.none() } else { st }
+        v.row("halves", ui.Box { h: .Fill, align: .Center, style: holds }) { mut v =>
+            v.painted(e.told(groove, .Groove, base, Doing {}))
+            step_half(mut v, e, "less", e.fill("Decrement {name}", [("name", said.clone())]), "minus", half, value > min && !e.is_disabled(), send(if value > min { less } else { value }))
+            shape(mut v, "line", .Fixed(1.0), .Fixed(s.stepper_h * 0.75), ui.Color.over_srgb(e.of(e.theme.colors.groove), e.color(.Primary), if e.look.dark { 0.275 } else { 0.22 }), .Sharp, 0.0)
+            step_half(mut v, e, "more", e.fill("Increment {name}", [("name", said.clone())]), "plus", half, value < max && !e.is_disabled(), send(if value < max { more } else { value }))
+        }
+        }
+    }
+}
+
+priv fn step_half<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, symbol: str, w: f32, on: bool, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
+        let sent = v.slide("sent", 0.0)
+        let held = sent.held
+        let go = false
+        if v.pan(.Repeat) is .Some(ev) {
+            held = !(ev.kind is .End | .Cancel)
+            // Nine a second, and thirty from the second second on.
+            let due = 1.0 + (if ev.secs < 1.5 { ev.secs * 9.0 } else { 13.5 + (ev.secs - 1.5) * 30.0 })
+            go = held && on && due >= sent.x + 1.0
+            if held { v.slide_hold(sent, if go { sent.x + 1.0 } else { sent.x }, 0.0) } else { v.slide_set(sent, 0.0) }
+            if go { v.feel(.Tick) }
+        }
+        if held { v.keep_drawing() }
+        let p = e.pressing(mut v, v.scope_id().child("action"), held && on)
+        let full = e.of(e.theme.colors.fill_pressed)
+        let hovered = e.hovered(mut v, v.scope_id().child("action"))
+        let rest = e.under_mouse(full.with_alpha(0.0), hovered)
+        let bg = v.style(ui.Style { bg: .Some(rest), transition: .Snap, pad: ui.Insets.zero() })
+        v.rect("down", ui.Box { h: .Fill, style: bg })
+        v.decorative()
+        v.follow_last(p, [ui.Stop { at: 0.0, fill: .Some(rest) }, ui.Stop { at: 1.0, fill: .Some(e.under_mouse(full, hovered)) }])
+        if go { v.answer(move msg) }
+        else { press_box(mut v, "action", words, .Fill, .Fill, v.style(e.rounded(if on { e.unseen() } else { ui.Style { font: silent() } })), !on, move msg) }
+        v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.follow(p, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.86 }])
+            let dim = v.live("on", if on { 1.0 } else { 0.0 }, e.theme.motion.settle)
+            // The sign that can be pressed comes up over the grey one.
+            v.stack("sign", ui.Box.fixed(e.theme.size.check, e.theme.size.check)) { mut v =>
+                v.system_symbol("off", symbol, 20.0, 16.0, ui.FACE_MEDIUM, .Color { color: e.color(.Tertiary) })
+                v.follow_last(dim, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, opacity: 0.0 }])
+                v.system_symbol("icon", symbol, 20.0, 16.0, ui.FACE_MEDIUM, .Color { color: e.color(.Primary) })
+                v.follow_last(dim, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+            }
+        }
+    }
+}

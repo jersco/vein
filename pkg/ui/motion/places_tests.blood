@@ -1,0 +1,121 @@
+/// The books of springs and slides find what they hold in a table once they are large. They have to answer as going
+/// through them does, after entries come, go and are taken back.
+namespace ui.engine.places_tests
+
+/// Ids whose low bits are all zero, so that they crowd one place of the table.
+priv fn crowded(n: u64) -> ui.Id { ui.Id { bits: (n + 1) * 4096 } }
+
+priv fn spring(mut b: ui.engine.SpringBook, id: ui.Id) { let _ = b.at(id, 1.0, ui.motion.REFLOW, 1_000) }
+
+/// The first entry with `id`, found the slow way.
+priv fn first_spring(b: ui.engine.SpringBook, id: ui.Id) -> u64 {
+    for i in 0..b.items.len() { if b.items[i].id == id { return i } }
+    b.items.len()
+}
+priv fn first_slide(b: ui.engine.SpringBook, id: ui.Id) -> u64 {
+    for i in 0..b.slides.len() { if b.slides[i].id == id { return i } }
+    b.slides.len()
+}
+
+/// What a table answers is about the entries as they are now: the same ids, in the same places.
+priv fn told(b: ui.engine.SpringBook) -> bool {
+    if b.items.len() > ui.engine.SCANNED && !b.spring_places.covers(b.items.len()) { return false }
+    if b.slides.len() > ui.engine.SCANNED && !b.slide_places.covers(b.slides.len()) { return false }
+    for i in 0..b.spring_places.ids.len() { if b.spring_places.ids[i] != b.items[i].id { return false } }
+    for i in 0..b.slide_places.ids.len() { if b.slide_places.ids[i] != b.slides[i].id { return false } }
+    true
+}
+
+test "springs and slides are found as before, after many random steps of adding, leaving out and taking back" {
+    let b = ui.engine.SpringBook {}
+    b.begin()
+    let seed: u64 = 7
+    let most: u64 = 0
+    let fewest_after_most = std.u64.MAX
+    for step in 0..6000u64 {
+        seed = seed.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+        let what = (seed >> 33) % 100
+        let which = (seed >> 7) % 300
+        let id = crowded(which)
+        // Now and then the draw ends, which drops what it did not ask for, or is thrown away. Twice over, all goes.
+        if step % 2500 == 2499 {
+            b.commit(1_000)
+            b.commit(1_000)
+        } else if step % 1500 == 1499 {
+            b.commit(1_000)
+        } else if step % 700 == 699 {
+            b.undo()
+        } else if what < 55 {
+            spring(mut b, id)
+            // The one that answered is the first of that name: a miss would have made a second.
+            std.test.assert_eq("spring at step $step", b.next - 1, first_spring(b, id))
+        } else if what < 97 {
+            let i = b.slide(id, 0.0)
+            std.test.assert_eq("slide at step $step", i, first_slide(b, id))
+            assert b.slides[i].id == id
+        } else {
+            let scope = b.enter_scope()
+            for k in 0..20u64 { spring(mut b, crowded((which + k * 17) % 600)) }
+            if what < 99 { b.rollback_scope(scope) } else { b.leave_scope() }
+        }
+        std.test.assert_eq("table at step $step, after $what", told(b), true)
+        most = std.num.max<u64>(most, b.items.len())
+        if most > 200 { fewest_after_most = std.num.min<u64>(fewest_after_most, b.items.len()) }
+    }
+    // The steps went through both a large book and a small one.
+    assert most > 200 && fewest_after_most < ui.engine.SCANNED
+}
+
+test "of two entries with one key the first is found, and two asks of one name get one spring" {
+    let places = ui.engine.Places {}
+    for i in 0..100u64 { places.add(crowded(i)) }
+    places.add(crowded(3))
+    places.add(crowded(99))
+    for i in 0..100u64 { assert places.find(crowded(i)) is .Some(n) && n == i }
+    assert places.find(crowded(100)) is .None
+    places.clear()
+    places.add(crowded(5))
+    assert places.find(crowded(5)) is .Some(n) && n == 0
+    assert places.find(crowded(3)) is .None
+
+    let b = ui.engine.SpringBook {}
+    b.begin()
+    for i in 0..100u64 { spring(mut b, crowded(i)) }
+    spring(mut b, crowded(3))
+    assert b.items.len() == 100 && b.next == 4
+    assert b.slide(crowded(3), 0.0) == b.slide(crowded(3), 1.0)
+}
+
+test "a small screen's books build no table" {
+    let b = ui.engine.SpringBook {}
+    b.begin()
+    for i in 0..ui.engine.SCANNED { spring(mut b, crowded(i)); let _ = b.slide(crowded(i), 0.0) }
+    b.commit(1_000)
+    assert b.spring_places.table.slots.len() == 0 && b.slide_places.table.slots.len() == 0
+    assert b.spring_places.ids.len() == 0 && b.slide_places.ids.len() == 0
+}
+
+/// An id as a row's is: hashed, so that the table spreads them.
+priv fn real(n: u64) -> ui.Id { ui.Id.none().index(n) }
+
+/// How long a book of `n` takes to find a hundred springs and slides, asked from the last to the one before it, so that
+/// none is where a draw in order would look. The quickest of many short looks, so that a busy or slowed computer does
+/// not fail the test: each is far shorter than the turns it gets at the processor.
+priv fn finding(n: u64) -> u64 {
+    let b = ui.engine.SpringBook {}
+    b.begin()
+    for i in 0..n { spring(mut b, real(i)); let _ = b.slide(real(i), 0.0) }
+    let best = std.u64.MAX
+    for _ in 0..30 {
+        let started = std.perf.now_ns()
+        for k in 0..100u64 { spring(mut b, real(n - 1 - k)); let _ = b.slide(real(n - 1 - k), 0.0) }
+        best = std.num.min<u64>(best, std.perf.now_ns() - started)
+    }
+    assert b.items.len() == n && b.slides.len() == n
+    best
+}
+
+test "a spring or slide takes as long to find however many there are" {
+    // Going through a book eight times as large takes eight times as long.
+    assert finding(8000) < finding(1000) * 4
+}

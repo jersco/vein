@@ -1,0 +1,60 @@
+/// The meter: how much there is against what was aimed at, on a scale of fine strokes.
+namespace vein
+
+/// How a `meter` reads.
+pub struct MeterSpec {
+    /// What is aimed at or kept under, counted as the value is. It is marked on the scale. 0 marks none.
+    pub goal: f32 = 0.0
+    /// What the far end stands for. 0 is a little past the goal, or the value once that is further.
+    pub top: f32 = 0.0
+    /// The strokes up to the value.
+    pub ink: Ink = .Primary
+    /// The needle at the value.
+    pub needle: Ink = .Tint
+    /// How high the needle is, in points. 0 is the theme's pulse line with its needle.
+    pub high: f32 = 0.0
+    /// What a screen reader says. Empty, the meter says nothing, as beside a number that says it.
+    pub words: str = ""
+}
+
+/// Where the value and the goal stand along the scale, from 0 to 1. A goal mark stays where it is while the value is
+/// short of it or a little past it.
+fn meter_places(value: f32, goal: f32, top: f32) -> (f32, f32) {
+    let had = std.num.max<f32>(value, 0.0)
+    let end = if top > 0.0 { top } else if goal > 0.0 { std.num.max<f32>(goal / GOAL_AT, had) } else { std.num.max<f32>(had, 1.0) }
+    (ui.clamp01(had / end), ui.clamp01(std.num.max<f32>(goal, 0.0) / end))
+}
+
+/// How far along a goal stands, with room past it.
+priv const GOAL_AT: f32 = 0.86
+
+/// A scale as wide as the box it is in, lit up to `value`, with a needle there and a mark at the goal. It sweeps out
+/// from nothing when it appears and travels to each new value, on `theme.motion.grow`. Nothing of that runs `draw`,
+/// and with Reduce Motion it is simply there.
+///
+/// ```blood
+/// vein.meter(mut v, e, "kcal", 1285.0, vein.MeterSpec { goal: 2545.0, words: "1,285 of 2,545 calories" })
+/// ```
+pub fn meter<Msg>(mut v: ui.View<Msg>, around: Env, key: str, value: f32, spec: MeterSpec) {
+    let e = around.tuned(.Gauge)
+    let line = e.theme.pulse
+    let high = if spec.high > 0.0 { spec.high } else { line.crest + 6.0 }
+    let (at, goal) = meter_places(value, spec.goal, spec.top)
+    let (ink, off, needle) = (e.color(spec.ink), e.of(e.theme.colors.tick), e.color(spec.needle))
+    let mark = e.color(.Primary)
+    // The strokes rest lower than a slider's, so that the needle and the mark stand out of them.
+    let own = Pulse { rest: std.f32.round(high * 0.4), crest: std.f32.round(high * 0.72), needle: high, ..line }
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(high) }) { mut v =>
+        let wide = v.room(ui.Size { w: v.width(), h: high }).w
+        let length = std.num.max<f32>(wide - own.width, 0.0)
+        v.canvas_static("scale", ui.Size { w: wide, h: high }) { mut g => own.draw(mut g, own.width * 0.5, length, high, own, 0, ink, off, needle) }
+        v.follow_last(v.live("at", at, e.theme.motion.grow, 0.0), [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0 }])
+        if spec.goal > 0.0 {
+            v.row("goal", ui.Box { w: .Fixed(own.width), h: .Fill }) { mut v =>
+                v.follow(v.live("goal", goal, e.theme.motion.grow), [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: length }])
+                shape(mut v, "mark", .Fixed(own.width), .Fill, mark, .Sharp, 0.0)
+            }
+        }
+        if spec.words == "" { v.decorative() } else { aloud(mut v, "said", spec.words) }
+    }
+}

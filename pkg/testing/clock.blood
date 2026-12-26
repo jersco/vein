@@ -1,0 +1,249 @@
+/// The clock of a test. It only moves when the test says so, so what takes a second on a phone takes a moment here.
+namespace testing
+
+/// One refresh of a 120 Hz screen.
+const FRAME: u64 = 8_333_333
+
+/// Seconds since the test began.
+pub fn Phone.now<Msg>(p: Phone<Msg>) -> f64 { p.w.now_ns.to_f64() / 1_000_000_000.0 }
+
+/// The phone's clock as the app reads it, in seconds since 1970. A test starts on 23 December 2026 at 12:00 UTC.
+pub fn Phone.time<Msg>(p: Phone<Msg>) -> f64 { p.epoch + p.w.now_ns.to_f64() / 1_000_000_000.0 }
+
+/// The person sets the phone's clock to `time`, in seconds since 1970. The phone tells the app that its time changed.
+pub fn Phone.set_time<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, time: f64) {
+    p.ready(mut app)
+    p.epoch = p.epoch + (time - p.time())
+    p.deliver(mut app, 0, "@clock", "woke", .None, [])
+}
+
+/// The app is in the background for `secs` seconds while the phone sleeps, and comes back.
+pub fn Phone.away<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, secs: f64) {
+    p.ready(mut app)
+    p.record("away", ["$secs"])
+    p.send(mut app, ui.EV_AWAY, 1u32, 0, 0)
+    p.epoch = p.epoch + secs
+    p.send(mut app, ui.EV_AWAY, 0u32, 0, 0)
+    p.timer_due(mut app)
+    let _ = p.happen(mut app, p.traits(), [])
+}
+
+/// The phone wakes the app when the moment it asked for has come.
+fn Phone.timer_due<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
+    if p.wake is .Some(at) && p.time() >= at - 0.000001 {
+        p.wake = .None
+        // As a real host does: more may follow, so the event itself draws nothing.
+        p.deliver(mut app, 0, "@clock", "woke", .None, [], ui.ios.LATER)
+    }
+}
+
+/// Lets animations run, at 120 frames a second of the test's clock. Without this everything ends at once.
+pub fn Phone.animations<Msg>(mut p: Phone<Msg>) {
+    p.lively = true
+    p.w.prefer(.Full)
+}
+
+/// One refresh of the screen: the clock moves on by 8.3 ms, and what moves is drawn.
+pub fn Phone.frame<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
+    p.ready(mut app)
+    p.pass_one(mut app, p.w.now_ns + FRAME, true)
+}
+
+fn Phone.pass_one<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, to: u64, refresh: bool) {
+    // While time passes by itself a phone hands out its screen's refreshes only while the app asks for them.
+    if refresh || p.w.wants_frame() || p.hand.down || p.kept.touch.wants_frame() { p.tick(mut app, to - p.w.now_ns) }
+    else { p.w.now_ns = to }
+    p.answer_due(mut app)
+    p.timer_due(mut app)
+}
+
+/// Whether something is still to happen by itself: a movement, a timer of the app's or an answer on its way.
+fn Phone.expecting<Msg>(p: Phone<Msg>) -> bool { p.w.wants_frame() || p.next_answer() is .Some(_) || p.wake is .Some(_) }
+
+/// Moves on to the next thing that happens, but no further than `end`. Still time is skipped.
+fn Phone.next<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, end: u64) {
+    let now = p.w.now_ns
+    let to = end
+    if p.w.wants_frame_now() || p.hand.down || p.kept.touch.coasting() { to = now + FRAME }
+    else {
+        if p.w.next_deadline_ns() is .Some(t) && t < to { to = t }
+        if p.next_answer() is .Some(t) && t < to { to = t }
+        if p.wake is .Some(at) {
+            let t = (std.num.max<f64>(at - p.epoch, 0.0) * 1_000_000_000.0).ceil().to_u64()
+            if t < to { to = t }
+        }
+    }
+    if to <= now { to = now + FRAME }
+    p.pass_one(mut app, std.num.min<u64>(to, std.num.max<u64>(end, now + 1)), false)
+}
+
+/// Lets `secs` seconds pass. Timers fire, answers arrive, and with `animations` things move.
+pub fn Phone.wait<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, secs: f32) {
+    p.ready(mut app)
+    p.record("wait", ["$secs"])
+    let end = p.w.now_ns + (ui.nonneg_f32(secs).to_f64() * 1_000_000_000.0).to_u64()
+    while p.w.now_ns < end { p.next(mut app, end) }
+}
+
+/// Waits until nothing moves any more. False when something never rests, such as a spinner, after 10 seconds.
+pub fn Phone.settle<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) -> bool {
+    p.ready(mut app)
+    let still: u64 = 0
+    for _ in 0..1200 {
+        p.frame(mut app)
+        still = if p.w.wants_frame_now() || p.kept.touch.coasting() || p.kept.touch.glowing() { 0 } else { still + 1 }
+        if still == 2 { return true }
+    }
+    p.note("settle: something on the screen was still moving after 10 seconds")
+    false
+}
+
+/// Whether anything on the screen is moving.
+pub fn Phone.moving<Msg>(p: Phone<Msg>) -> bool { p.w.wants_frame_now() || p.kept.touch.coasting() }
+
+/// Waits for something that comes later, up to `secs` seconds of the test's clock.
+pub fn Phone.wait_for<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T, secs: f32 = 5.0) -> bool {
+    p.ready(mut app)
+    let by = T.by(on)
+    let end = p.w.now_ns + (ui.nonneg_f32(secs).to_f64() * 1_000_000_000.0).to_u64()
+    loop {
+        if p.find(testing.By.by(by)) is .Some(_) { return true }
+        if p.w.now_ns >= end || !p.expecting() { break }
+        p.next(mut app, end)
+    }
+    p.missing("wait_for", by)
+    false
+}
+
+/// Waits until something has gone, such as a spinner or a message that leaves by itself.
+pub fn Phone.wait_until_gone<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T, secs: f32 = 5.0) -> bool {
+    p.ready(mut app)
+    let by = T.by(on)
+    let end = p.w.now_ns + (ui.nonneg_f32(secs).to_f64() * 1_000_000_000.0).to_u64()
+    loop {
+        if p.find(testing.By.by(by)) is .None { return true }
+        if p.w.now_ns >= end || !p.expecting() { break }
+        p.next(mut app, end)
+    }
+    p.note("wait_until_gone: ${by.say()} stayed")
+    false
+}
+
+/// Where something was in each frame of a movement.
+pub struct Movement { pub words: str, pub frames: Vec<ui.Rect> }
+
+/// Follows `on` frame by frame until everything rests, or for `secs` seconds.
+///
+/// ```blood
+/// p.animations()
+/// assert p.tap(mut app, "Show sheet")
+/// assert p.watch(mut app, "New Task").smooth()
+/// ```
+pub fn Phone.watch<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T, secs: f32 = 2.0) -> Movement {
+    p.ready(mut app)
+    let by = T.by(on)
+    let out = Movement { words: by.say(), frames: [] }
+    let id = ui.Id.none()
+    let end = p.w.now_ns + (ui.nonneg_f32(secs).to_f64() * 1_000_000_000.0).to_u64()
+    // What is still on its way in is watched from the first frame it is there.
+    // What is on its way out is no longer spoken, and is found by what is written, at once.
+    while p.find(testing.By.by(by)) is .None && !(by.exact != "" && p.written(by.exact) is .Some(_)) && p.w.now_ns < end && (p.moving() || p.expecting()) { p.frame(mut app) }
+    if p.find(testing.By.by(by)) is .Some(f) { id = f.id }
+    else if by.exact != "" && p.written(by.exact) is .Some(w) { id = w }
+    else { p.missing("watch", testing.By.by(by)); return out }
+    let still: u64 = 0
+    while p.w.now_ns < end && still < 3 {
+        let .Some(at) = p.live(id) else { break }
+        out.frames.push(at)
+        p.frame(mut app)
+        still = if p.moving() { 0 } else { still + 1 }
+    }
+    out
+}
+
+/// What is drawn with `words` and no longer spoken, such as a text in a sheet that is on its way out.
+fn Phone.written<Msg>(p: Phone<Msg>, words: str) -> Option<ui.Id> {
+    let d = p.w.slab.v.decl
+    for i in 0..d.len() {
+        let (at, len) = (d.text_at[i].to_u64(), d.text_len[i].to_u64())
+        if len == words.len() && at + len <= d.bytes.len() && std.bytes.eq(d.bytes[at..at + len], words) { return .Some(d.id[i]) }
+    }
+    .None
+}
+
+/// Where the thing is drawn right now.
+fn Phone.live<Msg>(p: Phone<Msg>, id: ui.Id) -> Option<ui.Rect> {
+    if p.w.slab.v.decl.find(id) is .Some(n) { return .Some(p.w.slab.shown.presented[n.to_u64()]) }
+    .None
+}
+
+priv fn parts(r: ui.Rect) -> [f32; 4] { [r.x, r.y, r.w, r.h] }
+
+/// The largest change of a place or size between frame `i` and the one before.
+priv fn Movement.step(m: Movement, i: u64) -> f32 {
+    if i == 0 || i >= m.frames.len() { return 0.0 }
+    let (a, b) = (parts(m.frames[i - 1]), parts(m.frames[i]))
+    let most: f32 = 0.0
+    for k in 0..4u64 { most = std.num.max<f32>(most, std.f32.abs(b[k] - a[k])) }
+    most
+}
+
+/// How many points it went, from the first frame to the last.
+pub fn Movement.distance(m: Movement) -> f32 {
+    if m.frames.len() < 2 { return 0.0 }
+    let (a, b) = (parts(m.frames[0]), parts(m.frames[m.frames.len() - 1]))
+    let most: f32 = 0.0
+    for k in 0..4u64 { most = std.num.max<f32>(most, std.f32.abs(b[k] - a[k])) }
+    most
+}
+
+/// Frames in which it was somewhere else than in the one before.
+pub fn Movement.steps(m: Movement) -> u64 {
+    let n: u64 = 0
+    for i in 1..m.frames.len() { if m.step(i) > 0.05 { n += 1 } }
+    n
+}
+
+/// How far it went past where it came to rest, in points.
+pub fn Movement.overshoot(m: Movement) -> f32 {
+    if m.frames.len() < 2 { return 0.0 }
+    let (a, b) = (parts(m.frames[0]), parts(m.frames[m.frames.len() - 1]))
+    let most: f32 = 0.0
+    for f in m.frames {
+        let v = parts(f)
+        for k in 0..4u64 {
+            let way = b[k] - a[k]
+            let past = if way > 0.5 { v[k] - b[k] } else if way < -0.5 { b[k] - v[k] } else { std.f32.abs(v[k] - b[k]) }
+            most = std.num.max<f32>(most, past)
+        }
+    }
+    most
+}
+
+/// The frame with a jump in it: one far larger than the steps around it.
+priv fn Movement.jump(m: Movement) -> Option<u64> {
+    for i in 1..m.frames.len() {
+        let here = m.step(i)
+        let around = std.num.max<f32>(m.step(i - 1), m.step(i + 1))
+        if here > 8.0 && here > around * 2.5 { return .Some(i) }
+    }
+    .None
+}
+
+/// It moved without a jump and did not go more than `past` points beyond where it came to rest. A spring that is meant to
+/// bounce needs a larger `past`. Says what was wrong when it was not so.
+pub fn Movement.smooth(m: Movement, past: f32 = 1.0) -> bool {
+    if m.frames.len() < 3 || m.steps() == 0 {
+        say_failed("smooth: ${m.words} did not move. Call animations() before the action.")
+        return false
+    }
+    if m.jump() is .Some(i) {
+        say_failed("smooth: ${m.words} jumped ${m.step(i)} points in frame ${i} of ${m.frames.len()}; the frames around moved ${m.step(i - 1)} and ${m.step(i + 1)}")
+        return false
+    }
+    if m.overshoot() > past {
+        say_failed("smooth: ${m.words} went ${m.overshoot()} points past where it came to rest")
+        return false
+    }
+    true
+}

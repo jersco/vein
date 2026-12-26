@@ -1,0 +1,39 @@
+/// What is saved is seen: by the Mac's queue, by Linux's, or by looking.
+namespace tool.watch_tests
+
+fn put(at: str, words: str) needs { std.sys.Fs } fails { tool.Stop } {
+    tool.make_dir(tool.folder_of(at))?
+    tool.write(at, std.bytes.of_str(words))?
+}
+
+/// The next save, however many waits the system takes to tell of it.
+fn next(mut w: tool.Watch) -> Vec<str> needs { tool.Mac, tool.Wires } {
+    for _ in 0..50 {
+        let changed = w.wait(200)
+        if changed.len() > 0 { return changed }
+    }
+    []
+}
+
+test "a save is seen in folders made after watching began, and in one remade under its name" {
+    provide { std.sys.Host, std.os.Libc, std.os.KqueueSys, tool.Inotify } {
+        let top = std.sys.Fs.resolve(".") ?? "."
+        let root = "$top/build/test-watch"
+        tool.remove(root)
+        put("$root/pkg/a.blood", "one")?
+        let p = tool.Project { home: root.clone(), root: root.clone(), pkg: "pkg", apps: [], packs: [] }
+        let w = p.watch([".blood"])?
+        put("$root/pkg/a.blood", "one more")?
+        assert next(mut w) == ["$root/pkg/a.blood"]
+        put("$root/pkg/new/deep/b.blood", "two")?
+        assert next(mut w) == ["$root/pkg/new/deep/b.blood"]
+        put("$root/pkg/new/deep/b.blood", "two, edited")?
+        assert next(mut w) == ["$root/pkg/new/deep/b.blood"]
+        tool.remove("$root/pkg/new")
+        let _ = next(mut w)
+        put("$root/pkg/new/deep/b.blood", "three")?
+        assert next(mut w) == ["$root/pkg/new/deep/b.blood"]
+        put("$root/pkg/new/deep/b.blood", "three, edited")?
+        assert next(mut w) == ["$root/pkg/new/deep/b.blood"]
+    }
+}

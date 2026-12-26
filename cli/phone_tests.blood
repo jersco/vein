@@ -1,0 +1,65 @@
+/// What a session says to Vein Go, and what it will not: the parts of `door.blood`, `phone.blood` and `go.blood` with no
+/// socket in them. What is signed and how is `drive.door`'s, and its tests are there.
+namespace tool.phone_tests
+
+/// A Vein Go of this version on a simulator, with two plugins.
+fn hello() -> drive.door.Hello {
+    drive.door.Hello { device: "Ana", system: "iOS 27", version: tool.VERSION.clone(), target: "ios-sim-arm64",
+        plugins: [drive.door.Carried { name: "camera", version: tool.VERSION.clone() }, drive.door.Carried { name: "secure", version: tool.VERSION.clone() }] }
+}
+
+test "a project whose native code Go has is let run" {
+    assert tool.go_refusal(hello(), []) == ""
+    assert tool.go_refusal(hello(), [("camera", true), ("secure", true)]) == ""
+}
+
+test "what Go lacks is refused by its name, and code of a project's own by its name too" {
+    let no = tool.go_refusal(hello(), [("camera", true), ("health", true), ("torch", false)])
+    assert no.contains("health") && no.contains("torch") && no.contains("this project's own") && !no.contains("camera")
+    // A project's own plugin is not Go's, whatever it is called.
+    assert tool.go_refusal(hello(), [("camera", false)]).contains("camera")
+}
+
+test "another version of Vein, or a phone Go is not made for, is refused" {
+    let old = hello()
+    old.version = "0.1.0"
+    assert tool.go_refusal(old, []).contains("0.1.0")
+    let other = hello()
+    other.target = "android-arm64"
+    assert tool.go_refusal(other, []).contains("android-arm64")
+}
+
+test "only the files a phone was told of are sent to it" {
+    let listed: Vec<(str, Vec<u8>)> = [("assets/a.png", [1u8]), ("assets/b.png", [2u8])]
+    let sent = tool.lacking(listed, "assets/b.png\n../../.env\n.vein/phone.key\n")
+    assert sent.len() == 1 && sent[0].0 == "assets/b.png"
+}
+
+test "the addresses a phone could reach are the private ones, the home network's first" {
+    assert tool.reachable(["127.0.0.1", "100.90.1.2", "fe80::1", "169.254.3.4", "8.8.8.8", "10.0.0.5", "192.168.1.20", "10.0.0.5"]) == ["192.168.1.20", "10.0.0.5", "100.90.1.2"]
+}
+
+test "the link fits in the code, with fewer addresses and then less of the name, and reads back" {
+    let key = "0123456789abcdef".repeat(2)
+    let short = tool.go_link(["192.168.1.20", "10.0.0.5"], 8600, key, "Ana")
+    assert drive.door.read_door_address(short) is .Some(_)
+    let long = tool.go_link(["192.168.100.200", "100.100.100.100", "10.200.200.200"], 8600, key, "A computer with a very long name indeed, the longest")
+    assert long.len() <= 106 && tool.qr(long) is .Some(_)
+    let .Some(read) = drive.door.read_door_address(long) else { assert false; return }
+    assert read.hosts[0] == "192.168.100.200" && read.key == key && read.port == 8600
+}
+
+test "a key is sixteen bytes written as thirty-two hex digits" {
+    assert tool.key_of("00ff10${"07".repeat(13)}\n") is .Some(_)
+    assert tool.key_of("00ff") is .None && tool.key_of("zz".repeat(16)) is .None
+}
+
+test "what Apple's tools say of an iPhone is put plainly" {
+    assert tool.phone_trouble("The device is locked.").starts_with("The iPhone is locked")
+    assert tool.phone_trouble("Unable to launch because it has an invalid code signature, inadequate entitlements or its profile has not been explicitly trusted by the user.").contains("Device Management")
+    assert tool.phone_trouble("Developer Mode is disabled").contains("Developer Mode")
+    assert tool.phone_trouble("Signing for \"go\" requires a development team.").contains("certificate")
+    assert tool.phone_trouble("No profiles for 'dev.vein.go' were found").contains("--register")
+    assert tool.phone_trouble("The device is not paired.").contains("Trust")
+    assert tool.phone_trouble("error: cannot find 'x' in scope") == ""
+}

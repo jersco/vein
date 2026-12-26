@@ -1,0 +1,61 @@
+/// The menu of the item in the menu bar: the projects that run, and what can be said to each. The app's plugin shows it.
+/// Nothing is asked while it is closed: it is asked what runs once, as it opens.
+namespace desktop
+
+/// The menu's lines, each a title, a smaller line under it and the tag said back when it is chosen, with a tab between
+/// them. A line with no tag cannot be chosen.
+pub fn App.menu_rows(s: App) -> Vec<str> {
+    if !(s.tool is .Ready) { return ["vein has not been found\t\t"] }
+    if !s.listed { return ["Looking...\t\t"] }
+    let rows: Vec<str> = []
+    for folder in s.folders() {
+        for app in s.apps(folder) {
+            let name = name_of(folder)
+            let title = if std.text.ascii_lower_str(name) == std.text.ascii_lower_str(app) { name.clone() } else { "$name: $app" }
+            let places = std.text.join([place_words(r) for r in s.places_of(folder, app)], ", ")
+            rows.push("${title.replace("\t", " ")}\t${if places == "" { "building" } else { places }}\t")
+            rows.push("Reload\t\treload:$app|$folder")
+            rows.push("Vein Go code\t\tcode:$app|$folder")
+        }
+    }
+    if rows.len() == 0 { rows.push("Nothing is running\t\t") }
+    rows
+}
+
+fn App.tell_menu(s: App, mut cmds: ui.Cmds<Msg>) {
+    let _ = native.send(mut cmds, desk.Call.Menu { rows: s.menu_rows() })
+}
+
+/// The menu opens: it shows what is known at once, and what runs now when `vein` has said.
+fn App.menu_opened(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    s.tell_menu(mut cmds)
+    if s.tool is .Ready {
+        s.menu_waits = true
+        s.ask_runs(mut cmds)
+    }
+}
+
+/// A line of the menu was chosen. Its tag is a word, an app and a folder, and a folder's name may have a `|` of its own.
+fn App.chose(mut s: App, tag: str, mut cmds: ui.Cmds<Msg>) {
+    let parts: Vec<str> = [p.clone() for p in tag.split("|")]
+    if parts.len() < 2 { return }
+    let folder = std.text.join([parts[i].clone() for i in 1..parts.len()], "|")
+    if parts[0].starts_with("reload:") {
+        let app = parts[0][7..].clone()
+        ask(mut cmds, "menu:$folder", ["session", "again", "--app", app, "--json"], folder.clone())
+    } else if parts[0].starts_with("code:") {
+        let app = parts[0][5..].clone()
+        if s.inside.folder != folder { s.open_project(folder, mut cmds) }
+        s.show_code(app, mut cmds)
+        let _ = native.send(mut cmds, desk.Call.Show)
+    }
+}
+
+/// `vein` has answered a Reload that was chosen in the menu.
+fn App.reloaded(mut s: App, folder: str, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
+    if code != 0 { s.note = .Some(Note { good: false, title: "vein dev did not do it", words: last_lines(out) }); return }
+    // The open view's pictures are of what ran before.
+    if s.inside.folder == folder { for i in 0..s.inside.shots.len() { s.inside.shots[i].wanted = true } }
+    s.ask_runs(mut cmds)
+    s.tick_on(mut cmds)
+}

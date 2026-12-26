@@ -1,0 +1,289 @@
+/// What a text read as Markdown is: blocks, the spans of words in them, and where each came from in the text.
+namespace markdown
+
+/// How deep quotes, lists and footnotes go inside each other, and emphasis and links. What is deeper stays words.
+pub const DEEPEST: u64 = 32
+/// The most columns a table has, and cells a document's tables have together.
+pub const MOST_COLUMNS: u64 = 128
+pub const MOST_CELLS: u64 = 100_000
+
+/// What is read besides CommonMark. `Options {}` is all of GitHub's additions; `Options.commonmark()` is none.
+@derive(Copy, Eq)
+pub struct Options {
+    pub tables: bool = true
+    pub tasks: bool = true
+    pub strike: bool = true
+    /// `www.example.com`, `https://…` and mail addresses are links without `<` and `>`.
+    pub autolinks: bool = true
+    pub footnotes: bool = true
+    pub alerts: bool = true
+}
+
+pub fn Options.commonmark() -> Options { Options { tables: false, tasks: false, strike: false, autolinks: false, footnotes: false, alerts: false } }
+
+@derive(Copy, Eq)
+pub enum Align { Plain, Left, Center, Right }
+
+/// The kind of a `> [!NOTE]` quote.
+@derive(Copy, Eq)
+pub enum Alert { Note, Tip, Important, Warning, Caution }
+
+pub enum Kind {
+    Root
+    Paragraph
+    /// `# one` to `###### six`, or a line underlined with `=` or `-` (`setext`).
+    Heading { level: u64, setext: bool }
+    /// `info` is what follows the opening fence: a language. The words are in `Block.text`.
+    Code { info: str, fenced: bool }
+    /// Kept as it is written, and shown as words: nothing here runs HTML.
+    Html
+    Quote
+    Alert { sort: Alert }
+    /// `mark` is `-`, `+`, `*`, or `.` or `)` after a number. A `tight` list has no room between its items.
+    List { ordered: bool, start: u64, tight: bool, mark: u8 }
+    /// A `task` item has a box; `mark_at` is where its space or `x` stands in the text.
+    Item { task: Option<bool>, mark_at: u64 }
+    Break
+    Table { aligns: Vec<Align> }
+    Row { header: bool }
+    Cell
+    /// What `[^label]` points at.
+    Footnote { label: str }
+}
+
+/// Words of one line, or the part of them drawn one way. `from` and `to` are the bytes of the text it was read from,
+/// marks included: the marks are what lies between a span's ends and its first and last child.
+pub struct Span {
+    pub kind: Inline
+    pub from: u64
+    pub to: u64
+    pub kids: Vec<Span> = []
+}
+
+pub enum Inline {
+    Text(str)
+    Code(str)
+    Emphasis
+    Strong
+    Strike
+    /// Where to, as written: `safe_link` says whether it may be opened.
+    Link { to: str, title: str }
+    /// Its `kids` are the words that stand for it.
+    Image { to: str, title: str }
+    /// Raw HTML, shown as words.
+    Html(str)
+    /// A new line that reads as a space.
+    Soft
+    /// A new line that stays one.
+    Hard
+    FootnoteRef(str)
+}
+
+/// Where in the text a stretch of a block's own words begins: from `at` in `Block.text` on, the text's byte is `source`
+/// plus how far.
+@derive(Copy)
+pub struct Segment { pub at: u64, pub source: u64 }
+
+pub struct Block {
+    pub kind: Kind
+    /// The bytes of the text it was read from, from the start of its first line to the end of its last.
+    pub from: u64
+    pub to: u64
+    /// The lines it begins and ends on, from 0.
+    pub line: u64
+    pub last_line: u64
+    /// The words as they stand, without the marks before each line: of a paragraph, heading or cell before its spans
+    /// are read, of code and HTML for good.
+    pub text: str = ""
+    pub spans: Vec<Span> = []
+    pub kids: Vec<Block> = []
+    pub segments: Vec<Segment> = []
+    /// It grows when its spans are read again because a reference was defined or dropped further down.
+    pub revision: u64 = 0
+}
+
+/// Where a `[label]` points.
+pub struct Reference {
+    pub label: str
+    pub to: str
+    pub title: str
+    /// Where its definition begins in the text.
+    pub at: u64
+}
+
+/// A text read as Markdown. `append` and `set` read only what changed.
+pub struct Document {
+    pub text: str
+    pub options: Options
+    /// The blocks that stand on their own, in the order of the text.
+    pub blocks: Vec<Block> = []
+    pub references: Vec<Reference> = []
+    /// The labels of the footnotes defined.
+    pub footnotes: Vec<Reference> = []
+    /// The page's rows, top to bottom: see `rows.blood`.
+    pub rows: Vec<PageRow> = []
+    /// The rows built together, from one to before the other: those of a quote, or one alone.
+    pub groups: Vec<(u64, u64)> = []
+    /// The footnotes' labels in the order they are first named.
+    pub notes: Vec<str> = []
+    /// Where in the text each block that is several rows begins.
+    pub long: Vec<u64> = []
+    /// Where each block's rows begin, and then where the last one's end; and the footnotes each block names.
+    starts: Vec<u64> = []
+    named: Vec<Vec<str>> = []
+}
+
+/// Reads a text as CommonMark with GitHub's additions. It never fails: what is not a mark is words. `options` switches
+/// additions off.
+pub fn parse(text: str, options: Options = Options {}) -> Document {
+    let d = Document { text: owned(text), options }
+    read_from(mut d, 0, 0)
+    lay(mut d, 0, 0)
+    d
+}
+
+/// Reads `text` from byte `from`, which is line `line` and the start of a block, and adds what it finds to `d`.
+fn read_from(mut d: Document, from: u64, line: u64) {
+    let found = read_blocks(d.text[from..], from, line, d.options)
+    let Found { blocks, references, footnotes } = move found
+    define_all(mut d.references, move references)
+    define_all(mut d.footnotes, move footnotes)
+    let first = d.blocks.len()
+    d.blocks.append_move(move blocks)
+    for i in first..d.blocks.len() { fill_spans(mut d.blocks[i], d.references, d.footnotes, d.options, 0) }
+}
+
+/// The first definition of a label is the one that counts, and no more than 2,000 labels are kept.
+fn define_all(mut list: Vec<Reference>, move new: Vec<Reference>) {
+    if new.len() == 0 { return }
+    let seen: Set<str> = Set.new()
+    for have in list { let _ = seen.insert(have.label.clone()) }
+    for r in move new {
+        if list.len() < 2_000 && seen.insert(r.label.clone()) { list.push(move r) }
+    }
+}
+
+/// Reads the spans of every block under `b` that has words.
+fn fill_spans(mut b: Block, references: Vec<Reference>, footnotes: Vec<Reference>, options: Options, depth: u64) {
+    match b.kind {
+        .Paragraph | .Heading { .. } | .Cell => b.spans = read_inline(b.text, b.segments, references, footnotes, options)
+        _ => {}
+    }
+    for i in 0..b.kids.len() { fill_spans(mut b.kids[i], references, footnotes, options, depth + 1) }
+}
+
+/// Adds to the end of the text, as a reply that streams in does.
+pub fn Document.append(mut d: Document, more: str) {
+    if more == "" { return }
+    let (keep, from, line) = restart(d.blocks, d.text)
+    d.text.push(more)
+    let before = labels_of(d)
+    d.blocks.truncate(keep)
+    forget_from(mut d.references, from)
+    forget_from(mut d.footnotes, from)
+    read_from(mut d, from, line)
+    // A label that was defined or dropped changes what `[words]` before it mean.
+    let renamed = labels_of(d) != before
+    if renamed {
+        for i in 0..keep {
+            if has_bracket(d.blocks[i]) {
+                fill_spans(mut d.blocks[i], d.references, d.footnotes, d.options, 0)
+                d.blocks[i].revision += 1
+            }
+        }
+    }
+    lay(mut d, if renamed { 0 } else { keep }, from)
+}
+
+/// Makes `text` the document's text. When it only grew at its end, that is `append`.
+pub fn Document.set(mut d: Document, text: str) {
+    if text == d.text { return }
+    if text.starts_with(d.text) { let more: view str = text[d.text.len()..]; d.append(more); return }
+    let options = d.options
+    d = parse(text, options)
+}
+
+/// How many blocks stay as they are whatever is added to `text`, and the byte and line to read again from.
+///
+/// A block stays when the one after the last kept one began where nothing before it could still take a line: at the
+/// start, after an empty line, or after a heading or a rule.
+fn restart(blocks: Vec<Block>, text: str) -> (u64, u64, u64) {
+    let i = blocks.len()
+    while i > 0 {
+        i -= 1
+        if i == 0 { break }
+        // A line still coming in may yet be another item of the list before it: `1` before `1. one`.
+        let first = text.byte(blocks[i].from)
+        let item = blocks[i - 1].kind is .List { .. } && (first == '-' || first == '+' || first == '*' || std.text.is_ascii_digit(first))
+        if item && !text[blocks[i].from..].contains("\n") { continue }
+        // From the start of its first line: the spaces before it say what it is.
+        let from = line_start(text, blocks[i].from)
+        let apart = from > 0 && text[line_start(text, from - 1)..from].trim() == ""
+        let closed = match blocks[i - 1].kind { .Heading { .. } | .Break => true, _ => false }
+        if apart || closed { return (i, from, blocks[i].line) }
+    }
+    (0, 0, 0)
+}
+
+/// The first byte of the line that byte `at` is on, or the line end at `at` ends.
+fn line_start(text: str, at: u64) -> u64 {
+    let i = at
+    // The other half of a `\r\n`.
+    if i > 0 && i < text.len() && text.byte(i) == '\n' && text.byte(i - 1) == '\r' { i -= 1 }
+    while i > 0 && text.byte(i - 1) != '\n' && text.byte(i - 1) != '\r' { i -= 1 }
+    i
+}
+
+fn forget_from(mut list: Vec<Reference>, from: u64) {
+    while list.len() > 0 && list[list.len() - 1].at >= from { list.truncate(list.len() - 1) }
+}
+
+fn labels_of(d: Document) -> str {
+    let all = ""
+    for r in d.references { all.push(r.label); all.push("\n"); all.push(r.to); all.push("\n"); all.push(r.title); all.push("\n") }
+    for f in d.footnotes { all.push("^"); all.push(f.label); all.push("\n") }
+    all
+}
+
+fn has_bracket(b: Block) -> bool {
+    match b.kind {
+        .Paragraph | .Heading { .. } | .Cell => return b.text.contains("[")
+        _ => {}
+    }
+    for k in b.kids { if has_bracket(k) { return true } }
+    false
+}
+
+/// The byte of the text that byte `at` of a block's own words stands at.
+fn source_at(segments: Vec<Segment>, at: u64) -> u64 {
+    if segments.len() == 0 { return at }
+    let lo: u64 = 0
+    let hi = segments.len()
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if segments[mid].at <= at { lo = mid } else { hi = mid }
+    }
+    let s = segments[lo]
+    if at >= s.at { s.source + (at - s.at) } else { s.source }
+}
+
+/// The words of spans without their marks, as a screen reader says them or a copy takes them.
+pub fn words_of(spans: Vec<Span>) -> str {
+    let out = ""
+    add_words(mut out, spans)
+    out
+}
+
+fn add_words(mut out: str, spans: Vec<Span>) {
+    for s in spans {
+        match s.kind {
+            .Text(t) => out.push(t)
+            .Code(t) => out.push(t)
+            .Html(t) => out.push(t)
+            .Soft => out.push(" ")
+            .Hard => out.push("\n")
+            .FootnoteRef(_) => {}
+            _ => add_words(mut out, s.kids)
+        }
+    }
+}

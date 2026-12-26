@@ -1,0 +1,395 @@
+/// Vein Desktop: the projects `vein dev` runs, the devices here, and start and stop. It does nothing by itself: every
+/// thing is a `vein` command, run as its own program (`desk`), and read from what it prints with `--json`.
+namespace desktop
+
+/// A line of `vein devices --json`.
+@derive(std.Json)
+pub struct Device { pub place: str = "", pub name: str = "", pub id: str = "", pub state: str = "", pub automatic: bool = false }
+
+/// A line of `vein ps --all --json`: one app at one place, or with no process, a project where nothing runs.
+@derive(std.Json)
+pub struct Run { pub app: str = "", pub place: str = "", pub what: str = "", pub pid: Option<u64> = .None, pub project: str = "", pub wrong: str = "" }
+
+/// A `vein dev` this app started, until it ends: the folder and the last lines it said.
+pub struct Started { pub folder: str, pub said: Vec<str> = [] }
+
+/// Something to tell the person, until they close it.
+pub struct Note { pub good: bool, pub title: str, pub words: str }
+
+/// Whether there is a `vein` to run.
+pub enum Tool {
+    Looking
+    Ready
+    /// The places looked in.
+    Missing(str)
+    /// It has no `ps --all`.
+    Old
+}
+
+/// What is kept: folders that were dropped here, which `vein` may not know yet.
+@derive(std.Json)
+pub struct Kept { folders: Vec<str> = [] }
+
+/// What happens: the plugin's words, and what the person presses.
+pub enum Msg {
+    Desk(desk.Event)
+    /// The app opened.
+    Booted
+    Tick
+    Look
+    /// A device, by `key_of`.
+    Choose(str)
+    /// A project, by its folder.
+    Run(str)
+    /// Its own view opens, and goes.
+    Enter(str)
+    Leave
+    /// What runs under one app's `vein dev` is built again, or started again with `true`.
+    Again(str, bool)
+    /// The places one app could be served to as well are shown, one is picked, or none.
+    AddTo(str)
+    /// The page of this app's web place is to be opened.
+    OpenPage(str)
+    Add(str)
+    CloseAdd
+    ShowCode(str)
+    HideCode
+    /// The picture of an app at a place is taken again.
+    Retake(str, str)
+    /// Which place's log is shown.
+    Reading(u64)
+    Stop(str)
+    /// A simulator or an emulator to turn on, by `key_of`.
+    TurnOn(str)
+    /// The choice of where `Run` goes opens, or is left as it was.
+    PickWhere
+    CloseMenu
+    /// The devices that are off are shown, or put away.
+    More
+    /// What is typed to find one of them.
+    Find(str)
+    Dismiss
+    None
+}
+
+/// The window's state. Only `kept` is saved.
+pub struct App {
+    kept: Kept = Kept {}
+    tool: Tool = .Looking
+    devices: Vec<Device> = []
+    runs: Vec<Run> = []
+    /// Whether the two lists have been read once.
+    listed: bool = false
+    looked: bool = false
+    /// The device `Run` goes to, "" for where `vein dev` would go by itself.
+    chosen: str = ""
+    started: Vec<Started> = []
+    /// Devices being turned on, by `key_of`.
+    turning: Vec<str> = []
+    note: Option<Note> = .None
+    /// A `ps` or a `devices` that has not answered yet is not asked again.
+    asking_runs: bool = false
+    asking_devices: bool = false
+    ticking: bool = false
+    ticks: u64 = 0
+    /// Whether this app is the one in front: behind another it asks nothing.
+    front: bool = true
+    /// Where the menu of places hangs, while it is open.
+    menu: Option<ui.Rect> = .None
+    more: bool = false
+    find: str = ""
+    inside: Inside = Inside {}
+    /// The menu of the menu bar is open and has not been told what runs now.
+    menu_waits: bool = false
+    system: vein.System = vein.System {}
+    dirty: bool = false
+}
+
+/// `save` writes what is kept.
+pub fn App.save(s: App) -> str { std.json.encode(s.kept) }
+/// `load` reads what `save` wrote when the app starts.
+pub fn App.load(data: str) -> App { App { kept: std.json.decode<Kept>(data) ?? Kept {} } }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> {
+        let r = native.Reply.read(id, bytes)
+        s.heard(mut r)
+    }
+}
+
+/// The plugin's words and the app's start, as messages.
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if desk.heard(mut r) is .Some(e) { return .Some(.Desk(e)) }
+    if native.life(mut r) is .Some(.Started) { return .Some(.Booted) }
+    .None
+}
+
+// What is asked of vein
+
+fn ask<Msg>(mut cmds: ui.Cmds<Msg>, tag: str, move args: Vec<str>, folder: str = "") {
+    let _ = native.send(mut cmds, desk.Call.Run { tag: tag.clone(), args, folder: folder.clone() })
+}
+
+fn App.ask_runs(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.asking_runs { return }
+    s.asking_runs = true
+    ask(mut cmds, "ps", ["ps", "--all", "--json"])
+}
+
+fn App.ask_devices(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.asking_devices { return }
+    s.asking_devices = true
+    ask(mut cmds, "devices", ["devices", "--json"])
+}
+
+/// What names a device among the others: two simulators may have one name, and an emulator that is off has no
+/// identifier.
+pub fn key_of(d: Device) -> str { "${d.place}|${if d.id == "" { d.name.clone() } else { d.id.clone() }}" }
+
+/// Whether something was asked for here and is not there yet.
+fn App.starting(s: App) -> bool { s.turning.len() > 0 || s.started.any({ x => s.runs_in(x.folder) == "" }) }
+
+/// Asks again in a while, if it was not going to.
+fn App.tick_on(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.ticking { return }
+    s.ticking = true
+    cmds.after(std.time.seconds(3), .Tick)
+}
+
+fn App.device(s: App, key: str) -> Option<Device> {
+    for d in s.devices { if key_of(d) == key { return .Some(d.clone()) } }
+    .None
+}
+
+/// Where `Run` goes: what the person picked, else what "Automatic" says it will take.
+fn App.takes(s: App) -> Option<Device> {
+    if s.device(s.chosen) is .Some(d) { return .Some(d) }
+    for d in s.devices { if d.automatic { return .Some(Device { place: d.place.clone(), name: d.name.clone(), id: d.id.clone(), state: d.state.clone(), automatic: true }) } }
+    .None
+}
+
+/// "Automatic", with the place `vein devices` marks as the one `vein dev` takes by itself.
+pub fn automatic_words(all: Vec<Device>) -> str {
+    for d in all {
+        if !d.automatic { continue }
+        if d.place == "web" { return "Automatic (web)" }
+        return "Automatic (${d.name}${if d.place == "sim" { " simulator" } else { "" }})"
+    }
+    "Automatic"
+}
+
+/// The words of `vein dev` for where the person picked.
+pub fn dev_words(chosen: Option<Device>) -> Vec<str> {
+    let .Some(d) = chosen else { return ["dev"] }
+    if d.place == "web" || d.place == "mac" { return ["dev", d.place.clone()] }
+    // An emulator that is off is named; `vein` starts it.
+    ["dev", d.place.clone(), "--device", if d.id == "" { d.name.clone() } else { d.id.clone() }]
+}
+
+/// Where what was dropped goes: the words of `vein open`, or none for a folder, which may be a project.
+pub fn open_words(path: str, chosen: Option<Device>) -> Option<Vec<str>> {
+    let low = std.text.ascii_lower_str(path)
+    let low = if low.ends_with("/") { low[0..low.len() - 1].clone() } else { low }
+    let on = if low.ends_with(".apk") { "android" } else if low.ends_with(".ipa") { "phone" } else if low.ends_with(".app") { "sim" } else { return .None }
+    let words: Vec<str> = ["open", path.clone()]
+    if chosen is .Some(d) {
+        // An .app may also be for this Mac.
+        if d.place == on || (on == "sim" && d.place == "mac") {
+            words.push("--on")
+            words.push(d.place.clone())
+            if d.place != "mac" { words.push("--device"); words.push(if d.id == "" { d.name.clone() } else { d.id.clone() }) }
+            return .Some(words)
+        }
+    }
+    words.push("--on")
+    words.push(on)
+    .Some(words)
+}
+
+/// The last lines of what a command said: where the reason is.
+pub fn last_lines(out: str, most: u64 = 6) -> str {
+    let all: Vec<str> = [l.trim_end().clone() for l in out.lines() if l.trim() != ""]
+    let from = if all.len() > most { all.len() - most } else { 0 }
+    let kept: Vec<str> = []
+    for i in from..all.len() { kept.push(all[i].clone()) }
+    std.text.join(kept, "\n")
+}
+
+/// The line of `out` that is the list `--json` prints: what a first build of `vein` says comes before it.
+fn listed_line(out: str) -> str {
+    let found = ""
+    for l in out.lines() { if l.starts_with("[") { found = l.clone() } }
+    found
+}
+
+fn App.ran(mut s: App, tag: str, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
+    if tag == "ps" {
+        s.asking_runs = false
+        // `ps` of an older vein does not know `--all`, and says so as a wrong word: code 2.
+        if code == 2 { s.tool = .Old; return }
+        if code != 0 { s.note = .Some(Note { good: false, title: "vein ps did not work", words: last_lines(out) }); return }
+        s.runs = std.json.decode<Vec<Run>>(listed_line(out)) ?? []
+        s.listed = true
+        if s.inside.folder != "" && s.front { s.match_shots(); s.take_shots(mut cmds) }
+        if s.menu_waits { s.menu_waits = false; s.tell_menu(mut cmds) }
+    } else if tag == "devices" {
+        s.asking_devices = false
+        if code != 0 { s.note = .Some(Note { good: false, title: "vein devices did not work", words: last_lines(out) }); return }
+        s.devices = std.json.decode<Vec<Device>>(listed_line(out)) ?? []
+        s.looked = true
+        if s.chosen != "" && s.device(s.chosen) is .None { s.chosen = "" }
+    } else if tag.starts_with("stop:") {
+        if code != 0 { s.note = .Some(Note { good: false, title: "Not stopped", words: last_lines(out) }) }
+        s.ask_runs(mut cmds)
+    } else if tag.starts_with("on:") {
+        let key = tag[3..].clone()
+        s.turning.retain { k => k != key }
+        if code != 0 { s.note = .Some(Note { good: false, title: "It did not start", words: last_lines(out) }) }
+        s.ask_devices(mut cmds)
+    } else if tag.starts_with("open:") {
+        let name = name_of(tag[5..].clone())
+        s.note = .Some(if code == 0 { Note { good: true, title: "Opened", words: name } } else { Note { good: false, title: "$name did not open", words: last_lines(out) } })
+    } else if tag.starts_with("menu:") {
+        s.reloaded(tag[5..].clone(), code, out, mut cmds)
+    } else if tag.starts_with("log:") {
+        s.heard_inside("log", tag[4..].clone(), code, out, mut cmds)
+    } else if tag.starts_with("shot:") {
+        s.heard_inside("shot", tag[5..].clone(), code, out, mut cmds)
+    } else if tag.starts_with("again:") {
+        s.heard_inside("again", tag[6..].clone(), code, out, mut cmds)
+    } else if tag.starts_with("restart:") {
+        s.heard_inside("restart", tag[8..].clone(), code, out, mut cmds)
+    } else if tag.starts_with("place:") {
+        s.heard_inside("place", tag[6..].clone(), code, out, mut cmds)
+    } else if tag.starts_with("code:") {
+        s.heard_inside("code", tag[5..].clone(), code, out, mut cmds)
+    } else if tag.starts_with("config:") {
+        let folder = tag[7..].clone()
+        if code != 0 { s.note = .Some(Note { good: false, title: "Not a project", words: last_lines(out) }); return }
+        if !s.kept.folders.any({ f => f == folder }) { s.kept.folders.push(folder); s.dirty = true }
+    }
+}
+
+fn App.ended(mut s: App, folder: str, code: i64, mut cmds: ui.Cmds<Msg>) {
+    let said = ""
+    for x in s.started { if x.folder == folder { said = std.text.join(x.said, "\n") } }
+    s.started.retain { x => x.folder != folder }
+    if code != 0 { s.note = .Some(Note { good: false, title: "vein dev stopped", words: said }) }
+    s.ask_runs(mut cmds)
+}
+
+fn App.line(mut s: App, folder: str, words: str) {
+    if words.trim() == "" { return }
+    for i in 0..s.started.len() {
+        if s.started[i].folder != folder { continue }
+        s.started[i].said.push(words.trim_end().clone())
+        if s.started[i].said.len() > 6 { let _ = (try s.started[i].said.remove(0)).ok() }
+    }
+}
+
+fn App.dropped(mut s: App, path: str, mut cmds: ui.Cmds<Msg>) {
+    let chosen = s.device(s.chosen)
+    if open_words(path, chosen) is .Some(words) {
+        s.note = .Some(Note { good: true, title: "Opening", words: name_of(path) })
+        ask(mut cmds, "open:$path", words.clone())
+    } else {
+        let folder = if path.len() > 1 && path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() }
+        ask(mut cmds, "config:$folder", ["config", "--json"], folder.clone())
+    }
+}
+
+/// What each message does.
+pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Booted => {
+            let _ = native.send(mut cmds, desk.Call.Find)
+            let _ = native.send(mut cmds, desk.Call.Drops)
+            let _ = native.send(mut cmds, desk.Call.Front)
+            let _ = native.send(mut cmds, desk.Call.Bar)
+        }
+        .Look => { s.tool = .Looking; let _ = native.send(mut cmds, desk.Call.Find) }
+        .Desk(.Found(_)) => {
+            s.tool = .Ready
+            s.asking_runs = false
+            s.asking_devices = false
+            s.ask_runs(mut cmds)
+            s.ask_devices(mut cmds)
+            s.tick_on(mut cmds)
+        }
+        .Desk(.Missing(places)) => s.tool = .Missing(places.clone())
+        .Desk(.Front(now)) => {
+            let back = now && !s.front
+            s.front = now
+            if back && s.tool is .Ready { s.ask_runs(mut cmds); s.ask_devices(mut cmds); s.look_inside(mut cmds); s.tick_on(mut cmds) }
+        }
+        .Tick => {
+            s.ticking = false
+            // Nobody looks, and nothing is awaited: it stops asking until it is in front again.
+            if !s.front && !s.starting() { return }
+            s.ticks += 1
+            if s.tool is .Ready {
+                s.ask_runs(mut cmds)
+                // Xcode takes seconds to say what there is: less often.
+                if s.ticks % 6 == 0 { s.ask_devices(mut cmds) }
+                s.look_inside(mut cmds)
+            }
+            s.tick_on(mut cmds)
+        }
+        .Desk(.Ran { tag, code, out }) => s.ran(tag, code, out, mut cmds)
+        .Desk(.Line { tag, words }) => { if tag.starts_with("dev:") { s.line(tag[4..].clone(), words) } }
+        .Desk(.Ended { tag, code }) => { if tag.starts_with("dev:") { s.ended(tag[4..].clone(), code, mut cmds) } }
+        .Desk(.Dropped(path)) => { if s.tool is .Ready { s.dropped(path, mut cmds) } }
+        .Desk(.MenuOpened) => s.menu_opened(mut cmds)
+        .Desk(.Chose(tag)) => s.chose(tag, mut cmds)
+        .Desk(.Done) => ()
+        .Desk(.Failed(e)) => {
+            // Which asking it was is not said: each may be asked again.
+            s.asking_runs = false
+            s.asking_devices = false
+            s.inside.asking_log = false
+            s.inside.busy = []
+            for i in 0..s.inside.shots.len() { s.inside.shots[i].asking = false }
+            s.note = .Some(Note { good: false, title: "That did not work", words: e.words.clone() })
+        }
+        .PickWhere => s.menu = .Some(s.system.pressed)
+        .CloseMenu => s.menu = .None
+        .Choose(key) => { s.chosen = key.clone(); s.menu = .None }
+        .More => { s.more = !s.more; s.find = "" }
+        .Find(typed) => s.find = typed.clone()
+        .Run(folder) => {
+            if s.started.any({ x => x.folder == folder }) { return }
+            s.note = .None
+            s.started.push(Started { folder: folder.clone() })
+            s.tick_on(mut cmds)
+            let _ = native.send(mut cmds, desk.Call.Start { tag: "dev:$folder", args: dev_words(s.takes()), folder: folder.clone() })
+        }
+        .Stop(folder) => { s.note = .None; ask(mut cmds, "stop:$folder", ["stop"], folder.clone()) }
+        .TurnOn(key) => {
+            if s.turning.any({ k => k == key }) { return }
+            if s.device(key) is .Some(d) {
+                s.turning.push(key.clone())
+                s.tick_on(mut cmds)
+                ask(mut cmds, "on:$key", ["devices", "start", if d.id == "" { d.name.clone() } else { d.id.clone() }])
+            }
+        }
+        .Enter(folder) => s.open_project(folder.clone(), mut cmds)
+        .Leave => { s.inside = Inside { taken: s.inside.taken }; s.note = .None }
+        .Again(app, restart) => s.again(app.clone(), restart, mut cmds)
+        .AddTo(app) => { s.inside.adding_to = app.clone(); s.inside.adding = .Some(s.system.pressed) }
+        .OpenPage(app) => s.say_to("place:$app", ["session", "open", "web"], app, mut cmds),
+        .Add(place) => s.add_place(place.clone(), mut cmds)
+        .CloseAdd => { s.inside.adding = .None; s.inside.adding_to = "" }
+        .ShowCode(app) => s.show_code(app.clone(), mut cmds)
+        .HideCode => { s.inside.code = .None; s.inside.code_of = "" }
+        .Retake(app, place) => {
+            for i in 0..s.inside.shots.len() { if s.inside.shots[i].app == app && s.inside.shots[i].place == place { s.inside.shots[i].wanted = true } }
+            s.take_shots(mut cmds)
+        }
+        .Reading(at) => s.inside.reading = at
+        .Dismiss => s.note = .None
+        .None => ()
+    }
+}
