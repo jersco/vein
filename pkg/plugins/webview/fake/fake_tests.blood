@@ -1,0 +1,137 @@
+/// A written page answers as a page would.
+namespace webview.fake.fake_tests
+
+fn soup() -> webview.fake.Document {
+    webview.fake.page("https://example.com/soup", "Tomato soup", [
+        webview.fake.element("h1", "Tomato soup"),
+        webview.fake.element("nav", "Home About"),
+        webview.fake.element("script[type='application/ld+json']", r#"{"name":"Tomato soup"}"#),
+        webview.fake.element("li.ingredient#first", "2 cups flour (about $0.40)"),
+        webview.fake.element("li.ingredient.salty", "1 pinch of salt"),
+        webview.fake.element("a[href=https://example.com/more]", "Read more"),
+        webview.fake.element("input#q[name=q][value=leek]", ""),
+        webview.fake.element("button[hidden]", "Buy"),
+    ])
+}
+
+/// The lists the page answers, one for each step.
+fn lists(steps: [webview.Step]) -> Vec<Vec<webview.Element>> {
+    let heard = soup().found(steps)
+    assert heard is .Found(_)
+    match heard { .Found(f) => f.steps.clone(), _ => [] }
+}
+
+fn words(list: Vec<webview.Element>) -> str { std.text.join([e.words.clone() for e in list], "|") }
+
+test "a selector means the elements it names, in the order they stand in" {
+    let all = lists([.Find { css: "li.ingredient" }, .Find { css: "#first, h1" }, .Find { css: "li.salty.ingredient" }, .Find { css: "script[type=\"application/ld+json\"]" }, .Find { css: "a[href]" }, .Find { css: "p" }])
+    assert words(all[0]) == "2 cups flour (about $0.40)|1 pinch of salt"
+    assert words(all[1]) == "Tomato soup|2 cups flour (about $0.40)"
+    assert words(all[2]) == "1 pinch of salt"
+    assert words(all[3]) == "{\"name\":\"Tomato soup\"}" && !all[3][0].seen
+    assert all[4][0].attribute("href") == "https://example.com/more" && all[4][0].attribute("class") == ""
+    assert all[5].len() == 0
+}
+
+test "words pick the elements that hold the most of them, and at least six in ten" {
+    let all = lists([.Find { words: "flour two cups" }, .Find { words: "cups of salt" }, .Find { words: "sugar and spice" }, .Find {}])
+    assert words(all[0]) == "2 cups flour (about $0.40)"
+    // Two of three, against one.
+    assert words(all[1]) == "1 pinch of salt"
+    assert all[2].len() == 0 && all[3].len() == 0
+}
+
+test "what acts takes the first that can be seen, and a field takes the text" {
+    let all = lists([.Click { css: "button" }, .Type { css: "#q", text: "tomato" }, .Click { css: "li" }, .Mark { css: "li, script" }, .Unmark])
+    assert all[0].len() == 0
+    assert all[1][0].value == "tomato"
+    assert all[2].len() == 1
+    assert all[3].len() == 2 && all[4].len() == 0
+}
+
+test "the main text leaves out menus, scripts, fields and what is hidden" {
+    let all = lists([.Text])
+    assert all[0][0].words == "Tomato soup\n2 cups flour (about $0.40)\n1 pinch of salt\nRead more"
+}
+
+test "a selector the written page cannot read is said, not taken to find nothing" {
+    assert soup().found([.Find { css: "article li" }]) is .Failed(_)
+    assert soup().found([.Text, .Click { css: "li:first-child" }]) is .Failed(_)
+}
+
+test "a script answers what the test wrote down for it, and fails where nothing was" {
+    let page = soup().answering("reader", r#"{"name":"Tomato soup"}"#).answering("title", "Soup")
+    match page.found([.Run { script: "return reader()" }, .Find { css: "h1" }, .Run { script: "return document.title" }]) {
+        .Found(f) => assert f.words(0) == "{\"name\":\"Tomato soup\"}" && f.words(1) == "Tomato soup" && f.words(2) == "Soup"
+        _ => assert false
+    }
+    assert page.found([.Run { script: "return 1" }]) is .Failed(_)
+}
+
+struct Cook { heard: Vec<str> = [] }
+enum Msg { Ask, Read, Each, Heard(webview.Event) }
+
+impl ui.App<Msg> for Cook {
+    fn draw(_s: Cook, mut v: ui.View<Msg>) {
+        // In a column: bare buttons lie on top of each other, and a tap finds the last.
+        v.scroll("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.button("ask", "Ask", .Ask)
+            v.button("read", "Read", .Read)
+            v.button("each", "Each", .Each)
+        }
+    }
+    fn on(mut s: Cook, m: Msg, mut c: ui.Cmds<Msg>) {
+        match m {
+            .Ask => { let _ = webview.perform(mut c, "page", [.Find { css: "h1" }, .Mark { words: "salt" }]) }
+            .Read => { let _ = webview.read(mut c, "https://example.com/soup", [.Find { css: "h1" }]) }
+            .Each => {
+                let _ = webview.perform(mut c, "page", [
+                    .Find { words: "say \"when\"" }, .Text, .Wait { css: ".w" }, .Click { css: ".c" }, .Type { css: ".t", text: "a\nb" }
+                    .Choose { css: ".o", option: "Large" }, .Scroll { css: ".s" }, .Mark { css: ".m" }, .Unmark, .Run { script: "return 1" }
+                ])
+            }
+            .Heard(e) => s.heard.push(match e {
+                .Found(f) => "${f.title}: ${f.words(0)}"
+                .Failed(why) => why.code.clone()
+                _ => "other"
+            })
+        }
+    }
+    fn reply(_s: Cook, id: u64, bytes: [u8]) -> Option<Msg> {
+        let r = native.Reply.read(id, bytes)
+        webview.heard(mut r).map { move e => .Heard(e) }
+    }
+}
+
+test "an app asks a page and hears what was found, and each of several calls its own answer" {
+    let p = testing.phone<Msg>()
+    let app = Cook {}
+    p.fake("webview.perform", soup().found([.Find { css: "h1" }]), "salt")
+    p.fake("webview.read", webview.Event.Failed(native.Error { code: "denied", words: "No." }))
+    p.tap(mut app, "Ask")
+    p.tap(mut app, "Read")
+    assert app.heard.len() == 2
+    assert app.heard[0] == "Tomato soup: Tomato soup" && app.heard[1] == "denied"
+    assert p.asked("webview.perform", "h1") == 1 && p.asked("webview.read") == 1
+    // What runs in the page is not part of what was asked, so a word of its own is not found there.
+    assert p.asked("webview.perform", "click") == 0 && p.asked("webview.read", "scroll") == 0
+}
+
+test "each step is sent as the script in the page reads it" {
+    let p = testing.phone<Msg>()
+    let app = Cook {}
+    p.tap(mut app, "Each")
+    for sent in [
+        r#"{"act":"find","css":"","words":"say \"when\"","text":""}"#
+        r#"{"act":"text","css":"","words":"","text":""}"#
+        r#"{"act":"wait","css":".w","words":"","text":""}"#
+        r#"{"act":"click","css":".c","words":"","text":""}"#
+        r#"{"act":"type","css":".t","words":"","text":"a\nb"}"#
+        r#"{"act":"choose","css":".o","words":"","text":"Large"}"#
+        r#"{"act":"scroll","css":".s","words":"","text":""}"#
+        r#"{"act":"mark","css":".m","words":"","text":""}"#
+        r#"{"act":"unmark","css":"","words":"","text":""}"#
+        // A script is not JSON: it goes as the function it is, which needs no `eval` in the page.
+        "\"body\":async () => {\nreturn 1\n}}"
+    ] { assert p.asked("webview.perform", sent) == 1 }
+}

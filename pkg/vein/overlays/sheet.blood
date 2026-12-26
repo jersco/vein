@@ -1,0 +1,292 @@
+/// The sheet. Its bar and foot are in sheet_bar.blood.
+namespace vein
+
+/// `Both` opens at half height, and pulls up to all of it. `Fit` is as high as what is in it.
+@derive(Copy, Eq)
+pub enum Detent { Medium, Large, Both, Fit }
+
+/// How a sheet looks and behaves. Its bar is the row of a page's header (see `sheet_bar`): the `title` and a smaller
+/// `subtitle`, a cross at the end to leave by, and no words. Where something would be lost or saved, `cancel` is a
+/// bordered button at the start and `done` a prominent one at the end, `disabled` until it can be used. `back` shows a
+/// back button, which sends `.Dismiss`. Without a title or any of the three there is no bar. The bar's letters grow to
+/// 1.6 times their size and no further, so that the two buttons are never cut. A title with too little room between
+/// them is set smaller, and where it would still not show whole it stands under them.
+///
+/// A `stacked` sheet leaves the one under it in sight, and that one says `covered` while it does: it draws back at
+/// its sides and is shaded, so the two read as a pile. `floats` is how tall a `foot` that floats over the end of the body
+/// is, such as a tray the list is seen to go on under: it is held as it is, with no ground, and the body scrolls on under
+/// it and far enough to clear it. A body that opens with a large title
+/// of its own gives `collapses`, how far it scrolls until that has left: then the bar shows `title`. A `kept` sheet is
+/// left only by its buttons: it has no cross, a tap outside does nothing, and a pull gives a little and lets go
+/// (SwiftUI's `interactiveDismissDisabled`). A sheet that pushes pages names the one on show in `page`: each keeps its
+/// own scrolling, so a page opens at its top and the one left is found as it was. A `foot` with margins of its
+/// own says `own_foot`: the sheet then holds it on its ground as it is, with no margins and no fade.
+@derive(Eq)
+pub struct SheetBar { pub title: str = "", pub subtitle: str = "", pub cancel: str = "", pub done: str = "", pub back: bool = false, pub detent: Detent = .Medium, pub stacked: bool = false, pub floats: f32 = 0.0, pub disabled: bool = false, pub collapses: f32 = 0.0, pub kept: bool = false, pub covered: bool = false, pub hangs: f32 = 0.0, pub page: str = "", pub own_foot: bool = false, pub sends: bool = false }
+
+/// `Dismiss` is Cancel, the cross, back, a tap outside or a pull down.
+@derive(Copy, Eq)
+pub enum SheetTap { Dismiss, Done }
+
+/// Comes up from the bottom, over the whole window, from wherever it is asked for (`View.present`). At half height and
+/// as high as its content (`.Fit`) it is a card that floats; pulled up, it grows to the edges. In a wide window it is a
+/// card in the middle. When `open` turns false it goes by itself.
+///
+/// Parts said in the body go where a sheet has room for them. A `foot` is held under what scrolls, which fades out above
+/// it, and above the keyboard when that is up: a button as wide as itself, or a box of your own such as a chat's. It has
+/// to be part of the sheet, as a layer laid over a sheet hides the sheet from VoiceOver. `leading` and `trailing` are
+/// parts of the bar, as in a page's header: see `sheet_bar`. A `head` is held over what scrolls, such as a search field;
+/// with nothing in `bar` the sheet has no row of its own, so the head is all there is and can draw a `sheet_bar`.
+///
+/// ```blood
+/// vein.sheet(mut v, e, "new", s.open, vein.SheetBar { title: "New bed" }, { t => .Sheet(t) }) { mut v =>
+///     form(mut v, e)
+///     vein.foot(mut v) { mut v => vein.button(mut v, e, "plant", "Plant it", .Plant, vein.ButtonSpec { style: .Prominent, size: .Large, fill: true }) }
+/// }
+/// ```
+@inline
+pub fn sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, bar: SheetBar, send: |SheetTap| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    let bare = bar.title == "" && bar.cancel == "" && bar.done == "" && !bar.back
+    barred_sheet(mut v, around, key, open, bar, bare, { t => send(t) }, { mut v => body(mut v) })
+}
+
+/// How tall the `foot` of the sheet `key` turned out, or `guess` before its first layout: for a page that has to know
+/// what is left for it, such as a chat over a box that grows. Ask where the sheet is called.
+pub fn sheet_foot_h<Msg>(mut v: ui.View<Msg>, key: str, guess: f32) -> f32 {
+    v.room_at(v.scope_id().child(key).child("place").child("panel").child("bottom").child("foot"), ui.Size { w: 0.0, h: guess }).h
+}
+
+/// How a sheet is laid out, and where it rests. `up` is how many points of it can be seen from the foot of the screen:
+/// 0 gone, `half` and `full` the places it rests at. One number for all of it, so that a finger moves it point for point.
+@derive(Copy)
+struct SheetRoom {
+    /// Where the panel is laid out.
+    left: f32, top: f32, w: f32, h: f32
+    /// `half` is 0 for one that has a single height.
+    half: f32, full: f32
+    /// The gap between a card that floats and the edges, and the radius of its corners.
+    gap: f32, r: f32
+    wide: bool
+}
+
+/// The panel follows `up`. One with two heights is laid out full and drawn smaller at half: in from the sides, off the
+/// foot, and short.
+fn SheetRoom.panel(s: SheetRoom, screen: f32) -> ([ui.Stop; 3], u64) {
+    let gone = ui.Stop { at: 0.0, y: screen - s.top }
+    if !(s.half > 0.0) {
+        let whole = ui.Stop { at: s.full }
+        // From edge to edge: pulled past the top it grows, so nothing shows under it.
+        if !s.wide && s.top + s.h > screen { return ([gone, whole, ui.Stop { at: s.full + 200.0, y: -200.0, taller: 200.0 }], 3) }
+        return ([gone, whole, whole], 2)
+    }
+    let less = ui.Stop { at: 0.0, y: screen - s.top, wider: 0.0 - 2.0 * s.gap, taller: s.half - s.gap - s.h }
+    ([less, ui.Stop { at: s.half, y: screen - s.top - s.half, wider: less.wider, taller: less.taller }, ui.Stop { at: s.full }], 3)
+}
+
+/// What stands at the foot of a sheet with two heights stays at the foot of what is seen of it.
+fn SheetRoom.foot(s: SheetRoom) -> [ui.Stop; 3] {
+    let y = s.half - s.full
+    [ui.Stop { at: 0.0, y }, ui.Stop { at: s.half, y }, ui.Stop { at: s.full }]
+}
+
+/// A window wide and high enough for a sheet to be a card in its middle.
+fn sheet_wide(screen: ui.Size) -> bool { screen.w > 700.0 && screen.h > 500.0 }
+
+fn sheet_room(e: Env, bar: SheetBar, screen: ui.Size, fit: f32) -> SheetRoom {
+    let wide = sheet_wide(screen)
+    // Half of a phone on its side is too little to use.
+    let halves = !(bar.detent is .Large) && screen.h > 420.0
+    let r = e.theme.shape.sheet
+    let gap = e.theme.size.sheet_side
+    let full = screen.h - e.look.safe.top - e.theme.size.sheet_top - if bar.stacked { 10.0 } else { 0.0 }
+    // A card at half ends as high up as half the screen did before it floated.
+    let half = screen.h * 0.516 - gap
+    if wide {
+        let most = std.num.min<f32>(screen.h - e.look.safe.top - e.look.safe.bottom - 48.0, if halves { 620.0 } else { 860.0 })
+        let h = if bar.detent is .Fit { std.num.min<f32>(most, fit) } else { most }
+        let w = std.num.min<f32>(e.theme.size.sheet_max, screen.w - 48.0)
+        let below = (screen.h - h) * 0.5
+        return SheetRoom { left: (screen.w - w) * 0.5, top: below, w, h, half: 0.0, full: h + below, gap: 0.0, r, wide: true }
+    }
+    if halves && bar.detent is .Medium | .Fit {
+        let h = if bar.detent is .Fit { std.num.min<f32>(full - gap, fit) } else { half }
+        return SheetRoom { left: gap, top: screen.h - h - gap, w: screen.w - 2.0 * gap, h, half: 0.0, full: h + gap, gap, r, wide: false }
+    }
+    // From edge to edge. It goes on below the screen by its radius, so that its lower corners are not seen.
+    SheetRoom { left: 0.0, top: screen.h - full, w: screen.w, h: full + r, half: if halves && bar.detent is .Both { half + gap } else { 0.0 }, full, gap, r, wide: false }
+}
+
+/// A sheet of any kind. A `bare` one has no bar.
+@inline
+priv fn barred_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, bar: SheetBar, bare: bool, send: |SheetTap| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    let e = around.tuned(.Sheet)
+    let layer = ui.Layer { open, motion: e.theme.motion.sheet, kept: bar.kept, here: true }
+    // One place calls `send`, as the compiler wants of a closure that is passed on.
+    let taps = [send(t) for t in [SheetTap.Dismiss, SheetTap.Done]]
+    let .Some(over_screen) = v.open_layer(key, layer) else { return }
+    let screen = ui.Size { w: v.width(), h: v.height() }
+    let (gw, gh) = (e.theme.size.grabber_w, e.theme.size.grabber_h)
+    // The room over the grabber and it, which is there with none too.
+    let grab_h = e.theme.size.grabber_top + gh
+    let topped = grab_h + if bare { 0.0 } else { e.sheet_bar_h() }
+    let hung = bar.hangs > 0.0
+    // What stands over and under the body, and the body itself, as they turned out.
+    let at_top = v.scope_id().child("place").child("panel").child("top")
+    let top_h = v.room_at(at_top, ui.Size { w: 0.0, h: topped }).h
+    let foot_h = v.room_at(v.scope_id().child("place").child("panel").child("bottom").child("foot"), ui.Size { w: 0.0, h: 0.0 }).h
+    let scrolls: str = if bar.page == "" { "body" } else { "page ${bar.page}" }
+    let fit_h = if bar.detent is .Fit { v.room_at(v.scope_id().child("place").child("panel").child("main").child(scrolls).child("fit"), ui.Size { w: 0.0, h: screen.h * 0.3 }).h } else { 0.0 }
+    // A foot keeps clear of the screen's own foot itself, and a card in the middle of the window is nowhere near it.
+    let under = if bar.floats > 0.0 { bar.floats } else if foot_h > 0.5 || sheet_wide(screen) { 0.0 } else { e.look.safe.bottom }
+    let room = sheet_room(e, bar, screen, top_h + e.theme.size.sheet_inset + fit_h + 16.0 + std.num.max<f32>(under - e.theme.size.sheet_side, foot_h))
+    let both = room.half > 0.0
+    // Where a sheet with two heights was left.
+    let grown = v.slide("grown", 0.0)
+    let tall = both && grown.x > 0.5
+    let rest = if both && !tall { room.half } else { room.full }
+    // The window gets shorter under a keyboard, and another one altogether when the phone is turned: the sheet's top
+    // stays where it was seen, and goes to its rest from there.
+    let was = v.slide("window", screen.h)
+    // One that is open as the app starts does not come up: it is there.
+    let up = v.live("up", rest, e.theme.motion.sheet, if over_screen.stands.shown.x < 1.0 { 0.0 } else { rest })
+    if was.x != screen.h {
+        v.slide_set(was, screen.h)
+        v.slide_set(up, std.num.max<f32>(up.x + screen.h - was.x, 0.0))
+        up = v.live("up", rest, e.theme.motion.sheet, 0.0)
+    }
+    v.leaves(up, 0.0)
+    // On a phone it stands under all there is to tap outside of it.
+    if !room.wide { v.way_out_above(screen.h - rest) }
+    // How high a sheet as high as its content is: it follows softly.
+    let high = v.live("high", room.h, e.theme.motion.reflow)
+    // Under another sheet it draws back at its sides.
+    let back = v.live("covered", if bar.covered { 1.0 } else { 0.0 }, e.theme.motion.sheet, 0.0)
+    let tucked = bar.covered || back.x > 0.001
+    let tuck = [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: if room.wide { 1.0 } else { 1.0 - 32.0 / screen.w } }]
+    let first = if both { room.half } else { room.full }
+    // Over another sheet the page is dimmed already, and the one under shades itself.
+    if !bar.stacked {
+        let shade = v.style(ui.Style { bg: .Some(e.shade(1.0)), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
+        v.rect("dim", ui.Box { h: .Fill, style: shade })
+        v.follow_last(up, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: first }])
+        v.decorative()
+        // Behind a full sheet the page draws back a little.
+        if !room.wide && !(bar.detent is .Medium | .Fit) {
+            // A follow goes on past its ends, so a stop holds the page as it is all the way down.
+            // Its corners round off as it goes, to those of a sheet that draws back.
+            let square: Option<f32> = .Some(0.0)
+            let small = [ui.Stop { at: 0.0, radius: square }, ui.Stop { at: room.half, radius: square }, ui.Stop { at: room.full, scale: e.theme.size.sheet_behind, radius: .Some(room.r) }]
+            let whole = [small[0], small[2]]
+            if both { v.page_follows(up, small) } else { v.page_follows(up, whole) }
+        }
+    }
+    let place = ui.Insets { left: room.left, top: ui.nonneg_f32(room.top), right: screen.w - room.left - room.w, bottom: 0.0 }
+    let (stops3, n) = room.panel(screen.h)
+    let stops = [stops3[k] for k in 0..n]
+    v.col("place", ui.Box { h: .Fill, pad: place }) { mut v =>
+        v.follow(back, tuck, 0.5, 0.0)
+        let floating = !room.wide && (both && !tall || bar.detent is .Medium | .Fit)
+        let pane = e.outlined(ui.Style { bg: .Some(e.of(e.theme.colors.sheet)) }, room.r)
+        let shadow = e.theme.shadows.panel
+        let base = ui.Style { overlay: true, blocks_input: true, radius: room.r, corners: e.corners(room.r), shadow_blur: shadow.blur, shadow_dy: shadow.dy, shadow_alpha: shadow.alpha, transition: .Snap, clip_children: true, pad: ui.Insets.zero(), ..pane }
+        let st = v.style(base)
+        v.stack("panel", ui.Box { h: .Fixed(room.h), style: st }) { mut v =>
+            v.follow(up, stops, 0.5, 0.0)
+            if bar.detent is .Fit && !room.wide { v.follow(high, [ui.Stop { at: 0.0, y: room.h, taller: 0.0 - room.h }, ui.Stop { at: room.h }], 0.5, 0.0) }
+            v.painted(e.told(e.theme.parts.sheet, .Sheet, base, Doing { on: 1.0 }))
+            v.describe_dialog()
+            let past = bar.collapses > 0.0 && v.scrolled_at(v.scope_id().child("main").child(scrolls), bar.collapses)
+            // How far the title of a sheet that collapses has come into its bar.
+            let named = v.live("named", if past || !(bar.collapses > 0.0) { 1.0 } else { 0.0 }, e.theme.motion.settle)
+            // A finger on it moves it, without `draw`: it is heard of when it is let go. On its page the finger moves the
+            // sheet to full and then scrolls, and scrolls to the top and then moves the sheet.
+            let way: ui.Pan = if both && !tall { .Vertical } else { .Down }
+            let rests: Vec<f32> = if bar.kept { [rest] } else if both { [0.0, room.half, room.full] } else { [0.0, room.full] }
+            if v.drag(up, way, -1.0, rests, e.theme.motion.sheet, if bar.kept { 0.2 } else { 0.4 }, 0.2, false, true, true) is .Some(.LetGo { rest: to }) {
+                if to == 0.0 { v.answer(taps[0].clone()) }
+                else if both { v.slide_set(grown, if to == room.full { 1.0 } else { 0.0 }) }
+            }
+            let grab = if e.theme.colors.grabber is .Some(tone) { e.of(tone) } else { e.color(.Primary).with_alpha(if e.look.dark { 0.3 } else { 0.24 }) }
+            // One that cannot be pulled has no handle, and the one under another shows none: it fades as that comes.
+            let held = !bar.kept && !room.wide
+            // The body, under what stands over it. What hangs has its own room in `hangs`. It ends above what floats over
+            // it and the foot, and what of the panel is below the screen is not room. A card that floats is off the foot
+            // of the screen already.
+            // What is in a sheet with two heights is laid out once, for both, and stays where it is while the card
+            // grows: its margins are half the gap narrower than a page's at half, and as much wider at full.
+            let aside = if both { room.gap * 0.5 } else { 0.0 }
+            let under_bar = !hung
+            let over_h = if hung { topped } else { top_h }
+            let below = std.num.max<f32>(room.top + room.h - screen.h, 0.0)
+            let lifted = if !both && !room.wide && room.top + room.h < screen.h { room.gap } else { 0.0 }
+            // What is in the sheet knows it: cards and keys are a step lighter, and a foot needs less room below. A
+            // sheet with two heights is laid out as at full, and what stands at its foot is cut by the gap at half.
+            let was = v.on_sheet
+            v.on_sheet = if room.wide { e.look.safe.bottom } else { lifted }
+            let inner = v.style(ui.Style { pad: ui.Insets { left: e.theme.space.margin + aside + e.look.safe.left, top: e.theme.size.sheet_inset + bar.hangs + if under_bar { 0.0 } else { over_h }, right: e.theme.space.margin + aside + e.look.safe.right, bottom: e.theme.space.group + std.num.max<f32>(under - lifted, foot_h) } })
+            // What scrolls starts under the bar, as a page's does under its header, unless a head hangs there, whose height
+            // the page counts in.
+            v.host_parts([.Head, .Leading, .Trailing, .Foot], true, e.space(.Tight), e.space(.Near))
+            // How much of the body is past its top and past its foot, which brings the edges in.
+            let gone = v.scroll_past("main", false, over_h + 1.0)
+            let to_come = v.scroll_past("main", true, below + 1.0)
+            v.stack("main", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: if under_bar { over_h } else { 0.0 }, right: 0.0, bottom: below } }) { mut v =>
+                v.scroll(scrolls, ui.Box { h: .Fill, gap: e.space(.Item), style: inner }) { mut v =>
+                    v.col("fit", ui.Box { gap: e.space(.Item) }) { mut v => body(mut v) }
+                }
+                // What scrolls goes under the bar, or the head that hangs there, and is gone there, as in a page's header.
+                if !bare || hung || v.has_part(.Leading) || v.has_part(.Trailing) { v.col("edge", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: if hung { top_h } else { 0.0 }, right: 0.0, bottom: 0.0 } }) { mut v => sheet_edge(mut v, e, gone, e.of(e.theme.colors.sheet)) } }
+            }
+            // Over the body, which is gone under it.
+            let ground = e.of(e.theme.colors.sheet)
+            v.col("top", ui.Box {}) { mut v =>
+                // Still what a screen reader comes to first.
+                v.reads_first()
+                v.stack("over_body", ui.Box {}) { mut v =>
+                    v.col("ground", ui.Box { h: .Fill }) { mut v =>
+                        v.decorative()
+                        v.rect("solid", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ground), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() }) })
+                    }
+                    v.col("things", ui.Box { pad: ui.Insets.xy(aside, 0.0) }) { mut v =>
+                        v.row("grab", ui.Box { h: .Fixed(grab_h), justify: .Center, align: .End }) { mut v =>
+                            v.follow(back, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, opacity: 0.0 }])
+                            if held { piece(mut v, e, "bar", ui.Box { w: .Fixed(gw), h: .Fixed(gh) }, e.theme.parts.grabber, .Grabber, ui.Style { bg: .Some(grab), corners: .Capsule, pad: ui.Insets.zero() }, Doing { on: 1.0 }) }
+                            v.decorative()
+                        }
+                        if !bare || v.has_part(.Leading) || v.has_part(.Trailing) { bar_row(mut v, e, bar, [taps[0].clone(), taps[1].clone()], if bar.collapses > 0.0 { .Some(named) } else { .None }, { mut v, move _e => v.place_part(.Leading) }, { mut v, move _e => v.place_part(.Trailing) }) }
+                        v.col("head", ui.Box {}) { mut v => v.place_part(.Head) }
+                    }
+                }
+            }
+            v.col("bottom", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: aside, top: 0.0, right: aside, bottom: if room.h > room.full && !room.wide && room.top + room.h > screen.h { room.r } else { 0.0 } } }) { mut v =>
+                if both { v.follow(up, room.foot(), 0.5, 1.0) }
+                // A foot that floats lies on the end of the body, which is seen to go on under it.
+                let floats = bar.floats > 0.0
+                v.col("over", ui.Box {}) { mut v => if floats { v.place_part(.Foot) } }
+                // Otherwise on the sheet's own ground, so that what scrolls ends at it.
+                v.stack("foot", ui.Box {}) { mut v =>
+                    v.col("ground", ui.Box { h: .Fill }) { mut v =>
+                        v.decorative()
+                        v.rect("solid", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ground), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() }) })
+                    }
+                    v.col("things", ui.Box {}) { mut v =>
+                        if floats { return }
+                        if bar.own_foot { v.place_part(.Foot) }
+                        else if v.has_part(.Foot) { sheet_foot(mut v, e, to_come) { mut v => v.place_part(.Foot) } }
+                    }
+                }
+            }
+            if tucked {
+                v.col("veil", ui.Box { h: .Fill }) { mut v =>
+                    let st = v.style(ui.Style { bg: .Some(e.shade(0.55)), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
+                    v.rect("shade", ui.Box { h: .Fill, style: st })
+                    v.follow_last(back, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+                    v.decorative()
+                }
+            }
+            v.parts_done()
+            v.on_sheet = was
+        }
+    }
+    if v.close_layer(move over_screen) is .Some(_) { v.answer(taps[0].clone()) }
+}

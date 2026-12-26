@@ -1,0 +1,107 @@
+/// What a `vein.combobox` offers, and what it costs: a closed one nothing, an open one a look through its options.
+namespace testing.combobox_tests
+
+priv enum Msg { City(vein.ComboTap) }
+
+priv struct App {
+    system: vein.System = vein.System {}
+    city: vein.Combobox = vein.Combobox {}
+    options: Vec<str> = []
+    most: u64 = 6
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            vein.combobox(mut v, e, "city", vein.ComboSpec { label: "City", most: s.most }, s.city, s.options, { move t => .City(t) })
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg { .City(t) => s.city.follow(t) }
+    }
+}
+
+priv fn drawn(mut p: testing.Phone<Msg>, mut app: App) {
+    p.w.invalidate()
+    p.show(mut app)
+    assert p.settle(mut app)
+}
+
+/// Everything offered for what is typed, in order: the arrows' place is moved down the list, and Return picks what is
+/// there.
+priv fn offers(mut p: testing.Phone<Msg>, mut app: App, typed: str) -> str {
+    let out: Vec<str> = []
+    for at in 0..app.options.len() {
+        app.city = vein.Combobox { text: typed.clone(), open: true, at }
+        drawn(mut p, mut app)
+        if !p.key(mut app, "return") || app.city.open { break }
+        if out.len() > 0 && out[out.len() - 1] == app.city.text { break }
+        out.push(app.city.text.clone())
+    }
+    std.text.join(out, ", ")
+}
+
+priv fn places() -> Vec<str> { ["Zürich", "New York", "York", "Newark", "Yorkshire", "Évian", "San José", "ÅRHUS", "Lima"] }
+
+test "combobox: words that begin with what was typed come first, whatever its case and accents" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, options: places(), most: 2 }
+    p.show(mut app)
+    let all = "Zürich, New York, York, Newark, Yorkshire, Évian, San José, ÅRHUS, Lima"
+    assert p.equals(offers(mut p, mut app, ""), all.clone())
+    assert p.equals(offers(mut p, mut app, "york"), "York, Yorkshire, New York")
+    assert p.equals(offers(mut p, mut app, "YORK new"), "New York")
+    assert p.equals(offers(mut p, mut app, "é"), "Évian, San José")
+    assert p.equals(offers(mut p, mut app, "århus"), "ÅRHUS")
+    assert p.equals(offers(mut p, mut app, "ÜR"), "Zürich")
+    assert p.equals(offers(mut p, mut app, "xyz"), "")
+    // Spaces alone ask for no word.
+    assert p.equals(offers(mut p, mut app, " "), all.clone())
+    // A box that holds an option as it stands offers them all.
+    assert p.equals(offers(mut p, mut app, "York"), all)
+    app.city = vein.Combobox { text: "york", open: true }
+    drawn(mut p, mut app)
+    assert p.sees("1 more. Type to narrow them.")
+    // Up from the first is the last.
+    assert p.key(mut app, "up")
+    assert p.key(mut app, "return")
+    assert p.equals(app.city.text.clone(), "New York")
+}
+
+/// Names too long to be copied without the heap.
+priv fn streets(n: u64) -> Vec<str> { ["The long avenue beside the river, number $i" for i in 0..n] }
+
+/// How often the heap is asked for something while the page is drawn once more.
+priv fn asked(text: str, open: bool, options: u64) -> u64 {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, city: vein.Combobox { text: text.clone(), open }, options: streets(options) }
+    p.show(mut app)
+    assert p.settle(mut app)
+    drawn(mut p, mut app)
+    let before = p.work()
+    let from = std.perf.heap_allocs()
+    drawn(mut p, mut app)
+    let spent = std.perf.heap_allocs() - from
+    assert p.equals(p.work().since(before).draws(), 1u64, "drawn once")
+    spent
+}
+
+test "combobox: a closed one looks at no option" {
+    for text in ["", "river"] {
+        let few = asked(text.clone(), false, 10)
+        let many = asked(text.clone(), false, 2000)
+        std.test.assert_msg(many <= few + 20, "${many} for 2000 options, ${few} for 10")
+    }
+}
+
+test "combobox: an open one looks through its options once and copies none but those it shows" {
+    // With nothing typed there is nothing to look for.
+    let few = asked("", true, 10)
+    let many = asked("", true, 2000)
+    std.test.assert_msg(many <= few + 20, "${many} for 2000 options, ${few} for 10")
+    // One in small letters for each option, and nothing else that grows with them.
+    let few = asked("river", true, 10)
+    let many = asked("river", true, 2000)
+    std.test.assert_msg(many <= few + 1990 + 40, "${many} for 2000 options, ${few} for 10")
+}

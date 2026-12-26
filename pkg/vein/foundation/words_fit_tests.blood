@@ -1,0 +1,209 @@
+/// The words of Vein's own parts stay whole on a narrow phone and with large text: they are set smaller before they
+/// are cut, those of a segmented control all at one size, and a segmented control that still has no room scrolls.
+namespace vein.foundation.words_fit_tests
+
+enum Msg { Pick(u64), Sheet(vein.SheetTap) }
+
+priv struct Segments { system: vein.System = vein.System {} }
+
+impl ui.App<Msg> for Segments {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            vein.picker(mut v, e, "two", ["Recipes", "Groceries"], 0, { i => .Pick(i) })
+            vein.picker(mut v, e, "five", ["Overview", "Ingredients", "Nutrition", "Reviews", "Notes"], 1, { i => .Pick(i) })
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+priv struct Bar { system: vein.System = vein.System {} }
+
+impl ui.App<Msg> for Bar {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.sheet(mut v, e, "meal", true, vein.SheetBar { title: "Lunch", done: "Save meal" }, { t => .Sheet(t) }) { mut v =>
+            vein.text(mut v, e, "body", "Three things", .Body, .Primary)
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+test "the words of segments stand at one size, and segments with too little room scroll instead of shrinking away" {
+    let p = testing.phone<Msg>()
+    let app = Segments { system: p.system }
+    p.resize(mut app, 320, 693)
+    p.text_size(1.35)
+    p.show(mut app)
+    assert p.fits(mut app, ["Overview", "Ingredients", "Nutrition", "Reviews", "Notes"])
+    let (two, five): (Vec<f32>, Vec<f32>) = ([], [])
+    for t in ui.ios.letterings(p.w) {
+        if t.words == "Recipes" || t.words == "Groceries" { two.push(t.points) } else { five.push(t.points) }
+    }
+    assert p.check(two.len() == 2 && std.f32.abs(two[0] - two[1]) < 0.01, "two segments of one control are one size")
+    assert p.check(five.len() > 0 && five[0] > two[0] * 0.85 - 0.01, "what scrolls is set no smaller than 0.85")
+}
+
+test "the bar of a sheet keeps its words whole beside one another" {
+    let p = testing.phone<Msg>()
+    let app = Bar { system: p.system }
+    assert p.fits(mut app)
+}
+
+priv struct Rows {}
+
+impl vein.TableRows for Rows {
+    fn row_count(_rows: Self) -> u64 { 1 }
+    fn row_key(_rows: Self, _row: u64) -> u64 { 1 }
+    fn row_cell(_rows: Self, _row: u64, col: u64) -> vein.TableCell { if col == 0 { .Words("Ann") } else { .Number(4.0) } }
+}
+
+priv struct Heads { system: vein.System = vein.System {}, table: vein.Table = vein.Table {} }
+
+impl ui.App<Msg> for Heads {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            vein.section(mut v, e, "s", "Heading", "") { mut v => vein.text(mut v, e, "body", "Three things", .Body, .Primary) }
+            vein.stat(mut v, e, "st", vein.Stat { name: "Expenditure", value: "12" }) { mut _v, _w => () }
+            let spec = vein.TableSpec { columns: [vein.Column { head: "Client" }, vein.Column { head: "Amount", number: true }], h: 200.0 }
+            vein.table(mut v, e, "t", spec, s.table, Rows {}) { move _t => .Pick(0) }
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+test "section headings, stat labels and column titles may be set smaller before they are cut" {
+    let p = testing.phone<Msg>()
+    let app = Heads { system: p.system }
+    p.show(mut app)
+    let seen: u64 = 0
+    for t in ui.ios.letterings(p.w) {
+        // (A column's button says its name too, in no size at all: it is not seen.)
+        if t.font.size_pt == 0.0 { continue }
+        if t.words == "Heading" || t.words == "Expenditure" || t.words == "Client" || t.words == "Amount" {
+            seen = seen + 1u64
+            assert p.check(t.font.least() < 1.0, "${t.words} does not shrink")
+        }
+    }
+    assert p.check(seen == 4u64, "$seen of the four were seen")
+}
+
+priv struct Asked { system: vein.System = vein.System {}, gap: f32 = 0.0 }
+
+impl ui.App<Msg> for Asked {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { pad: ui.Insets.all(16.0) }) { mut v =>
+            let options: Vec<vein.Choice> = [vein.Choice { title: "Lose weight", symbol: "leaf" }, vein.Choice { title: "Run a marathon", detail: "Not this year", symbol: "figure.run" }]
+            vein.choices(mut v, e, "goal", vein.Choices { options, picked: [] }, { i => .Pick(i) })
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+test "the words of a choice are whole at the largest text" {
+    let p = testing.phone<Msg>()
+    p.text_size(3.0)
+    let app = Asked { system: p.system }
+    assert p.fits(mut app)
+}
+
+test "gaps grow with the text as far as the theme says, and no further" {
+    let p = testing.phone<Msg>()
+    p.text_size(1.35)
+    let large = p.system.env(vein.Theme {}).space(.Group)
+    assert p.check(large == 21.5, "a gap at large text is $large")
+    p.text_size(3.0)
+    let largest = p.system.env(vein.Theme {}).space(.Group)
+    assert p.check(largest == large, "a gap at the largest text is $largest")
+}
+
+priv struct Big { system: vein.System = vein.System {}, sheet: bool = false }
+
+impl ui.App<Msg> for Big {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.navigation(mut v, e, "page", vein.Bar { title: "100,000 rows" }, { _t => .Pick(0u64) }) { mut v =>
+            vein.section(mut v, e, "fields", "", "") { mut v =>
+                vein.text(mut v, e, "energy", "1,285 kcal", .LargeTitle, .Primary)
+                vein.field(mut v, e, "pass", vein.FieldOptions { hint: "Password", holds: .Password }, "", { move _x => .Pick(1u64) })
+                vein.search_field(mut v, e, "search", "Fruit", "", { move _x => .Pick(2u64) }, .Some(vein.FieldButton { symbol: "barcode.viewfinder", words: "Scan a barcode", msg: .Pick(3u64) }))
+            }
+        }
+        vein.sheet(mut v, e, "new", s.sheet, vein.SheetBar { title: "New Task", cancel: "Cancel", done: "Done" }, { t => .Sheet(t) }) { mut v =>
+            vein.text(mut v, e, "body", "Three things", .Body, .Primary)
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a number with its unit is set smaller and stays whole, and a field's end buttons stay in their card" {
+    let p = testing.phone_of<Msg>(320, 700)
+    p.text_size(2.0)
+    let app = Big { system: p.system }
+    p.show(mut app)
+    assert p.settle(mut app)
+    for x in p.problems(mut app) { assert p.check(x.kind != "cut off" && x.kind != "sticks out", "${x.kind}: ${x.words}: ${x.why}") }
+}
+
+test "a sheet's title stands under its buttons rather than being cut" {
+    let p = testing.phone_of<Msg>(320, 700)
+    p.text_size(1.35)
+    let app = Big { system: p.system, sheet: true }
+    p.show(mut app)
+    assert p.settle(mut app)
+    for x in p.problems(mut app) { assert p.check(x.kind != "cut off", "${x.words}: ${x.why}") }
+}
+
+priv struct Due {}
+
+impl vein.TableRows for Due {
+    fn row_count(_rows: Self) -> u64 { 1 }
+    fn row_key(_rows: Self, _row: u64) -> u64 { 1 }
+    fn row_cell(_rows: Self, _row: u64, col: u64) -> vein.TableCell {
+        if col == 0 { .Words("Vela Studio") } else if col == 1 { .Number(1740.15) } else if col == 2 { .Words("Jan 16") } else { .Words("Sent") }
+    }
+}
+
+priv struct Narrow { system: vein.System = vein.System {}, table: vein.Table = vein.Table {} }
+
+impl ui.App<Msg> for Narrow {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            vein.section(mut v, e, "rows", "", "") { mut v =>
+                vein.label(mut v, e, "like", "heart", "heart.fill")
+                vein.toggle(mut v, e, "walk", "Record a walk, also with the app away", false, { _on => .Pick(0u64) })
+                vein.toggle(mut v, e, "edit", "Address can be changed by hand", false, { _on => .Pick(1u64) })
+                vein.button(mut v, e, "flow", "Walk through them all", .Pick(2u64), vein.ButtonSpec { style: .Bordered, size: .Large, fill: true })
+                vein.avatar_group(mut v, e, "team", [vein.Member { name: name.clone() } for name in ["Ann Lee", "Bo Cruz", "Cy Dunn", "Di Kerr", "Ed Lund", "Fay Moss", "Gil Nash"]])
+            }
+            vein.accordion(mut v, e, "folds", [vein.Fold { title: "Payment", detail: "Tomorrow before noon", symbol: "creditcard" }], .None, { _at => .Pick(3u64) }) { mut _v, _i => () }
+            let columns: Vec<vein.Column> = [vein.Column { head: "Client", rank: 1 }, vein.Column { head: "Amount", number: true, rank: 2 }, vein.Column { head: "Due", rank: 3 }, vein.Column { head: "State", rank: 4, own: true }]
+            vein.table_with(mut v, e, "t", vein.TableSpec { columns, narrow: .Rows, select: .Many, h: 320.0 }, s.table, Due {}, { move _t => .Pick(4u64) }) { mut v, at => vein.status(mut v, e, "state", "Sent", .Tertiary, if at.small { .Footnote } else { .Body }) }
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "with the largest text on a narrow phone, rows, buttons, faces, fold heads and table rows keep their words whole" {
+    let p = testing.phone_of<Msg>(320, 1800)
+    p.text_size(2.0)
+    let app = Narrow { system: p.system }
+    p.show(mut app)
+    assert p.settle(mut app)
+    for x in p.problems(mut app) { assert p.check(x.kind != "cut off" && x.kind != "sticks out", "${x.kind}: ${x.words}: ${x.why}") }
+    // Where the words of the two switch rows are drawn, not where their rows are.
+    let (over, under): (f32, f32) = (0.0, 0.0)
+    for t in ui.ios.letterings(p.w) {
+        if t.font.size_pt == 0.0 { continue }
+        if t.words == "Record a walk, also with the app away" { over = t.rect.y + t.rect.h }
+        if t.words == "Address can be changed by hand" { under = t.rect.y }
+    }
+    assert p.check(over > 0.0 && under - over > 9.0, "the words of two rows are ${under - over} apart")
+    // The words beside a symbol stand clear of it: its box is as large text is.
+    assert p.check(p.rect("heart").x > 100.0, "the words beside a symbol start at ${p.rect("heart").x}")
+}

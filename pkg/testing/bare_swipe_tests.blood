@@ -1,0 +1,203 @@
+/// `vein.bare.swipe` drawn with plain words: a row with buttons behind it, one that is only pulled off, and Vein's rows
+/// made of the same, right to left.
+namespace testing.bare_swipe_tests
+
+pub enum Msg { Pin, Delete, Gone, Menu, Listed(vein.ListEvent) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    said: str = ""
+    gone: bool = false
+    mirrored: bool = false
+    off: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Pin => s.said.push("pin,")
+            .Delete => s.said.push("delete,")
+            .Gone => { s.said.push("gone,"); s.gone = true }
+            .Menu => s.said.push("menu,")
+            .Listed(.Delete { row, key: _ }) => s.said.push("row $row,")
+            .Listed(_) => {}
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {}).disabled(s.off)
+    let way = v.style(ui.Style { direction: if s.mirrored { .RightToLeft } else { .LeftToRight } })
+    v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0), gap: 16.0, style: way }) { mut v =>
+        let acts: [vein.RowAction<Msg>; 2] = [vein.RowAction { words: "Pin", swipe: .Leading, msg: .Pin }, vein.RowAction { words: "Delete", msg: .Delete }]
+        vein.bare.swipe(mut v, e, "note", ui.Box {}, acts) { mut v, move w =>
+            for i in 0..2u64 {
+                w.button(mut v, e, i, ui.Box {}) { mut v, move state =>
+                    vein.text(mut v, e, "what", if state.on { "Now" } else if i == 0 { "P" } else { "X" }, .Body, .Primary)
+                }
+            }
+            v.col("row", ui.Box { h: .Hug, min_h: 56.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                w.row(mut v)
+                vein.text(mut v, e, "words", "Buy milk", .Body, .Primary)
+            }
+        }
+        // Pulled off either way, with no buttons: what a toast is.
+        if !s.gone {
+            let off: [vein.RowAction<Msg>; 2] = [vein.RowAction { words: "Dismiss", swipe: .Leading, msg: .Gone }, vein.RowAction { words: "Dismiss", msg: .Gone }]
+            vein.bare.swipe(mut v, e, "toast", ui.Box {}, off, vein.SwipeSpec { away: true }) { mut v, move w =>
+                v.col("row", ui.Box { h: .Fixed(44.0), pad: ui.Insets.all(12.0) }) { mut v =>
+                    w.row(mut v)
+                    vein.text(mut v, e, "words", "Saved", .Body, .Primary)
+                }
+            }
+        }
+        vein.swipe_row(mut v, e, "vein", [vein.RowAction { words: "Flag", symbol: "flag", msg: .Menu }]) { mut v =>
+            vein.text(mut v, e, "words", "Vein's row", .Body, .Primary)
+        }
+        v.col("room", ui.Box { w: .Fill, h: .Fixed(200.0) }) { mut v =>
+            let spec = vein.ListSpec { count: 2, tap: false, delete: true }
+            vein.list(mut v, e, "list", spec, { i => i }, { x => .Listed(x) }) { mut v, r =>
+                if r.part is .Row { vein.text(mut v, e, "words", "Line ${r.row}", .Body, .Primary) }
+            }
+        }
+    }
+}
+
+fn ready() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    (move p, move app)
+}
+
+/// Where `words` are drawn, also under what an open row lays over itself.
+fn drawn(p: testing.Phone<Msg>, words: str) -> ui.Rect {
+    for t in ui.ios.letterings(p.w) { if t.words == words { return t.rect } }
+    assert false
+    ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+/// Pulls what says `words` by `by` points, in `secs` seconds.
+fn pull(mut p: testing.Phone<Msg>, mut app: App, words: str, by: f32, secs: f32) {
+    let at = p.rect(words)
+    let (x, y) = (at.x + at.w * 0.5, at.y + at.h * 0.5)
+    p.finger_down(mut app, x, y)
+    p.move_to(mut app, x + by, y, secs)
+    if secs >= 1.0 { p.rest(mut app, 0.2) }
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+}
+
+test "a row pulled aside rests open with your buttons, one sends, and a tap on the row shuts it" {
+    let (p, app) = ready()
+    let off = drawn(p, "Buy milk").x
+    assert p.gone("Delete") && p.gone("X")
+    pull(mut p, mut app, "Buy milk", -90.0, 1.0)
+    assert p.sees("Delete") && p.gone("Pin")
+    assert p.check(off - drawn(p, "Buy milk").x > 67.0 && off - drawn(p, "Buy milk").x < 69.0, "open by ${off - drawn(p, "Buy milk").x}")
+    assert p.check(p.rect("Delete").w > 67.0 && p.rect("Delete").w < 69.0, "the button is ${p.rect("Delete").w} wide")
+    assert p.check(p.rect("Delete").h > 55.0, "as high as the row: ${p.rect("Delete").h}")
+    assert p.equals(app.said, "", "opening chooses nothing")
+    assert p.tap(mut app, "Delete")
+    assert p.equals(app.said, "delete,", "the button sends")
+    let at = drawn(p, "Buy milk")
+    p.tap_at(mut app, at.x + 4.0, at.y + at.h * 0.5)
+    let _ = p.settle(mut app)
+    assert p.gone("Delete")
+    assert p.check(std.f32.abs(drawn(p, "Buy milk").x - off) < 1.0, "shut")
+}
+
+test "pulled all the way the outermost is chosen, and a mouse pulls as a finger does" {
+    let (p, app) = ready()
+    p.mouse()
+    pull(mut p, mut app, "Buy milk", 260.0, 1.0)
+    assert p.equals(app.said, "pin,", "the leading one")
+    assert p.gone("Pin")
+    pull(mut p, mut app, "Buy milk", -260.0, 1.0)
+    assert p.equals(app.said, "pin,delete,", "the trailing one")
+}
+
+test "a row is pulled off with no buttons, far enough or with a flick, to either side" {
+    let (p, app) = ready()
+    let off = drawn(p, "Saved").x
+    pull(mut p, mut app, "Saved", 80.0, 2.0)
+    assert p.equals(app.said, "", "not far enough")
+    assert p.check(std.f32.abs(drawn(p, "Saved").x - off) < 1.0, "back where it was")
+    pull(mut p, mut app, "Saved", -260.0, 2.0)
+    assert p.equals(app.said, "gone,", "far enough")
+    assert p.gone("Saved")
+    app.gone = false
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    pull(mut p, mut app, "Saved", 100.0, 0.06)
+    assert p.equals(app.said, "gone,gone,", "a flick the other way")
+}
+
+test "the keyboard opens a row and Tab goes to its buttons" {
+    let (p, app) = ready()
+    let off = drawn(p, "Buy milk").x
+    assert p.key(mut app, "tab")
+    assert p.key(mut app, "shift+f10") && p.settle(mut app)
+    assert p.sees("Delete")
+    assert p.key(mut app, "tab")
+    assert p.key(mut app, "enter")
+    assert p.equals(app.said, "delete,", "Return presses the button")
+    assert p.key(mut app, "shift+f10") && p.settle(mut app)
+    assert p.check(std.f32.abs(drawn(p, "Buy milk").x - off) < 1.0, "asked again it shuts")
+}
+
+test "a screen reader has the actions on a shut row, and a disabled row stays where it is" {
+    let (p, app) = ready()
+    assert p.gone("Delete")
+    assert p.act(mut app, "Buy milk", "Delete")
+    assert p.act(mut app, "Saved", "Dismiss")
+    assert p.equals(app.said, "delete,gone,", "both without opening anything")
+    app.off = true
+    p.show(mut app)
+    let off = drawn(p, "Buy milk").x
+    pull(mut p, mut app, "Buy milk", -90.0, 1.0)
+    assert p.check(std.f32.abs(drawn(p, "Buy milk").x - off) < 1.0 && p.gone("Delete"), "disabled, it did not move")
+}
+
+test "right to left a row is pulled the other way, yours, Vein's and a list's" {
+    let (p, app) = ready()
+    app.mirrored = true
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    for words in ["Buy milk", "Vein's row", "Line 0"] {
+        let off = drawn(p, words).x
+        let what = if words == "Vein's row" { "Flag" } else { "Delete" }
+        pull(mut p, mut app, words, 90.0, 1.0)
+        assert p.sees(what)
+        assert p.check(drawn(p, words).x - off > 60.0, "$words went ${drawn(p, words).x - off}")
+        assert p.check(p.rect(what).x < drawn(p, words).x, "$what is left of the row")
+        assert p.tap(mut app, what)
+        let at = drawn(p, words)
+        p.tap_at(mut app, at.x + at.w - 2.0, at.y + at.h * 0.5)
+        let _ = p.settle(mut app)
+        assert p.check(std.f32.abs(drawn(p, words).x - off) < 1.0, "$words shut")
+    }
+    assert p.equals(app.said, "delete,menu,row 0,", "each sent its own")
+}
+
+test "with large text the row is taller and its button with it, and with less motion it rests at once" {
+    let (p, app) = ready()
+    p.text_size(2.0)
+    p.show(mut app)
+    p.animations()
+    p.less_motion()
+    let _ = p.settle(mut app)
+    let off = drawn(p, "Buy milk")
+    let at = (off.x + off.w * 0.5, off.y + off.h * 0.5)
+    p.finger_down(mut app, at.0, at.1)
+    p.move_to(mut app, at.0 - 90.0, at.1, 1.0)
+    p.rest(mut app, 0.2)
+    p.lift(mut app)
+    p.frame(mut app)
+    assert p.check(off.x - drawn(p, "Buy milk").x > 67.0 && off.x - drawn(p, "Buy milk").x < 69.0, "at rest at once: ${off.x - drawn(p, "Buy milk").x}")
+    assert p.check(p.rect("Delete").h > 56.0, "as high as the taller row: ${p.rect("Delete").h}")
+    assert p.tap(mut app, "Delete")
+    assert p.equals(app.said, "delete,", "pressed")
+}

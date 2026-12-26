@@ -1,0 +1,89 @@
+/// What moves where nobody can see it asks for no frames: a spinner scrolled away, under a full cover or on a tab
+/// that is not shown.
+namespace testing.unseen_tests
+
+pub enum Msg { Cover(bool), Tab(u64) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    covered: bool = false
+    tab: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut s: App, msg: Msg) {
+    match msg {
+        .Cover(on) => s.covered = on
+        .Tab(i) => s.tab = i
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.stack("all", ui.Box { h: .Fill }) { mut v =>
+        vein.tab_view(mut v, e, "tabs", [vein.Tab { words: "One", symbol: "circle" }, vein.Tab { words: "Two", symbol: "square" }], s.tab, { i => .Tab(i) }) { mut v =>
+            if s.tab == 0 {
+                v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+                    v.button_box("cover", "Cover", .Fill, .Fixed(44.0), v.style(ui.Style {}), .Cover(true))
+                    vein.activity(mut v, e, "busy")
+                    v.spacer("long", .Fixed(1.0), .Fixed(3000.0))
+                }
+            }
+        }
+        if s.covered {
+            let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()) })
+            v.col("layer", ui.Box { h: .Fill, style: st }) { mut v =>
+                v.button_box("uncover", "Uncover", .Fill, .Fixed(44.0), v.style(ui.Style {}), .Cover(false))
+            }
+        }
+    }
+}
+
+fn ready() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.wait(mut app, 0.5)
+    (move p, move app)
+}
+
+/// Frames in a second in which nothing is touched.
+fn frames(mut p: testing.Phone<Msg>, mut app: App) -> u64 {
+    let before = p.work()
+    p.wait(mut app, 1.0)
+    p.work().since(before).frames
+}
+
+test "a spinner on screen keeps the screen painting, and one scrolled away asks for nothing" {
+    let (p, app) = ready()
+    let seen = frames(mut p, mut app)
+    assert p.check(seen > 30, "it turns: $seen frames")
+    p.scroll(mut app, 600.0)
+    p.wait(mut app, 3.0)
+    let gone = frames(mut p, mut app)
+    assert p.check(gone == 0, "scrolled away: $gone frames")
+    p.scroll(mut app, -600.0)
+    p.wait(mut app, 3.0)
+    assert p.check(frames(mut p, mut app) > 30, "back, and turning")
+}
+
+test "under a full cover or on another tab it asks for nothing" {
+    let (p, app) = ready()
+    assert p.tap(mut app, "Cover")
+    p.wait(mut app, 1.0)
+    let covered = frames(mut p, mut app)
+    assert p.check(covered == 0, "covered: $covered frames")
+    assert p.tap(mut app, "Uncover")
+    p.wait(mut app, 1.0)
+    assert p.check(frames(mut p, mut app) > 30, "uncovered, and turning")
+    assert p.tap(mut app, "Two")
+    p.wait(mut app, 3.0)
+    let other = frames(mut p, mut app)
+    assert p.check(other == 0, "another tab: $other frames")
+}

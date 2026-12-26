@@ -1,0 +1,94 @@
+/// `Grid.own`: a body that draws a grid's parts itself, from the same `CardAt` as Vein's own look.
+namespace board.parts_tests
+
+pub enum Msg { Cards(board.Event) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    order: Vec<u64> = [1u64, 2u64, 3u64]
+    removed: u64 = 0
+    resized: u64 = 0
+    moved: u64 = 0
+}
+
+fn name(id: u64) -> str {
+    match id { 1 => "Energy", 2 => "Protein", 3 => "Water", _ => "Card $id" }
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.form(mut v, e, "page") { mut v =>
+            let cards: Vec<board.Card> = [board.Card { id, label: name(id), resizes: id == 2 } for id in s.order]
+            let own: Vec<board.Part> = [.Under, .Over, .Place, .Remove, .Resize]
+            board.grid(mut v, e, "home", board.Grid { cards, arranging: true, own }, { x => .Cards(x) }) { mut v, at =>
+                match at.part {
+                    .Card => {
+                        vein.text(mut v, e, "name", name(at.id), .Headline, .Primary)
+                        let how = if at.lifted { "In the hand" } else if at.settling { "Going home" } else { "Resting" }
+                        vein.text(mut v, e, "how", how, .Body, .Secondary)
+                    }
+                    // Vein's ground, kept.
+                    .Under => board.grid_look(mut v, e, at),
+                    .Over => if at.lifted { vein.text(mut v, e, "lit", "Lit", .Body, .Secondary) },
+                    .Place => vein.text(mut v, e, "here", "Drop here", .Body, .Secondary),
+                    .Remove => vein.text(mut v, e, "away", "Away", .Body, .Secondary),
+                    .Resize => vein.text(mut v, e, "size", "Size", .Body, .Secondary),
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Cards(.Move(from, to)) => { vein.move_item(mut s.order, from, to); s.moved += 1 }
+            .Cards(.Remove(i)) => { try { let _ = s.order.remove(i)? } catch { NotFound {} => () }; s.removed += 1 }
+            .Cards(.Resize(_)) => s.resized += 1
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn card_name(id: u64) -> str { name(id) }
+
+/// The example of docs/components.md, as it is there, so that it keeps compiling.
+pub fn plain_home(mut v: ui.View<Msg>, e: vein.Env, order: Vec<u64>) {
+    let cards: Vec<board.Card> = [board.Card { id, label: card_name(id) } for id in order]
+    let own: Vec<board.Part> = [.Place, .Over]
+    board.grid(mut v, e, "plain", board.Grid { cards, arranging: true, own }, { x => .Cards(x) }) { mut v, at =>
+        match at.part {
+            .Card => vein.text(mut v, e, "name", card_name(at.id), .Headline, .Primary),
+            // Nothing shines over these cards, and a word says where the card would go.
+            .Place => vein.text(mut v, e, "here", "Here", .Caption, .Secondary),
+            _ => board.grid_look(mut v, e, at),
+        }
+    }
+}
+
+test "a body draws the parts it names, is told how a card is, and its parts do what Vein's do" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.check(p.sees("Away") && p.sees("Size") && !p.sees("Drop here") && !p.sees("Lit"), "its key and its handle, and no place yet")
+    let protein = p.rect("Protein")
+    let water = p.rect("Water")
+    let (x, y) = (protein.x + 30.0, protein.y + protein.h * 0.5)
+    p.finger_down(mut app, x, y)
+    p.wait(mut app, 0.7)
+    p.move_to(mut app, x + water.x - protein.x, y + water.y - protein.y, 0.4)
+    p.wait(mut app, 0.6)
+    assert p.check(p.sees("In the hand") && p.sees("Lit") && p.sees("Drop here"), "carried: told, lit, and its place drawn")
+    p.lift(mut app)
+    p.wait(mut app, 1.0)
+    assert p.settle(mut app)
+    assert p.check(app.moved == 1u64, "told once: ${app.moved}")
+    assert p.check(!p.sees("Drop here") && !p.sees("In the hand") && !p.sees("Going home"), "and at rest again")
+    // The key and the handle are the grid's: an app's drawing in them changes nothing of what they do.
+    assert p.tap(mut app, "Resize Protein")
+    p.settle(mut app)
+    assert p.check(app.resized == 1u64, "asked for its other size: ${app.resized}")
+    assert p.tap(mut app, "Remove Water")
+    p.settle(mut app)
+    assert p.check(app.removed == 1u64 && app.order.len() == 2, "taken away: ${app.removed}")
+}

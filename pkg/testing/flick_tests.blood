@@ -1,0 +1,163 @@
+/// A flick that is over before the app has drawn a frame for it: a phone busy drawing hands over what queued meanwhile,
+/// all at once, with the times at which it happened. The page goes the finger's way and then glides, as after any flick.
+namespace testing.flick_tests
+
+/// What stands on the page: rows to press, charts, controls, or lists inside the list.
+@derive(Copy, Eq)
+pub enum Page { Rows, Charts, Controls, Nested }
+
+pub enum Msg { Pressed, Turned(bool), Slid(f32) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    page: testing.flick_tests.Page = testing.flick_tests.Page.Rows
+    pressed: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg { .Pressed | .Turned(_) | .Slid(_) => s.pressed += 1 }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+        v.text_box("mark", "Mark", .Fill, .Fixed(50.0), v.style(ui.Style {}))
+        if s.page is .Nested {
+            v.col("lying", ui.Box { w: .Fixed(200.0), h: .Fixed(200.0) }) { mut v =>
+                v.turn(-90.0)
+                v.scroll("aside", ui.Box { h: .Fixed(200.0) }) { mut v =>
+                    for i in 0..100u64 { v.button_box("aside ${i}", "Aside ${i}", .Fill, .Fixed(40.0), ui.StyleId.none(), .Pressed) }
+                }
+            }
+            v.scroll("inner", ui.Box { h: .Fixed(200.0) }) { mut v =>
+                for i in 0..200u64 { v.button_box("in ${i}", "In ${i}", .Fill, .Fixed(50.0), ui.StyleId.none(), .Pressed) }
+            }
+        }
+        for i in 0..200u64 {
+            v.col_ix(i, ui.Box {}) { mut v =>
+                match s.page {
+                    .Rows | .Nested => v.button_box("row", "Row ${i}", .Fill, .Fixed(50.0), ui.StyleId.none(), .Pressed)
+                    .Charts => if i < 60 { chart.plot(mut v, e, "chart", chart.Plot { words: "Steps", names: ["a", "b", "c"], marks: [.Bars { values: [1.0, 3.0, 2.0] }] }) }
+                    .Controls => if i < 100 {
+                        vein.toggle(mut v, e, "toggle", "Wi-Fi", false, { on => .Turned(on) })
+                        vein.slider(mut v, e, "level", "Volume", 0.5, { x => .Slid(x) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn sixteenths(v: f32) -> i32 { std.f32.floor(v * 16.0 + 0.5).to_i32() }
+
+priv fn tell(mut p: testing.Phone<Msg>, mut app: App, phase: u32, x: f32, y: f32, t_ns: u64) {
+    let _ = p.happen(mut app, ui.engine.HostEvent { kind: ui.touch.EV_TOUCH, mods: phase, a: sixteenths(x), b: sixteenths(y), t_ns }, [])
+}
+
+/// A finger that comes down at `x`, `y`, goes by `dx`, `dy` in `ms` with `moves` places said on the way, and lifts.
+/// With `late`, a frame is shown 400 ms after it came down and before the rest is handed over, as when the phone was
+/// still drawing while the finger did all this.
+priv fn flick(mut p: testing.Phone<Msg>, mut app: App, x: f32, y: f32, dx: f32, dy: f32, moves: u64, ms: u64, late: bool) {
+    let t0 = p.w.now_ns
+    tell(mut p, mut app, ui.touch.DOWN, x, y, t0)
+    if late { p.tick(mut app, 400_000_000) }
+    for k in 1..=moves {
+        let part = k.to_f32() / moves.to_f32()
+        tell(mut p, mut app, ui.touch.MOVE, x + dx * part, y + dy * part, t0 + ms * 1_000_000 * k / moves)
+    }
+    tell(mut p, mut app, ui.touch.UP, x + dx, y + dy, t0 + (ms + 1) * 1_000_000)
+}
+
+priv fn settle(mut p: testing.Phone<Msg>, mut app: App) {
+    for _ in 0..600 { p.frame(mut app) }
+    p.show(mut app)
+}
+
+priv fn opened(page: testing.flick_tests.Page) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, page }
+    p.show(mut app)
+    (move p, move app)
+}
+
+test "a flick goes the finger's way and then glides, though no frame saw it move" {
+    let pages: [testing.flick_tests.Page; 3] = [testing.flick_tests.Page.Rows, testing.flick_tests.Page.Charts, testing.flick_tests.Page.Controls]
+    for page in pages {
+        for (moves, ms) in [(1u64, 100u64), (3u64, 30u64), (6u64, 100u64), (30u64, 300u64)] {
+            for late in [false, true] {
+                let (p, app) = opened(page)
+                let was = p.rect("Mark").y
+                flick(mut p, mut app, 200.0, 700.0, 0.0, -300.0, moves, ms, late)
+                let speed = std.f32.abs(p.kept.touch.coast)
+                settle(mut p, mut app)
+                let moved = was - p.rect("Mark").y
+                // The finger's 300 points less the play, and about half of the speed it let go at.
+                assert p.check(moved >= 292.0 + speed * 0.49, "${moves} places in ${ms} ms, late ${late}: moved ${moved} at ${speed}")
+                // Places 100 ms apart say nothing about speed. Closer ones do.
+                assert p.check((speed > 900.0) == (moves > 1), "${moves} places in ${ms} ms, late ${late}: speed ${speed}")
+                assert p.check(app.pressed == 0 && app.system.held.is_none(), "${moves} places, late ${late}: pressed ${app.pressed}")
+            }
+        }
+    }
+}
+
+/// A host that waits for the app to take the press before it says more, as `adb shell input swipe` does, says nothing
+/// but where the finger came down and where it lifted.
+test "a finger that lifts far from where it came down has gone that far, though no move was said" {
+    for late in [false, true] {
+        let (p, app) = opened(.Rows)
+        let was = p.rect("Mark").y
+        flick(mut p, mut app, 200.0, 700.0, 0.0, -300.0, 0, 400, late)
+        settle(mut p, mut app)
+        let moved = was - p.rect("Mark").y
+        assert p.check(moved >= 292.0 && moved <= 294.0, "late ${late}: moved ${moved}")
+        assert p.check(app.pressed == 0 && app.system.held.is_none(), "late ${late}: pressed ${app.pressed}")
+    }
+}
+
+test "a late flick over a list inside the page moves that list, and one beside it the page" {
+    let (p, app) = opened(.Nested)
+    let was = p.rect("Mark").y
+    let inner = p.rect("In 0")
+    flick(mut p, mut app, 200.0, inner.y + 150.0, 0.0, -100.0, 3, 30, true)
+    settle(mut p, mut app)
+    assert p.check(p.rect("In 0").y < inner.y - 100.0 && std.f32.abs(p.rect("Mark").y - was) < 1.0, "the list is at ${p.rect("In 0").y}, the page at ${p.rect("Mark").y}")
+    flick(mut p, mut app, 200.0, 700.0, 0.0, -100.0, 3, 30, true)
+    settle(mut p, mut app)
+    assert p.check(p.rect("Mark").y < was - 90.0, "the page is at ${p.rect("Mark").y}")
+    assert p.check(app.pressed == 0, "pressed ${app.pressed}")
+}
+
+test "a late flick on a list that lies on its side moves it across, or the page down" {
+    let (p, app) = opened(.Nested)
+    let was = p.rect("Mark").y
+    let at = p.rect("Aside 0")
+    let y = at.y + at.h * 0.5
+    flick(mut p, mut app, 180.0, y, -100.0, 0.0, 3, 30, true)
+    settle(mut p, mut app)
+    assert p.check(!p.sees("Aside 0") && std.f32.abs(p.rect("Mark").y - was) < 1.0, "the page is at ${p.rect("Mark").y}")
+    flick(mut p, mut app, 100.0, y, 0.0, -100.0, 3, 30, true)
+    settle(mut p, mut app)
+    assert p.check(p.rect("Mark").y < was - 90.0, "the page is at ${p.rect("Mark").y}")
+    assert p.check(app.pressed == 0, "pressed ${app.pressed}")
+}
+
+/// What queued behind a slow frame costs one frame in all, the finger's coming down with it.
+test "a finger that comes down is drawn at the next refresh, with what came until then" {
+    let (p, app) = opened(.Rows)
+    p.animations()
+    p.exactly()
+    let t0 = p.w.now_ns
+    let before = p.work()
+    tell(mut p, mut app, ui.touch.DOWN, 200.0, 700.0, t0)
+    tell(mut p, mut app, ui.touch.MOVE, 200.0, 640.0, t0 + 30_000_000)
+    let early = p.work().since(before).frames
+    assert p.check(early == 0, "${early} frames before the screen refreshed")
+    p.tick(mut app, 40_000_000)
+    let frames = p.work().since(before).frames
+    assert p.check(frames == 1, "${frames} frames at the refresh")
+}

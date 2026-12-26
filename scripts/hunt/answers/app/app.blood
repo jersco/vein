@@ -1,0 +1,109 @@
+/// The bench of "one draw per frame for answers". It reads what to do from what it saved and does it when the phone
+/// says it started, so the same app runs on the web and on Android without a finger. A result is a line in `report`.
+/// Times are `system.now`, the phone's clock at the event, in milliseconds.
+namespace answers
+
+@derive(std.Json)
+pub struct Task { id: u64, text: str, done: bool = false }
+
+@derive(std.Json)
+pub struct Kept {
+    mode: str = ""
+    n: u64 = 0
+    /// Rows the screen shows, so that a draw costs what a real screen's draw costs.
+    shown: u64 = 0
+    tasks: Vec<Task> = []
+    report: Vec<str> = []
+    pokes: u64 = 0
+}
+
+pub enum Msg { Start, Poke, Beat, Reading(i64), Sql(sqlite.Event) }
+
+pub struct App {
+    kept: Kept = Kept {}
+    system: vein.System = vein.System {}
+    began: f64 = 0.0
+    left: u64 = 0
+    reading: i64 = 0
+    /// Timers that came while the database was at work: they only come when the screen refreshes.
+    beats: u64 = 0
+    busy: bool = false
+    dirty: bool = false
+}
+
+pub fn App.save(s: App) -> str { std.json.encode(s.kept) }
+pub fn App.load(data: str) -> App { App { kept: std.json.decode<Kept>(data) ?? Kept {} } }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> {
+        let r = native.Reply.read(id, bytes)
+        s.heard(mut r)
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    vein.navigation(mut v, e, "bench", vein.Bar { title: "Bench" }, { _t => .Poke }) { mut v =>
+        vein.section(mut v, e, "top", "", "") { mut v =>
+            vein.button(mut v, e, "poke", "Poke", .Poke)
+            vein.row(mut v, e, "state", vein.Row { title: "Lines", value: "${s.kept.report.len()}" })
+            vein.row(mut v, e, "read", vein.Row { title: "Reading", value: "${s.reading} ${s.kept.pokes}" })
+        }
+        if s.kept.shown > 0 {
+            vein.section(mut v, e, "rows", "Rows", "") { mut v =>
+                for t in s.kept.tasks { if t.id <= s.kept.shown { vein.check(mut v, e, "${t.id}", t.text, t.done, { _on => .Poke }) } }
+            }
+        }
+    }
+}
+
+const MAKE: str = "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, words TEXT, at INTEGER)"
+const PUT: str = "INSERT INTO notes (words, at) VALUES (?, ?)"
+
+priv fn App.insert(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) -> u64 {
+    sqlite.run(mut cmds, PUT, [.Text("a note about something, number $i"), .Int(i.to_i64())])
+}
+
+pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Poke => { s.kept.pokes += 1; s.dirty = true }
+        .Reading(x) => s.reading = x
+        .Beat => if s.busy { s.beats += 1; cmds.after(std.time.millis(8), .Beat) }
+        .Start => if s.kept.mode == "insert" || s.kept.mode == "chain" { let _ = sqlite.run(mut cmds, MAKE, []) }
+        .Sql(ev) => s.sql(ev, mut cmds)
+    }
+}
+
+/// The first answer is the table: then the inserts begin. `insert` asks for all at once, `chain` for each after the
+/// answer to the one before.
+priv fn App.sql(mut s: App, ev: sqlite.Event, mut cmds: ui.Cmds<Msg>) {
+    if ev is .Failed(e) { s.kept.report.push("failed ${e.words}"); s.dirty = true; return }
+    let n = s.kept.n
+    let chain = s.kept.mode == "chain"
+    if !s.busy {
+        s.busy = true
+        s.began = s.system.now
+        s.left = n
+        cmds.after(std.time.millis(8), .Beat)
+        if chain { let _ = s.insert(0, mut cmds) } else { for i in 0..n { let _ = s.insert(i, mut cmds) } }
+        return
+    }
+    s.left -= 1
+    if chain && s.left > 0 { let _ = s.insert(n - s.left, mut cmds) }
+    if s.left == 0 {
+        s.busy = false
+        let ms = (s.system.now - s.began) * 1000.0
+        s.kept.report.push("sqlite.${s.kept.mode} n=$n ms=${ms.to_i64()} beats=${s.beats}")
+        s.dirty = true
+    }
+}
+
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if r.plugin == "phone" && r.event == "started" { return .Some(.Start) }
+    if r.plugin == "sensor" { return .Some(.Reading(r.int())) }
+    if sqlite.heard(mut r) is .Some(e) { return .Some(.Sql(e)) }
+    .None
+}

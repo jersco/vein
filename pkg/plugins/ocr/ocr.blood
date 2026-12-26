@@ -1,0 +1,77 @@
+/// Reading the words in a picture: a photo, a scanned page, a screenshot. Apple's Vision reads on an iPhone or Mac and
+/// Google's ML Kit on Android, with models that are on the device, so the picture is sent nowhere. A browser has none.
+///
+/// What can be read:
+///
+/// - An iPhone or Mac: the languages of Vision, among them those in Latin letters, Chinese, Japanese, Korean, Russian,
+///   Ukrainian, Thai and Arabic. Which ones depends on the system.
+/// - Android: what is written in Latin letters. For Chinese, Japanese, Korean or Devanagari the app carries that
+///   alphabet's model, 0.5 to 1.3 MB each, when its app.json asks: `"ocr": ["japanese", "chinese", "korean", "devanagari"]`.
+///   There is no model for Cyrillic, Greek, Arabic, Hebrew or Thai.
+///
+/// Only a picture that is a file: live words in the camera are not read.
+namespace ocr
+
+/// A place in the picture: pixels from its top left, with the picture the way up it is shown.
+@derive(native.Data)
+pub struct Point { pub x: f64, pub y: f64 }
+
+/// The four corners of a word or a line, named as the text reads, not as the picture hangs: `top_left` is where the
+/// text begins, at the top of its letters. On a straight picture they are a rectangle's.
+@derive(native.Data)
+pub struct Corners { pub top_left: ocr.Point, pub top_right: ocr.Point, pub bottom_right: ocr.Point, pub bottom_left: ocr.Point }
+
+@derive(native.Data)
+pub struct Word { pub text: str, pub at: ocr.Corners }
+
+@derive(native.Data)
+pub struct Line { pub text: str, pub at: ocr.Corners, pub words: Vec<ocr.Word> }
+
+/// What a picture says.
+@derive(native.Data)
+pub struct Page {
+    /// The picture's size in pixels, the way up it is shown: what the corners are measured in.
+    pub width: i64
+    pub height: i64
+    /// The languages it was read as, such as "en-US" or "ja".
+    pub languages: Vec<str>
+    /// In the order the device finds them: on a straight page mostly from the top down, on a turned picture not always
+    /// the order one reads in. Empty where nothing was found.
+    pub lines: Vec<ocr.Line>
+}
+
+@derive(native.Events)
+pub enum Event {
+    /// Whether this device can read pictures. A browser cannot.
+    Here(native.Here)
+    Read(ocr.Page)
+    /// `unavailable`: no model reads the language asked for, or the device cannot read at all. `missing`: there is no
+    /// such file, or the app does not carry the alphabet's model, and the words say what to add to app.json. `failed`:
+    /// the file is no picture that can be read.
+    Failed(native.Error)
+}
+
+@derive(native.Calls)
+pub enum Call {
+    /// Answered with `Here`.
+    Here
+    /// Answered with `Read`.
+    Read { path: str, languages: Vec<str> }
+}
+
+/// Ask before showing a button.
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Here) }
+
+/// Reads the words in the picture at `path`: one that `photos`, `camera`, `files` or `scanner` gave, or an `asset:`.
+///
+/// `languages` says what to expect, as codes such as "en", "ja" or "ru", the most likely first. None means the
+/// languages the device itself is set to. On Android, one alphabet besides Latin at a time: Latin words are read along
+/// with it. With no languages given, an Android phone set to a language it has no model for reads the Latin letters
+/// and leaves the rest, and `languages` in the answer says so.
+///
+/// A second read may be asked for while one runs: each is answered with the number this returns.
+pub fn read<Msg>(mut c: ui.Cmds<Msg>, path: str, languages: Vec<str> = []) -> u64 {
+    native.send(mut c, Call.Read { path: path.clone(), languages: languages.clone() })
+}
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

@@ -1,0 +1,265 @@
+/// A value between two ends, with nothing of Vein's look on it: what `vein.slider` and `vein.stepper` are made of.
+namespace vein.bare
+
+/// What a `range` is besides its value. `thumb` is how wide your thumb is, in points: the finger keeps to its middle,
+/// and it goes as far as the box is wide, less that. With `drawn` `draw` runs while it moves and `s.pos` says where it
+/// is, for what you paint yourself. `keeps_direction` keeps it from the left in a right-to-left app, as the time line of a
+/// player. `said` is what a screen reader takes the value for, such as "12 °C"; without it, the percent. `dim` is how
+/// faint it is while disabled.
+pub struct RangeSpec {
+    pub range: vein.Range = vein.Range {}
+    pub thumb: f32 = 28.0
+    pub drawn: bool = false
+    pub keeps_direction: bool = false
+    pub said: str = ""
+    pub dim: f32 = 1.0
+}
+
+/// A slider drawn by you: a finger or the mouse on it or beside it, the arrow keys, what a screen reader says and how it
+/// steps, a knock at the ends and a tick at each step. `send` gets the new value; your app keeps it. `b` is the box the
+/// finger works in, as wide as it is, and what you draw stands on top of itself in it.
+///
+/// In your block `s.thumb(mut v)` says which box moves, declared at the start of the box, and `s.fill(mut v)` which one
+/// grows with it.
+///
+/// ```blood
+/// vein.bare.range(mut v, e, "volume", "Volume", ui.Box { h: .Fixed(44.0) }, s.volume, { x => .Volume(x) }) { mut v, move s =>
+///     v.col("knob", ui.Box { w: .Fixed(28.0), h: .Fill, justify: .Center }) { mut v =>
+///         s.thumb(mut v)
+///         vein.shape(mut v, "dot", .Fixed(28.0), .Fixed(28.0), e.color(.Accent), .Capsule, 0.0)
+///     }
+/// }
+/// ```
+@inline
+pub fn range<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, b: ui.Box, value: f32, send: |f32| -> Msg, spec: RangeSpec = RangeSpec {}, body: |mut ui.View<Msg>, move State| -> ()) {
+    let fade = v.style(ui.Style { opacity: if e.is_disabled() { spec.dim } else { 1.0 }, pad: ui.Insets.zero() })
+    let way = if spec.keeps_direction { v.style(ui.Style { direction: .LeftToRight, pad: ui.Insets.zero() }) } else { ui.StyleId.none() }
+    v.stack(key, ui.Box { w: b.w, h: b.h, style: fade }) { mut v =>
+        let s = ranged(mut v, e, words, value, spec, { x => send(x) })
+        v.stack("in", ui.Box { style: way, ..b }) { mut v =>
+            v.read_once()
+            body(mut v, s)
+        }
+    }
+}
+
+/// Follows the finger, declares what is pressed and what the keys and a screen reader step, and says how it all is.
+priv fn ranged<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, value: f32, spec: RangeSpec, send: |f32| -> Msg) -> State {
+    let range = spec.range
+    let at = range.share(value)
+    let id = v.scope_id().child("action")
+    let off = e.is_disabled()
+    let wide = v.room(ui.Size { w: v.width() - 64.0, h: e.theme.size.slider_h }).w
+    let travel = std.num.max<f32>(wide - spec.thumb, 1.0)
+    let t = if off {
+        let still = slide_of(mut v, "at", at, !spec.drawn)
+        v.slide_set(still, at)
+        Thumb { at: v.slide_now(still), grip: slide_of(mut v, "grip", 0.0, !spec.drawn), past: slide_of(mut v, "past", 0.0, !spec.drawn) }
+    } else {
+        thumb_pan(mut v, e, at, value, spec, travel, !spec.keeps_direction && v.rtl())
+    }
+    if t.next is .Some(x) { v.answer(send(x)) }
+    let face = v.style(if off { ui.Style { font: e.unseen().font } } else { e.unseen() })
+    vein.press_box(mut v, "action", words, .Fill, .Fill, face, off, send(range.stepped(value, 1)))
+    let said: str = if spec.said == "" { "${(at * 100.0 + 0.5).to_u64()}%" } else { spec.said.clone() }
+    v.describe(if off { ui.ADJUSTABLE } else { 0u8 }, said)
+    if !off { v.adjusts(send(range.stepped(value, -1)), send(range.stepped(value, 1))) }
+    let up = v.live("up", if t.held || e.held == id { 1.0 } else { 0.0 }, e.theme.motion.press)
+    let pos = if off { at } else { ui.clamp01(t.at.x + t.grip.x) }
+    State { pressed: t.held || (!off && e.held == id), lifted: t.held, focused: e.key_focus == id, disabled: off, busy: e.busy, value, pos, at: t.at, grip: t.grip, past: t.past, press: up, lift: up, id, travel, drawn: spec.drawn }
+}
+
+/// Where the thumb is: the value or the finger, what is added while the thumb catches up with a finger that came down
+/// beside it, how far past an end it gives as a part of the whole, whether a finger has it, and the value to send.
+priv struct Thumb { at: ui.Slide, grip: ui.Slide, past: ui.Slide, held: bool = false, next: Option<f32> = .None }
+
+/// Follows a finger on a range. Unless it is drawn, what is drawn only follows the numbers: moving them runs no `draw`,
+/// and with steps a finger's move within one step is not even sent. With `mirrored` the value grows to the left.
+priv fn thumb_pan<Msg>(mut v: ui.View<Msg>, e: vein.Env, at: f32, value: f32, spec: RangeSpec, travel: f32, mirrored: bool) -> Thumb {
+    let range = spec.range
+    let live = !spec.drawn
+    let stepped = range.step > 0.0
+    let pos = slide_of(mut v, "at", at, live)
+    // What is added to it while a thumb without steps catches up with a finger that came down beside it.
+    let grip = slide_of(mut v, "grip", 0.0, live)
+    let past = slide_of(mut v, "past", 0.0, live)
+    // How far the finger was from the thumb when it came down, kept for the steps, where the thumb does not follow it.
+    let finger = slide_of(mut v, "finger", 0.0, true)
+    let Option.Some(ev) = v.pan(.Sideways) else {
+        // Held still, or between the moves of a finger: the thumb stays under it.
+        if !(finger.held && !stepped) { v.slide_to(pos, at, if finger.held { e.theme.motion.follow } else { e.theme.motion.settle }) }
+        return Thumb { at: v.slide_now(pos), grip, past, held: finger.held }
+    }
+    let thumb = spec.thumb
+    let x = if mirrored { ev.rect.x * 2.0 + ev.rect.w - ev.x } else { ev.x }
+    let vx = if mirrored { 0.0 - ev.vx } else { ev.vx }
+    let raw = (x - ev.rect.x - thumb * 0.5) / travel
+    let off = if stepped { finger.x } else { grip.to }
+    let shown = pos.x + grip.x
+    if ev.kind is .Start {
+        off = pos.x - raw
+        // Beside the thumb: it comes to the finger.
+        let far = std.f32.abs(off) * travel > thumb * 0.6
+        if !stepped { v.slide_set(grip, off) }
+        if far {
+            off = 0.0
+            if !stepped { v.slide_to(grip, 0.0, e.theme.motion.follow) }
+        }
+        shown = pos.x
+    }
+    let aim = raw + off
+    let over = aim - ui.clamp01(aim)
+    let give = 16.0 * (1.0 - 1.0 / (std.f32.abs(over) * travel / 60.0 + 1.0)) / travel
+    v.slide_hold(past, if over < 0.0 { 0.0 - give } else { give }, 0.0)
+    let next = range.at(aim)
+    let done = ev.kind is .End | .Cancel
+    if next != value {
+        let to = range.share(next)
+        if !(to > 0.0) || !(to < 1.0) { v.feel(.Knock) } else if stepped && range.step / std.num.max<f32>(range.max - range.min, 0.0001) > 0.015 { v.feel(.Tick) }
+    }
+    if done {
+        v.slide_set(finger, 0.0)
+        v.slide_set(grip, 0.0)
+        if !stepped { v.slide_hold(pos, ui.clamp01(shown), 0.0) }
+        v.slide_to(pos, range.share(next), e.theme.motion.follow)
+        v.slide_to(past, 0.0, e.theme.motion.slide)
+    } else if stepped {
+        v.slide_hold(finger, off, 0.0)
+        v.slide_to(pos, range.share(next), e.theme.motion.follow)
+        // Nothing more matters until the finger is on the next step. Past an end the line gives with every move.
+        let wide = range.step / std.num.max<f32>(range.max - range.min, 0.0001)
+        let step = range.share(next)
+        if live && !(std.f32.abs(over) > 0.0) {
+            let low = ev.rect.x + thumb * 0.5 + (std.num.max<f32>(step - wide * 0.5, 0.0) - off) * travel
+            let high = ev.rect.x + thumb * 0.5 + (std.num.min<f32>(step + wide * 0.5, 1.0) - off) * travel
+            let left = if mirrored { ev.rect.x * 2.0 + ev.rect.w - high } else { low }
+            v.quiet_within(ui.Rect { x: left, y: -100000.0, w: std.num.max<f32>(high - low, 0.0), h: 200000.0 })
+        }
+    } else {
+        // The finger is the number: `finger` only says that there is one.
+        v.slide_hold(finger, raw, 0.0)
+        v.slide_hold(pos, raw, vx / travel)
+    }
+    Thumb { at: v.slide_now(pos), grip: v.slide_now(grip), past: v.slide_now(past), held: !done, next: if next == value || ev.kind is .Cancel { .None } else { .Some(next) } }
+}
+
+/// The slide `name`. A `live` one is only followed: moving it runs no `draw`.
+priv fn slide_of<Msg>(mut v: ui.View<Msg>, name: str, start: f32, live: bool) -> ui.Slide {
+    let s = v.slide(name, start)
+    // Asked for where it is already going, so that asking changes nothing.
+    if live { v.live(name, s.to, ui.motion.SETTLE) } else { s }
+}
+
+/// The two steps of a `stepper`, for your block to place where it wants them.
+pub struct Steps {
+    pub value: i64 = 0
+    less: State
+    more: State
+    less_words: str
+    more_words: str
+}
+
+/// A number that goes up and down by steps, drawn by you: a press on a step, holding it to repeat, the keyboard and
+/// what a screen reader says ("Decrement words", "Increment words"). `send` gets the new value; your app keeps it. At an
+/// end its step is disabled. `b` is the box around both.
+///
+/// In your block `st.less(mut v, box) { .. }` and `st.more(mut v, box) { .. }` are the two steps, wherever you put
+/// them, each told how it is.
+///
+/// ```blood
+/// vein.bare.stepper(mut v, e, "guests", "Guests", ui.Box { w: .Fixed(96.0) }, s.guests, { n => .Guests(n) }) { mut v, move st =>
+///     v.row("steps", ui.Box { gap: 8.0 }) { mut v =>
+///         st.less(mut v, ui.Box.fixed(44.0, 44.0)) { mut v, move s => sign(mut v, e, "−", s.pressed) }
+///         st.more(mut v, ui.Box.fixed(44.0, 44.0)) { mut v, move s => sign(mut v, e, "+", s.pressed) }
+///     }
+/// }
+/// ```
+@inline
+pub fn stepper<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, b: ui.Box, value: i64, send: |i64| -> Msg, spec: vein.StepSpec = vein.StepSpec {}, body: |mut ui.View<Msg>, move Steps| -> ()) {
+    v.stack(key, ui.Box { w: b.w, h: b.h }) { mut v =>
+        let st = stepping(mut v, e, words, value, spec, { n => send(n) })
+        v.stack("in", ui.Box { style: ui.StyleId.none(), ..b }) { mut v => body(mut v, st) }
+    }
+}
+
+/// Keeps the two messages and says how the steps are.
+priv fn stepping<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, value: i64, spec: vein.StepSpec, send: |i64| -> Msg) -> Steps {
+    let by = std.num.max<i64>(spec.by, 1)
+    let still = ui.Slide { id: ui.Id.none(), x: 0.0, v: 0.0, to: 0.0, held: false }
+    let less = State { disabled: e.is_disabled() || value <= spec.min, at: still, press: still, lift: still }
+    let more = less
+    more.disabled = e.is_disabled() || value >= spec.max
+    less.msg = v.hold_msg(send(if value - by > spec.min { value - by } else if value > spec.min { spec.min } else { value }))
+    more.msg = v.hold_msg(send(if value + by < spec.max { value + by } else if value < spec.max { spec.max } else { value }))
+    let said: str = if spec.name == "" { words.clone() } else { spec.name.clone() }
+    Steps { value, less, more, less_words: e.fill("Decrement {name}", [("name", said.clone())]), more_words: e.fill("Increment {name}", [("name", said.clone())]) }
+}
+
+/// The step down: a box of your own that is pressed, held to repeat, and told how it is.
+///
+/// ```blood
+/// st.less(mut v, ui.Box.fixed(44.0, 44.0)) { mut v, move s => sign(mut v, e, "−", s.pressed) }
+/// ```
+@inline
+pub fn Steps.less<Msg>(st: Steps, mut v: ui.View<Msg>, e: vein.Env, b: ui.Box, body: |mut ui.View<Msg>, move State| -> ()) {
+    v.stack("less", b) { mut v =>
+        let s = step(mut v, e, st.less_words, st.less)
+        v.stack("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.read_once()
+            body(mut v, s)
+        }
+    }
+}
+
+/// The step up, as `less`.
+///
+/// ```blood
+/// st.more(mut v, e, ui.Box.fixed(44.0, 44.0)) { mut v, move s => sign(mut v, e, "+", s.pressed) }
+/// ```
+@inline
+pub fn Steps.more<Msg>(st: Steps, mut v: ui.View<Msg>, e: vein.Env, b: ui.Box, body: |mut ui.View<Msg>, move State| -> ()) {
+    v.stack("more", b) { mut v =>
+        let s = step(mut v, e, st.more_words, st.more)
+        v.stack("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.read_once()
+            body(mut v, s)
+        }
+    }
+}
+
+/// Makes the box it is called in a step: a press sends the held message, and holding it sends it nine times a second,
+/// thirty from the second second on.
+priv fn step<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, state: State) -> State {
+    let on = !state.disabled
+    let id = v.scope_id().child("action")
+    let sent = v.slide("sent", 0.0)
+    let held = sent.held
+    let go = false
+    if v.pan(.Repeat) is .Some(ev) {
+        held = !(ev.kind is .End | .Cancel)
+        let due = 1.0 + (if ev.secs < 1.5 { ev.secs * 9.0 } else { 13.5 + (ev.secs - 1.5) * 30.0 })
+        go = held && on && due >= sent.x + 1.0
+        if held { v.slide_hold(sent, if go { sent.x + 1.0 } else { sent.x }, 0.0) } else { v.slide_set(sent, 0.0) }
+        if go { v.feel(.Tick) }
+    }
+    if held { v.keep_drawing() }
+    let p = e.pressing(mut v, id, held && on)
+    if go { v.answer_held(state.msg) }
+    else {
+        let face = v.style(e.rounded(if on { e.unseen() } else { ui.Style { font: e.unseen().font } }))
+        if on { v.button_held("action", words, .Fill, .Fill, face, state.msg) }
+        else {
+            v.text_box("action", words, .Fill, .Fill, face)
+            v.describe_disabled()
+        }
+    }
+    let s = state
+    s.pressed = on && (held || e.held == id)
+    s.focused = e.key_focus == id
+    s.busy = e.busy
+    s.at = p
+    s.press = p
+    s.lift = p
+    s.id = id
+    s
+}

@@ -1,0 +1,125 @@
+/// Reading and writing XML, which Android's manifests and Maven's library descriptions are written in. Only what
+/// those use: elements, attributes, text, comments and the declaration. A file with a DOCTYPE is refused.
+namespace tool
+
+pub struct Node { name: str, attrs: Vec<(str, str)> = [], children: Vec<Node> = [], text: str = "" }
+
+/// The value of an attribute, or "".
+pub fn Node.attr(n: Node, name: str) -> str { for a in n.attrs { if a.0 == name { return a.1.clone() } }; "" }
+/// The first child called `name`.
+pub fn Node.child(n: Node, name: str) -> Option<Node> { for c in n.children { if c.name == name { return .Some(c.clone()) } }; .None }
+/// Every child called `name`.
+pub fn Node.every(n: Node, name: str) -> Vec<Node> { n.children.filter { c => c.name == name }.map { c => c.clone() } }
+/// The text of the child called `name`, or "".
+pub fn Node.said(n: Node, name: str) -> str { if n.child(name) is .Some(c) { c.text.trim().clone() } else { "" } }
+
+/// Where `mark` comes next.
+pub fn found_at(s: str, mark: str, from: u64) -> Option<u64> { try { .Some(s.find_from(mark, from)?) } catch { NotFound {} => .None } }
+
+fn name_byte(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' || c == '-' || c == '.' || c == ':' }
+fn space(c: u8) -> bool { c == ' ' || c == 9 || c == 10 || c == 13 }
+
+/// Turns `&amp;` and friends back into what they stand for.
+fn unescaped(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let amp = found_at(s, "&", i) ?? { out.push(s[i..]); return out }
+        out.push(s[i..amp])
+        let end = found_at(s, ";", amp) ?? { out.push(s[amp..]); return out }
+        let word = s[amp + 1..end].clone()
+        if word == "amp" { out.push("&") } else if word == "lt" { out.push("<") } else if word == "gt" { out.push(">") }
+        else if word == "quot" { out.push("\"") } else if word == "apos" { out.push("'") }
+        else if word.starts_with("#") {
+            let hex = word.starts_with("#x")
+            let n: u64 = 0
+            for k in (if hex { 2u64 } else { 1u64 })..word.len() {
+                let c = word.byte(k)
+                n = n * (if hex { 16u64 } else { 10u64 }) + (if c >= 'a' { c - 'a' + 10 } else if c >= 'A' { c - 'A' + 10 } else { c - '0' }).to_u64()
+                if n > 0x10FFFF { break }
+            }
+            if n <= 0x10FFFF { out.push_scalar(n.to_u32()) }
+        } else { out.push(s[amp..end + 1]) }
+        i = end + 1
+    }
+    out
+}
+
+/// The document's one element. `what` is named when something is wrong.
+pub fn xml_parse(s: str, what: str) -> Node fails { Stop } {
+    let bad = "$what is not XML that vein can read"
+    let open: Vec<Node> = [Node { name: "" }]
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '<' {
+            let next = found_at(s, "<", i) ?? s.len()
+            let words = unescaped(s[i..next].clone())
+            open[open.len() - 1].text.push(words)
+            i = next
+        } else if s[i..].starts_with("<!--") {
+            i = (found_at(s, "-->", i + 4) ?? fail Stop { words: "$bad: a comment does not end." }) + 3
+        } else if s[i..].starts_with("<![CDATA[") {
+            let end = found_at(s, "]]>", i + 9) ?? fail Stop { words: "$bad: CDATA does not end." }
+            open[open.len() - 1].text.push(s[i + 9..end])
+            i = end + 3
+        } else if s[i..].starts_with("<?") {
+            i = (found_at(s, "?>", i + 2) ?? fail Stop { words: "$bad: a declaration does not end." }) + 2
+        } else if s[i..].starts_with("<!") {
+            fail Stop { words: "$bad: it has a DOCTYPE." }
+        } else if s[i..].starts_with("</") {
+            let end = found_at(s, ">", i) ?? fail Stop { words: "$bad: a tag does not end." }
+            let name = s[i + 2..end].trim().clone()
+            if open.len() < 2 || open[open.len() - 1].name != name { fail Stop { words: "$bad: </$name> closes nothing." } }
+            let done = open.pop() ?? Node { name: "" }
+            open[open.len() - 1].children.push(move done)
+            i = end + 1
+        } else {
+            let j = i + 1
+            while j < s.len() && name_byte(s.byte(j)) { j += 1 }
+            let n = Node { name: s[i + 1..j].clone() }
+            if n.name == "" { fail Stop { words: "$bad: a < on its own." } }
+            let empty = false
+            loop {
+                while j < s.len() && space(s.byte(j)) { j += 1 }
+                if j >= s.len() { fail Stop { words: "$bad: a tag does not end." } }
+                if s.byte(j) == '>' { j += 1; break }
+                if s[j..].starts_with("/>") { empty = true; j += 2; break }
+                let k = j
+                while k < s.len() && name_byte(s.byte(k)) { k += 1 }
+                let key = s[j..k].clone()
+                while k < s.len() && space(s.byte(k)) { k += 1 }
+                if key == "" || k >= s.len() || s.byte(k) != '=' { fail Stop { words: "$bad: in <${n.name}>." } }
+                k += 1
+                while k < s.len() && space(s.byte(k)) { k += 1 }
+                if k >= s.len() || (s.byte(k) != '"' && s.byte(k) != '\'') { fail Stop { words: "$bad: in <${n.name}>." } }
+                let end = found_at(s, if s.byte(k) == '"' { "\"" } else { "'" }, k + 1) ?? fail Stop { words: "$bad: in <${n.name}>." }
+                n.attrs.push((key, unescaped(s[k + 1..end].clone())))
+                j = end + 1
+            }
+            if empty { open[open.len() - 1].children.push(move n) } else { open.push(move n) }
+            i = j
+        }
+    }
+    if open.len() != 1 { fail Stop { words: "$bad: <${open[open.len() - 1].name}> is not closed." } }
+    let top = open.pop() ?? Node { name: "" }
+    if top.children.len() != 1 { fail Stop { words: "$bad." } }
+    top.children[0].clone()
+}
+
+/// Text for an XML attribute.
+pub fn attr(s: str) -> str { escaped(s).replace("\"", "&quot;") }
+
+/// Writes `n` and all inside it.
+pub fn xml_write(n: Node, mut out: str) {
+    out.push("<${n.name}")
+    for a in n.attrs { out.push(" ${a.0}=\"${attr(a.1)}\"") }
+    let words = n.text.trim()
+    if n.children.len() == 0 && words == "" { out.push("/>"); return }
+    out.push(">")
+    if words != "" { out.push(escaped(words)) }
+    for c in n.children { xml_write(c, mut out) }
+    out.push("</${n.name}>")
+}
+
+pub fn xml_text(n: Node) -> str { let out = ""; xml_write(n, mut out); out }

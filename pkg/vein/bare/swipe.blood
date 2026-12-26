@@ -1,0 +1,297 @@
+/// A row that is pulled aside, with buttons behind it or only to be pulled off, with nothing of Vein's look on it: what
+/// `vein.swipe_row`, the actions of a `vein.row` and a `vein.cell`, and swiping in a `vein.list` are made of.
+namespace vein.bare
+
+/// A row that is pulled aside, handed to your block. Draw its buttons with `w.button`, and say with `w.row` which box is
+/// the row that moves.
+pub struct Swipe {
+    /// Points the row is pulled aside: above zero toward the end of its line, where the leading buttons come out.
+    pub x: f32 = 0.0
+    /// The same as a part of the row's width, from -1 to 1.
+    pub value: f32 = 0.0
+    /// The keyboard or a screen reader has just asked for what the row can do.
+    pub asked: bool = false
+    /// The row, for a menu that hangs from it.
+    pub id: ui.Id
+    /// How high the row is.
+    pub high: f32 = 0.0
+    /// 1, or -1 where the app reads from the right.
+    way: f32 = 1.0
+    off: bool = false
+    /// The buttons in sight.
+    shown: Vec<SwipeShown> = []
+}
+
+/// One button in sight: which action it is, its side and place counted from the edge of the row, how far from the left
+/// it starts and how wide it is, the message the view holds for it, and whether a long pull has it.
+priv struct SwipeShown { action: u64, leading: bool, place: u64, left: f32, w: f32, msg: u32, chosen: bool, words: str }
+
+/// What is left to do once your block has drawn the row.
+struct SwipeRest { pub outer: ui.Group, pub x: f32, pub way: f32, pub high: f32, pub offered: u64, pub away: bool }
+
+/// A row with buttons behind it, drawn by you. A finger pulls it aside and it rests open, all the way across chooses the
+/// outermost button, and touching elsewhere closes it. Right to left it all goes the other way round. A screen reader
+/// has the actions on the row, and the keyboard opens and closes it with Shift+F10 or the menu key: Tab then goes on to
+/// its buttons.
+///
+/// `actions` says what there is to do and what each sends; how a button looks is yours, so their `color` and `face` are
+/// only what you make of them. In your block `w.button(mut v, e, i, box) { .. }` is the button of `actions[i]`, drawn
+/// while it is in sight, and `w.row(mut v)` in a box of your own says that this is the row that moves.
+///
+/// With `vein.SwipeSpec { away: true }` there are no buttons: the row is pulled off to a side that has an action, far
+/// enough or with a flick, goes on out and sends it. Your app then takes it away.
+///
+/// ```blood
+/// let acts: [vein.RowAction<Msg>; 2] = [vein.RowAction { words: "Pin", swipe: .Leading, msg: .Pin }, vein.RowAction { words: "Delete", msg: .Delete }]
+/// vein.bare.swipe(mut v, e, "note", ui.Box {}, acts) { mut v, move w =>
+///     for i in 0..2u64 {
+///         w.button(mut v, e, i, ui.Box {}) { mut v, move s => vein.span(mut v, e, "what", acts[i].words, .Body, .Primary) }
+///     }
+///     v.col("row", ui.Box { pad: ui.Insets.all(16.0) }) { mut v =>
+///         w.row(mut v)
+///         vein.span(mut v, e, "words", "Buy milk", .Body, .Primary)
+///     }
+/// }
+/// ```
+@inline
+pub fn swipe<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, actions: [vein.RowAction<Msg>], spec: vein.SwipeSpec = vein.SwipeSpec {}, body: |mut ui.View<Msg>, move Swipe| -> ()) {
+    let (w, rest) = swipe_begin(mut v, e, key, b, actions, spec, ui.motion.REFLOW, true)
+    body(mut v, move w)
+    swipe_end(mut v, move rest, actions)
+}
+
+/// How much of the button of `actions[i]` shows, from 0 to 1: 0 while it is not in sight.
+///
+/// ```blood
+/// let faded = w.shows(0)
+/// ```
+pub fn Swipe.shows(w: Swipe, i: u64) -> f32 {
+    for p in w.shown { if p.action == i { return swipe_share(p.w) } }
+    0.0
+}
+
+/// The button of `actions[i]`, while it is in sight: a press of its own, with your drawing in it. It is as wide as the
+/// row has room for, `b.h` high (or as high as the row), with `b.pad` kept free around it, and `b.style` is what the
+/// press itself draws. `s.value` is how much of it shows, `s.on` says that a long pull has it.
+///
+/// ```blood
+/// w.button(mut v, e, 0, ui.Box { h: .Fixed(44.0) }) { mut v, move s => trash(mut v, e, s.on) }
+/// ```
+@inline
+pub fn Swipe.button<Msg>(w: Swipe, mut v: ui.View<Msg>, e: vein.Env, i: u64, b: ui.Box, body: |mut ui.View<Msg>, move State| -> ()) {
+    for p in w.shown {
+        if p.action != i { continue }
+        let (s, at, slot) = button_open(mut v, e, w, p, b)
+        let inside = v.open_col("in", ui.Box { w: .Fill, h: .Fill })
+        v.read_once()
+        body(mut v, s)
+        v.end(move inside)
+        v.end(move slot)
+        v.end(move at)
+    }
+}
+
+/// The box this is called in is the row that is pulled aside, and moves over the buttons.
+///
+/// ```blood
+/// w.row(mut v)
+/// ```
+pub fn Swipe.row<Msg>(w: Swipe, mut v: ui.View<Msg>) { v.shift(w.x * w.way, 0.0) }
+
+/// Opens the box of a swiped row, follows the finger and says what can be done with it: what `swipe` does before your
+/// block, for a component that opens and closes by hand. With `opens` the keyboard opens the row; without it the caller
+/// answers `asked`.
+fn swipe_begin<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, actions: [vein.RowAction<Msg>], spec: vein.SwipeSpec, settle: ui.motion.Token, opens: bool) -> (Swipe, SwipeRest) {
+    let look = v.lookup_style(b.style)
+    let clip = v.style(ui.Style { clip_children: true, ..look })
+    let outer = v.open_stack(key, ui.Box { w: b.w, h: b.h, style: clip })
+    let room = v.room(ui.Size { w: v.width(), h: e.row_h() })
+    let way: f32 = if v.rtl() { -1.0 } else { 1.0 }
+    let off = e.is_disabled()
+    let offered = v.offered_count()
+    let id = v.scope_id()
+    let asked = actions.len() > 0 && v.actions_asked()
+    if actions.len() > 0 {
+        v.actions_stop(actions[0].msg.clone(), e.of(vein.ring_of(e.theme.colors)), e.theme.shape.control)
+        for a in actions { v.offer(a.words, a.symbol, a.role is .Destructive, a.msg.clone()) }
+    }
+    let leading: Vec<u64> = [i for i in 0..actions.len() if actions[i].swipe == .Leading]
+    let trailing: Vec<u64> = [i for i in 0..actions.len() if actions[i].swipe == .Trailing]
+    let ahead: Vec<f32> = [swipe_slot(actions[i].width, spec) for i in leading]
+    let behind: Vec<f32> = [swipe_slot(actions[i].width, spec) for i in trailing]
+    let (right, left) = (swipe_sum(ahead.view_of()), swipe_sum(behind.view_of()))
+    if asked && opens && !spec.away && right + left > 0.0 {
+        let at = v.slide("at", 0.0)
+        // Asked again, it closes.
+        if at.to != 0.0 {
+            v.slide_to(at, 0.0, settle)
+            v.drop_claim()
+        } else {
+            v.slide_to(at, if left > 0.0 { 0.0 - left } else { right }, settle)
+            v.claim()
+        }
+    }
+    // With nothing to do the finger is left alone, for a pager or the way back.
+    let s = if off || right + left == 0.0 { Swiped { x: 0.0, chosen: .None, stage: .None } } else { swipe_pan(mut v, room.w, right, left, spec, settle, way) }
+    let shown: Vec<SwipeShown> = []
+    if s.chosen is .Some(t) {
+        let first = if t is .Leading(_) { leading[0] } else { trailing[0] }
+        v.answer(actions[first].msg.clone())
+    } else if s.x != 0.0 && !spec.away {
+        let front = s.x > 0.0
+        let side: Vec<u64> = if front { move leading } else { move trailing }
+        let widths: Vec<f32> = [swipe_slot(actions[i].width, spec) for i in side]
+        for part in swipe_parts(mut v, widths.view_of(), front, s.x, room.w, spec) {
+            let i = side[part.i]
+            let msg = v.hold_msg(actions[i].msg.clone())
+            let chosen = spec.full && part.i == 0 && std.f32.abs(s.x) > room.w * spec.far
+            shown.push(SwipeShown { action: i, leading: front, place: part.i, left: part.left, w: part.w, msg, chosen, words: actions[i].words.clone() })
+        }
+    }
+    let value = if room.w > 0.0 { std.num.max<f32>(-1.0, std.num.min<f32>(s.x / room.w, 1.0)) } else { 0.0 }
+    let w = Swipe { x: s.x, value, asked, id, way, high: room.h, off, shown }
+    (move w, SwipeRest { outer: move outer, x: s.x, way, high: room.h, offered, away: spec.away })
+}
+
+/// What `swipe` does after your block: the actions a screen reader has on a shut row, and on an open one the tap that
+/// only closes it.
+fn swipe_end<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, move rest: SwipeRest, actions: [vein.RowAction<Msg>]) {
+    let SwipeRest { outer, x, way, high, offered, away } = move rest
+    v.offered_drop(offered)
+    // All of them for a screen reader, while the row is shut: after the row, so that it is read before what it can do.
+    if x == 0.0 {
+        for i in 0..actions.len() {
+            // A row that is pulled off either way may say the same of both.
+            let again = away && i > 0 && actions[i - 1].words == actions[i].words
+            if !again { v.spoken_action(actions[i].words, actions[i].msg.clone()) }
+        }
+    }
+    if x != 0.0 && !away {
+        // A tap on an open row only closes it.
+        let shut = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.col("shut", ui.Box { h: .Fixed(high), style: shut }) { mut v => v.shift(x * way, 0.0) }
+    }
+    v.end(move outer)
+}
+
+/// The box of one button, its press, and how it is.
+priv fn button_open<Msg>(mut v: ui.View<Msg>, e: vein.Env, w: Swipe, p: SwipeShown, b: ui.Box) -> (State, ui.Group, ui.Group) {
+    let high = match b.h {
+        .Fixed(pt) => pt
+        _ => w.high
+    }
+    let at = v.open_col_ix(1000 + p.place + (if p.leading { 100u64 } else { 0u64 }), ui.Box { h: .Fixed(w.high), justify: .Center, pad: ui.Insets { left: ui.nonneg_f32(p.left + b.pad.left), top: 0.0, right: 0.0, bottom: 0.0 } })
+    let slot = v.open_stack("slot", ui.Box { w: .Fixed(ui.nonneg_f32(p.w - b.pad.left - b.pad.right)), h: .Fixed(high) })
+    let id = v.scope_id().child("action")
+    let held = !w.off && e.held == id
+    let down = v.live("down", if held { 1.0 } else { 0.0 }, e.theme.motion.touch)
+    let look = if b.style == ui.StyleId.none() { e.unseen() } else { v.lookup_style(b.style) }
+    let face = v.style(e.ringed(ui.Style { font: e.unseen().font, pad: ui.Insets.zero(), ..look }))
+    if w.off {
+        v.text_box("action", p.words, .Fill, .Fill, face)
+        v.describe_disabled()
+    } else {
+        v.button_held("action", p.words, .Fill, .Fill, face, p.msg)
+    }
+    let s = State { on: p.chosen, pressed: held, focused: e.key_focus == id, disabled: w.off, busy: e.busy, value: swipe_share(p.w), at: down, press: down, lift: down, id }
+    (s, move at, move slot)
+}
+
+/// A button that says `words` and draws `face`, for a list that makes its own messages.
+fn swipe_press<Msg>(mut v: ui.View<Msg>, words: str, face: ui.StyleId, move msg: Msg) {
+    v.button_box("action", words, .Fill, .Fill, face, move msg)
+}
+
+/// How much of a button `w` points wide shows.
+fn swipe_share(w: f32) -> f32 { ui.clamp01((w - 12.0) / 40.0) }
+
+/// The points a button takes that asks for `width`.
+fn swipe_slot(width: f32, spec: vein.SwipeSpec) -> f32 { if width > 0.0 { width } else { spec.slot } }
+
+/// How wide the buttons of one side are together.
+fn swipe_sum(want: [f32]) -> f32 {
+    let w: f32 = 0.0
+    for one in want { w += one }
+    w
+}
+
+/// Which button a long pull chose, counted from the edge of the row.
+@derive(Copy, Eq)
+enum SwipeTap { Leading(u64), Trailing(u64) }
+
+/// Where a row being swiped is.
+@derive(Copy)
+struct Swiped {
+    pub x: f32
+    /// The button a long pull chose.
+    pub chosen: Option<SwipeTap>
+    pub stage: vein.SwipeStage
+}
+
+/// Follows the finger over the innermost open container, `w` points wide, with `right` points of buttons on the side it
+/// is pulled from the left of and `left` on the other. `way` is -1 where the app reads from the right: what comes out is
+/// as if it read from the left.
+fn swipe_pan<Msg>(mut v: ui.View<Msg>, w: f32, right: f32, left: f32, spec: vein.SwipeSpec, settle: ui.motion.Token, way: f32) -> Swiped {
+    let at = v.slide("at", 0.0)
+    let full = spec.full || spec.away
+    let low = if left > 0.0 { 0.0 - (if full { w } else { left }) } else { 0.0 }
+    let high = if right > 0.0 { if full { w } else { right } } else { 0.0 }
+    if (right > 0.0 || left > 0.0) && v.pan(.Sideways) is .Some(ev) {
+        let x = at.x + ev.mx * way
+        let speed = ev.vx * way
+        let shown = vein.rubber_by(x, low, high, spec.give)
+        let far = full && std.f32.abs(shown) > w * spec.far
+        let crossed = far != (full && std.f32.abs(vein.rubber_by(at.x, low, high, spec.give)) > w * spec.far)
+        if crossed { v.feel(.Tick) }
+        if !(ev.kind is .End | .Cancel) {
+            v.slide_hold(at, x, speed)
+            return Swiped { x: shown, chosen: .None, stage: if ev.kind is .Start { .Started } else if crossed { .Crossed } else { .None } }
+        }
+        v.slide_hold(at, shown, speed)
+        let aim = shown + speed * spec.fling
+        // A row that is pulled off goes with a flick too. Only a side with something on it chooses.
+        let flicked = spec.away && std.f32.abs(aim) > w * spec.far && (aim > 0.0) == (shown > 0.0)
+        let side = if shown > 0.0 { high } else { 0.0 - low }
+        if ev.kind is .End && side > 0.0 && (far || flicked) {
+            v.slide_to(at, if !spec.away { 0.0 } else if shown > 0.0 { w } else { 0.0 - w }, settle)
+            v.drop_claim()
+            return Swiped { x: shown, chosen: .Some(if shown > 0.0 { .Leading(0) } else { .Trailing(0) }), stage: .Released }
+        }
+        // A touch the phone took away decides nothing: the row goes back to what it was, shut or open.
+        let to = if spec.away { 0.0 } else if ev.kind is .Cancel { if !v.has_claim() { 0.0 } else if x > 0.0 { right } else { 0.0 - left } } else if aim > right * spec.open && right > 0.0 && x > 0.0 { right } else if aim < 0.0 - left * spec.open && left > 0.0 && x < 0.0 { 0.0 - left } else { 0.0 }
+        v.slide_to(at, to, settle)
+        if to != 0.0 { v.claim() } else { v.drop_claim() }
+        return Swiped { x: shown, chosen: .None, stage: .Released }
+    }
+    // Another row, or a touch elsewhere, closes it. One that was pulled off stays off.
+    if !spec.away && !at.held && at.to != 0.0 && !v.has_claim() { v.slide_to(at, 0.0, settle) }
+    Swiped { x: vein.rubber_by(at.x, low, high, spec.give), chosen: .None, stage: .None }
+}
+
+/// Where one button of a side goes: its place `i` counted from the edge of the row, how far from the left of the row it
+/// starts, and how wide it is.
+@derive(Copy)
+struct SwipePart { pub i: u64, pub left: f32, pub w: f32 }
+
+/// The buttons of one side, `want` points wide each, in the room the row has left, `x` points from the left when `front`
+/// and from the right otherwise. The outermost comes last, and lies on top.
+fn swipe_parts<Msg>(mut v: ui.View<Msg>, want: [f32], front: bool, x: f32, wide: f32, spec: vein.SwipeSpec) -> Vec<SwipePart> {
+    let seen = std.f32.abs(x)
+    let total: f32 = 0.0
+    for w in want { total += w }
+    let far = v.spring("far.${front}", if spec.full && seen > wide * spec.far { 1.0 } else { 0.0 }, ui.motion.SETTLE)
+    // Past their own width the outermost one takes what there is, and a long pull gives it the others' too.
+    let squeeze = std.num.min<f32>(seen / std.num.max<f32>(total, 1.0), 1.0)
+    let taken: f32 = 0.0
+    let parts: Vec<SwipePart> = []
+    let n = want.len()
+    while n > 0 {
+        n -= 1
+        let w = if n == 0 { seen - taken } else { want[n] * squeeze * (1.0 - far) }
+        // Counted from the edge of the row: the first one is at it.
+        let edge = if n == 0 { 0.0 } else { seen - taken - w }
+        if w >= 12.0 { parts.push(SwipePart { i: n, left: if front { edge } else { wide - edge - w }, w }) }
+        taken += w
+    }
+    parts
+}
