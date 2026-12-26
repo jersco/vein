@@ -1,0 +1,129 @@
+/// A square tile for one thing with a state: a picture going up, a file that failed, a download done.
+namespace vein
+
+/// How far the thing on a `state_tile` has got.
+@derive(Copy, Eq)
+pub enum TileState {
+    /// On its way: how much of it is there, from 0 to 1.
+    Going(f32)
+    Failed
+    Done
+}
+
+@derive(Copy, Eq)
+pub enum TileEvent {
+    /// A tap on the tile.
+    Open
+    Remove
+    /// The key on one that failed.
+    Retry
+}
+
+/// What a `state_tile` is about, besides what its body draws.
+pub struct StateTile {
+    /// What a screen reader calls it, such as "Photo, 2 of 3".
+    pub words: str
+    pub state: vein.TileState = .Done
+    /// It has a cross that takes it off, at once: adding it again undoes that.
+    pub removable: bool = false
+    /// Its side in points. A removable tile stands 12 points higher and wider, for the cross.
+    pub side: f32 = 80.0
+    /// The name its place is known by (`View.shared`), for a `viewer` to open out of it.
+    pub from: str = ""
+}
+
+/// The least a key is under a finger.
+priv const TILE_KEY: f32 = 44.0
+/// How far the cross stands out above and beside its tile.
+priv const OUT: f32 = 12.0
+
+/// A tile `what.side` points square that `body` draws, cut to the theme's inner corners; `body` is told the side. Over
+/// it: a ring while it goes, a key to try again when it failed, and a cross when it can be removed. A row of them in a
+/// `scroll_row` is a strip of attachments.
+///
+/// ```blood
+/// vein.state_tile(mut v, e, "photo", vein.StateTile { words: "Photo", state: s.state, removable: true }, { x => .Tile(x) }) { mut v, side =>
+///     vein.picture(mut v, e, "p", s.path.clone(), "", side, side, vein.PictureSpec {})
+/// }
+/// ```
+@inline
+pub fn state_tile<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, what: StateTile, send: |TileEvent| -> Msg, body: |mut ui.View<Msg>, f32| -> ()) {
+    // Inline, so that `body` may hold boxes of boxes, and so `send` is called in one place.
+    let events: [TileEvent; 3] = [.Open, .Remove, .Retry]
+    let says: Vec<Msg> = [send(events[i]) for i in 0..3u64]
+    let open = says[0].clone()
+    let remove = says[1].clone()
+    let retry = says[2].clone()
+    let side = what.side
+    let out = if what.removable { OUT } else { 0.0 }
+    v.stack(key, ui.Box.fixed(side + out, side + out)) { mut v =>
+        v.col("at", ui.Box { pad: ui.Insets { left: 0.0, top: out, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.stack("card", ui.Box.fixed(side, side)) { mut v =>
+                let r = e.theme.shape.inner
+                // The dim is cut where the picture is: drawn over it from outside, a line of it showed under the picture on a
+                // tile that stood between two pixels.
+                v.stack("content", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { corners: e.corners(r), radius: r, clip_children: true, pad: ui.Insets.zero() }) }) { mut v =>
+                    body(mut v, side)
+                    if what.state != .Done {
+                        v.col("dim", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(e.shade(1.0)), corners: e.corners(r), radius: r, pad: ui.Insets.zero() }) }) { mut v => v.decorative() }
+                    }
+                }
+                if what.from != "" { v.shared(what.from) }
+                let said = match what.state {
+                    .Done => what.words.clone()
+                    .Failed => e.fill("{name}, failed", [("name", what.words.clone())])
+                    .Going(done) => e.fill("{name}, {percent} percent", [("name", what.words.clone()), ("percent", "${(ui.clamp01(done) * 100.0).to_u64()}")])
+                }
+                v.button_box("look", said, .Fill, .Fill, v.style(e.unseen()), move open)
+                match what.state {
+                    .Going(done) => tile_ring(mut v, e, ui.clamp01(done))
+                    .Failed => {
+                        v.col("again", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            v.stack("key", ui.Box.fixed(TILE_KEY, TILE_KEY)) { mut v =>
+                                v.col("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                    v.decorative()
+                                    image(mut v, e, "symbol", "arrow.clockwise", e.theme.text.title2, .White)
+                                }
+                                v.button_box("go", e.fill("Try {name} again", [("name", what.words.clone())]), .Fill, .Fill, v.style(e.unseen()), move retry)
+                            }
+                        }
+                    }
+                    .Done => {}
+                }
+            }
+        }
+        if what.removable { tile_cross(mut v, e, e.fill("Remove {name}", [("name", what.words.clone())]), move remove) }
+    }
+}
+
+/// How much is there, as a ring in the middle.
+priv fn tile_ring<Msg>(mut v: ui.View<Msg>, e: Env, done: f32) {
+    let side = e.theme.size.activity * 1.5
+    let (ink, track) = (e.color(.White), e.color(.White).with_alpha(0.35))
+    v.col("going", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.decorative()
+        v.canvas_static("ring", ui.Size { w: side, h: side }) { mut g =>
+            let mid = ui.canvas.Pt.new(side * 0.5, side * 0.5)
+            let top = 0.0 - ui.motion.TAU * 0.25
+            let width: f32 = 3.0
+            g.arc(mid, side * 0.5 - width, 0.0, ui.motion.TAU, ui.canvas.StrokeStyle { width, ink: track })
+            if done > 0.0 { g.arc(mid, side * 0.5 - width, top, top + ui.motion.TAU * done, ui.canvas.StrokeStyle { width, ink }) }
+        }
+    }
+}
+
+/// The cross at a tile's corner, `TILE_KEY` points under a finger.
+priv fn tile_cross<Msg>(mut v: ui.View<Msg>, e: Env, words: str, move msg: Msg) {
+    v.row("end", ui.Box { justify: .End }) { mut v =>
+        v.stack("cross", ui.Box.fixed(TILE_KEY, TILE_KEY)) { mut v =>
+            v.col("corner", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: e.space(.Lines), right: e.space(.Lines), bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                v.stack("disc", ui.Box.fixed(22.0, 22.0)) { mut v =>
+                    v.col("under", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => shape(mut v, "dot", .Fixed(16.0), .Fixed(16.0), e.of(e.theme.colors.background), e.corners(8.0), 8.0) }
+                    v.col("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => image(mut v, e, "symbol", "xmark.circle.fill", 22.0, .Secondary) }
+                }
+            }
+            v.button_box("go", words, .Fill, .Fill, v.style(e.unseen()), move msg)
+        }
+    }
+}

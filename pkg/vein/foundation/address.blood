@@ -1,0 +1,257 @@
+/// Addresses: an app's places, each with a link. Said once, as an enum of the app's own that implements `Address`.
+namespace vein
+
+/// The places of an app and their addresses. Implement it on an enum: `address` says where each one is, built with
+/// `vein.link`, and `place` reads an address back. It is the only place that reads one.
+///
+/// ```blood
+/// @derive(Eq)
+/// pub enum Place { Recipes, Recipe(u64), Search(str), Lost(vein.Link) }
+///
+/// impl vein.Address for Place {
+///     fn address(p: Self) -> vein.Link {
+///         match p {
+///             .Recipes => vein.link([])
+///             .Recipe(n) => vein.link(["recipes", "$n"])
+///             .Search(words) => vein.link(["search"]).query("q", words.clone())
+///             .Lost(l) => l.clone()
+///         }
+///     }
+///     fn place(a: vein.At) -> Self {
+///         if a.is("") { return .Recipes }
+///         if a.is("search") { return .Search(a.query("q") ?? "") }
+///         if a.under("recipes") is .Some(rest) && rest.number() is .Some(n) { return .Recipe(n) }
+///         .Lost(a.link())
+///     }
+/// }
+/// ```
+///
+/// An address comes from outside: anybody can write one and send it. `place` takes its numbers and words as untrusted,
+/// and what a place leads to only shows things. It never deletes, pays or signs in.
+pub trait Address {
+    fn address(p: Self) -> Link
+    fn place(a: At) -> Self
+    /// What the browser calls the page, in its tab and its history. The app's name where it is "".
+    fn title(_p: Self) -> str { "" }
+}
+
+/// The one line in `draw` that gives an app's pages their addresses. `here` is the place shown now, and `go` makes the
+/// message for a place that comes from outside: the browser's Back and Forward, a reload, a link.
+///
+/// ```blood
+/// vein.addresses(mut v, s.here()) { a => .Go(Place.place(a)) }
+/// ```
+///
+/// On the web the address bar follows `here`. A new place makes a new entry when the person did something just before,
+/// and takes the old one's place when they did not, as when `on` sends someone who is not signed in elsewhere, or when
+/// only the query changed. While a layer is open or `View.on_back` is declared, the browser's Back takes that step.
+///
+/// `go` only shows the place: anybody can write an address and send it.
+pub fn addresses<P: vein.Address + std.Clone, Msg>(mut v: ui.View<Msg>, here: P, go: |vein.At| -> Msg) {
+    if v.came() is .Some(path) { v.take_there(go(vein.At.read(path))) }
+    let link = here.clone().address()
+    v.stands_at(link.text(), here.title())
+}
+
+/// The address of one place, percent-encoded. Make one with `vein.link`.
+@derive(Eq)
+pub struct Link { text: str }
+
+/// The address as it stands in a browser, such as "/recipes/5?sort=new".
+pub fn Link.text(l: Link) -> str { l.text.clone() }
+
+/// The address of the place under these parts: `vein.link(["recipes", name])`. Any words may be a part, also "", "/" or
+/// "..": they are encoded. No parts is the first page, "/".
+pub fn link(parts: [str]) -> Link {
+    let text = ""
+    for part in parts {
+        text.push("/")
+        // "", "." and ".." would not stay parts of a path, so they are written behind a "~", which no other part starts with.
+        if part == "" || part == "." || part == ".." { text.push("~${part}") }
+        else if part.starts_with("~") { text.push("%7E"); encode(part[1..].clone(), mut text) }
+        else { encode(part.clone(), mut text) }
+    }
+    if text == "" { text.push("/") }
+    Link { text }
+}
+
+/// The whole web address of a place, to share or copy: `share.link(mut c, s.here().address().on("example.com"))`
+/// gives "https://example.com/recipes/5". Name one of "domains" in app.json, and a phone that has the app opens it
+/// there. With "web_base", name the folder too: "example.com/app".
+pub fn Link.on(l: Link, site: str) -> str {
+    let whole = if site.contains("://") { site.clone() } else { "https://$site" }
+    if whole.ends_with("/") { whole = whole[0..whole.len() - 1].clone() }
+    "$whole${l.text}"
+}
+
+/// The same address with `name=value` after it, both encoded.
+pub fn Link.query(move l: Link, name: str, value: str) -> Link {
+    let text = l.text.clone()
+    text.push(if text.contains("?") { "&" } else { "?" })
+    encode(name.clone(), mut text)
+    text.push("=")
+    encode(value.clone(), mut text)
+    Link { text }
+}
+
+priv const HEX: str = "0123456789ABCDEF"
+
+/// Letters, figures, "-", ".", "_" and "~" stand as they are, and every other byte of the UTF-8 as "%XX".
+priv fn encode(words: str, mut into: str) {
+    for c in words.chars() {
+        let n: u32 = c
+        let plain = (n < 128u32 && std.text.is_ascii_alnum(n.to_u8())) || n == 45u32 || n == 46u32 || n == 95u32 || n == 126u32
+        if plain { into.push_char(c); continue }
+        let bytes: Vec<u32> = []
+        if n < 0x80u32 { bytes.push(n) }
+        else if n < 0x800u32 { bytes.push(0xC0u32 | (n >> 6u32)); bytes.push(0x80u32 | (n & 0x3Fu32)) }
+        else if n < 0x10000u32 { bytes.push(0xE0u32 | (n >> 12u32)); bytes.push(0x80u32 | ((n >> 6u32) & 0x3Fu32)); bytes.push(0x80u32 | (n & 0x3Fu32)) }
+        else { bytes.push(0xF0u32 | (n >> 18u32)); bytes.push(0x80u32 | ((n >> 12u32) & 0x3Fu32)); bytes.push(0x80u32 | ((n >> 6u32) & 0x3Fu32)); bytes.push(0x80u32 | (n & 0x3Fu32)) }
+        for b in bytes {
+            let (high, low) = ((b >> 4u32).to_u64(), (b & 0xFu32).to_u64())
+            into.push("%")
+            into.push(HEX[high..high + 1])
+            into.push(HEX[low..low + 1])
+        }
+    }
+}
+
+/// An address that came in, taken apart and decoded. One that is too long or not well formed matches nothing: it is
+/// only there as the `link` it came with.
+pub struct At {
+    parts: Vec<str>
+    names: Vec<str>
+    values: Vec<str>
+    text: str
+    broken: bool
+}
+
+/// No address a person is given is longer; a longer one is not read.
+priv const LONGEST: u64 = 2048
+
+/// Reads a path such as "/recipes/5?sort=new", as `Link.text` writes it: what a notification or a code you scanned
+/// carries. A whole link with a site or a scheme in front goes through `At.from_url`.
+pub fn At.read(path: str) -> At {
+    let text = if path.starts_with("/") { path.clone() } else { "/${path}" }
+    let a = At { parts: [], names: [], values: [], text: text.clone(), broken: text.len() > LONGEST }
+    if a.broken { return a }
+    let body = before(text, "#")
+    let way = before(body, "?")
+    for raw in std.text.split(way, "/") {
+        if raw.len() == 0 { continue }
+        if raw == "~" { a.parts.push("") }
+        else if raw == "~." { a.parts.push(".") }
+        else if raw == "~.." { a.parts.push("..") }
+        else if decode(raw, false) is .Some(word) { a.parts.push(word) }
+        else { a.broken = true }
+    }
+    if way.len() < body.len() {
+        for pair in std.text.split(body[way.len() + 1..].clone(), "&") {
+            if pair.len() == 0 { continue }
+            let name = before(pair.clone(), "=")
+            let value = if name.len() < pair.len() { pair[name.len() + 1..].clone() } else { "" }
+            if decode(name, true) is .Some(n) && decode(value, true) is .Some(w) { a.names.push(n); a.values.push(w) }
+            else { a.broken = true }
+        }
+    }
+    a
+}
+
+/// What comes before the first `mark`, or all of it.
+priv fn before(words: str, mark: str) -> str {
+    for part in std.text.split(words, mark) { return part.clone() }
+    words.clone()
+}
+
+priv fn hex_of(c: std.text.Char) -> Option<u32> {
+    let n: u32 = c
+    if n >= 48u32 && n <= 57u32 { .Some(n - 48u32) }
+    else if n >= 65u32 && n <= 70u32 { .Some(n - 55u32) }
+    else if n >= 97u32 && n <= 102u32 { .Some(n - 87u32) }
+    else { .None }
+}
+
+/// "%XX" back into bytes, and in a query "+" into a space. `.None` where the "%" is not followed by two hex figures or
+/// the bytes are not UTF-8.
+priv fn decode(words: str, plus: bool) -> Option<str> {
+    let out = ""
+    let bytes: Vec<u8> = []
+    let due: u32 = 0u32
+    let high: u32 = 0u32
+    for c in words.chars() {
+        let n: u32 = c
+        if due > 0u32 {
+            let .Some(h) = hex_of(c) else { return .None }
+            if due == 2u32 { high = h; due = 1u32 } else { bytes.push((high * 16u32 + h).to_u8()); due = 0u32 }
+            continue
+        }
+        if n == 37u32 { due = 2u32; continue }
+        if bytes.len() > 0 {
+            let run = std.text.from_utf8_slice(bytes.view_of()) ?? ""
+            if run == "" { return .None }
+            out.push(run)
+            bytes.clear()
+        }
+        if plus && n == 43u32 { out.push(" ") } else { out.push_char(c) }
+    }
+    if due > 0u32 { return .None }
+    if bytes.len() > 0 {
+        let run = std.text.from_utf8_slice(bytes.view_of()) ?? ""
+        if run == "" { return .None }
+        out.push(run)
+    }
+    .Some(out)
+}
+
+/// Whether the address is this one part: `a.is("settings")`. `a.is("")` is the first page.
+pub fn At.is(a: At, part: str) -> bool {
+    !a.broken && if part == "" { a.parts.len() == 0 } else { a.parts.len() == 1 && a.parts[0] == part }
+}
+
+/// What follows `part`, when the address starts with it and goes on: "/recipes/5" under "recipes" is "/5".
+pub fn At.under(a: At, part: str) -> Option<At> {
+    if a.broken || a.parts.len() < 2 || a.parts[0] != part { return .None }
+    let parts: Vec<str> = []
+    for i in 1..a.parts.len() { parts.push(a.parts[i].clone()) }
+    .Some(At { parts, names: copied_words(a.names), values: copied_words(a.values), text: a.text.clone(), broken: false })
+}
+
+priv fn copied_words(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in words { out.push(w.clone()) }
+    out
+}
+
+/// The one part that is left, decoded, whatever it says.
+pub fn At.word(a: At) -> Option<str> {
+    if a.broken || a.parts.len() != 1 { .None } else { .Some(a.parts[0].clone()) }
+}
+
+/// The one part that is left, where it is a number: figures only, and no more of them than a `u64` holds.
+pub fn At.number(a: At) -> Option<u64> {
+    let .Some(word) = a.word() else { return .None }
+    if word.len() == 0 || word.len() > 20 { return .None }
+    for c in word.chars() {
+        let n: u32 = c
+        if n < 48u32 || n > 57u32 { return .None }
+    }
+    try { .Some(word.parse_u64()?) } catch { std.Overflow {} => .None, std.Malformed { .. } => .None }
+}
+
+/// What the query says for `name`, the first time it says it.
+pub fn At.query(a: At, name: str) -> Option<str> {
+    if a.broken { return .None }
+    for i in 0..a.names.len() { if a.names[i] == name { return .Some(a.values[i].clone()) } }
+    .None
+}
+
+/// The address as it came, for the place that stands for one the app does not know: the browser keeps showing it.
+pub fn At.link(a: At) -> Link { Link { text: a.text.clone() } }
+
+/// The address in a link from outside: `https://` one of `domains`, or one of the app's own `schemes`. `.None` for
+/// any other, which is not the app's to open. A link that is too long or not well formed is an `At` that matches
+/// nothing.
+pub fn At.from_url(url: str, domains: [str], schemes: [str]) -> Option<At> {
+    let .Some(path) = ui.path_of_link(url, domains, schemes) else { return .None }
+    .Some(At.read(path))
+}

@@ -1,0 +1,89 @@
+/// How wide letters are and how high a line is, so that a test lays text out as a phone does: a button's words that do
+/// not fit in a test do not fit on the screen either. Text in Inter, the look's own font, has Inter's measures
+/// (`ui.engine.inter_room`). Every other face has the system font's (`ui.engine.letter_room`).
+namespace testing
+
+pub struct Letters {
+    /// Which of the app's families is at which place, as the host says it: `vein.System.families`.
+    pub families: ui.ios.Families = ui.ios.Families {}
+}
+
+/// The places of the app's fonts that are Inter, as far as `face` asks.
+@budget(max_heap_allocs: 0)
+fn Letters.inter(t: Letters, face: u8) -> u32 {
+    if face < ui.FACE_FAMILY { return 0u32 }
+    // A family's digits of one width are the family's.
+    let own = if face >= ui.FACE_FAMILY_FIGURES { face - (ui.FACE_FAMILY_FIGURES - ui.FACE_FAMILY) } else { face }
+    let at = ((own - ui.FACE_FAMILY) / 8u8).to_u32()
+    if t.families.keys[at.to_u64()] == ui.engine.INTER_KEY { 1u32 << at } else { 0u32 }
+}
+
+fn size_of(font: ui.Font) -> f32 { font.effective_pt() }
+
+/// The width of the bytes from `from` to `to`, set on one line.
+@budget(max_heap_allocs: 0)
+fn Letters.width(t: Letters, font: ui.Font, bytes: [u8], from: u64, to: u64) -> f32 {
+    ui.engine.letters_width_with(bytes[from..to], size_of(font), font.word(), t.inter(font.face))
+}
+
+fn Letters.line_box(t: Letters, font: ui.Font, lines: u64, w: f32) -> ui.engine.GlyphMetrics {
+    let size = size_of(font)
+    let (up, down, cap): (f32, f32, f32) = if ui.engine.face_is_inter(font.face, t.inter(font.face)) { (0.96875, 0.2412, 0.7275) }
+        else if font.face == 4u8 || font.face >= 24u8 && font.face < 28u8 { (0.9275, 0.235, 0.729) }
+        else if font.face >= 16u8 && font.face < 20u8 { (0.9525, 0.24, 0.7114) }
+        else if font.face >= 20u8 && font.face < 24u8 { (0.9175, 0.22, 0.6929) }
+        else { (0.9675, 0.21, 0.7046) }
+    // With what the font puts between two lines, which a host adds too: without it the last line was cut.
+    ui.engine.GlyphMetrics { w, h: (up + down) * size * lines.to_f32() + font.leading * (lines - 1u64).to_f32(), base: up * size, cap: cap * size }
+}
+
+impl ui.engine.TextSystem for testing.Letters {
+    fn line(t: testing.Letters, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
+        let from = std.num.min<u64>(at.to_u64(), bytes.len())
+        let all: [u8] = bytes.view_of()
+        t.line_box(font, 1u64, t.width(font, all, from, std.num.min<u64>(from + len.to_u64(), bytes.len())))
+    }
+
+    /// Lines break between words, and inside a word only when it is longer than a line: as the hosts do.
+    fn wrap(t: testing.Letters, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics {
+        let from = std.num.min<u64>(at.to_u64(), bytes.len())
+        let to = std.num.min<u64>(from + len.to_u64(), bytes.len())
+        let all: [u8] = bytes.view_of()
+        let blank: [u8; 1] = [' ']
+        let space = t.width(font, blank[0..1], 0u64, 1u64)
+        let fits = width + 0.01
+        let lines: u64 = 1
+        let widest: f32 = 0.0
+        let line: f32 = 0.0
+        let spaces: f32 = 0.0
+        let empty = true
+        let start = from
+        for i in from..(to + 1u64) {
+            let c: u8 = if i < to { bytes[i] } else { '\n' }
+            if c != ' ' && c != '\n' { continue }
+            if i > start {
+                let word = t.width(font, all, start, i)
+                if !empty && line + spaces + word > fits { widest = std.num.max<f32>(widest, line); lines = lines + 1u64; line = 0.0; empty = true } else { line = line + spaces }
+                spaces = 0.0
+                if empty && word > fits {
+                    let k = start
+                    while k < i {
+                        let (_, n) = ui.utf8_scalar(all, k, i)
+                        if n == 0u64 { break }
+                        let letter = t.width(font, all, k, k + n)
+                        if line > 0.0 && line + letter > fits { widest = std.num.max<f32>(widest, line); lines = lines + 1u64; line = 0.0 }
+                        line = line + letter
+                        k = k + n
+                    }
+                } else { line = line + word }
+                empty = false
+            }
+            start = i + 1u64
+            if c == ' ' { spaces = spaces + space }
+            else if i < to { widest = std.num.max<f32>(widest, line); lines = lines + 1u64; line = 0.0; spaces = 0.0; empty = true }
+        }
+        t.line_box(font, lines, std.num.max<f32>(widest, line))
+    }
+
+    fn empty(t: testing.Letters, font: ui.Font) -> ui.engine.GlyphMetrics { t.line_box(font, 1u64, 0.0) }
+}

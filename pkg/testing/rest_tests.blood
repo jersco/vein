@@ -1,0 +1,156 @@
+/// Where a long list comes to rest: never past its last row. These lists are 300 rows of a text each, 24,000 points,
+/// longer than the room a list leaves a row to spread out in. Such a list grew by that room as its end came near, and a
+/// flick stopped thousands of points past the last row, on an empty screen.
+namespace testing.rest_tests
+
+pub enum Msg { List(vein.ListEvent) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    count: u64 = 300
+    /// How high each row is. 0 is rows of 40 and 120 in turn.
+    high: f32 = 80.0
+    /// The list is told how high they are: `ListSpec.row_height`. 0 has it measure them.
+    told: f32 = 0.0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    vein.navigation(mut v, e, "home", vein.Bar { title: "Rows" }, { _t => .List(.More) }) { mut v =>
+        vein.list(mut v, e, "all", vein.ListSpec { count: s.count, row_height: s.told }, { i => i }, { x => .List(x) }) { mut v, r =>
+            if r.part is .Row {
+                v.row("r", ui.Box { h: .Fixed(s.tall(r.row)) }) { mut v => vein.text(mut v, e, "t", "Row ${r.row}", .Body, .Primary) }
+            }
+        }
+    }
+}
+
+priv fn App.tall(s: App, row: u64) -> f32 { if s.high > 0.0 { s.high } else if row % 2 == 0 { 40.0 } else { 120.0 } }
+
+priv fn start(count: u64, high: f32, told: f32 = 0.0) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, count, high, told }
+    p.animations()
+    p.show(mut app)
+    (p, app)
+}
+
+/// What a host says of a finger, with no frame after it (`Phone.send` draws some).
+priv fn tell(mut p: testing.Phone<Msg>, mut app: App, phase: u32, y: f32) {
+    let _ = p.happen(mut app, ui.engine.HostEvent { kind: ui.touch.EV_TOUCH, mods: phase, a: 200 * 16, b: std.f32.floor(y * 16.0).to_i32(), t_ns: p.w.now_ns }, [])
+}
+
+/// A finger that flicks up over half the page in 40 ms, after which `frames` frames come, `apart` ns from one to the
+/// next. With 0 they come 120 a second.
+priv fn flick(mut p: testing.Phone<Msg>, mut app: App, frames: u64 = 12, apart: u64 = 0) {
+    let (from, to) = (p.down().to_f32() * 0.8, p.down().to_f32() * 0.25)
+    if apart == 0 {
+        p.finger_down(mut app, 200.0, from)
+        p.move_to(mut app, 200.0, to, 0.04)
+        p.lift(mut app)
+        for _ in 0..frames { p.frame(mut app) }
+    } else {
+        // What the finger did comes with no frame in between, as to a phone that is busy.
+        tell(mut p, mut app, ui.touch.DOWN, from)
+        for k in 1..=4u64 { p.w.now_ns += 10_000_000; tell(mut p, mut app, ui.touch.MOVE, from + (to - from) * k.to_f32() / 4.0) }
+        tell(mut p, mut app, ui.touch.UP, to)
+        for _ in 0..frames { p.w.now_ns += apart; p.frame(mut app) }
+    }
+}
+
+/// Lets everything come to rest.
+priv fn rest(mut p: testing.Phone<Msg>, mut app: App) {
+    for _ in 0..900 { p.frame(mut app) }
+    p.show(mut app)
+}
+
+/// Flicks until the last row has been seen, and a few times more.
+priv fn to_end(mut p: testing.Phone<Msg>, mut app: App, frames: u64 = 12, apart: u64 = 0) {
+    let last = "Row ${app.count - 1}"
+    for _ in 0..200u64 {
+        flick(mut p, mut app, frames, apart)
+        if p.find(last) is .Some(_) { break }
+    }
+    for _ in 0..3u64 { flick(mut p, mut app, frames, apart) }
+    rest(mut p, mut app)
+}
+
+/// The points of the page under the last row, 100000 when the row is not there at all.
+priv fn under(p: testing.Phone<Msg>, app: App) -> f32 {
+    let last = app.count - 1
+    if p.find("Row $last") is .Some(f) { p.down().to_f32() - f.rect.y - app.tall(last) } else { 100_000.0 }
+}
+
+/// Whether the last row is at the foot of the page: no more under it than the safe area and the list's own margin.
+priv fn at_foot(p: testing.Phone<Msg>, app: App, what: str) -> bool {
+    let left = under(p, app)
+    p.check(left >= 0.0 && left <= 80.0, "${what}: ${left} points under the last row")
+}
+
+test "a flicked list rests with its last row at the foot, whatever its rows and its frames" {
+    // The rows' height and what the list is told of it, the frames after each flick and how far apart they are.
+    let cases: [(f32, f32, u64, u64, str); 6] = [(80.0f32, 80.0f32, 12u64, 0u64, "rows of a told height"), (80.0f32, 0.0f32, 12u64, 0u64, "rows of 80"), (20.0f32, 0.0f32, 12u64, 0u64, "rows lower than guessed"), (140.0f32, 0.0f32, 12u64, 0u64, "rows higher than guessed"), (0.0f32, 0.0f32, 6u64, 16_666_667u64, "60 frames a second"), (0.0f32, 0.0f32, 2u64, 200_000_000u64, "a frame every 200 ms")]
+    for (high, told, frames, apart, what) in cases {
+        let (p, app) = start(300, high, told)
+        to_end(mut p, mut app, frames, apart)
+        assert at_foot(p, app, what)
+    }
+}
+
+test "a mouse wheel's long pushes rest at the end of a list" {
+    let (p, app) = start(300, 80.0)
+    for _ in 0..40u64 {
+        p.wheel(mut app, 200.0, 400.0, 6000.0, 10, true)
+        if p.find("Row 299") is .Some(_) { break }
+    }
+    // The wheel is spun on at the end.
+    for _ in 0..5u64 { p.wheel(mut app, 200.0, 400.0, 6000.0, 10, true) }
+    rest(mut p, mut app)
+    assert at_foot(p, app, "wheel")
+}
+
+test "rows that leave while a list glides leave it resting at its end" {
+    let (p, app) = start(300, 80.0)
+    to_end(mut p, mut app)
+    // Back up a way, and the rows go while it glides down again.
+    p.wheel(mut app, 200.0, 400.0, -3000.0, 10)
+    flick(mut p, mut app, 2)
+    app.count = 280
+    p.w.invalidate()
+    for _ in 0..6u64 { flick(mut p, mut app) }
+    rest(mut p, mut app)
+    assert at_foot(p, app, "rows removed")
+}
+
+test "a list shorter than the screen rests where it began" {
+    let (p, app) = start(3, 80.0)
+    let was = p.rect("Row 0").y
+    flick(mut p, mut app)
+    p.wheel(mut app, 200.0, 400.0, 3000.0, 20, true)
+    rest(mut p, mut app)
+    assert p.equals(p.rect("Row 0").y, was, "where the first row is")
+}
+
+test "a list at its end rests there when the keyboard goes away and when the phone is turned back" {
+    let (p, app) = start(300, 80.0)
+    p.keyboard(mut app, true)
+    to_end(mut p, mut app)
+    assert at_foot(p, app, "keyboard up")
+    p.keyboard(mut app, false)
+    rest(mut p, mut app)
+    assert at_foot(p, app, "keyboard gone")
+    p.turn(mut app)
+    to_end(mut p, mut app)
+    assert at_foot(p, app, "on its side")
+    p.turn(mut app)
+    rest(mut p, mut app)
+    // Short of the end by the safe areas, which come back after the size does on a test phone: inside it, not past.
+    let left = under(p, app)
+    assert p.check(left <= 80.0, "upright again: ${left} points under the last row")
+}

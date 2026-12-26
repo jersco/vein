@@ -1,0 +1,195 @@
+/// Finds things on the screen by what a screen reader says of them. `vein test` and `vein do` share it, so the same words
+/// mean the same thing in both.
+namespace drive
+
+/// Something on the screen. `value` is what a slider, switch or field is set to.
+pub struct Found {
+    pub words: str, pub value: str, pub rect: ui.Rect, pub chosen: bool
+    pub role: ui.engine.Role = ui.engine.Role.Group
+    pub disabled: bool = false
+    pub way: u8 = 0u8
+    pub text_view: u64 = 0
+    pub id: ui.Id = ui.Id.none()
+    pub parent: ui.Id = ui.Id.none()
+    /// Words on a button that says them itself: seen, and not read by a screen reader.
+    pub drawn: bool = false
+}
+
+/// Which thing is meant: see `testing.By`, which says the same with methods.
+pub struct Want {
+    pub exact: str = ""
+    pub part: str = ""
+    pub kind: Option<ui.engine.Role> = .None
+    pub way: u8 = 0u8
+    pub place: Option<u64> = .None
+    pub within: str = ""
+    pub beside: str = ""
+    pub under: str = ""
+    /// Also what only a screen reader can reach, such as the actions of a row that is closed.
+    pub spoken: bool = false
+}
+
+/// Everything on the screen that has words, from the top.
+pub fn found<Msg>(w: ui.Scene<Msg>) -> Vec<Found> {
+    let out: Vec<Found> = []
+    for s in ui.ios.spoken(w) {
+        if s.words == "" { continue }
+        out.push(Found { words: s.words.clone(), value: s.value.clone(), rect: s.rect, chosen: (s.flags & ui.SELECTED) != 0u8 || ((s.role is .Radio || s.role is .Checkbox || s.role is .Switch) && (s.flags & ui.CHECKED) != 0u8), role: s.role, disabled: (s.flags & ui.DISABLED) != 0u8, way: s.way, id: s.id, parent: s.parent })
+    }
+    // Long and growing fields are the system's own views, which the app's tree does not hold. They are known by
+    // their hint, and by the view's key as any other thing is by its own.
+    for at in w.native_places() {
+        let n = w.slab.v.natives[at.view]
+        if !n.kind.starts_with("text.") { continue }
+        let (value, hint) = told_to(n.args)
+        out.push(Found { words: hint, value, rect: at.at.rect, chosen: false, role: .TextField, text_view: n.key, id: ui.Id { bits: n.key } })
+    }
+    out
+}
+
+/// The same, and at the end the words that are only seen: what something is looked for in.
+pub fn seen<Msg>(w: ui.Scene<Msg>) -> Vec<Found> {
+    let out = found(w)
+    for s in ui.ios.drawn(w) { out.push(Found { words: s.words.clone(), value: "", rect: s.rect, chosen: false, role: s.role, id: s.id, parent: s.parent, drawn: true }) }
+    out
+}
+
+/// The text and the hint a text view was last given.
+priv fn told_to(args: Vec<u8>) -> (str, str) {
+    let packed = native.Args.new().text("").text("").flag(true).packed()
+    for b in args { packed.push(b) }
+    let r = native.Reply.read(0, packed)
+    let value = r.text()
+    (value, r.text())
+}
+
+/// What the system's own view `key` holds.
+pub fn held<Msg>(w: ui.Scene<Msg>, key: u64) -> str {
+    for n in w.slab.v.natives { if n.key == key { let (value, _) = told_to(n.args); return value } }
+    ""
+}
+
+/// What `see` and `--role` call a role.
+pub fn kind_word(r: ui.engine.Role) -> str {
+    match r {
+        .Button => "button", .Switch => "switch", .Radio => "radio button", .Checkbox => "checkbox", .Heading => "heading", .Label => "text", .TextField => "text field", .Dialog => "dialog"
+        .List => "list", .ListItem => "list item", .ScrollView => "scroll area", .Grid => "grid", .Embed => "view", .Group => "group"
+    }
+}
+
+/// The role a word of `kind_word` means.
+pub fn kind_named(word: str) -> Option<ui.engine.Role> {
+    for r in [ui.engine.Role.Button, .Switch, .Radio, .Checkbox, .Heading, .Label, .TextField, .Dialog, .List, .ListItem, .ScrollView, .Grid, .Embed, .Group] {
+        if kind_word(r) == word { return .Some(r) }
+    }
+    .None
+}
+
+/// `s` without capitals, to compare words that differ only in them.
+pub fn lower(s: str) -> str {
+    let out = ""
+    for c in s.chars() { out.push_char(std.text.lower_char(c)) }
+    out
+}
+
+/// The row or card something is in, as wide as it gets without being much taller: on a tablet rows are not as wide as
+/// the screen.
+pub fn row_of<Msg>(w: ui.Scene<Msg>, rect: ui.Rect, parent: ui.Id) -> ui.Rect {
+    let tree = ui.ios.spoken(w)
+    let tall = std.num.max<f32>(rect.h * 3.0, 100.0)
+    let row = rect
+    let up = parent
+    for _ in 0..64 {
+        if up.is_none() { break }
+        let next = ui.Id.none()
+        for k in 0..tree.len() {
+            if tree[k].id != up { continue }
+            if tree[k].rect.h <= tall && tree[k].rect.w > row.w { row = tree[k].rect }
+            next = tree[k].parent
+            break
+        }
+        up = next
+    }
+    row
+}
+
+/// The point in the middle of `r`.
+pub fn middle(r: ui.Rect) -> (f32, f32) { (r.x + r.w * 0.5, r.y + r.h * 0.5) }
+/// How far apart two places are: the square of the distance between their middles, for comparing.
+pub fn apart(a: ui.Rect, b: ui.Rect) -> f32 {
+    let (ax, ay) = middle(a)
+    let (bx, by) = middle(b)
+    (ax - bx) * (ax - bx) + (ay - by) * (ay - by)
+}
+
+priv fn exactly(all: Vec<Found>, words: str) -> Option<u64> {
+    let last: Option<u64> = .None
+    for i in 0..all.len() { if all[i].words == words && (last is .None || !all[i].drawn) { last = .Some(i) } }
+    last
+}
+
+/// Whether `f` lies in `outer`. `tree` is everything VoiceOver knows of, with the groups that have no words.
+priv fn held_by(tree: Vec<ui.ios.Spoken>, f: Found, outer: Found) -> bool {
+    if f.id == outer.id && !f.id.is_none() { return false }
+    // Words that come first in their group are its title, and the group is what they name: a section, a row.
+    let group = outer.parent
+    for k in 0..tree.len() {
+        if group.is_none() || tree[k].parent != group { continue }
+        if tree[k].id != outer.id { group = ui.Id.none() }
+        break
+    }
+    let up = f.parent
+    for _ in 0..64 {
+        if up.is_none() { break }
+        if up == outer.id || up == group { return true }
+        let next = ui.Id.none()
+        for k in 0..tree.len() { if tree[k].id == up { next = tree[k].parent; break } }
+        up = next
+    }
+    // A row or a card is often no parent to VoiceOver, so what lies in it counts too.
+    let (x, y) = middle(f.rect)
+    outer.rect.contains(x, y) && f.rect.w * f.rect.h < outer.rect.w * outer.rect.h
+}
+
+/// Which of `all` `want` could mean, from the top. Words that are only seen count where nothing else has them.
+pub fn matching<Msg>(w: ui.Scene<Msg>, all: Vec<Found>, want: Want) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let outer: Option<u64> = .None
+    if want.within != "" { outer = exactly(all, want.within); if outer is .None { return out } }
+    let above: Option<u64> = .None
+    if want.under != "" { above = exactly(all, want.under); if above is .None { return out } }
+    let part = lower(want.part)
+    let tree = ui.ios.spoken(w)
+    for i in 0..all.len() {
+        // A control of one point is there for a screen reader alone: no finger finds it, and no eye.
+        if !want.spoken && all[i].rect.w <= 1.5 && all[i].rect.h <= 1.5 { continue }
+        if want.exact != "" && all[i].words != want.exact { continue }
+        if want.part != "" && !lower(all[i].words).contains(part) { continue }
+        if want.kind is .Some(k) && all[i].role.raw() != k.raw() { continue }
+        if want.way != 0u8 && all[i].way != want.way { continue }
+        if outer is .Some(o) && !held_by(tree, all[i], all[o]) { continue }
+        if above is .Some(a) && all[i].rect.y < all[a].rect.y + all[a].rect.h - 1.0 { continue }
+        if all[i].drawn && out.len() > 0 && !all[out[0]].drawn { break }
+        out.push(i)
+    }
+    out
+}
+
+/// The one of `matches` that `want` means: the last on the screen, which is the one in front, unless it says otherwise.
+pub fn picked(all: Vec<Found>, matches: Vec<u64>, want: Want) -> Option<u64> {
+    if matches.len() == 0 { return .None }
+    let pick = matches.len() - 1
+    if want.place is .Some(i) { if i >= matches.len() { return .None }; pick = i }
+    else if want.under != "" { pick = 0 }
+    else if want.beside != "" {
+        let .Some(o) = exactly(all, want.beside) else { return .None }
+        let best: f32 = -1.0
+        for i in 0..matches.len() {
+            let f = matches[i]
+            if all[f].id == all[o].id && !all[o].id.is_none() { continue }
+            let d = apart(all[f].rect, all[o].rect)
+            if best < 0.0 || d < best { best = d; pick = i }
+        }
+    }
+    .Some(matches[pick])
+}

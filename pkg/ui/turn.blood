@@ -1,0 +1,76 @@
+/// Turning: how a turned thing gets from the place layout gave it to where the screen shows it, and back.
+///
+/// Everything inside a turned container is laid out, clipped and hit in its own coordinates, the ones it would
+/// have if nothing were turned. A `Turn` is the way from those to the screen: a rotation and a move, never a
+/// stretch, so distances stay what they were and a chain of turns is again one `Turn`.
+namespace ui
+
+/// Where a point of a turned thing is on screen: `(c * x - s * y + tx, s * x + c * y + ty)`. With the screen's y
+/// going down, a positive angle turns clockwise.
+@derive(Copy, Eq)
+pub struct Turn { c: f32 = 1.0, s: f32 = 0.0, tx: f32 = 0.0, ty: f32 = 0.0 }
+
+/// Whether `degrees` leaves things as they are: a whole number of full circles, or not a number.
+@budget(max_heap_allocs: 0)
+pub fn turns_nothing(degrees: f32) -> bool {
+    if !std.f32.is_finite(degrees) { return true }
+    let part = degrees / 360.0
+    std.f32.abs(part - std.f32.floor(part + 0.5)) < 1.0e-6
+}
+
+/// Cos and sin that are exactly -1, 0 or 1 at quarter turns.
+@budget(max_heap_allocs: 0)
+priv fn exact(v: f32) -> f32 {
+    if std.f32.abs(v) < 1.0e-6 { 0.0 } else if std.f32.abs(v - 1.0) < 1.0e-6 { 1.0 } else if std.f32.abs(v + 1.0) < 1.0e-6 { -1.0 } else { v }
+}
+
+/// `degrees` clockwise about the point `px`, `py`.
+@budget(max_heap_allocs: 0)
+pub fn Turn.about(degrees: f32, px: f32, py: f32) -> ui.Turn {
+    if ui.turns_nothing(degrees) || !std.f32.is_finite(px) || !std.f32.is_finite(py) { return ui.Turn {} }
+    let rad = (degrees - 360.0 * std.f32.floor(degrees / 360.0)) * 0.017453292
+    let c = exact(std.f32.cos(rad))
+    let s = exact(std.f32.sin(rad))
+    ui.Turn { c, s, tx: px - c * px + s * py, ty: py - s * px - c * py }
+}
+
+/// Whether this is no turn at all.
+@inline(always)
+@budget(max_heap_allocs: 0)
+pub fn Turn.is_none(t: ui.Turn) -> bool { t.s == 0.0 && t.c == 1.0 && t.tx == 0.0 && t.ty == 0.0 }
+
+/// First `inner`, then `outer`: what a turned thing inside a turned thing does.
+@budget(max_heap_allocs: 0)
+pub fn Turn.after(outer: ui.Turn, inner: ui.Turn) -> ui.Turn {
+    let (tx, ty) = outer.point(inner.tx, inner.ty)
+    ui.Turn { c: outer.c * inner.c - outer.s * inner.s, s: outer.s * inner.c + outer.c * inner.s, tx, ty }
+}
+
+/// Where the thing's point `x`, `y` is on screen.
+@inline
+@budget(max_heap_allocs: 0)
+pub fn Turn.point(t: ui.Turn, x: f32, y: f32) -> (f32, f32) { (t.c * x - t.s * y + t.tx, t.s * x + t.c * y + t.ty) }
+
+/// Which of the thing's points is at `x`, `y` on screen.
+@inline
+@budget(max_heap_allocs: 0)
+pub fn Turn.back(t: ui.Turn, x: f32, y: f32) -> (f32, f32) {
+    let dx = x - t.tx
+    let dy = y - t.ty
+    (t.c * dx + t.s * dy, t.c * dy - t.s * dx)
+}
+
+/// A movement on screen, as the thing sees it: `back` without the shift of the pivot.
+@inline
+@budget(max_heap_allocs: 0)
+pub fn Turn.back_by(t: ui.Turn, dx: f32, dy: f32) -> (f32, f32) { (t.c * dx + t.s * dy, t.c * dy - t.s * dx) }
+
+/// The upright box around the turned `r`: what it can cover on screen.
+@budget(max_heap_allocs: 0)
+pub fn Turn.around(t: ui.Turn, r: ui.Rect) -> ui.Rect {
+    if t.is_none() { return r }
+    let w = std.f32.abs(t.c) * r.w + std.f32.abs(t.s) * r.h
+    let h = std.f32.abs(t.s) * r.w + std.f32.abs(t.c) * r.h
+    let (x, y) = t.point(r.x + r.w * 0.5, r.y + r.h * 0.5)
+    ui.Rect { x: x - w * 0.5, y: y - h * 0.5, w, h }
+}

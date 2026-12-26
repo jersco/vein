@@ -1,0 +1,272 @@
+// A browser's address bar, history and Back button, as Blood keeps them. An app says in `draw` where it stands
+// (`View.stands_at`, through `vein.addresses`), and what a host has to do about it is written down as lines:
+//
+//   +path  a new entry       =path  the same entry, another address    ^path  an entry for a step (see below)
+//   <n     back n entries    >      forward one                        *words the title
+//
+// While there is a step that the way back would take first (an open layer, `View.on_back`), one entry with the same
+// address lies on top. Back pops it, the app is asked for the step, and the address stays. The host does what the lines
+// say and nothing else (`pkg/ui/web/address.js`), so the test phone runs the same rules.
+namespace ui
+
+/// A host's event: the person is now at another address. `a` is the entry's number in the history, `b` holds `AT_LOAD`
+/// and `AT_STEP`, and the text is the path, then on a line of its own the path of the entry below.
+pub const EV_ADDRESS: u32 = 267u32
+/// In `b` of `EV_ADDRESS`: the page was opened anew, by a link, a typed address or a reload.
+pub const AT_LOAD: i32 = 1
+/// In `b` of `EV_ADDRESS`: the entry is one that stands for a step.
+pub const AT_STEP: i32 = 2
+/// In `b` of `EV_ADDRESS`: the text is a whole link a phone or a Mac was opened with, such as
+/// "https://example.com/recipes/5" or "myapp://recipes/5".
+pub const AT_LINK: i32 = 4
+/// In `b` of `EV_ADDRESS`: the text is a path alone, as `vein do open_address` asks for it. No host sends it.
+pub const AT_PATH: i32 = 8
+/// How long after the person did something a change of address still counts as theirs.
+const THEIRS_NS: u64 = 5_000_000_000
+
+pub struct History {
+    /// A host that has an address bar said so, with its first `EV_ADDRESS`.
+    pub on: bool = false
+    /// The entries up to the one shown, the last is it. Empty where it is not known.
+    pages: Vec<str> = []
+    /// An entry for a step lies on top of them.
+    step: bool = false
+    /// An address that came from outside and the app has not had yet.
+    came: Option<str> = .None
+    /// What comes next is the browser's doing or a link's, so it takes the place of the entry instead of adding one.
+    outside: bool = false
+    /// The person pressed Back over a step, and the app has been asked for it.
+    stepping: bool = false
+    /// When the person last did something, 0 when that already made its entry.
+    acted_ns: u64 = 0
+    title: str = ""
+    lines: Vec<str> = []
+    /// Whose links are the app's: "domains" and "links" of app.json.
+    domains: Vec<str> = []
+    schemes: Vec<str> = []
+    /// They have been said.
+    pub claimed: bool = false
+}
+
+/// The app's sites and schemes, from app.json: no other link is shown to it.
+pub fn History.claim(mut h: ui.History, domains: [str], schemes: [str]) {
+    h.domains.clear()
+    for d in domains { h.domains.push(d.clone()) }
+    h.schemes.clear()
+    for s in schemes { h.schemes.push(s.clone()) }
+    h.claimed = true
+}
+
+priv fn lowered(s: str) -> str {
+    let out = ""
+    for c in s.chars() { out.push_char(std.text.lower_char(c)) }
+    out
+}
+priv fn until(s: str, mark: str) -> str { std.text.split(s, mark)[0].clone() }
+
+/// The path of a link, from "/" on, when it is the app's: `https://` one of `domains`, or one of its own `schemes`.
+/// A domain may name the folder the app stands in, "example.com/app", which is then no part of the path. `.None` for
+/// any other link.
+pub fn path_of_link(url: str, domains: [str], schemes: [str]) -> Option<str> {
+    let scheme = ui.until(url.clone(), ":")
+    if scheme.len() == url.len() { return .None }
+    let kind = ui.lowered(scheme.clone())
+    let rest = url[scheme.len() + 1..].clone()
+    let slashed = rest.starts_with("//")
+    let after = if slashed { rest[2..].clone() } else { rest }
+    if kind == "https" || kind == "http" {
+        if !slashed { return .None }
+        let host = ui.until(ui.until(ui.until(after.clone(), "/"), "?"), "#")
+        // "https://yours.com@theirs.com" goes to theirs.com.
+        if host.contains("@") { return .None }
+        let named = ui.lowered(ui.until(host.clone(), ":"))
+        let path = after[host.len()..].clone()
+        for d in domains {
+            let site = ui.until(d.clone(), "/")
+            if ui.lowered(site.clone()) != named { continue }
+            let folder = d[site.len()..].clone()
+            if folder.ends_with("/") { folder = folder[0..folder.len() - 1].clone() }
+            if folder == "" { return .Some(path) }
+            if !path.starts_with(folder.clone()) { continue }
+            let left = path[folder.len()..].clone()
+            if left == "" || left.starts_with("/") || left.starts_with("?") || left.starts_with("#") { return .Some(left) }
+        }
+        return .None
+    }
+    for s in schemes {
+        if ui.lowered(s.clone()) == kind { return .Some(after) }
+    }
+    .None
+}
+
+/// A link the app was opened with, or got while it runs: shown to it when it is its own. The bare address of the site
+/// or the scheme says no more than the app's icon, so the app stays as it was.
+pub fn History.linked(mut h: ui.History, url: str) {
+    let .Some(path) = ui.path_of_link(url, h.domains.view_of(), h.schemes.view_of()) else { return }
+    let bare = ui.until(path.clone(), "#")
+    if bare == "" || bare == "/" { return }
+    h.came = .Some(if path.starts_with("/") { path } else { "/$path" })
+    h.outside = true
+}
+
+/// A path asked for by itself, not a link: shown as it is, the first page too.
+pub fn History.asked(mut h: ui.History, path: str) {
+    h.came = .Some(path.clone())
+    h.outside = true
+}
+
+/// The app has the address that came from outside.
+pub fn History.landed(mut h: ui.History) { h.came = .None }
+
+/// The person did something: a change of address that follows soon is theirs, and makes a new entry.
+pub fn History.acted(mut h: ui.History, now_ns: u64) { h.acted_ns = now_ns }
+
+/// What a host says of where the person is. True when they pressed Back over a step: the app is then asked for it.
+pub fn History.heard(mut h: ui.History, n: u64, flags: i32, path: str, below: str) -> bool {
+    let load = (flags & ui.AT_LOAD) != 0
+    let on_step = (flags & ui.AT_STEP) != 0 && n > 0
+    let at = if on_step { n - 1 } else { n }
+    if !load && h.step && !on_step && at + 1 == h.pages.len() {
+        h.step = false
+        h.stepping = true
+        h.outside = true
+        return true
+    }
+    if load { h.pages.clear() }
+    h.pages.truncate(at + 1)
+    while h.pages.len() < at + 1 { h.pages.push("") }
+    h.pages[at] = path.clone()
+    if load && at > 0 && !on_step { h.pages[at - 1] = below.clone() }
+    h.step = on_step
+    h.on = true
+    h.outside = true
+    h.stepping = false
+    // The bare address of a site that is opened says no more than the app's icon: it opens as it was left.
+    h.came = if load && n == 0 && path == "/" { .None } else { .Some(path.clone()) }
+    false
+}
+
+/// What Back would tell of, for a host without a browser (the test phone): the number, flags and path. `.None` when Back
+/// would leave the app.
+pub fn History.behind(h: ui.History) -> Option<(u64, i32, str)> {
+    let n = h.pages.len()
+    if h.step { return .Some((n - 1, 0, h.pages[n - 1].clone())) }
+    if n < 2 { return .None }
+    .Some((n - 2, 0, h.pages[n - 2].clone()))
+}
+
+priv fn page_of(path: str) -> str { std.text.split(path, "?")[0].clone() }
+
+/// The entry for a step goes, before the page's own entry is changed.
+priv fn History.unstep(mut h: ui.History) {
+    if !h.step { return }
+    h.lines.push("<1")
+    h.step = false
+}
+
+/// Brings the history to what the app shows now: it stands at `path`, and `step` says whether the way back has a step to
+/// take before it.
+pub fn History.settle(mut h: ui.History, path: str, title: str, step: bool, now_ns: u64) {
+    if !h.on || h.came is .Some(_) { return }
+    if h.pages.len() == 0 { h.pages.push(path.clone()); h.outside = true; h.lines.push("=$path") }
+    let stepped = h.stepping
+    h.stepping = false
+    let at = h.pages.len() - 1
+    // The step was one of several: its entry is still ahead.
+    if stepped && step && h.pages[at] == path { h.lines.push(">"); h.step = true; h.outside = false; return }
+    if h.pages[at] != path {
+        if at > 0 && h.pages[at - 1] == path {
+            h.lines.push(if h.step { "<2" } else { "<1" })
+            h.step = false
+            h.pages.truncate(at)
+        } else if h.outside || h.acted_ns == 0 || now_ns > h.acted_ns + THEIRS_NS || page_of(h.pages[at]) == page_of(path) {
+            h.unstep()
+            h.lines.push("=$path")
+            h.pages[at] = path.clone()
+        } else {
+            // The entry for a step becomes the new page's.
+            h.lines.push(if h.step { "=$path" } else { "+$path" })
+            h.step = false
+            h.pages.push(path.clone())
+            h.acted_ns = 0
+        }
+    }
+    h.outside = false
+    if step && !h.step { h.lines.push("^$path"); h.step = true }
+    else if !step { h.unstep() }
+    // After the entry it names has been made.
+    if h.title != title { h.title = title.clone(); h.lines.push("*$title") }
+}
+
+/// The addresses up to the one shown, the last of which it is.
+pub fn History.pages(h: ui.History) -> Vec<str> { h.pages.clone() }
+
+/// What the host has not done yet, a line each. Gives the size, and keeps the lines where `out` is too small for them.
+pub fn History.take(mut h: ui.History, mut out: [u8]) -> u64 {
+    let all = ""
+    for l in h.lines { all = "$all$l\n" }
+    let n = all.len()
+    if n <= out.len() {
+        for i in 0..n { out[i] = all.byte(i) }
+        h.lines.clear()
+    }
+    n
+}
+/// Whether there is something for the host to do.
+pub fn History.has_news(h: ui.History) -> bool { h.lines.len() > 0 }
+
+/// The host has an address bar: from now on the history is kept. Hosts that send `EV_ADDRESS` need not say it.
+pub fn Scene.keeps_history<Msg>(mut w: ui.Scene<Msg>) { w.history.on = true }
+
+/// A host's `EV_ADDRESS`. True when the person pressed Back over a step, which the app is then to be asked for.
+pub fn Scene.hear_address<Msg>(mut w: ui.Scene<Msg>, n: i32, flags: i32, text: [u8]) -> bool {
+    let said = std.text.split(std.text.from_utf8_slice(text) ?? "", "\n")
+    if (flags & (ui.AT_LINK | ui.AT_PATH)) != 0 {
+        if (flags & ui.AT_PATH) != 0 { w.history.asked(said[0].clone()) } else { w.history.linked(said[0].clone()) }
+        w.draft.came = w.history.came.clone()
+        w.slab.v.came = w.history.came.clone()
+        w.invalidate()
+        return false
+    }
+    let below = if said.len() > 1 { said[1].clone() } else { "" }
+    if w.history.heard(if n > 0 { n.to_u64() } else { 0u64 }, flags, said[0].clone(), below) { return true }
+    w.draft.came = w.history.came.clone()
+    w.slab.v.came = w.history.came.clone()
+    w.invalidate()
+    false
+}
+
+/// The last button that closes what lies on top (`View.way_out(.Dismiss)`), or `ui.Id.none()`.
+pub fn Scene.way_off_the_top<Msg>(w: ui.Scene<Msg>) -> ui.Id {
+    let found = ui.Id.none()
+    for i in 0..w.a11y.curr.nodes.len() {
+        let n = w.a11y.curr.nodes[i]
+        if n.role is .Button && n.way == 1u8 { found = n.id }
+    }
+    found
+}
+
+/// Once what `draw` said is on screen: brings the history to it. Waits while a message is due, as that of an address
+/// that came in is: the app has not had its say yet.
+pub fn Scene.settle_address<Msg>(mut w: ui.Scene<Msg>) {
+    if !w.history.on || !w.slab.v.stands_on { return }
+    for i in 0..w.later.len() { if w.later[i].due_ns <= w.now_ns { return } }
+    let step = w.takes_back() || !w.way_off_the_top().is_none()
+    let path = w.slab.v.stands.clone()
+    let title = w.slab.v.stands_title.clone()
+    w.history.settle(path, title, step, w.now_ns)
+}
+
+/// The path the app stands at, by the frame on screen: "" for an app without addresses.
+pub fn Scene.address<Msg>(w: ui.Scene<Msg>) -> str { if w.slab.v.stands_on { w.slab.v.stands.clone() } else { "" } }
+
+/// The address that came from outside and the app has not had yet.
+pub fn View.came<Msg>(v: ui.View<Msg>) -> Option<str> { v.came.clone() }
+/// What the app makes of `View.came`: it is sent with the next frame.
+pub fn View.take_there<Msg>(mut v: ui.View<Msg>, move msg: Msg) { v.came_msg = .Some(move msg) }
+/// Where the app stands in this draw: the path of an address, and the title of the browser's tab.
+pub fn View.stands_at<Msg>(mut v: ui.View<Msg>, path: str, title: str) {
+    v.stands = path.clone()
+    v.stands_title = title.clone()
+    v.stands_on = true
+}

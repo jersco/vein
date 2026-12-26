@@ -1,0 +1,232 @@
+/// `vein.styled_editor` and `vein.markdown_editor`, used the way a person does.
+namespace testing.markdown_editor_tests
+
+struct App {
+    system: vein.System
+    note: vein.MarkdownDraft = vein.MarkdownDraft { words: "" }
+}
+
+enum Msg { Note(vein.MarkdownSaid) }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            vein.markdown_editor(mut v, e, "note", "Write here", s.note, { move said => .Note(move said) })
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg { .Note(said) => s.note.take(said.clone()) }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn start() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.tap(mut app, "Write here")
+    (p, app)
+}
+
+priv fn words(s: str) -> ui.TextEdit { ui.TextEdit { from: 0, to: 0, words: s.clone(), select: (0, 0) } }
+
+/// `what` done to `text` with bytes `from` to `to` selected: the words after it, with `|` where the selection ends.
+priv fn done(text: str, from: u64, to: u64, what: vein.MarkdownEdit) -> str {
+    let x = vein.markdown_edit(text, from, to, what)
+    let now = "${text[0..x.from].clone()}${x.words}${text[x.to..text.len()].clone()}"
+    let (a, b) = x.select
+    if a == b { "${now[0..a].clone()}|${now[a..now.len()].clone()}" }
+    else { "${now[0..a].clone()}|${now[a..b].clone()}|${now[b..now.len()].clone()}" }
+}
+
+test "markdown edits put marks around words and take them away again" {
+    assert done("a word here", 2, 6, .Bold) == "a **|word|** here"
+    assert done("a **word** here", 4, 8, .Bold) == "a |word| here"
+    assert done("a **word** here", 4, 8, .Italic) == "a ***|word|*** here"
+    assert done("a ***word*** here", 5, 9, .Italic) == "a **|word|** here"
+    assert done("a word here", 2, 7, .Code) == "a `|word|` here"
+    assert done("ab", 1, 1, .Bold) == "a**|**b"
+    assert done("see this", 4, 8, .Link) == "see [this](|)"
+    assert done("https://a.example", 0, 17, .Link) == "[|](https://a.example)"
+}
+
+test "markdown edits mark lines and Return goes on with them" {
+    assert done("one\ntwo", 0, 7, .List) == "|- one\n- two|"
+    assert done("- one\n- two", 0, 11, .List) == "|one\ntwo|"
+    assert done("milk", 2, 2, .Task) == "- [ ] mi|lk"
+    assert done("- [ ] milk", 8, 8, .Task) == "- [x] mi|lk"
+    assert done("- [x] milk", 8, 8, .Task) == "mi|lk"
+    assert done("Title", 0, 0, .Heading) == "# |Title"
+    assert done("### Title", 6, 6, .Heading) == "Ti|tle"
+    assert done("- one", 5, 5, .Enter) == "- one\n- |"
+    assert done("9. one", 6, 6, .Enter) == "9. one\n10. |"
+    assert done("- [x] done", 10, 10, .Enter) == "- [x] done\n- [ ] |"
+    assert done("> said", 6, 6, .Enter) == "> said\n> |"
+    // An empty item ends the list, or steps out of the one inside.
+    assert done("- one\n- ", 8, 8, .Enter) == "- one\n|"
+    assert done("- one\n  - ", 10, 10, .Enter) == "- one\n- |"
+    assert done("plain", 5, 5, .Enter) == "plain\n|"
+    assert done("- one", 5, 5, .Indent) == "  - one|"
+    assert done("  - one", 7, 7, .Outdent) == "- one|"
+}
+
+priv fn run_at(runs: Vec<ui.TextRun>, at: u64) -> Option<ui.TextRun> {
+    for r in runs { if r.from <= at && at < r.to { return .Some(r) } }
+    .None
+}
+
+test "markdown is styled as it is written, and only what changed is styled again" {
+    let (p, app) = start()
+    p.write(mut app, "# Héading 🙂\n\nSome **bold** and *thin* `code`.\n\n- [ ] to do\n")
+    let text = app.note.words.clone()
+    let runs = p.looks()
+    let title = run_at(runs, text.find("Héading") ?? 0)
+    assert title is .Some(r) && r.face is .Bold && r.size > 1.4
+    let bold = run_at(runs, text.find("bold") ?? 0)
+    assert bold is .Some(r) && r.face is .Bold && r.size == 1.0 && r.ink is .None
+    let mark = run_at(runs, text.find("**") ?? 0)
+    assert mark is .Some(r) && r.ink is .Some(_)
+    assert run_at(runs, text.find("thin") ?? 0) is .Some(r) && r.face is .Italic
+    assert run_at(runs, text.find("code") ?? 0) is .Some(r) && r.face is .Mono && r.plate
+    assert run_at(runs, text.find("Some") ?? 0) is .None
+    // Typed in the middle: what the host has afterwards is what styling the whole gives, with the looks moved past.
+    p.caret(mut app, text.find("Some") ?? 0)
+    p.insert(mut app, "é🙂 **x** ")
+    p.caret(mut app, 0)
+    p.insert(mut app, "```\n")
+    let e = app.system.env(vein.Theme {})
+    let want = vein.markdown_styles(e, app.note.words, 0, app.note.words.len())
+    let have = p.looks()
+    for at in 0..app.note.words.len() {
+        if app.note.words.byte(at) == '\n' { continue }
+        let a = run_at(want, at)
+        let b = run_at(have, at)
+        let same = if a is .Some(x) { b is .Some(y) && x.face == y.face && x.size == y.size && x.ink == y.ink && x.plate == y.plate } else { b is .None }
+        assert p.check(same, "byte $at of ${app.note.words}")
+    }
+}
+
+test "Return goes on with a list and ends it, and Undo takes a change back" {
+    let (p, app) = start()
+    p.write(mut app, "- milk")
+    assert p.key(mut app, "enter")
+    assert p.check(app.note.words == "- milk\n- ", app.note.words)
+    p.insert(mut app, "eggs")
+    assert p.key(mut app, "enter") && p.key(mut app, "enter")
+    assert p.check(app.note.words == "- milk\n- eggs\n", app.note.words)
+    assert p.tap(mut app, "Undo")
+    assert p.check(app.note.words != "- milk\n- eggs\n", app.note.words)
+}
+
+test "the buttons and the keys style the selection, and an address pasted on words links them" {
+    let (p, app) = start()
+    p.write(mut app, "read the guide now")
+    p.select(mut app, 9, 14)
+    assert p.tap(mut app, "Bold")
+    assert p.check(app.note.words == "read the **guide** now", app.note.words)
+    assert p.tap(mut app, "Bold")
+    assert p.check(app.note.words == "read the guide now", app.note.words)
+    p.select(mut app, 9, 14)
+    assert p.key(mut app, "cmd+i") && p.check(app.note.words == "read the *guide* now", app.note.words)
+    assert p.key(mut app, "cmd+i") && p.check(app.note.words == "read the guide now", app.note.words)
+    p.select(mut app, 9, 14)
+    p.insert(mut app, "https://blood-lang.org/guide")
+    assert p.check(app.note.words == "read the [guide](https://blood-lang.org/guide) now", app.note.words)
+}
+
+test "Undo putting a line break back is not taken for Return" {
+    let (p, app) = start()
+    p.write(mut app, "- a\nb")
+    // The break before "b" taken out, and put back.
+    p.write(mut app, "- ab")
+    assert p.tap(mut app, "Undo")
+    assert p.check(app.note.words == "- a\nb", app.note.words)
+}
+
+test "a link pasted after letters of two bytes lands where the words were, and so does the caret" {
+    let (p, app) = start()
+    p.write(mut app, "né guide")
+    p.select(mut app, 4, 9)
+    p.insert(mut app, "https://a.example")
+    p.insert(mut app, "!")
+    assert p.check(app.note.words == "né [guide](https://a.example)!", app.note.words)
+    // Return as well, where the letters before it are of two, three and four bytes.
+    p.write(mut app, "- né 漢 🙂")
+    assert p.key(mut app, "enter")
+    p.insert(mut app, "x")
+    assert p.check(app.note.words == "- né 漢 🙂\n- x", app.note.words)
+}
+
+test "a line above the typing is styled again when the typing changes what it is" {
+    let (p, app) = start()
+    // With only a dash under it the first line is a heading; with an item it is plain words again.
+    p.write(mut app, "eggs\n-")
+    assert run_at(p.looks(), 0) is .Some(r) && r.size > 1.0
+    p.insert(mut app, " milk")
+    assert p.check(run_at(p.looks(), 0) is .None, "still a heading in ${app.note.words}")
+}
+
+priv fn capitals(t: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(t.len())
+    for i in 0..t.len() { let c = t.byte(i); out.push_byte(if c >= 'a' && c <= 'z' { c - 32u8 } else { c }) }
+    out.to_str() ?? ""
+}
+
+/// An app that does not keep the words as they were typed.
+struct Strict {
+    system: vein.System
+    words: str = ""
+    most: u64 = 3
+}
+
+enum Said { Editor(vein.EditorSaid) }
+
+impl ui.App<Said> for Strict {
+    fn draw(s: Self, mut v: ui.View<Said>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            vein.styled_editor(mut v, e, "code", "Code", s.words, { _words, _from, _to => [] }, { move said => .Editor(move said) })
+        }
+    }
+    fn on(mut s: Self, msg: Said, mut _cmds: ui.Cmds<Said>) {
+        // Capitals, and no longer than it allows.
+        match msg { .Editor(said) => if said is .Text(t) { if t.len() <= s.most { s.words = capitals(t) } } }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Said>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "words the app changes, or refuses, come back to the editor" {
+    let p = testing.phone<Said>()
+    let app = Strict { system: p.system }
+    p.show(mut app)
+    assert p.tap(mut app, "Code")
+    p.insert(mut app, "abc")
+    assert app.words == "ABC"
+    assert p.check(p.editors[0].words == "ABC", "the editor holds ${p.editors[0].words}")
+    p.insert(mut app, "d")
+    assert app.words == "ABC"
+    assert p.check(p.editors[0].words == "ABC", "the editor holds ${p.editors[0].words}")
+}
+
+test "words the app changes leave the caret by what was typed" {
+    let p = testing.phone<Said>()
+    let app = Strict { system: p.system, words: "ac", most: 9 }
+    p.show(mut app)
+    assert p.tap(mut app, "Code")
+    p.caret(mut app, 1)
+    p.insert(mut app, "b")
+    assert app.words == "ABC"
+    p.insert(mut app, "d")
+    assert p.check(app.words == "ABDC", "the app has ${app.words}")
+}
+
+test "words pasted over all of them keep the looks of those they start like" {
+    let (p, app) = start()
+    p.insert(mut app, "# Title\nbody")
+    assert p.check(run_at(p.looks(), 2) is .Some(r) && r.size > 1.0, "a heading")
+    p.select(mut app, 0, app.note.words.len())
+    p.insert(mut app, "# Title\nother")
+    assert p.check(app.note.words == "# Title\nother", "pasted")
+    assert p.check(run_at(p.looks(), 2) is .Some(r) && r.size > 1.0, "still a heading")
+}

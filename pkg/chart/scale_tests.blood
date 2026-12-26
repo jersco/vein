@@ -1,0 +1,80 @@
+/// The numbers beside a chart, and the points its lines are drawn through.
+namespace chart.scale_tests
+
+test "bars stand on 0 and reach a round number, with their rule on the scale" {
+    assert chart.bar_scale([1.0, 2.0, 3.0], 0.0).0 == 4.0
+    let (top, step) = chart.bar_scale([1.0, 2.0, 3.0], 90.0)
+    assert top >= 90.0 && top <= 150.0 && step > 0.0
+    assert chart.bar_scale([], 0.0).0 >= 1.0
+}
+
+test "one day far above the rest does not flatten them" {
+    let values: [f32; 8] = [100.0, 110.0, 90.0, 105.0, 95.0, 100.0, 102.0, 900.0]
+    assert chart.bar_scale(values, 0.0).0 < 300.0
+}
+
+test "a line's scale spans at least what it is told, on round numbers" {
+    let (low, high, step) = chart.line_scale(180.0, 180.0, 3.0)
+    assert low <= 178.5 && high >= 181.5 && step == 1.0
+    let flat = chart.line_scale(0.0, 0.0, 0.0)
+    assert flat.1 > flat.0
+}
+
+test "a line goes through its values and never past them" {
+    let xs: [f32; 3] = [0.0, 0.5, 1.0]
+    let (_, places) = chart.columns(0.0, 1.0, 1.0 / 72.0, 216)
+    let curve = chart.sampled(xs, [1.0, 3.0, 2.0], places, 1.0 / 72.0)
+    assert curve.len() == 73 && curve[0] == 1.0 && curve[36] == 3.0 && curve[72] == 2.0
+    for y in curve { assert y >= 1.0 && y <= 3.0 }
+}
+
+test "a long line is averaged and keeps its ends" {
+    let values: Vec<f32> = [if i % 2 == 0 { 10.0 } else { 12.0 } for i in 0..101u64]
+    let out = chart.averaged(values, 2.0)
+    assert out[0] == 10.0 && out[100] == 10.0 && out[50] > 10.5 && out[50] < 11.5
+    assert chart.averaged(values, 0.0)[1] == 12.0
+}
+
+test "one value stands in the middle, and places follow the days they were" {
+    assert chart.places_of([], 1, false)[0] == 0.5
+    assert chart.places_of([0.0, 1.0, 4.0], 3, false)[1] == 0.25
+    assert chart.places_of([], 4, true)[0] == 0.125
+}
+
+test "words under a chart are thinned evenly, keeping the last" {
+    assert chart.stride_of([0.0, 40.0, 80.0, 120.0], [20.0, 20.0, 20.0, 20.0]) == 1
+    assert chart.stride_of([0.0, 40.0, 80.0, 120.0], [50.0, 50.0, 50.0, 50.0]) == 2
+    // One pair too close thins them all alike.
+    assert chart.stride_of([0.0, 40.0, 50.0, 120.0], [20.0, 20.0, 20.0, 20.0]) == 2
+    assert chart.stride_of([], []) == 1
+}
+
+test "a line keeps its places while it is dragged" {
+    let (keys, places) = chart.columns(0.5, 0.75, 0.01, 216)
+    let (more, further) = chart.columns(0.4, 0.7, 0.01, 216)
+    assert places[0] <= 0.5 && places[places.len() - 1] >= 0.75
+    for i in 0..keys.len() {
+        for j in 0..more.len() { if more[j] == keys[i] { assert further[j] == places[i] } }
+    }
+    // More than fit are every other one, the same ones wherever the window is.
+    let (wide, at) = chart.columns(0.0, 1.0, 0.001, 100)
+    assert wide.len() <= 102 && wide[wide.len() - 1] == 0 && at[0] == 0.0
+    for k in wide { assert k % 10 == 0 }
+}
+
+test "a curve through values placed by day keeps to them and never goes past one" {
+    let xs: [f32; 4] = [0.0, 0.8, 0.9, 1.0]
+    let (_, places) = chart.columns(0.0, 1.0, 0.01, 216)
+    let out = chart.sampled(xs, [10.0, 20.0, 60.0, 60.0], places, 0.01)
+    assert out.len() == 101 && out[0] == 10.0 && out[100] == 60.0
+    for i in 1..out.len() { assert out[i] >= out[i - 1] - 0.001 && out[i] <= 60.001 }
+    // Four fifths of the way along it has only reached the second value.
+    for i in 0..81u64 { assert out[i] <= 20.001 }
+}
+
+test "a goal's words stand where the line is clearest of it, on the side the line is not" {
+    assert chart.goal_place([1.0, 2.0, 3.0], 9.0) == (ui.TextAlign.Left, false)
+    assert chart.goal_place([8.0, 7.0, 1.0], 9.0) == (ui.TextAlign.Right, false)
+    assert chart.goal_place([9.0, 14.0, 9.0], 9.0) == (ui.TextAlign.Center, true)
+    assert chart.goal_place([], 9.0) == (ui.TextAlign.Right, false)
+}

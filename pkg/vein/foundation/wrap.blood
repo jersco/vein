@@ -1,0 +1,276 @@
+/// Words of different looks wrapped into lines: what paragraphs with links and styles are set with.
+namespace vein
+
+/// A stretch of words drawn one way. A "\n" in the words starts a new line.
+pub struct Bit {
+    pub words: str
+    pub font: ui.Font
+    pub color: ui.Color
+    pub underline: bool = false
+    pub struck: bool = false
+    /// A plate behind the words, as code and mentions have.
+    pub plate: Option<ui.Color> = .None
+    /// The number of the link these words are, which the caller knows.
+    pub link: Option<u64> = .None
+    /// Points they stand above the line, as a footnote's number does.
+    pub raised: f32 = 0.0
+    /// The byte of the paragraph's plain words they begin at.
+    pub at: u64 = 0
+}
+
+/// Words of one bit that stand together on one line, `x` points from its start.
+pub struct Piece {
+    pub words: str
+    pub bit: u64
+    pub x: f32 = 0.0
+    pub width: f32 = 0.0
+    /// The space before them, and the bytes of the paragraph's plain words they stand for.
+    pub lead: f32 = 0.0
+    pub from: u64 = 0
+    pub to: u64 = 0
+}
+
+/// The room at both sides of words with a plate behind them.
+priv fn plate_pad(plate: Option<ui.Color>) -> f32 { if plate is .Some(_) { 4.0 } else { 0.0 } }
+
+/// Wraps `bits` into lines no wider than `width`. Words with no space between them stay together, across bits too, and a
+/// word wider than a line is cut where the line ends. As in Apple's apps, the second of two lines is not left with one
+/// short word. `plain` gets the words of the paragraph with a space for each line end inside it.
+fn wrap_bits<Msg>(mut v: ui.View<Msg>, bits: Vec<Bit>, width: f32) -> Vec<Vec<Piece>> {
+    let lines: Vec<Vec<Piece>> = []
+    // The words since the last line end. Words with no space between them, across bits, are one.
+    let words: Vec<Vec<Piece>> = []
+    let word: Vec<Piece> = []
+    // The space before the next word, as wide as in the bit it is part of.
+    let spaced = 0.0f32
+    let at: u64 = 0
+    for b in 0..bits.len() {
+        let font = bits[b].font
+        let space = v.measure_text("n n", font) - v.measure_text("nn", font)
+        let pad = plate_pad(bits[b].plate)
+        let text: view str = bits[b].words
+        let n = text.len()
+        let i: u64 = 0
+        while i <= n {
+            let end = i
+            while end < n && text.byte(end) != ' ' && text.byte(end) != '\n' { end += 1 }
+            if end > i {
+                let w = v.measure_text(text[i..end].clone(), font) + pad * 2.0
+                word.push(Piece { words: text[i..end].clone(), bit: b, lead: if word.len() == 0 { spaced } else { 0.0 }, width: w, from: at + i, to: at + end })
+                spaced = 0.0
+            }
+            if end >= n { break }
+            if word.len() > 0 { words.push(word.clone()); word.clear() }
+            if text.byte(end) == '\n' {
+                if words.len() == 0 { lines.push([]) } else { wrap_lay(mut v, mut lines, words.clone(), bits, width) }
+                words.clear()
+                spaced = 0.0
+            } else { spaced = space }
+            i = end + 1
+        }
+        at += n
+    }
+    if word.len() > 0 { words.push(word.clone()) }
+    if words.len() > 0 { wrap_lay(mut v, mut lines, words, bits, width) }
+    // Letters move closer to each other in a line than word by word, so what is drawn together is measured together.
+    for i in 0..lines.len() {
+        let x = 0.0f32
+        for j in 0..lines[i].len() {
+            let b = lines[i][j].bit
+            lines[i][j].width = v.measure_text(lines[i][j].words.clone(), bits[b].font) + plate_pad(bits[b].plate) * 2.0
+            x += lines[i][j].lead
+            lines[i][j].x = x
+            x += lines[i][j].width
+        }
+    }
+    lines
+}
+
+/// Which word starts each line of a paragraph `width` wide, from how wide each word is and the space before it. As in
+/// Apple's apps, the second of two lines is not left with one short word: `letters` is how many the last word has.
+pub fn rich_starts(wides: Vec<f32>, spaces: Vec<f32>, letters: u64, width: f32) -> Vec<u64> {
+    let starts: Vec<u64> = [0]
+    let x = 0.0f32
+    let n = wides.len()
+    for i in 0..n {
+        if i > starts[starts.len() - 1] && x + spaces[i] + wides[i] > width + 0.5 { starts.push(i); x = wides[i] } else { x += spaces[i] + wides[i] }
+    }
+    if starts.len() == 2 && starts[1] + 1 == n && starts[1] >= 2 {
+        let both = wides[n - 2] + spaces[n - 1] + wides[n - 1]
+        let first = 0.0f32
+        for i in 0..n - 2 { first += spaces[i] + wides[i] }
+        if ui.engine.moves_down(first, spaces[n - 1], wides[n - 1], both, letters, width) { starts[1] = n - 2 }
+    }
+    starts
+}
+
+/// Cuts a word that is wider than the line into stretches that fit it.
+priv fn wrap_cut<Msg>(mut v: ui.View<Msg>, word: Vec<Piece>, bits: Vec<Bit>, width: f32) -> Vec<Vec<Piece>> {
+    let out: Vec<Vec<Piece>> = []
+    let part: Vec<Piece> = []
+    let used = 0.0f32
+    for p in word {
+        let font = bits[p.bit].font
+        let pad = plate_pad(bits[p.bit].plate)
+        let start: u64 = 0
+        let end: u64 = 0
+        let run = 0.0f32
+        let n = p.words.len()
+        while end < n {
+            let next = std.text.next_grapheme(p.words, end)
+            let w = v.measure_text(p.words[end..next].clone(), font)
+            if used + run + w + pad * 2.0 > width && (used > 0.0 || run > 0.0) {
+                if end > start { part.push(Piece { words: p.words[start..end].clone(), bit: p.bit, width: run + pad * 2.0, from: p.from + start, to: p.from + end }) }
+                if part.len() > 0 { out.push(part.clone()); part.clear() }
+                start = end
+                used = 0.0
+                run = 0.0
+            }
+            run += w
+            end = next
+        }
+        if end > start {
+            part.push(Piece { words: p.words[start..end].clone(), bit: p.bit, width: run + pad * 2.0, from: p.from + start, to: p.from + end })
+            used += run + pad * 2.0
+        }
+    }
+    if part.len() > 0 { out.push(part) }
+    if out.len() > 0 && word.len() > 0 { out[0][0].lead = word[0].lead }
+    out
+}
+
+/// Breaks a paragraph's words into lines, joining the words of one bit on each.
+priv fn wrap_lay<Msg>(mut v: ui.View<Msg>, mut lines: Vec<Vec<Piece>>, move words: Vec<Vec<Piece>>, bits: Vec<Bit>, width: f32) {
+    let fitted: Vec<Vec<Piece>> = []
+    for w in words {
+        let wide = 0.0f32
+        for p in w { wide += p.width }
+        if wide > width && width > 0.0 { for part in wrap_cut(mut v, w, bits, width) { fitted.push(part.clone()) } } else { fitted.push(w.clone()) }
+    }
+    let wides: Vec<f32> = []
+    let spaces: Vec<f32> = []
+    for w in fitted {
+        let wide = 0.0f32
+        for p in w { wide += p.width }
+        wides.push(wide)
+        spaces.push(w[0].lead)
+    }
+    let letters = 0u64
+    for p in fitted[fitted.len() - 1] { for _ in p.words.chars() { letters += 1 } }
+    let starts = rich_starts(wides, spaces, letters, width)
+    for at in 0..starts.len() {
+        let to = if at + 1 < starts.len() { starts[at + 1] } else { fitted.len() }
+        let line: Vec<Piece> = []
+        for i in starts[at]..to {
+            for j in 0..fitted[i].len() {
+                let p = fitted[i][j].clone()
+                if i == starts[at] && j == 0 { p.lead = 0.0 }
+                let n = line.len()
+                if n > 0 && line[n - 1].bit == p.bit {
+                    if p.lead > 0.0 { line[n - 1].words.push(" ") }
+                    line[n - 1].words.push(p.words)
+                    line[n - 1].width += p.lead + p.width
+                    line[n - 1].to = p.to
+                } else {
+                    line.push(p)
+                }
+            }
+        }
+        lines.push(line)
+    }
+}
+
+/// Of a font's size: the height of its line, and how far under the line's top its baseline is.
+priv const LINE_OF: f32 = 1.193
+priv const BASE_OF: f32 = 0.95
+
+/// How high a line of the bits is, and how high all of them with `gap` between.
+fn wrap_line_height(pt: f32) -> f32 { pt * LINE_OF }
+
+fn wrap_height(lines: Vec<Vec<Piece>>, high: f32, gap: f32) -> f32 {
+    high * lines.len().to_f64().to_f32() + gap * ui.nonneg_f32(lines.len().to_f64().to_f32() - 1.0)
+}
+
+/// Draws the lines `high` points each, with `gap` between. A screen reader reads `said` as one, and then each link,
+/// which `press` gives a message for, if it is to be pressed. `marks` are stretches of the plain words to lay a color behind, as a selection does.
+fn wrap_draw<Msg>(mut v: ui.View<Msg>, e: Env, key: str, lines: Vec<Vec<Piece>>, bits: Vec<Bit>, high: f32, gap: f32, said: str, press: |u64| -> Option<Msg>, marks: [(u64, u64)], wash: Option<ui.Color>, align: ui.Align, fades: bool, heading: bool = false) {
+    let total = wrap_height(lines, high, gap)
+    let clear: Option<ui.Color> = .Some(ui.Color.clear())
+    v.stack(key, ui.Box { h: .Fixed(total) }) { mut v =>
+        if said != "" {
+            let unseen = v.style(ui.Style { font: silent(), color: .Some(e.color(.Primary).with_alpha(0.0)), pad: ui.Insets.zero() })
+            v.text_box("said", said, .Fill, .Fill, unseen)
+            // Here and not after the box: the words drawn over these say nothing.
+            if heading { v.describe_heading() }
+        }
+        v.col("lines", ui.Box { gap, align }) { mut v =>
+            for i in 0..lines.len() {
+                v.row_ix(i, ui.Box { w: .Hug, h: .Fixed(high), align: .Start }) { mut v =>
+                    for j in 0..lines[i].len() {
+                        let p = lines[i][j].clone()
+                        let look = bits[p.bit].clone()
+                        if p.lead > 0.0 { v.row_ix(j + lines[i].len(), ui.Box { w: .Fixed(p.lead), h: .Fixed(1.0) }) { mut _v => () } }
+                        v.stack_ix(j, ui.Box { w: .Fixed(p.width), h: .Fixed(high) }) { mut v =>
+                            if look.plate is .Some(c) {
+                                let r = e.theme.shape.inner * 0.5
+                                let plate = v.style(ui.Style { bg: .Some(c), radius: r, pad: ui.Insets.zero() })
+                                v.col("plate", ui.Box { w: .Fill, h: .Fill, style: plate }) { mut _v => () }
+                            }
+                            for m in marks {
+                                if m.0 < p.to && m.1 > p.from { wrap_mark(mut v, p, look, m, high, wash ?? ui.Color.clear()) }
+                            }
+                            let pad = plate_pad(look.plate)
+                            v.col("word", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: pad, top: 0.0, right: pad, bottom: 0.0 } }) { mut v =>
+                                let go: Option<Msg> = if look.link is .Some(to) { press(to) } else { .None }
+                                // Smaller words, as code in a line, stand on the line's baseline. A button centers its
+                                // words, which already brings them part of the way.
+                                let smaller = std.num.max<f32>(high / LINE_OF - look.font.size_pt, 0.0)
+                                let down = smaller * (if go is .Some(_) { BASE_OF - LINE_OF * 0.5 } else { BASE_OF }) - look.raised
+                                if down != 0.0 { v.shift(0.0, down) }
+                                if move go is .Some(msg) {
+                                    // It dims under a finger, as a link of Apple's does.
+                                    let lit = e.pressing(mut v, v.scope_id().child("go"), false)
+                                    let st = v.style(e.ringed(ui.Style { font: look.font, color: .Some(look.color), bg: clear, hover_bg: clear, pressed_bg: clear, pad: ui.Insets.zero() }))
+                                    v.button_box("go", p.words, .Fill, .Fixed(high), st, move msg)
+                                    v.follow_last(lit, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, opacity: 0.4 }])
+                                } else {
+                                    let st = v.style(ui.Style { font: look.font, color: .Some(look.color), pad: ui.Insets.zero() })
+                                    v.text("w", p.words, st)
+                                    // Words that a reply adds come in.
+                                    if fades { v.fade_in(.Words) }
+                                    v.decorative()
+                                }
+                            }
+                            if look.underline { wrap_rule(mut v, "under", high - 2.0, look.color.with_alpha(0.5)) }
+                            // Through the middle of the small letters.
+                            if look.struck { wrap_rule(mut v, "struck", high * 0.55, look.color) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A line one point high across the box, `down` from its top.
+priv fn wrap_rule<Msg>(mut v: ui.View<Msg>, key: str, down: f32, color: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(color), pad: ui.Insets.zero() })
+    v.col(key, ui.Box { w: .Fill, h: .Fixed(1.0), style: st }) { mut v => v.shift(0.0, down); v.decorative() }
+}
+
+/// The part of a piece that a stretch of the plain words covers, washed with `color`.
+priv fn wrap_mark<Msg>(mut v: ui.View<Msg>, p: Piece, look: Bit, m: (u64, u64), high: f32, color: ui.Color) {
+    let n = p.words.len()
+    let from = if m.0 > p.from { m.0 - p.from } else { 0 }
+    let to = std.num.min<u64>(m.1 - p.from, n)
+    let pad = plate_pad(look.plate)
+    let x = pad + (if from == 0 { 0.0 } else { v.measure_text(p.words[..floor_at(p.words, from)].clone(), look.font) })
+    let end = if to >= n { p.width - pad } else { pad + v.measure_text(p.words[..floor_at(p.words, to)].clone(), look.font) }
+    let st = v.style(ui.Style { bg: .Some(color), pad: ui.Insets.zero() })
+    v.col("mark${m.0}", ui.Box { w: .Fixed(std.num.max<f32>(end - x, 0.0)), h: .Fixed(high), style: st }) { mut v =>
+        v.shift(x, 0.0)
+        v.decorative()
+    }
+}
+
+priv fn floor_at(s: str, at: u64) -> u64 { if at >= s.len() { s.len() } else { s.floor_char_boundary(at) } }

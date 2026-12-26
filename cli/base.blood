@@ -1,0 +1,223 @@
+/// What every command uses: words on the terminal, files, and running other programs.
+namespace tool
+
+/// Ends a command. `words` say what is wrong and what to do about it. `code` is what `vein` ends with: 1 it failed,
+/// 2 the command was not understood, 3 something it needs is not there.
+pub struct Stop { words: str, code: u8 = 1 }
+
+/// What the tool may touch.
+pub bundle Mac = { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock }
+
+// Words
+
+pub fn say(words: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$words\n") ?? () }
+
+/// Colors only where a person reads them.
+priv fn colored(words: str, code: str) -> str needs { std.sys.Stdio } {
+    if std.sys.Stdio.is_tty(1) { "\x1b[${code}m${words}\x1b[0m" } else { words.clone() }
+}
+
+pub fn red(words: str) -> str needs { std.sys.Stdio } { colored(words, "31") }
+pub fn green(words: str) -> str needs { std.sys.Stdio } { colored(words, "32") }
+pub fn yellow(words: str) -> str needs { std.sys.Stdio } { colored(words, "33") }
+pub fn dim(words: str) -> str needs { std.sys.Stdio } { colored(words, "2") }
+pub fn bold(words: str) -> str needs { std.sys.Stdio } { colored(words, "1") }
+
+// Files
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Stop } {
+    try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => fail Stop { words: "Could not read $path: ${kind.message()}." } }
+}
+
+pub fn read_text(path: str) -> str needs { std.sys.Fs } fails { Stop } {
+    let bytes = read(path)?
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// Leaves an unchanged file alone, so Xcode does not build it again.
+pub fn write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Stop } {
+    let old = std.sys.Fs.read(path) ?? []
+    if old.len() == bytes.len() && old.view_of() == bytes && exists(path) { return }
+    try {
+        std.sys.Fs.make_dir_all(folder_of(path))?
+        std.sys.Fs.write_atomic(path, bytes)?
+    } catch { std.sys.IoError { kind, .. } => fail Stop { words: "Could not write $path: ${kind.message()}." } }
+}
+
+pub fn make_dir(path: str) needs { std.sys.Fs } fails { Stop } {
+    try { std.sys.Fs.make_dir_all(path)? } catch { std.sys.IoError { kind, .. } => fail Stop { words: "Could not make $path: ${kind.message()}." } }
+}
+
+/// Removes a file or a folder with all that is in it. Nothing there is fine too.
+pub fn remove(path: str) needs { std.sys.Fs } {
+    if is_dir(path) { std.sys.Fs.remove_tree(path) ?? () } else { std.sys.Fs.remove(path) ?? () }
+}
+
+/// Waits until no other command holds the lock `path`, and holds it. The system gives it back when a command ends, however
+/// it ends, so the file may stay.
+pub fn lock(path: str) -> std.os.Fd needs { std.sys.Fs } fails { Stop } {
+    try {
+        let file = std.sys.Fs.open(path, .ReadWriteCreate)?
+        // The file system may know no locks, as some on a network do. Then commands run as if there were none.
+        std.sys.Fs.lock(file, .Exclusive) ?? ()
+        file
+    } catch { std.sys.IoError { kind, .. } => fail Stop { words: "Could not write $path: ${kind.message()}." } }
+}
+
+pub fn unlock(move file: std.os.Fd) needs { std.sys.Fs } { std.sys.Fs.close(file) ?? () }
+
+pub fn list(folder: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } { std.sys.Fs.list(folder) ?? [] }
+
+/// The names of the Blood files in `folder`, sorted. Blood itself keeps a folder called `.blood`.
+pub fn code_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    for f in list(folder) { if !(f.kind is .Dir) && f.name.len() > 6 && kind_of(f.name) == ".blood" { found.push(f.name.clone()) } }
+    found.sort()
+    found
+}
+
+/// Every file in `folder` and the folders in it, relative to it and sorted. Hidden ones are left out.
+pub fn walk(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    let todo: Vec<str> = [""]
+    while todo.len() > 0 {
+        let at = todo.pop() ?? ""
+        for f in list(join(folder, at)) {
+            if f.name.starts_with(".") { continue }
+            let path = join(at, f.name)
+            if f.kind is .Dir { todo.push(path) } else { found.push(path) }
+        }
+    }
+    found.sort()
+    found
+}
+
+/// Whether `path` is outside `top` once every link on the way is followed. What is not there leads nowhere.
+pub fn leads_out(path: str, top: str) -> bool needs { std.sys.Fs } {
+    let real = std.sys.Fs.resolve(path) ?? return false
+    let room = std.sys.Fs.resolve(top) ?? return true
+    real != room && !real.starts_with("$room/")
+}
+
+/// `path` in `folder`, if it is a file that stays in there.
+pub fn inside(folder: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    let file = std.sys.Fs.resolve("$folder/$path") ?? return .None
+    if !leads_out(file, folder) && exists(file) && !is_dir(file) { .Some(file) } else { .None }
+}
+
+/// The first link at or under `folder` that leads out of `top`. Names that begin with a dot count: Xcode copies them.
+pub fn link_out(folder: str, top: str) -> Option<str> needs { std.sys.Fs } {
+    if leads_out(folder, top) { return .Some(folder.clone()) }
+    let todo: Vec<str> = [folder.clone()]
+    while todo.len() > 0 {
+        let at = todo.pop() ?? ""
+        for f in list(at) {
+            let path = "$at/${f.name}"
+            if f.kind is .Dir { todo.push(path) }
+            else if f.kind is .Symlink && leads_out(path, top) { return .Some(path) }
+        }
+    }
+    .None
+}
+
+/// `words` with nothing in them that steers a terminal: line ends are kept, every other control is left out. For what a
+/// page, a phone or an app says.
+pub fn printable(words: str) -> str {
+    let out = ""
+    for c in words.chars() { if c == 10 || c >= 32 && c != 127 && !(c >= 128 && c < 160) { out.push_scalar(c) } }
+    out
+}
+
+pub fn join(a: str, b: str) -> str {
+    if a == "" || a == "." { b.clone() } else if b == "" || b == "." { a.clone() } else { "$a/$b" }
+}
+
+pub fn folder_of(path: str) -> str { try { path.rsplit_once("/")?.before } catch { NotFound {} => "." } }
+pub fn name_of(path: str) -> str { try { path.rsplit_once("/")?.after } catch { NotFound {} => path.clone() } }
+
+/// ".blood" for "app.blood", and "" without one.
+pub fn kind_of(path: str) -> str {
+    let name = name_of(path)
+    try { ".${name.rsplit_once(".")?.after}" } catch { NotFound {} => "" }
+}
+
+// Programs
+
+/// `killed`: the signal that stopped it, 0 when it ended by itself.
+pub struct Ran { ok: bool, out: str, err: str, killed: u8 = 0 }
+
+pub fn Ran.words(r: Ran) -> str { "${r.out}${r.err}".trim() }
+
+/// The program and its arguments, in `folder`, with `more` added to the environment.
+pub fn command(args: Vec<str>, folder: str, more: Vec<(str, str)>) -> std.sys.Command needs { std.sys.Env } {
+    let c = std.sys.command(args[0])
+    for i in 1..args.len() { std.sys.arg(mut c, args[i]) }
+    if folder != "" { std.sys.in_dir(mut c, folder) }
+    // Xcode's own settings would confuse Blood's compiler.
+    let env: Vec<str> = []
+    for v in std.sys.Env.vars() {
+        let replaced = more.any { m => m.0 == v.0 }
+        if !replaced && v.0 != "SDKROOT" && v.0 != "LIBRARY_PATH" && v.0 != "CPATH" { env.push("${v.0}=${v.1}") }
+    }
+    for m in more { env.push("${m.0}=${m.1}") }
+    c.env = .Some(env)
+    std.sys.timeout(mut c, 0)
+    c
+}
+
+pub fn ran(o: std.sys.Output) -> Ran {
+    let killed: u8 = match o.status { .Signal { number } => number, _ => 0u8 }
+    Ran { ok: o.status is .Code(0), out: o.stdout.clone(), err: o.stderr.clone(), killed }
+}
+
+pub fn run_command(c: std.sys.Command) -> Ran needs { std.sys.Process } {
+    try { ran(std.sys.Process.run_status(c)?) } catch { std.sys.IoError { kind, .. } => Ran { ok: false, out: "", err: "${c.program}: ${kind.message()}" } }
+}
+
+/// Runs programs that do not need each other at the same time. The answers are in the order of `commands`.
+pub fn run_together(commands: Vec<std.sys.Command>) -> Vec<Ran> needs { std.sys.Process } {
+    try { std.sys.run_batch(commands, commands.len())?.map { o => ran(o) } } catch { std.sys.IoError { .. } => commands.map { c => run_command(c) } }
+}
+
+/// Whether Blood's compiler gave up because of another one at the same files: a newer build took them, or both made
+/// Blood's store in a new project at once, and one looked for its lock before it was there.
+pub fn Ran.superseded(r: Ran) -> bool {
+    let said = r.words()
+    said.contains("superseded by a newer owner") || said.lines().any({ l => l.contains(".blood/") && l.contains(".lock: No such file or directory") })
+}
+
+/// Runs Blood's compiler. It gives up when another build of the same files starts, as `vein dev` does at every save and
+/// `vein check` does beside a build. Then it is tried again.
+pub fn run_blood(c: std.sys.Command) -> Ran needs { std.sys.Process, std.sys.Clock } {
+    let waits: Vec<i64> = [200, 500, 1000, 2000, 4000, 8000]
+    for ms in waits {
+        let r = run_command(c)
+        if r.ok || !r.superseded() { return r }
+        std.sys.Clock.sleep(std.time.millis(ms))
+    }
+    run_command(c)
+}
+
+/// Runs a program to its end and keeps what it says.
+pub fn run(args: Vec<str>) -> Ran needs { std.sys.Process, std.sys.Env } { run_command(command(args, "", [])) }
+
+/// Whether this computer has an ARM chip.
+pub fn arm() -> bool needs { std.sys.Process, std.sys.Env } { let m = run(["uname", "-m"]).out.trim(); m == "aarch64" || m == "arm64" }
+
+/// Runs a program that talks to the person itself.
+pub fn show(args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Env } {
+    let c = command(args, "", [])
+    c.stdout = .Inherit
+    c.stderr = .Inherit
+    run_command(c).ok
+}
+
+pub fn or_stop(r: Ran) -> Ran fails { Stop } { if r.ok { Ran { ok: true, out: r.out.clone(), err: r.err.clone() } } else { fail Stop { words: r.words() } } }
+
+pub fn has(list: Vec<str>, item: str) -> bool { list.any { x => x == item } }

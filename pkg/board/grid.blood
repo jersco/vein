@@ -1,0 +1,527 @@
+/// Cards in a grid that a person puts in their own order. Hold one until it lifts, drag it, let go. The others make room
+/// on springs and your app hears only what was decided. The finger costs no `draw`: the painter follows it, and `draw`
+/// runs when it comes near another place.
+namespace board
+
+/// One card of a `grid`.
+pub struct Card {
+    /// Stays the same wherever the card goes.
+    pub id: u64
+    /// Takes two columns where the others take one: the whole width of a phone. A wide window shows as many columns
+    /// of `theme.size.card_min` points as fit, so two wide cards can stand side by side there.
+    pub wide: bool = false
+    /// Its name for VoiceOver, as in "Move up Protein".
+    pub label: str = ""
+    /// While the page is arranged, the card shows a key at its foot that asks for its other size. Such a card is then at
+    /// least 76 points tall, so that each of its two keys has a finger's room.
+    pub resizes: bool = false
+}
+
+pub struct Grid {
+    pub cards: Vec<board.Card>
+    /// Every card shows its marks and a key that takes it away, and what is on the cards takes no touch.
+    pub arranging: bool = false
+    /// Your body draws the whole card, its ground and its padding, `at.w` wide and as tall as it likes. Round it as
+    /// `theme.shape.card` does: the shadow and the edge of a lifted card follow that. For photos and coloured cards.
+    pub bare: bool = false
+}
+
+/// What the person did. Places are places in `Grid.cards`.
+@derive(Copy)
+pub enum Event {
+    /// `vein.move_item(mut s.cards, from, to)`. `from` and `to` are the same when a card was touched and left.
+    Move(u64, u64)
+    Remove(u64)
+    /// The corner key of a card that `resizes`. Give it its other size: `wide`, or what is on it. The card grows or
+    /// shrinks on a spring while the others make room.
+    Resize(u64)
+}
+
+/// The card being drawn: `w` points wide inside its padding, or the whole card's width in a `bare` grid.
+pub struct CardAt {
+    pub id: u64
+    pub w: f32
+    pub wide: bool
+    pub lifted: bool
+}
+
+/// A card's place in the grid.
+@derive(Copy)
+struct Spot { x: f32, y: f32, w: f32, h: f32 }
+
+struct Laid { at: Vec<Spot>, tall: f32 }
+
+/// The cards of `order` in rows of `cols` columns. A row is as tall as its tallest, and with `stretch` the last card
+/// of a short row takes what is left of it.
+priv fn pack(order: Vec<u64>, spans: Vec<u64>, tall: Vec<f32>, cols: u64, cw: f32, gap: f32, stretch: bool) -> Laid {
+    let at: Vec<Spot> = [Spot { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } for _ in 0..spans.len()]
+    let y: f32 = 0.0
+    let i = 0u64
+    let n = order.len()
+    while i < n {
+        let used = 0u64
+        let end = i
+        let h: f32 = 0.0
+        while end < n && used + spans[order[end]] <= cols {
+            used += spans[order[end]]
+            h = std.num.max<f32>(h, tall[order[end]])
+            end += 1
+        }
+        let col = 0u64
+        for k in i..end {
+            let c = order[k]
+            let span = if stretch && k + 1 == end { cols - col } else { spans[c] }
+            at[c] = Spot { x: col.to_f32() * (cw + gap), y, w: span.to_f32() * cw + (span - 1).to_f32() * gap, h }
+            col += span
+        }
+        y += h + gap
+        i = end
+    }
+    Laid { at, tall: std.num.max<f32>(y - gap, 0.0) }
+}
+
+/// The cards' places when `held` is put at place `k` among the others.
+priv fn with_at(n: u64, held: u64, k: u64) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..n {
+        if i == held { continue }
+        if order.len() == k { order.push(held) }
+        order.push(i)
+    }
+    if order.len() < n { order.push(held) }
+    order
+}
+
+/// A new place takes over once the card is this much nearer to it than to the one it has.
+priv const STEADY: f32 = 10.0
+/// Two keys, a finger's room each, one over the other. A shorter card lets them reach into the gap above and below.
+priv const TWO_KEYS: f32 = 88.0
+
+/// What the grid tells each card about the drag.
+@derive(Copy)
+struct Drag {
+    held: ui.Slide
+    at: ui.Slide
+    hx: ui.Slide
+    hy: ui.Slide
+    /// Where `hx` and `hy` were when the card was lifted.
+    ox: ui.Slide
+    oy: ui.Slide
+    sy: ui.Slide
+    top: ui.Slide
+    /// How far the page has scrolled, and how far while this card has been held.
+    scrolled: f32
+    carried: f32
+    /// How far the finger may move before another place is nearer.
+    room: f32
+    /// What of the screen a held card moves in without the page scrolling, but for a band at its head and foot.
+    page: ui.Rect
+}
+
+/// Cards in columns that a person can put in their own order and take away. Heights come from what is on the cards.
+/// Holding a card lifts it, also when not `arranging`; a card with a `context_menu` of its own keeps its menu then.
+/// Your app keeps the order, `grid.cards`, and whether it is being arranged.
+///
+/// ```blood
+/// board.grid(mut v, e, "home", board.Grid { cards: s.cards(), arranging: s.arranging }, { x => .Cards(x) }) { mut v, at =>
+///     vein.text(mut v, e, "name", s.name(at.id), .Headline, .Primary)
+/// }
+/// ```
+@inline
+pub fn grid<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, move grid: Grid, send: |Event| -> Msg, body: |mut ui.View<Msg>, CardAt| -> ()) {
+    v.stack(key, ui.Box { h: .Hug }) { mut v =>
+        let n = grid.cards.len()
+        let gap = e.theme.size.card_gap
+        let pad = if grid.bare { 0.0 } else { e.theme.space.group }
+        let wide = v.room(ui.Size { w: v.width() - e.margin(v.width()) * 2.0, h: 0.0 }).w
+        let cols = std.num.max<u64>(((wide + gap) / (e.pt(e.theme.size.card_min) + gap)).to_u64(), 2)
+        let cw = (wide - (cols - 1).to_f32() * gap) / cols.to_f32()
+        let held = v.slide("held", -1.0)
+        let at = v.slide("at", 0.0)
+        let hx = v.slide("hx", 0.0)
+        let hy = v.slide("hy", 0.0)
+        let ox = v.slide("ox", 0.0)
+        let oy = v.slide("oy", 0.0)
+        let sy = v.slide("sy", 0.0)
+        let top = v.slide("top", 0.0)
+        let up: Option<u64> = if held.x >= 0.0 && held.x.to_u64() < n { .Some(held.x.to_u64()) } else { .None }
+        let looks = grid.arranging || up is .Some(_)
+        let spans: Vec<u64> = [if c.wide { std.num.min<u64>(2, cols) } else { 1u64 } for c in grid.cards]
+        let guess = e.pt(96.0)
+        let tall: Vec<f32> = []
+        let unknown = false
+        for c in grid.cards {
+            // Measured a level inside: a stack holds its own child to its height, and the card's comes from this.
+            let h = v.room_at(v.scope_id().index(c.id).child("face").child("content").child("own"), ui.Size { w: 0.0, h: -1.0 }).h
+            if h < 0.0 { unknown = true }
+            let whole = if h < 0.0 { guess } else { h + pad * 2.0 }
+            tall.push(if c.resizes && grid.arranging { std.num.max<f32>(whole, TWO_KEYS - gap) } else { whole })
+        }
+        let rest = pack(order_of(n), spans.clone(), tall.clone(), cols, cw, gap, !looks)
+        // The card in the hand: how far the page has gone under it, where that puts it, and which place is nearest.
+        // There is no edge to scroll from at the very top of a page.
+        // Below the top bar, or out of reach above the screen.
+        // The page is followed only while a card is in the hand: without one, its scrolling draws no grid again.
+        let holding = up is .Some(_)
+        let head = if v.autoscroll(0.0, holding) > 0.5 { e.look.safe.top + 44.0 } else { -v.height() * 2.0 }
+        let page = ui.Rect { x: 0.0, y: head, w: 0.0, h: v.height() - e.look.safe.bottom - head }
+        let speed = if up is .Some(_) { vein.edge_speed(sy.x, page) } else { 0.0 }
+        let scrolled = v.autoscroll(speed, holding)
+        let carried = if up is .Some(_) { scrolled - top.x } else { 0.0 }
+        let place = at.x.to_u64()
+        let room: f32 = 0.0
+        let now = if up is .Some(h) {
+            // How far the finger has taken it from its own place, so that a lift alone moves nothing.
+            let own = rest.at[h]
+            let cx = own.x + own.w * 0.5 + v.slide_now(hx).x - ox.x
+            let cy = own.y + own.h * 0.5 + v.slide_now(hy).x - oy.x + carried
+            let best = place
+            let best_d: f32 = 1.0e9
+            let other_d: f32 = 1.0e9
+            let cur_d: f32 = 1.0e9
+            for k in 0..n {
+                let s = pack(with_at(n, h, k), spans.clone(), tall.clone(), cols, cw, gap, false).at[h]
+                let (dx, dy) = (s.x + s.w * 0.5 - cx, s.y + s.h * 0.5 - cy)
+                let d = std.f32.sqrt(dx * dx + dy * dy)
+                if k == place { cur_d = d } else if d < other_d { other_d = d }
+                if d < best_d { best_d = d; best = k }
+            }
+            if best != place && best_d + STEADY < cur_d {
+                other_d = std.num.min<f32>(cur_d, other_d)
+                cur_d = best_d
+                place = best
+                v.slide_set(at, place.to_f32())
+                v.feel(.Tick)
+            }
+            // A square inside the circle the finger may move in before the answer can change.
+            room = std.num.max<f32>(other_d + STEADY - cur_d, 0.0) * 0.5 * 0.7
+            pack(with_at(n, h, place), spans.clone(), tall.clone(), cols, cw, gap, false)
+        } else {
+            Laid { at: rest.at.clone(), tall: rest.tall }
+        }
+        let drag = Drag { held, at, hx, hy, ox, oy, sy, top, scrolled, carried, room, page }
+        // The page does not jump while a card is up.
+        let high = v.spring("tall", std.num.max<f32>(now.tall, if up is .Some(_) { rest.tall } else { 0.0 }), ui.motion.SETTLE)
+        v.spacer("room", .Fill, .Fixed(high))
+        // The first draws only measure: nothing travels from a guess to its place.
+        let settled = v.slide("settled", 0.0)
+        if unknown { v.keep_drawing() }
+        if !unknown && settled.x < 1.0 { v.slide_set(settled, 1.0) }
+        let snap = settled.x < 1.0
+        // A bare card is as tall as it draws itself, whatever else stands in its row.
+        let landing: Option<Spot> = if up is .Some(h) { let s = now.at[h]; .Some(Spot { x: s.x, y: s.y, w: s.w, h: if grid.bare { tall[h] } else { s.h } }) } else { .None }
+        card_landing(mut v, e, landing, wide, high)
+        // The held card passes over the others, so it is drawn last.
+        for pass in 0..2u64 {
+            for i in 0..n {
+                let mine = up is .Some(h) && h == i
+                if mine != (pass == 1) { continue }
+                let card = grid.cards[i].clone()
+                let spot = now.at[i]
+                let width = v.spring("w.${card.id}", spot.w, ui.motion.SETTLE)
+                let w = if snap { spot.w } else { width }
+                let goal = if grid.bare { tall[i] } else { spot.h }
+                let height = v.spring("h.${card.id}", goal, ui.motion.SETTLE)
+                let h = if snap { goal } else { height }
+                let cell = v.open_stack_ix(card.id, ui.Box { w: .Fixed(w), h: .Fixed(h) })
+                let sizing = std.f32.abs(w - spot.w) > 0.5 || std.f32.abs(h - goal) > 0.5
+                if card.resizes && !snap { card_lands(mut v, spans[i].to_f32(), tall[i], grid.arranging, sizing) }
+                let x = v.live("x", spot.x, ui.motion.SETTLE)
+                let y = v.live("y", spot.y, ui.motion.SETTLE)
+                if snap { v.slide_set(x, spot.x); v.slide_set(y, spot.y) }
+                let left = false
+                // All that this card can say, in the order it is used below.
+                let events: Vec<Event> = []
+                if v.pan(.Hold, .Some(drag.hx), .Some(drag.hy)) is .Some(ev) {
+                    if ev.kind is .Start {
+                        // A card that stood stretched keeps the finger on itself as it takes its own width.
+                        let own = pack(order_of(n), spans.clone(), tall.clone(), cols, cw, gap, false).at[i]
+                        let from = v.slide_now(x).x
+                        let held_x = if own.w < spot.w && ev.rect.w > 0.0 { from + (ev.x - ev.dx - ev.rect.x) * (1.0 - own.w / spot.w) } else { from }
+                        v.slide_set(drag.held, i.to_f32())
+                        v.slide_set(drag.at, i.to_f32())
+                        v.slide_hold(drag.hx, held_x, 0.0)
+                        v.slide_hold(drag.hy, v.slide_now(y).x, 0.0)
+                        v.slide_set(drag.ox, held_x)
+                        v.slide_set(drag.oy, v.slide_now(y).x)
+                        v.slide_set(drag.sy, ev.y)
+                        v.slide_set(drag.top, drag.scrolled)
+                        v.feel(.Knock)
+                        v.keep_drawing()
+                    } else if ev.kind is .Move {
+                        v.slide_set(drag.sy, ev.y)
+                        // Nothing more to say until another place is nearer, or the finger reaches an edge.
+                        let s = drag.room
+                        // Not where the page would scroll: there every move changes how fast.
+                        if s > 0.5 && vein.edge_speed(ev.y - s, drag.page) == 0.0 && vein.edge_speed(ev.y + s, drag.page) == 0.0 { v.quiet_within(ui.Rect { x: ev.x - s, y: ev.y - s, w: s * 2.0, h: s * 2.0 }) }
+                    } else {
+                        left = true
+                        let to = v.slide_now(drag.at).x.to_u64()
+                        v.slide_set(drag.held, -1.0)
+                        // It goes to its place from where it was let go.
+                        v.slide_set(x, v.slide_now(drag.hx).x)
+                        v.slide_set(y, v.slide_now(drag.hy).x + drag.carried)
+                        if ev.kind is .End && to != i { events.push(.Move(i, to)) }
+                        v.keep_drawing()
+                    }
+                }
+                let dropped = events.len()
+                let takes = grid.arranging && !mine
+                if grid.arranging { events.push(.Move(i, i)) }
+                if takes { events.push(.Remove(i)) }
+                if takes && card.resizes { events.push(.Resize(i)) }
+                if i > 0 { events.push(.Move(i, i - 1)) }
+                if i + 1 < n { events.push(.Move(i, i + 1)) }
+                let msgs: Vec<Option<Msg>> = [.Some(send(x)) for x in events]
+                let next = 0u64
+                if dropped > 0 { if std.mem.take(mut msgs[next]) is .Some(m) { v.answer(move m) }; next += 1 }
+                if mine && !left {
+                    v.follow(drag.hx, ACROSS)
+                    v.follow(drag.hy, DOWN)
+                    v.shift(0.0, drag.carried)
+                } else {
+                    v.follow(x, ACROSS)
+                    v.follow(y, DOWN)
+                }
+                let lift = v.spring("up", if mine && !left { 1.0 } else { 0.0 }, e.theme.motion.lift)
+                if lift > 0.01 { v.zoom(1.0 + 0.045 * lift) }
+                let (cid, label, broad) = (card.id, card.label.clone(), card.wide)
+                let raised = v.style(ui.Style { overlay: lift > 0.01, pad: ui.Insets.zero() })
+                let face = v.open_stack("face", ui.Box { h: .Fill, style: raised })
+                // A bare card brings its own ground; the plate is there for its shadow.
+                if !grid.bare || lift > 0.01 { card_plate(mut v, e, lift) }
+                // The marks come and go with what is on the card: while the page is arranged, it steps back.
+                let marked = v.live("marked", if looks && !mine { 1.0 } else { 0.0 }, ui.motion.SETTLE, 0.0)
+                v.draw_when_there(marked)
+                if (looks && !mine) || marked.x > 0.001 { card_marks(mut v, e, marked, w, h) }
+                // While the card grows or shrinks, what is on it does not stick out of it.
+                let held_in = if sizing { e.outlined(ui.Style { clip_children: true, pad: ui.Insets.all(pad) }, e.theme.shape.card) } else { ui.Style { pad: ui.Insets.all(pad) } }
+                let inside = v.open_col("content", ui.Box { h: .Hug, style: v.style(held_in) })
+                let own = v.open_col("own", ui.Box { h: .Hug })
+                body(mut v, CardAt { id: cid, w: std.num.max<f32>(w - pad * 2.0, 0.0), wide: broad, lifted: mine })
+                v.end(own)
+                v.end(inside)
+                card_veil(mut v, e, grid.arranging && !mine, grid.bare)
+                // Over a bare card, which would hide the plate's edge.
+                if grid.bare && lift > 0.01 { card_edge(mut v, e, lift) }
+                if grid.arranging {
+                    let name = if label == "" { e.fill("Card {n}", [("n", "${i + 1}")]) } else { label.clone() }
+                    // Over what is on the card, so that it takes no touch.
+                    if std.mem.take(mut msgs[next]) is .Some(m) { v.button_box("block", name, .Fill, .Fill, v.style(e.unseen()), move m) }
+                    next += 1
+                }
+                // How far each of two keys reaches past a card that is shorter than both.
+                let lean = if card.resizes { std.num.max<f32>(TWO_KEYS - h, 0.0) * 0.5 } else { 0.0 }
+                if takes {
+                    if std.mem.take(mut msgs[next]) is .Some(m) { card_key(mut v, e, "remove", w, 0.0 - lean, if label == "" { e.say("Remove") } else { e.fill("Remove {name}", [("name", label.clone())]) }, grid.bare, move m) }
+                    next += 1
+                }
+                if takes && card.resizes {
+                    if std.mem.take(mut msgs[next]) is .Some(m) { card_key(mut v, e, "resize", w, h - 44.0 + lean, if label == "" { e.say("Resize") } else { e.fill("Resize {name}", [("name", label.clone())]) }, grid.bare, move m) }
+                    next += 1
+                }
+                v.end(face)
+                // What VoiceOver can do in place of dragging. The place it would go to is said with it.
+                let up: Option<Msg> = if i > 0 { next += 1; std.mem.take(mut msgs[next - 1]) } else { .None }
+                let down: Option<Msg> = if i + 1 < n { std.mem.take(mut msgs[next]) } else { .None }
+                vein.move_buttons(mut v, e, label, i, n, move up, move down)
+                v.end(cell)
+            }
+        }
+    }
+}
+
+priv fn order_of(n: u64) -> Vec<u64> { [i for i in 0..n] }
+
+/// As many points across, or down, as the number says.
+priv const ACROSS: [ui.Stop; 2] = [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: 1.0 }]
+priv const DOWN: [ui.Stop; 2] = [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, y: 1.0 }]
+
+/// What a card lies on. Lifted, it throws a shadow and takes an edge in the tint.
+priv fn card_plate<Msg>(mut v: ui.View<Msg>, e: vein.Env, lift: f32) {
+    let l = ui.clamp01(lift)
+    let base = e.card(v)
+    let bg = if e.look.dark && l > 0.0 { ui.Color.mix_srgb(base, e.color(.Primary), 0.06 * l) } else { base }
+    let s = e.outlined(ui.Style { bg: .Some(bg), pad: ui.Insets.zero() }, e.theme.shape.card)
+    let shadow = e.theme.shadows.float
+    let st = if l > 0.01 {
+        ui.Style { border_w: 2.0 * l, border: .Some(e.accent()), shadow_blur: shadow.blur, shadow_dy: shadow.dy, shadow_alpha: shadow.alpha * l, ..s }
+    } else { s }
+    v.rect("plate", ui.Box { h: .Fill, style: v.style(st) })
+}
+
+/// One tick when a card that changed size has got there. `tall` is what it measures, which moves on its own when
+/// data comes in, so it counts only while the page is arranged and the card takes no touch.
+priv fn card_lands<Msg>(mut v: ui.View<Msg>, span: f32, tall: f32, arranging: bool, sizing: bool) {
+    let was = v.slide("span", span)
+    let stood = v.slide("stood", tall)
+    let due = v.slide("due", 0.0)
+    if was.x != span || (arranging && std.f32.abs(stood.x - tall) > 0.5) {
+        v.slide_set(due, 1.0)
+    } else if due.x > 0.0 && !sizing {
+        v.feel(.Tick)
+        v.slide_set(due, 0.0)
+    }
+    v.slide_set(was, span)
+    v.slide_set(stood, tall)
+}
+
+/// The edge in the tint of a lifted bare card.
+priv fn card_edge<Msg>(mut v: ui.View<Msg>, e: vein.Env, lift: f32) {
+    let s = e.outlined(ui.Style { pad: ui.Insets.zero() }, e.theme.shape.card)
+    v.stack("edge", ui.Box { h: .Fill }) { mut v =>
+        v.rect("line", ui.Box { h: .Fill, style: v.style(ui.Style { border_w: 2.0 * ui.clamp01(lift), border: .Some(e.accent()), ..s }) })
+        v.decorative()
+    }
+}
+
+/// Corner `k` of the four round a card `w` by `h`, `off` out from it: whether it is at the right and at the foot, where
+/// its marks meet, and where the arm across and the arm down, each `long`, begin.
+priv fn corner_of(k: u64, w: f32, h: f32, off: f32, long: f32) -> (bool, bool, f32, f32, f32, f32) {
+    let (right, low) = (k % 2 == 1, k >= 2)
+    let (x, y) = (if right { w + off } else { 0.0 - off }, if low { h + off } else { 0.0 - off })
+    (right, low, x, y, if right { x - long } else { x }, if low { y - long } else { y })
+}
+
+/// The four corner marks of a card being arranged, half the gap between cards away from it, so that neighbours share
+/// theirs.
+priv fn card_marks<Msg>(mut v: ui.View<Msg>, e: vein.Env, shown: ui.Slide, w: f32, h: f32) {
+    let off = e.theme.size.card_gap * 0.5
+    let long = e.theme.size.card_mark
+    let thick = e.theme.size.card_mark_w
+    let st = v.style(ui.Style { bg: .Some(e.color(.Tertiary)), pad: ui.Insets.zero() })
+    v.stack("marks", ui.Box { w: .Fixed(0.0), h: .Fixed(0.0) }) { mut v =>
+        v.follow(shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+        for corner in 0..4u64 {
+            let (_, _, x, y, ax, ay) = corner_of(corner, w, h, off, long)
+            v.col_ix(corner * 2, ui.Box { w: .Fixed(long), h: .Fixed(thick) }) { mut v =>
+                v.shift(ax, y - thick * 0.5)
+                v.rect("a", ui.Box { h: .Fill, style: st })
+            }
+            v.col_ix(corner * 2 + 1, ui.Box { w: .Fixed(thick), h: .Fixed(long) }) { mut v =>
+                v.shift(x - thick * 0.5, ay)
+                v.rect("b", ui.Box { h: .Fill, style: st })
+            }
+        }
+        v.decorative()
+    }
+}
+
+/// Where the card in the hand would land: a faint wash, and the four lines of that place run through the whole page.
+/// They glide to a new place on a spring, and shorten onto its corners, becoming marks, when the card is let go.
+priv fn card_landing<Msg>(mut v: ui.View<Msg>, e: vein.Env, to: Option<Spot>, wide: f32, high: f32) {
+    let lx = v.slide("lx", 0.0)
+    let ly = v.slide("ly", 0.0)
+    let lw = v.slide("lw", 0.0)
+    let lh = v.slide("lh", 0.0)
+    if to is .Some(s) {
+        v.slide_set(lx, s.x)
+        v.slide_set(ly, s.y)
+        v.slide_set(lw, s.w)
+        v.slide_set(lh, s.h)
+    }
+    let reach = v.live("reach", if to is .Some(_) { 1.0 } else { 0.0 }, ui.motion.SETTLE, 0.0)
+    if to is .None && reach.x < 0.005 { return }
+    v.draw_when_there(reach)
+    let spot = if to is .Some(s) { s } else { Spot { x: lx.x, y: ly.x, w: lw.x, h: lh.x } }
+    let off = e.theme.size.card_gap * 0.5
+    let long = e.theme.size.card_mark
+    let thick = e.theme.size.card_mark_w
+    let fine = std.num.min<f32>(thick, 0.66)
+    let ink = e.color(.Tertiary)
+    // As far as the window goes each way, so that the lines are seen to shorten all the way back.
+    let (fx, fy) = (v.width(), v.height())
+    let lit = e.accent()
+    let st = v.style(ui.Style { bg: .Some(ink), pad: ui.Insets.zero() })
+    let wash = v.style(ui.Style { bg: .Some(lit.with_alpha(0.07)), corners: e.corners(e.theme.shape.card), radius: e.theme.shape.card, pad: ui.Insets.zero() })
+    v.stack("landing", ui.Box { w: .Fixed(spot.w), h: .Fixed(spot.h) }) { mut v =>
+        let x = v.live("x", spot.x, ui.motion.SETTLE)
+        let y = v.live("y", spot.y, ui.motion.SETTLE)
+        v.follow(x, ACROSS)
+        v.follow(y, DOWN)
+        if to is .Some(_) { v.rect("wash", ui.Box { h: .Fill, style: wash }) }
+        let (w, h) = (spot.w, spot.h)
+        let (cx, cy) = (w * 0.5, h * 0.5)
+        for corner in 0..4u64 {
+            let (right, low, px, py, ax, ay) = corner_of(corner, w, h, off, long)
+            // The arm along the card's width, out to the page's edge one way and to the middle of the card the other.
+            // An arm is its box, painted: what grows of a box is its own paint, not what is in it.
+            v.col_ix(corner * 2, ui.Box { w: .Fixed(long), h: .Fixed(thick), style: st }) { mut v =>
+                v.shift(ax, py - thick * 0.5)
+                v.follow(reach, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: (if right { cx } else { px - fx }) - ax, wider: (if right { px + fx - cx } else { cx - px + fx }) - long, taller: fine - thick, fill: .Some(lit) }], 0.0, 0.0)
+            }
+            v.col_ix(corner * 2 + 1, ui.Box { w: .Fixed(thick), h: .Fixed(long), style: st }) { mut v =>
+                v.shift(px - thick * 0.5, ay)
+                v.follow(reach, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, y: (if low { cy } else { py - fy }) - ay, taller: (if low { py + fy - cy } else { cy - py + fy }) - long, wider: fine - thick, fill: .Some(lit) }], 0.0, 0.0)
+            }
+        }
+        v.decorative()
+    }
+}
+
+/// While the page is arranged, what is in a card steps back, and comes forward again in the hand. A wash of what the
+/// card lies on does it, so that whatever the card draws fades as one thing.
+priv fn card_veil<Msg>(mut v: ui.View<Msg>, e: vein.Env, on: bool, bare: bool) {
+    let faded = v.live("faded", if on { 1.0 } else { 0.0 }, ui.motion.SETTLE, 0.0)
+    v.draw_when_there(faded)
+    if !on && faded.x <= 0.001 { return }
+    // A card with a plate keeps the plate's line.
+    let inset = if bare { 0.0 } else { e.theme.shape.outline }
+    let r = std.num.max<f32>(e.theme.shape.card - inset, 0.0)
+    let under = if bare { e.lifted(v, e.of(e.theme.colors.background)) } else { e.card(v) }
+    let st = v.style(ui.Style { bg: .Some(under), corners: e.corners(r), radius: r, pad: ui.Insets.zero() })
+    v.col("veil", ui.Box { h: .Fill, pad: ui.Insets.all(inset) }) { mut v =>
+        v.follow(faded, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0, opacity: 1.0 - e.theme.state.disabled }])
+        v.rect("wash", ui.Box { h: .Fill, style: st })
+        v.decorative()
+    }
+}
+
+/// A key at the right of a card, `y` down it: small, with tight corners, and a finger's room around it. "remove" takes
+/// the card away, "resize" asks for its other size. On a bare card, which may be a photograph or a color, it is
+/// raised off it like a toolbar's keys.
+priv fn card_key<Msg>(mut v: ui.View<Msg>, e: vein.Env, which: str, w: f32, y: f32, words: str, bare: bool, move msg: Msg) {
+    let key = e.pt(22.0)
+    v.stack(which, ui.Box.fixed(44.0, 44.0)) { mut v =>
+        v.shift(w - 44.0, y)
+        v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.stack("key", ui.Box.fixed(key, key)) { mut v =>
+                let r = e.theme.shape.badge
+                let under = e.theme.shadows.button
+                let st = if !bare {
+                    e.outlined(ui.Style { bg: .Some(e.of(e.theme.colors.plate)), pad: ui.Insets.zero() }, r)
+                } else {
+                    e.keyed(ui.Style { bg: .Some(e.lifted(v, e.of(e.theme.colors.fill))), shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha, pad: ui.Insets.zero() }, r, key)
+                }
+                v.rect("face", ui.Box { h: .Fill, style: v.style(st) })
+                if which == "resize" {
+                    resize_mark(mut v, e, key)
+                } else {
+                    v.col("sign", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.system_symbol("s", "minus", key * 0.8, key * 0.6, ui.FACE_BOLD, .Color { color: e.color(.Primary) })
+                        v.decorative()
+                    }
+                }
+            }
+        }
+        v.button_box("go", words, .Fill, .Fill, v.style(e.unseen()), move msg)
+    }
+}
+
+/// Two opposite corners, the marks of a frame that can be another size.
+priv fn resize_mark<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: f32) {
+    let (side, thick) = (key * 0.46, e.theme.size.card_mark_w)
+    let arm = side * 0.55
+    let from = (key - side) * 0.5
+    let st = v.style(ui.Style { bg: .Some(e.color(.Primary)), pad: ui.Insets.zero() })
+    // Across and down from the top left, then from the bottom right.
+    let arms: [(f32, f32, f32, f32); 4] = [(0.0, 0.0, arm, thick), (0.0, 0.0, thick, arm), (side - arm, side - thick, arm, thick), (side - thick, side - arm, thick, arm)]
+    for i in 0..4u64 {
+        let (x, y, w, h) = arms[i]
+        v.col_ix(i, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+            v.shift(from + x, from + y)
+            v.rect("a", ui.Box { h: .Fill, style: st })
+            v.decorative()
+        }
+    }
+}

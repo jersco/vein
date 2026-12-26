@@ -1,0 +1,110 @@
+/// Where the phone is, and what addresses places have.
+namespace location
+
+/// Degrees, meters, meters per second and seconds since 1970. `speed` and `course` are negative when unknown.
+@derive(Copy, native.Data)
+pub struct Place { pub lat: f64, pub lon: f64, pub accuracy: f64, pub altitude: f64, pub speed: f64, pub course: f64, pub time: f64 }
+
+/// How exact a fix should be, under Expo's names. The more exact, the longer the first fix and the more battery: from
+/// `.High` on a phone turns its satellite receiver on. The person may let an app know only roughly, whatever it asks.
+@derive(Copy, Eq, native.Data)
+pub enum Accuracy {
+    /// Within about three kilometers, from cell towers. Costs next to nothing.
+    Lowest
+    /// Within about a kilometer.
+    Low
+    /// Within about a hundred meters, from Wi-Fi and cell towers. Enough for what is nearby.
+    Balanced
+    /// Within about ten meters, by satellite.
+    High
+    /// As exact as the phone can tell.
+    Highest
+    /// As exact as it can be, with the phone's motion sensors too on an iPhone. For turn-by-turn directions, and best
+    /// while the phone charges.
+    BestForNavigation
+}
+
+/// What stands at a place, as far as the map knows. Any part may be "". `area` is the state, province or county.
+@derive(native.Data)
+pub struct Address { pub name: str = "", pub street: str = "", pub city: str = "", pub area: str = "", pub postcode: str = "", pub country: str = "", pub country_code: str = "" }
+
+/// A place found by words.
+@derive(native.Data)
+pub struct Spot { pub lat: f64, pub lon: f64, pub address: Address }
+
+@derive(native.Events)
+pub enum Event {
+    At(Place)
+    /// From `access` and `ask`. `.Partly` is a rough place only, which the person may choose.
+    Access(native.Access)
+    /// The address that `address_of` asked for.
+    Named(Address)
+    /// The places `find` knows by those words, the likeliest first. Empty where it knows none.
+    Found(Vec<Spot>)
+    /// Where the top of the phone points, in degrees clockwise from north. See `compass`.
+    Heading(f64)
+    /// Whether this device knows where it is: `.TurnedOff` where the phone's location is switched off.
+    Here(native.Here)
+    Failed(native.Error)
+}
+
+@derive(native.Calls)
+pub enum Call {
+    /// Answered with `Access`.
+    Access
+    /// Answered with `Access`.
+    Ask
+    /// One answer. Asks for permission the first time.
+    Once { accuracy: Accuracy }
+    /// Sends `At` whenever the phone moved about `meters`, until `unwatch`.
+    @native.Calls(stays: true)
+    Watch { meters: f64, accuracy: Accuracy }
+    /// Answered with `At`, with the place the phone remembers.
+    Last
+    /// Sends `Heading`, until `unwatch`.
+    @native.Calls(stays: true)
+    Compass
+    AddressOf { lat: f64, lon: f64 }
+    Find { words: str }
+    /// Answered with `Here`.
+    Here
+}
+
+/// Asks whether this device knows where it is, answered with `Here`.
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Here) }
+/// Whether the app may know where the phone is, without asking the person. Answered with `Access`.
+pub fn access<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Access) }
+/// Asks for permission where the system still asks, and answers `Access` either way. `once` and `watch` ask by
+/// themselves: call this to ask at a moment of your own choosing.
+pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Ask) }
+/// One answer, as exact as `accuracy` says. Asks for permission the first time.
+pub fn once<Msg>(mut c: ui.Cmds<Msg>, accuracy: Accuracy = .Balanced) -> u64 { native.send(mut c, Call.Once { accuracy }) }
+/// Sends `At` whenever the phone moved about `meters`, until `unwatch`.
+pub fn watch<Msg>(mut c: ui.Cmds<Msg>, meters: f64, accuracy: Accuracy = .Balanced) -> u64 { native.send(mut c, Call.Watch { meters, accuracy }) }
+/// Where the phone last knew it was, at once and without turning anything on: for a first screen. Its `time` and
+/// `accuracy` say how much to trust it. Fails with "missing" where the phone remembers no place, and then `once` asks.
+/// Asks for permission the first time.
+pub fn last<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Last) }
+/// Sends `Heading`, until `unwatch`. From true north on a phone whose app may already know where it is (`ask` first);
+/// from magnetic north otherwise, and in a browser. The heading is that of the top of the screen, so it follows the app
+/// as it turns.
+pub fn compass<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Compass) }
+/// The address at a place, answered with `Named`. It asks the maps of Apple or Google, so it needs a connection, and no
+/// permission.
+pub fn address_of<Msg>(mut c: ui.Cmds<Msg>, lat: f64, lon: f64) -> u64 { native.send(mut c, Call.AddressOf { lat, lon }) }
+/// Where an address or a place's name is, answered with `Found`. The same maps, so the same needs.
+pub fn find<Msg>(mut c: ui.Cmds<Msg>, words: str) -> u64 { native.send(mut c, Call.Find { words: words.clone() }) }
+
+/// Meters between two places, along the ground.
+pub fn Place.distance(a: Place, b: Place) -> f64 {
+    let rad = 0.017453292519943295
+    let x = std.f64.sin((b.lat - a.lat) * rad / 2.0)
+    let y = std.f64.sin((b.lon - a.lon) * rad / 2.0)
+    let h = x * x + std.f64.cos(a.lat * rad) * std.f64.cos(b.lat * rad) * y * y
+    2.0 * 6371008.8 * std.f64.asin(std.f64.sqrt(h))
+}
+
+/// Ends a `watch` or a `compass`.
+pub fn unwatch<Msg>(mut c: ui.Cmds<Msg>, id: u64) { native.stop(mut c, id) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

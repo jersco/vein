@@ -1,0 +1,64 @@
+namespace posthog
+
+priv fn client() -> posthog.Client { posthog.Client { key: "phc_test", host: .Own("http://127.0.0.1:9/") } }
+
+priv fn took(mut c: posthog.Client, e: posthog.Event) -> ui.Cmds<bool> {
+    let cmds = ui.Cmds<bool>.new()
+    c.take(mut cmds, e)
+    cmds
+}
+
+test "a moment reads as PostHog takes it, and a session's id begins with it" {
+    assert iso(0u64) == "1970-01-01T00:00:00.000Z"
+    assert iso(1798194600123u64) == "2026-12-25T10:30:00.123Z"
+    let a = uuid7(1798194600123u64, "one")
+    assert a.len() == 36u64 && a.starts_with("01a2") && a == uuid7(1798194600123u64, "one") && a != uuid7(1798194600123u64, "two")
+}
+
+/// A client the phone has answered, without an app around it.
+priv fn ready() -> posthog.Client {
+    let c = client()
+    let _ = took(mut c, .Ready)
+    c
+}
+
+test "a batch given again is sent the same, so that PostHog counts it once" {
+    let c = ready()
+    let own = report.Entry { name: "own", number: 7u64, at: 1798194600000u64, version: "1.0" }
+    let first = took(mut c, .Batch([own.clone()]))
+    let _ = took(mut c, .Sent(503i64))
+    let again = took(mut c, .Batch([own.clone()]))
+    assert first.calls.len() == 1u64 && again.calls.len() == 1u64 && first.calls[0].name == "http.send"
+    assert first.calls[0].args == again.calls[0].args
+    // And while it is on the way it is not sent a second time.
+    assert took(mut c, .Batch([own])).calls.len() == 0u64
+}
+
+test "a batch too large for the server goes in halves" {
+    let c = ready()
+    let all: Vec<report.Entry> = []
+    for i in 0u64..4u64 { all.push(report.Entry { name: "n$i", number: i + 1u64, at: 1798194600000u64 + i }) }
+    let whole = took(mut c, .Batch(all))
+    assert whole.calls.len() == 1u64
+    let half = took(mut c, .Sent(413i64))
+    assert half.calls.len() == 1u64 && half.calls[0].name == "http.send" && half.calls[0].args.len() < whole.calls[0].args.len()
+    let rest = took(mut c, .Sent(200i64))
+    let names: Vec<str> = []
+    for i in 0u64..rest.calls.len() { names.push(rest.calls[i].name.clone()) }
+    assert std.text.join(names, " ").starts_with("report.sent ") && std.text.join(names, " ").contains("http.send")
+}
+
+test "signing out forgets the person also while they have said no" {
+    let c = ready()
+    let _ = took(mut c, .Flags { status: 200, body: [] })
+    let cmds = ui.Cmds<bool>.new()
+    c.identify(mut cmds, "user-7")
+    c.opt_out(mut cmds)
+    c.reset(mut cmds)
+    assert c.distinct_id() != "user-7" && c.opted_out()
+}
+
+test "what was kept by an earlier version of the package is still read" {
+    let old = try { std.json.decode<posthog.Kept>("{\"anonymous\":\"a\",\"distinct\":\"user-7\",\"identified\":true}")? } catch { _ => posthog.Kept {} }
+    assert old.distinct == "user-7" && old.identified
+}

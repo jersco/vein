@@ -1,0 +1,217 @@
+/// A web page in a test: write down what is on it, and let it answer the app's steps, with no browser.
+///
+/// ```blood
+/// let soup = webview.fake.page("https://example.com/soup", "Soup", [webview.fake.element("li.ingredient", "2 cups flour")])
+/// p.fake("webview.perform", soup.found(steps))
+/// ```
+///
+/// `steps` are what the app asks, so an app keeps them in a function of its own that the test calls too. The answer is
+/// made when the fake is set, and `p.asked("webview.perform", "click")` says whether a step was asked. A written page reads
+/// selectors of one element, as "li.step#first[data-n=1]", and lists of them with commas; one with spaces or ">" finds
+/// nothing but says so.
+namespace webview.fake
+
+/// An element a test writes down.
+pub struct Written { pub tag: str, pub element: webview.Element }
+
+/// A page a test writes down.
+pub struct Document { pub url: str, pub title: str, pub elements: Vec<Written> }
+
+/// The page at `url` with these elements, in the order they stand in.
+pub fn page(url: str, title: str, elements: [Written]) -> Document {
+    Document { url: url.clone(), title: title.clone(), elements: [Written { tag: e.tag.clone(), element: e.element.clone() } for e in elements] }
+}
+
+/// An element as its selector writes it, "a.more[href=https://example.com/]", with these words in it. It can be seen,
+/// unless it is a script or has the attribute `hidden`.
+pub fn element(selector: str, words: str) -> Written {
+    let part = read(selector)
+    let attributes: Vec<webview.Attribute> = []
+    let classes = ""
+    let value = ""
+    let hidden = false
+    for need in part.needs {
+        if need.kind == .Class {
+            if classes != "" { classes.push(" ") }
+            classes.push(need.value)
+            continue
+        }
+        if need.name == "value" { value = need.value.clone() }
+        if need.name == "hidden" { hidden = true }
+        attributes.push(webview.Attribute { name: need.name.clone(), value: need.value.clone() })
+    }
+    if classes != "" { attributes.push(webview.Attribute { name: "class", value: classes }) }
+    let seen = !hidden && part.tag != "script" && part.tag != "style" && part.tag != "meta"
+    Written { tag: part.tag.clone(), element: webview.Element { words: words.clone(), value, attributes, width: if seen { 390.0 } else { 0.0 }, height: if seen { 20.0 } else { 0.0 }, seen } }
+}
+
+/// What `webview.perform` or `read` with these steps would hear from the page.
+pub fn Document.found(d: Document, steps: [webview.Step]) -> webview.Event {
+    let lists: Vec<Vec<webview.Element>> = []
+    for step in steps {
+        let list: Vec<webview.Element> = []
+        match step {
+            .Text => list.push(d.text())
+            .Unmark => {}
+            .Find { css, words } | .Wait { css, words } | .Click { css, words } | .Scroll { css, words } | .Mark { css, words } |
+            .Type { css, words, .. } | .Choose { css, words, .. } => {
+                if !read_list(css).ok { return .Failed(native.Error { code: "failed", words: "webview.fake cannot read the selector \"$css\"." }) }
+                for w in d.meant(css, words) {
+                    match step {
+                        .Find { .. } | .Wait { .. } => list.push(w.element.clone())
+                        .Mark { .. } => if w.element.seen { list.push(w.element.clone()) }
+                        .Click { .. } | .Scroll { .. } => if w.element.seen && list.len() == 0 { list.push(w.element.clone()) }
+                        .Type { text, .. } => if w.element.seen && list.len() == 0 && (w.tag == "input" || w.tag == "textarea") { list.push(holding(w.element, text)) }
+                        .Choose { option, .. } => if w.element.seen && list.len() == 0 && w.tag == "select" { list.push(holding(w.element, option)) }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        lists.push(list)
+    }
+    .Found(webview.Found { url: d.url.clone(), title: d.title.clone(), steps: lists, cut: false })
+}
+
+/// The element with `value` in its field.
+priv fn holding(e: webview.Element, value: str) -> webview.Element {
+    webview.Element { words: e.words.clone(), value: value.clone(), attributes: e.attributes.clone(), x: e.x, y: e.y, width: e.width, height: e.height, seen: e.seen }
+}
+
+/// The elements a step means: those of the selector and, with words, those that hold the most of them, the shortest first.
+priv fn Document.meant(d: Document, css: str, words: str) -> Vec<Written> {
+    let out: Vec<Written> = []
+    if css == "" && words == "" { return out }
+    let wanted: Vec<str> = []
+    for w in std.text.split(std.text.lower(words), " ") { if w != "" { wanted.push(w.clone()) } }
+    let parts = read_list(css)
+    let best = 6u64
+    let lengths: Vec<u64> = []
+    for e in d.elements {
+        if css != "" && !parts.holds(e) { continue }
+        if words == "" { out.push(Written { tag: e.tag.clone(), element: e.element.clone() }); continue }
+        let text = std.text.lower(label(e))
+        let held = 0u64
+        for w in wanted { if text.contains(w) { held += 1 } }
+        // In tenths, so that no fraction is compared.
+        let share = if wanted.len() == 0 { 0u64 } else { held * 10 / wanted.len() }
+        if share < best { continue }
+        if share > best { best = share; out = []; lengths = [] }
+        let at = 0u64
+        while at < lengths.len() && lengths[at] <= text.len() { at += 1 }
+        // Neither can fail: `at` is no further than the end.
+        lengths.insert(at, text.len()) ?? ()
+        out.insert(at, Written { tag: e.tag.clone(), element: e.element.clone() }) ?? ()
+    }
+    out
+}
+
+priv fn label(w: Written) -> str {
+    let out = w.element.words.clone()
+    for name in ["aria-label", "placeholder", "alt", "title"] {
+        let more = w.element.attribute(name)
+        if more != "" { out.push(" "); out.push(more) }
+    }
+    out
+}
+
+/// Its text: what can be seen, without menus, header, footer and fields.
+priv fn Document.text(d: Document) -> webview.Element {
+    let words = ""
+    let skipped: Vec<str> = ["nav", "header", "footer", "aside", "button", "input", "select", "textarea", "label"]
+    for w in d.elements {
+        if !w.element.seen || w.element.words == "" { continue }
+        if skipped.contains(w.tag) { continue }
+        if words != "" { words.push("\n") }
+        words.push(w.element.words)
+    }
+    webview.Element { words, width: 390.0, height: 844.0, seen: true }
+}
+
+@derive(Copy, Eq)
+priv enum Kind { Is, Has, Class }
+
+/// One thing a selector asks of an element.
+priv struct Need { kind: Kind, name: str, value: str }
+
+priv struct Part { tag: str, needs: Vec<Need>, ok: bool }
+
+priv struct Parts { all: Vec<Part>, ok: bool }
+
+priv fn Parts.holds(p: Parts, w: Written) -> bool {
+    for part in p.all {
+        if part.tag != "" && part.tag != w.tag { continue }
+        let every = true
+        for need in part.needs {
+            let value = w.element.attribute(need.name)
+            let there = false
+            for a in w.element.attributes { if a.name == need.name { there = true } }
+            let meets = match need.kind {
+                .Has => there
+                .Is => there && value == need.value
+                .Class => std.text.split(value, " ").contains(need.value)
+            }
+            if !meets { every = false; break }
+        }
+        if every { return true }
+    }
+    false
+}
+
+priv fn read_list(css: str) -> Parts {
+    let all: Vec<Part> = []
+    let ok = true
+    for one in std.text.split(css, ",") {
+        let part = read(std.text.trim(one))
+        if !part.ok { ok = false }
+        all.push(part)
+    }
+    Parts { all, ok }
+}
+
+priv fn named(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' }
+
+/// Where the name starting at `from` ends.
+priv fn name_end(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && named(s.byte(i)) { i += 1 }
+    i
+}
+
+priv fn cut(s: str, from: u64, to: u64) -> str {
+    s[from..to].clone()
+}
+
+/// One selector of one element: tag, "#id", ".class", "[name]" and "[name=value]".
+priv fn read(s: str) -> Part {
+    let needs: Vec<Need> = []
+    let start = if s.len() > 0 && s.byte(0) == '*' { 1u64 } else { 0u64 }
+    let i = name_end(s, start)
+    let tag = cut(s, start, i)
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '#' || c == '.' {
+            let end = name_end(s, i + 1)
+            if end == i + 1 { return Part { tag, needs, ok: false } }
+            needs.push(Need { kind: if c == '#' { .Is } else { .Class }, name: if c == '#' { "id" } else { "class" }, value: cut(s, i + 1, end) })
+            i = end
+            continue
+        }
+        if c != '[' { return Part { tag, needs, ok: false } }
+        let end = i + 1
+        while end < s.len() && s.byte(end) != ']' { end += 1 }
+        let equals = i + 1
+        while equals < end && s.byte(equals) != '=' { equals += 1 }
+        let name = cut(s, i + 1, equals)
+        if end == s.len() || name == "" || name_end(name, 0) != name.len() { return Part { tag, needs, ok: false } }
+        if equals == end { needs.push(Need { kind: .Has, name, value: "" }) }
+        else {
+            let from = equals + 1
+            let to = end
+            if to > from + 1 && (s.byte(from) == '"' || s.byte(from) == '\'') && s.byte(to - 1) == s.byte(from) { from += 1; to -= 1 }
+            needs.push(Need { kind: .Is, name, value: cut(s, from, to) })
+        }
+        i = end + 1
+    }
+    Part { tag, needs, ok: true }
+}
