@@ -10,8 +10,6 @@ const DOWN: [ui.Stop; 2] = [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, y: 1.0 }]
 /// A key and a handle come once their card is half on its way to standing free.
 priv const KEY_IN: [ui.Stop; 3] = [ui.Stop { at: 0.0, scale: 0.4, opacity: 0.0 }, ui.Stop { at: 0.4, scale: 0.4, opacity: 0.0 }, ui.Stop { at: 1.0 }]
 
-/// How far a card that stands free is inside its place, on each side.
-const FREE: f32 = 4.0
 /// How far the handle of a card and the corners of a landing place are from the card's edge.
 priv const INSIDE: f32 = 4.5
 priv const OUTSIDE: f32 = 3.0
@@ -28,11 +26,11 @@ priv const OUTSIDE: f32 = 3.0
 pub fn grid_look<Msg>(mut v: ui.View<Msg>, e: vein.Env, at: board.CardAt) {
     match at.part {
         .Card => (),
-        .Under => card_ground(mut v, e, at.free, at.lift, at.shine.bare, at.shine.stands, at.shine.raised),
+        .Under => card_ground(mut v, e, at.free, at.lift, at.passing, at.shine),
         .Over => card_lights(mut v, e, at),
         .Place => place_look(mut v, e, at),
-        .Remove => key_look(mut v, e, at.shine.bare),
-        .Resize => handle_look(mut v, e, at.shine.bare, at.w, at.h),
+        .Remove => key_look(mut v, e, at.shine.bare, at.mirrored),
+        .Resize => handle_look(mut v, e, at.shine.bare, at.w, at.h, at.mirrored),
     }
 }
 
@@ -71,20 +69,25 @@ priv fn card_lights<Msg>(mut v: ui.View<Msg>, e: vein.Env, at: board.CardAt) {
     if at.armed || std.f32.abs(px.x) > 0.3 || std.f32.abs(py.x) > 0.3 {
         v.draw_when_there(px)
         v.draw_when_there(py)
-        card_stretch(mut v, e, at.armed, px, py)
+        card_stretch(mut v, e, at.armed, px, py, at.mirrored)
     }
 }
 
-/// What a card lies on. A card that stands free takes a soft shadow, and one in the hand a deep one under that. A bare
-/// card brings its own ground: this is only there for the shadows.
-priv fn card_ground<Msg>(mut v: ui.View<Msg>, e: vein.Env, tile: ui.Slide, lift: ui.Slide, bare: bool, free: bool, raised: bool) {
+/// What a card lies on. A card that stands free takes a soft shadow, and one in the hand a deep one under that, as one
+/// that passes over others does while it does. A bare card brings its own ground: this is only there for the shadows.
+priv fn card_ground<Msg>(mut v: ui.View<Msg>, e: vein.Env, tile: ui.Slide, lift: ui.Slide, pass: ui.Slide, shine: Shine) {
+    let (bare, free, raised) = (shine.bare, shine.stands, shine.raised)
     let base = e.card(v)
     let r = e.theme.shape.card
     let cast = e.theme.shadows.float
+    let deep = ui.Style { bg: .Some(base), corners: e.corners(r), radius: r, shadow_blur: cast.blur * 1.5, shadow_dy: cast.dy * 2.2, shadow_alpha: std.num.min<f32>(cast.alpha * 2.0, 1.0), pad: ui.Insets.zero() }
     if raised {
-        let s = ui.Style { bg: .Some(base), corners: e.corners(r), radius: r, shadow_blur: cast.blur * 1.5, shadow_dy: cast.dy * 2.2, shadow_alpha: std.num.min<f32>(cast.alpha * 2.0, 1.0), pad: ui.Insets.zero() }
-        v.rect("deep", ui.Box { h: .Fill, style: v.style(s) })
+        v.rect("deep", ui.Box { h: .Fill, style: v.style(deep) })
         v.follow_last(lift, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+    }
+    if shine.passes {
+        v.rect("cast", ui.Box { h: .Fill, style: v.style(deep) })
+        v.follow_last(pass, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 0.5 }])
     }
     if bare && !free && !raised { return }
     let flat = ui.Style { bg: .Some(base), shadow_blur: cast.blur * 0.6, shadow_dy: cast.dy * 0.6, shadow_alpha: cast.alpha, pad: ui.Insets.zero() }
@@ -99,6 +102,12 @@ priv fn card_ground<Msg>(mut v: ui.View<Msg>, e: vein.Env, tile: ui.Slide, lift:
         let held = ui.Color.mix_srgb(base, e.color(.Primary), 0.085)
         v.rect("held", ui.Box { h: .Fill, style: v.style(e.outlined(ui.Style { bg: .Some(held), pad: ui.Insets.zero() }, r)) })
         v.follow_last(lift, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+    }
+    // In the dark a shadow hardly shows: a card that passes is lighter than those it passes, and has an edge.
+    if shine.passes && e.look.dark && !bare {
+        let lit = ui.Style { bg: .Some(ui.Color.mix_srgb(base, e.color(.Primary), 0.085)), border_w: 1.0, border: .Some(e.color(.Primary).with_alpha(0.16)), corners: e.corners(r), radius: r, pad: ui.Insets.zero() }
+        v.rect("lit", ui.Box { h: .Fill, style: v.style(lit) })
+        v.follow_last(pass, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 0.5 }])
     }
 }
 
@@ -139,28 +148,32 @@ priv fn corner(mut g: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, q: u64, leg: f32,
 }
 
 /// The room of the key at the head of a card that takes it away: 44 points, which what is drawn in it does not change.
-fn key_open<Msg>(mut v: ui.View<Msg>, w: f32, y: f32, tile: ui.Slide) -> (ui.Group, ui.Group) {
+fn key_open<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, tile: ui.Slide, mirrored: bool) -> (ui.Group, ui.Group) {
     let area = v.open_stack("remove", ui.Box.fixed(44.0, 44.0))
-    v.shift(w - 44.0, y)
+    v.shift(x, y)
     let look = v.open_stack("look", ui.Box.fixed(44.0, 44.0))
     // It grows from where Vein's chip has its middle.
-    v.follow(tile, KEY_IN, 26.0 / 44.0, 18.0 / 44.0)
+    v.follow(tile, KEY_IN, (if mirrored { 18.0 } else { 26.0 }) / 44.0, 18.0 / 44.0)
     (area, look)
 }
 
-/// Without `msg` the key is on its way out.
-fn key_close<Msg>(mut v: ui.View<Msg>, e: vein.Env, move open: (ui.Group, ui.Group), words: str, move msg: Option<Msg>) {
+/// A press turns `off` to 1, when the card is to be seen going. Without `msg` the key is on its way out.
+fn key_close<Msg>(mut v: ui.View<Msg>, e: vein.Env, move open: (ui.Group, ui.Group), off: Option<ui.Slide>, words: str, move msg: Option<Msg>) {
     let (area, look) = open
     v.end(look)
-    if move msg is .Some(said) { v.button_box("go", words, .Fill, .Fill, v.style(e.unseen()), move said) }
+    if move msg is .Some(said) {
+        v.button_box("go", words, .Fill, .Fill, v.style(e.unseen()), move said)
+        if off is .Some(number) { v.flips_on_press(number, "go") }
+    }
     v.end(area)
 }
 
 /// Small, in the corner and concentric with it. On a bare card, which may be a photograph or a color, it is dark.
-priv fn key_look<Msg>(mut v: ui.View<Msg>, e: vein.Env, bare: bool) {
+priv fn key_look<Msg>(mut v: ui.View<Msg>, e: vein.Env, bare: bool, mirrored: bool) {
     let key = e.pt(24.0)
     let inset: f32 = 6.0
-    let place = v.open_col("place", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: inset, right: inset, bottom: 0.0 } })
+    let pad = if mirrored { ui.Insets { left: inset, top: inset, right: 0.0, bottom: 0.0 } } else { ui.Insets { left: 0.0, top: inset, right: inset, bottom: 0.0 } }
+    let place = v.open_col("place", ui.Box { h: .Fill, align: if mirrored { .Start } else { .End }, pad })
     let chip = v.open_stack("chip", ui.Box.fixed(key, key))
     let r = std.num.max<f32>(e.theme.shape.card - inset, 4.0)
     // Enough ground and a line round it, or on a card as light as itself only the sign shows.
@@ -178,14 +191,14 @@ priv fn key_look<Msg>(mut v: ui.View<Msg>, e: vein.Env, bare: bool) {
 
 /// The room of the handle on the corner of a card that resizes. It goes with the finger that pulls it, and gives the pan
 /// it gets. What is drawn in it is `44 - lean` tall, so that its foot is the card's.
-fn handle_open<Msg>(mut v: ui.View<Msg>, w: f32, y: f32, lean: f32, tile: ui.Slide, px: ui.Slide, py: ui.Slide) -> (ui.Group, ui.Group, Option<ui.PanEvent>) {
+fn handle_open<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, lean: f32, tile: ui.Slide, px: ui.Slide, py: ui.Slide, mirrored: bool) -> (ui.Group, ui.Group, Option<ui.PanEvent>) {
     let area = v.open_stack("resize", ui.Box.fixed(44.0, 44.0))
-    v.shift(w - 44.0, y)
+    v.shift(x, y)
     let pan = v.pan(.Any, .Some(px), .Some(py))
     v.follow(px, [ui.Stop { at: 0.0 }, ui.Stop { at: 100.0, x: GIVE * 100.0 }])
     v.follow(py, [ui.Stop { at: 0.0 }, ui.Stop { at: 100.0, y: GIVE * 100.0 }])
     let look = v.open_stack("look", ui.Box.fixed(44.0, 44.0 - lean))
-    v.follow(tile, KEY_IN, 1.0, 1.0)
+    v.follow(tile, KEY_IN, if mirrored { 0.0 } else { 1.0 }, 1.0)
     (area, look, pan)
 }
 
@@ -197,17 +210,18 @@ fn handle_close<Msg>(mut v: ui.View<Msg>, e: vein.Env, move area: ui.Group, move
 }
 
 /// The corner's own curve, drawn heavier.
-priv fn handle_look<Msg>(mut v: ui.View<Msg>, e: vein.Env, bare: bool, w: f32, h: f32) {
+priv fn handle_look<Msg>(mut v: ui.View<Msg>, e: vein.Env, bare: bool, w: f32, h: f32, mirrored: bool) {
     let round = std.num.max<f32>(e.theme.shape.card, 8.0)
     let r = std.num.max<f32>(round - INSIDE, 4.0)
-    let (cx, cy) = (w - INSIDE - r, h - INSIDE - r)
+    let (cx, cy) = (if mirrored { INSIDE + r } else { w - INSIDE - r }, h - INSIDE - r)
+    let q: u64 = if mirrored { 3 } else { 2 }
     let thick = e.theme.size.card_mark_w * 1.8
     let leg = e.theme.size.card_mark * 0.6
     let ink = if bare { ui.Color.from_rgb(0xffffff, 1.0) } else { ui.Color.mix_srgb(e.card(v), e.color(.Primary), 0.55) }
     let halo: Option<ui.Color> = if bare { .Some(ui.Color.from_rgb(0x000000, 0.35)) } else { .None }
     v.canvas_static("curve", ui.Size { w, h }) { mut g =>
-        if halo is .Some(dark) { corner(mut g, cx, cy, r, 2, leg, ui.canvas.StrokeStyle { width: thick + 2.0, ink: dark, caps: ui.CAP_ROUND }) }
-        corner(mut g, cx, cy, r, 2, leg, ui.canvas.StrokeStyle { width: thick, ink, caps: ui.CAP_ROUND })
+        if halo is .Some(dark) { corner(mut g, cx, cy, r, q, leg, ui.canvas.StrokeStyle { width: thick + 2.0, ink: dark, caps: ui.CAP_ROUND }) }
+        corner(mut g, cx, cy, r, q, leg, ui.canvas.StrokeStyle { width: thick, ink, caps: ui.CAP_ROUND })
     }
     v.decorative()
 }
@@ -216,14 +230,15 @@ priv fn handle_look<Msg>(mut v: ui.View<Msg>, e: vein.Env, bare: bool, w: f32, h
 const GIVE: f32 = 0.35
 
 /// The frame a pulled card stretches to, from its own top left corner.
-priv fn card_stretch<Msg>(mut v: ui.View<Msg>, e: vein.Env, armed: bool, px: ui.Slide, py: ui.Slide) {
+priv fn card_stretch<Msg>(mut v: ui.View<Msg>, e: vein.Env, armed: bool, px: ui.Slide, py: ui.Slide, mirrored: bool) {
     let r = e.theme.shape.card
     let ink = if armed { e.accent() } else { e.accent().with_alpha(0.5) }
     let s = ui.Style { border_w: if armed { 2.0 } else { 1.5 }, border: .Some(ink), corners: e.corners(r), radius: r, pad: ui.Insets.zero() }
     let round = v.open_col("frame", ui.Box { h: .Fill })
     v.rect("stretch", ui.Box { h: .Fill, style: v.style(s) })
     let give: f32 = if armed { 0.0 } else { GIVE }
-    v.follow_last(px, [ui.Stop { at: 0.0 }, ui.Stop { at: 100.0, wider: give * 100.0 }], 0.0, 0.0)
+    let (side, wider): (f32, f32) = if mirrored { (1.0, -give * 100.0) } else { (0.0, give * 100.0) }
+    v.follow_last(px, [ui.Stop { at: 0.0 }, ui.Stop { at: 100.0, wider }], side, 0.0)
     v.follow_last(py, [ui.Stop { at: 0.0 }, ui.Stop { at: 100.0, taller: give * 100.0 }], 0.0, 0.0)
     v.end(round)
 }
@@ -266,9 +281,9 @@ priv fn place_look<Msg>(mut v: ui.View<Msg>, e: vein.Env, at: board.CardAt) {
     let (w, h) = (at.w, at.h)
     let r = e.theme.shape.card
     let lit = e.accent()
-    let inner = std.num.max<f32>(r - FREE, 0.0)
+    let inner = std.num.max<f32>(r - at.shine.stand, 0.0)
     let look = ui.Style { bg: .Some(lit.with_alpha(0.09)), border_w: 1.0, border: .Some(lit.with_alpha(0.45)), corners: e.corners(inner), radius: inner, pad: ui.Insets.zero() }
-    let inset = v.open_col("inset", ui.Box { h: .Fill, pad: ui.Insets.all(FREE) })
+    let inset = v.open_col("inset", ui.Box { h: .Fill, pad: ui.Insets.all(at.shine.stand) })
     let well = v.open_col("well", ui.Box { h: .Fill, style: v.style(look) })
     vein.card_part(mut v, e, .CardPlace, look, 1.0)
     v.end(well)
@@ -293,56 +308,30 @@ priv fn place_look<Msg>(mut v: ui.View<Msg>, e: vein.Env, at: board.CardAt) {
     v.decorative()
 }
 
-/// The card that was taken away, as the shape of it: it goes to the tray it can be had back from, or fades where it
-/// stood. Three can be on their way at once.
-fn card_ghosts<Msg>(mut v: ui.View<Msg>, e: vein.Env, gone: Vec<Spot>, tray: Option<(f32, f32)>) {
-    let next = v.slide("ghost.next", 0.0)
-    for spot in gone {
-        let k = v.slide_now(next).x.to_u64() % 3
-        v.slide_set(next, (k + 1).to_f32())
-        let (gx, gy) = (v.slide("ghost.x.$k", spot.x), v.slide("ghost.y.$k", spot.y))
-        let (gw, gh) = (v.slide("ghost.w.$k", spot.w), v.slide("ghost.h.$k", spot.h))
-        let going = v.slide("ghost.go.$k", 1.0)
-        v.slide_set(gx, spot.x)
-        v.slide_set(gy, spot.y)
-        v.slide_set(gw, spot.w)
-        v.slide_set(gh, spot.h)
-        v.slide_set(going, 0.0)
-    }
-    let r = e.theme.shape.card
-    for k in 0..3u64 {
-        let spot = Spot { x: v.slide("ghost.x.$k", 0.0).x, y: v.slide("ghost.y.$k", 0.0).x, w: v.slide("ghost.w.$k", 0.0).x, h: v.slide("ghost.h.$k", 0.0).x }
-        let at = v.slide("ghost.go.$k", 1.0)
-        if at.x > 0.995 { continue }
-        let going = v.live("ghost.go.$k", 1.0, vein.spring(0.55, 0.0))
-        v.draw_when_there(going)
-        if going.x > 0.995 { continue }
+/// A card on its way out, as itself: it shrinks and fades, up and over to the tray it can be had back from, or where
+/// it stands. With less motion it only fades.
+fn leave<Msg>(mut v: ui.View<Msg>, e: vein.Env, away: ui.Slide, spot: Spot, tray: Option<(f32, f32)>) {
+    if e.look.calm {
+        v.follow(away, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, opacity: 0.0 }])
+    } else if tray is .Some(t) {
         let (mx, my) = spot.mid()
-        let dx: f32 = 0.0
-        let dy: f32 = 0.0
-        if tray is .Some(t) { dx = t.0 - mx; dy = t.1 - my }
-        let small: f32 = if tray is .Some(_) { 0.12 } else { 0.7 }
-        let look = e.outlined(ui.Style { bg: .Some(e.card(v)), pad: ui.Insets.zero() }, r)
-        let ghost = v.open_stack_ix(1_000_000_000 + k, ui.Box { w: .Fixed(spot.w), h: .Fixed(spot.h), style: v.style(ui.Style { overlay: true, pad: ui.Insets.zero() }) })
-        v.shift(spot.x, spot.y)
-        // Up and over: it rises a little before it drops to where it goes.
-        v.follow(going, [ui.Stop { at: 0.0 }, ui.Stop { at: 0.5, x: dx * 0.4, y: dy * 0.4 - 36.0, scale: (1.0 + small) * 0.5, opacity: 0.9 }, ui.Stop { at: 1.0, x: dx, y: dy, scale: small, opacity: 0.0 }])
-        v.rect("card", ui.Box { h: .Fill, style: v.style(ui.Style { border_w: 1.5, border: .Some(e.accent()), ..look }) })
-        v.decorative()
-        v.end(ghost)
+        let (dx, dy) = (t.0 - mx, t.1 - my)
+        v.follow(away, [ui.Stop { at: 0.0 }, ui.Stop { at: 0.5, x: dx * 0.4, y: dy * 0.4 - 24.0, scale: 0.6, opacity: 0.85 }, ui.Stop { at: 1.0, x: dx, y: dy, scale: 0.15, opacity: 0.0 }])
+    } else {
+        v.follow(away, [ui.Stop { at: 0.0 }, ui.Stop { at: 0.6, scale: 0.72, opacity: 0.4 }, ui.Stop { at: 1.0, scale: 0.55, opacity: 0.0 }])
     }
 }
 
 /// One tick when a card that changed size has got there. `tall` is what it measures, which moves on its own when
 /// data comes in, so it counts only while the page is arranged and the card takes no touch.
-fn card_lands<Msg>(mut v: ui.View<Msg>, span: f32, tall: f32, arranging: bool, sizing: bool) {
+fn card_lands<Msg>(mut v: ui.View<Msg>, e: vein.Env, span: f32, tall: f32, arranging: bool, sizing: bool) {
     let was = v.slide("span", span)
     let stood = v.slide("stood", tall)
     let due = v.slide("due", 0.0)
     if was.x != span || (arranging && std.f32.abs(stood.x - tall) > 0.5) {
         v.slide_set(due, 1.0)
     } else if due.x > 0.0 && !sizing {
-        v.feel(.Tick)
+        if e.theme.feel.haptics { v.feel(.Tick) }
         v.slide_set(due, 0.0)
     }
     v.slide_set(was, span)

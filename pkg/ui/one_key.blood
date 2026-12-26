@@ -1,0 +1,205 @@
+/// Two boxes with one key under one box are one to the engine: what one keeps, such as its scroll, its motion or the
+/// focus, the other has too, and a tap on one is taken for the other. Nothing on the screen says so. A test and a
+/// `vein dev` build look for it after every frame; an app for people never does.
+namespace ui
+
+/// Has the frames from here on looked at: the test phone and `vein dev` do this.
+pub fn Scene.check_keys<Msg>(mut w: ui.Scene<Msg>) { w.slab.v.decl.keyed.checks = true }
+
+/// The words not yet shown to whoever is building the app, for a `vein dev` build to show.
+pub fn Scene.take_key_words<Msg>(mut w: ui.Scene<Msg>) -> Vec<str> {
+    let said: Vec<str> = []
+    for i in w.slab.v.decl.keyed.told..w.slab.v.decl.keyed.clashes.len() { said.push(w.slab.v.decl.keyed.clashes[i].1.clone()) }
+    w.slab.v.decl.keyed.told = w.slab.v.decl.keyed.clashes.len()
+    said
+}
+
+/// New code: what was said of the old is over.
+pub fn Scene.forget_keys<Msg>(mut w: ui.Scene<Msg>) {
+    w.slab.v.decl.keyed.clashes.clear()
+    w.slab.v.decl.keyed.told = 0
+}
+
+/// Looks at the frame just drawn. `redraw` draws it once more, which writes down what the keys were. What is wrong
+/// becomes the frame's `mistake`, in words that name the key, where it is and what the two boxes hold.
+pub fn Scene.one_key_each<Msg>(mut w: ui.Scene<Msg>, redraw: |mut ui.Scene<Msg>| -> ()) {
+    if !w.slab.v.decl.keyed.checks || w.slab.v.decl.mistake != "" { return }
+    let .Some(found) = w.slab.v.decl.shared() else { return }
+    // Said before: the words stand, and the frame is not drawn a second time.
+    for t in w.slab.v.decl.keyed.clashes { if t.0 == found.id { w.slab.v.decl.mistake = t.1.clone(); return } }
+    w.slab.v.decl.keyed.naming = true
+    w.invalidate()
+    redraw(mut w)
+    let words = w.slab.v.decl.clash_words(w.slab.v.decl.shared() ?? found)
+    w.slab.v.decl.keyed.naming = false
+    w.slab.v.decl.keyed.clashes.push((found.id, words.clone()))
+    w.slab.v.decl.mistake = words
+}
+
+namespace ui
+
+/// The `Id` of a node keyed `key` here, and `keyed_bytes`, `keyed_ix` and `keyed_at` for the other ways to key one.
+/// What a node was keyed with is written down while `Decl.naming`, for the words about two with one key.
+fn keyed<Msg>(mut v: ui.View<Msg>, key: str) -> ui.Id {
+    let id = v.scope_id().child(key)
+    if v.decl.keyed.naming { v.decl.keyed.named.push((id, key.clone())) }
+    id
+}
+
+/// `View.layer_id`, with the key written down as `keyed` does.
+fn keyed_layer<Msg>(mut v: ui.View<Msg>, key: str) -> ui.Id {
+    let id = v.layer_id(key)
+    if v.decl.keyed.naming { v.decl.keyed.named.push((id, key.clone())) }
+    id
+}
+
+fn keyed_bytes<Msg>(mut v: ui.View<Msg>, key: [u8]) -> ui.Id {
+    let id = v.scope_id().child_bytes(key)
+    if v.decl.keyed.naming { v.decl.keyed.named.push((id, std.text.from_utf8_lossy(key))) }
+    id
+}
+
+fn keyed_ix<Msg>(mut v: ui.View<Msg>, ix: u64) -> ui.Id {
+    let id = v.scope_id().index(ix)
+    if v.decl.keyed.naming { v.decl.keyed.named.push((id, "#$ix")) }
+    id
+}
+
+fn keyed_at<Msg>(mut v: ui.View<Msg>, name: str, ix: u64) -> ui.Id {
+    let id = v.id_at(name, ix)
+    if v.decl.keyed.naming { v.decl.keyed.named.push((id, "$name #$ix")) }
+    id
+}
+
+namespace ui.engine
+
+/// What the frames of a test and of `vein dev` write down to find two boxes with one key. `naming`: the frame is drawn
+/// once more for the words, and what each key was is kept in `named`. `told` counts the `clashes` a `vein dev` build has shown. `clear` keeps the two flags and what was said.
+pub struct Keyed {
+    checks: bool = false
+    naming: bool = false
+    named: Vec<(ui.Id, str)> = []
+    /// Said as the layers are composed, the last moment their list is whole.
+    layers: Option<ui.engine.Clash> = .None
+    clashes: Vec<(ui.Id, str)> = []
+    told: u64 = 0
+}
+
+pub fn Keyed.clear(mut k: ui.engine.Keyed) {
+    k.named.clear()
+    k.layers = .None
+}
+
+/// A key two things of a frame have: the two nodes, or neither for two layers.
+@derive(Copy)
+pub struct Clash { id: ui.Id, first: u32, second: u32 }
+
+/// The key of a layer this draw declared twice.
+pub fn LayerBook.shared_key(b: ui.engine.LayerBook) -> Option<ui.engine.Clash> {
+    for i in 1..b.written.len() {
+        let at = b.written[i]
+        for k in 0..i { if b.written[k] == at { return .Some(ui.engine.Clash { id: b.entries[at].id, first: ui.NO_NODE, second: ui.NO_NODE }) } }
+    }
+    .None
+}
+
+/// What of a frame has one key: two boxes, or two layers, which fill one slot so that no two boxes show it.
+priv fn Decl.shared(d: ui.engine.Decl) -> Option<ui.engine.Clash> {
+    if d.shared_key() is .Some(found) { return .Some(found) }
+    d.keyed.layers
+}
+
+/// The first key two boxes of a frame have. Two `bare` ones may: two dividers keyed "line" share nothing. A
+/// `View.scope` is no box: what it and a box of its key share is what is drawn in them.
+pub fn Decl.shared_key(d: ui.engine.Decl) -> Option<ui.engine.Clash> {
+    let boxes = ui.engine.IdIndex.new(d.id.len())
+    boxes.fill(d.id)
+    if !boxes.duplicates { return .None }
+    for i in 0..d.id.len() {
+        let .Some(first) = boxes.find(d.id, d.id[i]) else { continue }
+        if first != i && !(d.bare(first) && d.bare(i)) { return .Some(ui.engine.Clash { id: d.id[i], first: first.to_u32(), second: i.to_u32() }) }
+    }
+    .None
+}
+
+/// Node `at` and everything in it has no words, keeps nothing and hears nothing: room, a divider, a swatch.
+priv fn Decl.bare(d: ui.engine.Decl, at: u64) -> bool {
+    for i in at..d.end[at].to_u64() {
+        if !(d.kind[i] is ui.engine.Kind.Spacer | ui.engine.Kind.Row { align: _, full: _ } | ui.engine.Kind.Col { align: _ } | ui.engine.Kind.Stack) { return false }
+        if d.msg[i] is .Some(_) { return false }
+        let node = i.to_u32()
+        // What only keeps a screen reader off it is nothing to share.
+        for m in d.marks { if m.node == node && (!m.decorative || m.draggable || m.input_handler) { return false } }
+        for c in d.canvases { if c.node == node { return false } }
+        for s in d.sprung { if s == node { return false } }
+        for w in d.watches { if w.node == node { return false } }
+    }
+    true
+}
+
+priv fn Decl.key_of(d: ui.engine.Decl, id: ui.Id) -> str {
+    for n in d.keyed.named { if n.0 == id { return n.1.clone() } }
+    ""
+}
+
+priv fn kind_word(k: ui.engine.Kind) -> str {
+    match k {
+        .Row { .. } => "row"
+        .Col { .. } => "column"
+        .Stack => "stack"
+        .Grid { .. } => "grid"
+        .Scroll => "scroll view"
+        .List { .. } => "list"
+        .Text => "text"
+        .Button => "button"
+        .Spacer => "spacer"
+        .Icon => "symbol"
+        .Surface { .. } => "surface"
+        .Fit { .. } => "box"
+    }
+}
+
+/// The keys of the boxes around node `at`, from the outermost in.
+priv fn Decl.way_to(d: ui.engine.Decl, at: u32) -> str {
+    let steps: Vec<str> = []
+    loop (up: u32 = d.parent[at.to_u64()]) {
+        if up == ui.NO_NODE { break () }
+        let key = d.key_of(d.id[up.to_u64()])
+        if key != "" { steps.push("\"$key\"") }
+        continue(d.parent[up.to_u64()])
+    }
+    if steps.len() == 0 { return "at the top" }
+    let way = "in ${steps[steps.len() - 1]}"
+    for i in 1..steps.len() { way = "$way > ${steps[steps.len() - 1 - i]}" }
+    way
+}
+
+/// What a person sees in node `at`: its first words.
+priv fn Decl.holds(d: ui.engine.Decl, at: u32) -> str {
+    let found: Vec<str> = []
+    for i in at.to_u64()..d.end[at.to_u64()].to_u64() {
+        let len = d.text_len[i].to_u64()
+        if len == 0 || found.len() == 3 { continue }
+        let from = d.text_at[i].to_u64()
+        let words = std.text.from_utf8_slice(d.bytes[from..from + len]) ?? ""
+        if words.trim() == "" { continue }
+        let short = if words.len() > 40 { "${std.text.from_utf8_lossy(std.bytes.of_str(words)[0..40])}…" } else { words }
+        found.push("\"$short\"")
+    }
+    let said = ""
+    for f in found { said = if said == "" { f.clone() } else { "$said, $f" } }
+    said
+}
+
+priv fn Decl.one_of(d: ui.engine.Decl, at: u32) -> str {
+    let kind = kind_word(d.kind[at.to_u64()])
+    let holds = d.holds(at)
+    if holds == "" { "a $kind with no words" } else { "a $kind with $holds" }
+}
+
+pub fn Decl.clash_words(d: ui.engine.Decl, c: ui.engine.Clash) -> str {
+    let key = d.key_of(c.id)
+    let named = if key == "" { "one key" } else { "the key \"$key\"" }
+    if c.first == ui.NO_NODE { return "Two things have $named: two that open over the page, and only the later one is drawn. Give each its own key." }
+    "Two things have $named, ${d.way_to(c.first)}: ${d.one_of(c.first)} and ${d.one_of(c.second)}. To the app they are one, so what one keeps and hears the other does too: give each its own key."
+}

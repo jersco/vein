@@ -128,8 +128,50 @@ the two targets built in turn (a GitHub machine, EPYC 9V45, Blood 0.0.22):
 
 Fast, `--opt 2`, release builds and `blood check` in between cost nothing, so the target alone names the folder.
 
-From Blood 0.0.23 the store of `check` and `test` is in the user's cache (`<cache>/v1/ws/<key>`, a key for each
-checkout), and `.blood` is read by nothing. The cache must lie outside the project: `vein` no longer names one of its own.
+From Blood 0.0.23 the store of a build for the machine itself is in the user's cache (`<cache>/v1/ws/<key>`, a key for
+each checkout), and `.blood` is read by nothing. The cache must lie outside the project: `vein` no longer names one of its
+own.
+
+### A store for each question
+
+`check` and `test` follow the same rule. `vein check` asks about the app, then its widgets, then its share screen, and
+in one store each of these was worked out from nothing, every time. Since 26 December each question has a store
+(`ask_kept`, `cli/stores.blood`): `.vein/db/check-NAME`, `.vein/db/test-FOLDER`.
+
+A store can hold answers to several questions: in small made-up workspaces, asking about one package, then another, then
+the first again builds on what was there. In this repository it does not, even for two packages of a few lines that
+depend on nothing, and taking members out of the workspace found why: with `pkg/ui` among them (and what it depends on),
+another question starts from nothing. Every project of vein has `ui`. Which part of `ui` does it is not known: what its
+`package.blood` declares (`ffi`, C sources, `test_caps`, dependencies), put on an unused package of a small workspace,
+did not.
+
+`blood check gallery.bridge`, a GitHub machine with 4 processors, Blood 0.0.23:
+
+| | |
+| --- | --- |
+| from nothing, or with one store after the widgets were asked | 17-23 s |
+| a store of its own, nothing changed | 0.05 s |
+| one function of the app changed, or a private one added | 1.2 s |
+| a new field in the app's state | 11 s |
+
+Blood records the answer it works out from nothing and no later one, so each later ask works out again all that changed
+since: four changed functions of the Gallery took 3.5 s, and after a new field every ask took 11 s, changed or not. Its
+profile (`--self-profile-json`, one line) says whether an answer was `fresh`, `stale` or a `hit`; a store whose stale
+answer takes more than half of what the fresh one took, and more than 3 s, is thrown away, and the next ask starts over.
+
+The programs of an app (itself, its widgets, its share screen) are asked about at once, a process each, unless
+`BLOOD_THREADS` says how many threads there are: then one after the other.
+
+A store of a large app is 90 to 850 MB and the disk is somebody's: what check, test and `vein dev` keep (the latter in
+`.vein/live/APP/.vein/db`) is held under 2 GB, the one used longest ago going first (`tidy_stores`, after a check or a
+test). Not one just asked, none of an app with a `vein dev` session, and none a running `blood` names in its `--db`. The
+builds' stores are not counted: one of a large app alone is up to 1.7 GB, and without it a build starts from nothing.
+
+A package that appears in the project also makes the next answer start from nothing, so `vein` makes the ones it needs
+before it first asks (`make_room`).
+
+Mistakes are said from a remembered answer as from nothing, at the same line and column (a wrong type and an unknown name
+in text the app shows, both ways).
 
 ### One changed line of an app, taken apart
 

@@ -174,6 +174,10 @@ pub const QUAD_HOLE: u32 = 1u32
 pub const QUAD_GLOW: u32 = 4u32
 /// Rounded 2-stop linear gradient quad (`fill` -> `second_ink`, `shadow.x > 0.5` vertical, `shadow.z > 0.5` eased, `border.x` + `shadow.y` optional inner rim).
 pub const QUAD_GRADIENT: u32 = 5u32
+/// A gradient that holds its strong end and may blur what lies behind it (`Gradient.hold`, `Gradient.soften`): as
+/// `QUAD_GRADIENT`, but `shadow.y` is the blur's sigma in points, `shadow.z` the hold and `shadow.w` the opacity. A
+/// painter that does not blur draws the gradient with its hold.
+pub const QUAD_SOFTEN: u32 = 6u32
 /// Base `QuadInst.kind` for user-registered per-material fragment pipelines (`1..=MAX_MATERIALS`).
 pub const QUAD_MATERIAL_BASE: u32 = 64u32
 /// Maximum custom per-material fragment pipeline slots (`1..=8`).
@@ -269,9 +273,18 @@ pub struct Gradient {
     to: ui.Color
     vertical: bool = false
     rim_alpha: f32 = 0.0
-    /// The change starts and ends gently (a smooth step) instead of at a constant rate, so that no line shows where a
-    /// fade begins or ends.
+    /// The change starts and ends gently instead of at a constant rate, so that no line shows where a fade begins or ends,
+    /// and it holds longer at the end with more alpha: a smooth step of the square of the way from there, the shape of
+    /// iOS's soft scroll edge.
     eased: bool = false
+    /// What lies behind the box is blurred: by this many points at the end with more alpha, or at `from`'s where both
+    /// have the same, and not at all at the other. Where a painter does that, the box lays itself eased and at six tenths
+    /// of its strength, since the blur carries the rest of the way, and `hold` is not used. 0 is none.
+    soften: f32 = 0.0
+    /// How much of the box, from 0 to 1 of it, keeps all of the stronger end's color before the change begins, which then
+    /// is a smooth step to the other end. It is what a softening box looks like where nothing can blur, or the person
+    /// asks for less to show through.
+    hold: f32 = 0.0
 }
 
 namespace ui.engine
@@ -701,6 +714,8 @@ pub struct FrameBuffers {
     priv live_valid: bool = false
     /// `clips`' O(1) interner (`clip_index.blood`), sized by `ensure_for`.
     priv clip_index: ui.engine.ClipIndex = ui.engine.ClipIndex {}
+    /// Where each door of the frame stands, in the order of their markers among `images`.
+    doors: Vec<ui.engine.DoorPlace> = []
 }
 
 pub fn FrameBuffers.new() -> ui.engine.FrameBuffers {
@@ -712,6 +727,7 @@ pub fn FrameBuffers.new() -> ui.engine.FrameBuffers {
         glyphs: Vec.with_capacity<ui.engine.GlyphInst>(4096u64)
         strokes: Vec.with_capacity<ui.engine.StrokeInst>(2048u64)
         images: Vec.with_capacity<ui.engine.ImageInst>(64u64)
+        doors: Vec.with_capacity<ui.engine.DoorPlace>(0u64)
         clips: Vec.with_capacity<ui.engine.ClipRect>(ui.engine.MAX_CLIPS)
         text: Vec.with_capacity<u8>(2048u64)
     }
@@ -729,6 +745,7 @@ pub fn FrameBuffers.empty() -> ui.engine.FrameBuffers {
         glyphs: Vec.with_capacity<ui.engine.GlyphInst>(0u64)
         strokes: Vec.with_capacity<ui.engine.StrokeInst>(0u64)
         images: Vec.with_capacity<ui.engine.ImageInst>(0u64)
+        doors: Vec.with_capacity<ui.engine.DoorPlace>(0u64)
         clips: Vec.with_capacity<ui.engine.ClipRect>(0u64)
         text: Vec.with_capacity<u8>(0u64)
         glyph_layers: 0u8
@@ -748,6 +765,7 @@ pub fn FrameBuffers.clear(mut fb: ui.engine.FrameBuffers) {
     fb.glyphs.clear()
     fb.strokes.clear()
     fb.images.clear()
+    fb.doors.clear()
     fb.clips.clear()
     fb.text.clear()
     fb.glyph_layers = 0
@@ -829,18 +847,20 @@ fn QuadInst.border_fading(q: ui.engine.QuadInst, reach: f32) -> ui.engine.QuadIn
 
 /// Rounded 2-stop linear gradient quad (`QUAD_GRADIENT`): interpolates `from` -> `to` along X
 /// (or Y when `vertical` is true), with optional white inner rim (`border_w`, `rim_alpha`). `eased` is in `shadow.z`.
+/// With `soften` or `hold` above 0 it is a `QUAD_SOFTEN`, which has no rim.
 @budget(max_heap_allocs: 0)
-pub fn gradient_quad(rect: ui.Rect, clip: ui.Rect, flags: u32, radius: f32, from: ui.Color, to: ui.Color, vertical: bool, border_w: f32, rim_alpha: f32, alpha_mul: f32, eased: bool = false) -> ui.engine.QuadInst {
+pub fn gradient_quad(rect: ui.Rect, clip: ui.Rect, flags: u32, radius: f32, from: ui.Color, to: ui.Color, vertical: bool, border_w: f32, rim_alpha: f32, alpha_mul: f32, eased: bool = false, soften: f32 = 0.0, hold: f32 = 0.0) -> ui.engine.QuadInst {
+    let soft = soften > 0.0 || hold > 0.0
     ui.engine.QuadInst {
         rect: rect4(rect)
         clip: rect4(clip)
-        kind: ui.engine.QUAD_GRADIENT
+        kind: if soft { ui.engine.QUAD_SOFTEN } else { ui.engine.QUAD_GRADIENT }
         flags
         radii: half4(radius, radius, radius, radius)
         border: half4(half_border_w(border_w), 0.0, 0.0, 0.0)
         fill: premul(from, alpha_mul)
         second_ink: premul(to, alpha_mul)
-        shadow: half4(if vertical { 1.0 } else { 0.0 }, rim_alpha * alpha_mul, if eased { 1.0 } else { 0.0 }, 0.0)
+        shadow: half4(if vertical { 1.0 } else { 0.0 }, if soft { soften } else { rim_alpha * alpha_mul }, if soft { std.num.min<f32>(ui.clamp01(hold), 0.99) } else if eased { 1.0 } else { 0.0 }, if soft { ui.clamp01(alpha_mul) } else { 0.0 })
     }
 }
 

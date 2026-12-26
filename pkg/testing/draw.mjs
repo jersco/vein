@@ -121,6 +121,18 @@ try {
             // Words are not squeezed into their box: what does not fit is cut here as a phone cuts it.
             renderer.resize(frame.wide, frame.high, scale)
             await load(renderer, frame, memory, a)
+            // What `View.door` draws with follows the text, when there is any: see pkg/ui/ios/picture.blood.
+            let after = (at + 3) & ~3
+            if (after < bytes.length) {
+                const view = new DataView(memory), calls = view.getUint32(after, true)
+                after += 4
+                for (let n = 0; n < calls; n++) {
+                    const op = view.getUint32(after, true), id = view.getBigUint64(after + 4, true), length = view.getUint32(after + 12, true)
+                    renderer.door(op, id, new Uint8Array(memory, after + 16, length).slice())
+                    after += 16 + ((length + 3) & ~3)
+                }
+                await renderer.loading
+            }
             renderer.present(memory, a)
             const flat = document.createElement('canvas')
             flat.width = canvas.width; flat.height = canvas.height

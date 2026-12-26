@@ -14,7 +14,8 @@ Two things carry it. **The pulse line** is a row of fine strokes that rise aroun
 sliders, progress and waiting are all drawn with it, and `theme.pulse` says how close the strokes are, how high they
 stand and how far the rise reaches. A slider with steps has a longer stroke on each. **Keys** are what buttons look like:
 a dark one catches the light along its top edge (`colors.key_light`), a light one stands on a lip (`shadows.button`), and
-both go down onto it when pressed. Blue is a signal and nothing else: the value of a slider, the icon of the open tab,
+both go down onto it when pressed. The keys of a page's header are flat, with one outline, and their corners follow
+`shape.bar`, so that they are cut as cards are. Blue is a signal and nothing else: the value of a slider, the rule over the open tab,
 the field you type in.
 
 ```blood
@@ -220,7 +221,8 @@ The parts: `button`, `icon_button`, `toggle_track`, `toggle_knob`, `slider_track
 `segment`, `tab_highlight`, `groove`, `progress_track`, `progress_fill`, `grabber`, `sheet`, `panel` (alerts, menus,
 popovers), `toast`, `tab_bar`, `chip`, `badge`, `field`, `edge`, `card_frame` (what a card lies on while cards are
 moved about) and `card_place` (where the card in the hand would land). For a part of your own that moves cards about,
-`vein.card_part(mut v, e, .CardPlace, look, 1.0)` has the theme's painter draw on the box that is open.
+`vein.card_part(mut v, e, .CardPlace, look, 1.0)` has the theme's painter draw on the box that is open. `card` is the
+ground of a `vein.card`, a `card_link`, a `stat` and of a `section`'s rows: one painter gives them all the same frame.
 
 A button style of your own is a painter too: `vein.ButtonSpec { style: .Own(SQUIGGLE) }`. It has the size and corners of a
 bordered button, with your painting behind the words.
@@ -232,18 +234,27 @@ A theme holds no functions, only numbers: see [blood-bugs.md](design/blood-bugs.
 
 ## The edge
 
-Where a page goes under the header or the tab bar, it dissolves into the page's color over a long, eased fade. The fade
-is not there while nothing is under the bar: it comes in as the page scrolls, without `draw` running. A sheet's head and
-foot have it, and so do rows that scroll sideways inside a card or a column, where it follows the box's corners. A row
-on a page has none, since it runs to the screen's own edge.
+Where a page goes under the header or the tab bar, it is blurred and thinned out into the page's color along one long,
+eased curve: the soft scroll edge of iOS, measured against it. It runs from the screen's own edge to a little past the
+bar, and the blur grows towards the edge from nothing. The head of a sheet or a cover has the same one. It is not there
+while nothing is under the bar: it comes in as the page scrolls, without `draw` running.
+
+Where nothing can be blurred, the fade alone keeps the title clear: it holds the page's color as far as the bar's words
+and eases out from there. That is so on Android, in a browser or on an iPhone or Mac where the person asks for less to
+show through, and while an iPhone or Mac saves power.
+
+A sheet's foot and rows that scroll sideways inside a card or a column have a shorter fade with no blur, whole at the cut
+and following the box's corners. A row on a page has none, since it runs to the screen's own edge, and iOS draws nothing
+at the sides either.
 
 `theme.edge` is that look, for all of them at once:
 
 | Field | |
 |---|---|
-| `form` | `.Auto` (a fade; a hairline under a page's header that is a window's), `.Fade`, `.Line`, `.Both` or `.Nothing` |
-| `length` | How many points the fade takes from all of its color to none: 56. A row or a sheet's body takes half |
-| `strength` | How much of its color there is where it is strongest, from 0 to 1 |
+| `form` | `.Auto` (under a bar a blur and a fade; a hairline under a page's header that is a window's), `.Fade` (no blur), `.Line`, `.Both` or `.Nothing` |
+| `length` | 56. Under a bar the edge reaches six tenths of it past the bar; where a box cuts what scrolls (a row, a sheet's foot) the fade takes half |
+| `strength` | How much of its color there is where it is strongest, from 0 to 1. Under a bar the strongest is just short of all of it |
+| `blur` | 2.8: how far what is under a bar is blurred at the screen's edge, in points, under `.Auto`. 0 is the fade alone |
 | `color` | An `Ink` to fill it with. `.None` is what lies under: the page, the sheet or the card |
 
 ```blood
@@ -255,7 +266,8 @@ vein.side_scroll(mut v, e.with { t => t.edge.form = .Nothing }, "tags", 44.0) { 
 `.NavBar` is the header, `.TabBar` the tab bar and `.Sheet` a sheet. To draw it yourself, give `theme.parts.edge` a
 painter ([above](#your-own-drawing-of-a-part)): `p.index` is the side it lies on (0 top, 1 bottom, 2 left, 3 right),
 `p.fill` the color at its strength, and `p.w` by `p.h` the box, which reaches from that side as far as the fade does.
-It comes in with the page as the others do.
+It comes in with the page as the others do, and is not blurred: to soften what lies behind a gradient of your
+own, give `ui.Gradient` a `soften`.
 
 ## Text
 
@@ -429,7 +441,7 @@ for a ripple of your own. Without it `r.pressed` is 0 or 1 and a press never run
 | `navigation`, `screen` | `size.nav_bar`, `size.bar_symbol`, `shape.control`, `edge` | `background`, `primary` | `settle` | `Bar`'s slots, `parts.edge` |
 | `tab_view` | `size.tab_*`, `shape.bar`, `shape.tab_fill`, `shape.tab_joined`, `shadows.float`, `edge` | `tab_bar`, `tab_plate`, `tab_rest`, `tab_chosen`, `tab_mark` | `slide`, `press` | `parts.tab_bar`, `parts.tab_highlight`, `parts.edge` |
 | `row` and `cell` that open or lead on | — | `primary`, `tertiary` | `reflow` | a `cell` of your own |
-| `list`, `section`, `row` | `rows`, `space.row`, `shape.card` | `card`, `pressed`, `line` | `reflow` | your own rows |
+| `list`, `section`, `row` | `rows`, `space.row`, `shape.card` | `card`, `pressed`, `line` | `reflow` | `parts.card`, your own rows |
 | `board.grid` | `size.card_*`, `space.group`, `shape.card`, `shadows.float` | `card`, `fill` (the key), `tint` (the light, the card in the hand, its place) | `lift`, `settle`, `reflow`, `sheet` | `card_frame`, `card_place` |
 | charts | your size; a gauge `size.gauge` and `pulse` (its ticks) | each series' `Ink`, `line`, `tick`, `secondary`, `tertiary` | `grow`, `reflow` | — |
 

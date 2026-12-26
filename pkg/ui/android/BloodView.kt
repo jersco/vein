@@ -57,7 +57,7 @@ private const val PanBegin = 0; private const val PanMove = 1; private const val
 // Raw touches, which `ui.touch` in Blood makes presses, scrolls and pans of: see there for what the numbers mean.
 private const val RawTouch = 264; private const val Wheel = 265; private const val Notched = 1
 private const val DownPhase = 0; private const val MovePhase = 1; private const val UpPhase = 2; private const val CancelPhase = 3; private const val HoverPhase = 4
-private const val MouseBit = 8; private const val Taken = 16; private const val OtherButton = 32
+private const val MouseBit = 8; private const val Taken = 16; private const val OtherButton = 32; private const val MiddleButton = 64
 // `Moved`: the finger did more than tap.
 private const val WantsFrame = 1; private const val WantsKeyboard = 2; private const val Snapshot = 4; private const val Moved = 8
 private const val Panning = 32; private const val FeelsTick = 64; private const val FeelsKnock = 128
@@ -513,7 +513,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     internal val takesDrop get() = asked and TakesDrop != 0
     private var origin = At(0f, 0f); private var previous = At(0f, 0f)
     private fun place(e: MotionEvent, i: Int) = At(e.getX(i) / scale, e.getY(i) / scale)
-    private fun touched(phase: Int, number: Int, p: At, at: Long) { send(RawTouch, phase or (if (mouse) MouseBit else 0) or (number shl 8), fixed(p.x), fixed(p.y), null, at) }
+    private var keys = 0 // held, where `ui.touch.KEYS` puts them
+    private fun touched(phase: Int, number: Int, p: At, at: Long) { send(RawTouch, phase or (if (mouse) MouseBit else 0) or (number shl 8) or keys, fixed(p.x), fixed(p.y), null, at) }
     /** Takes the finger away, and stops a page that is still gliding. */
     private fun letGo(more: Int = 0) { touched(CancelPhase or more, 0, previous, System.nanoTime()); finger = false }
 
@@ -528,6 +529,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     private var theirs = false; private var passing = false
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
         if (broken) return super.dispatchTouchEvent(e)
+        val held = { bit: Int, at: Int -> if (e.metaState and bit != 0) 1 shl at else 0 }
+        keys = held(KeyEvent.META_CTRL_ON or KeyEvent.META_META_ON, 20) or held(KeyEvent.META_SHIFT_ON, 21) or held(KeyEvent.META_ALT_ON, 22)
         if (e.actionMasked == MotionEvent.ACTION_DOWN) {
             val p = place(e, 0)
             theirs = native.views.covers(p)
@@ -571,9 +574,9 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
                 if (mirrored == 0L && !isFocused && !native.views.typing()) requestFocus()
                 finger = true
                 mouse = e.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
-                // The right button asks for what holding shows.
-                val other = mouse && e.buttonState and MotionEvent.BUTTON_SECONDARY != 0
-                touched(if (other) DownPhase or OtherButton else DownPhase, number, place(e, 0), at)
+                // The right button asks for what holding shows, and the middle one only drags.
+                val other = if (!mouse) 0 else if (e.buttonState and MotionEvent.BUTTON_SECONDARY != 0) OtherButton else if (e.buttonState and MotionEvent.BUTTON_TERTIARY != 0) MiddleButton else 0
+                touched(DownPhase or other, number, place(e, 0), at)
             }
             MotionEvent.ACTION_POINTER_DOWN -> touched(DownPhase, number, place(e, e.actionIndex), at)
             // Every place since the last one, each with its time.

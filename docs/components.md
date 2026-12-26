@@ -47,10 +47,11 @@ vein.section(mut v, e, "wifi", "Network", "") { mut v =>
   the control just tapped, so save that when you open it. `MenuSpec { place: .Beside }` leaves the control in sight, for a menu
   opened with `on_hold`. For what can be done with a row or a picture, `context_menu` keeps its own state: see
   [lists](lists.md).
-  What was held stays bright while its menu is up. A `context_menu` around all that is on a `card` or a card of a
-  board's column keeps the whole card so; for a ground of your own, call `vein.one_thing(mut v)` first in its box.
+  What was held stays bright while its menu is up. A `context_menu` around all that is on a `card`, a card of a
+  `board.grid` or of a board's column keeps the whole card so; for a ground of your own, call `vein.one_thing(mut v)` first in its box.
   A mouse's right button (or ctrl and the click on a Mac) does what holding does, on rows, cards and anything with a
-  `context_menu` or `on_hold`: there is nothing to add. It never drags and never presses.
+  `context_menu` or `on_hold`: there is nothing to add. It never presses, and drags nothing but what is zoomed; a
+  [container that asks for it](#taps-on-anything-and-a-frame-drawn-over-things) hears it as a click.
   With only a keyboard, Shift+F10, the Menu key or ⌘ Return (Control-Return) opens what can be done with what has the
   focus: a menu that the arrows move through and Escape closes, after which the focus is back where it was. A `list`
   row, a `swipe_row` and a `context_menu` are one stop for the Tab key and do this by themselves. Where the row has
@@ -118,8 +119,9 @@ A closure that keeps what it is given says so: `vein.text_field(mut v, e, "name"
 ## Headers, tabs and the button between them
 
 A page's header is a title and whatever you put at its two ends. The large title scrolls with the page, and as it goes
-under the bar the small one comes up in it. A screen reader reads the bar first, with its way back, and hears the title
-as a heading.
+under the bar the small one comes in with it, as far as the finger has come, with no `draw`. A page pulled past its top
+grows its large title a little. When a page is pushed or swiped back, the header of the one fades into the header of the
+other where it stands. A screen reader reads the bar first, with its way back, and hears the title as a heading.
 
 ```blood
 vein.screen(mut v, e, "today", vein.Bar { title: "Today", subtitle: "Friday" }) { mut v =>
@@ -153,8 +155,8 @@ vein.screen(mut v, e, "today", vein.Bar { title: "Today", subtitle: "Friday" }) 
 - `View.scroll_pull` is how far a page is pulled past its top, and `View.scroll_past` how far it has scrolled from its
   top, or with `foot: true` how far it has still to go, both for a `View.follow` of your own.
 
-`tab_view` floats the tabs over the page. The chosen one opens to show its name; where all the names fit, all show. A
-finger can also slide along the bar. A `vein.leading` or `vein.trailing` said in its body stands beside the bar, such as the one
+`tab_view` floats the tabs over the page. Each keeps its place, with its name under its icon (no names where one would
+be too small to read), and a short rule runs to the chosen one. A finger can also slide along the bar. A `vein.leading` or `vein.trailing` said in its body stands beside the bar, such as the one
 thing the app is for. With `shape: vein.Shape { tab_joined: true }` in the theme they stand on one ground with the bar,
 as keys of it:
 
@@ -165,6 +167,28 @@ vein.tab_view(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }) { mut v =>
     s.page(mut v, e.above_tabs()) }
 ```
 
+For a bar that looks nothing like Vein's, `vein.bare.tabs` is the bar without a look. You give it the box and draw two
+things in it: `t.mark`, a box that goes to the chosen place and stretches on its way, and `t.places`, each told how it
+is (`p.on`, and `p.at` and `p.press` for a `View.follow`). What should change as the mark gets to a place, such as the
+color of its name, goes in `p.reached`, and what it looks like without the mark in `p.unreached`. It does the rest, as
+`tab_view` does, with no `draw` while the mark moves:
+
+```blood
+vein.bare.tabs(mut v, e, "tabs", ui.Box { h: .Fixed(56.0) }, tabs, s.tab, { i => .Tab(i) }) { mut v, move t =>
+    let ink = v.style(ui.Style { bg: .Some(e.color(.Primary)), radius: 1.0, pad: ui.Insets.zero() })
+    t.mark(mut v, 16.0, 2.0, ink) { mut v => }
+    t.places(mut v, e, tabs) { mut v, move p, i =>
+        v.stack("name", ui.Box { h: .Fill }) { mut v =>
+            p.unreached(mut v) { mut v => vein.text(mut v, e, "rest", tabs[i].words, .Caption, .Secondary) }
+            p.reached(mut v) { mut v => vein.text(mut v, e, "chosen", tabs[i].words, .Caption, .Primary) }
+        }
+    }
+}
+```
+
+To keep Vein's places inside a ground of your own, call `vein.tab_view_look(mut v, e, tabs, t)` in that block. The
+Gallery's "Tab bars" page ([tab_bars.blood](../gallery/tab_bars.blood)) does, and draws a well and a pill of ink too.
+
 Where the stack of pages stands decides what a pushed page does with the bar. All three follow the finger that swipes
 back, and your app says nothing about the movement:
 
@@ -173,6 +197,8 @@ back, and your app says nothing about the movement:
 | The `tab_view` in the root of a `navigation_stack` | goes with the root: every page comes in over it |
 | A `navigation_stack` inside a tab | stays, also over the pages |
 | The same, and a page drawn with `e.over_tabs()` | sinks, with the `bottom_accessory`, as that page comes in, and rises on the way back |
+
+A page under the one on top keeps its place. One pushed again, after going back, starts at its top.
 
 The last word of `action_button` says whether what it opens is open: the plus is a cross meanwhile. Without tabs,
 `ActionSpec { floats: true }` puts the same button in the corner.
@@ -273,6 +299,9 @@ impl vein.Address for Place {
 things: what is playing, a timer, an order on its way. It springs up while `shown`, leaves the way it came, is out of
 the way while the keyboard is up, and sinks with the tab bar as a page covers it. The bar is the tab bar's own surface
 with whatever you draw on it, and `content` brings its own padding and its own taps.
+
+The page's soft fade at the foot begins at it and is whole from its middle down, so nothing of the page can be read
+between it and the tabs. It is `Theme.edge` as the tab bar has it (`Theme.only(.TabBar, ..)`).
 
 This one shows what is under way, with its steps counted and a clock that runs by itself:
 
@@ -590,8 +619,11 @@ How it moves, without `draw` running for any of it:
   passes over them. At rest the light passes again every few seconds.
 - A card in the hand rises to the finger, deeper in shadow, and leans as it is pulled along. The others make room, the
   nearest first, and the place it would land in shows as a well with a frame's corners.
-- Let go, it flies on as fast as the hand was. The phone knocks as it lands, and the cards beside it give a little.
-- A card that is taken away goes to `tray`, and one that is added comes from it.
+- Let go, it flies on as fast as the hand was. A hard throw leans past the edge of the page a little and comes back.
+  The phone knocks as it lands, and the cards beside it give a little.
+- Of the cards that change rows, those with farthest to go pass over the others, lifted a little.
+- A card taken away by its key goes as itself, shrinking and fading, to `tray`; `.Remove` comes once it has gone. One
+  that is added comes from the tray.
 - With Reduce Motion everything is where it belongs at once.
 
 ```blood
@@ -618,7 +650,7 @@ pub fn moved(mut order: Vec<u64>, mut half: bool, x: board.Event) {
 - Your app keeps the order, as cards with an `id` of their own, and whether it is arranged. Offer a way back for the
   cards that were taken away.
 - A `wide` card takes two columns where the others take one. A phone has two columns; a wider window has as many of
-  `theme.size.card_min` points as fit, so more cards stand side by side.
+  `theme.size.card_min` points as fit, so more cards stand side by side. See [columns, rows and spans](#columns-rows-and-spans).
 - A card is as tall as what is on it, and a row as tall as its tallest. A lone card at the end of a row stretches
   across, except while the page is arranged.
 - A card that `resizes` has a handle on its corner while the page is arranged. Pull it out to grow, in to shrink: past
@@ -628,7 +660,11 @@ pub fn moved(mut order: Vec<u64>, mut half: bool, x: board.Event) {
   card that only gets taller. While arranged, such a card is at least 76 points tall. Offer the same in its
   `context_menu`.
 - `tray` is where cards that are taken away go, such as a row of those that are off: give it that box's `v.scope_id()`.
-  Without one a card fades where it stood.
+  Without one, or while that box is not on the page, a card shrinks and fades where it stands.
+- The key tells you twice: `.Move(i, i)` as it is tapped, which changes nothing, and `.Remove(i)` once the card is out
+  of sight. With Reduce Motion, and in a test without `p.animations()`, `.Remove(i)` comes with the tap, alone. A card
+  you keep in `cards` comes back. One your app takes out by itself, from a menu of the card, say, is
+  just gone, and the others close up.
 - With `bare`, your body draws the whole card, ground and padding, `at.w` wide and as tall as it likes: for photos and
   coloured cards. Round it with `e.theme.shape.card`, which the shadows and frames follow.
 - With the keyboard on a card, Option and an arrow move it.
@@ -653,13 +689,15 @@ moves, what a finger and a screen reader can do with it.
 | `.Under` | what the card lies on, with its shadows | the card |
 | `.Over` | what shines over it: the edge of a lifted card, the light that passes, the frame of a pulled corner | the card |
 | `.Place` | where the card in the hand would land | that place |
-| `.Remove` | the key that takes a card away | 44 points at its top right corner |
-| `.Resize` | the handle on its corner | 44 points at its bottom right corner |
+| `.Remove` | the key that takes a card away | 44 points at its top corner, where the words end |
+| `.Resize` | the handle on its corner | 44 points at its bottom corner there |
 
-`at` also says how the card is: `lifted`, `settling` (let go and not there yet), `editing` (the page is arranged),
-`armed` (its handle is pulled far enough), `wide`, and its size `w` and `h`. What changes while a finger moves would
-cost a `draw` at each step, so it comes as numbers that `View.follow` shows: `lift` and `free` from 0 to 1, and
-`pull_x` and `pull_y` in points.
+`at` also says how the card is, with the names of `vein.bare.State`: `lifted`, `pressed`, `focused`, `disabled`,
+`settling` (let go and not there yet), `editing` (the page is arranged), `armed` (its handle is pulled far enough),
+`wide`, `mirrored` (right to left: the key is at the card's left and the handle at its bottom left), and its size `w`
+and `h`. What changes while a finger moves would cost a `draw` at each step, so it comes as numbers that `View.follow`
+shows: `lift`, `free` and `leaving` from 0 to 1, `passing` above 0 while it goes over others, and `pull_x` and `pull_y`
+in points.
 
 `board.grid_look(mut v, e, at)` draws Vein's look of a part from the same `at`. It is what the grid itself calls, so
 keep it where you want Vein's and draw on top.
@@ -679,13 +717,75 @@ pub fn plain_home(mut v: ui.View<Msg>, e: vein.Env, order: Vec<u64>) {
 }
 ```
 
+### Columns, rows and spans
+
+`Grid.layout` says where the cards go, and `Card.across` and `Card.down` how much of it each takes. Left out, it is the
+page above.
+
+```blood
+pub fn dashboard(mut v: ui.View<Msg>, e: vein.Env, order: Vec<u64>, arranging: bool) {
+    let cards: Vec<board.Card> = [board.Card { id, label: card_name(id), across: if id == 0 { 2 } else { 1 }, down: if id == 0 { 2 } else { 1 } } for id in order]
+    let layout = board.Layout { columns: .Count(4), gap: .Some(8.0), row: .Square }
+    board.grid(mut v, e, "dash", board.Grid { cards, arranging, layout }, { x => .Cards(x) }) { mut v, at =>
+        vein.text(mut v, e, "name", card_name(at.id), .Caption, .Secondary)
+    }
+}
+```
+
+- `columns` is `.Auto` (as above), `.Count(4)`, or `.Least(150.0)`: as many as fit of at least that many points.
+- `row` is `.Content` (a row is as tall as the tallest card in it), `.Fixed(96.0)` or `.Square`. In `.Content` rows a
+  card of two rows is as tall as both with the gap between them, and makes them taller only when what is on it needs it.
+- A card wider than the grid is as wide as the grid. With `wide` and `across` both said, the larger counts.
+- Cards are placed in the order of `cards`, which is also the order of a screen reader, of the keys and of `.Move`. A
+  small card later in the order fills a hole that an earlier, wider one left; `fill: false` keeps every card after the
+  one before it.
+- `stretch: false` leaves a lone card as wide as it is. `gap` is `theme.size.card_gap` when left out.
+- Right to left, the first column is the one at the right.
+- A card that `resizes` grows a column, or a row where it is already wider than one and the rows have a height of
+  their own, while it is pulled. What it becomes is what your app makes of `.Resize`.
+
+### How it feels
+
+`vein.Feel` is how a thing that is carried feels in the hand: how far it lifts, how much it leans, what takes it up,
+the springs, the phone's knocks, whether an arranged page wobbles and how far a free card stands inside its place. It
+is one value in the theme, `Theme.feel`, so change it for every page there and for one with `Env.with`:
+
+```blood
+pub fn icons(mut v: ui.View<Msg>, e: vein.Env, order: Vec<u64>, arranging: bool) {
+    let home = e.with { t => t.feel.wobble = 2.4 }
+    let cards: Vec<board.Card> = [board.Card { id, label: card_name(id) } for id in order]
+    board.grid(mut v, home, "home", board.Grid { cards, arranging, layout: board.Layout { columns: .Count(4) } }, { x => .Cards(x) }) { mut v, at =>
+        vein.text(mut v, home, "name", card_name(at.id), .Caption, .Primary)
+    }
+}
+```
+
+`take: .Touch` carries a card of an arranged page as soon as a finger moves on it, so the page is scrolled beside the
+cards. The wobble rests with Reduce Motion, and large cards sway less. The light that passes over an arranged page is
+part of the look: `Theme.card_light` is the seconds between two, 0 for none. `vein.reorder` takes the lift, the
+springs and the knocks from the same value, and `board.columns` the lift and the knock.
+
+### With no look at all
+
+`board.bare.grid` is the grid with nothing of Vein's drawn: your body is asked for every part and draws each or leaves
+it empty. Lifting, carrying, scrolling at the edges, dropping, leaving, the keys and the screen reader come with it,
+and so do `layout` and the feel. `board.grid` is this with `board.grid_look` on what `own` does not name.
+
+`board.held(mut v, "home")` says which card is in the hand of the grid with that key, and where it would go, for what
+the page shows meanwhile. Ask in the box the grid is in.
+
+The Gallery's "Grids" page has the same grid as a page of cards, as a home screen, as a dashboard and as bare boxes,
+and two shelves of the app's own with things carried between them.
+
 ## Blocks for carrying things of your own
 
 What `board` is made of, for cards or pages of your own that a person drags. `vein.page_pan` turns pages under a finger:
 give it a `slide` for where you are and the page to rest at, and it says how far apart the pages lie, how wide the window
 is and which page a swipe turned to. `vein.page_dots` draws the dots under them. `vein.edge_speed` says how fast to scroll
 for a held thing near the head or the foot of what scrolls. `vein.move_buttons` are the "Move up" and "Move down" that only
-a screen reader finds. For a list of rows, `vein.reorder` does all of this for you.
+a screen reader finds. For a list of rows, `vein.reorder` does all of this for you. A carry of your own holds a finger
+with `v.pan(.Lift, .Some(x), .Some(y))`, shows it with `View.follow`, so that no `draw` runs while it moves, and takes
+its lift, springs and knocks from `e.theme.feel`; `View.wave` sways what waits to be put somewhere.
 
 ## A flow of questions
 
@@ -1431,7 +1531,7 @@ chart.plot(mut v, e, "weight", chart.Plot {
 | --- | --- |
 | `.Line` | A smooth line; `fill` shades under it, `end` lights its last value. A long one is averaged |
 | `.Band` | The stretch between two values: a likely range |
-| `.Dots` | What a line was drawn from, while no more than 62 are in view |
+| `.Dots` | What a line was drawn from, while no more than 62 are in view. With `near`, one farther than that beyond the line does not stretch the scale; one past the scale stands at its edge as a ring |
 | `.Bars` | Solid bars standing on 0, under it for a value below. Several stand side by side, or on each other with `stacked`; `name` puts each under the chart |
 | `.Ranges` | A bar from `low` to `high` at each step, round at both ends; with a `.Line` over them for the average |
 | `.Points` | A point at each value: against `at`, or bubbles by `sizes`. `groups` and `kinds` shade and name them, `trend` draws the line that fits |
@@ -1448,7 +1548,9 @@ lets the rest scroll back, `columns` with `today` is a week, and `axes: false` l
 step: `chart.plot_with(…) { mut v, move at => … }` hands it to what stands over the chart, so that one number on the page
 shows the latest value and then the one being read, and `tells` sets a slide of yours to it. Take `plot_with` for what
 stands right over the chart, which is drawn with the step being read; take `tells` where the step is shown elsewhere,
-such as in another card: what stands above the chart then shows it one draw late. A screen reader reads the chart step
+such as in another card: what stands above the chart then shows it one draw late. `scrolled` sets a slide of yours to
+the first step in view while history rests further back than its newest, and to -1 otherwise, for words about that
+stretch; another `window` comes back to the newest. A screen reader reads the chart step
 by step from `names`; a step with no name is read with where it stands, "120, 1 of 30". A change of `marks` moves there
 from what was drawn.
 
@@ -1522,7 +1624,8 @@ chart.funnel(mut v, e, "checkout", chart.Funnel { parts: [chart.Part { words: "S
 
 - **Anything that can be pressed**: `vein.pressable` is a button around your own content, as tall as the content unless
   its box says otherwise. Buttons inside it work by themselves, and `body` gets how far it is pressed, from 0 to 1.
-  A screen reader hears the words you give it, then what is written inside that they do not already say.
+  A screen reader hears the words you give it, then what is written inside that they do not already say. To draw the
+  ground and the states yourself too, take [the press without a look](behaviour.md#a-press).
 
 ```blood
 let card = ui.Box { pad: ui.Insets.all(16.0), style: v.style(ui.Style { bg: .Some(e.of(e.theme.colors.card)), corners: .Squircle, radius: 20.0 }) }
@@ -1567,8 +1670,13 @@ Bars, sheets and menus are solid panels, and a page that scrolls goes under a ba
 ## Room, and what fits in it
 
 `v.room()` is the size of the container you are in; `v.room_in("key")` of one inside it. Use it for whatever has to
-fit inside something. `v.width()` and `v.height()` are the screen's, so inside a card they are too large by the card's
+fit inside something. `v.width()` and `v.height()` are the page's, so inside a card they are too large by the card's
 margins, and words cut to them are cut wrong.
+
+The page is the window, and in a sheet, a popover or the panel of a `vein.bare.layer` it is that panel: what you lay out
+by `v.width()` on a phone stands inside the sheet on a tablet too. `v.height()` there is how high the panel is, or can
+be when what is in it decides. `v.window()` is the window wherever you ask: use it for a place in the window, such as a
+rect you build for a `menu`, or to compare with `View.where_is`.
 
 ```blood
 v.col("card", ui.Box { w: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
@@ -1593,7 +1701,7 @@ v.first_that_fits("head", ui.Box { w: .Fill }) { mut v =>
 }
 
 // As many rows as fit the height, and a line for the rest.
-v.col("card", ui.Box { w: .Fill, h: .Fixed(200.0) }) { mut v =>
+v.col("today", ui.Box { w: .Fill, h: .Fixed(200.0) }) { mut v =>
     v.fit_rows("meals", ui.Box { w: .Fill, h: .Fill }) { mut v => for i in 0..s.meals.len() { meal(mut v, e, s, i) } }
     let more = v.left_out("meals")
     if more > 0 { vein.text(mut v, e, "more", "and $more more", .Footnote, .Secondary) }
@@ -1626,7 +1734,7 @@ nothing for it. With Reduce Motion on, values jump instead.
 | Component | Under a finger |
 |---|---|
 | `toggle` | Drag the knob, or tap |
-| `slider` | Follows from where you grab it, stretches a little past its ends with a knock, ticks at each step |
+| `slider` | Follows from where you grab it and goes to where you tap, stretches a little past its ends with a knock, ticks at each step |
 | `stepper` | Hold to repeat, faster after a while, until its limit; with no words, the minus and plus alone |
 | `picker`, `tab_view`, `color_picker`, `rating` | Slide along the choices |
 | `menu` | Slide over the rows and let go, also with the finger that opened it (`on_hold` opens one) |
@@ -1650,10 +1758,19 @@ let ink = e.color(.Primary)
 vein.rich(mut v, e, "left", [vein.Run { words: "You have ", color: ink }, vein.Run { words: "560 kcal", color: ink, face: ui.FACE_BOLD }, vein.Run { words: " left.", color: ink }], 17.0, v.room().w, 3.0)
 ```
 
+`vein.rich_line` keeps the runs on one line and ends it in "…" where they are longer than the width: a name in a row.
+`run.marking(typed, color)` cuts a run into the parts that show what was typed to find it, as a search's results do;
+capitals and accents do not count.
+
+```blood
+let name = vein.Run { words: food.name, color: e.color(.Primary), face: ui.FACE_SEMIBOLD }
+vein.rich_line(mut v, e, "name", name.marking(query, e.color(.Tint)), 17.0, v.room().w)
+```
+
 Rows in a `section` slide to their new places when others come or go. The page follows the keyboard as it moves.
 
-An open `menu` stays with the control it opened from: when the keyboard goes and a bar at the foot comes down, so
-does the menu. `v.anchored(key, rect)` gives the same to a panel of your own: pass it the control's place as it was
+An open `menu` or `popover` stays with the control it opened from: when the keyboard goes and a bar at the foot comes
+down, so does it. `v.anchored(key, rect)` gives the same to a panel of your own: pass it the control's place as it was
 touched in every draw while the panel is open, get its place now, and call `v.unanchor(key)` once it is closed.
 
 Draw `alert`, `confirmation_dialog`, `menu` and `popover` in every draw and pass whether they are open. Inside an `if`
@@ -1788,6 +1905,46 @@ It comes when a second finger does, unless the first already scrolls a list or d
 `p.pinch(mut app, "Photo", 2.0, 90.0)` does it, the last number being the degrees turned. On iPad, a Mac and the web,
 two fingers on a trackpad do it too, as does Ctrl and the wheel on the web. Where nothing can be pinched, the browser zooms its page as usual.
 
+### Taps on anything, and a frame drawn over things
+
+A map, a board, a picture being edited or a chart has things on it that are no controls. `v.tap()` says where the
+container was tapped or clicked, when it was no drag, no control in it took it and nothing covers it. It is told at
+once; `clicks` is 2 for the second of a double tap. `v.pan(.Frame)` draws a frame to take several things with: the
+mouse's left button draws at once, a finger holds still and then draws, and a finger that moves at once still scrolls or
+moves what is under it. Let go without moving, a finger's hold is a long press: a frame of no size.
+
+```blood
+v.col("board", ui.Box { w: .Fill, h: .Fixed(420.0) }) { mut v =>
+    // No zoom on a double tap, the last `false`: two taps are the app's.
+    let z = v.zoom_by_fingers(3.0, false, 0.4, s.wide, s.high, .None, .Box, false)
+    let across = v.live("across", 0.0, ui.motion.SETTLE)
+    let down = v.live("down", 0.0, ui.motion.SETTLE)
+    if v.pan(.Frame, .Some(across), .Some(down)) is .Some(e) {
+        // The box follows the two slides, so `draw` need not hear of the moves.
+        v.quiet_within(ui.Rect { x: -100000.0, y: -100000.0, w: 200000.0, h: 200000.0 })
+        let corner = z.point(e.rect, e.x - e.dx, e.y - e.dy)
+        v.answer(.Framed(e.kind, corner, z.point(e.rect, e.x, e.y), e.mods.shift))
+    }
+    if v.tap(.All) is .Some(t) {
+        v.answer(if t.button == .Right || t.clicks == 2u32 { .Send(z.point(t.rect, t.x, t.y)) } else { .Pick(z.point(t.rect, t.x, t.y)) })
+    }
+    body(mut v, z)
+}
+```
+
+`z.point` gives the point of what is zoomed under a point of the screen. `moves_x` and `moves_y` are set to the
+size of the frame from its first corner, below zero to the left and up, in the same points; a box at that corner
+follows them with `wider` and `taller`, as `gallery/board.blood` does. Near an edge of what `zoom_by_fingers` moves, it
+moves on by itself and the first corner stays at its place on it. A mouse's right and middle button and its wheel move
+what is zoomed. A second finger ends the frame with `.Cancel` and pinches.
+
+A box whose only control is for the keys and a screen reader, as the track of a slider, asks with `v.tap_over()`:
+it hears a finger or the left button there too, and the control is not pressed by it.
+
+`v.tap(.All)` hears the right and the middle button too, and over that container the right button no
+longer shows what a hold shows. `mods` in a tap and in a pan's event are the keys held, where there is a keyboard. In a
+test see [testing.md](testing.md).
+
 A picture or anything else to look at closely needs none of that. `vein.zoomable` pinches about the fingers' middle,
 drags with a glide once it is zoomed in, zooms in and out again on a double tap, and springs back from too large or too
 small, without running `draw` while it moves. Not zoomed in, a finger on it scrolls the page. A control inside it is
@@ -1843,6 +2000,9 @@ there, asks with `v.draw_when_there(at, true)`, and then moves only while what f
 the faster the finger is. Follow `hand` on one box and the trail on a box inside it with opposite turns, and a card
 leans as it is pulled along, still without `draw`. With Reduce Motion it is wherever `hand` is.
 
+With Reduce Motion, and in a test without `p.animations()`, a live number is at its target at once. `v.snaps()` says
+so, for what tells your app something only once a movement has been seen.
+
 A finger can take such a number with `v.drag`. It moves with the finger, gives like a rubber band past the first and
 last rest, and flies to a rest with the finger's speed. `draw` runs only to hear that it began, came nearer to another
 rest (a moment for `v.feel`) or was let go:
@@ -1879,6 +2039,14 @@ pub fn price_range<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.E
             let n = (ui.clamp01((ev.x - ev.rect.x - 22.0) / span) * most.to_f32() + 0.5).to_u64()
             v.answer(if n < low || (n <= high && n - low < high - n) { send(n, high) } else { send(low, n) })
         }
+        // A tap on the line beside the thumbs brings the nearer one. A thumb has its own button, which takes it.
+        if v.tap() is .Some(t) {
+            let n = (ui.clamp01((t.x - t.rect.x - 22.0) / span) * most.to_f32() + 0.5).to_u64()
+            if n != low && n != high {
+                v.answer(if n < low || (n <= high && n - low < high - n) { send(n, high) } else { send(low, n) })
+                v.feel(.Tick)
+            }
+        }
         v.col("line", ui.Box { w: .Fill, pad: ui.Insets.xy(22.0, 20.0) }) { mut v =>
             vein.shape(mut v, "all", .Fill, .Fixed(4.0), e.color(.Tertiary), .Capsule, 2.0)
         }
@@ -1907,8 +2075,9 @@ fn thumb<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, value: u64, x: f32, 
 ```
 
 `price_range(mut v, e, s.low, s.high, 100, { low, high => .Price(low, high) })` puts it on the page. `v.adjusts` is what
-lets the arrow keys and a screen reader move a thumb. For a track that stands up, pan with `.Vertical` and
-measure along `ev.y`; a finger on it then does not scroll the page.
+lets the arrow keys and a screen reader move a thumb. A pan is a finger that moves, so a tap is asked for on its own,
+with `v.tap()`. For a track
+that stands up, pan with `.Vertical` and measure along `ev.y`; a finger on it then does not scroll the page.
 
 Things carried between boxes, with the box under the finger lit:
 

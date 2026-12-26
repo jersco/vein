@@ -8,6 +8,8 @@ struct Hand {
     x: f32 = 0.0
     y: f32 = 0.0
     second: Option<(f32, f32)> = .None
+    /// The keys held, as `ui.touch.KEYS` takes them: see `Phone.holding`.
+    keys: u32 = 0
 }
 
 priv fn sixteenths(x: f32) -> i32 { std.f32.floor(x * 16.0 + 0.5).to_i32() }
@@ -15,16 +17,27 @@ priv fn sixteenths(x: f32) -> i32 { std.f32.floor(x * 16.0 + 0.5).to_i32() }
 /// What a host says of a finger: `phase` is one of `ui.touch`'s, `after` how long from now it is. After `Phone.mouse` it
 /// is a mouse, whose drag does not scroll.
 priv fn Phone.finger<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, phase: u32, x: f32, y: f32, after: u64 = 0, number: u32 = 0) {
-    let ev = ui.engine.HostEvent { kind: ui.touch.EV_TOUCH, mods: (number << 8) | (if p.pointer { phase | ui.touch.MOUSE } else { phase }), a: sixteenths(x), b: sixteenths(y), t_ns: p.w.now_ns + after }
+    let mods = (number << 8) | (p.hand.keys << ui.touch.KEYS) | (if p.pointer { phase | ui.touch.MOUSE } else { phase })
+    let ev = ui.engine.HostEvent { kind: ui.touch.EV_TOUCH, mods, a: sixteenths(x), b: sixteenths(y), t_ns: p.w.now_ns + after }
     let _ = p.happen(mut app, ev, [])
 }
 
-/// A finger comes down at `x`, `y` and stays there until `lift`.
-pub fn Phone.finger_down<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32) {
+/// What a press of `button` adds to the phase: the right and the middle button are a mouse's.
+priv fn pressed(button: ui.Button) -> u32 {
+    match button { .Left => ui.touch.DOWN, .Right => ui.touch.DOWN | ui.touch.OTHER_BUTTON | ui.touch.MOUSE, .Middle => ui.touch.DOWN | ui.touch.MIDDLE_BUTTON | ui.touch.MOUSE }
+}
+
+/// Holds these keys while the finger or the mouse does what comes next, until told otherwise: `p.holding()` lets go.
+pub fn Phone.holding<Msg>(mut p: Phone<Msg>, mods: ui.Mods = ui.Mods {}) {
+    p.hand.keys = (if mods.cmd { 1u32 } else { 0u32 }) | (if mods.shift { 2u32 } else { 0u32 }) | (if mods.opt { 4u32 } else { 0u32 }) | (if mods.ctrl { 8u32 } else { 0u32 })
+}
+
+/// A finger comes down at `x`, `y` and stays there until `lift`. With another `button`, a mouse's does.
+pub fn Phone.finger_down<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32, button: ui.Button = .Left) {
     p.ready(mut app)
     if p.hand.down { p.lift(mut app) }
-    p.hand = testing.Hand { down: true, x, y }
-    p.finger(mut app, ui.touch.DOWN, x, y)
+    p.hand = testing.Hand { down: true, x, y, keys: p.hand.keys }
+    p.finger(mut app, pressed(button), x, y)
     p.frame(mut app)
 }
 
@@ -112,14 +125,14 @@ pub fn Phone.hover<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<M
     p.frame(mut app)
 }
 
-/// A trackpad or a mouse wheel moves what is under `x`, `y` on by `dy` points (down the page), in `steps` steps one frame
-/// apart. `notched` is a mouse's wheel, whose pushes glide on.
-pub fn Phone.wheel<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32, dy: f32, steps: u64 = 1, notched: bool = false) {
+/// A trackpad or a mouse wheel moves what is under `x`, `y` on by `dy` points (down the page) and `dx` (to the right),
+/// in `steps` steps one frame apart. `notched` is a mouse's wheel, whose pushes glide on.
+pub fn Phone.wheel<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32, dy: f32, steps: u64 = 1, notched: bool = false, dx: f32 = 0.0) {
     p.ready(mut app)
     for k in 0..steps {
         let flags = if notched { ui.touch.NOTCHED } else { ui.touch.PHASED | (if k == 0 { ui.touch.BEGINS } else if k + 1 == steps { ui.touch.ENDS } else { 0u32 }) }
         let mods = (flags << 28) | (std.num.max<f32>(x, 0.0).to_u32() << 14) | std.num.max<f32>(y, 0.0).to_u32()
-        let ev = ui.engine.HostEvent { kind: ui.touch.EV_WHEEL, mods, a: 0, b: sixteenths(0.0 - dy / steps.to_f32()), t_ns: p.w.now_ns + testing.FRAME }
+        let ev = ui.engine.HostEvent { kind: ui.touch.EV_WHEEL, mods, a: sixteenths(0.0 - dx / steps.to_f32()), b: sixteenths(0.0 - dy / steps.to_f32()), t_ns: p.w.now_ns + testing.FRAME }
         let _ = p.happen(mut app, ev, [])
         p.frame(mut app)
     }
@@ -178,16 +191,18 @@ pub fn Phone.tap<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Targe
     true
 }
 
-pub fn Phone.tap_at<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32) {
+/// Taps at `x`, `y`, or clicks there with a mouse's `button`.
+pub fn Phone.tap_at<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32, button: ui.Button = .Left) {
     p.ready(mut app)
     p.step("tap at ${x.to_i32()}, ${y.to_i32()}", x, y)
-    p.record("at", ["${x.to_i32()}", "${y.to_i32()}"])
-    p.tap_point(mut app, x, y)
+    if button is .Left { p.record("at", ["${x.to_i32()}", "${y.to_i32()}"]) }
+    p.tap_point(mut app, x, y, button)
 }
 
-fn Phone.tap_point<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32) {
+fn Phone.tap_point<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: f32, y: f32, button: ui.Button = .Left) {
     p.ready(mut app)
-    for phase in [ui.touch.DOWN, ui.touch.UP] {
+    let up = if button is .Left { ui.touch.UP } else { ui.touch.UP | ui.touch.MOUSE }
+    for phase in [pressed(button), up] {
         p.finger(mut app, phase, x, y)
         // As after any event a test sends: see `Phone.exactly`.
         if !(p.exact && p.lively) { p.show(mut app) }
@@ -212,10 +227,7 @@ pub fn Phone.right_click<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testi
     let (x, y) = (f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
     p.step("right click \"${f.words}\"", x, y)
     p.record("right_click", [f.words.clone(), p.after(f)])
-    for phase in [ui.touch.DOWN | ui.touch.OTHER_BUTTON | ui.touch.MOUSE, ui.touch.UP | ui.touch.MOUSE] {
-        p.finger(mut app, phase, x, y)
-        p.show(mut app)
-    }
+    p.tap_point(mut app, x, y, .Right)
     true
 }
 

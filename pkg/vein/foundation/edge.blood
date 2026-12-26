@@ -1,9 +1,13 @@
 /// The edge: what lies over the end of what scrolls, where it goes under a bar or out of a box. Every one of Vein's is
 /// drawn here, from `Theme.edge`.
+///
+/// Under a bar it is iOS's soft scroll edge, measured: what scrolls is blurred and thinned out from the screen's side to a
+/// little past the bar, along a smooth step of the square of the way, which holds there and goes out gently. Where
+/// nothing can blur, the fade holds as far as the bar's words and then eases out, so that no word is read through them.
 namespace vein
 
-/// How the edge is drawn. `.Auto` is a fade, and a hairline where a page's header is a window's. `.Both` is the fade
-/// with the hairline.
+/// How the edge is drawn. `.Auto` is a fade, under a bar one that blurs what scrolls as well, and a hairline where a
+/// page's header is a window's. `.Fade` is the fade alone, and `.Both` the fade with the hairline.
 @derive(Copy, Eq)
 pub enum EdgeForm { Auto, Fade, Line, Both, Nothing }
 
@@ -22,11 +26,16 @@ pub enum EdgeForm { Auto, Fade, Line, Both, Nothing }
 @derive(Copy)
 pub struct Edge {
     pub form: EdgeForm = .Auto
-    /// How many points the fade takes from all of its color to none. Where what scrolls is cut at the edge instead of
-    /// going under a bar, as a row of chips in a card or the body of a sheet, it takes half.
+    /// Under a bar the fade reaches from the screen's side to six tenths of this past the bar. Where what scrolls is cut
+    /// at the edge instead, as a row of chips in a card or the body above a sheet's foot, it takes half of this.
     pub length: f32 = 56.0
-    /// How much of its color there is where it is strongest, from 0 to 1.
+    /// How much of its color there is where it is strongest, from 0 to 1. Under a bar the strongest is just short of all of it.
     pub strength: f32 = 1.0
+    /// How far what scrolls under a bar is blurred at the screen's side, in points, down to nothing where the fade ends;
+    /// the fade is then laid lighter, since the blur carries the rest of the way. For `.Auto` alone. 0 is the fade alone,
+    /// which is also what is drawn where the painter cannot blur (Android), and where the person asks for less to show
+    /// through or the phone saves power.
+    pub blur: f32 = 2.8
     /// What it is filled with. `.None` is what lies under: the page, the sheet or the card. A `.Of` color cannot go in
     /// `Theme.only`; give it a name in `Colors.own`.
     pub color: Option<Ink> = .None
@@ -40,9 +49,11 @@ enum EdgeSide { Top, Bottom, Left, Right }
 @derive(Copy)
 struct EdgeSince { of: ui.Slide, gone: f32 = 0.0, whole: f32 = 16.0 }
 
-/// One edge in a box: from `side` it is at full strength for `solid` points, where a bar's own things stand, then
-/// fades over `fade`; a hairline ends `bar` points in, where the bar ends (below 0, where the fade begins). `ground` is
-/// what lies under. `auto` is what `.Auto` means here.
+/// One edge in a box. Where `bar` is above 0, what scrolls goes under a bar that ends `bar` points in from `side`: the
+/// fade runs from the side to a little past there, the bar's words lie in its first `solid` points, and `fade` is for a
+/// `.Line` alone. Otherwise the box cuts what scrolls: from `side` the edge is whole
+/// for `solid` points and fades over `fade`. A hairline ends `bar` points in (below 0, where the fade begins). `ground`
+/// is what lies under. `auto` is what `.Auto` means here.
 @derive(Copy)
 struct EdgeAt {
     side: EdgeSide
@@ -55,7 +66,13 @@ struct EdgeAt {
     since: Option<EdgeSince> = .None
 }
 
-/// The fade of this theme where what scrolls goes under a bar, or with `cut` where the bar or a box cuts it.
+/// Under a bar, how much of its color an edge has at the screen's side, at strength 1. Where it cannot blur, it keeps that
+/// much as far as the bar's words, so that nothing of what passes under them is read through them.
+priv const EDGE_UNDER_BAR: f32 = 0.96
+/// How far past its bar such an edge reaches, as a part of `Edge.length`.
+priv const EDGE_PAST_BAR: f32 = 0.6
+
+/// The length of this theme's fade, or with `cut` of one where the bar or a box cuts what scrolls.
 fn Env.edge_fade(e: Env, cut: bool = false) -> f32 { std.num.max<f32>(e.theme.edge.length, 0.0) * if cut { 0.5 } else { 1.0 } }
 
 /// Lays the edge `at` over the open container, from its side, at `key`. It takes no touch and VoiceOver does not find it.
@@ -63,14 +80,18 @@ fn under_edge<Msg>(mut v: ui.View<Msg>, e: Env, key: str, at: EdgeAt) {
     let edge = e.theme.edge
     let form = if edge.form is .Auto { at.auto } else { edge.form }
     let tone = if edge.color is .Some(ink) { e.of(ink_of(e.theme.colors, ink)) } else { at.ground }
-    let ink = tone.with_alpha(tone.a * ui.clamp01(edge.strength))
+    // A bare hairline's bar is a solid ground, which hides what is under it.
+    let under = at.bar > 0.0 && !(form is .Line)
+    let ink = tone.with_alpha(tone.a * ui.clamp01(edge.strength) * if under { EDGE_UNDER_BAR } else { 1.0 })
     let line = if form is .Line | .Both { e.theme.shape.line } else { 0.0 }
     let bar = if at.bar >= 0.0 { at.bar } else { at.solid }
+    let whole_for: f32 = if under { 0.0 } else { at.solid }
+    let fades_over = if under { at.bar + e.edge_fade() * EDGE_PAST_BAR } else { at.fade }
     let thick = match form {
         .Nothing => return
         .Line => std.num.max<f32>(bar, line)
-        .Both => std.num.max<f32>(at.solid + at.fade, bar)
-        _ => at.solid + at.fade
+        .Both => std.num.max<f32>(whole_for + fades_over, bar)
+        _ => whole_for + fades_over
     }
     if !(thick > 0.0) || !(ink.a > 0.0) { return }
     let upright = at.side is .Top | .Bottom
@@ -88,11 +109,14 @@ fn under_edge<Msg>(mut v: ui.View<Msg>, e: Env, key: str, at: EdgeAt) {
         let look = ui.Style { bg: .Some(ink), corners: .Sharp, pad: ui.Insets.zero(), transition: .Snap, radius: at.radius }
         piece(mut v, e, "own", size, own, .Edge, look, Doing { index: edge_number(at.side), on: 1.0 })
     } else {
-        let solid: f32 = if form is .Line { std.num.max<f32>(bar - line, 0.0) } else { at.solid }
-        let fade: f32 = if form is .Line { 0.0 } else { at.fade }
+        let solid: f32 = if form is .Line { std.num.max<f32>(bar - line, 0.0) } else { whole_for }
+        let fade: f32 = if form is .Line { 0.0 } else { fades_over }
         // From the side inward; the far side is the other way round.
-        if end { if fade > 0.0 { edge_ramp(mut v, e, at, ink, fade, solid > 0.0) }; if solid > 0.0 { edge_solid(mut v, e, at, ink, solid) } }
-        else { if solid > 0.0 { edge_solid(mut v, e, at, ink, solid) }; if fade > 0.0 { edge_ramp(mut v, e, at, ink, fade, solid > 0.0) } }
+        let blur = if under && edge.form is .Auto { std.num.max<f32>(edge.blur, 0.0) } else { 0.0 }
+        // Under a bar the fade is one ramp, which holds as far as the bar's words where nothing is blurred.
+        let hold = if under && fade > 0.0 { std.num.max<f32>(at.solid, 0.0) / fade } else { 0.0 }
+        if end { if fade > 0.0 { edge_ramp(mut v, e, at, ink, fade, solid > 0.0, blur, hold) }; if solid > 0.0 { edge_solid(mut v, e, at, ink, solid) } }
+        else { if solid > 0.0 { edge_solid(mut v, e, at, ink, solid) }; if fade > 0.0 { edge_ramp(mut v, e, at, ink, fade, solid > 0.0, blur, hold) } }
     }
     v.end(move inner)
     v.end(move g)
@@ -143,9 +167,9 @@ priv fn edge_solid<Msg>(mut v: ui.View<Msg>, e: Env, at: EdgeAt, ink: ui.Color, 
     edge_piece(mut v, "solid", at, size, ui.Style { bg: .Some(ink), corners: .Sharp, pad: ui.Insets.zero(), transition: .Snap }, true)
 }
 
-priv fn edge_ramp<Msg>(mut v: ui.View<Msg>, e: Env, at: EdgeAt, ink: ui.Color, size: f32, after_solid: bool) {
+priv fn edge_ramp<Msg>(mut v: ui.View<Msg>, e: Env, at: EdgeAt, ink: ui.Color, size: f32, after_solid: bool, blur: f32, hold: f32) {
     let clear = ink.with_alpha(0.0)
     let toward_start = at.side is .Bottom | .Right
-    let shade = ui.Gradient { from: if toward_start { clear } else { ink }, to: if toward_start { ink } else { clear }, vertical: at.side is .Top | .Bottom, eased: true }
+    let shade = ui.Gradient { from: if toward_start { clear } else { ink }, to: if toward_start { ink } else { clear }, vertical: at.side is .Top | .Bottom, eased: true, soften: blur, hold }
     edge_piece(mut v, "fade", at, size, ui.Style { gradient: .Some(shade), corners: .Sharp, pad: ui.Insets.zero(), transition: .Snap }, !after_solid)
 }

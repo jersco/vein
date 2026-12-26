@@ -1,0 +1,59 @@
+/// A strip of things wider than its place, moved sideways under a finger, with nothing of Vein's look on it: what
+/// `vein.side_scroll`, `vein.scroll_row` and the sideways columns of `vein.table` are moved by.
+namespace vein.bare
+
+/// Where a strip stands.
+@derive(Copy)
+pub struct Strip {
+    /// Points it is scrolled: a slide your own boxes can follow with no `draw`, as for a fade at an end.
+    pub at: ui.Slide
+    /// The most it can be scrolled: 0 while all of it fits.
+    pub most: f32
+}
+
+/// A row wider than its place, drawn by you: a finger or a mouse drags it, a flick glides on as a list's does, and it
+/// springs back from past either end. Right to left it starts at the right and goes the other way.
+///
+/// `b` is its place, with a height of your own; `b.gap` and `b.pad` are those of the row in it. Your block declares what
+/// is in the row, from its start to its end, and is told where it stands. Give several strips one `View.slide` as
+/// `moved` (after `b`) and they move together.
+///
+/// ```blood
+/// vein.bare.strip(mut v, e, "scopes", ui.Box { h: .Fixed(44.0), gap: 8.0 }) { mut v, move s =>
+///     for i in 0..names.len() { vein.button(mut v, e, "chip$i", names[i], .Pick(i)) }
+/// }
+/// ```
+@inline
+pub fn strip<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, moved: Option<ui.Slide> = .None, body: |mut ui.View<Msg>, move Strip| -> ()) {
+    let clip = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
+    v.stack(key, ui.Box { w: b.w, h: b.h, style: clip }) { mut v =>
+        let way: f32 = if v.rtl() { -1.0 } else { 1.0 }
+        let guess = ui.Size { w: v.width(), h: e.row_h() }
+        let view = v.room(guess).w
+        let wide = v.slide("wide", view)
+        let at = moved ?? v.slide("at", 0.0)
+        let most = ui.nonneg_f32(wide.x - view)
+        strip_pan(mut v, at, most, way)
+        // Room to spread out in, or what is in it would be squeezed into its place.
+        v.row("room", ui.Box { w: .Fixed(20_000.0), h: b.h }) { mut v =>
+            v.row("strip", ui.Box { w: .Hug, h: b.h, gap: b.gap, align: .Center, pad: b.pad }) { mut v =>
+                v.slide_set(wide, v.room(guess).w)
+                v.shift(0.0 - at.x * way, 0.0)
+                body(mut v, Strip { at, most })
+            }
+        }
+    }
+}
+
+/// Follows a finger that drags the innermost open container sideways, and moves `at`, how far a strip is scrolled out of
+/// `most`. `way` is -1 where the app reads from the right. True when there is news of a finger.
+fn strip_pan<Msg>(mut v: ui.View<Msg>, at: ui.Slide, most: f32, way: f32) -> bool {
+    let from = v.slide("from", 0.0)
+    let .Some(ev) = v.pan(.Sideways) else { return false }
+    if ev.kind is .Start { v.slide_set(from, at.x) }
+    let start = if ev.kind is .Start { at.x } else { from.x }
+    // Past an end it follows at under half the finger's pace.
+    let x = vein.rubber_by(start - ev.dx * way, 0.0, most, 0.4)
+    if ev.kind is .End | .Cancel { v.slide_fling(at, x, 0.0 - ev.vx * way, 0.0, most) } else { v.slide_hold(at, x, 0.0 - ev.vx * way) }
+    true
+}

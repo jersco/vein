@@ -23,11 +23,8 @@ fn Env.pressing<Msg>(e: Env, mut v: ui.View<Msg>, id: ui.Id, also: bool) -> ui.S
 /// From `a` to `b`, see-through ones too.
 priv fn mix(a: ui.Color, b: ui.Color, t: f32) -> ui.Color { ui.Color.mix_srgb(a, b, t) }
 
-/// The nearest whole place to `x` out of 0 to `last`.
-priv fn place(x: f32, last: f32) -> f32 { std.f32.floor(std.num.max<f32>(0.0, std.num.min<f32>(x, last)) + 0.5) }
-
 /// Past what there is to see, a finger moves things only a little: `give` of its move.
-priv fn rubber_by(x: f32, low: f32, high: f32, give: f32) -> f32 {
+fn rubber_by(x: f32, low: f32, high: f32, give: f32) -> f32 {
     if x < low { low - (low - x) * give } else if x > high { high + (x - high) * give } else { x }
 }
 
@@ -42,39 +39,6 @@ priv struct Plate {
     lit: u64
     /// A finger is on it, or on one of the places.
     down: bool
-    /// Where a finger just let it go.
-    picked: Option<u64>
-}
-
-/// The plate follows a finger that slides over the innermost open container, which holds the `count` places and
-/// nothing else, and settles on the nearest one. `pressed` is whether a finger is on any of them.
-/// With `live`, `at` is a live number: what stands for the plate follows it, and `draw` runs only for a finger.
-/// Without `drags` a finger that slides is left to what is around it.
-priv fn plate<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, chosen: u64, pressed: bool, live: bool, drags: bool = true) -> Plate {
-    let at = if live { v.live("plate", chosen.to_f32(), e.theme.motion.slide) } else { v.slide("plate", chosen.to_f32()) }
-    let finger = v.slide("finger", 0.0)
-    // How far the plate still is from the finger. Only this is a spring, so a plate that has caught up stays put
-    // under the finger, however fast it goes.
-    let grip = v.slide("grip", 0.0)
-    let last = if count > 0 { (count - 1).to_f32() } else { 0.0 }
-    let held = finger.held
-    let x = if held { std.num.max<f32>(-0.08, std.num.min<f32>(finger.x + grip.x, last + 0.08)) } else { at.x }
-    let speed = if held { finger.v + grip.v } else { at.v }
-    let picked: Option<u64> = .None
-    if drags && !e.is_disabled() && v.pan(.Sideways) is .Some(ev) {
-        let raw = (ev.x - ev.rect.x) / std.num.max<f32>(ev.rect.w, 1.0) * count.to_f32() - 0.5
-        if place(raw, last) != (if held { place(finger.x, last) } else { chosen.to_f32() }) { v.feel(.Tick) }
-        if !held { v.slide_set(grip, x - raw); v.slide_to(grip, 0.0, e.theme.motion.follow) }
-        held = !(ev.kind is .End | .Cancel)
-        if held { v.slide_hold(finger, raw, ev.vx / std.num.max<f32>(ev.rect.w, 1.0) * count.to_f32()) } else {
-            let to = if ev.kind is .End { place(raw, last) } else { chosen.to_f32() }
-            v.slide_set(finger, 0.0)
-            v.slide_hold(at, x, speed)
-            v.slide_to(at, to, e.theme.motion.slide)
-            if ev.kind is .End { picked = .Some(to.to_u64()) }
-        }
-    } else if !held && !live { v.slide_to(at, chosen.to_f32(), e.theme.motion.slide) }
-    Plate { slide: if live { .Some(at) } else { .None }, at: x, lit: if held { place(x, last).to_u64() } else { chosen }, down: held || pressed, picked }
 }
 
 /// Where the plate is in a container as big as all the places together, `grow` points wider than a place at either side.
@@ -169,9 +133,11 @@ priv fn told<Msg>(mut v: ui.View<Msg>, what: str) -> bool {
 }
 
 /// Content in a box that may be less high than it: `h` points, or all of it for `.None`. `size_of` tells how high it is.
+/// `told` is who paints its ground: see `Env.told`.
 @inline
-priv fn cut_off<Msg>(mut v: ui.View<Msg>, key: str, h: Option<f32>, style: ui.StyleId, body: |mut ui.View<Msg>| -> ()) {
+priv fn cut_off<Msg>(mut v: ui.View<Msg>, key: str, h: Option<f32>, style: ui.StyleId, told: ui.Painted, body: |mut ui.View<Msg>| -> ()) {
     v.col(key, ui.Box { h: if h is .Some(x) { .Fixed(ui.nonneg_f32(x)) } else { .Hug }, style }) { mut v =>
+        v.painted(told)
         // Room to spread out in, or the contents would be squeezed.
         v.col("hall", ui.Box { h: if h is .Some(_) { .Fixed(20_000.0) } else { .Hug } }) { mut v => v.col("all", ui.Box {}) { mut v => body(mut v) } }
     }
@@ -200,7 +166,7 @@ pub fn unfold<Msg>(mut v: ui.View<Msg>, e: Env, key: str, open: bool, body: |mut
     let clip = v.style(ui.Style { clip_children: !whole, opacity: ui.clamp01(part * 1.5), transition: .Snap, pad: ui.Insets.zero() })
     // Among the rows of a section, what it opens is among them too.
     let rows = row_place(v).0
-    cut_off(mut v, key, if whole { .None } else { .Some(all * part) }, clip) { mut v =>
+    cut_off(mut v, key, if whole { .None } else { .Some(all * part) }, clip, ui.Painted {}) { mut v =>
         // Opened by hand, so that `body` is called in one place.
         let among: Option<ui.Group> = if rows { .Some(v.open_col(MORE, ui.Box {})) } else { .None }
         body(mut v)

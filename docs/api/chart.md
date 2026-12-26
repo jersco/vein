@@ -148,8 +148,9 @@ pub enum Mark {
     /// The stretch between two values at each step, shaded: a likely range.
     Band { low: Vec<f32>, high: Vec<f32>, ink: vein.Ink = .Primary },
     /// A small dot at each value: what a line was drawn from. A step of 0 has none and leaves the scale alone. Left out
-    /// where more than 62 are in view.
-    Dots { values: Vec<f32>, ink: vein.Ink = .Secondary },
+    /// where more than 62 are in view. With `near`, one farther than that beyond the other marks does not stretch the
+    /// scale. One past the scale stands at its edge as a ring.
+    Dots { values: Vec<f32>, ink: vein.Ink = .Secondary, near: f32 = 0.0 },
     /// A solid bar for each step, standing on 0, under it for a value below. A step of 0 has none. Several marks of
     /// bars stand side by side, or on each other with `Chart.stacked`, told apart by their shade unless given inks.
     Bars { values: Vec<f32>, ink: vein.Ink = .Primary, name: str = "" },
@@ -189,8 +190,7 @@ pub struct Scale {
     /// The least a line's scale spans, so that small steps don't read as cliffs.
     pub least: f32 = 0.0
     /// A line's scale ends just past its values, with the round numbers between, so that it has the whole height to show
-    /// how it moves. Without it the scale ends at round numbers, which can leave much of the chart empty. A rule with
-    /// words that is past such an end is named in a corner, and does not widen the scale.
+    /// how it moves. Without it the scale ends at round numbers, which can leave much of the chart empty.
     pub snug: bool = false
     /// Written after each number.
     pub suffix: str = ""
@@ -241,6 +241,9 @@ pub struct Plot {
     /// chart.plot(mut v, e, "c", chart.Plot { marks: [.Line { values: s.values.clone() }], tells: .Some(read) })
     /// ```
     pub tells: Option<ui.Slide> = .None
+    /// Set to the first step in view while history rests further back than its newest, and to -1 otherwise, for words
+    /// about the stretch on screen: a slide of yours. Another `window` comes back to the newest.
+    pub scrolled: Option<ui.Slide> = .None
 }
 ```
 

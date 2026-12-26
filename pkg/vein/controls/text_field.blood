@@ -65,36 +65,35 @@ fn field_leaving<Msg>(mut v: ui.View<Msg>, around: Env, key: str, o: FieldOption
     let color = Option.Some(e.color(if value.len() == 0 || e.is_disabled() { .Tertiary } else { .Primary }))
     let caret_ink = Option.Some(e.color(.Tint))
     let name = if o.name == "" { o.label.clone() } else { o.name.clone() }
+    let holds = bare.FieldSpec { holds: o.holds, wrong: o.wrong.clone(), part: if rows { "field" } else { "" } }
     if rows {
         let tall = if o.height > 0.0 { e.pt(o.height) } else { e.row_h() - e.theme.shape.line }
         let st = v.style(ui.Style { font, color, caret_ink, bg: .Some(ui.Color.clear()), pad: centered(e.theme.space.group, tall, text_h) })
         // The field fills its row, so a tap anywhere in the row starts typing.
         let (_, lined) = row_place(v)
         let place = v.style(moving(true))
-        v.col(key, ui.Box { style: place }) { mut v =>
+        bare.field(mut v, e, key, ui.Box { style: place }, holds) { mut v, move f =>
             if lined { line(mut v, e, if e.theme.shape.line > 1.0 { 0.0 } else { e.theme.space.group }) }
-            let id = v.scope_id().child(if o.holds.hidden() { "held" } else { "field" })
             if o.holds.hidden() {
                 v.stack("held", ui.Box {}) { mut v =>
                     let st = v.style(ui.Style { pad: ui.Insets { right: end_slot(e), ..centered(e.theme.space.group, tall, text_h) }, ..v.lookup_style(st) })
-                    declared(mut v, e, "field", o, name, value, tall, st, tells, { move x => send(move x) }, { => left() })
-                    if !e.is_disabled() { eye(mut v, e, v.scope_id().child("field")) }
+                    declared(mut v, e, f, o, name, value, tall, st, tells, { move x => send(move x) }, { => left() })
+                    if !e.is_disabled() { eye(mut v, e, f.field()) }
                 }
-            } else { declared(mut v, e, "field", o, name, value, tall, st, tells, { move x => send(move x) }, { => left() }) }
-            let field = if o.holds.hidden() { id.child("field") } else { id }
-            if o.wrong != "" && v.field_state(field).tells { said_under(mut v, e, o.wrong, .Red, ui.Insets { left: e.theme.space.group, right: e.theme.space.group, bottom: e.theme.space.tight }) }
+            } else { declared(mut v, e, f, o, name, value, tall, st, tells, { move x => send(move x) }, { => left() }) }
+            if f.invalid { said_under(mut v, e, o.wrong, .Red, ui.Insets { left: e.theme.space.group, right: e.theme.space.group, bottom: e.theme.space.tight }) }
         }
         return
     }
     // Always the same box around it, whatever is said under it: the field keeps its place, and so its caret. The box
     // has the field's key, so that `v.caret(key)` and `v.claim_keys(key, …)` find the field in it.
-    v.col(key, ui.Box { gap: e.space(.Near) }) { mut v =>
+    bare.field(mut v, e, key, ui.Box { gap: e.space(.Near) }, holds) { mut v, move f =>
         if o.label != "" {
             v.text_box("label", o.label, .Fill, .Hug, v.style(ui.Style { font: e.type_at(e.pt(e.theme.text.footnote), ui.FACE_MEDIUM, .Left), color: .Some(e.color(.Secondary)), pad: ui.Insets.xy(e.space(.Lines), 0.0) }))
             v.decorative()
         }
-        let tells_now = boxed_field(mut v, e, key, o, name, value, font, text_h, tells, { move x => send(move x) }, { => left() })
-        if tells_now || o.note != "" { said_under(mut v, e, if tells_now { o.wrong } else { o.note }, if tells_now { .Red } else { .Secondary }, ui.Insets.xy(e.space(.Lines), 0.0)) }
+        boxed_field(mut v, e, f, o, name, value, font, text_h, tells, { move x => send(move x) }, { => left() })
+        if f.invalid || o.note != "" { said_under(mut v, e, if f.invalid { o.wrong } else { o.note }, if f.invalid { .Red } else { .Secondary }, ui.Insets.xy(e.space(.Lines), 0.0)) }
     }
 }
 
@@ -103,17 +102,10 @@ priv fn said_under<Msg>(mut v: ui.View<Msg>, e: Env, words: str, ink: Ink, pad: 
     v.text_box("note", words, .Fill, .Hug, v.style(ui.Style { font: e.font(.Footnote), color: .Some(e.color(ink)), pad }))
 }
 
-/// The field itself, or while it is disabled what it holds.
-priv fn declared<Msg>(mut v: ui.View<Msg>, e: Env, key: str, o: FieldOptions, name: str, value: str, h: f32, st: ui.StyleId, tells: bool, send: |move str| -> Msg, left: || -> Option<Msg>) {
-    if e.is_disabled() {
-        let held: str = if o.holds.hidden() && value != "" { "••••••" } else { value }
-        resting(mut v, key, name, o.hint, held, h, st)
-        return
-    }
-    v.field(key, o.hint, value, ui.FieldSpec { h: .Fixed(h), style: st, holds: o.holds }) { move x => send(move x) }
-    v.name_field(name)
-    v.wrong_field(o.wrong)
-    if tells { leaving(mut v, { => left() }) }
+/// The field itself, and what is sent as the keyboard leaves it.
+priv fn declared<Msg>(mut v: ui.View<Msg>, e: Env, f: bare.Field, o: FieldOptions, name: str, value: str, h: f32, st: ui.StyleId, tells: bool, send: |move str| -> Msg, left: || -> Option<Msg>) {
+    f.input(mut v, e, name, o.hint, value, ui.FieldSpec { h: .Fixed(h), style: st }) { move x => send(move x) }
+    if tells && !e.is_disabled() { leaving(mut v, { => left() }) }
 }
 
 /// The room a button at the end of a field takes: a finger's, and its symbol's where large letters make that wider.
@@ -139,8 +131,8 @@ priv fn leaving<Msg>(mut v: ui.View<Msg>, left: || -> Option<Msg>) {
     v.on_input({ move ev => if ev.kind is .Blur && left() is .Some(msg) { .Send(msg) } else { .Pass } })
 }
 
-/// The field itself in its box, with its symbol and unit. Gives back whether it tells what is wrong with it.
-priv fn boxed_field<Msg>(mut v: ui.View<Msg>, e: Env, key: str, o: FieldOptions, name: str, value: str, font: ui.Font, text_h: f32, tells: bool, send: |move str| -> Msg, left: || -> Option<Msg>) -> bool {
+/// The field itself in its box, with its symbol and unit.
+priv fn boxed_field<Msg>(mut v: ui.View<Msg>, e: Env, f: bare.Field, o: FieldOptions, name: str, value: str, font: ui.Font, text_h: f32, tells: bool, send: |move str| -> Msg, left: || -> Option<Msg>) {
     let tall = e.pt(if o.height > 0.0 { o.height } else { e.theme.size.field_h })
     let side = e.theme.size.field_pad
     let mark = e.pt(20.0)
@@ -150,30 +142,27 @@ priv fn boxed_field<Msg>(mut v: ui.View<Msg>, e: Env, key: str, o: FieldOptions,
     let after = o.keeps + (if eyed { end_slot(e) } else if o.unit == "" { side } else { side + 8.0 + v.measure_text(o.unit, font) })
     let painter = e.theme.parts.field
     let plain = painter == 0u32 && o.symbol == "" && o.unit == "" && !o.holds.hidden()
-    let around = "${key}.box"
-    let id = if plain { v.scope_id().child(key) } else { v.scope_id().child(around).child(key) }
-    let wrong = o.wrong != "" && v.field_state(id).tells
+    let wrong = f.invalid
     let base = ui.Style {
         font, color: .Some(e.color(if value.len() == 0 || e.is_disabled() { .Tertiary } else { .Primary })), caret_ink: .Some(e.color(.Tint))
-        pad: ui.Insets { left: before, right: after, ..centered(side, tall, text_h) }, opacity: e.faint(), ..e.field_box(e.focused == id, wrong)
+        pad: ui.Insets { left: before, right: after, ..centered(side, tall, text_h) }, opacity: e.faint(), ..e.field_box(f.focused, wrong)
     }
     let st = v.style(if painter == 0u32 { base } else { bare(base) })
     if plain {
-        declared(mut v, e, key, o, name, value, tall, st, tells, { move x => send(move x) }, { => left() })
-        return wrong
+        declared(mut v, e, f, o, name, value, tall, st, tells, { move x => send(move x) }, { => left() })
+        return
     }
-    v.stack(around, ui.Box { h: .Fixed(tall) }) { mut v =>
+    v.stack("box", ui.Box { h: .Fixed(tall) }) { mut v =>
         if painter != 0u32 { backing(mut v, base, e.told(painter, .Field, base, Doing {})) }
-        declared(mut v, e, key, o, name, value, tall, st, tells, { move x => send(move x) }, { => left() })
+        declared(mut v, e, f, o, name, value, tall, st, tells, { move x => send(move x) }, { => left() })
         v.row("beside", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
             v.decorative()
             if o.symbol != "" { v.system_symbol("symbol", o.symbol, mark, mark * 0.86, ui.FACE_MEDIUM, .Color { color: e.color(.Secondary) }) }
             spacer(mut v)
             if o.unit != "" { v.text("unit", o.unit, unit) }
         }
-        if eyed { eye(mut v, e, id) }
+        if eyed { eye(mut v, e, f.field()) }
     }
-    wrong
 }
 
 /// The box of a field that stands alone: a soft fill, and in it a line that comes with the keyboard.
@@ -325,7 +314,7 @@ pub fn search_field<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, 
 }
 
 /// What a disabled field shows: its words, or the hint, where the field would be. A screen reader calls it `name`.
-priv fn resting<Msg>(mut v: ui.View<Msg>, key: str, name: str, hint: str, value: str, h: f32, style: ui.StyleId) {
+fn resting<Msg>(mut v: ui.View<Msg>, key: str, name: str, hint: str, value: str, h: f32, style: ui.StyleId) {
     v.text_box(key, if value.len() == 0 { hint } else { value }, .Fill, .Fixed(h), style)
     v.describe_disabled_field(if name.len() == 0 { hint } else { name }, value)
 }

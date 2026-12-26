@@ -1,0 +1,95 @@
+/// Drawing a box and all in it somewhere else than layout put it: moved, scaled or turned, with touches and VoiceOver
+/// going along and nothing laid out again.
+namespace ui
+
+/// Draws the innermost open container and everything in it `dx` and `dy` points from where layout put it. Touches
+/// and VoiceOver follow. Neighbours stay.
+pub fn View.shift<Msg>(mut v: ui.View<Msg>, dx: f32, dy: f32) { v.shifted(dx, dy, false) }
+
+/// `View.shift` for a container that is where its owner puts it from frame to frame, such as a list's row: a new
+/// layout never slides it from where it was, as two movements on top of each other would carry it past its place.
+pub fn View.place<Msg>(mut v: ui.View<Msg>, dx: f32, dy: f32) { v.shifted(dx, dy, true) }
+
+fn View.shifted<Msg>(mut v: ui.View<Msg>, dx: f32, dy: f32, placed: bool) {
+    if v.open.len() == 0 || !std.f32.is_finite(dx) || !std.f32.is_finite(dy) { return }
+    hold_memo(mut v)
+    let node = v.open[v.open.len() - 1]
+    v.decl.shifts.push(ui.engine.ShiftAt { node, dx, dy, placed })
+    // `commit` reads them in tree order.
+    let i = v.decl.shifts.len() - 1
+    while i > 0 && v.decl.shifts[i - 1].node > node {
+        let before = v.decl.shifts[i - 1]
+        v.decl.shifts[i - 1] = v.decl.shifts[i]
+        v.decl.shifts[i] = before
+        i -= 1
+    }
+}
+
+/// `scaleEffect`: draws the innermost open container and everything in it `scale` times as large, about the point `ax`,
+/// `ay` of its box: 0.5, 0.5 is the middle, 0.0, 0.0 the top left corner. Text, icons, shadows and touches follow.
+/// Neighbours stay, and nothing is laid out again, so it is cheap to change in every frame.
+pub fn View.zoom<Msg>(mut v: ui.View<Msg>, scale: f32, ax: f32 = 0.5, ay: f32 = 0.5) {
+    if v.open.len() == 0 || !std.f32.is_finite(scale) { return }
+    hold_memo(mut v)
+    if scale == 1.0 { return }
+    let node = v.open[v.open.len() - 1]
+    add_zoom(mut v, ui.engine.ZoomAt { node, s: std.num.max<f32>(scale, 0.01), ax, ay })
+}
+
+/// `commit` reads them in tree order.
+fn add_zoom<Msg>(mut v: ui.View<Msg>, z: ui.engine.ZoomAt) {
+    let node = z.node
+    v.decl.zooms.push(z)
+    let i = v.decl.zooms.len() - 1
+    while i > 0 && v.decl.zooms[i - 1].node > node {
+        let before = v.decl.zooms[i - 1]
+        v.decl.zooms[i - 1] = v.decl.zooms[i]
+        v.decl.zooms[i] = before
+        i -= 1
+    }
+}
+
+/// The same for the last node, which need not be a container: a button.
+pub fn View.zoom_last<Msg>(mut v: ui.View<Msg>, scale: f32) {
+    let .Some(node) = ui.last_scoped_node(v) else { return }
+    if !std.f32.is_finite(scale) { return }
+    hold_memo(mut v)
+    if scale != 1.0 { add_zoom(mut v, ui.engine.ZoomAt { node, s: std.num.max<f32>(scale, 0.01), ax: 0.5, ay: 0.5 }) }
+}
+
+/// `rotationEffect`: draws the innermost open container and everything in it turned `degrees` clockwise (90.0 is a
+/// quarter turn, -5.0 leans left; for radians multiply by 57.29578), about the point `ax`, `ay` of its box:
+/// 0.5, 0.5 is the middle, 0.0, 0.0 the top left corner. Fills, borders, shadows, text, icons, pictures, drawings,
+/// clips, touches and VoiceOver frames follow, and turns inside turns add up. Nothing is laid out again and
+/// neighbours stay, so it is cheap to change in every frame.
+///
+/// ```
+/// v.card(fn(mut v: ui.View<Msg>) { v.turn(-4.0); v.text("pinned") })
+/// ```
+pub fn View.turn<Msg>(mut v: ui.View<Msg>, degrees: f32, ax: f32 = 0.5, ay: f32 = 0.5) {
+    if v.open.len() == 0 || !std.f32.is_finite(degrees) { return }
+    hold_memo(mut v)
+    let node = v.open[v.open.len() - 1]
+    add_turn(mut v, ui.engine.TurnAt { node, degrees, ax, ay })
+}
+
+/// The same for the last node, which need not be a container: a button, an icon.
+pub fn View.turn_last<Msg>(mut v: ui.View<Msg>, degrees: f32, ax: f32 = 0.5, ay: f32 = 0.5) {
+    let .Some(node) = ui.last_scoped_node(v) else { return }
+    if !std.f32.is_finite(degrees) { return }
+    hold_memo(mut v)
+    add_turn(mut v, ui.engine.TurnAt { node, degrees, ax, ay })
+}
+
+/// `commit` reads them in tree order. One at 0 is kept, so that the angle has a place to change later.
+fn add_turn<Msg>(mut v: ui.View<Msg>, t: ui.engine.TurnAt) {
+    let node = t.node
+    v.decl.turns.push(t)
+    let i = v.decl.turns.len() - 1
+    while i > 0 && v.decl.turns[i - 1].node > node {
+        let before = v.decl.turns[i - 1]
+        v.decl.turns[i - 1] = v.decl.turns[i]
+        v.decl.turns[i] = before
+        i -= 1
+    }
+}

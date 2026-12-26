@@ -7,7 +7,10 @@ what is missing and how to get it. `vein doctor --fix` also mends what needs no 
 and says each thing it did.
 
 Blood keeps what it has built for a platform in the project's `.vein/db`, a folder for each: about 140 MB each for a new
-app. The rest it keeps in your cache folder (`~/Library/Caches/blood` on a Mac, `~/.cache/blood` on Linux), shared by all
+app. What `vein check` and `vein test` have worked out is there too, so that the next run takes seconds: 90 to 200 MB
+each for a new app, and up to 800 MB for the tests of a large one. `vein dev` keeps its own for each app in
+`.vein/live`. What `check`, `test` and `vein dev` keep is held under 2 GB in each project, what was used longest ago going
+first. A folder nothing was asked of for two weeks goes by itself, and `vein doctor` says how large they are. The rest it keeps in your cache folder (`~/Library/Caches/blood` on a Mac, `~/.cache/blood` on Linux), shared by all
 your projects and held to 10 GB (`BLOOD_CACHE_MAX_GB`). Deleting either only makes the next builds slower. A project
 made with an older Blood also has a `.blood` folder, which nothing reads now: `vein doctor --fix` removes it.
 
@@ -99,7 +102,9 @@ pub fn App.update(mut s: App, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
 ```
 
 `App` is all the state there is. `screen` draws it, and every control sends a message. `update` changes the state, and
-the screen follows. Each thing on a screen has a key, such as `"taps"`, that is unique among its neighbours.
+the screen follows. Each thing on a screen has a key, such as `"taps"`, that is unique among its neighbours. That counts
+for every kind of thing and for Vein's parts: a row `"week"` beside a `vein.list` `"week"` are one to the app, which then
+loses drags and sends taps to the wrong one. A test fails on it, and `vein dev` says so on the screen.
 
 ## Keeping data
 
@@ -164,6 +169,9 @@ test "the button counts" {
 
 `vein test` runs them in milliseconds, without a simulator. Things are found by the words VoiceOver says, and a test
 can swipe, drag, hold, wait and fake the answers of the phone. See [testing.md](testing.md).
+
+`vein check` and `vein test` both take an app or a package by its name or folder, as `vein check notes/share`, and a
+folder of packages for all of them.
 
 ## Giving it to people
 

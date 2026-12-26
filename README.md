@@ -26,6 +26,7 @@ Vein is new, and so is Blood: expect changes. [What is missing](docs/compared.md
 | [For agents](docs/agents.md) | See and use a running app from the command line: `vein do` |
 | [Components](docs/components.md) | Every component, themes, gestures of your own, speed |
 | [Styling and animation](docs/styling.md) | Restyle anything, draw parts your own way, hook into the animations |
+| [Behaviour without a look](docs/behaviour.md) | Draw a control yourself and keep what it does |
 | [Lists](docs/lists.md) | Swipe actions, reordering, sections, 100,000 rows, your own animations |
 | [Other languages](docs/translations.md) | One file for each language, and a test that finds words that are cut |
 | [Fonts and icons](docs/fonts-and-icons.md) | System and own fonts, SF Symbols, Material Symbols and free sets |

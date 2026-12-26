@@ -300,3 +300,17 @@ given. Swipe right to go on.
      says "No code". Once with the photo taken sideways.
 
 Write down what each step really did, with the phone and its system version, and fix what differs from the docs.
+
+## What a service does on the main thread
+
+Read from the plugins' source and not measured: each of these asks the system on the thread that draws. Nothing is to
+change before there is a number. Take them on a phone, with Instruments' Time Profiler on the main thread and Android
+Studio's profiler.
+
+104. `secure`: Keychain reads and writes (`SecItemCopyMatching`, `SecItemAdd`), among them what is read as an app starts.
+105. `widgets`: ActivityKit's list of running activities, and WidgetKit's reload of the timelines.
+106. `health`: whether a kind may be written (`authorizationStatus(for:)`).
+107. `background`: a task submitted or cancelled (`BGTaskScheduler`).
+108. `geofence` and `location`: `CLLocationManager`'s permission and the regions it watches.
+109. `shortcuts`: setting `shortcutItems`, which the system allows nowhere else.
+110. Android's `notify`: the calls into `NotificationManager` and `AlarmManager`.

@@ -14,7 +14,7 @@ const Select = 256, Traits = 257, Answer = 258, Picture = 259, Family = 262, Loc
 const Pinch = 263, Touch = 264, Wheel = 265
 // ui.EV_CARRY and what happened.
 const Carry = 271, CarryOver = 0, CarryAway = 1, CarryDrop = 2
-const DownPhase = 0, MovePhase = 1, UpPhase = 2, CancelPhase = 3, HoverPhase = 4, MouseBit = 8, OtherButton = 32, Notched = 1
+const DownPhase = 0, MovePhase = 1, UpPhase = 2, CancelPhase = 3, HoverPhase = 4, MouseBit = 8, OtherButton = 32, MiddleButton = 64, Notched = 1
 const WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, TookKey = 16, IfBound = 32, Pans = 32, FeelsTick = 64, FeelsKnock = 128, HasAddress = 1 << 25, TakesDrop = 1 << 26, FormSent = 1 << 28
 // In `mods` of Return: the keyboard was put away. Of `Commit`: the browser filled the field `a` and `b` name.
 const PutAway = 64, Fill = 1
@@ -28,7 +28,9 @@ const modifiers = ['Meta', 'Shift', 'Alt', 'Control']
 const codeOf = (e) => keys[e.key] ?? (e.key.length === 1 ? e.key.toLowerCase().charCodeAt(0) : 0)
 // `HostEvent.mods`: command, shift, option and, on Apple's keyboards, control.
 const held = (e) => ((apple ? e.metaKey : e.ctrlKey) ? 1 : 0) | (e.shiftKey ? 2 : 0) | (e.altKey ? 4 : 0) | (apple && e.ctrlKey ? 8 : 0)
+const Keys = 20 // `ui.touch.KEYS`: where `held` goes in a touch's `mods`
 const fixed = (x) => Math.round(x * 16)
+const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i])
 const apple = /Mac|iPhone|iPad/.test(navigator.platform)
 const element = (kind, css, parent) => { const e = document.createElement(kind); e.style.cssText = css; parent?.append(e); return e }
 const fill = 'position:absolute;inset:0;'
@@ -89,7 +91,7 @@ export class BloodView {
         this.refresh = 1000 / 60
         this.renderer = new Renderer(this.canvas, this.fonts, symbols, { again: () => this.redraw() })
         this.canvas.addEventListener('webglcontextlost', (e) => e.preventDefault())
-        this.canvas.addEventListener('webglcontextrestored', () => { this.renderer.pictures.clear(); this.renderer.setup(); this.native.reload(); this.redraw() })
+        this.canvas.addEventListener('webglcontextrestored', () => { this.renderer.pictures.clear(); this.renderer.setup(); this.renderer.doors?.lost(); this.renderer.losses++; this.native.reload(); this.redraw() })
         this.imports = { env: this.functions() }
     }
 
@@ -108,7 +110,7 @@ export class BloodView {
             blood_native_now: () => Date.now() / 1000,
             blood_native_zone: () => -new Date().getTimezoneOffset() * 60,
             blood_native_over: () => 1,
-            blood_ui_a11y_update: (_, nodes, count, _removed, _n, bytes) => { this.describe(nodes >>> 0, count >>> 0, bytes >>> 0); return 1n },
+            blood_ui_a11y_update: (_, nodes, count, _removed, _n, bytes, size) => { this.describe(nodes >>> 0, Number(count), bytes >>> 0, Number(size)); return 1n },
             // Kind 2 is for whoever is building the app, 3 is urgent.
             blood_ui_a11y_announce: (_, p, n, kind) => {
                 const said = words(Number(p), Number(n))
@@ -118,6 +120,10 @@ export class BloodView {
                     setTimeout(() => line.remove(), 10000)
                 }
                 return 1n
+            },
+            blood_ui_door: (_, op, id, data, length) => {
+                this.renderer.door(Number(op), id, new Uint8Array(this.memory.buffer, Number(data) >>> 0, Number(length)).slice())
+                return BigInt(this.renderer.losses)
             },
             blood_ui_set_ime_cursor: (_, at) => { const c = new Uint32Array(this.memory.buffer, (at >>> 0) + 16, 2); this.selection = [c[0], c[1]]; return 1n },
             blood_ui_present_frame: (_, quads, quadCount, tris, triCount, icons, iconCount, runs, runCount, text, textSize, strokes, strokeCount, images, imageCount, clips, clipCount) => {
@@ -212,6 +218,8 @@ export class BloodView {
         on(touch, 'touchstart', (e) => e.preventDefault(), { passive: false })
         // The browser's own menu would lie over the app's.
         on(touch, 'contextmenu', (e) => e.preventDefault())
+        // Nor does the middle button scroll the page by itself: it drags what is zoomed.
+        on(touch, 'mousedown', (e) => e.button === 1 && e.preventDefault())
         on(this.box, 'wheel', (e) => this.wheel(e), { passive: false })
         // Safari's own words for two fingers on a trackpad. A phone's fingers are heard as touches.
         for (const [phase, name] of ['gesturestart', 'gesturechange', 'gestureend'].entries()) on(this.box, name, (e) => this.gesture(phase, e))
@@ -435,8 +443,9 @@ export class BloodView {
     seenAt(at) {
         const gap = at - this.refreshed
         this.refreshed = at
-        // The shortest gap is the screen's own. A longer one is a refresh that was missed, or a slower screen.
-        if (gap > 3 && gap < 40) this.refresh = gap < this.refresh ? gap : this.refresh + (gap - this.refresh) * 0.05
+        // Shorter gaps count for more, as a longer one can be a refresh that was missed. Neither is taken whole: after a
+        // late refresh comes a short one, which would move everything that glides by the difference.
+        if (gap > 3 && gap < 40) this.refresh += (gap - this.refresh) * (gap < this.refresh ? 0.2 : 0.05)
         return at + this.refresh
     }
     /** A frame of a moving picture arrived. It goes on screen together with everything else that moves. */
@@ -463,7 +472,7 @@ export class BloodView {
     // Where they are and when, and no more: what that means is decided in Blood (`ui.touch`).
 
     place(e) { const b = this.touch.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top } }
-    touched(phase, number, mouse, p, at) { this.send(Touch, (phase | (mouse ? MouseBit : 0) | number << 8) >>> 0, fixed(p.x), fixed(p.y), undefined, at) }
+    touched(phase, number, mouse, p, at, keys = 0) { this.send(Touch, (phase | (mouse ? MouseBit : 0) | number << 8 | keys << Keys) >>> 0, fixed(p.x), fixed(p.y), undefined, at) }
     /** Takes every finger away, and stops a page that is still gliding. */
     letGo() {
         for (const f of this.fingers.values()) this.touched(CancelPhase, f.number, f.mouse, f, performance.now())
@@ -472,8 +481,9 @@ export class BloodView {
     }
 
     began(e) {
-        // The right button, or ctrl and the click on a Mac, asks for what holding shows.
-        const other = e.button === 2 || (e.button === 0 && e.ctrlKey && e.pointerType === 'mouse' && /Mac/.test(navigator.platform))
+        // The right button, or ctrl and the click on a Mac, asks for what holding shows. The middle one only drags.
+        const asked = e.button === 0 && e.ctrlKey && e.pointerType === 'mouse' && /Mac/.test(navigator.platform)
+        const other = e.button === 2 || asked ? OtherButton : e.button === 1 ? MiddleButton : 0
         if ((e.button > 0 && !other) || this.fingers.has(e.pointerId)) return
         // The input keeps the focus, and with it the keyboard, until Blood says otherwise. So does a native text field
         // while the press is on something to press.
@@ -485,7 +495,8 @@ export class BloodView {
         const mouse = e.pointerType === 'mouse', number = this.fingers.size ? this.counted = this.counted % 255 + 1 : (this.counted = 0)
         this.fingers.set(e.pointerId, { number, mouse, ...p })
         this.felt = e.pointerType === 'touch'
-        this.touched(other ? DownPhase | OtherButton : DownPhase, number, mouse, p, e.timeStamp)
+        // The control key that made a right click of it is not held with it.
+        this.touched(DownPhase | other, number, mouse, p, e.timeStamp, asked ? held(e) & ~8 : held(e))
     }
     went(e) {
         const f = this.fingers.get(e.pointerId)
@@ -500,14 +511,14 @@ export class BloodView {
         const all = e.getCoalescedEvents?.()
         for (const one of all?.length ? all : [e]) {
             Object.assign(f, this.place(one))
-            this.touched(MovePhase, f.number, f.mouse, f, one.timeStamp)
+            this.touched(MovePhase, f.number, f.mouse, f, one.timeStamp, held(e))
         }
     }
     ended(e, phase = UpPhase) {
         const f = this.fingers.get(e.pointerId)
         if (!f) return
         this.fingers.delete(e.pointerId)
-        this.touched(phase, f.number, f.mouse, this.place(e), e.timeStamp)
+        this.touched(phase, f.number, f.mouse, this.place(e), e.timeStamp, held(e))
     }
 
     /** Wheels jump and trackpads glide by themselves. */
@@ -638,7 +649,7 @@ export class BloodView {
 
     // MARK: Screen readers
 
-    describe(at, count, bytes) {
+    describe(at, count, bytes, size) {
         const view = new DataView(this.memory.buffer), text = (p, n) => n ? this.decoder.decode(new Uint8Array(this.memory.buffer, bytes + p, n)) : ''
         const read = (i) => {
             const p = at + i * 64, u = (o) => view.getUint32(p + o, true), f = (o) => view.getFloat32(p + o, true)
@@ -651,9 +662,13 @@ export class BloodView {
             if (n) { this.field = n.id; this.fieldText = n.value }
             return
         }
+        // Something that keeps moving, such as a spinner, sends the same list with every frame.
+        const now = [new Uint8Array(this.memory.buffer, at, count * 64), new Uint8Array(this.memory.buffer, bytes, size)]
+        if (this.told?.every((b, i) => same(b, now[i]))) return
+        this.told = now.map((b) => b.slice())
         this.nodes = Array.from({ length: count }, (_, i) => read(i))
-        clearTimeout(this.telling)
-        this.telling = setTimeout(() => this.mirrorTree(), this.shown.size ? 80 : 0)
+        // One that is on its way tells this too. Begun again with every change, it would never come while things move.
+        this.telling ||= setTimeout(() => { this.telling = 0; this.mirrorTree() }, this.shown.size ? 80 : 0)
     }
     mirrorTree() {
         const seen = new Set()

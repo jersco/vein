@@ -232,6 +232,15 @@ produced from upstream `wayland-protocols` XML definitions (`xdg-shell` and
 - Licensed under the MIT License (text below)
 - Source: <https://gitlab.freedesktop.org/wayland/wayland-protocols>
 
+## bnaga (bgpu) — MIT License
+
+The files named `shaders.gen.blood` are our own WGSL shaders as translated by bnaga, the shader compiler of bgpu (a port
+of naga), and may hold small helper functions it writes. The tool itself is not shipped: whoever changes a shader brings
+it (`scripts/shaders.mjs`).
+
+- Copyright © 2026 José García
+- Licensed under the MIT License (text below)
+
 ## MIT License
 
 The MIT License below applies to each component above marked "MIT License", with the copyright

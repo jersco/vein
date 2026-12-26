@@ -213,19 +213,45 @@ pub fn Device.start(mut d: Device, app: str, bundle: str, args: Vec<str>) needs 
         },
         .Phone => {
             for l in run(["codesign", "-dvv", app.clone()]).err.lines() { if d.signer == "" && l.starts_with("Authority=") { d.signer = l[10..].clone() } }
-            let _ = or_stop(run(["xcrun", "devicectl", "device", "install", "app", "--device", d.id.clone(), app.clone()]))?
+            phone_ok(run(["xcrun", "devicectl", "device", "install", "app", "--device", d.id.clone(), app.clone()]))?
             let told = false
             loop {
                 let open: Vec<str> = ["xcrun", "devicectl", "device", "process", "launch", "--terminate-existing", "--device", d.id.clone(), bundle.clone()]
                 for x in args { open.push(x.clone()) }
                 let r = run(open)
                 if r.ok { break }
-                if !r.err.contains("Locked") { fail Stop { words: r.err.clone() } }
+                if !r.err.contains("Locked") { phone_ok(r)? }
                 if !told { say("Unlock your iPhone to open the app..."); told = true }
                 std.sys.Clock.sleep(std.time.seconds(2))
             }
         },
     }
+}
+
+/// What stands in the way on an iPhone, said plainly, from what Apple's tools said. "" when it is something else.
+pub fn phone_trouble(said: str) -> str {
+    let words = std.text.ascii_lower_str(said)
+    if has_any(words, ["developer mode"]) { "The iPhone is not in Developer Mode. On it: Settings > Privacy & Security > Developer Mode, turn it on, and restart it." }
+    else if has_any(words, ["not been explicitly trusted", "untrusted developer", "invalid code signature, inadequate entitlements"]) {
+        "The iPhone does not trust your certificate yet. On it: Settings > General > VPN & Device Management, tap your Apple ID, then Trust. Then run this again."
+    } else if has_any(words, ["not paired", "must be paired", "pairing", "trust this computer"]) { "The iPhone has not let this Mac in. Unlock it, tap Trust on the question it shows, and run this again." }
+    else if has_any(words, ["was not, or could not be, unlocked", "device is locked", "unlock your"]) { "The iPhone is locked. Unlock it and run this again." }
+    else if has_any(words, ["connection to this device could not be established", "network.nwerror", "controlchannelconnectionerror", "the connection was invalidated"]) {
+        "The iPhone cannot be reached. Unlock it, connect it with a cable or bring it onto this Mac's Wi-Fi, and run this again."
+    }
+    else if has_any(words, ["requires a development team", "no signing certificate", "no apple development certificate", "no account"]) { "There is no certificate to sign with. Add your Apple account in Xcode > Settings > Accounts." }
+    else if has_any(words, ["no profiles for", "provisioning profile"]) { "There is no provisioning profile for Vein Go. `vein go phone --register` has Xcode make one, which registers the app with your Apple team." }
+    else { "" }
+}
+
+fn has_any(words: str, some: Vec<str>) -> bool { some.any({ w => words.contains(w) }) }
+
+/// Fails where Apple's tool did: in plain words where what it said is known, else in its own.
+pub fn phone_ok(r: Ran) fails { Stop } {
+    if r.ok { return }
+    let said = r.words()
+    let plain = phone_trouble(said.clone())
+    fail Stop { words: if plain == "" { said } else { plain } }
 }
 
 /// Signs code that goes into a running app. Elsewhere than on a phone the linker's own signature is enough.

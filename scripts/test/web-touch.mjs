@@ -155,7 +155,7 @@ const checks = []
     await forget()
     // When the finger lets go is written down in the page: asking for it here would let the finger rest first.
     await page.evaluate(() => addEventListener('pointerup', () => { window.letGo = window.moved.length }, { capture: true, once: true }))
-    if (!real) await page.evaluate(() => { window.refreshes = []; const next = (t) => { window.refreshes.push(t); if (window.refreshes.length < 900) requestAnimationFrame(next) }; requestAnimationFrame(next) })
+    await page.evaluate(() => { window.refreshes = []; const next = (t) => { window.refreshes.push(t); if (window.refreshes.length < 900) requestAnimationFrame(next) }; requestAnimationFrame(next) })
     await finger.swipe([[200, 700], ...Array.from({ length: 16 }, (_, i) => [200, 690 - i * 6])])
     const rests = await rest(page)
     const [dragged, flung] = await page.evaluate(() => [window.letGo, window.moved.slice(window.letGo)])
@@ -164,22 +164,23 @@ const checks = []
     const drawn = flung.filter((e) => e.refresh)
     const steps = drawn.slice(1).map((e, i) => e.at - drawn[i].at).filter((d) => d > 0)
     const one = [...steps].sort((a, b) => a - b)[steps.length >> 1] ?? 0
-    const uneven = Math.max(0, ...steps.map((d) => Math.abs(d / one - Math.max(1, Math.round(d / one))) * one))
+    const off = (all, one) => Math.max(0, ...all.map((d) => Math.abs(d / one - Math.max(1, Math.round(d / one))) * one))
+    const uneven = off(steps, one)
     // Slower than 30 frames a second, the refreshes themselves are uneven: that says nothing about Vein.
-    // Without a screen, Safari's engine and Firefox can have them milliseconds off, which Vein passes on: then there is
-    // nothing to judge there either. So the browser's own refreshes during the fling are looked at.
-    const own = real ? 0 : await page.evaluate(([from, to]) => {
-        const at = window.refreshes.filter((t) => t >= from - 1 && t <= to + 1)
-        const gaps = at.slice(1).map((t, i) => t - at[i]).sort((a, b) => a - b)
-        return Math.max(0, ...gaps.map((gap) => Math.abs(gap - gaps[gaps.length >> 1])))
-    }, [flung[0]?.at ?? 0, flung.at(-1)?.at ?? 0])
+    // Without a screen a browser can have them milliseconds off, which Vein passes on: then there is
+    // nothing to judge there either. So the browser's own refreshes during the fling are looked at. Blood is given the
+    // time at which the screen shows a frame, one refresh after it began: the first step began that much earlier.
+    const own = off(await page.evaluate(([from, to]) => {
+        const at = window.refreshes.filter((t) => t >= from && t <= to)
+        return at.slice(1).map((t, i) => t - at[i])
+    }, [(drawn[0]?.at ?? 0) - one * 1.5, (drawn.at(-1)?.at ?? 0) + 1]), one || 1)
     // What Vein adds to the browser's own unevenness is judged: Safari's clock counts whole milliseconds, which alone
     // makes a step one longer or shorter.
     const even = one > 0 && (one > 34 || slower > 1 || own >= 1.5 || uneven - own < 1.5)
     checks.push(
         [`a flick follows the finger (${dragged} steps)`, dragged >= 3],
         [`it goes on when the finger lets go (${flung.length} steps)`, flung.length >= 5],
-        [`every step is as long as the others (${one.toFixed(1)} ms, off by ${uneven.toFixed(2)} ms at most${one > 34 ? ': too slow here to judge' : ''}${own >= 1.5 ? `: not judged, as ${kind} without a screen refreshed ${own.toFixed(1)} ms unevenly meanwhile` : ''})`, even],
+        [`every step is as long as the others (${one.toFixed(1)} ms, off by ${uneven.toFixed(2)} ms at most${one > 34 ? ': too slow here to judge' : ''}${own >= 1.5 ? `: not judged, as ${kind} without a screen refreshed ${own.toFixed(1)} ms unevenly meanwhile` : `, the browser by ${own.toFixed(2)}`})`, even],
         ['it comes to rest', rests])
     await context.close()
 }
@@ -203,7 +204,13 @@ const checks = []
 {
     const { context, page, finger, forget } = await open()
     // Pressed as a screen reader does, by name: where a row stands changes with every row above it.
-    for (const name of ['Lists', 'Order']) { await page.getByRole('button', { name, exact: true }).dispatchEvent('click'); await page.waitForTimeout(1500) }
+    const press = async (name) => { await page.getByRole('button', { name, exact: true }).dispatchEvent('click'); await page.waitForTimeout(1500) }
+    await press('Lists')
+    // Only what is on the screen is told, and the row may stand below it.
+    // It rests before it lifts, so that the page stays where it was taken.
+    await finger.swipe([[200, 640], ...Array.from({ length: 30 }, (_, i) => [200, Math.max(620 - i * 20, 340)])])
+    await rest(page)
+    await press('Order')
     const there = await page.getByRole('button', { name: 'Move down' }).count() > 0
     await forget()
     // The menu's line: a row's own offer of "Copy" to a screen reader is only as high as its words.

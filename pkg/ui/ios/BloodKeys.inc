@@ -107,5 +107,8 @@ static uint32_t modOf(UIKey *key) {
     // Shortcuts of the app's own, such as Cmd-N. The menus take theirs first.
     NSString *c = key.charactersIgnoringModifiers.lowercaseString;
     BOOL shortcut = key.modifierFlags & (UIKeyModifierCommand | UIKeyModifierControl);
-    return c.length == 1 && [c characterAtIndex:0] < 0x7F && (shortcut || !typing) ? [c characterAtIndex:0] : 0;
+    unichar u = c.length == 1 ? [c characterAtIndex:0] : 0;
+    // Any letter, with marks or without, but not Delete or a key UIKit puts in the range kept for its own.
+    BOOL letter = u && u != 0x7F && !(u >= 0xD800 && u <= 0xF8FF);
+    return letter && (shortcut || !typing) ? u : 0;
 }

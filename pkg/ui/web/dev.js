@@ -126,6 +126,8 @@ function drive(view, own) {
     const fixed = (x) => Math.round(x * 16)
     view.drive = (id, name, args) => {
         if (name === '@drive') return done(id, new TextDecoder().decode(args))
+        // A mistake of the app's: on the page and in the terminal, as a compile error is.
+        if (name === '@drive.note') return view.tell(new TextDecoder().decode(args))
         const box = new Reader(args), [x, y, w, h] = [box.num(), box.num(), box.num(), box.num()]
         // Drawn and read in one turn of the page, or the browser has already thrown the drawing away.
         view.redraw()

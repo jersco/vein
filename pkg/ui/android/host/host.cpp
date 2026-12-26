@@ -40,7 +40,7 @@ struct Code {
 
 JavaVM *vm;
 jclass host;  // blood.Host
-jmethodID onMetrics, onMeasure, onWrap, onCut, onInk, onLine, onSymbol, onEmoji, onCall, onNodes, onCursor, onAnnounce;
+jmethodID onMetrics, onMeasure, onWrap, onCut, onInk, onLine, onSymbol, onEmoji, onCall, onNodes, onCursor, onAnnounce, onSaving;
 JNIEnv *env() { JNIEnv *e = nullptr; vm->GetEnv((void **)&e, JNI_VERSION_1_6); return e; }
 
 struct Bytes {  // a jbyteArray for the time of a call
@@ -169,6 +169,12 @@ SEEN uint64_t blood_ui_present_frame(uint64_t, const uint8_t *quads, uint64_t nq
     presented = true;
     return 1;
 }
+SEEN uint64_t blood_ui_door(uint64_t, uint64_t op, uint64_t id, const uint8_t *data, uint64_t size) {
+    // Battery saver, asked once a frame: a frame's doors come once a frame.
+    static bool saving = false;
+    if (op == 2) { auto e = env(); saving = e->CallStaticBooleanMethod(host, onSaving); }
+    return painter.door((uint32_t)op, id, data, (size_t)size, lost) | (saving ? 1ull << 63 : 0);
+}
 SEEN uint64_t blood_ui_a11y_update(uint64_t, const uint8_t *nodes, uint64_t n, const uint64_t *, uint64_t, const uint8_t *text, uint64_t size, uint64_t, uint64_t) {
     auto e = env();
     static uint8_t nothing[8];
@@ -204,7 +210,7 @@ extern "C" SEEN jint JNI_OnLoad(JavaVM *v, void *) {
     auto at = [&](const char *name, const char *kind) { return e->GetStaticMethodID(host, name, kind); };
     onMetrics = at("metrics", "(I)[F"); onMeasure = at("measure", "(IF[B)F"); onWrap = at("wrap", "(IF[BF)[B"); onCut = at("cut", "(IF[BF)[B"); onInk = at("ink", "(IF[B)[F");
     onLine = at("line", "(IF[BFI)Landroid/graphics/Bitmap;"); onSymbol = at("symbol", "([BIFIIF)Landroid/graphics/Bitmap;"); onEmoji = at("emoji", "([BI)Landroid/graphics/Bitmap;");
-    onCall = at("called", "(J[B[B)V"); onNodes = at("nodes", "(Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)V"); onCursor = at("cursor", "(II)V"); onAnnounce = at("announce", "([B)V");
+    onCall = at("called", "(J[B[B)V"); onNodes = at("nodes", "(Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)V"); onCursor = at("cursor", "(II)V"); onAnnounce = at("announce", "([B)V"); onSaving = at("saving", "()Z");
     return JNI_VERSION_1_6;
 }
 

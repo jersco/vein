@@ -1,0 +1,179 @@
+/// `vein.bare.reorder` with rows of plain words: a finger, a mouse, the keyboard and a screen reader move them.
+namespace testing.bare_reorder_tests
+
+pub enum Msg { Move(u64, u64) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    order: Vec<str> = ["One", "Two", "Three"]
+    mirrored: bool = false
+    /// Vein's own rows instead of rows drawn here.
+    plain: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Move(a, b) => vein.move_item(mut s.order, a, b) } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    let way = v.style(ui.Style { direction: if s.mirrored { .RightToLeft } else { .LeftToRight } })
+    v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0), style: way }) { mut v =>
+        if s.plain {
+            vein.reorder(mut v, e, "rows", s.order.len(), { from, to => .Move(from, to) }) { mut v, i =>
+                vein.text(mut v, e, "words", s.order[i], .Body, .Primary)
+            }
+            return
+        }
+        vein.bare.reorder(mut v, e, "rows", s.order.len(), { from, to => .Move(from, to) }) { mut v, i, move state =>
+            v.col("row", ui.Box { h: .Hug, min_h: 48.0, justify: .Center }) { mut v =>
+                vein.text(mut v, e, "words", s.order[i], .Body, .Primary)
+                if state.lifted { vein.text(mut v, e, "up", "in hand", .Caption, .Primary) }
+                if state.focused { vein.text(mut v, e, "here", "here ${s.order[i]}", .Caption, .Primary) }
+            }
+        }
+    }
+}
+
+fn ready() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+fn order_words(s: App) -> str {
+    let out = ""
+    for w in s.order { out = "$out $w" }
+    out
+}
+
+test "a row held is in the hand, is dragged to another place and is told once" {
+    let (p, app) = ready()
+    p.animations()
+    let first = p.rect("One")
+    let third = p.rect("Three")
+    p.finger_down(mut app, first.x + 8.0, first.y + 8.0)
+    p.wait(mut app, 1.0)
+    assert p.sees("in hand")
+    p.move_to(mut app, first.x + 8.0, third.y + 8.0, 0.5)
+    p.wait(mut app, 0.5)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(order_words(app) == " Two Three One", order_words(app))
+    assert p.gone("in hand")
+}
+
+test "a mouse drags a row, and right to left it is the same" {
+    let (p, app) = ready()
+    p.mouse()
+    app.mirrored = true
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    assert p.hold_and_drag(mut app, "Three", "One")
+    let _ = p.settle(mut app)
+    assert p.check(order_words(app) == " Three One Two", order_words(app))
+}
+
+test "with the keyboard on a row, Option and the arrows move it" {
+    let (p, app) = ready()
+    assert p.key(mut app, "opt+down") && p.settle(mut app)
+    assert p.check(order_words(app) == " One Two Three", "nothing has the keyboard: ${order_words(app)}")
+    assert p.key(mut app, "tab") && p.settle(mut app)
+    assert p.sees("here One")
+    // The keyboard goes with the row, so that the same key again moves the same row.
+    assert p.key(mut app, "opt+down") && p.settle(mut app)
+    assert p.check(order_words(app) == " Two One Three", "down: ${order_words(app)}")
+    assert p.sees("here One")
+    assert p.key(mut app, "opt+down") && p.settle(mut app)
+    assert p.check(order_words(app) == " Two Three One", "down again: ${order_words(app)}")
+    assert p.sees("here One")
+    assert p.key(mut app, "opt+up") && p.settle(mut app)
+    assert p.check(order_words(app) == " Two One Three", "up: ${order_words(app)}")
+    assert p.sees("here One")
+}
+
+test "Vein's rows take the keyboard with them too" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, plain: true }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    assert p.key(mut app, "tab") && p.settle(mut app)
+    assert p.key(mut app, "opt+down") && p.settle(mut app)
+    assert p.key(mut app, "opt+down") && p.settle(mut app)
+    assert p.check(order_words(app) == " Two Three One", "down twice: ${order_words(app)}")
+}
+
+/// Whether the node a screen reader was last told to move to is the box of the row that says `words`: it holds them,
+/// and not the words of another row, as the list around it does.
+priv fn told_to(p: testing.Phone<Msg>, words: str) -> bool {
+    let nodes = ui.ios.spoken(p.w)
+    for i in 0..nodes.len() {
+        if nodes[i].takes == 0u8 { continue }
+        return holds(nodes, nodes[i].id, words) && !holds(nodes, nodes[i].id, if words == "Two" { "One" } else { "Two" })
+    }
+    false
+}
+
+/// Whether the node `of` has `words` somewhere in it.
+priv fn holds(nodes: Vec<ui.ios.Spoken>, of: ui.Id, words: str) -> bool {
+    for i in 0..nodes.len() {
+        if nodes[i].words != words { continue }
+        let up = nodes[i].parent
+        while !up.is_none() {
+            if up == of { return true }
+            up = above(nodes, up)
+        }
+    }
+    false
+}
+
+priv fn above(nodes: Vec<ui.ios.Spoken>, id: ui.Id) -> ui.Id {
+    for i in 0..nodes.len() { if nodes[i].id == id { return nodes[i].parent } }
+    ui.Id.none()
+}
+
+test "a screen reader's cursor goes with the row it moves" {
+    let p = testing.phone<Msg>()
+    p.screen_reader()
+    let app = App { system: p.system }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    assert p.activate(mut app, testing.By { exact: "Move down", spoken: true, place: .Some(0) })
+    let _ = p.settle(mut app)
+    assert p.check(order_words(app) == " Two One Three", "down: ${order_words(app)}")
+    assert p.check(told_to(p, "One"), "the reader is at the row that moved")
+}
+
+test "a screen reader moves a row up and down, and large text moves as far" {
+    let (p, app) = ready()
+    assert p.activate(mut app, testing.By { exact: "Move down", spoken: true, place: .Some(0) })
+    let _ = p.settle(mut app)
+    assert p.check(order_words(app) == " Two One Three", "down: ${order_words(app)}")
+    p.text_size(2.0)
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    assert p.hold_and_drag(mut app, "Three", "Two")
+    let _ = p.settle(mut app)
+    assert p.check(order_words(app) == " Three Two One", "dragged: ${order_words(app)}")
+}
+
+test "with less motion a dropped row is in its place at once" {
+    let (p, app) = ready()
+    p.animations()
+    p.less_motion()
+    let _ = p.settle(mut app)
+    let first = p.rect("One")
+    let second = p.rect("Two")
+    p.finger_down(mut app, first.x + 8.0, first.y + 8.0)
+    p.wait(mut app, 1.0)
+    p.move_to(mut app, first.x + 8.0, second.y + 20.0, 0.3)
+    p.rest(mut app, 0.2)
+    p.lift(mut app)
+    p.frame(mut app)
+    p.frame(mut app)
+    assert p.check(std.f32.abs(p.rect("One").y - second.y) < 1.0, "at rest: ${p.rect("One").y - second.y}")
+}

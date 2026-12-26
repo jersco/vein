@@ -60,6 +60,12 @@ struct Built {
         put(images, at + 56, slot);
         put(images, at + 60, (uint32_t)(band << 8));
     }
+    /// What stands for door number `at` (`mark` 64), or only has a door's picture loaded (128).
+    void door(uint32_t mark, float at, uint32_t band) {
+        image(mark == 64 ? 0 : 9, band);
+        put(images, images.size() - 64 + 32, at);
+        put(images, images.size() - 4, (uint32_t)(band << 8 | mark));
+    }
     void run(std::string_view words, float x, float y, float w, float h, float size = 16, uint16_t fade = 0) {
         const size_t at = runs.size();
         runs.resize(at + 64);
@@ -101,6 +107,18 @@ void bands_and_layers() {
     CHECK(c.draws.size() == 4);
     CHECK(c.draws[0].kind == QUADS && c.draws[1].kind == IMAGES && c.draws[1].picture == 7 && c.draws[2].kind == QUADS && c.draws[3].kind == QUADS);
     CHECK(f32(c.of[QUADS].data, 0) == 0 && u32(c.of[QUADS].data, 2 * 80 + 36) >> 8 == 1 && (u32(c.of[QUADS].data, 2 * 80 + 36) & 4));
+}
+
+void a_door_stands_among_the_pictures() {
+    Ready r;
+    Built b;
+    b.image(7, 0);
+    b.door(64, 2, 0);
+    b.door(128, 0, 0);
+    b.image(7, 0);
+    const auto &c = r.of(b);
+    CHECK(c.draws.size() == 3);
+    CHECK(!c.draws[0].door && c.draws[0].count == 1 && c.draws[1].door && c.draws[1].picture == 2 && !c.draws[2].door && c.draws[2].first == 3);
 }
 
 void holes_split_their_band() {
@@ -305,6 +323,7 @@ void a_driver_known_to_be_bad_is_not_used() {
 
 int main() {
     bands_and_layers();
+    a_door_stands_among_the_pictures();
     holes_split_their_band();
     an_opaque_sheet_hides_what_is_under_it();
     a_large_plain_inside_is_painted_apart();

@@ -108,8 +108,10 @@ internal class Dev(private val view: BloodView) {
         if (!done.await(62, TimeUnit.SECONDS)) view.later.post { asked.remove(number.toLong()) }
         return said
     }
-    /** The answer to a request, or the box of a picture the app wants taken. On the main thread. */
+    /** The answer to a request, the box of a picture the app wants taken, or words about a mistake of the app's to put on
+     * the screen. On the main thread. */
     private fun driven(id: Long, name: String, args: ByteArray) {
+        if (name == "@drive.note") { val words = String(args); Log.w("Blood", words); say(words); return }
         val answer = asked.remove(id) ?: return
         if (name != "@drive.picture") return answer(String(args))
         val box = ByteBuffer.wrap(args).order(ByteOrder.LITTLE_ENDIAN)

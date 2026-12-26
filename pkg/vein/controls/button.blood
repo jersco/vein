@@ -261,24 +261,11 @@ priv fn style_index(s: ButtonStyle) -> u64 { match s { .Plain => 0, .Bordered =>
 @inline
 pub fn pressable<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, b: ui.Box, move msg: Msg, body: |mut ui.View<Msg>, f32| -> ()) {
     let e = around.tuned(.Button)
-    let off = e.is_disabled()
+    // Clear where there is no ground, so that the mouse tints it all the same.
     let look = v.lookup_style(b.style)
-    let fade = v.style(ui.Style { opacity: e.faint(), pad: ui.Insets.zero() })
-    v.stack(key, ui.Box { w: b.w, h: b.h, style: fade }) { mut v =>
-        let id = v.scope_id().child("press")
-        let held = !off && e.held == id
-        let p: f32 = if held { 1.0 } else { 0.0 }
-        let down = v.live("down", p, e.theme.motion.touch)
-        let was = look.bg ?? ui.Color.clear()
-        let bg = e.under_mouse(was, e.hovered(mut v, id))
-        let face = v.style(e.ringed(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), pad: ui.Insets.zero(), transition: .Snap, ..look }))
-        press_box(mut v, "press", words, .Fill, .Fill, face, off, move msg)
-        v.col("in", ui.Box { style: ui.StyleId.none(), ..b }) { mut v =>
-            v.read_once()
-            body(mut v, p)
-        }
-        v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 1.0 - e.theme.state.press_shrink }])
-    }
+    let ground = v.style(ui.Style { bg: .Some(look.bg ?? ui.Color.clear()), ..look })
+    let how = bare.PressSpec { give: e.theme.state.press_shrink, dim: e.theme.state.disabled }
+    bare.press(mut v, e, key, words, ui.Box { style: ground, ..b }, move msg, how) { mut v, move s => body(mut v, if s.pressed { 1.0 } else { 0.0 }) }
 }
 
 /// The symbol of an `icon_button` at a size and in a color of its own, for one that stands for a picture, such as the
@@ -315,28 +302,34 @@ pub fn icon_button<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, 
     }
 }
 
-/// The ground a button of a page's bar stands on, `Sizes.button` high, in the middle of what a finger can touch.
+/// The corners of a key in a bar: the bar's own less the step between them, so that keys, cards and the bar of the tabs
+/// are cut alike. A theme whose controls are capsules keeps them.
+priv fn key_round(e: Env) -> f32 {
+    if e.theme.shape.control >= CAPSULE { e.theme.shape.control } else { inside(e.theme.shape.bar, 4.0) }
+}
+
+/// The ground a button of a page's bar stands on, `Sizes.button` high, in the middle of what a finger can touch. It is
+/// flat, with one outline and nothing under it.
 priv fn bar_ground<Msg>(mut v: ui.View<Msg>, e: Env, down: Option<ui.Slide>, hovered: bool) {
     let c = e.theme.colors
-    let r = e.theme.shape.control
-    let under = e.theme.shadows.button
+    let r = key_round(e)
     let fill = e.lifted(v, e.of(c.fill))
     // Under the mouse it lights up as a menu's line does, at once, and goes out softly. It does not lift. A finger or
     // the button that presses it shows the pressed fill instead.
     let lit = ui.Color.over_srgb(fill, e.of(c.panel_fill).with_alpha(1.0), e.of(c.panel_fill).a)
     let over = hovered && !(down is .Some(at) && at.to > 0.5)
     let high = std.num.min<f32>(e.theme.size.button, e.theme.size.icon_button)
-    let base = e.keyed(ui.Style { bg: .Some(fill), shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: if e.is_disabled() { 0.0 } else { under.alpha }, pad: ui.Insets.zero(), transition: .Snap }, r, high)
+    let base = e.outlined(ui.Style { bg: .Some(fill), pad: ui.Insets.zero(), transition: .Snap }, r)
     v.col("ground", ui.Box { h: .Fill, justify: .Center, pad: ui.Insets.xy((e.theme.size.icon_button - high) * 0.5, 0.0) }) { mut v =>
         v.decorative()
         v.rect("fill", ui.Box { h: .Fixed(high), style: v.style(base) })
-        if down is .Some(at) { v.follow_last(at, [ui.Stop { at: 0.0, fill: .Some(fill) }, ui.Stop { at: 1.0, fill: .Some(e.of(c.fill_pressed)), shadow: .Some(0.0) }]) }
+        if down is .Some(at) { v.follow_last(at, [ui.Stop { at: 0.0, fill: .Some(fill) }, ui.Stop { at: 1.0, fill: .Some(e.of(c.fill_pressed)) }]) }
     }
     if down is .None { return }
     v.col("lit", ui.Box { h: .Fill, justify: .Center, pad: ui.Insets.xy((e.theme.size.icon_button - high) * 0.5, 0.0) }) { mut v =>
         v.decorative()
         let glow = v.live("glow", if over { 1.0 } else { 0.0 }, e.theme.motion.touch)
-        v.rect("fill", ui.Box { h: .Fixed(high), style: v.style(e.keyed(ui.Style { bg: .Some(lit), pad: ui.Insets.zero() }, r, high)) })
+        v.rect("fill", ui.Box { h: .Fixed(high), style: v.style(e.outlined(ui.Style { bg: .Some(lit), pad: ui.Insets.zero() }, r)) })
         v.follow_last(glow, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
     }
 }
@@ -361,7 +354,7 @@ priv fn held_back<Msg>(mut v: ui.View<Msg>, around: Env, words: str, at: u32) {
         let id = v.scope_id().child("action")
         let down = e.pressing(mut v, id, false)
         bar_ground(mut v, e, .Some(down), e.hovered(mut v, id))
-        v.button_held("action", words, .Fill, .Fill, v.style(ui.Style { corners: e.corners(e.theme.shape.control), radius: e.theme.shape.control, ..e.unseen() }), at)
+        v.button_held("action", words, .Fill, .Fill, v.style(ui.Style { corners: e.corners(key_round(e)), radius: key_round(e), ..e.unseen() }), at)
         v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             let points = e.theme.size.bar_symbol
@@ -383,7 +376,7 @@ priv fn hover_plate<Msg>(mut v: ui.View<Msg>, e: Env, key: str, over: bool, inse
 
 /// The button of a bar and its symbol, with nothing under them.
 priv fn bar_face<Msg>(mut v: ui.View<Msg>, e: Env, words: str, symbol: str, own: Option<ui.Color>, move msg: Msg) {
-    let st = v.style(ui.Style { corners: e.corners(e.theme.shape.control), radius: e.theme.shape.control, ..e.unseen() })
+    let st = v.style(ui.Style { corners: e.corners(key_round(e)), radius: key_round(e), ..e.unseen() })
     press_box(mut v, "action", words, .Fill, .Fill, st, e.is_disabled(), move msg)
     let points = e.theme.size.bar_symbol
     v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
@@ -422,7 +415,7 @@ pub fn bar_item<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, sym
         let down = e.pressing(mut v, id, false)
         // Only the one under the finger darkens. A small one has less room for the ground of that.
         let inset: f32 = if side < 36.0 { 2.0 } else { 5.0 }
-        let r = inside(e.theme.shape.control, inset - 2.0)
+        let r = inside(key_round(e), inset - 2.0)
         hover_plate(mut v, e, "over", e.hovered(mut v, id), inset, r)
         v.col("lit", ui.Box { h: .Fill, pad: ui.Insets.all(inset) }) { mut v =>
             v.decorative()
@@ -452,7 +445,7 @@ pub fn bar_chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, mov
         let id = v.scope_id().child("action")
         let down = e.pressing(mut v, id, false)
         bar_ground(mut v, e, .Some(down), e.hovered(mut v, id))
-        v.button_box("action", words, .Fill, .Fill, v.style(ui.Style { corners: e.corners(e.theme.shape.control), radius: e.theme.shape.control, ..e.unseen() }), move msg)
+        v.button_box("action", words, .Fill, .Fill, v.style(ui.Style { corners: e.corners(key_round(e)), radius: key_round(e), ..e.unseen() }), move msg)
         // What is drawn sets the width.
         v.row("in", ui.Box { w: .Hug, min_w: side, h: .Fill, align: .Center, justify: .Center, gap: e.space(.Tight), pad: ui.Insets.xy(e.theme.space.item, 0.0) }) { mut v => v.decorative(); body(mut v, Env { barred: false, ..e }) }
         v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.95 }])

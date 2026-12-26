@@ -372,7 +372,7 @@ pub fn list_rows<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec:
             // Buttons in sight, or all of them for a screen reader.
             let x = swipe.x
             let side: Vec<RowAction<u64>> = []
-            if x != 0.0 && swipe.chosen is .None { for a in if x > 0.0 { swipe.leading } else { swipe.trailing } { side.push(copy_action(a)) } }
+            if x != 0.0 && swipe.chosen is .None && !spec.swipe.away { for a in if x > 0.0 { swipe.leading } else { swipe.trailing } { side.push(copy_action(a)) } }
             for a in side { events.push(action_event(a.msg, item.row, k)) }
             let spare: Vec<ListEvent> = []
             let said = list_offers(e, spec, swipe.leading.view_of(), swipe.trailing.view_of(), rs, shape, item, k, is_row && x == 0.0, mut events, mut spare)
@@ -392,12 +392,15 @@ pub fn list_rows<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec:
             let draws: Vec<ListDraw> = []
             let room = swipe.room
             if side.len() > 0 {
-                let parts = swipe_parts(mut v, side, x > 0.0, x, room.w, spec.swipe)
+                let want: Vec<f32> = [vein.bare.swipe_slot(a.width, spec.swipe) for a in side]
+                let parts = vein.bare.swipe_parts(mut v, want.view_of(), x > 0.0, x, room.w, spec.swipe)
                 for part in parts {
                     if pick(mut msgs, next + part.i) is .Some(msg) {
                         if side[part.i].face is .Own {
                             v.col_ix(3000 + part.i, swipe_box(part, room)) { mut v =>
-                                v.stack("slot", ui.Box { w: .Fixed(ui.nonneg_f32(part.w - 8.0)), h: .Fixed(swipe_tall(e, side[part.i], room)) }) { mut v => swipe_back(mut v, e, side[part.i], part, room, move msg) }
+                                let tall = swipe_tall(e, .Own, room.h)
+                                let ground = v.style(e.ringed(swipe_ground(e, side[part.i], tall, vein.bare.swipe_share(part.w))))
+                                v.stack("slot", ui.Box { w: .Fixed(ui.nonneg_f32(part.w - 8.0)), h: .Fixed(tall) }) { mut v => vein.bare.swipe_press(mut v, side[part.i].words, ground, move msg) }
                             }
                             draws.push(.Art(part))
                         } else {
@@ -420,17 +423,17 @@ pub fn list_rows<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec:
             }
             for dr in draws {
                 let content = dr is .Content
-                let part = match dr { .Art(x) => x, .Content => SwipePart { i: 0, left: 0.0, w: 0.0 } }
+                let part = match dr { .Art(x) => x, .Content => vein.bare.SwipePart { i: 0, left: 0.0, w: 0.0 } }
                 let g = v.open_col_ix(if content { 0u64 } else { 1 + part.i }, if content { list_front(mut v, e, face, frame, spec, is_row, handle, x, p.lifted, tall || least > 0.0) } else { swipe_box(part, room) })
                 if !content { v.decorative() }
                 // The row's button says its name: what is written of it is not read again.
                 else if is_row && spec.tap && !spec.editing && rs.label != "" { v.read_once() }
-                if content && is_row { v.shift(x, 0.0) }
+                if content && is_row { v.shift(x * swipe.way, 0.0) }
                 if content && is_row && face.line {
                     let (left, right) = e.line_ends(e.theme.space.group)
                     list_line(mut v, e, face.look.line_left ?? left, face.look.line_right ?? (if spec.plain { 0.0 } else { right }), face.look.line_color, frame.edit)
                 }
-                let h = v.open_row("parts", if content { ui.Box { h: if tall || least > 0.0 || !is_row { .Fill } else { .Hug }, align: .Center } } else { ui.Box { w: .Fixed(ui.nonneg_f32(part.w - 8.0)), h: .Fixed(swipe_tall(e, side[part.i], room)), justify: .Center, align: .Center } })
+                let h = v.open_row("parts", if content { ui.Box { h: if tall || least > 0.0 || !is_row { .Fill } else { .Hug }, align: .Center } } else { ui.Box { w: .Fixed(ui.nonneg_f32(part.w - 8.0)), h: .Fixed(swipe_tall(e, side[part.i].face, room.h)), justify: .Center, align: .Center } })
                 if content && is_row && frame.edit > 0.001 { list_check(mut v, e, frame.edit, rs.selected && rs.selectable, rs.selectable) }
                 // `row` and the controls draw themselves as a section's rows in here.
                 let inner = v.open_col(if content && is_row { ROWS } else { "art" }, ui.Box { h: if tall || !is_row { .Fill } else { .Hug } })
@@ -459,7 +462,7 @@ pub fn list_rows<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec:
             if x != 0.0 {
                 // A tap on an open row only closes it.
                 let shut = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
-                v.col("shut", ui.Box { h: .Fill, style: shut }) { mut v => v.shift(x, 0.0) }
+                v.col("shut", ui.Box { h: .Fill, style: shut }) { mut v => v.shift(x * swipe.way, 0.0) }
             }
             v.end(card)
             v.end(f)
@@ -507,9 +510,9 @@ priv fn list_frame<Msg>(mut v: ui.View<Msg>, e: Env, spec: ListSpec, look: RowLo
 
 /// What bars cover of the window a list is seen through, at its top and its foot.
 priv fn list_covered<Msg>(mut v: ui.View<Msg>, e: Env, spec: ListSpec, window: Option<ui.Rect>) -> (f32, f32) {
-    // A page that starts at the top of the screen goes under the clock and a navigation bar.
-    let above = spec.pin_top ?? (if window is .Some(w) && w.y < 1.0 { e.look.safe.top + 54.0 } else { 0.0 })
-    let below = spec.pin_bottom ?? (if window is .Some(w) && w.y + w.h > v.height() - 1.0 { e.look.safe.bottom } else { 0.0 })
+    // A page that starts at the top of the screen goes under the clock and a navigation bar, and a sheet's body under its head.
+    let above = spec.pin_top ?? (if window is .Some(w) && w.y < 1.0 { e.look.safe.top + 54.0 } else { v.under_head })
+    let below = spec.pin_bottom ?? (if window is .Some(w) && w.y + w.h > v.window().h - 1.0 { e.look.safe.bottom } else { 0.0 })
     (above, below)
 }
 
@@ -607,13 +610,15 @@ priv struct ListSwipe {
     leading: Vec<RowAction<u64>>
     trailing: Vec<RowAction<u64>>
     x: f32
-    chosen: Option<SwipeTap>
+    chosen: Option<vein.bare.SwipeTap>
     room: ui.Size
+    /// -1 where the app reads from the right.
+    way: f32
 }
 
 priv fn list_swipe<Msg>(mut v: ui.View<Msg>, e: Env, spec: ListSpec, list: ui.Id, key: u64, rs: RowSpec, is_row: bool) -> ListSwipe {
     let room = v.room(ui.Size { w: v.width(), h: e.row_h() })
-    let out = ListSwipe { leading: [], trailing: [], x: 0.0, chosen: .None, room }
+    let out = ListSwipe { leading: [], trailing: [], x: 0.0, chosen: .None, room, way: if v.rtl() { -1.0 } else { 1.0 } }
     if !is_row || spec.editing || rs.no_swipe { return out }
     let own = rs.leading.len() > 0 || rs.trailing.len() > 0
     for a in if own { rs.leading } else { spec.leading } { out.leading.push(copy_action(a)) }
@@ -622,7 +627,9 @@ priv fn list_swipe<Msg>(mut v: ui.View<Msg>, e: Env, spec: ListSpec, list: ui.Id
     for a in if own { rs.trailing } else { spec.trailing } { out.trailing.push(copy_action(a)) }
     if out.leading.len() == 0 && out.trailing.len() == 0 { return out }
     let swiping = v.slide("swiping", 0.0)
-    let s = swipe_pan(mut v, room.w, width_of(out.leading, spec.swipe), width_of(out.trailing, spec.swipe), spec.swipe, spec.motion.swipe)
+    let ahead: Vec<f32> = [vein.bare.swipe_slot(a.width, spec.swipe) for a in out.leading]
+    let behind: Vec<f32> = [vein.bare.swipe_slot(a.width, spec.swipe) for a in out.trailing]
+    let s = vein.bare.swipe_pan(mut v, room.w, vein.bare.swipe_sum(ahead.view_of()), vein.bare.swipe_sum(behind.view_of()), spec.swipe, spec.motion.swipe, out.way, rs.leaving)
     out.x = s.x
     out.chosen = s.chosen
     if spec.stages {
@@ -642,7 +649,7 @@ priv fn list_swipe<Msg>(mut v: ui.View<Msg>, e: Env, spec: ListSpec, list: ui.Id
 }
 
 /// What the app draws in an item.
-priv enum ListDraw { Content, Art(SwipePart) }
+priv enum ListDraw { Content, Art(vein.bare.SwipePart) }
 
 priv fn list_front<Msg>(mut v: ui.View<Msg>, e: Env, face: ListFace, f: ListFrame, spec: ListSpec, is_row: bool, handle: bool, x: f32, lifted: f32, tall: bool) -> ui.Box {
     let card = if face.look.bg is .Some(own) { e.of(own) } else { e.card(v) }

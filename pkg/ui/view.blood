@@ -31,9 +31,15 @@ pub struct View<Msg> {
     kept_ctx: Vec<ui.canvas.Ctx> = []
     /// What is being declared lies on a sheet, whose card floats this far above the screen's edge. Below 0, on none.
     pub on_sheet: f32 = -1.0
+    /// How much of the top of what scrolls here is under a sheet's head, where a list pins its headers.
+    pub under_head: f32 = 0.0
     /// See `View.said`.
     told: Vec<(u64, str)> = []
     lazies: ui.engine.LazyBook = ui.engine.LazyBook {}
+    /// What each door that follows its camera last showed: what `View.door` gives the next draw.
+    door_views: Vec<(u64, ui.DoorView)> = []
+    /// What the screen holds of doors' bytes, by name (`View.held`).
+    door_held: Vec<u64> = []
     /// The UIKit views this draw declared, and what one of them told the app.
     pub natives: Vec<ui.NativeAt> = []
     /// See `View.menu_entry`.
@@ -87,6 +93,9 @@ pub struct View<Msg> {
     priv measure: ui.engine.TextMeasureCache = ui.engine.TextMeasureCache.empty()
     vw: f32
     vh: f32
+    /// The size of the layer's panel whose page is being declared, which `width` and `height` answer with; nothing for
+    /// the window. See `View.open_room`.
+    of_layer: ui.Size = ui.Size { w: 0.0, h: 0.0 }
     /// The present time of the frame being declared, which a canvas painter sees as `Ctx.t_ns`.
     now_ns: u64
     /// Control `Id` hovered when this `View` began drawing (`ui.Id.none()` when none).
@@ -201,6 +210,7 @@ pub fn View.begin<Msg>(mut v: ui.View<Msg>) {
     v.simple_fields.begin_frame()
     v.springs.begin()
     v.on_sheet = -1.0
+    v.under_head = 0.0
     v.begin_natives()
     v.menu.clear()
     v.native_request = .None
@@ -234,6 +244,7 @@ pub fn View.begin<Msg>(mut v: ui.View<Msg>) {
     v.scopes.clear()
     v.hover_trail.clear()
     v.hovered = ui.Id.none()
+    v.of_layer = ui.Size { w: 0.0, h: 0.0 }
     v.reads_viewport = false
     v.reads_hover = false
     v.reads_measure = false
@@ -260,20 +271,6 @@ pub fn View.vp<Msg>(v: ui.View<Msg>) -> ui.Size {
 @budget(max_heap_allocs: 0)
 pub fn View.node_count<Msg>(v: ui.View<Msg>) -> u64 {
     v.decl.len()
-}
-
-/// The viewport's width; marks the frame viewport-dependent so resizes rebuild.
-@budget(max_heap_allocs: 0)
-pub fn View.width<Msg>(mut v: ui.View<Msg>) -> f32 {
-    v.reads_viewport = true
-    v.vw
-}
-
-/// The viewport's height; marks the frame viewport-dependent so resizes rebuild.
-@budget(max_heap_allocs: 0)
-pub fn View.height<Msg>(mut v: ui.View<Msg>) -> f32 {
-    v.reads_viewport = true
-    v.vh
 }
 
 /// The control `Id` currently under the pointer (`ui.Id.none()` when none); marks the frame
@@ -492,12 +489,6 @@ fn View.measure_stale<Msg>(v: ui.View<Msg>) -> bool {
             || v.measure.pending_len() > 0u64)
 }
 
-/// Internal to `pkg/ui`: what a draw from now on reads in place of literals. Kept parts of the view are drawn again.
-fn View.hear<Msg>(mut v: ui.View<Msg>, told: Vec<(u64, str)>) {
-    v.told = told.clone()
-    for i in 0..v.memo.entries.len() { v.memo.entries[i].ready = false }
-}
-
 /// Internal to `pkg/ui`: retains all live memo entries across the next `View.begin()` advance
 /// (used on retries and deferred speculative drafts so fallback-skipped memos are not dropped).
 @inline(always)
@@ -588,12 +579,12 @@ priv fn resolve_style_slot(d: ui.engine.Decl, style: ui.StyleId) -> u32 {
 
 /// Appends one node under the open container: its `Id` is the container's `Id` and `key`.
 priv fn put<Msg>(mut v: ui.View<Msg>, key: str, kind: ui.engine.Kind, w: ui.Sizing, h: ui.Sizing, gap: f32, msg: Option<u32>, text: str) -> u32 {
-    let id = scope_id(v).child(key)
+    let id = keyed(mut v, key)
     put_id_styled(mut v, id, kind, w, h, gap, msg, text, ui.Font.body(), 0u32)
 }
 
 priv fn put_styled<Msg>(mut v: ui.View<Msg>, key: str, kind: ui.engine.Kind, w: ui.Sizing, h: ui.Sizing, gap: f32, msg: Option<u32>, text: str, style: ui.StyleId) -> u32 {
-    let id = scope_id(v).child(key)
+    let id = keyed(mut v, key)
     let slot = resolve_style_slot(v.decl, style)
     let font = v.decl.styles[slot.to_u64()].font
     put_id_styled(mut v, id, kind, w, h, gap, msg, text, font, slot)
@@ -691,87 +682,87 @@ fn open_box_id<Msg>(mut v: ui.View<Msg>, id: ui.Id, kind: ui.engine.Kind, gap: f
 
 /// Same identity domain as `item`: opens a repeated row keyed by `ix`. Close with `View.end`.
 pub fn View.open_row_ix<Msg>(mut v: ui.View<Msg>, ix: u64, b: ui.Box) -> ui.Group {
-    let id = scope_id(v).index(ix)
+    let id = keyed_ix(mut v, ix)
     open_box_id(mut v, id, ui.engine.Kind.Row { align: b.align, full: b.row_full() }, b.gap, b)
 }
 
 /// Same identity domain as `item`: opens a repeated column keyed by `ix`. Close with `View.end`.
 pub fn View.open_col_ix<Msg>(mut v: ui.View<Msg>, ix: u64, b: ui.Box) -> ui.Group {
-    let id = scope_id(v).index(ix)
+    let id = keyed_ix(mut v, ix)
     open_box_id(mut v, id, ui.engine.Kind.Col { align: b.align }, b.gap, b)
 }
 
 /// Same identity domain as `item`: opens a repeated stack keyed by `ix`. Close with `View.end`.
 pub fn View.open_stack_ix<Msg>(mut v: ui.View<Msg>, ix: u64, b: ui.Box) -> ui.Group {
-    let id = scope_id(v).index(ix)
+    let id = keyed_ix(mut v, ix)
     open_box_id(mut v, id, ui.engine.Kind.Stack, 0.0, b)
 }
 
 /// Opens a repeated row keyed by `(name, ix)` (`v.id_at(name, ix)`) without allocating a key string.
 /// Close with `View.end`.
 pub fn View.open_row_at<Msg>(mut v: ui.View<Msg>, name: str, ix: u64, b: ui.Box) -> ui.Group {
-    let id = v.id_at(name, ix)
+    let id = keyed_at(mut v, name, ix)
     open_box_id(mut v, id, ui.engine.Kind.Row { align: b.align, full: b.row_full() }, b.gap, b)
 }
 
 /// Opens a repeated column keyed by `(name, ix)` (`v.id_at(name, ix)`) without allocating a key string.
 /// Close with `View.end`.
 pub fn View.open_col_at<Msg>(mut v: ui.View<Msg>, name: str, ix: u64, b: ui.Box) -> ui.Group {
-    let id = v.id_at(name, ix)
+    let id = keyed_at(mut v, name, ix)
     open_box_id(mut v, id, ui.engine.Kind.Col { align: b.align }, b.gap, b)
 }
 
 /// Opens a repeated stack keyed by `(name, ix)` (`v.id_at(name, ix)`) without allocating a key string.
 /// Close with `View.end`.
 pub fn View.open_stack_at<Msg>(mut v: ui.View<Msg>, name: str, ix: u64, b: ui.Box) -> ui.Group {
-    let id = v.id_at(name, ix)
+    let id = keyed_at(mut v, name, ix)
     open_box_id(mut v, id, ui.engine.Kind.Stack, 0.0, b)
 }
 
 /// Opens a row whose children line up across by `b.align`; `Align.Baseline` sets mixed fonts on
 /// one line. Close with `View.end`.
 pub fn View.open_row<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box) -> ui.Group {
-    let id = scope_id(v).child(key)
+    let id = keyed(mut v, key)
     open_box_id(mut v, id, ui.engine.Kind.Row { align: b.align, full: b.row_full() }, b.gap, b)
 }
 
 /// Opens a row keyed by a byte slice without allocating a `str`. Close with `View.end`.
 /// Produces the identical `Id` as [[View.open_row]] for identical UTF-8 bytes.
 pub fn View.open_row_bytes<Msg>(mut v: ui.View<Msg>, key: [u8], b: ui.Box) -> ui.Group {
-    let id = scope_id(v).child_bytes(key)
+    let id = keyed_bytes(mut v, key)
     open_box_id(mut v, id, ui.engine.Kind.Row { align: b.align, full: b.row_full() }, b.gap, b)
 }
 
 /// Opens a vertical column. Close with `View.end`.
 pub fn View.open_col<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box) -> ui.Group {
-    let id = scope_id(v).child(key)
+    let id = keyed(mut v, key)
     open_box_id(mut v, id, ui.engine.Kind.Col { align: b.align }, b.gap, b)
 }
 
 /// Opens a vertical column keyed by a byte slice without allocating a `str`. Close with `View.end`.
 /// Produces the identical `Id` as [[View.open_col]] for identical UTF-8 bytes.
 pub fn View.open_col_bytes<Msg>(mut v: ui.View<Msg>, key: [u8], b: ui.Box) -> ui.Group {
-    let id = scope_id(v).child_bytes(key)
+    let id = keyed_bytes(mut v, key)
     open_box_id(mut v, id, ui.engine.Kind.Col { align: b.align }, b.gap, b)
 }
 
 /// Opens a stack whose children lay over each other, back to front in declaration order. Close with `View.end`.
 pub fn View.open_stack<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box) -> ui.Group {
-    let id = scope_id(v).child(key)
+    let id = keyed(mut v, key)
     open_box_id(mut v, id, ui.engine.Kind.Stack, 0.0, b)
 }
 
 /// Opens a stack keyed by a byte slice without allocating a `str`. Close with `View.end`.
 /// Produces the identical `Id` as [[View.open_stack]] for identical UTF-8 bytes.
 pub fn View.open_stack_bytes<Msg>(mut v: ui.View<Msg>, key: [u8], b: ui.Box) -> ui.Group {
-    let id = scope_id(v).child_bytes(key)
+    let id = keyed_bytes(mut v, key)
     open_box_id(mut v, id, ui.engine.Kind.Stack, 0.0, b)
 }
 
 /// Opens a scrollable vertical column. Close with `View.end`.
 pub fn View.open_scroll<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box) -> ui.Group {
     v.decl.has_routes = true
-    let id = scope_id(v).child(key)
+    let id = keyed(mut v, key)
     open_box_id(mut v, id, ui.engine.Kind.Scroll, b.gap, b)
 }
 
@@ -780,7 +771,7 @@ pub fn View.open_grid<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, cols: [ui.G
     let at = v.decl.tracks.len().to_u32()
     let count = cols.len.to_u32()
     for i in 0..cols.len { v.decl.tracks.push(cols[i]) }
-    let id = scope_id(v).child(key)
+    let id = keyed(mut v, key)
     open_box_id(mut v, id, ui.engine.Kind.Grid { at, cols: count }, b.gap, b)
 }
 
@@ -797,7 +788,7 @@ pub fn View.open_list<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, at: ui.List
     }
     let ix = v.decl.lists.len().to_u32()
     v.decl.lists.push(ui.ListAt { top, sticky, ..at })
-    let id = scope_id(v).child(key)
+    let id = keyed(mut v, key)
     open_box_id(mut v, id, ui.engine.Kind.List { at: ix }, 0.0, b)
 }
 
@@ -1233,6 +1224,7 @@ priv fn scope_enter<Msg, Child>(mut v: ui.View<Msg>, key: str, start_open: u64, 
         measure: std.mem.replace(mut v.measure, ui.engine.TextMeasureCache.empty())
         vw: v.vw
         vh: v.vh
+        of_layer: v.of_layer
         now_ns: v.now_ns
         hovered: v.hovered
         reads_viewport: false
@@ -1583,13 +1575,13 @@ pub fn View.text_box<Msg>(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing
 
 /// A row of a list, keyed by its row number `ix` under the list.
 pub fn View.item<Msg>(mut v: ui.View<Msg>, ix: u64, text: str, font: ui.Font) {
-    let id = scope_id(v).index(ix)
+    let id = keyed_ix(mut v, ix)
     let _ = put_id(mut v, id, ui.engine.Kind.Text, ui.Sizing.Fill, ui.Sizing.Hug, 0.0, Option<u32>.None, text, font)
 }
 
 /// Like `View.item`, attaching `style` (and reading `font` from it) upfront.
 pub fn View.item_styled<Msg>(mut v: ui.View<Msg>, ix: u64, text: str, style: ui.StyleId) {
-    let id = scope_id(v).index(ix)
+    let id = keyed_ix(mut v, ix)
     let slot = resolve_style_slot(v.decl, style)
     let font = v.decl.styles[slot.to_u64()].font
     let _ = put_id_styled(mut v, id, ui.engine.Kind.Text, ui.Sizing.Fill, ui.Sizing.Hug, 0.0, Option<u32>.None, text, font, slot)
@@ -1730,7 +1722,7 @@ pub fn View.on_drag<Msg>(mut v: ui.View<Msg>, send: |ui.DragEvent| -> Option<Msg
 }
 
 /// Mouse button carried by `ui.InputKind.Down` and `ui.InputKind.Up`.
-/// Desktop hosts currently emit `Left`; `Right` and `Middle` are forwarded when encoded on the host wire.
+/// Vein's hosts tell `Right` and `Middle` to `View.tap` and to what drags with them; `View.on_input` hears `Left`.
 @derive(Copy, Eq, Hash, Show)
 pub enum Button {
     Left
@@ -1807,8 +1799,8 @@ pub struct InputEvent {
 /// Uncaptured `Move` reaches the hit control and its enclosing handlers, innermost first.
 /// Buttons and drag handles keep their own visual hover and left-button actions.
 /// A `Down` returning `.Send` or `.Take` captures the pointer until `Up` or `Cancel` and moves
-/// keyboard focus to the node. Non-left presses never click or drag a control and go to the
-/// nearest node with `on_input`. Key order is `on_key`, then non-`Hotkey` `on_input` (unless it
+/// keyboard focus to the node. A non-left press never clicks or drags a control. No Vein host sends one here
+/// (see `View.tap`). Key order is `on_key`, then non-`Hotkey` `on_input` (unless it
 /// returns `.Pass`), then eligible focused editable single-line field keys (see `View.key`), then
 /// `key`, then remaining toolkit defaults; named keys (including `KeyIn.Space` for a plain space
 /// bar press) and shortcut chords arrive as `InputKind.Key`, while printable characters and IME
@@ -2402,7 +2394,7 @@ fn View.sync_simple_field_owners<Msg>(mut v: View<Msg>, a: ui.authority.ControlR
 priv fn declare_field_styled<Msg>(mut v: View<Msg>, key: str, label: str, w: Sizing, h: Sizing, font: Font, style_slot: u32, text: str,
     selection: ui.FieldSelection, rev: u64, kind: ui.authority.FieldKind, read_only: bool, hidden: bool = false) {
     v.decl.has_routes = true
-    let id = scope_id(v).child(key)
+    let id = keyed(mut v, key)
     let dots = if hidden { ui.engine.dots(text) } else { "" }
     let drawn: str = if hidden { dots.clone() } else { text.clone() }
     // An empty editable field displays its label as placeholder text; read-only empties stay blank.
@@ -2523,7 +2515,7 @@ priv fn simple_field_declare_in<Msg>(
     value: str,
     holds: ui.Content,
 ) -> Option<str> {
-    let id = scope_id(v).child(key)
+    let id = keyed(mut v, key)
     let is_probe = v.request is .Some(_) || v.drag_request is .Some(_) || v.request_consumed || v.reply is .Some(_) || v.input_request is .Some(_) || v.is_probe
     if is_probe {
         book.armed = false
@@ -2969,26 +2961,6 @@ pub fn View.system_symbol_styled<Msg>(mut v: ui.View<Msg>, key: str, symbol: str
     v.icon_styled(key, symbol, ui.Size { w: box_pt, h: box_pt }, ui.IconSpec { kind: ui.IconKind.Symbol, weight, pt_size, tint }, style)
 }
 
-
-
-/// Sends `msg` when `key` is pressed with exactly `mods` held. Key order is matching `View.on_key`
-/// on the focused node, then non-`Hotkey` `View.on_input` (unless it returns `.Pass`), then an
-/// admitted, unoccluded, focused single-line field's typing and editing keys (not behind a
-/// full-viewport modal), then `View.key`, then the remaining toolkit defaults (`Tab` focus
-/// traversal, `Enter` or `Space` button activation, `Escape` selection collapse, and caret keys on
-/// non-editable text). Claimed field keys are unmodified or shifted `Space` and non-function-key
-/// `Char`, `ui.edit_key` move, delete, select-all, paste, undo, and redo, copy and cut when text is
-/// selected, and `Up`/`Down` on macOS; empty-selection copy and cut fall through to `View.key`.
-/// Window/scope shortcuts are gated by active modal barriers and prefer the topmost overlay over
-/// base bindings.
-/// Scoped shortcuts whose enclosing scope node is fully covered by a non-enclosing active modal
-/// backdrop in front of it (when the scope node has positive presented bounds) are gated by that
-/// backdrop, while window-wide modal key isolation (including enclosing ancestor
-/// scopes and unscoped `View.key` bindings) requires a full-viewport modal backdrop.
-pub fn View.key<Msg>(mut v: ui.View<Msg>, key: ui.KeyIn, mods: ui.Mods, move msg: Msg) {
-    let at = v.hold_msg(move msg)
-    v.key_held(key, mods, at)
-}
 
 /// Attaches a focus-owned key binding to the last declared node in the current scope (for a
 /// closed non-empty container, that is its last declared descendant, not the container itself).

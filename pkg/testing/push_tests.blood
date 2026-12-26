@@ -7,6 +7,8 @@ pub enum Msg { Push, Back }
 pub struct App {
     system: vein.System = vein.System {}
     path: vein.Path<u64> = vein.Path {}
+    /// Rows on each pushed page.
+    rows: u64 = 0
 }
 
 impl ui.App<Msg> for App {
@@ -26,8 +28,11 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
     let e = s.system.env(vein.Theme {})
     vein.navigation_stack(mut v, e, "stack", s.path, .Back, { mut v =>
         vein.navigation(mut v, e, "home", vein.Bar { title: "Home" }, { _t => .Back }) { mut v => vein.text(mut v, e, "first", "First page", .Body, .Primary) }
-    }, { mut v, _level =>
-        vein.navigation(mut v, e, "deep", vein.Bar { title: "Deeper", back: true }, { _t => .Back }) { mut v => vein.text(mut v, e, "second", "Second page", .Body, .Primary) }
+    }, { mut v, level =>
+        vein.navigation(mut v, e, "deep", vein.Bar { title: "Deeper", back: true }, { _t => .Back }) { mut v =>
+            vein.text(mut v, e, "second", "Second page", .Body, .Primary)
+            for i in 0..s.rows { vein.text(mut v, e, "row$i", "Row $i of page $level", .Body, .Primary) }
+        }
     })
 }
 
@@ -101,4 +106,24 @@ test "a finger pulls it back from the edge without draw" {
     let spent = p.work().since(before)
     // One of them is for the page underneath, when the finger takes hold.
     assert p.check(app.path.len() == 0 && spent.motions <= 1 && spent.draws() <= 8, "${app.path.len()} pushed, draw ran ${spent.draws()} times, ${spent.motions} to move, in ${spent.frames} frames")
+}
+
+test "a page pushed again starts at its top, and the one under it is where it was left" {
+    let (p, app) = ready()
+    app.rows = 60
+    app.path.push(1u64)
+    p.w.invalidate()
+    assert p.settle(mut app)
+    let top = p.rect("Row 0 of page 1").y
+    assert p.scroll_to(mut app, "Row 59 of page 1") && p.settle(mut app)
+    let left = p.rect("Row 59 of page 1").y
+    app.path.push(2u64)
+    p.w.invalidate()
+    assert p.settle(mut app) && p.tap(mut app, "Back") && p.settle(mut app)
+    assert p.check(p.rect("Row 59 of page 1").y == left, "the one under it stayed")
+    assert p.tap(mut app, "Back") && p.settle(mut app)
+    app.path.push(1u64)
+    p.w.invalidate()
+    assert p.settle(mut app)
+    assert p.check(p.rect("Row 0 of page 1").y == top, "it starts anew: ${p.rect("Row 0 of page 1").y}, not $top")
 }

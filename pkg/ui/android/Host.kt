@@ -79,4 +79,6 @@ internal object Host {
     @JvmStatic fun nodes(nodes: ByteBuffer, text: ByteBuffer) { view?.describe(nodes, text) }
     @JvmStatic fun cursor(start: Int, end: Int) { view?.selection = start to end }
     @JvmStatic fun announce(words: ByteArray) { view?.announce(String(words)) }
+    /** Whether the person asked the system to save power: what drifts then stands still. */
+    @JvmStatic fun saving() = view?.activity?.getSystemService(android.os.PowerManager::class.java)?.isPowerSaveMode == true
 }

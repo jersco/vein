@@ -232,7 +232,7 @@ export class Native {
         // The one wake the app asked for: a new one takes its place.
         if (name === '@clock.wake') { clearTimeout(this.clock); this.clock = setTimeout(() => this.woke(), new Reader(args).num() * 1000); return }
         // `vein do`'s answers, and the pictures it asks for: only a `vein dev` page has them.
-        if (name === '@drive' || name === '@drive.picture') return this.host.drive?.(Number(id), name, args)
+        if (name === '@drive' || name === '@drive.picture' || name === '@drive.note') return this.host.drive?.(Number(id), name, args)
         if (name === 'native.done') return // a page goes on running: there is nothing to tell the browser
         if (name === 'native.refuse') {
             const said = new Reader(args), who = said.text(), words = said.text()

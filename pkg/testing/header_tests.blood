@@ -1,0 +1,137 @@
+/// The header as a page moves under it: the small title comes with the scroll, the titles of two pages cross over where
+/// they stand, a pull grows the large one a little, and the keys lie flat.
+namespace testing.header_tests
+
+pub enum Msg { Open, Back, Add }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    path: vein.Path<str> = vein.Path<str> {}
+    large: bool = true
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.navigation_stack(mut v, e, "stack", s.path, .Back, { mut v =>
+            vein.navigation(mut v, e, "root", vein.Bar { title: "Almanac", large: s.large, action: "plus", action_words: "Add" }, { t => if t is .Action { .Add } else { .Back } }) { mut v =>
+                v.button("open", "Open the beds", .Open)
+                for i in 0..40 { v.text_box("w$i", "Line $i", .Hug, .Fixed(40.0), v.style(ui.Style {})) }
+            } }) { mut v, _level =>
+            vein.navigation(mut v, e, "beds", vein.Bar { title: "Beds", large: false, back: true }, { _t => .Back }) { mut v => v.text_box("here", "In the beds", .Hug, .Hug, v.style(ui.Style {})) }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Open => s.path.push("beds")
+            .Back => { let _ = s.path.pop() }
+            .Add => ()
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// The node of the text `words`, the last one declared with `last`: a bar is declared after its page.
+priv fn text_node(p: testing.Phone<Msg>, words: str, last: bool) -> Option<u64> {
+    let d = p.w.slab.v.decl
+    let found: Option<u64> = .None
+    for i in 0..std.num.min<u64>(d.len(), p.w.slab.shown.alpha.len()) {
+        let (at, len) = (d.text_at[i].to_u64(), d.text_len[i].to_u64())
+        if len != words.len() { continue }
+        if std.bytes.eq(d.bytes[at..at + len], std.bytes.of_str(words).view_of()) {
+            found = .Some(i)
+            if !last { return found }
+        }
+    }
+    found
+}
+
+priv fn alpha(p: testing.Phone<Msg>, words: str) -> f32 { if text_node(p, words, true) is .Some(i) { p.w.slab.shown.alpha[i] } else { 0.0 } }
+
+priv fn painted(p: testing.Phone<Msg>, words: str, last: bool) -> ui.Rect {
+    if text_node(p, words, last) is .Some(i) { return p.w.slab.shown.presented[i] }
+    assert false
+    ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+test "the small title comes in with the scroll, as the large one goes, with no draw on the way" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    assert p.check(alpha(p, "Almanac") < 0.01, "hidden at rest: ${alpha(p, "Almanac")}")
+    let top = p.rect("Line 6").y
+    p.finger_down(mut app, 200.0, 600.0)
+    // A finger's first points are its own, so it goes until the page has come as far as asked.
+    let y: f32 = 600.0
+    for _ in 0..60 {
+        if top - p.rect("Line 6").y >= 40.0 { break }
+        y -= 2.0
+        p.move_to(mut app, 200.0, y)
+    }
+    let half = alpha(p, "Almanac")
+    assert p.check(half > 0.2 && half < 0.8, "half way it is half there: $half after ${top - p.rect("Line 6").y}")
+    let before = p.work()
+    p.move_to(mut app, 200.0, y - 4.0)
+    assert p.check(alpha(p, "Almanac") > half && p.work().since(before).draws() == 0, "${alpha(p, "Almanac")} after ${p.work().since(before).draws()} draws")
+    p.move_to(mut app, 200.0, y - 60.0)
+    assert p.check(alpha(p, "Almanac") > 0.99, "and there once the large one has gone: ${alpha(p, "Almanac")}")
+    // And stays as far as the page goes, where it has come to.
+    let rests = painted(p, "Almanac", true).y
+    p.move_to(mut app, 200.0, y - 300.0)
+    assert p.check(std.f32.abs(painted(p, "Almanac", true).y - rests) < 0.5 && alpha(p, "Almanac") > 0.99, "it holds still")
+    p.lift(mut app)
+}
+
+test "a pushed page's title crosses over where it stands, one gone before the other shows" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system, large: false }
+    p.show(mut app)
+    p.settle(mut app)
+    assert p.tap(mut app, "Open the beds")
+    let seen: Vec<f32> = []
+    for _ in 0..90 {
+        p.frame(mut app)
+        let (old, new) = (alpha(p, "Almanac"), alpha(p, "Beds"))
+        assert p.check(!(old > 0.25 && new > 0.25), "both at once: $old $new")
+        if new > 0.05 { seen.push(painted(p, "Beds", true).x) }
+    }
+    p.settle(mut app)
+    let rests = painted(p, "Beds", true).x
+    assert p.check(seen.len() > 0, "it was seen on the way")
+    for x in seen { assert p.check(std.f32.abs(x - rests) < 0.5, "it came in where it stands: $x for $rests") }
+}
+
+test "a pulled page grows its large title a little, and not with Reduce Motion" {
+    for calm in [false, true] {
+        let p = testing.phone<Msg>()
+        if calm { p.less_motion() }
+        p.animations()
+        let app = App { system: p.system }
+        p.show(mut app)
+        p.settle(mut app)
+        let rest = painted(p, "Almanac", false).h
+        p.finger_down(mut app, 200.0, 300.0)
+        p.move_to(mut app, 200.0, 700.0)
+        let pulled = painted(p, "Almanac", false).h
+        if calm { assert p.check(std.f32.abs(pulled - rest) < 0.5, "as it was: $pulled for $rest") }
+        else { assert p.check(pulled > rest * 1.02 && pulled < rest * 1.06, "a little: $pulled for $rest") }
+        p.lift(mut app)
+        p.settle(mut app)
+        assert p.check(std.f32.abs(painted(p, "Almanac", false).h - rest) < 0.5, "back as it was")
+    }
+}
+
+test "the keys of a header lie flat, with no shadow under them" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    let key = p.rect("Add")
+    for i in 0..p.w.slab.shown.style.len() {
+        let r = p.w.slab.shown.presented[i]
+        if !key.contains(r.x + r.w * 0.5, r.y + r.h * 0.5) || r.w > key.w + 1.0 { continue }
+        assert p.check(!(p.w.slab.shown.style[i].shadow_alpha > 0.0), "a shadow under the key")
+    }
+}

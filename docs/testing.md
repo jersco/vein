@@ -150,6 +150,23 @@ test "a failure explains itself" {
 
 `dbg(p.screen())` prints the screen while you write a test.
 
+**Two boxes with one key** fail a test by themselves, with no line that asks for it. Under one box, each key is for one
+thing, whether that is a box, a text or one of Vein's parts. What breaks otherwise shows nowhere: the two share their
+scroll, drag, motion and focus, and a tap on one counts for the other. The words name the key, the boxes it is in and
+what the two hold:
+
+```
+Two things have the key "week", in "kitchen": a row with "This week" and a column with "Flour", "Eggs". To the app they
+are one, so what one keeps and hears the other does too: give each its own key.
+```
+
+Two things that open over the page at once, such as two sheets, need two keys too. Spacers, dividers and other boxes
+with no words that take no touch and do not move may share one: they share nothing. A `v.scope` draws no box: what is
+drawn in it is compared with what is beside it.
+
+For things made in a loop, number the key by what the thing is: `v.row_at("food", food.id, …)`, or `"food$id"`. A
+`vein dev` build looks too, and says it once on the screen (on the web also in the terminal). A released app never looks.
+
 ## Finding things
 
 A thing is named by what VoiceOver says for it. Where a name is not enough:
@@ -197,7 +214,10 @@ after four bytes of the words, as a tap between two letters does.
 To stop halfway, put the finger down yourself: `p.touch(mut app, "Row")`, `p.move_by(mut app, -60.0, 0.0)`,
 `p.rest(mut app, 0.5)`, then `p.lift(mut app)`, or `p.lose_touch(mut app)` as when a call comes in.
 
-Vein has one finger: there is no pinch or rotate to test yet.
+Two fingers are `p.pinch(mut app, "Photo", 2.0)`, or `finger_down`, `second_down` and `both_to` by hand. After
+`p.mouse()` the finger is a mouse's: `p.tap_at(mut app, x, y, .Right)` and `p.finger_down(mut app, x, y, .Middle)` use
+its other buttons, `p.right_click(mut app, "Row")` one of them by name, `p.wheel(mut app, x, y, dy, dx: dx)` turns its
+wheel, and `p.holding(ui.Mods { shift: true })` holds keys down until `p.holding()`.
 
 ## Accessibility
 
@@ -390,7 +410,7 @@ The test clock is never late, so a film says nothing about how long a frame take
 
 ## How long a start takes
 
-`vein measure APP android`, `vein measure APP web` and `vein measure APP phone` (or `sim`) say how long it is from a cold
+`vein measure APP android`, `vein measure APP web` and `vein measure APP phone` (or `sim`), not yet the Mac, say how long it is from a cold
 start to the first frame with the app in it: the middle of five, with the steps of the last one. On the web it also says
 how much is loaded. On Android it also scrolls the first screen and says what a frame took. **Blood's part of a
 frame** is everything the event that drew it did beside painting: hearing the finger, your app's logic, building the view

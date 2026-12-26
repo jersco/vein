@@ -242,6 +242,8 @@ pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, e
     if ev.kind == ui.engine.EV_KEY && (ev.mods & IF_BOUND) != 0 && !takes_key(w, ev) { return }
     // Only the look of a press, which `vein.System` follows.
     if ev.kind == ui.touch.EV_LIGHT { return }
+    // What comes next is made by this one.
+    if ev.kind == ui.touch.EV_BY { w.eph.by = ev.mods; return }
     // Only a question of the finger rules.
     if ev.kind == ui.touch.EV_CATCH {
         w.elsewhere = off_the_page(w, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, (ev.mods >> 16).to_f32(), (ev.mods & 0xFFFF).to_f32())
@@ -259,19 +261,28 @@ pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, e
     }
     if ev.kind == EV_PICTURE { w.pictures.arrived(ev.mods & 0xFFFF, ev.a.to_u32(), ev.b.to_u32(), w.now_ns); w.learn_shape(ev.mods & 0xFFFF); w.repaint(); return }
     if !ui.engine.route_event_tick(ev, mut w, mut app) { return }
-    w.felt = .None
     w.glides = false
     w.elsewhere = false
+    w.rolled = false
+    if ev.kind == ui.touch.EV_ROLL {
+        w.rolled = ui.zoom_roll(mut w, ((ev.mods >> 14) & 0x3FFF).to_f32(), (ev.mods & 0x3FFF).to_f32(), ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, ((ev.mods >> 28) & ui.touch.NOTCHED) != 0)
+        return
+    }
+    if ev.kind == ui.touch.EV_CLICK { ui.click_event(mut w, mut app, ev); return }
     if ev.kind == ui.EV_PAN { ui.pan_event(mut w, mut app, ev); return }
     if ev.kind == ui.EV_PINCH { ui.pinch_event(mut w, mut app, ev); return }
     if ev.kind == ui.engine.EV_TICK { ui.pan_tick(mut w, mut app, ev.t_ns); ui.list_tick(mut w, mut app); ui.watch_tick(mut w, mut app); ui.hover_tick(mut w, mut app) }
     // A picture's next try: the frame asks for it.
     if ev.kind == ui.engine.EV_TICK && w.pictures.due_ns != 0 && w.now_ns >= w.pictures.due_ns { w.pictures.due_ns = 0; w.repaint() }
-    if ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP {
-        if ui.zoom_tap(mut w, ev) is .Some(r) { ui.world_tapped(mut w, mut app, r) }
-    }
+    if ev.kind == ui.engine.EV_TICK && w.doors.due_ns != 0 && w.now_ns >= w.doors.due_ns { w.doors.due_ns = 0; w.repaint() }
+    let zoomed = (ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP) && ui.zoom_tap(mut w, ev)
     // A press beside an open swipe row only closes it.
-    if ev.kind == ui.engine.EV_DOWN && w.press_away(ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0) { return }
+    if ev.kind == ui.engine.EV_DOWN {
+        w.eph.shut = w.press_away(ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
+        if w.eph.shut { return }
+    }
+    // Told before the press is let go of, as what it draws is what was tapped.
+    if ev.kind == ui.engine.EV_UP && (ev.mods & ui.touch.CLICKED) != 0 { ui.released(mut w, mut app, ev, zoomed) }
     // EV_BLUR decodes to Input.Cancel below; clearing grip early would suppress DragKind.Cancel.
     if ev.kind == ui.engine.EV_RESIZE || ev.kind == ui.engine.EV_SCROLL {
         if w.is_dragging() {
@@ -471,10 +482,21 @@ pub fn present<Msg>(mut w: ui.Scene<Msg>, mut shell: ui.Window, mut kept: ui.ios
     if w.pictures.show(w.slab.v.decl, mut shell.core.fb.images, w.now_ns) { w.repaint() }
     let fb = shell.core.fb
     let frame_text: [u8] = if fb.text.len() > 0u64 { fb.text.view_of() } else { w.slab.v.decl.bytes.view_of() }
+    send_doors(mut w, shell.core.fb, handle)
     let _ = ui.WindowHost.present_frame(handle, fb.quads.view_of(), fb.tris.view_of(), fb.icons.view_of(),
         fb.runs.view_of(), frame_text, fb.strokes.view_of(), fb.images.view_of(),
         fb.clips.view_of(), w.take_work_bits(), 0)
     shell.core.restore_auto_loose()
+}
+
+/// Gives the window `handle` what the frame's doors need that it has not got, before the frame that shows them.
+priv fn send_doors<Msg>(mut w: ui.Scene<Msg>, fb: ui.engine.FrameBuffers, handle: u64) needs { ui.WindowHost } {
+    let calls = w.slab.v.decl.door_calls(fb.doors, fb.images, mut w.doors, w.now_ns, w.calm())
+    let lost = false
+    for c in calls { if w.doors.heard(ui.WindowHost.door(handle, c.op.to_u64(), c.id, c.data.view_of())) { lost = true } }
+    if calls.len() > 0u64 { w.note_held() }
+    // What was lost goes with the next draw.
+    if lost { w.invalidate() }
 }
 
 /// Whether a finger at this place comes down on a text field.
@@ -485,7 +507,7 @@ pub fn on_field<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> bool {
 
 /// What the finger rules need to know of the window: see `ui.touch`.
 pub fn seen<Msg>(w: ui.Scene<Msg>) -> ui.touch.Seen {
-    ui.touch.Seen { grabbed: w.is_dragging(), panning: w.is_panning(), sideways: w.pans_a_list(), glides: w.glides, pinching: w.is_pinching(), past_end: past_end(w), typing: editor(w) is .Some(_), elsewhere: w.elsewhere }
+    ui.touch.Seen { grabbed: w.is_dragging(), panning: w.is_panning(), sideways: w.pans_a_list(), glides: w.glides, pinching: w.is_pinching(), past_end: past_end(w), typing: editor(w) is .Some(_), elsewhere: w.elsewhere, rolled: w.rolled }
 }
 
 const SOON_NS: u64 = 50_000_000

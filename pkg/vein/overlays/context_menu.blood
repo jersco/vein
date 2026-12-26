@@ -79,13 +79,14 @@ priv fn lifted<Msg>(mut v: ui.View<Msg>, e: Env, rows: bool, up: bool) -> ui.Sty
 
 /// Opens the menu of `open` when the container around is held.
 priv fn opens_held_menu<Msg>(mut v: ui.View<Msg>, open: ui.Slide) {
-    if v.pan(.Menu) is .Some(ev) {
-        if ev.kind is .Start { v.slide_set(open, 1.0); v.feel(.Tick) }
+    match vein.bare.held(mut v, true) {
+        .Began(_) => { v.slide_set(open, 1.0); v.feel(.Tick) }
         // The finger went on and took the thing with it.
-        if ev.kind is .Cancel { v.slide_set(open, 0.0) }
+        .Taken => v.slide_set(open, 0.0)
+        // 2 is opened by key: the menu then takes the keyboard.
+        .Keys(_) => v.slide_set(open, 2.0)
+        _ => {}
     }
-    // 2 is opened by key: the menu then takes the keyboard.
-    if v.actions_asked() { v.slide_set(open, 2.0) }
 }
 
 /// The menu of the container `key`, drawn after it, while it is open.
@@ -130,7 +131,7 @@ priv fn held_lines<Msg: std.Storable>(mut v: ui.View<Msg>, around: Env, key: str
     let lines = lines_of(mut v, e, lines_for.view_of(), false)
     let w = sized(mut v, e, lines_for.view_of(), mut lines)
     let all = if lines.ends.len() > 0 { lines.ends[lines.ends.len() - 1] } else { 0.0 }
-    let screen = ui.Size { w: v.width(), h: v.height() }
+    let screen = v.window()
     let h = std.num.min<f32>(all + s.menu_air * 2.0, e.over_room(screen).h)
     // A line that is tapped, or chosen with a screen reader, sends its own message. It was pressed, so once the finger is
     // up the menu closes; any sooner and the line would be gone before the finger let go of it.
@@ -200,11 +201,11 @@ pub fn on_hold<Msg>(mut v: ui.View<Msg>, key: str, held: |ui.Rect| -> Msg, body:
     let (rows, lined) = row_place(v)
     let place = v.style(moving(rows))
     v.col(key, ui.Box { style: place }) { mut v =>
-        let at: Option<ui.Rect> = .None
-        if v.pan(.Hold) is .Some(ev) { if ev.kind is .Start { at = .Some(ev.rect) } }
         // The keys that ask for a context menu hold it too.
-        if v.actions_asked() { at = .Some(v.where_is(v.scope_id(), ui.Rect.zero())) }
-        if at is .Some(r) { let msg = held(r); v.answer(move msg) }
+        match vein.bare.held(mut v) {
+            .Began(r) | .Keys(r) => { let msg = held(r); v.answer(move msg) }
+            _ => {}
+        }
         let inside = if rows { open_inside(mut v, lined, ui.Box {}) } else { v.open_col("body", ui.Box {}) }
         body(mut v)
         v.end(move inside)

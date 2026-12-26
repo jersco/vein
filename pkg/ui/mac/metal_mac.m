@@ -406,8 +406,13 @@ typedef struct {
 
 static atomic_uint_fast64_t g_trace_win_seq = 0;
 
+@class UiDoors;
+
 struct UiMetal {
     id<MTLDevice>              device;
+    // What `View.door` was sent (metal_door.inc), and what of the target may be painted now.
+    UiDoors                   *doors;
+    MTLScissorRect             shown;
     struct GlyphMemo          *memo;           // glyph_memo.inc
     atomic_uint                memo_stale;
     float                     *memo_baselines; // Where the run being set notes them, or NULL.
@@ -461,6 +466,8 @@ struct UiMetal {
     // existing slot reuses an entry from image_ring[slot] once every slot_done group in its
     // bitmask has completed (safe even under out-of-order completion callbacks).
     id<MTLTexture>             images[MAX_IMAGES];
+    // How often each slot got new pixels: a texture object is used again, so it alone does not tell.
+    uint32_t                   image_writes[MAX_IMAGES];
     id<MTLTexture>             image_ring[MAX_IMAGES][RING_COUNT];
     uint8_t                    image_ring_mask[MAX_IMAGES][RING_COUNT];
     uint8_t                    image_active[MAX_IMAGES];
@@ -568,6 +575,7 @@ struct UiMetal {
     // The post-pass hook, set from any thread: post_pass_mu is held while it is written and while
     // the render thread calls it, so once ui_metal_set_post_pass returns no call of the old one runs.
     pthread_mutex_t            post_pass_mu;
+    id                         softener;       // soften.inc's, from the first softening box on
     UiMetalPostPassFn          post_pass_fn;
     void                      *post_pass_ctx;
     void                     (*icon_ready_cb)(void *);
@@ -1993,6 +2001,7 @@ uint32_t ui_metal_upload_image(UiMetal *m, uint32_t image, const uint8_t *rgba, 
     [tex replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:rgba bytesPerRow:(NSUInteger)w * 4u];
     invalidate_last_frame_for_image(m, slot + 1u);
     m->images[slot] = tex;
+    m->image_writes[slot]++;
     return slot + 1;
 }
 
@@ -2046,6 +2055,7 @@ bool ui_metal_set_frame(UiMetal *m, uint32_t image, CVPixelBufferRef frame) {
     if (!tex) return false;
     ui_metal_release_image(m, image);
     m->images[image - 1u] = tex;
+    m->image_writes[image - 1u]++;
     return true;
 }
 
@@ -5563,43 +5573,7 @@ static id<MTLTexture> image_texture(UiMetal *m, uint32_t img, uint32_t *premul) 
     return (img >= 1 && img <= MAX_IMAGES) ? m->images[img - 1] : nil;
 }
 
-// Draws `count` image instances from `first` in `buf`, one draw per run of instances naming the
-// same image; an instance whose image is not uploaded, or whose external slot is unbound, draws nothing.
-static void draw_images(UiMetal *m, id<MTLRenderPipelineState> image_pso, id<MTLRenderCommandEncoder> enc, id<MTLBuffer> buf, const ImageInst *insts, uint32_t first, uint32_t count, id<MTLBuffer> clips_buf, const FrameUniforms *u) {
-    if (count == 0) return;
-    [enc setRenderPipelineState:image_pso];
-    [enc setVertexBuffer:buf offset:0 atIndex:0];
-    [enc setVertexBytes:u length:sizeof(*u) atIndex:1];
-    [enc setFragmentBuffer:buf offset:0 atIndex:0];
-    [enc setFragmentBuffer:clips_buf offset:0 atIndex:2]; [enc setVertexBuffer:clips_buf offset:0 atIndex:2];
-    [enc setFragmentBytes:u length:sizeof(*u) atIndex:3];
-    uint32_t i = first;
-    uint32_t end = first + count;
-    while (i < end) {
-        uint32_t img = insts[i].image;
-        uint32_t j = i + 1;
-        while (j < end && insts[j].image == img) j++;
-        uint32_t premul = 0u;
-        id<MTLTexture> tex = image_texture(m, img, &premul);
-        if (tex) {
-            if (img >= 1u && img <= MAX_IMAGES) {
-                uint32_t slot = img - 1u;
-                uint8_t ak = m->image_active[slot];
-                if (ak < RING_COUNT && m->image_ring[slot][ak] == tex) {
-                    if (m->replay_pending) {
-                        m->image_ring_mask[slot][ak] |= IMAGE_RING_REPLAY_BIT;
-                    } else if (m->encode_ri < RING_COUNT) {
-                        m->image_ring_mask[slot][ak] |= (uint8_t)(1u << m->encode_ri);
-                    }
-                }
-            }
-            [enc setFragmentTexture:tex atIndex:0];
-            [enc setFragmentBytes:&premul length:sizeof(premul) atIndex:1];
-            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:j - i baseInstance:i];
-        }
-        i = j;
-    }
-}
+#include "metal_door.inc"
 
 static void draw_tris(UiMetal *m, id<MTLRenderPipelineState> tri_pso, id<MTLRenderCommandEncoder> enc, uint32_t ri, uint32_t start, uint32_t count, const FrameUniforms *u) {
     if (count == 0) return;
@@ -5677,84 +5651,7 @@ static void draw_glyphs_range(
     draw_glyphs(m, glyph_pso, color_glyph_pso, enc, ri, start, count);
 }
 
-// One layer's instances, drawn in ascending bands.
-typedef struct {
-    uint32_t qi, qe, ti, te, ii, ie, si, se, ic_start, ic_count, g_start, g_count, max_band;
-    const uint32_t *band_mask;
-    const UiLayerBands *bands;
-} LayerCursor;
-
-#if BLOOD_BENCH
-// `vein measure` leaves out one part of a picture at a time to see what it costs, and counts the pictures.
-// 4: soft shadows, 8: shapes, 16: words and icons, 64: draws hidden things too.
-uint32_t ui_bench_leave = 0;
-uint32_t ui_bench_tell = 0;           // tells once what is in a picture
-#define LEFT_OUT(bit) (ui_bench_leave & (bit))
-#else
-#define LEFT_OUT(bit) false
-#endif
-
-// Draws the bands from..to, `to` excluded.
-static void draw_bands(
-    UiMetal *m,
-    id<MTLRenderCommandEncoder> enc,
-    uint32_t ri,
-    const FrameUniforms *u,
-    const UiMetalPipelines *psos,
-    const UiMaterialPipelines *mats,
-    LayerCursor *c,
-    uint32_t from,
-    uint32_t to
-) {
-    if (from >= to) return;
-    if (LEFT_OUT(8u)) c->qe = c->qi;
-    const InstanceSlot *slot = &m->slots[ri];
-    const QuadInst *qdst = slot->quads.items;
-    const TriInst *tdst = slot->tris.items;
-    const ImageInst *idst = slot->images.items;
-    const StrokeInst *sdst = slot->strokes.items;
-    if (c->max_band == 0u) {
-        draw_quads_range(enc, qdst, slot->quads.buffer, slot->clips.buffer, u, psos->state[PIPE_QUAD], mats, c->qi, c->qe - c->qi);
-        draw_tris(m, psos->state[PIPE_TRI], enc, ri, c->ti, c->te - c->ti, u);
-        draw_images(m, psos->state[PIPE_IMAGE], enc, slot->images.buffer, idst, c->ii, c->ie - c->ii, slot->clips.buffer, u);
-        draw_strokes(m, psos->state[PIPE_STROKE], enc, ri, c->si, c->se - c->si, u);
-        draw_icons_range(m, psos->state[PIPE_ICON], enc, ri, c->ic_start, c->ic_count, u);
-        draw_glyphs_range(m, psos->state[PIPE_GLYPH], psos->state[PIPE_GLYPH_COLOR], enc, ri, c->g_start, c->g_count, u);
-        return;
-    }
-    for (uint32_t b = ui_band_mask_next(c->band_mask, from); b <= UI_MAX_DRAW_BAND && b < to; b = ui_band_mask_next(c->band_mask, b + 1u)) {
-        if (c->qi < c->qe) {
-            uint32_t end = ui_quad_band_end(qdst, c->qi, c->qe, b);
-            if (end > c->qi) draw_quads_range(enc, qdst, slot->quads.buffer, slot->clips.buffer, u, psos->state[PIPE_QUAD], mats, c->qi, end - c->qi);
-            if (end > c->qi) c->qi = end;
-        }
-        if (c->ti < c->te) {
-            uint32_t end = ui_tri_band_end(tdst, c->ti, c->te, b);
-            if (end > c->ti) draw_tris(m, psos->state[PIPE_TRI], enc, ri, c->ti, end - c->ti, u);
-            if (end > c->ti) c->ti = end;
-        }
-        if (c->ii < c->ie) {
-            uint32_t end = ui_image_band_end(idst, c->ii, c->ie, b);
-            if (end > c->ii) draw_images(m, psos->state[PIPE_IMAGE], enc, slot->images.buffer, idst, c->ii, end - c->ii, slot->clips.buffer, u);
-            if (end > c->ii) c->ii = end;
-        }
-        if (c->si < c->se) {
-            uint32_t end = ui_stroke_band_end(sdst, c->si, c->se, b);
-            if (end > c->si) draw_strokes(m, psos->state[PIPE_STROKE], enc, ri, c->si, end - c->si, u);
-            if (end > c->si) c->si = end;
-        }
-        if (LEFT_OUT(16u)) continue;
-        if (c->bands->icons.count[b] > 0u) draw_icons_range(m, psos->state[PIPE_ICON], enc, ri, c->bands->icons.start[b], c->bands->icons.count[b], u);
-        if (c->bands->glyphs.count[b] > 0u) draw_glyphs_range(m, psos->state[PIPE_GLYPH], psos->state[PIPE_GLYPH_COLOR], enc, ri, c->bands->glyphs.start[b], c->bands->glyphs.count[b], u);
-    }
-}
-
-// Bind the active render-target pixel dimensions for frag_pt, since live CAMetalLayer
-// drawableSize can differ by 1-2 px from round(viewport_pt * scale) under sync_metal_scale.
-static inline void bind_target_px(id<MTLRenderCommandEncoder> enc, id<MTLTexture> tex) {
-    float px[2] = { (float)(tex ? tex.width : 1u), (float)(tex ? tex.height : 1u) };
-    [enc setFragmentBytes:px length:sizeof(px) atIndex:4];
-}
+#include "bands.inc"
 
 typedef struct {
     uint32_t hides_key; float hides_y;      // 0: nothing hides anything
@@ -5788,33 +5685,34 @@ void ui_metal_watch_frames(UiMetal *m, void (^took)(double), void (^shown)(doubl
 }
 
 // What is drawn before the page or sheet that hides it shows only above it.
-static void show_part(id<MTLRenderCommandEncoder> enc, id<MTLTexture> target, const UiMetal *m, const FramePlan *plan, uint32_t key) {
+static void show_part(id<MTLRenderCommandEncoder> enc, id<MTLTexture> target, UiMetal *m, const FramePlan *plan, uint32_t key) {
     NSUInteger rows = target.height;
     if (plan->hides_key && key < plan->hides_key) rows = MIN(rows, (NSUInteger)ceilf((plan->hides_y + 1.0f) * (float)rows / (float)MAX(m->height_pt, 1u)));
-    [enc setScissorRect:(MTLScissorRect){ 0, 0, target.width, MAX(rows, 1u) }];
+    m->shown = (MTLScissorRect){ 0, 0, target.width, MAX(rows, 1u) };
+    [enc setScissorRect:m->shown];
 }
 
-static void draw_shown(UiMetal *m, id<MTLRenderCommandEncoder> enc, id<MTLTexture> target, uint32_t ri, const FrameUniforms *u, const UiMetalPipelines *psos,
+static void draw_shown(UiMetal *m, Pen *pen, id<MTLTexture> target, uint32_t ri, const FrameUniforms *u, const UiMetalPipelines *psos,
                        const UiMaterialPipelines *mats, LayerCursor *c, uint32_t from, uint32_t to, const FramePlan *plan, uint32_t layer) {
     uint32_t split = plan->hides_key >> 16 > layer ? ALL_BANDS : plan->hides_key >> 16 == layer ? plan->hides_key & 0xFFFFu : 0u;
     if (from < split) {
         uint32_t end = MIN(to, split);
-        show_part(enc, target, m, plan, DRAW_KEY(layer, from));
+        show_part(pen->enc, target, m, plan, DRAW_KEY(layer, from));
         // The items in between are passed over when none of them shows.
-        draw_bands(m, enc, ri, u, psos, mats, c, from, end);
+        draw_bands(m, pen, ri, u, psos, mats, c, from, end);
         from = end;
     }
     if (from >= to) return;
-    show_part(enc, target, m, plan, DRAW_KEY(layer, from));
-    draw_bands(m, enc, ri, u, psos, mats, c, from, to);
+    show_part(pen->enc, target, m, plan, DRAW_KEY(layer, from));
+    draw_bands(m, pen, ri, u, psos, mats, c, from, to);
 }
 
 static void draw_layer(
-    UiMetal *m, id<MTLRenderCommandEncoder> enc, id<MTLTexture> target, const UiLastFrame *f,
+    UiMetal *m, Pen *pen, id<MTLTexture> target, const UiLastFrame *f,
     const FrameUniforms *u, const UiMetalPipelines *psos, const UiMaterialPipelines *mats, LayerCursor c, const FramePlan *plan, uint32_t layer
 ) {
     if (plan->hides_key >> 16 > layer && plan->hides_y <= 0.0f) return;
-    draw_shown(m, enc, target, f->ri, u, psos, mats, &c, 0u, ALL_BANDS, plan, layer);
+    draw_shown(m, pen, target, f->ri, u, psos, mats, &c, 0u, ALL_BANDS, plan, layer);
 }
 
 static bool encode_frame_passes(
@@ -5887,10 +5785,12 @@ static bool encode_frame_passes(
     if (!enc) return false;
     bind_target_px(enc, target_tex);
 
-    draw_layer(m, enc, target_tex, f, &u, &psos, &mats, (LayerCursor){
+    Pen pen = { enc, cb, target_tex };
+    draw_layer(m, &pen, target_tex, f, &u, &psos, &mats, (LayerCursor){
         0u, f->base_q_end, 0u, f->base_t_count, 0u, f->base_i_count, 0u, f->base_s_count,
         0u, f->base_ic_count, 0u, f->base_g_count, f->base_max_band, f->base_band_mask, &m->slots[ri].base_bands
     }, &plan, 0u);
+    enc = pen.enc;
     if (split_overlay) {
         [enc endEncoding];
         enc = nil;
@@ -5902,9 +5802,11 @@ static bool encode_frame_passes(
         enc = [cb renderCommandEncoderWithDescriptor:orpd];
         if (!enc) return false;
         bind_target_px(enc, overlay_tex);
+        // Its own picture holds nothing of what lies under it to soften.
+        pen = (Pen){ enc, cb, nil };
     }
     if (!skip_overlay) {
-        draw_layer(m, enc, split_overlay ? overlay_tex : target_tex, f, &u, &psos, &mats, (LayerCursor){
+        draw_layer(m, &pen, split_overlay ? overlay_tex : target_tex, f, &u, &psos, &mats, (LayerCursor){
             f->ov_q_start, f->ov_q_start + f->ov_q_count,
             f->base_t_count, f->base_t_count + f->ov_t_count,
             f->base_i_count, f->base_i_count + f->ov_i_count,
@@ -5913,7 +5815,7 @@ static bool encode_frame_passes(
             f->ov_max_band, f->ov_band_mask, &m->slots[ri].ov_bands
         }, &plan, 1u);
     }
-    [enc endEncoding];
+    [pen.enc endEncoding];
 
     pthread_mutex_lock(&m->post_pass_mu);
     if (post_pass_on && m->post_pass_fn && target_tex) {
@@ -6380,6 +6282,8 @@ uint64_t ui_metal_render_frame(
         bool post_pass_on = m->post_pass_fn != NULL;
         pthread_mutex_unlock(&m->post_pass_mu);
         if (post_pass_on && !use_offscreen && m->layer.framebufferOnly) m->layer.framebufferOnly = NO;
+        // So does a softening box, from the first one on.
+        for (uint32_t i = 0; qdst && !use_offscreen && m->layer.framebufferOnly && i < qn; i++) if (qdst[i].kind == UI_QUAD_SOFTEN) m->layer.framebufferOnly = NO;
 
         // The frame's own clips take slots 0..fb_cn, the ones StrokeInst/TriInst meta[0] name; the
         // clips shaped below for IconRuns and TextRuns follow them, so neither overwrites the other.
@@ -7221,6 +7125,7 @@ void ui_metal_destroy(UiMetal *m) {
     // never dereference this struct's fields through a second, stale owner.
     m->device = nil;
     m->queue = nil;
+    m->doors = nil;
     for (uint32_t i = 0; i < RING_COUNT; i++) {
         m->gpu_done[i] = nil;
         m->slot_done[i] = nil;

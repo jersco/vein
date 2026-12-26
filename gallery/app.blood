@@ -9,13 +9,13 @@ pub enum Msg {
     Accent(u64), Corners(f32), Density(f32), Font(u64), ShowFonts, Lines(u64), Pace(u64), Joined(bool), Wall(u64)
     Act(Act), Heard(Heard), Media(Media), Move(Move), Lens(LensTap), Lists(ListsMsg), Turning(TurningTap), Words(WordsTap), Fit(FitTap), Tint(bool)
     ShowSizes, ShowMenu, ShowPopover, ClosePopover, Cover(bool), PickMenu(Option<u64>), ShowCommands, PickCommand(vein.Picked<Msg>), Confirm, PickConfirm(Option<u64>)
-    ShowSettings, Settings(SettingsMsg), Spot(ui.Tap), MapNight(bool)
+    ShowSettings, Settings(SettingsMsg), Spot(ui.Tap), MapNight(bool), Board(BoardSaid)
     ShowComponents, Components(CatalogMsg)
     Under(bool), OpenUnder
-    Clock(ClockTap), Chat(ChatTap), Read(ReadTap), Write(WriteTap), Language(str), Cards(CardsMsg), Questions(QuestionsMsg)
+    Clock(ClockTap), Chat(ChatTap), Read(ReadTap), Write(WriteTap), Language(str), Cards(CardsMsg), Grids(GridsMsg), Questions(QuestionsMsg), BarAt(u64)
     Tables(TablesTap)
     Palette(vein.PaletteTap<Msg>), Browser(webview.BrowserTap), Visit(str, webview.Shown), EditAddress(bool), PickProject, MovedTo(str)
-    Form(FormTap)
+    Form(FormTap), OwnLook(u64)
 }
 
 pub struct App {
@@ -27,6 +27,7 @@ pub struct App {
     /// The map screen: night, and what was tapped last.
     map_night: bool = false
     map_spot: str = ""
+    board: Board = Board {}
     moves: Moves = Moves {}
     turning: Turning = Turning {}
     words: Words = Words {}
@@ -40,7 +41,10 @@ pub struct App {
     chat: Chat = Chat {}
     lists: Lists = Lists {}
     cards: Cards = Cards {}
+    grids: Grids = Grids {}
     questions: Questions = Questions {}
+    /// The place chosen in the bars of the "Tab bars" page.
+    bar_at: u64 = 0
     tables: Tables = Tables {}
     forms: Forms = Forms {}
     /// What the globe on the first page chose, or "" for the phone's own language.
@@ -82,6 +86,8 @@ pub struct App {
     components: bool = false
     catalog: Catalog = Catalog {}
     palette: vein.Palette<Msg> = vein.Palette<Msg> {}
+    /// Which of the looks "Your own look" shows.
+    look: u64 = 0
     browser: webview.Browser = webview.Browser {}
 }
 
@@ -237,8 +243,11 @@ priv fn App.lists(s: App, mut v: ui.View<Msg>, e: vein.Env) {
         if s.fit_screen(mut v, e, title) { return }
         if s.layout_screen(mut v, e, title) { return }
         if title == "Cards" { s.card_screen(mut v, e); return }
+        if title == "Grids" { s.grids_screen(mut v, e); return }
         if title == "Questions" { s.questions_screen(mut v, e); return }
         if title == "Table" { s.table_page(mut v, e); return }
+        if s.own_look_screen(mut v, e, title) { return }
+        if title == "Tab bars" { s.tab_bar_screen(mut v, e); return }
         vein.navigation(mut v, e, "detail", vein.Bar { title: title.clone(), large: false, back: true, action: "plus", action_words: "Add" }, { t => if t is .Back { .Back } else { .Tapped } }) { mut v =>
             if title == "Fonts and icons" { s.type_screen(mut v, e); return }
             if title == "Pictures" { s.pictures(mut v, e); return }
@@ -247,7 +256,9 @@ priv fn App.lists(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             if s.native_screen(mut v, e, title) { return }
             if title == "100,000 rows" { s.long_list(mut v, e); return }
             if title == "A wall" { s.wall_page(mut v, e); return }
+            if title == "A shader" { s.shader_page(mut v, e); return }
             if title == "A map" { s.map_page(mut v, e); return }
+            if title == "A board" { s.board_page(mut v, e); return }
             vein.section(mut v, e, "body", "", "") { mut v =>
                 vein.text(mut v, e, "words", "This is the ${title} screen.", .Body, .Primary)
                 vein.row(mut v, e, "deeper", vein.Row { title: "Go deeper", tap: .Some(.Open("Deeper")), ends: .Arrow })
@@ -271,6 +282,7 @@ priv fn App.lists_root(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             vein.row(mut v, e, "pictures", vein.Row { title: "Pictures", picture: .Symbol("photo"), tap: .Some(.Open("Pictures")), ends: .Arrow })
             vein.row(mut v, e, "long", vein.Row { title: "100,000 rows", picture: .Symbol("list.number"), tap: .Some(.Open("100,000 rows")), ends: .Arrow })
             vein.row(mut v, e, "wall", vein.Row { title: "A wall", picture: .Symbol("rectangle.grid.2x2"), tap: .Some(.Open("A wall")), ends: .Arrow })
+            vein.row(mut v, e, "shader", vein.Row { title: "A shader", picture: .Symbol("sparkles"), tap: .Some(.Open("A shader")), ends: .Arrow })
             vein.row(mut v, e, "map", vein.Row { title: "A map", picture: .Symbol("map"), tap: .Some(.Open("A map")), ends: .Arrow })
             vein.row(mut v, e, "general", vein.Row { title: "General", picture: .Symbol("gear"), tap: .Some(.Open("General")), ends: .Arrow })
             vein.row(mut v, e, "privacy", vein.Row { title: "Privacy", picture: .Symbol("hand.raised"), value: "3", tap: .Some(.Open("Privacy")), ends: .Arrow })
@@ -283,10 +295,13 @@ priv fn App.lists_root(s: App, mut v: ui.View<Msg>, e: vein.Env) {
         }
         vein.section(mut v, e, "moves", "Under your finger", "Hold a row for its menu. Swipe from the left edge to go back.") { mut v =>
             for (name, symbol) in MOVES { vein.row(mut v, e, name, vein.Row { title: name.clone(), picture: .Symbol(symbol.clone()), tap: .Some(.Open(name.clone())), ends: .Arrow }) }
+            vein.row(mut v, e, "board", vein.Row { title: "A board", picture: .Symbol("circle"), tap: .Some(.Open("A board")), ends: .Arrow })
             vein.row(mut v, e, "turning", vein.Row { title: "Turning", picture: .Symbol("arrow.triangle.2.circlepath"), tap: .Some(.Open("Turning")), ends: .Arrow })
             vein.row(mut v, e, "words", vein.Row { title: "Text", picture: .Symbol("square.and.pencil"), tap: .Some(.Open("Text")), ends: .Arrow })
             vein.row(mut v, e, "fit", vein.Row { title: "What fits", picture: .Symbol("rectangle.grid.2x2"), tap: .Some(.Open("What fits")), ends: .Arrow })
+            vein.row(mut v, e, "bars", vein.Row { title: "Tab bars", picture: .Symbol("rectangle.on.rectangle"), tap: .Some(.Open("Tab bars")), ends: .Arrow })
             vein.row(mut v, e, "cards", vein.Row { title: "Cards", picture: .Symbol("rectangle.grid.2x2"), tap: .Some(.Open("Cards")), ends: .Arrow })
+            vein.row(mut v, e, "grids", vein.Row { title: "Grids", picture: .Symbol("square.grid.2x2"), tap: .Some(.Open("Grids")), ends: .Arrow })
             vein.row(mut v, e, "questions", vein.Row { title: "Questions", picture: .Symbol("checkmark.circle"), tap: .Some(.Open("Questions")), ends: .Arrow })
         }
         vein.section(mut v, e, "forms", "Forms", "") { mut v =>
@@ -316,6 +331,7 @@ priv fn App.lists_root(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             for (name, symbol) in LISTS { vein.row(mut v, e, name, vein.Row { title: name.clone(), picture: .Symbol(symbol.clone()), tap: .Some(.Open(name.clone())), ends: .Arrow }) }
         }
         vein.section(mut v, e, "looks", "", "") { mut v =>
+            vein.row(mut v, e, "own-look", vein.Row { title: "Your own look", picture: .Symbol("textformat"), tap: .Some(.Open("Your own look")), ends: .Arrow })
             vein.row(mut v, e, "components", vein.Row { title: "Components", picture: .Symbol("rectangle.grid.2x2"), tap: .Some(.ShowComponents), ends: .Arrow })
             vein.row(mut v, e, "layout", vein.Row { title: "Layout", picture: .Symbol("rectangle.grid.2x2"), tap: .Some(.Open("Layout")), ends: .Arrow })
             vein.row(mut v, e, "type", vein.Row { title: "Fonts and icons", picture: .Symbol("textformat"), tap: .Some(.Open("Fonts and icons")), ends: .Arrow })
@@ -499,13 +515,16 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Media(m) => s.screens.on(m, mut cmds)
         .Lens(x) => if !s.device.from_camera(x) { s.lens.on(x, mut cmds) }
         .Form(x) => s.forms.on(x)
+        .OwnLook(i) => s.look = i
         .Clock(x) => s.clocks.on(x, mut cmds)
         .Chat(x) => s.chat.on(x, mut cmds)
         .Read(x) => s.reading.on(x, mut cmds)
         .Write(x) => s.writing.on(x)
         .Lists(x) => s.lists.on(x, mut cmds)
         .Cards(x) => s.cards.on(x)
+        .Grids(x) => s.grids.on(x)
         .Questions(x) => s.questions.on(x)
+        .BarAt(i) => s.bar_at = i
         .Tables(x) => s.tables.on(x)
         .Language(tag) => s.language = tag.clone()
         .Tab(i) => { if s.tab == i { s.path.clear() }; s.tab = i }
@@ -558,6 +577,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Cover(x) => s.cover = x
         .Spot(tap) => s.spot(tap)
         .MapNight(on) => s.map_night = on
+        .Board(said) => s.board.on(said)
         .Under(x) => s.under = x
         .OpenUnder => { s.tab = 0; s.last = "Opened what is under way" }
         .PickMenu(i) => { s.menu = .None; if i is .Some(k) { s.last = menu_actions()[k].words.clone() } }

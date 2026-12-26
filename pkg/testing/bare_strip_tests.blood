@@ -1,0 +1,118 @@
+/// `vein.bare.strip` with words alone, and the two strips of Vein's that are moved as it is.
+namespace testing.bare_strip_tests
+
+pub enum Msg { Pick(u64) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    picked: Option<u64> = .None
+    mirrored: bool = false
+    words: u64 = 8u64
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Pick(i) => s.picked = .Some(i) } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    let way = v.style(ui.Style { direction: if s.mirrored { .RightToLeft } else { .LeftToRight } })
+    v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0), gap: 24.0, style: way }) { mut v =>
+        let shared = v.slide("shared", 0.0)
+        // Two that move as one.
+        for row in ["own", "other"] {
+            vein.bare.strip(mut v, e, row, ui.Box { h: .Fixed(44.0), gap: 8.0 }, .Some(shared)) { mut v, move at =>
+                for i in 0..s.words {
+                    v.col("w$i", ui.Box.fixed(100.0, 44.0)) { mut v => vein.text(mut v, e, "w", "$row $i", .Body, .Primary) }
+                }
+            }
+        }
+        vein.scroll_row(mut v, e, "chips", 44.0, 8.0) { mut v =>
+            for i in 0..s.words { vein.button(mut v, e, "chip$i", "Chip $i", .Pick(i)) }
+        }
+        vein.side_scroll(mut v, e, "blocks", 900.0, 44.0) { mut v =>
+            for i in 0..s.words { vein.button(mut v, e, "block$i", "Block $i", .Pick(10u64 + i)) }
+        }
+    }
+}
+
+fn ready() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+/// Drags what says `words` by `by` points, slowly enough that nothing is flung.
+fn drag(mut p: testing.Phone<Msg>, mut app: App, words: str, by: f32) {
+    let at = p.rect(words)
+    let (x, y) = (at.x + at.w * 0.5, at.y + at.h * 0.5)
+    p.finger_down(mut app, x, y)
+    p.move_to(mut app, x + by, y, 1.0)
+    p.rest(mut app, 0.2)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+}
+
+test "a finger or a mouse drags a strip, strips that share a place move as one, and it springs back from past an end" {
+    let (p, app) = ready()
+    let off = p.rect("own 1").x
+    drag(mut p, mut app, "own 1", -60.0)
+    assert p.check(off - p.rect("own 1").x > 45.0 && off - p.rect("own 1").x < 61.0, "went ${off - p.rect("own 1").x}")
+    assert p.check(std.f32.abs(p.rect("own 1").x - p.rect("other 1").x) < 1.0, "the other went along")
+    p.mouse()
+    drag(mut p, mut app, "own 2", 200.0)
+    assert p.check(std.f32.abs(p.rect("own 1").x - off) < 1.0, "back at its start: ${p.rect("own 1").x - off}")
+}
+
+test "right to left a strip starts at the right and is dragged the other way, yours and Vein's" {
+    let (p, app) = ready()
+    app.mirrored = true
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    for first in ["own 0", "Chip 0", "Block 0"] {
+        let second = first.replace("0", "1")
+        assert p.check(p.rect(first).x > p.rect(second).x, "$first stands right of $second")
+        let off = p.rect(second).x
+        drag(mut p, mut app, second, 60.0)
+        assert p.check(p.rect(second).x - off > 45.0, "$second went ${p.rect(second).x - off}")
+    }
+}
+
+test "a screen reader presses a chip, and with large text there is more to scroll" {
+    let (p, app) = ready()
+    assert p.activate(mut app, "Chip 1")
+    assert p.equals(app.picked, .Some(1u64), "picked")
+    p.text_size(2.0)
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    let off = p.rect("Chip 1").x
+    drag(mut p, mut app, "Chip 1", -60.0)
+    assert p.check(off - p.rect("Chip 1").x > 45.0, "went ${off - p.rect("Chip 1").x}")
+}
+
+test "what all fits does not move, and with less motion a strip past its end is back at once" {
+    let (p, app) = ready()
+    app.words = 2u64
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    let off = p.rect("own 1").x
+    drag(mut p, mut app, "own 1", -60.0)
+    assert p.check(std.f32.abs(p.rect("own 1").x - off) < 1.0, "stayed")
+    app.words = 8u64
+    p.show(mut app)
+    p.animations()
+    p.less_motion()
+    let _ = p.settle(mut app)
+    let at = p.rect("own 1")
+    p.finger_down(mut app, at.x + 50.0, at.y + 22.0)
+    p.move_to(mut app, at.x + 150.0, at.y + 22.0, 1.0)
+    p.rest(mut app, 0.2)
+    p.lift(mut app)
+    p.frame(mut app)
+    p.frame(mut app)
+    assert p.check(std.f32.abs(p.rect("own 1").x - at.x) < 2.0, "at rest: ${p.rect("own 1").x - at.x}")
+}

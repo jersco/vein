@@ -1,6 +1,7 @@
 // Draws Blood's frames with WebGL2: what pkg/ui/mac/metal_mac.m does on Apple devices.
 import { Bitmaps } from './text.js'
 import * as shaders from './shaders.js'
+import { SOFTEN, Softener } from './soften.js'
 
 const LAYER = 256  // A key is a layer (0 or 256) and a band in it.
 const NONE = 0xFFFFFFFF
@@ -99,6 +100,9 @@ export class Renderer {
         this.symbols = symbols
         this.again = again
         this.pictures = new Map()
+        // Doors: what came before door.js was there, and how often the context has lost what it was given.
+        this.asked = []
+        this.losses = 0
         // Whether a line a little too wide for its place is drawn smaller, not cut short. A test's layout is not this browser's to the point.
         this.fits = false
         this.decoder = new TextDecoder()
@@ -110,6 +114,7 @@ export class Renderer {
 
     setup() {
         const gl = this.gl
+        this.softener = null
         // Started together, so that a browser that can compiles them side by side.
         const parts = Object.entries({ ...shaders }).filter(([, s]) => s.vertex && !s.android)
         const started = parts.map(([name, s]) => {
@@ -153,6 +158,17 @@ export class Renderer {
         if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h }
     }
 
+    /** What `View.door` draws with: see door.js, which is loaded for the first page that has one. */
+    door(op, id, bytes) {
+        if (this.doors) return this.doors.call(op, id, bytes)
+        this.asked.push([op, id, bytes])
+        this.loading ??= import('./door.js').then(({ Doors }) => {
+            this.doors = new Doors(this)
+            for (const call of this.asked.splice(0)) this.doors.call(...call)
+            this.again()
+        })
+    }
+
     /** Puts a decoded picture in a slot, or empties it. */
     picture(slot, bitmap) {
         const gl = this.gl, old = this.pictures.get(slot)
@@ -164,6 +180,7 @@ export class Renderer {
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
         gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4)
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, bitmap)
+        Object.assign(t, { wide: bitmap.width, high: bitmap.height })
         for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v)
         this.pictures.set(slot, t)
     }
@@ -241,8 +258,10 @@ export class Renderer {
         for (const k of [...bands].sort((x, y) => x - y)) {
             const under = hides && k < hides.key
             if (under && hides.y <= 0) continue
-            if (under) { const rows = Math.min(Math.ceil((hides.y + 1) * h / this.height), h); gl.enable(gl.SCISSOR_TEST); gl.scissor(0, h - rows, w, rows) }
-            this.band(k)
+            const rows = under ? Math.min(Math.ceil((hides.y + 1) * h / this.height), h) : h
+            const within = [0, h - rows, w, rows]
+            if (under) { gl.enable(gl.SCISSOR_TEST); gl.scissor(...within) }
+            this.band(k, within, under)
             if (under) gl.disable(gl.SCISSOR_TEST)
         }
         gl.disable(gl.BLEND)
@@ -274,6 +293,7 @@ export class Renderer {
     findSpecial() {
         const { quad } = this.batches
         this.holes = new Set()
+        this.softs = new Map()
         this.hides = null
         if (!quad.count) return
         // What was uploaded, in drawing order.
@@ -284,6 +304,8 @@ export class Renderer {
             for (let i = start; i < start + n; i++) {
                 const at = i * 20, all = ints[at + 8], kind = all & 255, flags = ints[at + 9]
                 if (kind === 1) { this.holes.add(i); continue }
+                // Its rect, and how wide it blurs: the second of its shadow's numbers. The fourth is its opacity.
+                if (kind === SOFTEN) { if (half(halves[i * 40 + 39]) > 0.004) this.softs.set(i, [[floats[at], floats[at + 1], floats[at + 2], floats[at + 3]], half(halves[i * 40 + 37])]); continue }
                 if (kind === 0 && key && !(flags & 32) && floats[at] <= 0 && floats[at] + floats[at + 2] >= this.width && half(halves[i * 40 + 31]) >= 0.9999 && !(half(halves[i * 40 + 24]) > 0.01 && half(halves[i * 40 + 35]) > 0.001)) {
                     const [tl, tr, br, bl] = four(i * 40 + 20), y = Math.max(floats[at + 1] + Math.max(tl, tr), 0), foot = floats[at + 1] + floats[at + 3] - Math.max(br, bl)
                     const [cx, cy, cw, ch] = floats.subarray(at + 4, at + 8), whole = (!cw && !ch) || (cx <= 0 && cx + cw >= this.width && cy <= y && cy + ch >= this.height)
@@ -293,19 +315,30 @@ export class Renderer {
         }
     }
 
-    band(key) {
+    band(key, within, under) {
         const gl = this.gl, { quad, triangle, stroke, image, glyph } = this.batches
         let r = quad.ranges.get(key)
         if (r) {
             this.use('quad')
             let from = r[0]
             const end = r[0] + r[1]
-            if (this.holes.size) for (let i = from; i < end; i++) {
-                if (!this.holes.has(i)) continue
+            if (this.holes.size || this.softs.size) for (let i = from; i < end; i++) {
+                const soft = this.softs.get(i)
+                if (!soft && !this.holes.has(i)) continue
                 quad.draw(from, i - from)
-                gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE_MINUS_SRC_ALPHA)
-                quad.draw(i, 1)
-                gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+                from = i
+                if (soft) {
+                    // What is under it has been drawn: blurred, and laid back over itself. One that is not blurred stays
+                    // with the quads after it, and is drawn as a gradient.
+                    this.softener ??= new Softener(gl)
+                    const laid = this.softener.lay(...soft, this.scale, this.canvas.width, this.canvas.height, () => quad.draw(i, 1))
+                    this.use('quad')
+                    if (!laid) continue
+                } else {
+                    gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE_MINUS_SRC_ALPHA)
+                    quad.draw(i, 1)
+                    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+                }
                 from = i + 1
             }
             quad.draw(from, end - from)
@@ -317,10 +350,23 @@ export class Renderer {
             this.use('image')
             gl.activeTexture(gl.TEXTURE1)
             const slots = new DataView(image.data.buffer, image.data.byteOffset)
+            const door = (i) => slots.getUint32(i * 64 + 60, true) & 192
             for (let i = r[0], end = r[0] + r[1]; i < end;) {
+                const marks = door(i)
+                if (marks) {
+                    // A door's marker stands among the pictures, and what follows it only has its textures loaded.
+                    if (marks & 64 && this.doors) {
+                        this.doors.draw(slots.getFloat32(i * 64 + 32, true), within)
+                        if (under) { gl.enable(gl.SCISSOR_TEST); gl.scissor(...within) }
+                        this.use('image')
+                        gl.activeTexture(gl.TEXTURE1)
+                    }
+                    i++
+                    continue
+                }
                 const slot = slots.getUint32(i * 64 + 56, true)
                 let n = 1
-                while (i + n < end && slots.getUint32((i + n) * 64 + 56, true) === slot) n++
+                while (i + n < end && !door(i + n) && slots.getUint32((i + n) * 64 + 56, true) === slot) n++
                 const t = this.pictures.get(slot)
                 if (t) { gl.bindTexture(gl.TEXTURE_2D, t); image.draw(i, n) }
                 i += n

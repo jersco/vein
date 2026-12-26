@@ -37,7 +37,7 @@ vec2 corner() { int i = VERTEX_INDEX; return vec2(i == 1 || i == 3 || i == 4, i 
 vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
 ` + turnVertex
 
-const fragment = common + `
+export const fragment = common + `
 out vec4 ink;
 #ifdef VULKAN
 vec2 pixel() {
@@ -69,7 +69,7 @@ float dither() { return (fract(52.9829189 * fract(dot(pixel(), vec2(0.06711056, 
 vec4 dithered(vec4 c) { return vec4(max(c.rgb + dither() * c.a, vec3(0.0)), c.a); }
 ` + turnFragment
 
-const shapes = `
+export const shapes = `
 float poly_erf(float x) {
     float a = abs(x), t = 1.0 / (1.0 + 0.3275911 * a);
     return sign(x) * (1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-a * a));
@@ -200,11 +200,23 @@ void main() {
         ink = dithered(c);
         return;
     }
-    if (kind.x == 5u) {
+    // 6 blurs what is behind it too, where soften.js lays it; here it is the gradient alone.
+    if (kind.x == 5u || kind.x == 6u) {
         if (cov <= 0.0005) discard;
         float t = shadow.x > 0.5 ? sat((pt.y - rect.y) / max(rect.w, 1.0)) : sat((pt.x - rect.x) / max(rect.z, 1.0)), rim = 0.0;
-        if (shadow.z > 0.5) t = smoothstep(0.0, 1.0, t);
-        if (border.x > 0.01 && shadow.y > 0.001) rim = sat(shadow.y * sat(cov - sat(0.5 - (d + border.x) / (2.0 * aa))));
+        if (kind.x == 6u) {
+            // The stronger end holds for a part of the box, then a smooth step.
+            bool back = fill.a < second.a;
+            float x = smoothstep(shadow.z, 1.0, back ? 1.0 - t : t);
+            t = back ? 1.0 - x : x;
+        } else if (shadow.z > 0.5) {
+            // Eased: a smooth step of the square of the way from the stronger end, which holds there and goes out gently.
+            bool back = fill.a < second.a;
+            float x = back ? 1.0 - t : t;
+            x = smoothstep(0.0, 1.0, x * x);
+            t = back ? 1.0 - x : x;
+        }
+        if (kind.x == 5u && border.x > 0.01 && shadow.y > 0.001) rim = sat(shadow.y * sat(cov - sat(0.5 - (d + border.x) / (2.0 * aa))));
         vec4 c = (vec4(rim) + between(fill, second, t) * max(cov - rim, 0.0)) * clip_cov;
         if (c.a <= 0.0005) discard;
         ink = dithered(c);

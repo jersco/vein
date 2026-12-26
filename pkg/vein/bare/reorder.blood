@@ -1,0 +1,183 @@
+/// Rows that change places, with nothing of Vein's look on them: what `vein.reorder` is made of. Cards in a grid and
+/// columns of cards are in the `board` package.
+namespace vein.bare
+
+/// Rows that change places, drawn by you. Hold one until it lifts, then drag it; the others make room on springs and
+/// your app hears only what was decided. The springs and the knocks are `Theme.feel`'s. A screen reader has "Move up" and "Move down" on every row, and with the
+/// keyboard in a row Option+Up and Option+Down move it.
+///
+/// `send` gets the place a row came from and the place it goes to: `vein.move_item(mut s.items, from, to)`. Your block
+/// draws row `i`, and is told in `s` how it is: `s.lifted` while it is carried or on its way to its place, `s.value`
+/// from 0 to 1 as it comes up into the hand, `s.active` while any row is up, `s.focused` while the keyboard is on it.
+///
+/// ```blood
+/// vein.bare.reorder(mut v, e, "steps", s.steps.len(), { from, to => .Move(from, to) }) { mut v, i, move s =>
+///     let ground = v.style(ui.Style { bg: .Some(if s.lifted { raised } else { page }) })
+///     v.col("step", ui.Box { pad: ui.Insets.all(16.0), style: ground }) { mut v =>
+///         vein.span(mut v, e, "words", s.steps[i], .Body, .Primary)
+///     }
+/// }
+/// ```
+@inline
+pub fn reorder<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, count: u64, send: |u64, u64| -> Msg, body: |mut ui.View<Msg>, u64, move State| -> ()) {
+    // Opened by hand, so that `vein.reorder` can hand on a block of its caller's.
+    let rows = v.open_col(key, ui.Box {})
+    let list = v.scope_id()
+    let held = reorder_start(mut v, e, count)
+    for i in 0..count {
+        let (cell, to, s) = reorder_open(mut v, e, i, count, held)
+        // Everything a row can say, made in the one place that calls `send`.
+        let targets: [u64; 6] = reorder_targets(i, count, to)
+        let msgs: Vec<Option<Msg>> = [.Some(send(i, targets[n])) for n in 0..6u64]
+        let mark = reorder_row(mut v, e, i, to, mut msgs)
+        body(mut v, i, s)
+        reorder_close(mut v, e, list, i, count, move cell, mark, mut msgs)
+    }
+    v.end(move rows)
+}
+
+/// What all the rows of one draw go by: the row that is up, the finger, its height, the place it is over, how far it
+/// has lifted (as a number, and the same as a slide for your boxes to follow) and, while a row is up, where each row
+/// begins.
+struct Holding { pub from: ui.Slide, pub hand: ui.Slide, pub tall: ui.Slide, pub over: ui.Slide, pub lift: f32, pub rise: ui.Slide, pub tops: Vec<f32> }
+
+/// As many points down as the number says.
+priv const DOWN: [ui.Stop; 2] = [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, y: 1.0 }]
+
+/// Call it inside the box the rows are in, before the first.
+fn reorder_start<Msg>(mut v: ui.View<Msg>, e: vein.Env, count: u64) -> Holding {
+    let from = v.slide("from", -1.0)
+    let hand = v.slide("hand", 0.0)
+    let tall = v.slide("tall", 52.0)
+    // The place the finger is over.
+    let over = v.slide("over", -1.0)
+    // While a row is up: where each begins, and where the last ends.
+    let tops: Vec<f32> = []
+    if from.x >= 0.0 {
+        let y: f32 = 0.0
+        for i in 0..count {
+            tops.push(y)
+            y += v.room_at(v.scope_id().index(i), ui.Size { w: 0.0, h: tall.x }).h
+        }
+        tops.push(y)
+    }
+    // One spring for the lift: the row is at another place as soon as it is dropped, and settles there.
+    let target = if from.x >= 0.0 && hand.held { 1.0 } else { 0.0 }
+    let token = vein.felt(e.theme.feel.rise, e.theme.motion.slide)
+    let lift = v.spring("lift", target, token)
+    let rise = v.live("rise", target, token)
+    if from.x >= 0.0 && !hand.held && hand.x == 0.0 && lift < 0.005 { v.slide_set(from, -1.0) }
+    Holding { from, hand, tall, over, lift, rise, tops }
+}
+
+/// Opens the box of row `i` and follows the finger on it. Says where the row was just dropped, or `i`, and how it is.
+fn reorder_open<Msg>(mut v: ui.View<Msg>, e: vein.Env, i: u64, count: u64, h: Holding) -> (ui.Group, u64, State) {
+    let up = h.from.x == i.to_f32()
+    // What is carried goes over the others.
+    let over = if up { v.style(ui.Style { overlay: true, pad: ui.Insets.zero() }) } else { ui.StyleId.none() }
+    let cell = v.open_stack_ix(i, ui.Box { style: over })
+    let to = reorder_pan(mut v, e.theme.feel, i, count, h) ?? i
+    let now = h.from.x == i.to_f32()
+    let still = v.slide("still", 0.0)
+    let p = if now { h.lift } else { 0.0 }
+    let moving = if now { h.rise } else { still }
+    let id = v.scope_id().child("actions")
+    let s = State { lifted: now, value: p, active: h.from.x >= 0.0, focused: e.key_focus == id, disabled: e.is_disabled(), busy: e.busy, at: moving, press: still, lift: moving, id }
+    (move cell, to, s)
+}
+
+/// The places a row can say it goes to: where it was dropped, itself for the keyboard's stop, then one before and one
+/// after for a screen reader, and the same for the keys.
+fn reorder_targets(i: u64, count: u64, to: u64) -> [u64; 6] {
+    let before = if i > 0 { i - 1 } else { i }
+    let after = if i + 1 < count { i + 1 } else { i }
+    [to, i, before, after, before, after]
+}
+
+/// Sends where row `i` was dropped, and makes it a stop of the keyboard if it has nothing else to stand on. Call it
+/// first in the row's box; it says where the row's content begins.
+fn reorder_row<Msg: std.Storable>(mut v: ui.View<Msg>, e: vein.Env, i: u64, to: u64, mut msgs: Vec<Option<Msg>>) -> u64 {
+    if to != i { if std.mem.take(mut msgs[0]) is .Some(m) { v.answer(move m) } }
+    if std.mem.take(mut msgs[1]) is .Some(m) { v.actions_stop(move m, e.of(vein.ring_of(e.theme.colors)), e.theme.shape.control) }
+    v.node_count()
+}
+
+/// What a row can be told to do besides being dragged, and the end of its box. `mark` is the node its content began at,
+/// `list` the id of the box the rows are in. A row's box is named by its place, so the keyboard and a screen reader's
+/// cursor go with a row that moves by going to the box of the place it goes to.
+fn reorder_close<Msg: std.Storable>(mut v: ui.View<Msg>, e: vein.Env, list: ui.Id, i: u64, count: u64, move cell: ui.Group, mark: u64, mut msgs: Vec<Option<Msg>>) {
+    let up: Option<Msg> = if i > 0 { std.mem.take(mut msgs[2]) } else { .None }
+    let down: Option<Msg> = if i + 1 < count { std.mem.take(mut msgs[3]) } else { .None }
+    let within = !e.key_focus.is_none() && (v.has_since(mark, e.key_focus) || e.key_focus == v.scope_id().child("actions"))
+    let above = if i > 0 { list.index(i - 1) } else { ui.Id.none() }
+    let below = if i + 1 < count { list.index(i + 1) } else { ui.Id.none() }
+    if within && !e.is_disabled() {
+        if i > 0 { if std.mem.take(mut msgs[4]) is .Some(m) { v.key(.Up, ui.Mods { opt: true }, move m, above.child("actions")) } }
+        if i + 1 < count { if std.mem.take(mut msgs[5]) is .Some(m) { v.key(.Down, ui.Mods { opt: true }, move m, below.child("actions")) } }
+    }
+    vein.move_buttons(mut v, e, "", i, count, move up, move down, above, below)
+    v.end(move cell)
+}
+
+/// How far row `from` goes to stand at place `to`, with rows of the heights `tops` says, or all `tall`.
+priv fn slot(tops: Vec<f32>, from: u64, to: u64, tall: f32) -> f32 {
+    if tops.len() <= from + 1 || tops.len() <= to + 1 { return (to.to_f32() - from.to_f32()) * tall }
+    if to >= from { tops[to + 1] - tops[from + 1] } else { tops[to] - tops[from] }
+}
+
+/// The place whose slot is nearest to `dy` below where row `from` started.
+priv fn slot_at(tops: Vec<f32>, from: u64, count: u64, tall: f32, dy: f32) -> u64 {
+    let best = from
+    let near = std.f32.abs(dy)
+    for to in 0..count {
+        let d = std.f32.abs(dy - slot(tops, from, to, tall))
+        if d < near { near = d; best = to }
+    }
+    best
+}
+
+/// Moves row `i` out of the way, or with the finger, both without `draw`, and says where it was dropped.
+priv fn reorder_pan<Msg>(mut v: ui.View<Msg>, feel: vein.Feel, i: u64, count: u64, h: Holding) -> Option<u64> {
+    let gap = v.slide("gap", 0.0)
+    let me = i.to_f32()
+    let (from, hand, tall, over) = (h.from, h.hand, h.tall, h.over)
+    if v.pan(.Lift, .None, .Some(hand)) is .Some(ev) {
+        if ev.kind is .Start {
+            v.slide_set(over, me)
+            v.slide_set(from, me)
+            v.slide_set(tall, std.num.max<f32>(ev.rect.h, 1.0))
+            v.slide_hold(hand, 0.0, 0.0)
+        } else if ev.kind is .Move {
+            let f = from.x.to_u64()
+            let to = slot_at(h.tops, f, count, tall.x, ev.dy)
+            if to.to_f32() != over.x { if feel.haptics { v.feel(.Tick) }; v.slide_set(over, to.to_f32()) }
+            // Nothing more to say until the row passes a neighbour; past the first and the last there is none.
+            let began = ev.y - ev.dy
+            let here = slot(h.tops, f, to, tall.x)
+            let top = if to == 0 { -100000.0 } else { began + (slot(h.tops, f, to - 1, tall.x) + here) * 0.5 }
+            let end = if to + 1 >= count { 100000.0 } else { began + (here + slot(h.tops, f, to + 1, tall.x)) * 0.5 }
+            v.quiet_within(ui.Rect { x: -100000.0, y: top, w: 200000.0, h: end - top })
+        } else {
+            let f = from.x.to_u64()
+            let to = if ev.kind is .End { slot_at(h.tops, f, count, tall.x, ev.dy) } else { i }
+            // The row is drawn in its new place from now on.
+            v.slide_set(from, to.to_f32())
+            v.slide_hold(hand, ev.dy - slot(h.tops, f, to, tall.x), 0.0)
+            v.slide_to(hand, 0.0, vein.felt(feel.drop, ui.motion.SETTLE))
+            return .Some(to)
+        }
+        return .None
+    }
+    if from.x < 0.0 { return .None }
+    // As many points down as the number says.
+    if from.x == me { v.follow(hand, DOWN); return .None }
+    if !hand.held {
+        // Dropped: everyone is where they belong, and the row slides home.
+        if gap.x != 0.0 || gap.to != 0.0 { v.slide_set(gap, 0.0) }
+        return .None
+    }
+    let to = slot_at(h.tops, from.x.to_u64(), count, tall.x, hand.x).to_f32()
+    let away = if me > from.x && me <= to { 0.0 - tall.x } else if me < from.x && me >= to { tall.x } else { 0.0 }
+    v.follow(v.live("gap", away, vein.felt(feel.room, ui.motion.SETTLE)), DOWN)
+    .None
+}

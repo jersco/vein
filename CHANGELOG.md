@@ -2,6 +2,223 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## 0.4.3
+
+### To change in your app
+
+- Nothing to edit, but `theme.edge` looks different. Under a bar the edge now blurs what scrolls and fades it from the
+  screen's edge to a little past the bar, so `length` there is how far past the bar it reaches (six tenths of it), no
+  longer where a solid ground ends. `theme.edge.form = .Fade` is the fade without the blur, and `.Line` a solid bar with
+  a hairline.
+- The body of a sheet scrolls under its head, as a page does under its header, also where a head hangs there
+  (`SheetBar.hangs`). A head of your own on a sheet no longer gets a solid ground: give it one if it needs it.
+- In a sheet, a popover or the panel of a `vein.bare.layer`, `v.width()` and `v.height()` are now the panel's, not the
+  window's, so that a page laid out by them on a phone stays inside the sheet on a tablet. Where you mean the window,
+  as for a rect you build for `vein.menu` or compare with `View.where_is`, ask `v.window()`: `v.width() - 96.0` becomes
+  `v.window().w - 96.0`. On a phone a sheet that floats at half height is a little narrower than the window.
+- `theme.size.tab_pad` and `theme.size.tab_label_gap` are gone, as the bar has no plate to pad: delete a line of your
+  theme that sets one.
+- **A test fails on two things with one key** under one box, of any kind, Vein's parts included, and names the key,
+  where it is and what the two hold. Until now they silently shared scroll, drags and taps, and a tap could count for
+  the wrong thing with every test passing. Spacers, dividers and other boxes with no words that take no touch may
+  share one. `vein dev` says the same on the screen. A released app never looks. A test that fails this way has found
+  such a fault: give each thing its own key.
+
+### A softer edge
+
+- The edge under the header, the tab bar, floating bars and the head of a sheet or a cover follows the soft scroll edge
+  of iOS, measured: a blur that grows towards the screen's edge and one long, eased fade, on the web, iPhone and Mac.
+  Android has the fade alone, as does a phone or browser asked for less to show through, which holds the page's color
+  behind the bar's words so that nothing is read through them.
+- `theme.edge.blur` sets how far it blurs (2.8 points; 0 for none). `ui.Gradient` has `soften`, which blurs what lies
+  behind a gradient of your own, and `hold`, how much of it is left whole where it cannot.
+- On the web a glide no longer makes one step a little short or long after the browser was late with a refresh.
+
+### Tabs
+
+- The tab bar is new. Every tab keeps its place and has its name under its icon; a short blue rule runs to the chosen
+  one, stretching on its way. Nothing else in the bar moves. A second tap catches the rule where it is, and a finger
+  that slides along the bar has it under it, with no `draw` of your app while it moves. Before, the chosen tab opened
+  wider and pushed the others aside. A tab takes its color, and its icon fills, as the rule arrives at it.
+- `vein.bare.tabs` is the bar with no look at all: you draw the mark and the places, and it does the pressing, the
+  sliding finger, what a screen reader says and the movement. `p.reached` and `p.unreached` hold what changes as the
+  mark gets to a place. `vein.tab_view_look` draws Vein's own places. The Gallery's "Tab bars" page has two other
+  looks drawn on the same behaviour.
+- `theme.size.tab_text` is 11, for a name under an icon, and `colors.tab_mark` is the color of the rule. With a mouse
+  the bar is 48 points high.
+- A bar over the tabs (`bottom_accessory`) no longer lets the page show between the two, with a word cut in half: the
+  page's soft fade begins at that bar.
+- A bar with `shape.tab_joined` stands in the middle of a wide window, no longer than what is in it. It stood in the
+  left corner of an iPad, with room for a button that was not there.
+
+### Headers
+
+- The small title comes in with the large one as that goes under the bar, tied to the scroll, where it used to start on
+  its own past a certain point.
+- A page pulled past its top grows its large title a little (not with Reduce Motion).
+- When a page is pushed or swiped back, the two titles fade into each other in the bar instead of sliding with their
+  pages.
+- The keys of a header are flat, with one outline and no lip or shadow, and their corners follow `shape.bar` (12 with
+  the default), not `shape.control`.
+
+### The arrangement grid
+
+- A card taken away by its key goes as itself: what is on it shrinks and fades with it, to the `tray` or where it
+  stands, and not as an empty frame. `.Remove` now comes once the card has gone, about a quarter of a second after the
+  tap, and the tap is first told as `.Move(i, i)`; with Reduce Motion or in a test without animations it comes with the
+  tap, as before. A card your app takes out by another way just closes up. `View.snaps` says which of the two it is.
+- Cards that change rows no longer show through each other: those with farthest to go pass over the others, lifted a
+  little.
+- A `context_menu` around all that is on a card keeps the whole card bright while the menu is up, its room included.
+- A card thrown hard leans past the edge of the page a little and comes back, instead of flying off it.
+- The grid is now made of blocks to build other looks from. `Grid.layout` (`board.Layout`) takes any number of columns,
+  a gap, rows of their own height or from the content, and `Card.across` and `Card.down` cells. `board.bare.grid` is
+  the grid with no look at all, and `board.held` says which card is in the hand. `CardAt` also says `pressed`,
+  `focused`, `disabled`, `passing`, `leaving` and `mirrored`. The Gallery's "Grids" page shows one grid as four.
+- `vein.Feel`, in `Theme.feel`: the lift, the lean, the springs, the knocks, what takes a card up, a wobble and how far
+  a free card stands inside its place. `vein.reorder` takes its lift, springs and knocks from it too, and
+  `board.columns` its lift and knock. `Theme.card_light` is the seconds between the lights over an arranged page.
+- `View.wave` is a number that sways back and forth while the screen is only painted.
+- A small card later in the order now fills a hole an earlier wide one left, where before it went after it.
+  `Layout.fill: false` keeps the old way. Right to left, the grid is mirrored.
+
+### Controls without a look
+
+- `vein.bare`: what Vein's controls do, with nothing of how they look, for ones you draw yourself
+  ([behaviour.md](docs/behaviour.md)). The first is `vein.bare.press`, a press with its touch, mouse, keyboard, focus
+  ring and screen reader words, whose block is told how it is in a `vein.bare.State`. `vein.pressable` is made of it and
+  looks and works as before.
+- `vein.bare.toggle`, a switch or a tick with nothing drawn: `vein.toggle` and `vein.check` are made of it. A thumb you
+  mark with `s.thumb` can be dragged with `s.swipe`. `vein.toggle_with(.., [.Thumb])` draws a thumb or a track of your
+  own on Vein's switch, and `vein.toggle_look` and `vein.check_look` draw Vein's from the state. With
+  `says: .Opens` it is the head of what opens under it, heard as collapsed or expanded.
+- `vein.bare.swipe`, a row pulled aside with nothing drawn: `vein.swipe_row` and the actions of rows, cells and lists
+  are made of it. With `vein.SwipeSpec { away: true }` there are no buttons and the row is only pulled off, as a toast
+  is.
+- `vein.bare.reorder`, rows that change places with nothing drawn: `vein.reorder` is made of it. With the keyboard in
+  a row, Option+Up and Option+Down now move it, and a row with nothing to press is a stop of the Tab key.
+- `vein.bare.strip`, a row wider than its place with nothing drawn: `vein.side_scroll` and `vein.scroll_row` are moved
+  as it is. A flick on a `scroll_row` now glides as on a `side_scroll`, and right to left both start at the right.
+- Right to left, a swiped row is pulled the other way, and its buttons come out on the mirrored side. A disabled
+  `swipe_row` or cell no longer moves.
+- Right to left, the knob of a `toggle` starts at the other end of its track and a finger drags it the other way.
+- `vein.bare.range`, a slider with nothing drawn, and `vein.bare.stepper`, a number with its two steps: `vein.slider`
+  and `vein.stepper` are made of them. `vein.slider_with(.., [.Thumb])` draws a thumb or a line of your own on Vein's
+  slider, and `vein.slider_look` draws Vein's from the state.
+- `vein.bare.field`, a field that is typed in with nothing drawn: `vein.field` and `vein.text_field` are made of it.
+  Its block says where the text is with `f.input`, and is told whether it is typed in and whether to say what is wrong.
+- A tap on a slider's track takes the thumb there, to the nearest step, with a tick; it used to step up by one wherever
+  it was tapped. A tap on the thumb does nothing. Keys and a screen reader step as before.
+  The recipe for a range with two thumbs in [components.md](docs/components.md) does the same with the nearer one.
+- A mouse is heard again after a finger has dragged or swiped something, as on an iPad or a laptop with a touch
+  screen. It went unheard until a finger tapped.
+- A tick or a knock asked for as a finger is let go is felt: the finger's going away after it used to take it back.
+- `v.tap_over()` also hears a tap where a control in the box has the point, in place of that control's press: the
+  track of a slider, under which there is one for the keys and a screen reader.
+- `vein.bare.choose`, one of several places with nothing drawn, with a thumb a finger can drag or a finger that sweeps:
+  `vein.picker`'s segments are made of it.
+- The Gallery has a page "Your own look": a button, a switch, a slider and segments in Vein's look, in a ledger's and in
+  plain boxes.
+- `View.mistake(words)` says that a `draw` asked for something that cannot work: a test fails on it. `View.open_as` and
+  `View.close_as` keep what a box declares the same thing to the engine, however deep in that box it moves.
+- A row moved by Option+Up or Option+Down, or by a screen reader's "Move up" and "Move down", takes the keyboard and
+  the reader's cursor with it. `View.key` and `View.spoken_action` take the id to go to (`then`).
+- `vein.bare.layer`, anything that opens over the page with nothing drawn: a sheet, a card by a button, a question, a
+  page over the whole window, a message. Touch and clicks outside, Escape, Android's Back, a screen reader, the focus,
+  a finger that pulls it away and staying inside the window come with it. `vein.popover`, `vein.sheet`, `vein.cover`,
+  `vein.alert`, `vein.prompt`, `vein.confirmation_dialog`, `vein.toast` and `vein.viewer` are made of it, and look as
+  before. A popover now goes where what it opened from goes when the page scrolls or the window changes. A toast that is
+  up as the app starts is there, and does not rise; a flick takes one away at half the speed it needed.
+- Right to left, a popover, a sheet and a cover opened from a mirrored page are laid out right to left.
+- `vein.bare.zoom`, a place two fingers pinch, with nothing drawn: `vein.zoomable` and `vein.viewer` are made of it.
+- A layer and a button beside it may have one key: a tap or the focus inside such a layer was lost on the page before.
+
+### A map, a board, a picture editor
+
+- `v.pan(.Frame)` draws a frame to take what is in it: the mouse's left button at once, a finger once it has held
+  still, while a finger that moves at once still moves what is under it. `moves_x` and `moves_y` follow it without
+  `draw`, and near an edge of what `zoom_by_fingers` moves it moves on by itself
+  ([components.md](docs/components.md#taps-on-anything-and-a-frame-drawn-over-things)).
+- `v.tap()` says where a container was tapped or clicked where no control in it took it, with the button, the number of
+  clicks and the keys held. `v.tap(.All)` also hears the right and the middle button. `ui.Tap`, which
+  `v.sprites` returns, has them too.
+- A wheel moves what is zoomed and larger than its box, both ways, and a mouse's right and middle button drag it.
+  A new last parameter of `zoom_by_fingers`, `taps`, leaves a double tap to you when `false`.
+- `ui.Zoom.point(rect, x, y)` gives the point of what is zoomed under a point of the screen, and a pan's event has the
+  keys held in `mods`.
+- A mouse's middle button and held keys now reach Blood on the web, Android, iPad and Mac.
+- A screen reader is told where a zoomed picture stands after a wheel moved it.
+
+### A box for your own shaders
+
+- `View.door` is a box that a package, or your app, paints on the graphics chip with shaders of its own: a shader behind
+  a header, a relief, a chart with a million points, thousands of small pictures. It is laid out, clipped, faded,
+  covered and tapped like any box, and a camera under the fingers can move what it shows
+  ([door.md](docs/design/door.md)). Shaders are written once in WGSL; `scripts/shaders.mjs` writes what every painter
+  takes. There are painters for the web, iPhone, Mac and Android (on a phone that paints with Vulkan, a door moves the
+  window to OpenGL). Its pixels are compared with those of plain boxes in Chromium, in
+  the Mac's app, on an iPhone simulator and on Android's emulator (`sh scripts/test/door-test.sh web mac sim android`).
+- An app may have `fn frame(mut s: Self, mut f: ui.Frame)`, which runs before a frame that shows a door with records it
+  writes: for things that move by the app's own reckoning. Most apps never need it. A door may carry a `note` from the draw
+  to it.
+- On iPhone and Mac a picture shown at its own size keeps the colour of its clear pixels, as on Android and the web.
+- `scripts/shaders.mjs` reads a struct written on one line. It took the fields of the next one with it.
+
+### Look and layout
+
+- `arrow.down.app` and `camera.metering.unknown` are drawn on Android and on the web, where they showed nothing.
+- A page pushed again after going back starts at its top. It opened scrolled to where it had been left. The pages
+  under it stay where they were.
+- `figure.climbing` and `wifi.exclamationmark` have Android and web names, so `vein icons add` draws them.
+- `vein.Parts` has `card`: a painter of yours draws the ground of every `card`, `card_link`, `stat` and `section`.
+- `vein.Shape` has `mark`, the corner of a small square of colour such as a legend's (2 by default).
+- `vein.rich_line` is `vein.rich` on one line, cut with "…", and `vein.Run.marking` shows what was typed standing out
+  in a name a search found.
+- A `heading_with` stands as far over its card as a `heading` does: a button at its end no longer makes the line
+  taller. It reaches over the line's edges, and goes under the words where the two do not fit, as before.
+- A `heading` in a box of your own stands as close to the card under it as one without.
+- On iPhone and iPad a key with a letter outside plain English, as é or ø, reaches the app like any other letter.
+- A new app loads 846 KB on the web the first time, 34 KB more than with 0.4.2: the controls' behaviour is code of its own
+  now, and the shader box and the blur under a bar are 7 KB of it.
+
+### Charts
+
+- A chart's line is painted as one stroke. It was beaded where its pieces met, most in a line you can see through.
+- A goal with words joins a `snug` chart scale when it is near, as it does a plain one. It was always a chip in the
+  corner.
+- `.Dots` take `near`: one farther than that beyond the lines does not stretch the scale. Every dot past a scale now
+  stands at its edge as a ring; it was cut off.
+- `chart.Plot` has `scrolled`: the first step in view while history is scrolled back, to say what that stretch did.
+  Another `window` comes back to the newest, where it landed somewhere back in the history.
+
+### Screen readers
+
+- On the web and on Android, a screen reader is told what changed while something else on the page keeps moving. With a
+  walking map or an endless animation in view it heard the old page until everything stood still. On the web a page
+  that only moves is no longer read again for it with every frame.
+
+### The tool
+
+- `vein check` remembers its answer: a second or two after a changed function and at once when nothing changed, where
+  every run took as long as the first. So does the check before `vein test`. A new field in the app's state still takes
+  long. The answers are kept in `.vein/db`, 100 to 800 MB for each app and each tested package.
+- A project whose folder was moved or renamed builds for the web again, where the linker was not found.
+- An app with a package from git can be built in a fresh clone. `vein` stopped before anything was fetched.
+- A picture of your own in `assets/icons` or `assets/symbols` is part of a web and an Android build. Only the drawings of
+  icons there, `.svg`, are left out, as they are sent another way.
+- What `check`, `test` and `vein dev` keep is held under 2 GB in each project, what was used longest ago going first
+  (never what a running command or a `vein dev` session has open), and what was not used for two weeks goes by itself, a
+  build's too. `vein doctor` says how large each is, `vein dev`'s among them, and `vein doctor --fix` removes the `.blood`
+  folders an older Blood left, in `vein dev`'s copies too.
+- `vein test -k` with words that no file shows, such as a namespace, looks through every test file before it says that
+  no test has them.
+- A phone that is out of reach, locked or not paired is said so in a line or two by `vein run`, `dev`, `go`, `open` and
+  `measure`, where they printed CoreDevice's own report. `vein run phone` also says where the built app is when putting it
+  on the phone failed, and builds nothing for a phone that has not let this Mac in.
+- `vein check` takes a package by its name or folder, as `vein test` does: `vein check notes/share`, `vein check
+  pkg/testing`, or every package in a folder. Before, it said there was no such app.
+- `vein measure mac` says that there is no Mac target yet, where it said there was no app called mac.
+
 ## 0.4.2
 
 Softer bars whose edge you can shape, an arrangement grid you want to touch, and nothing that opens over the page ever

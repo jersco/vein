@@ -27,8 +27,9 @@ struct Draw {
     bool hole;         // Takes the color away under it and leaves a hole, for a view of Android's behind.
     bool plain;        // QUADS with nothing to work out in `only`: the program `inside`, not the kind's own.
     uint32_t first, count;
-    uint32_t picture;  // IMAGES: the slot they show
+    uint32_t picture;  // IMAGES: the slot they show, or with `door` which of the frame's doors
     Box only;          // Nothing is painted outside it.
+    bool door = false; // IMAGES: one instance that stands for a door, painted in its place.
 };
 
 /// A frame ready to be painted. The memory is the Painter's and Blood's, good until the next frame.
@@ -55,6 +56,8 @@ struct Gpu {
     /// A new, empty sheet of this many pixels square.
     virtual void sheet(Sheet, int side) = 0;
     virtual void upload(Sheet, int x, int y, const Drawn &) = 0;
+    /// What `View.door` needs, as `ui.engine.Decl.door_calls` gives it. False where this backend paints no doors.
+    virtual bool door(uint32_t, uint64_t, const uint8_t *, size_t) { return false; }
     /// Straight RGBA in sRGB. Null empties the slot.
     virtual void picture(uint32_t slot, const uint8_t *rgba, int w, int h) = 0;
     /// A texture for a camera or a video decoder to fill. 0 when there is none to give.

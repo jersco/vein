@@ -1,0 +1,131 @@
+/// `vein check`: finds mistakes without building anything.
+namespace tool
+
+/// What `vein check` asks Blood about one app, each with the name of the store for it: the app, then its widgets and its
+/// share screen, which are programs of their own.
+pub fn Project.checks(p: Project, a: App) -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = [(a.entry(), "check-${a.name}")]
+    for part in ["widget", "share"] {
+        if p.pack("${a.name}.$part") is .Some(_) { all.push(("${a.name}.$part.bridge", "check-${a.name}.$part")) }
+    }
+    all
+}
+
+/// One thing `vein check` was asked about: the name it is said with, what Blood is asked (as `checks`), the app it belongs
+/// to if any, and whether it is that app as a whole.
+pub struct Meant { title: str, asks: Vec<(str, str)>, app: str = "", whole: bool = false }
+
+fn Project.meant_app(p: Project, a: App) -> Meant { Meant { title: a.title(), asks: p.checks(a), app: a.name.clone(), whole: true } }
+
+/// What somebody means by `name`, as `vein test` reads it: an app, a package by its name or folder, or a folder of
+/// packages. Every app when it is empty.
+pub fn Project.meant_by(p: Project, name: str) -> Vec<Meant> fails { Stop } {
+    if name == "" { return p.apps.map { a => p.meant_app(a) } }
+    for a in p.apps { if a.name == name { return [p.meant_app(a)] } }
+    let packs: Vec<Pack> = if p.pack(name.clone()) is .Some(k) { [k] } else { p.packs.filter { k => k.folder == name || k.folder.starts_with("$name/") } }
+    let found: Vec<Meant> = []
+    // One store for the packages of a folder: one each, at hundreds of MB, would be more than is kept.
+    let shared = packs.len() > 1u64
+    for k in packs {
+        let store: str = if shared { "check-packages" } else { "check-${k.name}" }
+        let owner = ""
+        for a in p.apps { if k.name == a.name || k.name == "${a.name}.widget" || k.name == "${a.name}.share" { owner = a.name.clone() } }
+        if owner == "" { found.push(Meant { title: k.name.clone(), asks: [(k.name.clone(), store)] }); continue }
+        if k.name == owner { for a in p.apps { if a.name == owner { found.push(p.meant_app(a)) } }; continue }
+        // An app's widgets and share screen are checked with it, and by their bridge without it.
+        if !packs.any({ x => x.name == owner }) { found.push(Meant { title: k.name.clone(), asks: [("${k.name}.bridge", store)], app: owner }) }
+    }
+    if found.len() > 0 { return found }
+    let apps: Vec<str> = p.apps.map { a => a.name.clone() }
+    let others: Vec<str> = []
+    for k in p.packs {
+        if (p.own() || !k.folder.starts_with(p.pkg.clone())) && k.url == "" && k.source == "" && !has(apps, k.name) { others.push(k.name.clone()) }
+    }
+    let all = apps.clone()
+    for x in others { all.push(x.clone()) }
+    let listed = ""
+    for i in 0..others.len() { if i < 12u64 { listed.push("${if i == 0u64 { "" } else { ", " }}${others[i]}") } }
+    let more = if others.len() > 12u64 { " and ${others.len() - 12u64} more" } else { "" }
+    let packages = if others.len() == 0u64 { "" } else { "\nPackages, by name or folder: $listed$more." }
+    fail Stop { words: "There is no app or package \"$name\" here.${meant(name, all)}\nApps: ${std.text.join(apps, ", ")}.$packages" }
+}
+
+/// Checks what `name` means (`meant_by`), and says what is wrong. False when something is.
+pub fn Project.check(p: Project, name: str) -> bool needs { Mac } fails { Stop } {
+    // Tab completion leaves the slash on a folder.
+    let name: str = if name.ends_with("/") { name[0..name.len() - 1].clone() } else { name.clone() }
+    let meant_all = p.meant_by(name.clone())?
+    let fine = true
+    // In a queue BLOOD_THREADS says how many threads this check has, and compilers at once would each take that many.
+    let at_once = std.sys.Env.var("BLOOD_THREADS") is .None
+    for a in p.apps { if meant_all.any({ m => m.app == a.name }) { p.make_room(a)? } }
+    // The stores this run asks, which tidying them leaves.
+    let asked: Vec<str> = []
+    // Checking an app passes over what it does not call. This does not.
+    if name == "" {
+        let r = p.ask_kept(["check"], "check")
+        asked.push("check")
+        if !r.ok { fine = false; p.say_wrong("Everything, called or not", r.words()) }
+    }
+    for m in meant_all {
+        for (_, store) in m.asks { asked.push(store.clone()) }
+        let answered = p.answers(m.asks, at_once)
+        for i in 0..answered.len() {
+            let r = answered[i]
+            if !r.ok { fine = false; p.say_wrong(m.title.clone(), r.words()) } else if i == 0u64 { say("${green("✓")} ${m.title}") }
+        }
+        // The stores of an app go together: a new answer about the app, a new one about each.
+        if !exists(p.path(".vein/db/${m.asks[0].1}")) { for (_, store) in m.asks { remove(p.path(".vein/db/$store")) } }
+    }
+    // The apps checked as a whole: their words, settings and keys too.
+    let whole: Vec<str> = []
+    for m in meant_all { if m.whole { whole.push(m.app.clone()) } }
+    if name == "" { if !p.check_words("")? { fine = false } } else { for a in whole { if !p.check_words(a.clone())? { fine = false } } }
+    // What the plugins declare against their Swift, Kotlin and JavaScript, and against what tests name.
+    let wrong: Vec<str> = []
+    for a in p.apps {
+        if !fine || !has(whole, a.name) { continue }
+        p.check_settings(a)?
+        let t = p.declared(a)?
+        p.write_typed(a, t)?
+        for w in p.unanswered(a, t, ["swift", "kotlin", "js"])? { if !has(wrong, w) { wrong.push(w.clone()) } }
+        let folders: Vec<str> = [a.folder.clone()]
+        if p.share_screen(a) is .Some(s) { folders.push(s.folder.clone()) }
+        for d in t.plugins { folders.push(d.folder.clone()) }
+        for w in p.wrong_fakes(a, t, folders)? { if !has(wrong, w) { wrong.push(w.clone()) } }
+    }
+    for w in wrong { say("${red("✗")} $w") }
+    // Shortcuts that cannot work. The app runs all the same, so this does not fail the check.
+    let keys: Vec<str> = []
+    for a in p.apps {
+        if !has(whole, a.name) { continue }
+        for w in p.key_warnings(a)? { if !has(keys, w) { keys.push(w.clone()) } }
+    }
+    for w in keys { say(yellow(w)) }
+    // Last, when the stores of this check have just been asked.
+    p.tidy_stores(asked, MOST_ASKING_KB)
+    fine && wrong.len() == 0
+}
+
+/// Blood's answers about `asks` (what, and the store for it), in their order. `at_once`: all worked out at the same
+/// time, each in a process of its own, and only the first, the app's, is timed to say whether its store has become slow.
+pub fn Project.answers(p: Project, asks: [(str, str)], at_once: bool) -> Vec<Ran> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
+    if !at_once || asks.len() == 1u64 {
+        let all: Vec<Ran> = []
+        for (what, store) in asks { all.push(p.ask_kept(["check", what.clone()], store)) }
+        return all
+    }
+    let (what, store) = asks[asks.len() - 1]
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: true }
+    try {
+        let job = std.sys.spawn_io(command([p.blood(), "check", what.clone(), "--db", ".vein/db/$store"], p.root, p.env(false)), how)?
+        let all = p.answers(asks[0..asks.len() - 1], true)
+        all.push(ran(std.sys.IoChild.close(move job)?))
+        all
+    } catch { std.sys.IoError { kind, .. } => [Ran { ok: false, out: "", err: kind.message() }] }
+}
+
+fn Project.say_wrong(p: Project, who: str, words: str) needs { std.sys.Stdio } {
+    say("${red("✗")} $who\n${p.short(words)}")
+    say_moved(words)
+}

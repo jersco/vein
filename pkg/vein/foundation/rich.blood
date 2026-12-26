@@ -22,3 +22,92 @@ pub fn rich<Msg>(mut v: ui.View<Msg>, e: Env, key: str, runs: Vec<Run>, size: f3
     let lines = wrap_bits(mut v, bits, width)
     wrap_draw(mut v, e, key, lines, bits, wrap_line_height(pt), gap, all, { _ => .None }, [], .None, .Start, false)
 }
+
+/// `runs` on one line, cut with "…" where they are longer than `width`: a name in a row of a list.
+///
+/// ```blood
+/// vein.rich_line(mut v, e, "name", [vein.Run { words: food.name, color: e.color(.Primary) }], 17.0, v.room().w)
+/// ```
+pub fn rich_line<Msg>(mut v: ui.View<Msg>, e: Env, key: str, runs: Vec<Run>, size: f32, width: f32) {
+    let pt = e.pt(size)
+    let all: f32 = 0.0
+    for r in runs { all += v.measure_text(r.words, e.run_font(pt, r.face)) }
+    if all <= width {
+        rich(mut v, e, key, runs, size, width + SLACK, 0.0)
+        return
+    }
+    let shown: Vec<Run> = []
+    let used: f32 = 0.0
+    for r in runs {
+        let font = e.run_font(pt, r.face)
+        let tail = v.measure_text("…", font)
+        let words = ""
+        let whole = true
+        for c in r.words.chars() {
+            let next = words.clone()
+            next.push_char(c)
+            if used + v.measure_text(next, font) + tail > width { whole = false; break }
+            words = next
+        }
+        used += v.measure_text(words, font)
+        if !whole {
+            shown.push(Run { words: "${words.trim()}…", ..r.clone() })
+            break
+        }
+        shown.push(r.clone())
+    }
+    rich(mut v, e, key, shown, size, width + SLACK, 0.0)
+}
+
+/// Words measured one by one come out a little wider or narrower than the line they make.
+const SLACK: f32 = 8.0
+
+priv const ACCENTED: str = "àáâãäåçèéêëìíîïñòóôõöøùúûüýÿ"
+priv const UNACCENTED: str = "aaaaaaceeeeiiiinoooooouuuuyy"
+
+/// The letters as they are compared when looked for: small and without accents, one for each.
+priv fn sought(words: str) -> Vec<std.text.Char> {
+    let marked: Vec<std.text.Char> = []
+    for c in ACCENTED.chars() { marked.push(c) }
+    let bare: Vec<std.text.Char> = []
+    for c in UNACCENTED.chars() { bare.push(c) }
+    let out: Vec<std.text.Char> = []
+    for c in words.chars() {
+        let low = std.text.lower_char(c)
+        for i in 0..marked.len() { if marked[i] == low { low = bare[i]; break } }
+        out.push(low)
+    }
+    out
+}
+
+/// The run in the parts to draw it with `typed` standing out: cut around the first place `typed` stands in its words,
+/// that part in `color`; the run as it is where it does not. Neither capitals nor accents count: "creme" stands in
+/// "Crème brûlée".
+///
+/// ```blood
+/// let name = vein.Run { words: food.name, color: e.color(.Primary), face: ui.FACE_SEMIBOLD }
+/// vein.rich_line(mut v, e, "name", name.marking(query, e.color(.Tint)), 17.0, v.room().w)
+/// ```
+pub fn Run.marking(r: Run, typed: str, color: ui.Color) -> Vec<Run> {
+    let in_name = sought(r.words)
+    let part = sought(typed.trim())
+    let (n, m) = (in_name.len(), part.len())
+    if m == 0 || m > n { return [r.clone()] }
+    for at in 0..n - m + 1 {
+        let same = true
+        for k in 0..m { if in_name[at + k] != part[k] { same = false; break } }
+        if !same { continue }
+        let (before, part, after) = ("", "", "")
+        let i: u64 = 0
+        for c in r.words.chars() {
+            if i < at { before.push_char(c) } else if i < at + m { part.push_char(c) } else { after.push_char(c) }
+            i += 1
+        }
+        let out: Vec<Run> = []
+        if before != "" { out.push(Run { words: before, ..r.clone() }) }
+        out.push(Run { words: part, color, ..r.clone() })
+        if after != "" { out.push(Run { words: after, ..r.clone() }) }
+        return out
+    }
+    [r.clone()]
+}

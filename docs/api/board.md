@@ -4,9 +4,28 @@
 
 What `board` offers, added with `vein add board`. [Components](../components.md) shows how it is used.
 
-- [Cards a person rearranges](#cards-a-person-rearranges): `Column`, `Board`, `Tap`, `Board.follow`, `Spec`, `columns`, `Card`, `Grid`, `Part`, `Event`, `CardAt`, `grid`, `grid_look`
+- [Cards a person rearranges](#cards-a-person-rearranges): `grid`, `Column`, `Board`, `Tap`, `Board.follow`, `Spec`, `columns`, `Card`, `Grid`, `Part`, `Event`, `CardAt`, `Held`, `held`, `grid`, `grid_look`, `Columns`, `Row`, `Layout`
 
 ## Cards a person rearranges
+
+### board.grid
+
+All that `board.grid` does, with nothing drawn: your body is asked for every `board.Part`, `.Card` and the others, and
+draws each or leaves it empty. Lifting, carrying, scrolling at the edges, dropping, leaving, the keys and VoiceOver
+come with it, as do `Grid.layout` and `theme.feel`. `Grid.own` says nothing here.
+
+The keys have no picture until you draw one: the box of `.Remove` and `.Resize` is pressed and pulled all the same.
+
+```blood
+board.bare.grid(mut v, e, "home", board.Grid { cards: s.cards(), arranging: s.arranging, bare: true }, { x => .Cards(x) }) { mut v, at =>
+    if at.part == .Card { vein.text(mut v, e, "name", s.name(at.id), .Body, .Primary) }
+    if at.part == .Remove { vein.text(mut v, e, "gone", "x", .Body, .Primary) }
+}
+```
+
+```blood
+pub fn grid<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, move grid: board.Grid, send: |board.Event| -> Msg, body: |mut ui.View<Msg>, board.CardAt| -> ())
+```
 
 ### Column
 
@@ -95,9 +114,13 @@ pub struct Card {
     /// While the page is arranged, the card has a handle on its corner: tapped or pulled, it asks for its other size.
     /// Such a card is then at least 76 points tall, so that its key and its handle each have a finger's room.
     pub resizes: bool = false
-    /// Whether the other size is a larger one, which says which way the corner is pulled. Left out, a half card grows
-    /// and a wide one shrinks.
+    /// Whether the other size is a larger one, which says which way the corner is pulled. Left out, a card of one column
+    /// grows and a wider one shrinks.
     pub grows: Option<bool> = .None
+    /// Columns it takes. A `wide` card takes at least two. No card is wider than the grid.
+    pub across: u64 = 1
+    /// Rows it takes: see `Layout.row` for how tall that is.
+    pub down: u64 = 1
 }
 ```
 
@@ -109,13 +132,16 @@ pub struct Grid {
     /// Every card stands free on the page with a key that takes it away, and what is on the cards takes no touch.
     pub arranging: bool = false
     /// Your body draws the whole card, its ground and its padding, `at.w` wide and as tall as it likes. Round it as
-    /// `theme.shape.card` does: the shadow and the edge of a lifted card follow that. For photos and coloured cards.
+    /// `theme.shape.card` does: the shadow and the edge of a lifted card follow that. For photos, coloured cards and
+    /// icons.
     pub bare: bool = false
     /// Where cards that are taken away go to and come back from, such as a row of those that are off: that box's
-    /// `View.scope_id`. Left out, a card fades where it stood.
+    /// `View.scope_id`. Left out, or while that box is not there, a card shrinks and fades where it stands.
     pub tray: ui.Id = ui.Id.none()
     /// The parts your body draws in Vein's place. It is then asked for them too, with `at.part` saying which.
     pub own: Vec<board.Part> = []
+    /// Columns, rows and gaps. Left out, halves and wide cards.
+    pub layout: board.Layout = board.Layout {}
 }
 ```
 
@@ -134,9 +160,9 @@ pub enum Part {
     Over
     /// The place the card in the hand would land in, at that place's size.
     Place
-    /// The key that takes a card away, in a box of 44 points at its top right corner.
+    /// The key that takes a card away, in a box of 44 points at its top corner, where its words end.
     Remove
-    /// The handle that resizes a card, in a box of 44 points at its bottom right corner.
+    /// The handle that resizes a card, in a box of 44 points at its bottom corner there.
     Resize
 }
 ```
@@ -149,18 +175,22 @@ What the person did. Places are places in `Grid.cards`.
 pub enum Event {
     /// `vein.move_item(mut s.cards, from, to)`. `from` and `to` are the same when a card was touched and left.
     Move(u64, u64)
+    /// The key that takes a card away was tapped and the card has shrunk out of sight: take it out of `cards`. One that
+    /// you keep comes back. The tap itself is first told as a `Move` of the card onto itself. With nothing to see going,
+    /// as with Reduce Motion, this comes with the tap.
     Remove(u64)
-    /// The handle of a card that `resizes` was tapped, or pulled and let go. Give the card its other size: `wide`, or
-    /// what is on it. It grows or shrinks on a spring while the others make room.
+    /// The handle of a card that `resizes` was tapped, or pulled and let go. Give the card its other size: `wide`,
+    /// `across` and `down`, or what is on it. It grows or shrinks on a spring while the others make room.
     Resize(u64)
 }
 ```
 
 ### CardAt
 
-The card being drawn, and how it is. For `.Card`, `w` is the width inside its padding, or the whole card's in a
-`bare` grid; for the other parts `w` and `h` are the size of the part's box. While its handle is pulled far enough
-that letting go would resize it, `w` and `wide` already say what it would be.
+The card being drawn, and how it is, with the names of `vein.bare.State`: what is so is a `bool`, what moves is a
+`ui.Slide`. For `.Card`, `w` is the width inside its padding, or the whole card's in a `bare` grid; for the other
+parts `w` and `h` are the size of the part's box. While its handle is pulled far enough that letting go would resize
+it, `w` and `wide` already say what it would be.
 
 A finger that carries a card costs no `draw`, so what moves all the time comes as a number for `View.follow`.
 
@@ -168,6 +198,7 @@ A finger that carries a card costs no `draw`, so what moves all the time comes a
 pub struct CardAt {
     pub id: u64
     pub w: f32
+    /// It takes more than one column.
     pub wide: bool
     /// It is in the hand.
     pub lifted: bool
@@ -189,15 +220,49 @@ pub struct CardAt {
     /// Where on the card the finger took hold, from 0 to 1.
     pub grab_x: f32
     pub grab_y: f32
+    /// A finger or a key holds the arranged card.
+    pub pressed: bool
+    /// The keyboard is on the arranged card.
+    pub focused: bool
+    /// From `vein.Env`.
+    pub disabled: bool
+    /// Above 0 while it passes over other cards on its way to its new place.
+    pub passing: ui.Slide
+    /// From 0 to 1 as it goes away, after its key.
+    pub leaving: ui.Slide
+    /// The grid runs right to left: the key is at the card's left and the handle at its bottom left.
+    pub mirrored: bool
     /// What Vein's own parts need besides.
     shine: Shine
 }
 ```
 
+### Held
+
+The card in the hand of a grid: its place in `Grid.cards`, and the place it would go to if let go now.
+
+```blood
+pub struct Held { pub from: u64, pub to: u64 }
+```
+
+### board.held
+
+The card that is in the hand of the grid declared with `key` in this box, for what your app shows meanwhile, such as
+a place to drop it on. `.None` while there is none.
+
+```blood
+if board.held(mut v, "home") is .Some(up) { vein.text(mut v, e, "moving", names[up.from].clone(), .Footnote, .Secondary) }
+board.grid(mut v, e, "home", board.Grid { cards }, send) { mut v, at => body(mut v, at) }
+```
+
+```blood
+pub fn held<Msg>(mut v: ui.View<Msg>, key: str) -> Option<board.Held>
+```
+
 ### board.grid
 
 Cards in columns that a person can put in their own order, resize and take away. Heights come from what is on the
-cards. Holding a card lifts it, also when not `arranging`. On a card with a `context_menu` of its own the hold shows
+cards, or from `layout.row`. Holding a card lifts it, also when not `arranging`. On a card with a `context_menu` of its own the hold shows
 the menu, and a finger that goes on lifts the card. Your app keeps the order, `grid.cards`, and whether it is being
 arranged. A card that comes or goes while the grid is on screen comes from `grid.tray` or goes there. With the
 keyboard on a card, Option and an arrow move it.
@@ -230,4 +295,59 @@ board.grid(mut v, e, "home", board.Grid { cards: s.cards(), own: [.Place] }, { x
 
 ```blood
 pub fn grid_look<Msg>(mut v: ui.View<Msg>, e: vein.Env, at: board.CardAt)
+```
+
+### Columns
+
+How many columns a grid has.
+
+```blood
+pub enum Columns {
+    /// As many of `theme.size.card_min` points as fit, and at least two.
+    Auto
+    Count(u64)
+    /// As many as fit that are at least this many points wide, and at least one.
+    Least(f32)
+}
+```
+
+### Row
+
+How tall a row is.
+
+```blood
+pub enum Row {
+    /// As tall as the tallest of the cards in it. A card of two rows is as tall as both with the gap between them, and
+    /// makes them taller only when what is on it needs that.
+    Content
+    /// This many points.
+    Fixed(f32)
+    /// As tall as a column is wide.
+    Square
+}
+```
+
+### Layout
+
+How a grid lays its cards out. Left out, it is Vein's page of cards: halves and wide ones.
+
+```blood
+board.Layout { columns: .Count(4), row: .Square }
+```
+
+A card takes `Card.across` columns and `Card.down` rows. One wider than the grid is as wide as the grid. They are
+placed in the order of `cards`, which is also the order of VoiceOver, of the keys and of `Move`.
+
+```blood
+pub struct Layout {
+    pub columns: board.Columns = .Auto
+    /// Points between cards, across and down. `.None` is `theme.size.card_gap`.
+    pub gap: Option<f32> = .None
+    pub row: board.Row = .Content
+    /// A card with nothing beside it to the end of its row takes that room too, except while the page is arranged.
+    pub stretch: bool = true
+    /// A small card later in the order fills a hole that an earlier, wider one left. Off, no card stands before the one
+    /// that comes before it.
+    pub fill: bool = true
+}
 ```

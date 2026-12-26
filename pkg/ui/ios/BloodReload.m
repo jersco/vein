@@ -104,8 +104,13 @@ static BOOL take(FILE *in, NSString *path, size_t size) {
     return out && fclose(out) == 0 && size == 0;
 }
 
-// The answer of `vein do`'s request, or the box of a picture the app wants taken. On the main thread.
+// The answer of `vein do`'s request, the box of a picture the app wants taken, or words about a mistake of the app's to
+// put on the screen. On the main thread.
 - (void)driven:(NSNotification *)note {
+    if ([note.userInfo[@"name"] isEqualToString:@"@drive.note"]) {
+        [self note:[[NSString alloc] initWithData:note.userInfo[@"args"] encoding:NSUTF8StringEncoding]];
+        return;
+    }
     NSNumber *number = note.userInfo[@"id"];
     void (^answer)(NSString *) = _waiting[number];
     NSData *args = note.userInfo[@"args"];

@@ -23,7 +23,7 @@ sha256_stdin() {
     printf '%s' "${1:-}"
 }
 
-msl() { cat ui_types.metal.inc turn.metal.inc shaders.metal.inc; }
+msl() { cat ui_types.metal.inc turn.metal.inc shaders.metal.inc soften.metal.inc; }
 manifest() {
     source_hash=$(msl | sha256_stdin) || return 1
     lib_hash=$(sha256_stdin < "$1") || return 1

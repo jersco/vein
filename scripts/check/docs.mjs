@@ -33,6 +33,8 @@ for (const [space, dir] of packages) {
   for (const file of under(dir, '.blood')) {
     if (file.endsWith('_tests.blood')) continue
     const code = read(file)
+    // A namespace within one, such as `vein.bare`, is a name of it.
+    for (const m of code.matchAll(new RegExp(`^namespace ${space}\\.(\\w+)`, 'gm'))) names.add(m[1])
     for (const m of code.matchAll(/^pub (?:fn|struct|enum|const|type|trait|let|interface|class) ([A-Za-z_]\w*)/gm)) names.add(m[1])
     for (const m of code.matchAll(/^pub fn ([a-z_]\w*)/gm)) functions.push([space, m[1], relative(root, file)])
     for (const o of offered(file)) if (o.kind === 'fn' && !o.name.includes('.') && !o.comment && !['heard', 'said'].includes(o.name)) bare.push(`${space}.${o.name} has no comment`)

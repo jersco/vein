@@ -28,22 +28,27 @@ test "where no clang can build for the web, Zig compiles and links it, until one
         assert tool.run(["cat", "$home/.toolchain/web/link"]).out.contains("\"/a/zig\" wasm-ld")
         assert try { tool.set_web_tools(home, .Theirs)?; true } catch { tool.Stop { .. } => false }
         assert !tool.exists("$home/.toolchain/web/clang")
-        tool.remove(home)
+        // A project may be moved: what Blood calls finds the linker beside itself.
+        let moved = "$home moved"
+        let _ = tool.run(["sh", "-c", "printf '#!/bin/sh\\necho linked \"$$@\"\\n' >'$home/.toolchain/web/link' && mv '$home' '$moved'"])
+        assert tool.run(["$moved/.toolchain/web/bin/wasm-ld", "a.o"]).out.trim() == "linked --allow-undefined a.o"
+        tool.remove(moved)
     }
 }
 
 test "stores an older Blood left are offered once, and a copy of the project gets the ones of today" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live } {
         let root = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/vein-stores-${std.sys.Process.pid()}"
-        let _ = tool.run(["sh", "-c", "mkdir -p '$root/.blood/store-main' '$root/.vein/db/web' && head -c 3000000 /dev/urandom > '$root/.blood/store-main/a' && echo x > '$root/.vein/db/web/b'"])
-        assert tool.old_store(root.clone()) >= 2u64
+        let _ = tool.run(["sh", "-c", "mkdir -p '$root/.blood/store-main' '$root/.vein/live/notes/.blood' '$root/.vein/db/web' && head -c 3000000 /dev/urandom > '$root/.vein/live/notes/.blood/a' && head -c 3000000 /dev/urandom > '$root/.blood/store-main/a' && echo x > '$root/.vein/db/web/b'"])
+        // The project's and `vein dev`'s copy's, 3 MB each.
+        assert tool.old_store(root.clone()) >= 6u64
         assert try {
             tool.seed_stores(root.clone(), "$root/copy")?
             assert tool.exists("$root/copy/.vein/db/web/b") && !tool.exists("$root/copy/.blood")
-            tool.clear_old_store(root.clone())?
+            tool.clear_old_store(root.clone())
             true
         } catch { tool.Stop { .. } => false }
-        assert !tool.exists("$root/.blood") && tool.old_store(root.clone()) == 0u64
+        assert !tool.exists("$root/.blood") && !tool.exists("$root/.vein/live/notes/.blood") && tool.old_store(root.clone()) == 0u64
         tool.remove(root)
     }
 }

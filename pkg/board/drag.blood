@@ -1,0 +1,88 @@
+/// The card in the hand of a `grid`: picked up, carried and let go. The painter follows the finger.
+namespace board
+
+/// What the grid tells each card about the drag.
+@derive(Copy)
+struct Drag {
+    held: ui.Slide
+    at: ui.Slide
+    hx: ui.Slide
+    hy: ui.Slide
+    /// What `hx` and `hy` would have been had the card been at its place when it was lifted.
+    ox: ui.Slide
+    oy: ui.Slide
+    /// Where on the card the finger took hold, from 0 to 1 across and down.
+    gx: ui.Slide
+    gy: ui.Slide
+    sy: ui.Slide
+    top: ui.Slide
+    /// How far the screen changing size has put the card from where `hx` and `hy` have it.
+    turn_x: ui.Slide
+    turn_y: ui.Slide
+    /// How far the page has scrolled, and how far while this card has been held.
+    scrolled: f32
+    carried: f32
+    /// How far the finger may move before another place is nearer.
+    room: f32
+    /// What of the screen a held card moves in without the page scrolling, but for a band at its head and foot.
+    page: ui.Rect
+}
+
+/// The finger has card `i`, which is at (`x`, `y`) on its way to `spot` or resting there, and takes `own` of the grid's
+/// width.
+fn pick_up<Msg>(mut v: ui.View<Msg>, e: vein.Env, drag: Drag, i: u64, ev: ui.PanEvent, own: f32, spot: Spot, x: ui.Slide, y: ui.Slide) {
+    // A card that stood stretched keeps the finger on itself as it takes its own width.
+    let now = v.slide_now(x).x
+    let held_x = if own < spot.w && ev.rect.w > 0.0 { now + (ev.x - ev.dx - ev.rect.x) * (1.0 - own / spot.w) } else { now }
+    v.slide_set(drag.held, i.to_f32())
+    v.slide_set(drag.at, i.to_f32())
+    v.slide_hold(drag.hx, held_x, 0.0)
+    v.slide_hold(drag.hy, v.slide_now(y).x, 0.0)
+    // Places are counted from the card's own, so that one caught on its way there counts as far off it as it is.
+    v.slide_set(drag.ox, held_x - (now - spot.x))
+    v.slide_set(drag.oy, spot.y)
+    v.slide_set(drag.sy, ev.y)
+    v.slide_set(drag.top, drag.scrolled)
+    v.slide_set(drag.turn_x, 0.0)
+    v.slide_set(drag.turn_y, 0.0)
+    if ev.rect.w > 0.0 && ev.rect.h > 0.0 {
+        v.slide_set(drag.gx, ui.clamp01((ev.x - ev.dx - ev.rect.x) / ev.rect.w))
+        v.slide_set(drag.gy, ui.clamp01((ev.y - ev.dy - ev.rect.y) / ev.rect.h))
+    }
+    if e.theme.feel.haptics { v.feel(.Knock) }
+    v.keep_drawing()
+}
+
+/// The finger moved: nothing more to say until another place is nearer, or it reaches an edge.
+fn go_along<Msg>(mut v: ui.View<Msg>, drag: Drag, ev: ui.PanEvent) {
+    v.slide_set(drag.sy, ev.y)
+    let s = drag.room
+    // Not where the page would scroll: there every move changes how fast.
+    if s > 0.5 && vein.edge_speed(ev.y - s, drag.page) == 0.0 && vein.edge_speed(ev.y + s, drag.page) == 0.0 { v.quiet_within(ui.Rect { x: ev.x - s, y: ev.y - s, w: s * 2.0, h: s * 2.0 }) }
+}
+
+/// How far past the edge of the page a thrown card may lean before it comes back.
+priv const OVER: f32 = 20.0
+
+/// The finger let card go. It flies to `spot`, its place `to`, from where it was, as fast as the hand was but not off
+/// the page, whose sides are at `left` and `right` of the grid.
+fn let_go<Msg>(mut v: ui.View<Msg>, e: vein.Env, drag: Drag, ev: ui.PanEvent, to: u64, spot: Spot, x: ui.Slide, y: ui.Slide, left: f32, right: f32) {
+    v.slide_set(drag.held, -1.0)
+    let thrown = ev.kind is .End
+    let (fx, fy) = (v.slide_now(drag.hx).x + v.slide_now(drag.turn_x).x, v.slide_now(drag.hy).x + drag.carried + v.slide_now(drag.turn_y).x)
+    let vx: f32 = if thrown { flung(ev.vx) } else { 0.0 }
+    let vy: f32 = if thrown { flung(ev.vy) } else { 0.0 }
+    let home = dropping(e)
+    vx = within(home.enter, fx, vx, spot.x, left - OVER, right - spot.w + OVER)
+    // Where the screen's head and foot are, counted as the card's place is.
+    let off = ev.y - v.slide_now(drag.gy).x * spot.h - fy
+    let head = std.num.max<f32>(drag.page.y, e.look.safe.top) - off
+    vy = within(home.enter, fy, vy, spot.y, head - OVER, drag.page.y + drag.page.h - off - spot.h + OVER)
+    v.slide_hold(x, fx, vx)
+    v.slide_hold(y, fy, vy)
+    v.slide_to(x, spot.x, home)
+    v.slide_to(y, spot.y, home)
+    if thrown { land_in(mut v, to, std.num.max<f32>(arrival(home.enter, fx, vx, spot.x), arrival(home.enter, fy, vy, spot.y))) }
+    v.keep_drawing()
+}
+

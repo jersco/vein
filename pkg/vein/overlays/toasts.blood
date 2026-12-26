@@ -97,17 +97,18 @@ pub fn toast<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, ke
     let e = around.tuned(.Toast)
     let ToastSpec { role, action, seconds } = spec ?? ToastSpec<Msg> {}
     let held = action is .Some(_) && e.look.screen_reader
-    let at = v.slide(key, 0.0)
     // Someone using a screen reader puts away a toast with an action themselves: it does not leave under them.
     let waits: f32 = if held { 0.0 } else if seconds > 0.0 { seconds } else if action is .Some(_) { 8.0 } else { 0.0 }
-    if toast_due(mut v, key, open && !at.held, words, waits) { v.answer(closed.clone()) }
-    if !open && !(at.x > 0.004) && !at.held { v.slide_to(at, 0.0, e.theme.motion.toast); let _ = move closed; return }
+    // Whether a finger has it, which stops its time.
+    let taken = v.slide("$key.taken", 0.0)
     // Over the window, so that it rises from the foot of the screen wherever the app calls it. It takes no touches but its
     // own, and no screen reader is kept in it.
-    let _ = v.present(key, ui.Layer { open: true, holds: .Nothing, kept: true }) { mut v, move _at =>
-        snackbar(mut v, e, key, open, at, words, symbol, role, action, held, closed.clone())
+    let how = vein.bare.LayerSpec { stands: .Foot, holds: .Nothing, motion: e.theme.motion.toast }
+    vein.bare.layer(mut v, e, key, open, .Some(closed.clone()), how) { mut v, move o =>
+        v.slide_note(taken, if o.lifted { 1.0 } else { 0.0 })
+        snackbar(mut v, e, key, o, words, symbol, role, action, held, closed.clone())
     }
-    let _ = move closed
+    if toast_due(mut v, key, open && !(v.slide_now(taken).x > 0.5), words, waits) { v.answer(closed) }
 }
 
 /// Whether the toast's time has just run out: true in one draw only, for words that have been up `seconds`.
@@ -124,7 +125,7 @@ priv fn toast_due<Msg>(mut v: ui.View<Msg>, key: str, showing: bool, words: str,
 }
 
 /// The toast itself, across the screen.
-priv fn snackbar<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, open: bool, at: ui.Slide, words: str, symbol: str, role: ToastRole, action: Option<ToastAction<Msg>>, held: bool, move closed: Msg) {
+priv fn snackbar<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, o: vein.bare.Layer, words: str, symbol: str, role: ToastRole, action: Option<ToastAction<Msg>>, held: bool, move closed: Msg) {
     let c = e.theme.colors
     let symbol = if symbol != "" { symbol } else if role is .Warning { "exclamationmark.triangle" } else if role is .Destructive { "exclamationmark.circle" } else { "" }
     let font = e.font(.Subheadline)
@@ -145,24 +146,10 @@ priv fn snackbar<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key
     let under = e.look.safe.bottom + 12.0
     let layer = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()), transition: .Snap, snap_children: true, pad: ui.Insets.zero() })
     v.col(key, ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: margin + e.look.safe.left, top: 0.0, right: margin + e.look.safe.right, bottom: under }, style: layer }) { mut v =>
-        // A screen reader has no push down to put it away with. Taken before the row's gesture keeps `closed`.
-        let dismiss: Option<Msg> = .None
-        if held && open { dismiss = .Some(closed.clone()) }
         v.row("line", ui.Box { h: .Fixed(tall), justify: .Center }) { mut v =>
-            v.shift(0.0, (1.0 - at.x) * (tall + under))
-            if v.pan(.Vertical) is .Some(ev) {
-                let x = at.x - ev.my / (tall * 2.0)
-                if x > 1.0 { x = 1.0 + (x - 1.0) * 0.5 }
-                v.slide_hold(at, x, 0.0 - ev.vy / (tall * 2.0))
-                if ev.kind is .End | .Cancel {
-                    let away = x < 0.8 || ev.vy > 200.0
-                    v.slide_to(at, if away { 0.0 } else { 1.0 }, e.theme.motion.toast)
-                    if away { v.answer(move closed) } else { let _ = move closed }
-                } else { let _ = move closed }
-            } else {
-                let _ = move closed
-                if !at.held { v.slide_to(at, if open { 1.0 } else { 0.0 }, e.theme.motion.toast) }
-            }
+            v.follow(o.at, [ui.Stop { at: 0.0, y: tall + under }, ui.Stop { at: 1.0 }])
+            // A push down takes it away, and one that is not far enough lets it come back.
+            o.pull(mut v, 2.0 * tall, 0.8)
             let ink = e.picked(c.on_toast, e.color(.Primary))
             let r = e.theme.shape.toast
             let pane = ui.Style { overlay: true, blocks_input: true, ..e.pane(.Panel, r) }
@@ -171,32 +158,32 @@ priv fn snackbar<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key
             let st = v.style(base)
             let mark = if role is .Warning { e.color(.Orange) } else if role is .Destructive { e.color(.Red) } else { e.picked(c.toast_mark, e.picked(c.on_toast, e.color(.Secondary))) }
             let kind = if role is .Warning { e.say("warning") } else if role is .Destructive { e.say("error") } else { "" }
-            // Nothing else tells whoever cannot see it that it came up.
-            if open { v.announce(if kind == "" { words.clone() } else { "$words, $kind" }, role is .Destructive) }
             let shape = ui.Box { w: .Fixed(wide), h: .Fixed(tall), align: .Center, gap: e.space(.Item), pad: ui.Insets.xy(e.theme.space.group, 0.0), style: st }
-            let skin = e.told(painter, .Toast, base, Doing { on: ui.clamp01(at.x) })
+            let skin = e.told(painter, .Toast, base, Doing { on: ui.clamp01(o.at.x) })
             if stacked {
                 v.col("panel", ui.Box { align: .End, gap: 0.0, ..shape }) { mut v =>
                     v.painted(skin)
-                    v.row("said", ui.Box { h: .Fixed(said), align: .Center, gap: e.space(.Item) }) { mut v => toast_words(mut v, e, words, symbol, mark, font, ink, kind) }
+                    v.row("said", ui.Box { h: .Fixed(said), align: .Center, gap: e.space(.Item) }) { mut v => toast_words(mut v, e, o, words, symbol, mark, font, ink, kind, role is .Destructive) }
                     if action is .Some(a) { button(mut v, e, "action", a.words, a.msg.clone(), ButtonSpec { style: .Plain }) }
                 }
             } else {
                 v.row("panel", shape) { mut v =>
                     v.painted(skin)
-                    toast_words(mut v, e, words, symbol, mark, font, ink, kind)
+                    toast_words(mut v, e, o, words, symbol, mark, font, ink, kind, role is .Destructive)
                     if action is .Some(a) { button(mut v, e, "action", a.words, a.msg.clone(), ButtonSpec { style: .Plain }) }
                 }
             }
         }
-        // After the row: before it, its point would lie under the toast, which counts as covered.
-        if dismiss is .Some(msg) { v.way_out(.Dismiss); v.spoken_action(e.say("Dismiss"), move msg) }
+        // A screen reader has no push down. After the row: before it, its point would lie under the toast, which counts
+        // as covered.
+        if held { v.way_out(.Dismiss); v.spoken_action(e.say("Dismiss"), move closed) }
     }
 }
 
 /// A toast's sign and words.
-priv fn toast_words<Msg>(mut v: ui.View<Msg>, e: Env, words: str, symbol: str, mark: ui.Color, font: ui.Font, ink: ui.Color, kind: str) {
+priv fn toast_words<Msg>(mut v: ui.View<Msg>, e: Env, o: vein.bare.Layer, words: str, symbol: str, mark: ui.Color, font: ui.Font, ink: ui.Color, kind: str, urgent: bool) {
     if symbol != "" { v.system_symbol("icon", symbol, e.pt(20.0), e.pt(18.0), ui.FACE_REGULAR, .Color { color: mark }); v.decorative() }
     v.text_box("words", words, .Fill, .Hug, v.style(ui.Style { font, color: .Some(ink), pad: ui.Insets.zero() }))
-    if kind != "" { v.describe(0u8, kind) }
+    // Nothing else tells whoever cannot see it that it came up.
+    o.tells(mut v, words, kind, urgent)
 }

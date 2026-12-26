@@ -108,6 +108,8 @@ bool     ui_metal_set_external(UiMetal *m, uint32_t slot, uint32_t kind, void *o
 bool     ui_metal_upload_external(UiMetal *m, uint32_t slot, const uint8_t *px, uint64_t len, uint32_t w, uint32_t h, uint64_t row_bytes, uint32_t order);
 bool     ui_metal_clear_external(UiMetal *m, uint32_t slot);
 uint64_t ui_metal_evict_icon(UiMetal *m, const uint8_t *key, uint64_t key_len);
+// What `View.door` asks of the renderer (host/abi.blood `door`): answers how many renderers came before it.
+uint64_t ui_metal_door(UiMetal *m, uint32_t op, uint64_t id, const uint8_t *data, uint64_t len);
 void     ui_metal_set_icon_ready_cb(UiMetal *m, void (*cb)(void *), void *ctx);
 void     ui_metal_watch_frames(UiMetal *m, void (^took)(double), void (^shown)(double));
 void     ui_metal_set_shader_ready_cb(UiMetal *m, void (*cb)(void *), void *ctx);

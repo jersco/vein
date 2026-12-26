@@ -67,12 +67,15 @@ export function pages() {
   const out = new Map()
   const byPart = new Map()
   for (const file of under(join(root, 'pkg/vein'))) {
-    const all = offered(file)
-    if (all.length) byPart.set(spoken(file), [...(byPart.get(spoken(file)) ?? []), ...all])
+    // What is in a namespace of its own, such as `vein.bare`, is called by that, and stands in a part of its own.
+    const space = readFileSync(file, 'utf8').match(/^namespace (\S+)/m)?.[1] ?? 'vein'
+    const all = offered(file).map(o => ({ ...o, space }))
+    const part = space === 'vein' ? spoken(file) : 'Behaviour alone'
+    if (all.length) byPart.set(part, [...(byPart.get(part) ?? []), ...all])
   }
   const parts = [...byPart].sort(([a], [b]) => (a < b ? -1 : 1))
   out.set('components.md', head('Every component', 'What `vein` offers, by part. [Components](../components.md) shows how they are used together.')
-    + '\n' + index(parts) + '\n' + parts.map(([title, all]) => `## ${title}\n\n${all.map(o => entry('vein', o)).join('\n')}`).join('\n'))
+    + '\n' + index(parts) + '\n' + parts.map(([title, all]) => `## ${title}\n\n${all.map(o => entry(o.space, o)).join('\n')}`).join('\n'))
   const plugins = readdirSync(join(root, 'pkg/plugins')).sort().map(m => [m, under(join(root, 'pkg/plugins', m)).flatMap(offered).filter(o => o.name !== 'Call' && o.name !== 'heard')]).filter(([, all]) => all.length)
   out.set('plugins.md', head('Every plugin', 'What each plugin offers. Every one also has `heard`, which turns a reply into its `Event`. [The phone](../device.md) shows how they are used, and [Plugins](../plugins.md) how to write one.')
     + '\n' + index(plugins) + '\n' + plugins.map(([title, all]) => `## ${title}\n\n${all.map(o => entry(title, o)).join('\n')}`).join('\n'))

@@ -1,0 +1,147 @@
+/// A click or a tap on a box that no control is, `View.tap`, and who makes what the engine is told: a finger or a
+/// mouse, which button, with which keys held.
+namespace ui
+
+/// A tap or a click, from `View.tap` and `View.sprites`.
+@derive(Copy)
+pub struct Tap {
+    /// Where, as the `x`, `y` of a pan: `Zoom.point` says where that is on something zoomed. `View.sprites` gives the
+    /// point in its world's own points instead.
+    pub x: f32
+    pub y: f32
+    /// A finger is `.Left`.
+    pub button: ui.Button = .Left
+    /// 1, and 2 for the second of a double tap, which follows the first within 0.35 s and 40 points. The first is told
+    /// at once: it does not wait to see.
+    pub clicks: u32 = 1
+    /// The keys held, where there is a keyboard.
+    pub mods: ui.Mods = ui.Mods {}
+    /// The container, or the world, on screen.
+    pub rect: ui.Rect = ui.Rect.zero()
+    /// The sprite or the walk on top where a world was tapped.
+    pub sprite: Option<u64> = .None
+    pub walk: Option<u64> = .None
+}
+
+/// Which of a mouse's buttons `View.tap` hears. A finger is the left one.
+@derive(Copy)
+pub enum Buttons { Left, All }
+
+/// Gives a tap or a click on the innermost open container: one that was no drag, that no control inside took and that
+/// nothing covers. Call it first inside the container, in every draw, as `View.pan`:
+///
+/// ```blood
+/// if v.tap(.All) is .Some(t) { v.answer(if t.button == .Right { .Send(t.x, t.y) } else { .Pick(t.x, t.y) }) }
+/// ```
+///
+/// With `.All` it also hears a mouse's right and middle button, and over it the right button no longer shows
+/// what a hold shows; everywhere else it does.
+pub fn View.tap<Msg>(mut v: ui.View<Msg>, buttons: ui.Buttons = .Left) -> Option<ui.Tap> {
+    if v.open.len() == 0 { return .None }
+    let node = v.open[v.open.len() - 1]
+    v.tapped(node, buttons)
+}
+
+/// `View.tap` of a finger or the left button, heard also where a control inside the box has the point, and that control
+/// is not pressed by it: for the track of a slider, whose one control is for the keys and a screen reader.
+pub fn View.tap_over<Msg>(mut v: ui.View<Msg>) -> Option<ui.Tap> {
+    if v.open.len() == 0 { return .None }
+    let node = v.open[v.open.len() - 1]
+    v.tapped(node, .Left, true)
+}
+
+/// Listens for taps on the box at `node` and gives the one this draw hears of.
+fn View.tapped<Msg>(mut v: ui.View<Msg>, node: u32, buttons: ui.Buttons, over: bool = false) -> Option<ui.Tap> {
+    hold_memo(mut v)
+    let id = v.decl.id[node.to_u64()]
+    v.pans.push(ui.PanAt { id, node, how: .Any, hears: if over { .Over } else if buttons is .All { .Clicks } else { .Tap } })
+    let .Some(r) = v.pan_request else { return .None }
+    if r.id != id || r.tap is .None { return .None }
+    v.pan_request = .None
+    v.request_consumed = true
+    r.tap
+}
+
+/// Who makes what is told now: `w.eph.by`, as `ui.touch.EV_BY` packs it.
+fn Scene.by_mouse<Msg>(w: ui.Scene<Msg>) -> bool { (w.eph.by & 3u32) == 1u32 }
+fn Scene.by_wheel<Msg>(w: ui.Scene<Msg>) -> bool { (w.eph.by & 3u32) == 2u32 }
+fn Scene.by_button<Msg>(w: ui.Scene<Msg>) -> ui.Button {
+    match (w.eph.by >> 2) & 3u32 { 1u32 => .Right, 2u32 => .Middle, _ => .Left }
+}
+fn Scene.by_mods<Msg>(w: ui.Scene<Msg>) -> ui.Mods { ui.engine.mac_mods((w.eph.by >> 4) & 0xFu32) }
+
+/// A second tap this soon and this near makes a double tap.
+const TWICE: u64 = 350_000_000
+const NEAR: f32 = 40.0
+
+fn taps_again(since_ns: u64, t_ns: u64, dx: f32, dy: f32) -> bool { t_ns < since_ns + TWICE && std.f32.abs(dx) < NEAR && std.f32.abs(dy) < NEAR }
+
+/// The last tap told, for counting those that follow at once.
+@derive(Copy)
+struct Clicked { of: ui.Id = ui.Id.none(), button: ui.Button = .Left, t_ns: u64 = 0, x: f32 = 0.0, y: f32 = 0.0, count: u32 = 0 }
+
+/// Whether a control inside node `i` has the point.
+fn Scene.control_in<Msg>(w: ui.Scene<Msg>, i: u64, x: f32, y: f32) -> bool {
+    let end = w.slab.v.decl.end[i].to_u64()
+    for h in w.slab.out.hits {
+        let j = h.node.to_u64()
+        if j > i && j < end && !(h.kind is .Scroll) && h.at.contains(x, y) && (!w.slab.shown.turned(j) || w.slab.shown.holds(j, x, y)) { return true }
+    }
+    false
+}
+
+/// The listener a tap at `x`, `y` with the button at hand goes to: the innermost, unless something inside it or painted
+/// over it has the point.
+priv fn Scene.tap_target<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> Option<ui.PanAt> {
+    let other = w.by_button() != .Left
+    let n = w.slab.v.pans.len()
+    for k in 0..n {
+        let p = w.slab.v.pans[n - 1 - k]
+        if !(p.hears is .Clicks || ((p.hears is .Tap || p.hears is .Over) && !other)) { continue }
+        let i = p.node.to_u64()
+        if i >= w.slab.v.decl.len() || !w.slab.shown.holds(i, x, y) || w.covered(i, x, y) { continue }
+        // The other buttons press nothing, so no control keeps them.
+        if !other && !(p.hears is .Over) && w.control_in(i, x, y) { return .None }
+        return .Some(p)
+    }
+    .None
+}
+
+/// Tells the listener at `x`, `y` of a tap. False when there is none.
+priv fn tell_tap<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, x: f32, y: f32, t_ns: u64) -> bool {
+    let .Some(p) = w.tap_target(x, y) else { return false }
+    let i = p.node.to_u64()
+    let rect = w.slab.shown.presented[i]
+    let (lx, ly) = w.slab.shown.turn_at(i).back(x, y)
+    // A world hears in its own points.
+    if w.in_world(p.node, rect, lx, ly) is .Some((wx, wy)) { lx = wx; ly = wy }
+    let button = w.by_button()
+    let last = w.eph.clicked
+    let count = if last.of == p.id && last.button == button && taps_again(last.t_ns, t_ns, x - last.x, y - last.y) { last.count + 1 } else { 1 }
+    w.eph.clicked = ui.Clicked { of: p.id, button, t_ns, x, y, count }
+    let t = ui.Tap { x: lx, y: ly, button, clicks: count, mods: w.by_mods(), rect }
+    send_pan(mut w, mut app, ui.PanRequest { id: p.id, how: .Any, event: ui.PanEvent { kind: .End, x: lx, y: ly, rect }, tap: .Some(t) })
+    true
+}
+
+/// A finger or the left button left, and had not dragged. `zoomed` when it was the second of a double tap that zoomed:
+/// that tap is the zoom's.
+pub fn released<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.engine.HostEvent, zoomed: bool) {
+    if zoomed || w.eph.shut { w.eph.clicked = ui.Clicked {}; return }
+    let (x, y) = (ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
+    // A box that hears over its own control has the tap in place of it: the press is let go of unsent.
+    let instead = w.tap_target(x, y) is .Some(p) && p.hears is .Over
+    let _ = tell_tap(mut w, mut app, x, y, ev.t_ns)
+    if instead && w.eph.press_to(ui.Id.none()) { w.repaint() }
+}
+
+/// Follows an `ui.touch.EV_CLICK`: the right or the middle button clicked. Where nothing clicks with it, the right one
+/// shows what a hold shows, as it does at once where nothing drags or clicks with it.
+pub fn click_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.engine.HostEvent) {
+    let (x, y) = (ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
+    if tell_tap(mut w, mut app, x, y, ev.t_ns) || w.by_button() != .Right { return }
+    let at = (std.num.max<f32>(x, 0.0).to_u32() << 14) | std.num.max<f32>(y, 0.0).to_u32()
+    for phase in [ui.PAN_MENU, ui.PAN_END] {
+        ui.pan_event(mut w, mut app, ui.engine.HostEvent { kind: ui.EV_PAN, mods: (phase << 28) | at, a: ev.a, b: ev.b, t_ns: ev.t_ns }, true)
+    }
+}

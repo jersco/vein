@@ -4,6 +4,9 @@
 #include "gpu.h"
 #include <GLES3/gl3.h>
 #include <string>
+#include <string_view>
+#include <map>
+#include <tuple>
 #include <unordered_map>
 
 /// Draws Android's texture of a camera or a video, turned by `matrix`, over all of the framebuffer that is bound.
@@ -19,6 +22,7 @@ public:
     uint32_t texture() override;
     void untexture(uint32_t) override;
     void take(uint32_t slot, uint32_t texture, const float matrix[16], int w, int h) override;
+    bool door(uint32_t op, uint64_t id, const uint8_t *data, size_t size) override;
 #ifndef __ANDROID__
     bool read(const Composed &, std::vector<uint8_t> &) override;
 #endif
@@ -34,6 +38,34 @@ private:
     struct Program { GLuint id = 0; std::unordered_map<std::string, GLint> at; GLint of(const char *n) const { auto i = at.find(n); return i == at.end() ? -1 : i->second; } };
     struct Batch { GLuint vao = 0, buffer = 0; int64_t at = -1; };
 
+    /// What `View.door` was sent: see door_gl.cpp.
+    struct Doors {
+        struct Field { GLuint at; GLint count; GLenum type; bool whole, normalized; uint32_t offset; };
+        struct Program { GLuint id = 0, vao = 0; GLsizei record = 0, shape = 0; std::vector<Field> fields, shapes; };
+        /// A picture as a door asks for it: whole, or with `across` cut into layers.
+        struct Cut { uint32_t slot, across, down; bool operator<(const Cut &o) const { return std::tie(slot, across, down) < std::tie(o.slot, o.across, o.down); } };
+        struct Call { uint64_t shader, records, vertices, indices; uint32_t instances, corners; std::vector<float> numbers; std::vector<Cut> textures; };
+        struct Place { float uniforms[24], scissor[4]; std::vector<Call> calls; };
+
+        void compile(uint64_t id, std::string_view code);
+        void keep(uint64_t id, const uint8_t *data, size_t size);
+        void frame(const uint8_t *data, size_t size);
+        GLuint cut(const Cut &, GLuint picture, int wide, int high);
+        /// The picture in the slot is another one now.
+        void forget(uint32_t slot);
+        /// All of it went with the context.
+        void lost();
+
+        std::unordered_map<uint64_t, Program> programs;
+        std::unordered_map<uint64_t, GLuint> kept;
+        std::map<Cut, GLuint> layers;
+        std::vector<Place> places;
+        GLuint uniforms = 0, numbers = 0;
+    };
+    void door_at(const Composed &, uint32_t at, const Box &only);
+    void door_one(const Doors::Call &);
+
+    Doors doors;
     Target target(int w, int h);
     void drop(Target &);
     void use(int program, const Composed &);

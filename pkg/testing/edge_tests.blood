@@ -7,9 +7,12 @@ priv enum Msg { Pick, Tab(u64), Leave }
 priv struct App {
     system: vein.System = vein.System {}
     theme: vein.Theme = vein.Theme {}
+    picks: u64 = 0u64
+    leaves: u64 = 0u64
     /// 0 a page with a strip of chips, 1 the same strip in a card, 2 a long page under tabs, 3 a cover with a title,
     /// 4 a strip in a faintly filled box, 5 a strip narrower than the page, beside nothing that shows, 6 a strip that
-    /// is given no width, in a padded column.
+    /// is given no width, in a padded column, 7 a sheet with a button and lines under it, 8 a sheet with a list in
+    /// sections.
     page: u64 = 0u64
 }
 
@@ -25,6 +28,22 @@ impl ui.App<Msg> for App {
             v.stack("root", ui.Box { h: .Fill }) { mut v =>
                 vein.cover(mut v, e, "run", true, vein.SheetBar { title: "Intervals", cancel: "End" }, { _t => .Leave }) { mut v, move clear =>
                     v.col("page", ui.Box { h: .Fill, pad: clear }) { mut v => vein.text(mut v, e, "what", "The whole window", .Body, .Primary) }
+                }
+            }
+            return
+        }
+        if s.page == 7 || s.page == 8 {
+            v.stack("root", ui.Box { h: .Fill }) { mut v =>
+                vein.sheet(mut v, e, "plan", true, vein.SheetBar { title: "Plan", detent: .Large }, { _t => .Leave }) { mut v =>
+                    if s.page == 7 {
+                        vein.button(mut v, e, "pick", "Pick one", .Pick)
+                        for i in 0..30u64 { vein.text(mut v, e, "t$i", "Line $i", .Body, .Primary) }
+                    } else {
+                        let spec = vein.ListSpec { sections: [vein.Section { title: "Week $w", count: 20u64 } for w in 1..5u64] }
+                        vein.list(mut v, e, "lines", spec, { i => i }, { _x => .Leave }) { mut v, r =>
+                            if r.part is .Row { vein.cell(mut v, e, "row", vein.Cell {}) { mut v => vein.span(mut v, e, "words", "Row ${r.row}", .Body, .Primary) } }
+                        }
+                    }
                 }
             }
             return
@@ -45,7 +64,7 @@ impl ui.App<Msg> for App {
             for i in 0..30u64 { vein.text(mut v, e, "t$i", "Line $i", .Body, .Primary) }
         }
     }
-    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { if msg is .Pick { s.picks += 1u64 } else if msg is .Leave { s.leaves += 1u64 } }
     fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
 }
 
@@ -80,6 +99,14 @@ priv fn fades(p: testing.Phone<Msg>) -> Vec<ui.Rect> {
     out
 }
 
+priv fn gradient_of(p: testing.Phone<Msg>, at: ui.Rect) -> ui.Gradient {
+    for i in 0..p.w.slab.shown.style.len() {
+        let r = p.w.slab.shown.presented[i]
+        if p.w.slab.shown.style[i].gradient is .Some(g) && r.x == at.x && r.y == at.y && r.h == at.h && p.w.slab.shown.alpha[i] > 0.01 { return g }
+    }
+    ui.Gradient { from: ui.Color.clear(), to: ui.Color.clear() }
+}
+
 /// The fades further down than any bar's.
 priv fn in_page(p: testing.Phone<Msg>) -> Vec<ui.Rect> {
     let out: Vec<ui.Rect> = []
@@ -109,9 +136,14 @@ test "edge: the header's is there once the page is under it, and reaches past th
     let _ = p.settle(mut app)
     let under = fades(p)
     assert p.check(under.len() == 1, "one fade under the bar: ${said(under)}")
-    // From low in the row of buttons, and past the bar's end.
+    // From the screen's own edge to six tenths of its length past the bar.
     let r = under[0]
-    assert p.check(std.f32.abs(r.y - 89.8) < 1.0 && r.y + r.h > 59.0 + 54.0 + 16.0 && r.w > 401.0, said(under))
+    assert p.check(r.y < 0.5 && std.f32.abs(r.h - (59.0 + 54.0 + 56.0 * 0.6)) < 1.0 && r.w > 401.0, said(under))
+    // From almost all of the page's color at the screen's edge to none at its far end. It blurs what is behind it, and
+    // where nothing can, holds as far as the middle of the bar's buttons.
+    let g = gradient_of(p, r)
+    assert p.check(std.f32.abs(g.from.a - 0.96) < 0.001 && g.to.a < 0.001 && g.eased, "from ${g.from.a} to ${g.to.a}")
+    assert p.check(std.f32.abs(g.soften - 2.8) < 0.001 && std.f32.abs(g.hold * r.h - (59.0 + 44.0 * 0.7)) < 1.0, "softens ${g.soften}, holds ${g.hold * r.h} pt")
     p.scroll(mut app, -400.0)
     let _ = p.settle(mut app)
     assert p.check(fades(p).len() == 0, "and back at the top it is gone: ${said(fades(p))}")
@@ -120,8 +152,11 @@ test "edge: the header's is there once the page is under it, and reaches past th
 test "edge: the tab bar's goes when the page's end is reached" {
     let (p, app) = shows(App { page: 2 })
     assert p.check(fades(p).len() == 1, "the page goes on under the bar: ${said(fades(p))}")
+    // The foot's is the same upside down, from the screen's edge past the bar.
     let r = fades(p)[0]
-    assert p.check(r.y + r.h > 800.0 && r.y < 874.0 - 34.0 - 56.0, said(fades(p)))
+    assert p.check(r.y + r.h > 873.5 && r.y < 874.0 - 34.0 - 56.0, said(fades(p)))
+    let g = gradient_of(p, r)
+    assert p.check(g.from.a < 0.001 && std.f32.abs(g.to.a - 0.96) < 0.001 && g.soften > 0.0, "from ${g.from.a} to ${g.to.a}")
     p.scroll(mut app, 100000.0)
     let _ = p.settle(mut app)
     let left = fades(p)
@@ -185,7 +220,41 @@ test "edge: a theme, a kind of bar or one place says how, or that there is none"
     let long = shows(App { theme: vein.Theme { edge: vein.Edge { length: 120.0 } } })
     long.0.scroll(mut long.1, 200.0)
     let _ = long.0.settle(mut long.1)
-    assert long.0.check(fades(long.0).len() == 1 && std.f32.abs(fades(long.0)[0].h - 120.0) < 0.5, said(fades(long.0)))
+    assert long.0.check(fades(long.0).len() == 1 && std.f32.abs(fades(long.0)[0].h - (59.0 + 54.0 + 120.0 * 0.6)) < 0.5, said(fades(long.0)))
+}
+
+test "edge: the fade alone blurs nothing, and nor does a blur of none" {
+    for theme in [vein.Theme { edge: vein.Edge { form: .Fade } }, vein.Theme { edge: vein.Edge { blur: 0.0 } }] {
+        let (p, app) = shows(App { theme })
+        p.scroll(mut app, 200.0)
+        let _ = p.settle(mut app)
+        let g = gradient_of(p, fades(p)[0])
+        assert p.check(g.soften == 0.0 && g.hold > 0.0, "softens ${g.soften}, holds ${g.hold}")
+    }
+}
+
+/// How much of the page's color an edge lays `u` of the way from its strong end where nothing is blurred, as the painters
+/// draw a gradient with a hold.
+priv fn laid(g: ui.Gradient, u: f32) -> f32 {
+    let x = ui.clamp01((u - g.hold) / (1.0 - g.hold))
+    std.num.max<f32>(g.from.a, g.to.a) * (1.0 - x * x * (3.0 - 2.0 * x))
+}
+
+test "edge: where nothing is blurred, nothing is read through the title, black under a light bar and white under a dark one" {
+    for dark in [false, true] {
+        let p = testing.phone_of<Msg>(402, 874)
+        if dark { p.dark() }
+        let app = App { system: p.system }
+        p.safe_area(59, 34)
+        p.show(mut app)
+        p.scroll(mut app, 200.0)
+        let _ = p.settle(mut app)
+        let edge = fades(p)[0]
+        let title = p.rect("Food")
+        // Where the fade is thinnest behind the letters: at their foot. A twentieth of the ink of what passes under, at most.
+        let veil = laid(gradient_of(p, edge), (title.y + title.h - edge.y) / edge.h)
+        assert p.check(veil >= 0.95, "${1.0 - veil} of what passes under is left at the title's foot, dark $dark")
+    }
 }
 
 test "edge: a cover's edge takes no room, so what is in it stands just under the bar" {
@@ -193,4 +262,35 @@ test "edge: a cover's edge takes no room, so what is in it stands just under the
     p.wait(mut app, 1.0)
     let at = p.rect("The whole window")
     assert p.check(at.y > 100.0 && at.y < 160.0, "under the bar: ${at.y}")
+}
+
+test "edge: a sheet's head has the same one, and nothing under the head can be tapped" {
+    let (p, app) = shows(App { page: 7 })
+    p.wait(mut app, 1.0)
+    assert p.check(fades(p).len() == 0, "at the top nothing lies under the head: ${said(fades(p))}")
+    let head = p.rect("Plan")
+    let was = p.rect("Pick one")
+    // Up until the button stands behind the title.
+    p.scroll(mut app, was.y + was.h * 0.5 - (head.y + head.h * 0.5))
+    let _ = p.settle(mut app)
+    let under = fades(p)
+    assert p.check(under.len() == 1 && under[0].y + under[0].h > head.y + head.h + 25.0, "one fade, past the head: ${said(under)}")
+    assert p.check(gradient_of(p, under[0]).soften > 0.0, "and it blurs")
+    p.tap_at(mut app, was.x + was.w * 0.5, head.y + head.h * 0.5)
+    let _ = p.settle(mut app)
+    assert p.equals(app.picks, 0u64, "a tap on the title reaches nothing under it")
+    // The head is the handle: it takes the sheet down though the body is scrolled.
+    assert p.swipe(mut app, "Plan", .Down, 600.0)
+    p.wait(mut app, 1.0)
+    assert p.equals(app.leaves, 1u64, "pulled away by its head")
+}
+
+test "edge: a list in a sheet pins its headers under the sheet's head" {
+    let (p, app) = shows(App { page: 8 })
+    p.wait(mut app, 1.0)
+    let head = p.rect("Plan")
+    p.scroll(mut app, 300.0)
+    let _ = p.settle(mut app)
+    let pinned = p.rect("Week 1").y
+    assert p.check(pinned > head.y + head.h && pinned < head.y + head.h + 40.0, "below the head, at $pinned under ${head.y + head.h}")
 }

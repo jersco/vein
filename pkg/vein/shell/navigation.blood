@@ -81,6 +81,7 @@ fn stack_open<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64) -> Stackin
     let g = v.open_stack(key, ui.Box { h: .Fill, style: clip })
     v.keep_open(move g)
     let top = count.to_f32()
+    count_pushes(mut v, count, true)
     let w = v.room(ui.Size { w: v.width(), h: v.height() }).w
     let (at, gone) = stack_pan(mut v, e, count, w)
     // While it is between two screens both are there, and follow `at` without `draw`. It runs once more when they
@@ -93,12 +94,36 @@ fn stack_open<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64) -> Stackin
     Stacking { at, w, gone, low, high, moving, outside, under: 0, over: false, from: 0, before: v.springs.handed.len(), alone: [0.0, 0.0] }
 }
 
+/// Counts the pushes to each level. A screen is drawn under its count, so one pushed again is a new one, which starts
+/// at its top as in SwiftUI, while the ones under it and one on its way out stay as they are. Columns side by side call
+/// it with `pushing` false: nothing is pushed there, and each screen stays the one it is.
+fn count_pushes<Msg>(mut v: ui.View<Msg>, count: u64, pushing: bool) {
+    let was = v.slide("depth", 0.0)
+    let deepest = v.slide("deepest", 0.0)
+    let most = std.num.max<u64>(deepest.x.to_u64(), count)
+    // Every level there has been is read, or its count is forgotten with the screen.
+    for level in 1..(most + 1) {
+        let pushes = v.slide("pushes$level", 0.0)
+        if pushing && level > was.x.to_u64() && level <= count { v.slide_note(pushes, pushes.x + 1.0) }
+    }
+    v.slide_note(was, count.to_f32())
+    v.slide_note(deepest, most.to_f32())
+}
+
+/// How far apart the boxes of one push and the next are, more than any stack is deep.
+priv const LEVELS: u64 = 1024
+
+/// What the box of the screen `level` deep is told apart by, on a stack and beside the others alike, so that what the
+/// screen holds is kept from one to the other.
+fn screen_ix<Msg>(mut v: ui.View<Msg>, level: u64) -> u64 { level + v.slide("pushes$level", 0.0).x.to_u64() * LEVELS }
+
 /// Opens the box of the screen `level` deep and draws what lies under it.
 fn stack_page<Msg>(mut v: ui.View<Msg>, e: Env, mut s: Stacking, level: u64) {
     s.under = v.open.len()
     // The upper screen covers all of the one underneath, also what floats there, such as a tab bar.
     let cover = if s.over { v.style(ui.Style { overlay: true, transition: .Snap, pad: ui.Insets.zero() }) } else { ui.StyleId.none() }
-    let g = v.open_stack_ix(level, ui.Box { h: .Fill, style: cover })
+    let ix = screen_ix(mut v, level)
+    let g = v.open_stack_ix(ix, ui.Box { h: .Fill, style: cover })
     v.keep_open(move g)
     let l = level.to_f32()
     // For the page's bar: see `pushed`.

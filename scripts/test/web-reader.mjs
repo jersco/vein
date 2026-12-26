@@ -50,6 +50,16 @@ await page.keyboard.type('ann@example.com')
 await rest()
 check('a field holds what was typed', (await email.textContent()) === 'ann@example.com', JSON.stringify(await email.textContent()))
 
+// The first tab has a spinner near its end, which never rests, and still what changes is told.
+await open('/')
+await page.mouse.move(200, 400)
+await page.mouse.wheel(0, 4000)
+await page.waitForTimeout(600)
+const under = page.locator('div[role=switch][aria-label="Something under way"]'), was = await under.getAttribute('aria-checked')
+await under.dispatchEvent('click')
+await page.waitForTimeout(400)
+check('a change is told while something else keeps moving', (await under.getAttribute('aria-checked')) !== was, `still ${was}`)
+
 // A screen reader presses an element itself, where a finger would land on the layer over it.
 await open('/overlays')
 const on = () => page.evaluate(() => `${document.activeElement.getAttribute('role')} ${document.activeElement.getAttribute('aria-label')}`)

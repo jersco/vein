@@ -80,6 +80,7 @@ void copy_external(GLuint &copier, GLuint empty, GLuint external, const float ma
 void Gl::setup() {
     // Whatever was there went with the old context.
     pictures.clear();
+    doors.lost();
     clips = copier = 0;
     clipRows = 0;
     sheets[0] = sheets[1] = 0;
@@ -147,6 +148,7 @@ void Gl::upload(Sheet which, int x, int y, const Drawn &d) {
 }
 void Gl::picture(uint32_t slot, const uint8_t *rgba, int pw, int ph) {
     if (auto i = pictures.find(slot); i != pictures.end()) { drop(i->second); pictures.erase(i); }
+    doors.forget(slot);
     if (!rgba) return;
     Target t{ bound(), 0, pw, ph };
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
@@ -227,6 +229,8 @@ void Gl::paint(const Composed &c, GLuint into) {
     glEnable(GL_SCISSOR_TEST);
     int program = -1;
     for (const Draw &d : c.draws) {
+        // A door sets its own program, textures and scissor.
+        if (d.door) { door_at(c, d.picture, d.only); program = -1; continue; }
         if (const int want = d.plain ? KINDS : d.kind; want != program) use(program = want, c);
         if (d.kind == IMAGES) {
             auto p = pictures.find(d.picture);

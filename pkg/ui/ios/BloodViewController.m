@@ -18,7 +18,7 @@ enum { WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Moved = 8, TookKey = 16,
 // An EV_PAN of Blood's gesture.blood, and its phases.
 // Raw touches, which `ui.touch` in Blood makes presses, scrolls and pans of: see there for what the numbers mean.
 enum { Pinch = 263, RawTouch = 264, Wheel = 265, SecondFinger = 1 << 8 };
-enum { DownPhase, MovePhase, UpPhase, CancelPhase, HoverPhase, MouseBit = 8, Taken = 16, OtherButton = 32 };
+enum { DownPhase, MovePhase, UpPhase, CancelPhase, HoverPhase, MouseBit = 8, Taken = 16, OtherButton = 32, MiddleButton = 64 };
 enum { Notched = 1, Phased = 2, Begins = 4, Ends = 8 };
 // `native.EV_WAKE`.
 enum { Woken = 270 };
@@ -73,6 +73,7 @@ static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, bloo
 @property(nonatomic) BOOL held;
 @property(nonatomic, weak) UITouch *finger;
 @property(nonatomic, weak) UITouch *other; // a second one beside it
+@property(nonatomic) uint32_t keys;        // held as they moved, where `ui.touch.KEYS` puts them
 @property(nonatomic) BOOL suspended, stops, retry, inFlight;
 @property(nonatomic) CGSize size;
 // Its top is the keyboard's top. `covered` is how much of the bottom the keyboard hides in this frame, or 0 when that is
@@ -175,6 +176,13 @@ uint64_t blood_ui_present_frame(uint64_t h, const QuadInst *q, uint64_t nq, cons
     if (sync_tx) ui_metal_trace_sync_tx(s.renderer, 8u, false, 0uLL);
     s.retry = ui_metal_dropped_frames(s.renderer) != dropped;
     return us;
+}
+
+uint64_t blood_ui_door(uint64_t h, uint64_t op, uint64_t id, const uint8_t *data, uint64_t len) {
+    BloodSurface *s = surface(h);
+    if (!s) return 0;
+    uint64_t saving = NSProcessInfo.processInfo.lowPowerModeEnabled ? 1uLL << 63 : 0uLL;
+    return ui_metal_door(s.renderer, (uint32_t)op, id, data, len) | saving;
 }
 
 static NSString *span(const uint8_t *p, uint64_t n, uint32_t start, uint32_t size) {

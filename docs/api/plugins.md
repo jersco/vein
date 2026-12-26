@@ -3696,9 +3696,10 @@ pub enum Event {
     Here(native.Here)
     /// From `access` and `ask`: whether the app may. An iPhone says `Partly` when notes only come in quietly.
     Access(native.Access)
-    /// The person tapped the note, or the button `button`.
+    /// The person tapped the note, or the button `button`. `data` as in `Arrived`.
     Tapped { id: str, button: str, data: str }
-    /// It came while the app was open. It is shown anyway. `data` is `Note.data`, or what a server put under "data".
+    /// It came while the app was open. It is shown anyway. `data` is `Note.data`, or what a server put under "data", or
+    /// without that everything it sent beside the words to show, as JSON.
     Arrived { id: str, title: str, body: str, data: str }
     Scheduled(str)
     /// The ids still to come.

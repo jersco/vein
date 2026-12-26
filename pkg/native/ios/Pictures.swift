@@ -118,8 +118,10 @@ private struct Pixels: Sendable {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               var w = info[kCGImagePropertyPixelWidth] as? Double, var h = info[kCGImagePropertyPixelHeight] as? Double, w > 0, h > 0 else { return nil }
-        if let turn = info[kCGImagePropertyOrientation] as? Int, turn >= 5 { swap(&w, &h) }
+        let turn = info[kCGImagePropertyOrientation] as? Int ?? 1
+        if turn >= 5 { swap(&w, &h) }
         let shrink = min(1, max(size.width / w, size.height / h))
+        if shrink == 1, turn == 1, let kept = Pixels.untouched(source, data) { self = kept; return }
         let side = min(4096, max(1, (max(w, h) * shrink).rounded(.up)))
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
@@ -140,5 +142,24 @@ private struct Pixels: Sendable {
             }
         }
         self.bytes = bytes; self.width = width; self.height = height
+    }
+
+    private init(bytes: [UInt8], width: Int, height: Int) { self.bytes = bytes; self.width = width; self.height = height }
+
+    /// The file's own pixels, where nothing has to be done to them. Drawing into a context multiplies colors by their
+    /// alpha, which loses the color of what is nearly clear, and a door's texture may keep something else than opacity there.
+    private static func untouched(_ source: CGImageSource, _ file: Data) -> Pixels? {
+        guard let image = CGImageSourceCreateImageAtIndex(source, 0, nil), image.width <= 4096, image.height <= 4096,
+              image.bitsPerComponent == 8, image.bitsPerPixel == 32, image.colorSpace?.name == CGColorSpace.sRGB else { return nil }
+        // An iPhone multiplies a PNG's colors as it reads them, whatever it is asked. It leaves those of a WebP alone.
+        if image.alphaInfo == .premultipliedLast { return PNGPixels.read(file).map { Pixels(bytes: $0, width: image.width, height: image.height) } }
+        guard image.alphaInfo == .last, image.byteOrderInfo == .orderDefault || image.byteOrderInfo == .order32Big,
+              let data = image.dataProvider?.data, let from = CFDataGetBytePtr(data),
+              CFDataGetLength(data) >= image.bytesPerRow * image.height else { return nil }
+        var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        bytes.withUnsafeMutableBytes { to in
+            for row in 0..<image.height { to.baseAddress!.advanced(by: row * image.width * 4).copyMemory(from: from + row * image.bytesPerRow, byteCount: image.width * 4) }
+        }
+        return Pixels(bytes: bytes, width: image.width, height: image.height)
     }
 }

@@ -19,8 +19,9 @@ pub enum Mark {
     /// The stretch between two values at each step, shaded: a likely range.
     Band { low: Vec<f32>, high: Vec<f32>, ink: vein.Ink = .Primary },
     /// A small dot at each value: what a line was drawn from. A step of 0 has none and leaves the scale alone. Left out
-    /// where more than 62 are in view.
-    Dots { values: Vec<f32>, ink: vein.Ink = .Secondary },
+    /// where more than 62 are in view. With `near`, one farther than that beyond the other marks does not stretch the
+    /// scale. One past the scale stands at its edge as a ring.
+    Dots { values: Vec<f32>, ink: vein.Ink = .Secondary, near: f32 = 0.0 },
     /// A solid bar for each step, standing on 0, under it for a value below. A step of 0 has none. Several marks of
     /// bars stand side by side, or on each other with `Chart.stacked`, told apart by their shade unless given inks.
     Bars { values: Vec<f32>, ink: vein.Ink = .Primary, name: str = "" },
@@ -50,8 +51,7 @@ pub struct Scale {
     /// The least a line's scale spans, so that small steps don't read as cliffs.
     pub least: f32 = 0.0
     /// A line's scale ends just past its values, with the round numbers between, so that it has the whole height to show
-    /// how it moves. Without it the scale ends at round numbers, which can leave much of the chart empty. A rule with
-    /// words that is past such an end is named in a corner, and does not widen the scale.
+    /// how it moves. Without it the scale ends at round numbers, which can leave much of the chart empty.
     pub snug: bool = false
     /// Written after each number.
     pub suffix: str = ""
@@ -98,6 +98,9 @@ pub struct Plot {
     /// chart.plot(mut v, e, "c", chart.Plot { marks: [.Line { values: s.values.clone() }], tells: .Some(read) })
     /// ```
     pub tells: Option<ui.Slide> = .None
+    /// Set to the first step in view while history rests further back than its newest, and to -1 otherwise, for words
+    /// about the stretch on screen: a slide of yours. Another `window` comes back to the newest.
+    pub scrolled: Option<ui.Slide> = .None
 }
 
 /// A small line with nothing round it, `w` by `h`, for a row or a card.
@@ -247,7 +250,10 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
         let scrolls = zoom > 1.0
         let off = v.slide("off", 0.0)
         // Where the last finger left it to come to rest.
-        let rest = v.kept("rest", 1)
+        let rest = v.kept("rest", 2)
+        // Another window is another history: it shows its newest.
+        let anew = rest[1] != c.window
+        if anew { rest[0] = 0.0; rest[1] = c.window; v.slide_set(off, 0.0) }
         // The scale of the last draw tells how wide its numbers are: one draw late at most, and only as they change.
         let axis = v.kept("axis", 1)
         let axis_w = if !c.axes { 0.0 } else if axis[0] > 0.0 { axis[0] } else { 34.0 }
@@ -257,7 +263,7 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
         let most = total - inner
         if !scrolls { rest[0] = 0.0 }
         rest[0] = std.num.max<f32>(0.0, std.num.min<f32>(rest[0], most))
-        let now_off = if scrolls { std.num.max<f32>(0.0, std.num.min<f32>(off.x, most)) } else { 0.0 }
+        let now_off = if scrolls && !anew { std.num.max<f32>(0.0, std.num.min<f32>(off.x, most)) } else { 0.0 }
         // Points from the left of the plot, before scrolling, of a place from 0 to 1.
         let right = inset_left + inner
 
@@ -313,6 +319,11 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
         // Once it rests, for the scale. What is drawn is what is in view and as much again on each side, with all that a
         // throw passes over; under a finger it goes by where the finger has it alone.
         let (see_from, see_to) = if scrolls { (1.0 - (inner + rest[0]) / total, 1.0 - rest[0] / total) } else { (0.0f32, 1.0f32) }
+        if c.scrolled is .Some(slide) {
+            let first: f32 = -1.0
+            if scrolls && rest[0] > 0.5 { for i in 0..n { if seen_at(xs, i, see_from, see_to) { first = i.to_f32(); break } } }
+            v.slide_set(slide, first)
+        }
         let settles = if dragged { now_off } else { rest[0] }
         let (lo_off, hi_off) = (std.num.min<f32>(now_off, settles) - inner, std.num.max<f32>(now_off, settles) + inner)
         let (from, to) = if scrolls { (std.num.max<f32>(1.0 - (inner + hi_off) / total, 0.0), std.num.min<f32>(1.0 - lo_off / total, 1.0)) } else { (0.0f32, 1.0f32) }
@@ -321,22 +332,24 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
 
         let seen: Vec<f32> = []
         let aside_seen: Vec<f32> = []
+        let loose: Vec<(f32, f32)> = []
         for m in c.marks {
             match m {
                 .Line { values, aside, .. } => { for i in 0..values.len() { if std.f32.is_finite(values[i]) && seen_at(xs, i, see_from, see_to) { if aside { aside_seen.push(values[i]) } else { seen.push(values[i]) } } } }
                 .Band { low, high, .. } => { for i in 0..low.len() { if seen_at(xs, i, see_from, see_to) { seen.push(low[i]) } }; for i in 0..high.len() { if seen_at(xs, i, see_from, see_to) { seen.push(high[i]) } } }
-                .Dots { values, .. } => { for i in 0..values.len() { if given(values[i]) != 0.0 && seen_at(xs, i, see_from, see_to) { seen.push(values[i]) } } }
+                .Dots { values, near, .. } => { for i in 0..values.len() { if given(values[i]) != 0.0 && seen_at(xs, i, see_from, see_to) { if near > 0.0 { loose.push((values[i], near)) } else { seen.push(values[i]) } } } }
                 _ => mark_reach(m, xs, see_from, see_to, mut seen)
             }
         }
         bar_reach(c.marks, c.stacked, xs, see_from, see_to, mut seen)
+        take_near(loose, mut seen)
         let (low, high): (f32, f32) = if seen.len() > 0 { (seen[0], seen[0]) } else { (rule, rule) }
         for x in seen { low = std.num.min<f32>(low, x); high = std.num.max<f32>(high, x) }
-        // A goal with words joins the scale when it is near. A snug scale is not widened for one.
-        let reach = if c.scale.snug { snug_scale(low, high, c.scale.least).1 - high } else { std.num.max<f32>(high - low, c.scale.least) * 0.6 }
+        // A goal with words joins the scale when it is near.
+        let reach = std.num.max<f32>(high - low, c.scale.least) * 0.6
         let off_scale = ruled && !has_bars && rule_words != "" && seen.len() > 0 && (rule < low - reach || rule > high + reach)
         let on_scale = ruled && !off_scale
-        if on_scale && !has_bars && !(c.scale.snug && rule_words != "") { low = std.num.min<f32>(low, rule); high = std.num.max<f32>(high, rule) }
+        if on_scale && !has_bars { low = std.num.min<f32>(low, rule); high = std.num.max<f32>(high, rule) }
         let (bottom, top, step): (f32, f32, f32) = if c.scale.range is .Some(r) {
             (r.0, std.num.max<f32>(r.1, r.0 + 0.001), step_of(r.1 - r.0, 3.0))
         } else if has_bars && for x in seen { if x < 0.0 { break true } } else { false } {
@@ -598,14 +611,14 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
                                                 let width: f32 = if faint { 2.0 } else if c.axes { 2.5 } else { 2.0 }
                                                 // Over bars it runs from the first step's middle, not from the edge.
                                                 let starts = if had.0 > 0 || has_bars || slotted { xs[std.num.min<u64>(had.0, n - 1)] } else { from }
-                                                let last = ui.canvas.Pt.new(across(std.num.max<f32>(from, starts), laid, total), up.of(curves[k][0]))
+                                                let through: Vec<ui.canvas.Pt> = [ui.canvas.Pt.new(across(std.num.max<f32>(from, starts), laid, total), up.of(curves[k][0]))]
                                                 for j in 1..curves[k].len() {
                                                     if spaced[j] > stops + 0.0001 { break }
                                                     if spaced[j] <= starts + 0.0001 && starts > from { continue }
-                                                    let p = ui.canvas.Pt.new(along[j], up.of(curves[k][j]))
-                                                    if had.0 < had.1 { g.line(last, p, ui.canvas.StrokeStyle { width, ink: color, caps: ui.CAP_ROUND }) }
-                                                    last = p
+                                                    through.push(ui.canvas.Pt.new(along[j], up.of(curves[k][j])))
                                                 }
+                                                // The lines share what the canvas holds.
+                                                if had.0 < had.1 { one_stroke(mut g, through, width, color, 200u64 / std.num.max<u64>(lines_in(c.marks), 1)) }
                                                 let nth: u64 = 0
                                                 for i in dots_at { if i < values.len() { if i < n && std.f32.is_finite(values[i]) { g.circle(ui.canvas.Pt.new(across(xs[i], laid, total), up.of(dotted[k][nth])), 3.5, color) }; nth += 1 } }
                                                 if at is .Some(i) {
@@ -620,7 +633,7 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
                                                 for i in 0..values.len() { if seen_at(xs, i, see_from, see_to) { held += 1 } }
                                                 if held > DOTS_MOST { continue }
                                                 for i in 0..std.num.min<u64>(values.len(), n) {
-                                                    if xs[i] >= from && xs[i] <= to && given(values[i]) != 0.0 { g.circle(ui.canvas.Pt.new(across(xs[i], laid, total), up.of(dotted[k][i])), 2.5, color) }
+                                                    if xs[i] >= from && xs[i] <= to && given(values[i]) != 0.0 { dot(mut g, across(xs[i], laid, total), up, dotted[k][i], color, ground) }
                                                 }
                                             }
                                             _ => {}

@@ -7,6 +7,8 @@ namespace tool
 pub struct Wanted {
     /// Only tests with these words in their name.
     only: Vec<str> = []
+    /// With `only`: hand Blood every test file, and not only those whose name or test names have a word (`may_have`).
+    every_file: bool = false
     slow: bool = false
     pictures: bool = false
     update: bool = false
@@ -313,12 +315,15 @@ fn Project.wanted_files(p: Project, folder: str, how: Wanted) -> Vec<str> needs 
         if how.on != "" || how.only.len() > 0 {
             let code = read_text(p.path(file))?
             if how.on != "" && !code.contains(".replayable()") { continue }
-            if !may_have(file, code, how.only) { continue }
+            if !how.every_file && !may_have(file, code, how.only) { continue }
         }
         files.push(file)
     }
     files
 }
+
+/// The store of a package's tests (`ask_kept`): some tests by name are another question than all of them.
+fn test_store(folder: str, how: Wanted) -> str { "test-$folder${if how.only.len() > 0 { "-some" } else { "" }}" }
 
 /// Runs the tests in `files` of one package. `.None` when `-k` matches none of them.
 pub fn Project.run_suite(p: Project, folder: str, files: Vec<str>, how: Wanted) -> Option<(Suite, str)> needs { Mac } fails { Stop } {
@@ -329,9 +334,10 @@ pub fn Project.run_suite(p: Project, folder: str, files: Vec<str>, how: Wanted) 
     p.write_fonts()?
     // Code that does not check is not tested: `blood test` takes far longer than the check to say what is wrong, and the
     // longer the more tests reach it, without a word meanwhile. What the check works out, the tests find done.
-    let looked: Vec<str> = [p.blood(), "check"]
+    let store = test_store(folder, how)
+    let looked: Vec<str> = ["check"]
     for x in files { looked.push(x.clone()) }
-    let c = run_blood(command(looked, p.root, p.env(false)))
+    let c = p.ask_kept(looked, store)
     if !c.ok { suite.problem = c.words(); return .Some((suite, "")) }
     let frames: Vec<str> = []
     let counted: Vec<TestFile> = []
@@ -343,12 +349,18 @@ pub fn Project.run_suite(p: Project, folder: str, files: Vec<str>, how: Wanted) 
         let n = next_run(counted, from, tests_at_once(free), files_at_once(free))
         let args: Vec<str> = [p.blood(), "--json", "test"]
         for i in from..from + n { args.push(counted[i].file.clone()) }
+        let whole = n == counted.len()
         from += n
         args.push("--slowest")
         args.push("100000")
         for k in how.only { args.push("-k"); args.push(k.clone()) }
         // The frames of pictures are in what a test prints, which is otherwise only kept for a failed one.
         if how.pictures || how.on != "" { args.push("--show-output") }
+        // One run finds what the check above worked out. Several ask other things, and are kept from making the check
+        // forget it.
+        let kept = if whole { store.clone() } else { "$store-runs" }
+        args.push("--db")
+        args.push(".vein/db/${kept.replace("/", ".")}")
         let r = run_blood(command(args, p.root, p.env(false)))
         if how.only.len() == 0 || !r.words().contains("no matching tests") { suite.take_report(r, how, mut frames) }
         if suite.problem != "" { break }
@@ -409,6 +421,8 @@ fn Project.test_owing(p: Project, folders: Vec<str>, how: Wanted, mut owed: Vec<
         let ran = p.run_suite(f, files, how)?
         let (suite, frames) = ran ?? continue
         p.say_suite(suite, how)
+        let store = test_store(f, how).replace("/", ".")
+        p.tidy_stores(["$store-runs", store], MOST_ASKING_KB)
         if suite.problem != "" { whole = false }
         if how.on != "" && suite.problem == "" {
             // Asked only now that the code is known to check: on refused code Blood takes as long to list as to test.
@@ -429,7 +443,17 @@ fn Project.test_owing(p: Project, folders: Vec<str>, how: Wanted, mut owed: Vec<
         suites.push(suite)
     }
     // Words that fit no test must not look like tests that passed either.
-    if how.only.len() > 0 && suites.len() == 0 { say("${red("✗")} No test has \"${std.text.join(how.only, "\" or \"")}\" in its name."); fine = false }
+    if how.only.len() > 0 && suites.len() == 0 {
+        // A word can be in a test's namespace, which its file need not show: asked once more with every file.
+        if !how.every_file {
+            say(dim("No file's name or test names have that: looking in every test."))
+            let again = how.clone()
+            again.every_file = true
+            return p.test_owing(folders, again, mut owed)?
+        }
+        say("${red("✗")} No test has \"${std.text.join(how.only, "\" or \"")}\" in its name.")
+        fine = false
+    }
     if how.junit != "" { write(p.given(how.junit), junit(suites))? }
     if how.report {
         let at = p.report(suites, how.part, how.parts)?

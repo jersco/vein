@@ -16,6 +16,23 @@ fn Env.card_ground<Msg>(e: Env, v: ui.View<Msg>) -> ui.Style {
     e.outlined(ui.Style { bg: .Some(e.card(v)), pad: ui.Insets.zero() }, e.theme.shape.card)
 }
 
+/// Has the theme's painter for cards draw the ground of the card that is open, if there is one.
+fn paint_card<Msg>(mut v: ui.View<Msg>, e: Env, press: f32) {
+    if e.theme.parts.card != 0u32 { v.painted(e.told(e.theme.parts.card, .Card, e.card_ground(v), Doing { press })) }
+}
+
+/// The ground of a card that is one button. What is pressed has it, under what is drawn, unless a painter draws it: then
+/// the card has it, `lies_on`, and what is pressed only its corners.
+priv fn Env.pressed_ground<Msg>(e: Env, v: ui.View<Msg>) -> ui.Style { if e.theme.parts.card == 0u32 { e.card_ground(v) } else { bare(e.card_ground(v)) } }
+
+priv fn lies_on<Msg>(mut v: ui.View<Msg>, e: Env, press: f32, h: ui.Sizing) -> Option<ui.Group> {
+    if e.theme.parts.card == 0u32 { return .None }
+    let ground = v.style(e.card_ground(v))
+    let g = v.open_col("ground", ui.Box { w: .Fill, h, style: ground })
+    paint_card(mut v, e, press)
+    .Some(g)
+}
+
 /// Something that belongs together on a ground of its own: a head, if `spec` has one, and whatever `body` draws.
 ///
 /// ```blood
@@ -27,6 +44,7 @@ fn Env.card_ground<Msg>(e: Env, v: ui.View<Msg>) -> ui.Style {
 pub fn card<Msg>(mut v: ui.View<Msg>, e: Env, key: str, spec: CardSpec, body: |mut ui.View<Msg>| -> ()) {
     let ground = v.style(e.card_ground(v))
     v.col(key, ui.Box { w: .Fill, style: ground }) { mut v =>
+        paint_card(mut v, e, 0.0)
         one_thing(mut v)
         card_inside(mut v, e, spec) { mut v => body(mut v) }
     }
@@ -78,10 +96,13 @@ priv fn card_words<Msg>(mut v: ui.View<Msg>, e: Env, spec: CardSpec) {
 /// ```
 @inline
 pub fn card_link<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, spec: CardSpec, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
-    let ground = v.style(e.card_ground(v))
-    pressable(mut v, e, key, words, ui.Box { w: .Fill, style: ground }, move msg) { mut v, _down =>
+    let ground = v.style(e.pressed_ground(v))
+    let within = e
+    pressable(mut v, e, key, words, ui.Box { w: .Fill, style: ground }, move msg) { mut v, down =>
         one_thing(mut v)
-        card_inside(mut v, e, spec) { mut v => body(mut v) }
+        let on = lies_on(mut v, within, down, .Hug)
+        card_inside(mut v, within, spec) { mut v => body(mut v) }
+        if move on is .Some(g) { v.end(move g) }
     }
 }
 
@@ -142,6 +163,7 @@ pub struct Stat {
 pub fn stat<Msg>(mut v: ui.View<Msg>, e: Env, key: str, spec: Stat, body: |mut ui.View<Msg>, f32| -> ()) {
     let ground = v.style(e.card_ground(v))
     v.col(key, ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
+        paint_card(mut v, e, 0.0)
         stat_inside(mut v, e, spec) { mut v, wide => body(mut v, wide) }
     }
 }
@@ -149,12 +171,14 @@ pub fn stat<Msg>(mut v: ui.View<Msg>, e: Env, key: str, spec: Stat, body: |mut u
 /// A `stat` that is one button, such as the number that opens its history.
 @inline
 pub fn stat_link<Msg>(mut v: ui.View<Msg>, e: Env, key: str, spec: Stat, move msg: Msg, body: |mut ui.View<Msg>, f32| -> ()) {
-    let ground = v.style(e.card_ground(v))
+    let ground = v.style(e.pressed_ground(v))
     let words = if spec.unit == "" { "${spec.name}, ${spec.value}" } else { "${spec.name}, ${spec.value} ${spec.unit}" }
     let tile = ui.Box { w: .Fill, h: .Fill, style: ground }
     let within = e
-    pressable(mut v, e, key, words, tile, move msg) { mut v, _down =>
+    pressable(mut v, e, key, words, tile, move msg) { mut v, down =>
+        let on = lies_on(mut v, within, down, .Fill)
         stat_inside(mut v, within, spec) { mut v, wide => body(mut v, wide) }
+        if move on is .Some(g) { v.end(move g) }
     }
 }
 

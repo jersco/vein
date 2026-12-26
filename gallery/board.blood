@@ -1,0 +1,116 @@
+/// Screen behind the Lists tab: a large board of dots. A frame drawn over them picks them, a tap picks or drops one,
+/// and a right click or a double tap brings the picked ones there.
+namespace gallery
+
+priv const BOARD_WIDE: f32 = 1200.0
+priv const BOARD_HIGH: f32 = 900.0
+priv const DOTS: u64 = 60u64
+
+pub struct Board {
+    /// Where the dots that were moved stand; the others are at home.
+    moved: Vec<(u64, f32, f32)> = []
+    picked: Vec<u64> = []
+    /// The first corner of the frame being drawn, on the board.
+    corner: Option<(f32, f32)> = .None
+}
+
+@derive(Copy)
+pub enum BoardSaid {
+    /// The frame's first corner and where the pointer is, on the board; `add` keeps what was picked.
+    Framed { kind: ui.DragKind, a: (f32, f32), b: (f32, f32), add: bool }
+    Clicked { at: (f32, f32), bring: bool, add: bool }
+}
+
+priv fn Board.at(b: Board, i: u64) -> (f32, f32) {
+    for (j, x, y) in b.moved { if j == i { return (x, y) } }
+    (((i * 733u64) % 1100u64 + 50u64).to_f32(), ((i * 389u64 + i * i * 17u64) % 800u64 + 50u64).to_f32())
+}
+
+fn Board.on(mut s: Board, said: BoardSaid) {
+    match said {
+        .Framed { kind, a, b, add } => {
+            if kind is .Start { s.corner = .Some(a) }
+            if kind is .End {
+                if !add { s.picked.clear() }
+                for i in 0..DOTS {
+                    let (x, y) = s.at(i)
+                    if x >= std.num.min<f32>(a.0, b.0) && x <= std.num.max<f32>(a.0, b.0) && y >= std.num.min<f32>(a.1, b.1) && y <= std.num.max<f32>(a.1, b.1) && !s.picked.contains(i) { s.picked.push(i) }
+                }
+            }
+            if kind is .End | .Cancel { s.corner = .None }
+        }
+        .Clicked { at, bring, add } => {
+            if bring && s.picked.len() > 0 {
+                for k in 0..s.picked.len() {
+                    let i = s.picked[k]
+                    s.moved.retain { m => m.0 != i }
+                    s.moved.push((i, at.0 + (k % 5u64).to_f32() * 26.0, at.1 + (k / 5u64).to_f32() * 26.0))
+                }
+                return
+            }
+            for i in 0..DOTS {
+                let (x, y) = s.at(i)
+                if std.f32.abs(x - at.0) > 20.0 || std.f32.abs(y - at.1) > 20.0 { continue }
+                if s.picked.contains(i) { s.picked.retain { p => p != i } } else { s.picked.push(i) }
+                return
+            }
+            if !add { s.picked.clear() }
+        }
+    }
+}
+
+fn App.board_page(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    vein.section(mut v, e, "dots", "A board", "Hold, then draw a frame over dots; a mouse just drags. Tap a dot to pick it, tap twice or right click to bring the picked ones.") { mut v =>
+        s.board.window(mut v, e)
+        vein.row(mut v, e, "picked", vein.Row { title: "Picked", value: "${s.board.picked.len()}" })
+    }
+}
+
+priv fn Board.window(s: Board, mut v: ui.View<Msg>, e: vein.Env) {
+    let side = v.width() - 32.0
+    let window = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
+    v.col("window", ui.Box { w: .Fixed(side), h: .Fixed(420.0), align: .Start, justify: .Start, style: window }) { mut v =>
+        let camera = v.zoom_by_fingers(3.0, false, 0.4, BOARD_WIDE, BOARD_HIGH, .None, .Box, false)
+        let across = v.live("across", 0.0, ui.motion.SETTLE)
+        let down = v.live("down", 0.0, ui.motion.SETTLE)
+        if v.pan(.Frame, .Some(across), .Some(down)) is .Some(p) {
+            // The box follows the slides by itself.
+            v.quiet_within(ui.Rect { x: -100000.0, y: -100000.0, w: 200000.0, h: 200000.0 })
+            let (a, b) = (camera.point(p.rect, p.x - p.dx, p.y - p.dy), camera.point(p.rect, p.x, p.y))
+            v.answer(.Board(.Framed { kind: p.kind, a, b, add: p.mods.shift }))
+        }
+        if v.tap(.All) is .Some(t) {
+            v.answer(.Board(.Clicked { at: camera.point(t.rect, t.x, t.y), bring: t.button == .Right || t.clicks == 2u32, add: t.mods.shift }))
+        }
+        v.col("across", ui.Box.fill()) { mut v =>
+            v.follow(camera.x, [ui.Stop { at: -1.0, x: -1.0 }, ui.Stop { at: 1.0, x: 1.0 }])
+            v.col("down", ui.Box.fill()) { mut v =>
+                v.follow(camera.y, [ui.Stop { at: -1.0, y: -1.0 }, ui.Stop { at: 1.0, y: 1.0 }])
+                v.col("large", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+                    v.follow(camera.scale, [ui.Stop { at: 1.0 }, ui.Stop { at: 2.0, scale: 2.0 }])
+                    v.stack("board", ui.Box { w: .Fixed(BOARD_WIDE), h: .Fixed(BOARD_HIGH), align: .Start, justify: .Start }) { mut v =>
+                        v.place((side - BOARD_WIDE) / 2.0, (420.0 - BOARD_HIGH) / 2.0)
+                        s.dots(mut v, e)
+                        if s.corner is .Some((x, y)) {
+                            let edge = v.style(ui.Style { border_w: 1.5, border: .Some(e.color(.Tint)), pad: ui.Insets.zero() })
+                            v.col("frame", ui.Box { w: .Fixed(0.0), h: .Fixed(0.0), style: edge }) { mut v =>
+                                v.place(x, y)
+                                v.follow(across, [ui.Stop { at: -1000.0, x: -1000.0, wider: 1000.0 }, ui.Stop { at: 0.0 }, ui.Stop { at: 1000.0, wider: 1000.0 }], 0.0, 0.0)
+                                v.follow(down, [ui.Stop { at: -1000.0, y: -1000.0, taller: 1000.0 }, ui.Stop { at: 0.0 }, ui.Stop { at: 1000.0, taller: 1000.0 }], 0.0, 0.0)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn Board.dots(s: Board, mut v: ui.View<Msg>, e: vein.Env) {
+    let plain = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.line)), radius: 8.0, corners: .Rounded, pad: ui.Insets.zero() })
+    let picked = v.style(ui.Style { bg: .Some(e.color(.Tint)), radius: 8.0, corners: .Rounded, pad: ui.Insets.zero() })
+    for i in 0..DOTS {
+        let (x, y) = s.at(i)
+        v.col("dot ${i}", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), style: if s.picked.contains(i) { picked } else { plain } }) { mut v => v.place(x - 8.0, y - 8.0) }
+    }
+}

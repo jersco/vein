@@ -72,7 +72,9 @@ internal class Reader(private val host: BloodView) : View(host.activity) {
     private fun node(id: Int) = byId[id]?.let { key -> host.nodes.find { it.id == key } }
     // The number of the last move of TalkBack's cursor the app asked for, see pkg/ui/a11y_take.blood.
     private var turn = 0
+    private var telling = false
     private val tell = Runnable {
+        telling = false
         if (!manager.isEnabled) return@Runnable
         sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
         // A sheet or a menu came up or went.
@@ -82,7 +84,8 @@ internal class Reader(private val host: BloodView) : View(host.activity) {
             if (manager.isTouchExplorationEnabled) accessibilityNodeProvider.performAction(id(to), AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
         }
     }
-    fun changed() { mark(); if (manager.isEnabled) { host.later.removeCallbacks(tell); host.later.postDelayed(tell, 80) } }
+    /** What is on its way tells this change too. Begun again with every change, it would never come while things move. */
+    fun changed() { mark(); if (manager.isEnabled && !telling) { telling = true; host.later.postDelayed(tell, 80) } }
 
     private fun say(id: Int, kind: Int) {
         if (!manager.isEnabled) return

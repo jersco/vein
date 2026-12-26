@@ -273,7 +273,26 @@ test "code the check refuses is not tested: the tests would take far longer to s
             let p = tool.Project { home: at.clone(), root: at.clone(), pkg: ".vein/pkg", apps: [], packs: [] }
             let ran = p.run_suite("pack", ["pack/a_tests.blood"], tool.Wanted {})?
             assert ran is .Some(said) && said.0.problem.contains("no such name") && said.0.cases.len() == 0
-            assert tool.run(["cat", "$at/asked"]).out == "check pack/a_tests.blood\n"
+            assert tool.run(["cat", "$at/asked"]).out == "check pack/a_tests.blood --db .vein/db/test-pack --self-profile-json\n"
+            true
+        } catch { tool.Stop { .. } => false }
+        tool.remove(at)
+    }
+}
+
+test "words that no file shows are looked for in every test before saying that none has them" {
+    provide { std.sys.Host, std.os.Libc, std.os.KqueueSys, tool.Inotify } {
+        let at = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/vein-words-${std.sys.Process.pid()}"
+        let _ = tool.run(["mkdir", "-p", "$at/.toolchain/blood-${tool.BLOOD}", "$at/pack"])
+        // A Blood that notes what it is asked, and refuses.
+        let blood = tool.compiler(at.clone())
+        assert try {
+            tool.write(blood.clone(), "#!/bin/sh\necho \"$@\" >>asked\necho 'no such name'\nexit 1\n")?
+            tool.write("$at/pack/a_tests.blood", "namespace two.hidden\n\ntest \"a\" { }\n")?
+            let _ = tool.run(["chmod", "+x", blood.clone()])
+            let p = tool.Project { home: at.clone(), root: at.clone(), pkg: ".vein/pkg", apps: [], packs: [] }
+            assert !p.test(["pack"], tool.Wanted { only: ["two.hidden"] })?
+            assert tool.run(["cat", "$at/asked"]).out == "check pack/a_tests.blood --db .vein/db/test-pack-some --self-profile-json\n"
             true
         } catch { tool.Stop { .. } => false }
         tool.remove(at)
@@ -291,7 +310,7 @@ test "Blood is asked again when another one was in its way" {
 
 test "a build for a target keeps what Blood remembers in that target's own folder" {
     assert tool.own_store(["app.ui", "--target", "android-arm64", "-o", "x.so"]) == ["app.ui", "--target", "android-arm64", "-o", "x.so", "--db", ".vein/db/android-arm64"]
-    // A build for the machine itself has the usual one, as `blood check` and `blood test` do.
+    // A build for the machine itself has the usual one.
     assert tool.own_store(["app.ui", "-o", "x"]) == ["app.ui", "-o", "x"]
 }
 
@@ -532,4 +551,10 @@ test "a JUnit file asked for by a whole path is written there, not under the pro
     let p = tool.Project { home: "/h", root: "/w/app", pkg: "x", apps: [], packs: [] }
     assert p.given("/tmp/report.xml") == "/tmp/report.xml"
     assert p.given("out/report.xml") == "/w/app/out/report.xml"
+}
+
+test "vein measure says it has no Mac target" {
+    let said = try { tool.measurable("mac")?; "" } catch { tool.Stop { words, .. } => words.clone() }
+    assert said.contains("no Mac target") && said.contains("phone, sim, android and web")
+    assert (try { tool.measurable("sim")? }).ok() is .Some(_)
 }

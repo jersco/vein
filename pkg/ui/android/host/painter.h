@@ -79,6 +79,8 @@ public:
 #endif
     bool ready() const { return gpu && gpu->ready(); }
     void picture(uint32_t slot, const uint8_t *rgba, int w, int h) { if (gpu) gpu->picture(slot, rgba, w, h); }
+    /// `WindowHost.door`: how often all it held of doors has been lost. `lost`: the pictures have to be loaded again.
+    uint64_t door(uint32_t op, uint64_t id, const uint8_t *data, size_t size, bool &lost);
     // A texture's number means nothing to the next backend, so only this one's are passed on.
     uint32_t texture() { const uint32_t t = gpu ? gpu->texture() : 0; if (t) textures.insert(t); return t; }
     void untexture(uint32_t t) { if (gpu && textures.erase(t)) gpu->untexture(t); }
@@ -132,6 +134,8 @@ private:
     std::unordered_map<std::string, Bitmap> found;
     std::unordered_map<std::string, std::vector<std::string>> wrapped;
     Atlas masks, colors; int most = 0, biggest = 0;
+    uint64_t losses = 0;
+    bool doored = false, dropped = false;
     int w = 0, h = 0;
     /// The quads not drawn in one call with their neighbors: holes, and those with a `plain` inside worth a program.
     struct Apart { uint32_t at; bool hole; Box plain; };

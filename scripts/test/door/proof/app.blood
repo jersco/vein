@@ -1,0 +1,162 @@
+/// What only a real painter can show of a door: each row is painted twice, on the left by a door's shaders and on the right
+/// by plain boxes, and must look the same. `scripts/test/door-test.sh` compares the two halves pixel by pixel.
+namespace proof
+
+pub enum Msg { Nothing }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    /// Only a test's own code sets this: an app that was launched never says so.
+    on_paper: bool = false
+}
+
+const ROWS: u64 = 10
+
+priv fn colors() -> [ui.Color; 4] {
+    [ui.Color.srgb(230u8, 60u8, 50u8, 1.0), ui.Color.srgb(60u8, 170u8, 80u8, 1.0), ui.Color.srgb(50u8, 90u8, 220u8, 1.0), ui.Color.srgb(240u8, 190u8, 40u8, 1.0)]
+}
+/// Those of assets/four.png, whatever their alpha is there.
+priv fn pictured() -> [ui.Color; 4] {
+    [ui.Color.srgb(200u8, 100u8, 50u8, 1.0), ui.Color.srgb(40u8, 160u8, 90u8, 1.0), ui.Color.srgb(70u8, 90u8, 210u8, 1.0), ui.Color.srgb(220u8, 200u8, 60u8, 1.0)]
+}
+priv fn dark() -> ui.Color { ui.Color.srgb(25u8, 25u8, 25u8, 1.0) }
+priv fn veil() -> ui.Color { ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 0.5 } }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let edge = v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8, 0u8, 255u8, 1.0)), corners: .Sharp })
+        let ground = v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)), corners: .Sharp })
+        v.col("edge", ui.Box { style: edge, w: .Fill, h: .Fill, pad: ui.Insets.all(64.0) }) { mut v =>
+            v.col("ground", ui.Box { style: ground, w: .Fill, h: .Fill }) { mut v =>
+                for i in 0..ROWS {
+                    v.row("row $i", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        v.stack("left", ui.Box.fill()) { mut v => half(mut v, i, true) }
+                        v.stack("right", ui.Box.fill()) { mut v => half(mut v, i, false) }
+                    }
+                }
+            }
+            v.text("words", if s.on_paper { "Painted on paper" } else { "Painted" }, v.style(ui.Style {}))
+        }
+    }
+    fn frame(mut _s: Self, mut f: ui.Frame) {
+        let right = marks(colors())
+        for i in f.named("written") { f.write(i, 0u64, right.view_of()) }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// Four quarters side by side.
+priv fn plain(mut v: ui.View<Msg>, key: str, c: [ui.Color; 4]) {
+    v.row(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        for i in 0..4u64 {
+            let look = v.style(ui.Style { bg: .Some(c[i]), corners: .Sharp })
+            v.rect("part $i", ui.Box { style: look, w: .Fill, h: .Fill })
+        }
+    }
+}
+
+/// `c` as the four bytes a picture would have it in: a `ui.Color` holds how much light there is, and the shaders turn
+/// these bytes back into that.
+priv fn bytes(mut out: Vec<u8>, c: ui.Color) {
+    for n in [c.r, c.g, c.b] {
+        let x = if n <= 0.0031308 { n * 12.92 } else { 1.055 * std.f32.pow(n, 1.0 / 2.4) - 0.055 }
+        out.push((x * 255.0 + 0.5).to_u8())
+    }
+    out.push((c.a * 255.0 + 0.5).to_u8())
+}
+
+/// One record of mark.wgsl. A tenth of its place is in the numbers that move it, so that those are read too.
+priv fn mark(mut out: Vec<u8>, x: f32, wide: f32, c: ui.Color) {
+    for n in [x - 0.1, 0.0f32, wide, 1.0f32] { out.push_u32_le(n.to_bits()) }
+    bytes(mut out, c)
+    out.push_u16_le(100u16)
+    out.push_u16_le(0u16)
+}
+priv fn marks(c: [ui.Color; 4]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..4u64 { mark(mut out, i.to_f32() * 0.25, 0.25, c[i]) }
+    out
+}
+
+priv fn door(mut v: ui.View<Msg>, key: str, move draw: ui.Draw, moving: u32) {
+    let _ = v.door(key, ui.Box.fill(), ui.Door { draws: [move draw], moving })
+}
+priv fn marked(mut v: ui.View<Msg>, key: str, records: Vec<u8>, written: bool, tint: ui.Color) {
+    let numbers: Vec<f32> = [tint.r, tint.g, tint.b, tint.a]
+    door(mut v, key, ui.Draw { shader: proof.mark_shader(), records: ui.Kept.of(records.view_of()), numbers, written }, if written { 30u32 } else { 0u32 })
+}
+priv fn white() -> ui.Color { ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }
+
+fn half(mut v: ui.View<Msg>, row: u64, by_door: bool) {
+    let c = colors()
+    match row {
+        // Records: floats, bytes and 16-bit numbers.
+        0 => if by_door { marked(mut v, "records", marks(c), false, white()) } else { plain(mut v, "same", c) }
+        // The shader's own numbers.
+        1 => {
+            let green = ui.Color { r: 0.0, g: 1.0, b: 0.0, a: 1.0 }
+            if by_door { marked(mut v, "numbers", marks([white(), white(), white(), white()]), false, green) }
+            else { plain(mut v, "same", [green, green, green, green]) }
+        }
+        // Later records lie over earlier ones, and what is half clear lets them through.
+        2 => {
+            let clear = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+            if by_door {
+                let all = marks(c)
+                mark(mut all, 0.25, 0.25, dark())
+                mark(mut all, 0.5, 0.25, veil())
+                marked(mut v, "over", all, false, white())
+            } else {
+                plain(mut v, "same", c)
+                plain(mut v, "over it", [clear, dark(), veil(), clear])
+            }
+        }
+        // What `fn frame` writes takes the place of what was declared.
+        3 => if by_door { marked(mut v, "written", marks([dark(), dark(), dark(), dark()]), true, white()) } else { plain(mut v, "same", c) }
+        // A shape with indices, once for each record: not in the third quarter.
+        4 => {
+            let paper = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+            if !by_door { plain(mut v, "same", [c[0], c[0], paper, c[0]]); return }
+            let places: Vec<u8> = []
+            for x in [0.0f32, 0.25f32, 0.75f32] { places.push_u32_le(x.to_bits()); places.push_u32_le(0u32) }
+            let corners: Vec<u8> = []
+            // The first is named by no triangle.
+            for (x, y, tint) in [(900u16, 500u16, dark()), (0u16, 0u16, c[0]), (250u16, 0u16, c[0]), (0u16, 1000u16, c[0]), (250u16, 1000u16, c[0])] {
+                corners.push_u16_le(x)
+                corners.push_u16_le(y)
+                bytes(mut corners, tint)
+            }
+            let triangles: Vec<u8> = []
+            for n in [1u16, 2u16, 3u16, 3u16, 2u16, 4u16] { triangles.push_u16_le(n) }
+            door(mut v, "shape", ui.Draw {
+                shader: proof.shape_shader(), records: ui.Kept.of(places.view_of()), vertices: ui.Kept.of(corners.view_of()), indices: ui.Kept.of(triangles.view_of())
+            }, 0u32)
+        }
+        // A picture's colours as they are in the file, under any alpha.
+        5 => if by_door {
+            door(mut v, "picture", ui.Draw { shader: proof.texel_shader(), textures: [ui.Texture { source: "asset:four.png", wide: 64u32, high: 64u32 }] }, 0u32)
+        } else { plain(mut v, "same", pictured()) }
+        // The same cut into layers.
+        6 => if by_door {
+            door(mut v, "layers", ui.Draw { shader: proof.layer_shader(), textures: [ui.Texture { source: "asset:four.png", wide: 64u32, high: 64u32, across: 2u32, down: 2u32 }] }, 0u32)
+        } else { plain(mut v, "same", pictured()) }
+        // Cut by round corners.
+        7 => {
+            let round = v.style(ui.Style { radius: 14.0, clip_children: true })
+            v.stack("round", ui.Box { style: round, w: .Fill, h: .Fill }) { mut v => half(mut v, 0u64, by_door) }
+        }
+        // Faded.
+        8 => {
+            let faint = v.style(ui.Style { opacity: 0.4 })
+            v.stack("faint", ui.Box { style: faint, w: .Fill, h: .Fill }) { mut v => half(mut v, 0u64, by_door) }
+        }
+        // Turned upside down, with a box over a part of it.
+        _ => {
+            let turned = v.style(ui.Style { rotation: 180.0 })
+            v.stack("turned", ui.Box { style: turned, w: .Fill, h: .Fill }) { mut v => half(mut v, 0u64, by_door) }
+            let clear = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+            plain(mut v, "over it", [clear, dark(), clear, clear])
+        }
+    }
+}

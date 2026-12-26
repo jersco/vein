@@ -49,6 +49,14 @@ pub fn price_range<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.E
             let n = (ui.clamp01((ev.x - ev.rect.x - 22.0) / span) * most.to_f32() + 0.5).to_u64()
             v.answer(if n < low || (n <= high && n - low < high - n) { send(n, high) } else { send(low, n) })
         }
+        // A tap on the line beside the thumbs brings the nearer one. A thumb has its own button, which takes it.
+        if v.tap() is .Some(t) {
+            let n = (ui.clamp01((t.x - t.rect.x - 22.0) / span) * most.to_f32() + 0.5).to_u64()
+            if n != low && n != high {
+                v.answer(if n < low || (n <= high && n - low < high - n) { send(n, high) } else { send(low, n) })
+                v.feel(.Tick)
+            }
+        }
         v.col("line", ui.Box { w: .Fill, pad: ui.Insets.xy(22.0, 20.0) }) { mut v =>
             vein.shape(mut v, "all", .Fill, .Fixed(4.0), e.color(.Tertiary), .Capsule, 2.0)
         }
@@ -144,6 +152,38 @@ test "recipe: a range is set by the nearer thumb, by finger, by the arrows and b
     assert p.equals(app.low, was - 1, "a press does not move it")
     assert p.key(mut app, "right")
     assert p.equals(app.low, was, "and the arrows move the thumb that was pressed")
+}
+
+/// A finger down and up again at `x`, and whether it ticked.
+priv fn tap_at(mut p: testing.Phone<Msg>, mut app: App, x: f32) -> bool {
+    let at = p.rect("Lowest")
+    p.finger_down(mut app, x, at.y + at.h * 0.5)
+    // `lift` draws once more, which clears what was asked of the hand: a lively phone leaves it to be read.
+    p.lively = true
+    p.lift(mut app)
+    p.lively = false
+    let ticks = false
+    for _ in 0..6 {
+        if (ui.ios.requests(mut p.w, p.kept.touch, false) & 64u32) != 0u32 { ticks = true }
+        p.frame(mut app)
+    }
+    let _ = p.settle(mut app)
+    ticks
+}
+
+test "recipe: a tap on a range's track brings the nearer thumb, and one on a thumb does nothing" {
+    let (p, app) = start()
+    let low = p.rect("Lowest")
+    let one = (p.rect("Highest").x - low.x) / 60.0
+    let zero = low.x + 22.0 - 20.0 * one
+    assert p.check(tap_at(mut p, mut app, zero + 40.0 * one), "a tick for a tap")
+    assert p.equals(app.low, 40u64, "the nearer thumb is the low one")
+    assert p.equals(app.high, 80u64)
+    assert p.check(tap_at(mut p, mut app, zero + 65.0 * one), "a tick")
+    assert p.equals(app.high, 65u64, "and here the high one")
+    assert p.check(!tap_at(mut p, mut app, zero + 65.0 * one + 6.0), "no tick on a thumb")
+    assert p.equals(app.high, 65u64, "a tap on a thumb moves nothing")
+    assert p.equals(app.low, 40u64)
 }
 
 test "recipe: a thing is carried into another box, pressed there, or sent by name" {

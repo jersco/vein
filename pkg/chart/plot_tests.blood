@@ -187,20 +187,35 @@ test "a snug scale ends just past the values, not at the round numbers around th
     let snug = Ends { system: r.system, values: [180.5, 181.0, 182.0], snug: true }
     assert r.wait_for(mut snug, "31") && r.settle(mut snug)
     assert r.check(written(r, "180.5") && !written(r, "180"), "the scale still reaches the round number under the line")
-    // A goal that a plain scale would be widened for is named in a corner.
+    // A goal near the values joins it as it joins a plain one, and one far off is named in a corner.
     let q = testing.phone<Msg>()
     let goal = Ends { system: q.system, values: [170.0, 176.0, 182.0], snug: true, goal: 165.0 }
     assert q.wait_for(mut goal, "31") && q.settle(mut goal)
-    assert q.check(painted(q, "↓ Goal").w > 0.0 && !written(q, "165"), "the goal widened the scale")
+    assert q.check(written(q, "165") && !written(q, "↓ Goal"), "the near goal is not on the scale")
+    let f = testing.phone<Msg>()
+    let far = Ends { system: f.system, values: [170.0, 176.0, 182.0], snug: true, goal: 150.0 }
+    assert f.wait_for(mut far, "31") && f.settle(mut far)
+    assert f.check(painted(f, "↓ Goal").w > 0.0 && !written(f, "150"), "the far goal widened the scale")
 }
 
-priv struct Ends { system: vein.System = vein.System {}, snug: bool = false, goal: f32 = 175.0, values: Vec<f32> = [180.0, 181.0, 182.0], dots: Vec<f32> = [] }
+test "a dot far beyond the lines does not stretch the scale when it says how near they count" {
+    let p = testing.phone<Msg>()
+    let app = Ends { system: p.system, values: [180.0, 181.0, 182.0], dots: [180.5, 181.0, 210.0], near: 3.0 }
+    assert p.wait_for(mut app, "31") && p.settle(mut app)
+    assert p.check(!written(p, "200"), "the far dot stretched the scale")
+    let q = testing.phone<Msg>()
+    let any = Ends { system: q.system, values: [180.0, 181.0, 182.0], dots: [180.5, 181.0, 210.0] }
+    assert q.wait_for(mut any, "31") && q.settle(mut any)
+    assert q.check(written(q, "200"), "without it every dot is on the scale")
+}
+
+priv struct Ends { system: vein.System = vein.System {}, snug: bool = false, goal: f32 = 175.0, values: Vec<f32> = [180.0, 181.0, 182.0], dots: Vec<f32> = [], near: f32 = 0.0 }
 
 impl ui.App<Msg> for Ends {
     fn draw(s: Self, mut v: ui.View<Msg>) {
         let e = s.system.env(vein.Theme {})
         v.col("app", ui.Box { pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
-            chart.plot(mut v, e, "c", chart.Plot { scale: chart.Scale { snug: s.snug }, names: ["First of May", "First of June", "First of July"], marks: [.Dots { values: [x for x in s.dots] }, .Line { values: [x for x in s.values], end: true }, .Rule { value: s.goal, words: "Goal" }] })
+            chart.plot(mut v, e, "c", chart.Plot { scale: chart.Scale { snug: s.snug }, names: ["First of May", "First of June", "First of July"], marks: [.Dots { values: [x for x in s.dots], near: s.near }, .Line { values: [x for x in s.values], end: true }, .Rule { value: s.goal, words: "Goal" }] })
             chart.plot(mut v, e, "steps", chart.Plot { marks: [.Bars { values: [12500.0, 7500.0, 9000.0] }, .Rule { value: 9666.0 }] })
             chart.gauge(mut v, e, "gauge", chart.Gauge { words: "kg", shown: "31", value: 0.6 })
             chart.pie(mut v, e, "ring", chart.Pie { parts: [chart.Part { words: "Photos", value: 3.0, ink: .Yellow }], middle: "73 GB", size: 130.0 })
@@ -352,7 +367,7 @@ test "five years of days with three months in view keep inside" { keeps_in(6, "f
 // MARK: Dragging back through history
 
 /// Half a year of days with a month in view, on a page that scrolls.
-priv struct Long { system: vein.System = vein.System {} }
+priv struct Long { system: vein.System = vein.System {}, window: f32 = 30.0 }
 
 impl ui.App<Msg> for Long {
     fn draw(s: Self, mut v: ui.View<Msg>) {
@@ -362,11 +377,13 @@ impl ui.App<Msg> for Long {
                 let dates: Vec<(f32, str)> = [((i * 10).to_f32(), "d${i * 10}") for i in 0..19u64]
                 let names: Vec<str> = ["Day ${i}" for i in 0..181u64]
                 let values: Vec<f32> = [100.0 + (i * 37 % 50).to_f32() for i in 0..181u64]
-                chart.plot_with(mut v, e, "long", chart.Plot { marks: [.Line { values, end: true }], names, dates, at: [i.to_f32() for i in 0..181u64], window: 30.0 }) { mut v, move at =>
+                let back = v.slide("back", -1.0)
+                chart.plot_with(mut v, e, "long", chart.Plot { marks: [.Line { values, end: true }], names, dates, at: [i.to_f32() for i in 0..181u64], window: s.window, scrolled: .Some(back) }) { mut v, move at =>
                     let said = if at is .Some(i) { "reading $i" } else { "not reading" }
                     v.text("said", said, v.style(ui.Style { font: e.type_at(14.0, ui.FACE_REGULAR, .Left), color: .Some(e.color(.Primary)) }))
                 }
                 v.text("h", "Below", v.style(ui.Style { font: e.type_at(14.0, ui.FACE_REGULAR, .Left), color: .Some(e.color(.Primary)) }))
+                v.text("from", "from ${back.x.to_i64()}", v.style(ui.Style { font: e.type_at(14.0, ui.FACE_REGULAR, .Left), color: .Some(e.color(.Primary)) }))
                 v.col("more", ui.Box { h: .Fixed(1200.0) }) { mut _v => () }
             }
         }
@@ -568,4 +585,22 @@ test "one step is a dot and its own date: no ground under it, and no other date 
         assert p.check(written(p, "Dec 26") && written(p, "Dec 27") == (steps > 1), "dates for $steps")
         assert p.check((p.w.slab.shown.tris.len() > 0) == (steps > 1), "${p.w.slab.shown.tris.len()} triangles for $steps")
     }
+}
+
+test "a chart scrolled back says which step its view starts at, and another window shows the newest again" {
+    let (p, app) = long_chart()
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.check(p.sees("from -1"), "at the newest:\n${p.words()}")
+    for _ in 0..4u64 {
+        p.finger_down(mut app, 40.0, 140.0)
+        p.move_by(mut app, 320.0, 0.0, 0.08)
+        p.lift(mut app)
+        assert p.settle(mut app)
+    }
+    assert p.check(p.sees("from 0"), "at the oldest:\n${p.words()}")
+    app.window = 60.0
+    p.w.invalidate()
+    assert p.settle(mut app)
+    assert p.check(p.sees("from -1") && p.check(x_of(p, 180) < 400.0, "Day 180 is at ${x_of(p, 180)}"), "the newest again:\n${p.words()}")
 }

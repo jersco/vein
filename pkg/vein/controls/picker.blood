@@ -34,7 +34,8 @@ priv fn segmented<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str
         let base = if edge is .Some(line) { ui.Style { border_w: 0.67, border: .Some(e.of(line)), ..track } } else { track }
         let painter = e.theme.parts.groove
         let st = v.style(ui.Style { opacity: e.faint(), ..base })
-        v.stack("segments", ui.Box { h: .Fixed(h), style: st }) { mut v =>
+        // Drawn: the plate is placed by `draw`, which a theme's own painter needs.
+        vein.bare.choose(mut v, e, "segments", ui.Box { h: .Fixed(h), style: st }, choices.len(), chosen, { i => send(i) }, vein.bare.ChooseSpec { drawn: true }) { mut v, move c =>
             v.painted(e.told(painter, .Groove, base, Doing {}))
             let wide = ui.nonneg_f32(v.room(ui.Size { w: v.width() - 64.0, h }).w)
             let count = choices.len().to_f32()
@@ -44,7 +45,8 @@ priv fn segmented<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str
             for choice in choices { widest = std.num.max<f32>(widest, v.measure_text(choice, font)) }
             let scrolls = widest * font.least() + e.theme.space.tight * 2.0 > wide / count
             if !scrolls {
-                segments(mut v, e, choices, chosen, wide / count, h, text, true, send)
+                c.swipe(mut v)
+                segments(mut v, e, c, choices, wide / count, h, text)
                 return
             }
             // Each takes what its words need at their smallest: the chosen one is whole and stands in the middle, and as
@@ -53,7 +55,7 @@ priv fn segmented<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str
             v.stack("window", ui.Box { h: .Fixed(h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
                 let shows = v.room(ui.Size { w: v.width(), h }).w
                 known_row(mut v, e, "along", h, 0.0, w * count, (chosen.to_f32() + 0.5) * w - shows * 0.5) { mut v =>
-                    v.stack("all", ui.Box { w: .Fixed(w * count), h: .Fixed(h) }) { mut v => segments(mut v, e, choices, chosen, w, h, text, false, send) }
+                    v.stack("all", ui.Box { w: .Fixed(w * count), h: .Fixed(h) }) { mut v => segments(mut v, e, c, choices, w, h, text) }
                 }
             }
         }
@@ -61,13 +63,10 @@ priv fn segmented<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str
 }
 
 /// The plate and the choices of a segmented control, `w` points for each, in the container that is open. All the words
-/// are set at one size. Without `drags` a finger that slides scrolls what is around them instead of moving the plate.
-priv fn segments<Msg>(mut v: ui.View<Msg>, e: Env, choices: [str], chosen: u64, w: f32, h: f32, text: f32, drags: bool, send: |u64| -> Msg) {
+/// are set at one size.
+priv fn segments<Msg>(mut v: ui.View<Msg>, e: Env, c: vein.bare.Choice, choices: [str], w: f32, h: f32, text: f32) {
     let unpicked = e.theme.colors.segment_rest
-    let pressed = false
-    for i in 0..choices.len() { if e.held == v.scope_id().child("choices").index(i).child("choice") { pressed = true } }
-    let p = plate(mut v, e, choices.len(), chosen, pressed, false, drags)
-    if p.picked is .Some(i) { if i != chosen { v.answer(send(i)) } }
+    let p = Plate { at: c.place(mut v), lit: c.lit(mut v), down: c.lifted(mut v) || c.pressed }
     let r = inside(e.theme.shape.control, 2.0)
     let under = e.theme.shadows.plate
     let rest = ui.Style { bg: .Some(e.picked(e.theme.colors.segment_chosen, e.picked(e.theme.colors.chosen, e.of(e.theme.colors.plate)))), shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha }
@@ -79,16 +78,13 @@ priv fn segments<Msg>(mut v: ui.View<Msg>, e: Env, choices: [str], chosen: u64, 
         v.one_size()
         if whole { v.shift(0.0, -2.0) }
         for i in 0..choices.len() {
-            v.col_ix(i, ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
-                let face = if i == p.lit { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
-                let ink = if i == p.lit { e.picked(e.theme.colors.on_chosen, e.color(.Primary)) } else if unpicked is .Some(tone) { e.of(tone) } else { e.color(.Primary) }
-                let item = v.style(e.ringed(ui.Style {
-                    font: e.control_font(e.pt(text), face), color: .Some(ink), corners: .Capsule, pad: centered(e.theme.space.tight, h - 4.0, e.pt(text) * e.theme.text.scale)
-                    bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
-                }))
-                press_box(mut v, "choice", choices[i], .Fill, .Fill, item, e.is_disabled(), send(i))
-                v.describe(if i == chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
-            }
+            let face = if i == p.lit { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
+            let ink = if i == p.lit { e.picked(e.theme.colors.on_chosen, e.color(.Primary)) } else if unpicked is .Some(tone) { e.of(tone) } else { e.color(.Primary) }
+            let item = v.style(ui.Style {
+                font: e.control_font(e.pt(text), face), color: .Some(ink), corners: .Capsule, pad: centered(e.theme.space.tight, h - 4.0, e.pt(text) * e.theme.text.scale)
+                bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
+            })
+            c.option(mut v, e, i, choices[i], ui.Box { w: .Fixed(w), h: .Fill, style: item }) { mut _v, move _s => () }
         }
     }
 }

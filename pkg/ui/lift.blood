@@ -1,5 +1,5 @@
 /// A held menu over something that can be moved: the finger that opened the menu can still go on and take the thing with
-/// it. The menu listens with `.Menu` and what picks up with `.Lift` around it.
+/// it. The menu listens with `.Menu` and what picks up with `.Lift` around it, or `.Frame` on its own box to draw one.
 namespace ui
 
 /// How far a finger may drift from where it was as the menu opened before the thing comes along: iOS's.
@@ -9,14 +9,14 @@ const LIFT_AFTER: f32 = 10.0
 @derive(Copy)
 struct Underneath { id: ui.Id, x: f32, y: f32 }
 
-/// The innermost `.Lift` around the box of `menu` that `x`, `y` is on.
+/// The innermost `.Lift` around the box of `menu`, or `.Frame` on it, that `x`, `y` is on.
 fn lift_under<Msg>(w: ui.Scene<Msg>, menu: ui.PanAt, x: f32, y: f32) -> Option<Underneath> {
     if !(menu.how is .Menu) { return .None }
     let at = menu.node.to_u64()
     let found: Option<Underneath> = .None
     // The pans of a box come before those of what is drawn in it, so the last one found is the innermost.
     for p in w.slab.v.pans {
-        if !(p.how is .Lift) || !(p.hears is .Finger) { continue }
+        if !(p.how is .Lift || (p.how is .Frame && p.node == menu.node && !w.by_wheel())) || !(p.hears is .Finger) { continue }
         let i = p.node.to_u64()
         if i <= at && at < w.slab.v.decl.end[i].to_u64() && w.slab.shown.holds(i, x, y) { found = .Some(Underneath { id: p.id, x, y }) }
     }
@@ -34,7 +34,7 @@ fn Underneath.left(u: Underneath, x: f32, y: f32) -> Option<(f32, f32)> {
 
 /// The listener of `under`, as it is drawn now.
 fn lifter<Msg>(w: ui.Scene<Msg>, under: Underneath) -> Option<ui.PanAt> {
-    for p in w.slab.v.pans { if p.id == under.id && p.how is .Lift && p.hears is .Finger { return .Some(p) } }
+    for p in w.slab.v.pans { if p.id == under.id && p.how is .Lift | .Frame && p.hears is .Finger { return .Some(p) } }
     .None
 }
 
@@ -57,6 +57,8 @@ fn lift_off<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, me
     let (rect, turn) = (w.slab.shown.presented[i], w.slab.shown.turn_at(i))
     w.pan = .None
     ui.send_pan(mut w, mut app, ui.PanRequest { id: menu.id, how: menu.how, event: ui.PanEvent { kind: .Cancel, vx: 0.0, vy: 0.0, ..menu.last } })
+    // A frame's first corner is where the menu found the finger.
+    if p.how is .Frame { ui.begin_frame(mut w, mut app, p, under.x, under.y, t_ns); return true }
     let (lx, ly) = turn.back(x, y)
     let first = ui.PanEvent { kind: .Start, x: lx, y: ly, rect }
     start_pan(mut w, mut app, p, ui.PanNow { id: p.id, how: p.how, last: first, from_x: lx, from_y: ly, t_ns, since_ns: t_ns, turn })

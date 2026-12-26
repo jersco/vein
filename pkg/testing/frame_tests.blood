@@ -1,0 +1,349 @@
+/// `View.pan(.Frame)` and `View.tap` on a map that `View.zoom_by_fingers` moves: the frame, the clicks of each button,
+/// the wheel and the edges, with buttons on the map and a held menu beside it.
+namespace testing.frame_tests
+
+@derive(Copy)
+pub enum Msg {
+    Card(u64)
+    Tool
+    Menu
+    /// The frame's first corner and the pointer on the map, and the size the slides draw.
+    Framed { kind: ui.DragKind, a: (f32, f32), b: (f32, f32), size: (f32, f32), mods: ui.Mods }
+    Tapped { tap: ui.Tap, at: (f32, f32) }
+}
+
+/// Where the cards stand on a map of 1000 by 1000, each 60 by 40. The last is off the screen to the right.
+priv const CARDS: [(f32, f32); 3] = [(420.0, 420.0), (560.0, 540.0), (900.0, 480.0)]
+priv const NAMES: [str; 3] = ["Near", "Next", "Far"]
+priv const NOWHERE: (f32, f32) = (0.0, 0.0)
+
+pub struct App {
+    system: vein.System = vein.System {}
+    /// A double tap zooms.
+    taps: bool = true
+    /// The map has a held menu too.
+    menued: bool = false
+    mirrored: bool = false
+    least: f32 = 1.0
+    starts: u64 = 0
+    ends: u64 = 0
+    cancels: u64 = 0
+    menus: u64 = 0
+    tools: u64 = 0
+    cards: Vec<u64> = []
+    /// The first corner as it was at the start, and as it was last.
+    first: (f32, f32) = NOWHERE
+    a: (f32, f32) = NOWHERE
+    b: (f32, f32) = NOWHERE
+    size: (f32, f32) = NOWHERE
+    mods: ui.Mods = ui.Mods {}
+    picked: Vec<u64> = []
+    clicks: Vec<ui.Tap> = []
+    at: (f32, f32) = NOWHERE
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let way = v.style(ui.Style { direction: if s.mirrored { .RightToLeft } else { .LeftToRight }, pad: ui.Insets.zero() })
+        v.scroll("page", ui.Box { h: .Fill, style: way }) { mut v =>
+            v.row("bar", ui.Box { w: .Fill, h: .Fixed(60.0) }) { mut v =>
+                v.button_box("tool", "Tool", .Fixed(80.0), .Fixed(40.0), ui.StyleId.none(), .Tool)
+                v.col("chip", ui.Box { w: .Fixed(80.0), h: .Fixed(40.0) }) { mut v =>
+                    if v.pan(.Menu) is .Some(e) && e.kind is .Start { v.answer(.Menu) }
+                    v.text("t", "Chip", ui.StyleId.none())
+                }
+            }
+            s.map(mut v)
+            for i in 0..20u64 { v.button_box("below ${i}", "Below ${i}", .Fill, .Fixed(40.0), ui.StyleId.none(), .Tool) }
+        }
+    }
+
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Card(i) => s.cards.push(i)
+            .Tool => s.tools += 1
+            .Menu => s.menus += 1
+            .Framed { kind, a, b, size, mods } => {
+                if kind is .Start { s.starts += 1; s.first = a; s.picked.clear() }
+                if kind is .Cancel { s.cancels += 1 }
+                if kind is .End {
+                    s.ends += 1
+                    let (x0, x1) = (std.num.min<f32>(a.0, b.0), std.num.max<f32>(a.0, b.0))
+                    let (y0, y1) = (std.num.min<f32>(a.1, b.1), std.num.max<f32>(a.1, b.1))
+                    for i in 0..CARDS.len() {
+                        let (x, y) = CARDS[i]
+                        if x < x1 && x + 60.0 > x0 && y < y1 && y + 40.0 > y0 { s.picked.push(i) }
+                    }
+                }
+                s.a = a
+                s.b = b
+                s.size = size
+                s.mods = mods
+            }
+            .Tapped { tap, at } => { s.clicks.push(tap); s.at = at }
+        }
+    }
+}
+
+priv fn App.map(s: App, mut v: ui.View<Msg>) {
+    let clip = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero(), direction: .LeftToRight })
+    v.col("map", ui.Box { w: .Fixed(400.0), h: .Fixed(500.0), align: .Start, justify: .Start, style: clip }) { mut v =>
+        let z = v.zoom_by_fingers(3.0, false, s.least, 1000.0, 1000.0, .None, .Box, s.taps)
+        let across = v.live("across", 0.0, ui.motion.SETTLE)
+        let down = v.live("down", 0.0, ui.motion.SETTLE)
+        if s.menued && v.pan(.Menu) is .Some(e) && e.kind is .Start { v.answer(.Menu) }
+        if v.pan(.Frame, .Some(across), .Some(down)) is .Some(e) {
+            v.quiet_within(ui.Rect { x: -10000.0, y: -10000.0, w: 20000.0, h: 20000.0 })
+            let a = z.point(e.rect, e.x - e.dx, e.y - e.dy)
+            let b = z.point(e.rect, e.x, e.y)
+            v.answer(.Framed { kind: e.kind, a, b, size: (across.x, down.x), mods: e.mods })
+        }
+        if v.tap(.All) is .Some(tap) { v.answer(.Tapped { tap, at: z.point(tap.rect, tap.x, tap.y) }) }
+        v.col("across", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.follow(z.x, [ui.Stop { at: -1.0, x: -1.0 }, ui.Stop { at: 1.0, x: 1.0 }])
+            v.col("down", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.follow(z.y, [ui.Stop { at: -1.0, y: -1.0 }, ui.Stop { at: 1.0, y: 1.0 }])
+                v.col("large", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+                    v.follow(z.scale, [ui.Stop { at: 1.0 }, ui.Stop { at: 2.0, scale: 2.0 }])
+                    v.stack("world", ui.Box { w: .Fixed(1000.0), h: .Fixed(1000.0), align: .Start, justify: .Start }) { mut v =>
+                        v.place(-300.0, -250.0)
+                        for i in 0..CARDS.len() {
+                            v.col(NAMES[i], ui.Box { w: .Fixed(60.0), h: .Fixed(40.0) }) { mut v =>
+                                v.place(CARDS[i].0, CARDS[i].1)
+                                v.button_box("card", NAMES[i], .Fixed(60.0), .Fixed(40.0), ui.StyleId.none(), .Card(i))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn near(a: f32, b: f32, by: f32) -> bool { std.f32.abs(a - b) < by }
+priv fn at_point(a: (f32, f32), x: f32, y: f32, by: f32 = 3.0) -> bool { near(a.0, x, by) && near(a.1, y, by) }
+
+priv fn same(a: ui.Rect, b: ui.Rect) -> bool { near(a.x, b.x, 0.5) && near(a.y, b.y, 0.5) && near(a.w, b.w, 0.5) && near(a.h, b.h, 0.5) }
+
+/// The top left corner of the map on screen, and where a point of it lies there before anything moved it.
+priv fn corner(p: testing.Phone<Msg>) -> (f32, f32) {
+    let r = p.rect("Near")
+    (r.x - 120.0, r.y - 170.0)
+}
+
+test "a finger that has held still draws a frame, takes what is in it and draws nothing on the way" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    let (x, y) = corner(p)
+    let near_was = p.rect("Near")
+    p.finger_down(mut app, x + 80.0, y + 140.0)
+    p.rest(mut app, 0.6)
+    assert app.starts == 1u64
+    assert at_point(app.first, 380.0, 390.0)
+    let before = p.work()
+    // Short of the edge, where the map would move on by itself.
+    p.move_to(mut app, x + 310.0, y + 340.0)
+    assert p.work().since(before).draws() == 0u64
+    p.lift(mut app)
+    assert app.ends == 1u64 && at_point(app.a, 380.0, 390.0) && at_point(app.b, 610.0, 590.0)
+    assert at_point(app.size, 230.0, 200.0, 8.0)
+    assert app.picked.len() == 2u64 && app.picked[0u64] == 0u64 && app.picked[1u64] == 1u64
+    assert same(p.rect("Near"), near_was) && app.clicks.len() == 0u64 && app.cards.len() == 0u64
+}
+
+test "a finger that moves at once moves the map, and one that only held has a long press" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    let (x, y) = corner(p)
+    let was = p.rect("Near")
+    p.finger_down(mut app, x + 80.0, y + 140.0)
+    p.move_to(mut app, x + 140.0, y + 140.0)
+    p.rest(mut app, 0.1)
+    p.lift(mut app)
+    p.rest(mut app, 1.0)
+    assert app.starts == 0u64 && p.rect("Near").x > was.x + 30.0
+    let now = p.rect("Near")
+    p.finger_down(mut app, x + 80.0, y + 100.0)
+    p.rest(mut app, 0.6)
+    p.lift(mut app)
+    assert app.starts == 1u64 && app.ends == 1u64 && at_point(app.size, 0.0, 0.0, 0.5)
+    assert at_point(app.a, app.b.0, app.b.1, 0.5) && app.picked.len() == 0u64 && app.clicks.len() == 0u64 && same(p.rect("Near"), now)
+}
+
+test "the mouse's left button draws at once, any way round, with the keys held" {
+    for mirrored in [false, true] {
+        let p = testing.phone<Msg>()
+        p.mouse()
+        let app = App { mirrored }
+        p.show(mut app)
+        let was = p.rect("Near")
+        let (x, y) = (was.x - 120.0, was.y - 170.0)
+        p.holding(ui.Mods { shift: true })
+        p.finger_down(mut app, x + 340.0, y + 340.0)
+        p.move_to(mut app, x + 80.0, y + 140.0)
+        p.lift(mut app)
+        assert app.starts == 1u64 && app.ends == 1u64 && app.mods.shift && !app.mods.cmd
+        assert at_point(app.a, 640.0, 590.0) && at_point(app.b, 380.0, 390.0)
+        assert app.picked.len() == 2u64 && app.clicks.len() == 0u64 && same(p.rect("Near"), was)
+    }
+}
+
+test "the right and the middle button drag the map, and so does the wheel, both ways" {
+    let p = testing.phone<Msg>()
+    p.mouse()
+    let app = App { menued: true }
+    p.show(mut app)
+    let (x, y) = corner(p)
+    for button in [ui.Button.Right, ui.Button.Middle] {
+        let was = p.rect("Near")
+        p.finger_down(mut app, x + 200.0, y + 400.0, button)
+        p.move_to(mut app, x + 260.0, y + 400.0)
+        p.rest(mut app, 0.1)
+        p.lift(mut app)
+        p.rest(mut app, 1.0)
+        assert p.rect("Near").x > was.x + 30.0
+    }
+    assert app.starts == 0u64 && app.clicks.len() == 0u64 && app.menus == 0u64 && app.cards.len() == 0u64
+    let was = p.rect("Near")
+    let bar = p.rect("Tool")
+    p.wheel(mut app, x + 200.0, y + 200.0, 50.0, 5u64, false, 40.0)
+    assert near(p.rect("Near").y, was.y - 50.0, 1.0) && near(p.rect("Near").x, was.x - 40.0, 1.0)
+    p.wheel(mut app, x + 200.0, y + 200.0, 60.0, 1u64, true)
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Near").y, was.y - 110.0, 1.0) && same(p.rect("Tool"), bar)
+    // Beside the map it scrolls the page, as ever.
+    p.wheel(mut app, x + 200.0, y + 540.0, 30.0)
+    p.rest(mut app, 0.5)
+    assert p.rect("Tool").y < bar.y - 10.0
+}
+
+test "a tap is told at once, and the second of a double tap zooms unless it is asked to be told" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    let (x, y) = corner(p)
+    p.tap_at(mut app, x + 100.0, y + 150.0)
+    assert app.clicks.len() == 1u64 && app.clicks[0u64].button is .Left && app.clicks[0u64].clicks == 1u32
+    assert at_point(app.at, 400.0, 400.0)
+    p.wait(mut app, 0.1)
+    p.tap_at(mut app, x + 100.0, y + 150.0)
+    p.rest(mut app, 1.0)
+    assert app.clicks.len() == 1u64 && near(p.rect("Near").w, 150.0, 2.0)
+
+    let q = testing.phone<Msg>()
+    let other = App { taps: false }
+    q.show(mut other)
+    q.tap_at(mut other, x + 100.0, y + 150.0)
+    q.wait(mut other, 0.1)
+    q.tap_at(mut other, x + 100.0, y + 150.0)
+    q.wait(mut other, 0.5)
+    q.tap_at(mut other, x + 100.0, y + 150.0)
+    assert other.clicks.len() == 3u64 && near(q.rect("Near").w, 60.0, 1.0)
+    assert other.clicks[1u64].clicks == 2u32 && other.clicks[2u64].clicks == 1u32
+}
+
+test "each button clicks with its keys, and a button on the map keeps its own tap" {
+    let p = testing.phone<Msg>()
+    p.mouse()
+    let app = App { taps: false, menued: true }
+    p.show(mut app)
+    let (x, y) = corner(p)
+    p.tap_at(mut app, x + 200.0, y + 400.0, .Right)
+    p.holding(ui.Mods { cmd: true })
+    p.tap_at(mut app, x + 200.0, y + 400.0, .Middle)
+    p.holding()
+    assert app.clicks.len() == 2u64 && app.clicks[0u64].button is .Right && !app.clicks[0u64].mods.cmd
+    assert app.clicks[1u64].button is .Middle && app.clicks[1u64].mods.cmd && app.menus == 0u64
+    assert p.tap(mut app, "Near")
+    assert app.cards.len() == 1u64 && app.clicks.len() == 2u64
+    // Its right click is the map's: a button hears none.
+    assert p.right_click(mut app, "Near")
+    assert app.cards.len() == 1u64 && app.clicks.len() == 3u64 && app.clicks[2u64].button is .Right
+}
+
+test "where nothing asks for the right button it still shows what a hold shows" {
+    let p = testing.phone<Msg>()
+    p.mouse()
+    let app = App {}
+    p.show(mut app)
+    assert p.right_click(mut app, "Chip")
+    assert app.menus == 1u64 && app.clicks.len() == 0u64
+}
+
+test "on a map with a held menu a finger gets the menu, and one that goes on draws" {
+    let p = testing.phone<Msg>()
+    let app = App { menued: true }
+    p.show(mut app)
+    let (x, y) = corner(p)
+    p.finger_down(mut app, x + 80.0, y + 140.0)
+    p.rest(mut app, 0.6)
+    assert app.menus == 1u64 && app.starts == 0u64
+    p.move_to(mut app, x + 200.0, y + 240.0)
+    p.lift(mut app)
+    assert app.starts == 1u64 && app.ends == 1u64 && at_point(app.first, 380.0, 390.0)
+    assert app.picked.len() == 1u64 && app.picked[0u64] == 0u64
+}
+
+test "near an edge the map moves on by itself, and the first corner stays where it is on it" {
+    let p = testing.phone<Msg>()
+    p.mouse()
+    let app = App {}
+    p.show(mut app)
+    let (x, y) = corner(p)
+    let was = p.rect("Near")
+    // Down by the edge and along it: it did not go toward it.
+    p.finger_down(mut app, x + 390.0, y + 200.0)
+    p.move_to(mut app, x + 388.0, y + 300.0)
+    p.rest(mut app, 0.5)
+    assert same(p.rect("Near"), was)
+    p.lift(mut app)
+    p.finger_down(mut app, x + 80.0, y + 140.0)
+    p.move_to(mut app, x + 395.0, y + 250.0)
+    p.rest(mut app, 1.5)
+    // As far as the map goes: 300 points, which brings on the card that was 480 to the right.
+    assert near(p.rect("Far").x, was.x + 180.0, 1.0)
+    p.lift(mut app)
+    assert app.ends == 2u64 && at_point(app.a, 380.0, 390.0) && at_point(app.b, 995.0, 500.0, 4.0)
+    assert app.picked.len() == 2u64 && app.picked[0u64] == 0u64 && app.picked[1u64] == 2u64
+    assert at_point(app.size, 615.0, 110.0, 10.0)
+}
+
+test "zoomed in and out the frame is in the map's points" {
+    for k in 0..2u64 {
+        let by: f32 = if k == 0 { 2.0 } else { 0.5 }
+        let margin: f32 = if k == 0 { 10.0 } else { 5.0 }
+        let p = testing.phone<Msg>()
+        let app = App { least: 0.5 }
+        p.show(mut app)
+        assert p.pinch(mut app, "Near", by)
+        p.rest(mut app, 1.0)
+        let r = p.rect("Near")
+        assert near(r.w, 60.0 * by, 2.0)
+        p.finger_down(mut app, r.x - margin, r.y - margin)
+        p.rest(mut app, 0.6)
+        p.move_to(mut app, r.x + r.w + margin, r.y + r.h + margin)
+        p.lift(mut app)
+        let out = margin / by
+        assert at_point(app.a, 420.0 - out, 420.0 - out, 4.0) && at_point(app.b, 480.0 + out, 460.0 + out, 4.0)
+        assert at_point(app.size, 60.0 + 2.0 * out, 40.0 + 2.0 * out, 8.0)
+        assert app.picked.len() == 1u64
+    }
+}
+
+test "a second finger ends the frame and pinches" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    let (x, y) = corner(p)
+    p.finger_down(mut app, x + 80.0, y + 140.0)
+    p.rest(mut app, 0.6)
+    p.move_to(mut app, x + 100.0, y + 200.0)
+    p.second_down(mut app, x + 220.0, y + 200.0)
+    p.both_to(mut app, x + 40.0, y + 200.0, x + 280.0, y + 200.0)
+    p.second_lift(mut app)
+    p.lift(mut app)
+    p.rest(mut app, 1.0)
+    assert app.starts == 1u64 && app.cancels == 1u64 && app.ends == 0u64 && p.rect("Near").w > 90.0
+}

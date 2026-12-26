@@ -1,0 +1,106 @@
+/// How a card of `board.grid` goes: taken away, passing the others, thrown.
+namespace board.goes_tests
+
+fn arranged() -> (testing.Phone<board.grid_tests.Msg>, board.grid_tests.App) {
+    let p = testing.phone<board.grid_tests.Msg>()
+    p.animations()
+    let app = board.grid_tests.App { system: p.system, arranging: true }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    (p, app)
+}
+
+fn press(mut p: testing.Phone<board.grid_tests.Msg>, mut app: board.grid_tests.App, words: str) {
+    let at = p.rect(words)
+    p.finger_down(mut app, at.x + at.w * 0.5, at.y + at.h * 0.5)
+    p.lift(mut app)
+}
+
+test "a card taken away shrinks as itself, and the app is told once it has gone" {
+    let (p, app) = arranged()
+    let before = p.rect("Water")
+    press(mut p, mut app, "Remove Water")
+    p.wait(mut app, 0.1)
+    assert p.check(app.order.len() == 5u64, "not told yet: ${app.order.len()}")
+    let going = p.rect("Water")
+    assert p.check(going.w < before.w * 0.95, "what is on it shrinks with it: ${before.w}, then ${going.w}")
+    p.settle(mut app)
+    assert p.check(app.order.len() == 4u64 && p.gone("Water"), "told: ${app.order.len()}")
+}
+
+test "two keys pressed one right after the other take those two cards" {
+    let (p, app) = arranged()
+    press(mut p, mut app, "Remove Protein")
+    p.wait(mut app, 0.04)
+    press(mut p, mut app, "Remove Steps")
+    p.settle(mut app)
+    assert p.check(app.order.len() == 3u64 && p.gone("Protein") && p.gone("Steps") && p.sees("Water"), "left: ${app.order.len()}")
+}
+
+pub enum Msg { Cards(board.Event) }
+
+/// Keeps every card it is told to take away.
+pub struct Keeps {
+    system: vein.System = vein.System {}
+    asked: u64 = 0
+}
+
+impl ui.App<Msg> for Keeps {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.form(mut v, e, "page") { mut v =>
+            let cards: Vec<board.Card> = [board.Card { id, label: "Card $id" } for id in 0u64..4u64]
+            board.grid(mut v, e, "home", board.Grid { cards, arranging: true }, { x => .Cards(x) }) { mut v, at =>
+                vein.text(mut v, e, "name", "Card ${at.id}", .Headline, .Primary)
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { if msg is .Cards(.Remove(_)) { s.asked += 1 } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a card the app keeps comes back" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = Keeps { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    let before = p.rect("Card 1")
+    p.tap(mut app, "Remove Card 1")
+    p.settle(mut app)
+    let after = p.rect("Card 1")
+    assert p.check(app.asked == 1u64, "asked once: ${app.asked}")
+    assert p.check(std.f32.abs(after.w - before.w) < 0.5 && std.f32.abs(after.x - before.x) < 0.5 && p.sees("Remove Card 1"), "back: ${before.w}, then ${after.w}")
+}
+
+test "of the cards that change rows, those with farthest to go pass over lifted" {
+    let (p, app) = arranged()
+    let before = p.rect("Steps")
+    p.activate(mut app, testing.By { exact: "Move up Steps", spoken: true })
+    p.wait(mut app, 0.1)
+    let passing = p.rect("Steps")
+    assert p.check(passing.w > before.w + 0.4, "larger on its way: ${before.w}, then ${passing.w}")
+    p.settle(mut app)
+    assert p.check(std.f32.abs(p.rect("Steps").w - before.w) < 0.3, "and no larger when there")
+}
+
+test "a card thrown at the side of the page leans past it a little and no more" {
+    let (p, app) = arranged()
+    let wide = p.rect("Energy")
+    let page = wide.x * 2.0 + wide.w
+    let from = p.rect("Protein")
+    let key = p.rect("Remove Protein")
+    // How far the card's key is from its left side: the card's right side goes with it.
+    let (x, y) = (from.x + 20.0, from.y + 10.0)
+    p.finger_down(mut app, x, y)
+    p.wait(mut app, 0.7)
+    p.move_to(mut app, x + page - key.x - key.w - 24.0, y + 10.0, 0.08)
+    p.lift(mut app)
+    let furthest: f32 = 0.0
+    for _ in 0..40 {
+        p.wait(mut app, 1.0 / 60.0)
+        let k = p.rect("Remove Protein")
+        furthest = std.num.max<f32>(furthest, k.x + k.w)
+    }
+    assert p.check(furthest < page + 24.0, "its far side got to $furthest on a page $page wide")
+}

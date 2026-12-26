@@ -16,6 +16,9 @@ pub trait App<Msg> {
     /// A test without a screen has an event of the system's: a touch, dark mode, the safe area. On a phone `vein` hands
     /// these to `s.system` itself. An app that wants the same in tests says `s.system.follow(mut w, ev)`.
     fn system_event(mut _s: Self, mut _w: ui.Scene<Msg>, _ev: ui.engine.HostEvent) {}
+    /// Most apps never need this. Runs before each frame that shows a `View.door` with records it writes (`ui.Frame`),
+    /// so that they can move without `draw`; not while no such door is on screen, or the app is not.
+    fn frame(mut _s: Self, mut f: ui.Frame) { f.unheard = true }
     /// A test without a screen answers a call to the phone: `let r = native.Reply.read(id, bytes); s.heard(mut r)`.
     fn reply(_s: Self, _id: u64, _bytes: [u8]) -> Option<Msg> { .None }
 }
@@ -74,7 +77,7 @@ namespace ui.engine
 /// A binding declared by `View.key` (window/scope shortcut, `owner == Id.none()`) or
 /// `View.on_key` (focus-owned control key, `owner` = attached node's id).
 @derive(Eq, Show, Copy)
-pub struct KeyBind { key: ui.KeyIn, mods: ui.Mods, msg: u32, id: ui.Id, scope: ui.Id, owner: ui.Id = ui.Id.none() }
+pub struct KeyBind { key: ui.KeyIn, mods: ui.Mods, msg: u32, id: ui.Id, scope: ui.Id, owner: ui.Id = ui.Id.none(), then: ui.Id = ui.Id.none() }
 
 namespace ui
 
@@ -152,8 +155,9 @@ pub struct Scene<Msg> {
     carried_taken: bool = false
     /// The finger that left just now was on a list, which glides on.
     glides: bool = false
-    /// The answer to `ui.touch.EV_CATCH`.
+    /// The answers to `ui.touch.EV_CATCH` and `EV_ROLL`.
     elsewhere: bool = false
+    rolled: bool = false
     felt: Option<ui.Feel> = .None
     /// The host has a menu bar, and what it was last told to list: see `menu_bar.blood`.
     menu_bar: bool = false
@@ -161,6 +165,7 @@ pub struct Scene<Msg> {
     /// The event just handled brings another one, so its frame is not drawn.
     waits: bool = false
     pub pictures: ui.engine.PictureBook = ui.engine.PictureBook {}
+    doors: ui.engine.DoorBook = ui.engine.DoorBook {}
     pub locale: ui.Locale = ui.Locale {}
     /// The app's words, and the language the owner has them in.
     pub words: ui.Words = ui.Words {}
@@ -365,7 +370,7 @@ pub fn Scene.step_motion<Msg>(mut w: ui.Scene<Msg>, dt_ns: u64) -> u64 { w.clock
 /// false when only a future `Cmds.after` timer is queued, so hosts can wait until `next_deadline_ns`.
 @budget(max_heap_allocs: 0)
 pub fn Scene.wants_frame_now<Msg>(w: ui.Scene<Msg>) -> bool {
-    !(w.pending is ui.engine.FrameKind.Idle) || moving(w)
+    !(w.pending is ui.engine.FrameKind.Idle) || moving(w) || w.frame_moves()
         || (!w.quit && w.eph.input_grip is .None && w.eph.drag is .None && w.input_pending_leave is .Some(_))
 }
 
@@ -604,11 +609,6 @@ fn springing<Msg>(w: ui.Scene<Msg>) -> bool { w.slab.v.springs.moving || w.draft
 @budget(max_heap_allocs: 0)
 priv fn hover_cause<Msg>(w: ui.Scene<Msg>) -> ui.engine.Cause {
     if w.slab.v.springs.slides() || w.draft.springs.slides() { .Motion } else { .Msg }
-}
-
-@budget(max_heap_allocs: 0)
-priv fn moving<Msg>(w: ui.Scene<Msg>) -> bool {
-    springing(w) || live_busy(w, w.shown_ns) || w.motion.busy(w.shown_ns) || w.eph.scroll_busy(w.shown_ns) || w.eph.scroll_clock != w.last_commit_scroll_clock || w.slab.v.decl.drifting_seen(w.slab.shown, w.slab.v.vw, w.slab.v.vh) || w.slab.v.decl.walking_seen(w.slab.shown, w.shown_ns, w.slab.v.vw, w.slab.v.vh)
 }
 
 /// Internal to `pkg/ui`: swaps `w.slab.v` and `w.draft` so single-site inline pump loops always
@@ -878,7 +878,7 @@ fn finish_drag_draft<Msg>(mut w: Scene<Msg>) -> (Option<Msg>, bool, u64) {
     w.draft.request_consumed = false
     w.draft.request = .None
     w.draft.drag_request = .None
-    w.draft.end_probe()
+    if w.draft.felt is .Some(f) { w.felt = .Some(f) }; w.draft.end_probe()
     let reply = move w.draft.reply
     w.draft.reply = .None
     w.draft.disarm_simple_fields()
@@ -1406,6 +1406,7 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
                 ui.engine.place_icons(mut w.slab.v.decl, mut w.draft.springs, w.now_ns, w.slab.shown, w.slab.v.vw, w.slab.v.vh) }
             else { ui.engine.place_letters(mut w.slab.v.decl, w.slab.shown, mut w.slab.v.springs, w.now_ns)
                 ui.engine.place_icons(mut w.slab.v.decl, mut w.slab.v.springs, w.now_ns, w.slab.shown, w.slab.v.vw, w.slab.v.vh) }
+            w.watch_doors()
             let live = live_busy(w, w.now_ns)
             if live { w.slab.shown.moving = true } // VoiceOver reads the places once the movement is over.
             w.surfaces_dirty = ui.engine.surfaces_differ(w.slab.prev.surfaces.view_of(), w.slab.shown.surfaces.view_of())
@@ -3605,7 +3606,7 @@ fn take_pick_msg<Msg: std.Clone>(mut w: Scene<Msg>, p: ui.authority.Pick) -> Opt
     } else { Option<u32>.None }
     let .Some(i) = slot else { return .None }
     w.released(t.owner.key)
-    .Some(w.bindings[b].msgs[i.to_u64()].clone())
+    .Some(w.sent_by_press(b, i, t.owner.key))
 }
 
 /// Dispatch only a confirmed declaration's message, after live admission, using `draw` and `on`.
@@ -4342,7 +4343,7 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
             let out = w.layer_way_out()
             let leaving = !out.is_none() && (key is ui.KeyIn.Escape || (w.eph.focus == out && (key is ui.KeyIn.Enter || key is ui.KeyIn.Space)))
             let (kn, act): (ui.engine.FrameKind, InputAction<Msg>) = if bound_key_slot(w, key, mods) is .Some((b, i)) {
-                (.Idle, .Send { msg: w.bindings[b].msgs[i.to_u64()].clone() })
+                (.Idle, .Send { msg: w.sent_by_key(b, i) })
             } else if leaving {
                 (.Idle, .Leave { out, event: .Key { key, repeat: false } })
             } else {

@@ -31,7 +31,7 @@ v.stack("map", ui.Box.fill()) { mut v =>
 - **A world that is a diamond**, the land of an isometric map in its rectangle, takes `bounds: .Diamond`: the middle of
   the screen stays on the diamond that touches the middle of each side, so no finger or throw ends in an empty corner.
   Pushed past a slanted edge the camera slides along it, and a throw keeps the part of its speed that runs along it.
-- **A tap** gives the point of the world and the frontmost sprite or walk there. What lies over the world, a button or a
+- **A tap**, a finger's or the left button's, gives the point of the world and the frontmost sprite or walk there. What lies over the world, a button or a
   sheet with a background, keeps its own taps.
 - **`light`** multiplies everything that does not glow: dusk and night without a second set of pictures. A glowing
   sprite, such as a lit window, stays as it is.

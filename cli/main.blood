@@ -193,7 +193,7 @@ priv fn help_of(command: str) -> str {
             Says how long the app takes from a cold start to its first frame. On the web that is all it does. On Android it
             does it with each of the two backends, OpenGL ES and Vulkan, scrolls the first screen, and also says what a
             frame took: Blood's part (your app's own work and the view), then the painting's, of the processor and until it
-            was handed to the screen. And how much memory the app held.
+            was handed to the screen. And how much memory the app held. It has no Mac target yet.
 
             On an iPhone or a simulator it first builds the app for release and lets a scripted finger use it, while every
             frame is timed. The plan is the app's measure.json, a list of [name, [step, ...]]. Steps under the name "" are
@@ -283,7 +283,7 @@ priv fn help_of(command: str) -> str {
 
               --fill    writes the missing ones into the files, empty, ready to translate
             """,
-        "check" => "vein check [APP]\n\nFinds mistakes in the app's code without running it, and calls a plugin declares that its Swift, Kotlin or\nJavaScript has no function for.\n",
+        "check" => "vein check [APP | PACKAGE]\n\nFinds mistakes in the app's code without running it, and calls a plugin declares that its Swift, Kotlin or\nJavaScript has no function for. A package goes by its name or folder, and a folder of packages means all of them.\n",
         "xcode" => "vein xcode\n\nOpens the project in Xcode. vein writes it from app.json and package.blood, so change those and not the project.\n",
         "setup" => """
             vein setup android
@@ -632,45 +632,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
         "check" => {
             let p = open_project()?
             p.locked_or_stop()?
-            let name = ask(args, [], [])?.app()?
-            let fine = true
-            // Checking an app passes over what it does not call. This does not.
-            if name == "" {
-                let r = run_blood(command([p.blood(), "check"], p.root, p.env(false)))
-                if !r.ok { fine = false; say("${red("✗")} Everything, called or not\n${p.short(r.words())}"); say_moved(r.words()) }
-            }
-            for a in p.apps {
-                if name != "" && a.name != name { continue }
-                for what in [a.entry(), "${a.name}.widget.bridge", "${a.name}.share.bridge"] {
-                    if what != a.entry() && p.pack(what.replace(".bridge", "")) is .None { continue }
-                    let r = run_blood(command([p.blood(), "check", what.clone()], p.root, p.env(false)))
-                    if !r.ok { fine = false; say("${red("✗")} ${a.title()}\n${p.short(r.words())}"); say_moved(r.words()) } else if what == a.entry() { say("${green("✓")} ${a.title()}") }
-                }
-            }
-            if name != "" { let _ = p.app(name)? }
-            if !p.check_words(name)? { fine = false }
-            // What the plugins declare against their Swift, Kotlin and JavaScript, and against what tests name.
-            let wrong: Vec<str> = []
-            for a in p.apps {
-                if !fine || name != "" && a.name != name { continue }
-                p.check_settings(a)?
-                let t = p.declared(a)?
-                p.write_typed(a, t)?
-                for w in p.unanswered(a, t, ["swift", "kotlin", "js"])? { if !has(wrong, w) { wrong.push(w.clone()) } }
-                let folders: Vec<str> = [a.folder.clone()]
-                if p.share_screen(a) is .Some(s) { folders.push(s.folder.clone()) }
-                for d in t.plugins { folders.push(d.folder.clone()) }
-                for w in p.wrong_fakes(a, t, folders)? { if !has(wrong, w) { wrong.push(w.clone()) } }
-            }
-            for w in wrong { say("${red("✗")} $w") }
-            // Shortcuts that cannot work. The app runs all the same, so this does not fail the check.
-            let keys: Vec<str> = []
-            for a in p.apps {
-                if name != "" && a.name != name { continue }
-                for w in p.key_warnings(a)? { if !has(keys, w) { keys.push(w.clone()) } }
-            }
-            for w in keys { say(yellow(w)) }
-            if !fine || wrong.len() > 0 { return 1 }
+            if !p.check(ask(args, [], [])?.app()?)? { return 1 }
         },
         "add" | "remove" | "update" => {
             let q = ask(args, [], ["--app"])?
@@ -698,7 +660,8 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
         },
         "measure" => {
             let q = ask(args, [], ["--device", "--plan", "--json", "--painter"])?
-            let place = q.one_of(["phone", "sim", "android", "web"])
+            let place = q.one_of(["phone", "sim", "android", "web", "mac"])
+            measurable(place.clone())?
             let p = open_project()?
             let a = p.app(q.app()?)?
             if place == "web" { p.start_web(a, q.value("--json"))? }

@@ -337,17 +337,29 @@ fragment QuadFOut quad_fs(
 
     // Rounded 2-stop linear gradient (kind 5): fill -> second_ink, shadow.x > 0.5 vertical, shadow.z > 0.5 eased,
     // border.x + shadow.y optional inner rim.
-    if (q.kind == 5u) {
+    // 6 blurs what is behind it too, where soften.inc lays it; here it is the gradient alone.
+    if (q.kind == 5u || q.kind == 6u) {
         if (fill_cov <= 0.0005f) discard_fragment();
         float t = (float(q.shadow.x) > 0.5f)
             ? clamp((pt.y - q.rect.y) / max(q.rect.w, 1.0f), 0.0f, 1.0f)
             : clamp((pt.x - q.rect.x) / max(q.rect.z, 1.0f), 0.0f, 1.0f);
-        if (float(q.shadow.z) > 0.5f) t = smoothstep(0.0f, 1.0f, t);
+        if (q.kind == 6u) {
+            // The stronger end holds for a part of the box, then a smooth step.
+            bool back = q.fill.a < q.second_ink.a;
+            float x = smoothstep(float(q.shadow.z), 1.0f, back ? 1.0f - t : t);
+            t = back ? 1.0f - x : x;
+        } else if (float(q.shadow.z) > 0.5f) {
+            // Eased: a smooth step of the square of the way from the stronger end, which holds there and goes out gently.
+            bool back = q.fill.a < q.second_ink.a;
+            float x = back ? 1.0f - t : t;
+            x = smoothstep(0.0f, 1.0f, x * x);
+            t = back ? 1.0f - x : x;
+        }
         float4 grad = between(float4(q.fill), float4(q.second_ink), t);
         float bw = float(q.border.x);
         float rim_a = float(q.shadow.y);
         float ra = 0.0f;
-        if (bw > 0.01f && rim_a > 0.001f) {
+        if (q.kind == 5u && bw > 0.01f && rim_a > 0.001f) {
             float inner_cov = clamp(0.5f - (d + bw) / (2.0f * aa), 0.0f, 1.0f);
             float ring = clamp(fill_cov - inner_cov, 0.0f, 1.0f);
             ra = clamp(rim_a * ring, 0.0f, 1.0f);

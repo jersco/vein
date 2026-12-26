@@ -45,15 +45,21 @@ pub struct Stop {
 /// A number that goes to `target` on a spring while the screen is only painted: see `View.follow`. A new one starts
 /// at `from`, or at `target`. A new target on the way keeps the speed. With Reduce Motion it is there at once, and
 /// while a finger holds it (`View.drag`) the target waits. It is forgotten when a draw stops asking, so names belong to
-/// the container they are used in.
-pub fn View.live<Msg>(mut v: ui.View<Msg>, name: str, target: f32, token: ui.motion.Token, from: f32 = std.f32.NAN) -> ui.Slide {
+/// the container they are used in. `fades` is for a number only opacity and colors follow: it then eases for someone
+/// who asked for less motion too.
+pub fn View.live<Msg>(mut v: ui.View<Msg>, name: str, target: f32, token: ui.motion.Token, from: f32 = std.f32.NAN, fades: bool = false) -> ui.Slide {
     hold_memo(mut v)
     let i = v.springs.slide(v.scope_id().child(name), if std.f32.is_finite(from) { from } else { target })
     v.springs.slides[i].live = true
+    v.springs.slides[i].fades = fades
     v.springs.slides[i].for_ever = false
     if !v.springs.slides[i].held { v.springs.aim_slide(i, target, token, v.now_ns) }
     v.springs.slides[i].read(v.now_ns)
 }
+
+/// Whether a number of `View.live` is at its target at once, with no way there: with Reduce Motion, and in a test
+/// without animations. For what tells the app something once a movement has been seen: with none to see, tell it now.
+pub fn View.snaps<Msg>(v: ui.View<Msg>) -> bool { !(v.springs.pref is .Full) }
 
 /// A live number that goes after `of` on the spring `token`. While a finger moves `of` it stays behind, the farther the
 /// faster the finger is, and it catches up once the finger stops, all without `draw`. So `of` less this is how fast
@@ -123,6 +129,27 @@ pub fn View.draw_when_there<Msg>(mut v: ui.View<Msg>, of: ui.Slide, for_ever: bo
     let .Some(i) = v.springs.slide_near(of.id, v.springs.near) else { return }
     v.springs.slides[i].for_ever = for_ever
     if v.springs.slides[i].held || v.springs.slides[i].track.is_active(v.now_ns) { v.springs.slides[i].wake = true }
+}
+
+/// A live number that goes from -1 to 1 and back every `period` seconds, for as long as it is declared, while the screen
+/// is only painted: for what sways, breathes or waits. `phase`, from 0 to 1, is how far into that it is, so that many
+/// are out of step. It asks for frames only while what follows it (`View.follow`) can be seen. With Reduce Motion, and
+/// in a test without animations, it rests at 0.
+///
+/// ```blood
+/// let sway = v.wave("sway", 0.3, (id % 7u64).to_f32() / 7.0)
+/// v.col("icon", ui.Box.fixed(60.0, 60.0)) { mut v =>
+///     v.follow(sway, [ui.Stop { at: -1.0, turn: -2.0 }, ui.Stop { at: 1.0, turn: 2.0 }])
+/// }
+/// ```
+pub fn View.wave<Msg>(mut v: ui.View<Msg>, name: str, period: f32, phase: f32 = 0.0) -> ui.Slide {
+    hold_memo(mut v)
+    let i = v.springs.slide(v.scope_id().child(name), 0.0)
+    v.springs.slides[i].live = true
+    v.springs.slides[i].for_ever = false
+    v.springs.slides[i].wave = if v.snaps() { 0.0 } else { std.num.max<f32>(period, 0.05) }
+    v.springs.slides[i].phase = phase
+    v.springs.slides[i].read(v.now_ns)
 }
 
 /// Binds the innermost open container and everything in it to `of`: as the number passes through `stops`, two or
@@ -200,10 +227,12 @@ fn place_numbers<Msg>(mut w: ui.Scene<Msg>, drafted: bool) {
         w.draft.springs.follow_scrolls(w.eph, w.now_ns, w.slab.v.decl, w.slab.laid)
         ui.engine.place_follows(mut w.slab.v.decl, w.draft.springs, w.now_ns)
         ui.engine.place_worlds(mut w.slab.v.decl, w.draft.springs, w.now_ns)
+        ui.engine.place_doors(mut w.slab.v.decl, w.draft.springs, w.now_ns, w.calm())
     } else {
         w.slab.v.springs.follow_scrolls(w.eph, w.now_ns, w.slab.v.decl, w.slab.laid)
         ui.engine.place_follows(mut w.slab.v.decl, w.slab.v.springs, w.now_ns)
         ui.engine.place_worlds(mut w.slab.v.decl, w.slab.v.springs, w.now_ns)
+        ui.engine.place_doors(mut w.slab.v.decl, w.slab.v.springs, w.now_ns, w.calm())
     }
 }
 
@@ -218,4 +247,11 @@ priv fn live_busy<Msg>(w: ui.Scene<Msg>, t_ns: u64) -> bool {
 priv fn live_held<Msg>(w: ui.Scene<Msg>) -> bool {
     if w.draft.springs.draw > w.slab.v.springs.draw { w.draft.springs.live_held() }
     else { w.slab.v.springs.live_held() }
+}
+
+/// Whether something on the screen is on its way, so that the next refresh is wanted.
+@budget(max_heap_allocs: 0)
+priv fn moving<Msg>(w: ui.Scene<Msg>) -> bool {
+    springing(w) || live_busy(w, w.shown_ns) || w.motion.busy(w.shown_ns) || w.eph.scroll_busy(w.shown_ns) || w.eph.scroll_clock != w.last_commit_scroll_clock || w.slab.v.decl.drifting_seen(w.slab.shown, w.slab.v.vw, w.slab.v.vh) || w.slab.v.decl.walking_seen(w.slab.shown, w.shown_ns, w.slab.v.vw, w.slab.v.vh)
+        || w.slab.v.decl.doors_busy(w.slab.shown, w.calm(), w.doors.unheard, w.slab.v.vw, w.slab.v.vh)
 }

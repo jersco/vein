@@ -150,13 +150,14 @@ pub fn Locked.folder(l: Locked) -> str { "$FETCHED/${l.hash}" }
 
 // Fetching
 
+/// `blood pkg` in `folder`, a full path.
 fn Project.pkg(p: Project, folder: str, move args: Vec<str>) -> Ran needs { Mac } {
     let all: Vec<str> = [p.blood(), "pkg"]
     for x in args { all.push(x.clone()) }
     let env = p.env(false)
     // A wrong address would otherwise wait for a password that nobody types.
     env.push(("GIT_TERMINAL_PROMPT", "0"))
-    run_command(command(all, p.path(folder), env))
+    run_command(command(all, folder, env))
 }
 
 /// Gets what package.lock says and this computer does not have yet. Once fetched it needs no network.
@@ -164,21 +165,41 @@ pub fn Project.fetch(p: Project, locked: Vec<Locked>) needs { Mac } fails { Stop
     let missing = locked.filter { l => !exists(p.path("${l.folder()}/package.blood")) }
     if missing.len() == 0 { return }
     let from = ""
+    let asked: Vec<str> = []
     for a in p.apps {
-        if wishes(read_text(p.path(a.path("package.blood")))?).any({ w => w.url != "" }) { from = a.folder.clone(); break }
+        let text = read_text(p.path(a.path("package.blood")))?
+        for w in wishes(text) {
+            if w.url == "" { continue }
+            if from == "" { from = a.folder.clone() }
+            let dep = text[w.start..w.end].clone()
+            if !has(asked, dep) { asked.push(dep) }
+        }
     }
-    let r = p.pkg(from, ["fetch"])
+    // Blood reads the whole workspace before it fetches, and in a fresh clone some of that is not made yet: the folders
+    // in .vein, which come after this. So it fetches in a folder that has the lock and what is asked for, and nothing else.
+    let alone = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/vein-fetch-${std.sys.Process.pid()}"
+    defer remove(alone)
+    write("$alone/workspace.blood", "Workspace { members: [\".\"] }\n")?
+    write("$alone/package.blood", "Package { name: \"fetched\", version: \"0.0.0\", deps: [${std.text.join(asked, ", ")}] }\n")?
+    write("$alone/package.lock", read_text(p.path("package.lock"))?)?
+    let at = alone.clone()
+    let r = p.pkg(at, ["fetch"])
+    if !r.ok {
+        // What an app grants a package of a package stands in its own package.blood.
+        at = p.path(from)
+        r = p.pkg(at, ["fetch"])
+    }
     if !r.ok {
         let names = std.text.join(missing.map { l => "${l.name} at ${short_commit(l.commit)} from ${l.url}" }, "\n  ")
         fail Stop { words: "This build needs, as package.lock says:\n  $names\nand it is not on this computer and could not be fetched.\n${p.short(r.words())}" }
     }
     // Blood keeps what it fetched outside the project, all in one folder, and says where. A link of ours leads there,
     // so that a plugin's files have a path in the project.
-    let info = p.pkg(from, ["info", missing[0].name.clone(), "--json"])
-    let at = (parse(info.out, "") ?? .Null).word("cache_path", "")
-    if at == "" { fail Stop { words: "Blood did not say where it keeps ${missing[0].name}.\n${p.short(info.words())}" } }
+    let info = p.pkg(at, ["info", missing[0].name.clone(), "--json"])
+    let kept = (parse(info.out, "") ?? .Null).word("cache_path", "")
+    if kept == "" { fail Stop { words: "Blood did not say where it keeps ${missing[0].name}.\n${p.short(info.words())}" } }
     make_dir(p.path(".vein"))?
-    let _ = or_stop(run(["ln", "-sfn", folder_of(at), p.path(FETCHED)]))?
+    let _ = or_stop(run(["ln", "-sfn", folder_of(kept), p.path(FETCHED)]))?
 }
 
 fn short_commit(commit: str) -> str { if commit.len() > 10 { commit[0..10].clone() } else { commit.clone() } }
@@ -410,12 +431,12 @@ pub fn Project.add_git(mut p: Project, a: App, url: str, pin: str) needs { Mac }
     let name = likely_name(url)
     for w in wishes(read_text(p.path(a.path("package.blood")))?) { if w.url == url { name = w.name.clone() } }
     let back = p.snapshot(a)?
-    let r = p.pkg(a.folder, ["add", url.clone(), has_.0.clone(), has_.1.clone(), "--name", name.clone(), "--allow-ffi"])
+    let r = p.pkg(p.path(a.folder), ["add", url.clone(), has_.0.clone(), has_.1.clone(), "--name", name.clone(), "--allow-ffi"])
     if !r.ok && r.words().contains("declares '") {
         name = before(r.words()[(found_at(r.words(), "declares '", 0) ?? 0) + 10..].clone(), "'")
         if wrong_name(name) != "" { fail Stop { words: "The package at $url is called \"$name\", which is not a name a plugin can have." } }
         p.free_name(a, name, url)?
-        r = p.pkg(a.folder, ["add", url.clone(), has_.0.clone(), has_.1.clone(), "--name", name.clone(), "--allow-ffi"])
+        r = p.pkg(p.path(a.folder), ["add", url.clone(), has_.0.clone(), has_.1.clone(), "--name", name.clone(), "--allow-ffi"])
     }
     if !r.ok { p.restore(back)?; fail Stop { words: refused(name, url, p.short(r.words())) } }
     let asked: Vec<str> = []
@@ -566,7 +587,7 @@ pub fn Project.drop_plugin(mut p: Project, a: App, name: str) needs { Mac } fail
     let mine = wishes(read_text(file)?).filter { w => w.name == name }.map { w => w.url.clone() }
     if mine.len() == 0 { fail Stop { words: "${a.title()} does not use $name." } }
     if mine[0] != "" {
-        let r = p.pkg(a.folder, ["remove", name.clone()])
+        let r = p.pkg(p.path(a.folder), ["remove", name.clone()])
         if !r.ok { fail Stop { words: p.short(r.words()) } }
     } else {
         write(file, without_dep(read_text(file)?, name) ?? fail Stop { words: "${a.title()} does not use $name." })?
@@ -614,8 +635,8 @@ pub fn Project.update(mut p: Project, a: App, names: Vec<str>) needs { Mac } fai
             let next = newest_of(r.tags, pin)
             let tagged = has(r.tags, pin)
             let go = if tagged && next.1 != "" && next.1 != pin { next.1.clone() } else { "" }
-            let done = if go != "" { p.pkg(a.folder, ["add", url.clone(), "--tag", go.clone(), "--name", name.clone(), "--allow-ffi"]) }
-                else { p.pkg(a.folder, ["update", name.clone()]) }
+            let done = if go != "" { p.pkg(p.path(a.folder), ["add", url.clone(), "--tag", go.clone(), "--name", name.clone(), "--allow-ffi"]) }
+                else { p.pkg(p.path(a.folder), ["update", name.clone()]) }
             if !done.ok { fail Stop { words: refused(name, url, p.short(done.words())) } }
             p.look()?
             let commit = p.locked().filter { l => l.name == name }.map { l => l.commit.clone() }

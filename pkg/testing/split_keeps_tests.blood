@@ -1,0 +1,95 @@
+/// A `split_view` whose window changes size: a column is the same screen on a stack and beside the others, so what is
+/// typed in it goes on being typed there.
+namespace testing.split_keeps_tests
+
+pub enum Msg { Open(u64), Mail(vein.SplitTap), Reply(str) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    mail: vein.Split<u64> = vein.Split<u64> {}
+    reply: str = ""
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Open(n) => s.mail.show(1, n)
+            .Mail(t) => s.mail.follow(t)
+            .Reply(words) => s.reply = words.clone()
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// Letters and one letter with a field.
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    vein.split_view(mut v, e, "mail", s.mail, vein.SplitSpec { columns: 2 }, { t => .Mail(t) }) { mut v, move e, column => s.column(mut v, e, column) }
+}
+
+priv fn App.column(s: App, mut v: ui.View<Msg>, e: vein.Env, column: u64) {
+    if column == 0 {
+        vein.navigation(mut v, e, "letters", vein.Bar { title: "Letters" }, { _t => .Mail(.Back) }) { mut v =>
+            for n in 1..4u64 { vein.row(mut v, e, "l$n", vein.Row { title: "Letter $n", tap: .Some(.Open(n)), ends: .Arrow }) }
+        }
+    } else {
+        vein.screen(mut v, e, "letter", vein.Bar { title: "Reading", large: false }) { mut v =>
+            if s.mail.shown(column) is .Some(n) {
+                vein.text(mut v, e, "body", "Letter number $n", .Body, .Primary)
+                vein.find_field(mut v, e, "reply", "Reply", s.reply, 0, { move words => .Reply(words) })
+                for i in 0..40 { v.text_box("w$i", "Line $i", .Hug, .Fixed(40.0), v.style(ui.Style {})) }
+            }
+        }
+    }
+}
+
+priv fn start(wide: i32) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone_of<Msg>(wide, 874)
+    let app = App { system: p.system }
+    p.show(mut app)
+    (p, app)
+}
+
+/// The window becomes `wide`, and a `write` with no tap before it says whether the field still has the keyboard.
+priv fn types_on(mut p: testing.Phone<Msg>, mut app: App, wide: i32, words: str) {
+    p.resize(mut app, wide, 874)
+    let _ = p.settle(mut app)
+    p.write(mut app, words)
+    assert p.check(app.reply == words, "at $wide the field had lost the keyboard: ${app.reply}")
+}
+
+test "a field keeps the keyboard as a pushed screen becomes a column and back" {
+    let (p, app) = start(402)
+    assert p.tap(mut app, "Letter 2")
+    let _ = p.settle(mut app)
+    assert p.tap(mut app, "Reply")
+    p.write(mut app, "yes")
+    types_on(mut p, mut app, 900, "yes, today")
+    types_on(mut p, mut app, 402, "tomorrow")
+}
+
+test "a field keeps the keyboard as a column picked in a wide window becomes a screen" {
+    let (p, app) = start(900)
+    assert p.tap(mut app, "Letter 2")
+    let _ = p.settle(mut app)
+    assert p.tap(mut app, "Reply")
+    p.write(mut app, "yes")
+    types_on(mut p, mut app, 402, "yes, today")
+    types_on(mut p, mut app, 900, "tomorrow")
+}
+
+test "a screen of a split view pushed again after a change of size starts at its top" {
+    let (p, app) = start(900)
+    assert p.tap(mut app, "Letter 2")
+    p.resize(mut app, 402, 874)
+    let _ = p.settle(mut app)
+    let top = p.rect("Letter number 2").y
+    p.scroll(mut app, 300.0)
+    let _ = p.settle(mut app)
+    assert p.tap(mut app, "Back")
+    let _ = p.settle(mut app)
+    assert p.tap(mut app, "Letter 3")
+    let _ = p.settle(mut app)
+    assert p.check(std.f32.abs(p.rect("Letter number 3").y - top) < 0.5, "it starts anew: ${p.rect("Letter number 3").y}, not $top")
+}

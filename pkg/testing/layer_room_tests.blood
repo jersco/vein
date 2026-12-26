@@ -1,0 +1,188 @@
+/// In a sheet, a popover or another layer's panel `View.width` and `View.height` are the panel's, so that what is laid out
+/// by them on a phone stands inside the sheet on a tablet. What is placed by the window still is.
+namespace testing.layer_room_tests
+
+pub enum Msg { Sheet, Long, Card, Panel, More, Second, Picked(Option<u64>), Sheets(vein.SheetTap), Seconds(vein.SheetTap), Shut }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    sheet: bool = false
+    long: bool = false
+    mirrored: bool = false
+    second: bool = false
+    panel: bool = false
+    card: Option<ui.Rect> = .None
+    menu: Option<ui.Rect> = .None
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Sheet => s.sheet = true
+            .Long => s.long = true
+            .Second => s.second = true
+            .Panel => s.panel = true
+            .Card => s.card = .Some(s.system.pressed)
+            .More => s.menu = .Some(s.system.pressed)
+            .Picked(_) => s.menu = .None
+            .Sheets(_) => { s.sheet = false; s.long = false }
+            .Seconds(_) => s.second = false
+            .Shut => { s.card = .None; s.panel = false }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// A row as wide as the page says it is, with a word at each end, and what it was told.
+priv fn ruled<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, name: str) {
+    let (w, h) = (v.width(), v.height())
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(32.0) }) { mut v =>
+        vein.text(mut v, e, "a", "$name starts", .Body, .Primary)
+        vein.spacer(mut v)
+        vein.text(mut v, e, "z", "$name ends", .Body, .Primary)
+    }
+    vein.text(mut v, e, "told", "$name ${w.to_i32()} by ${h.to_i32()}", .Body, .Primary)
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    let way = v.style(ui.Style { direction: if s.mirrored { .RightToLeft } else { .LeftToRight }, pad: ui.Insets.zero() })
+    v.stack("app", ui.Box { h: .Fill, style: way }) { mut v =>
+        v.col("page", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: e.look.safe.top, right: 0.0, bottom: 0.0 } }) { mut v =>
+            vein.button(mut v, e, "open", "Open sheet", .Sheet)
+            vein.button(mut v, e, "list", "Open list", .Long)
+            vein.button(mut v, e, "panel", "Open panel", .Panel)
+            vein.button(mut v, e, "card", "Open card", .Card)
+            vein.text(mut v, e, "page", "page ${v.width().to_i32()} by ${v.height().to_i32()}", .Body, .Primary)
+        }
+        vein.sheet(mut v, e, "sheeted", s.sheet, vein.SheetBar { title: "A set", done: "Finish", detent: .Large }, { t => .Sheets(t) }) { mut v =>
+            ruled(mut v, e, "ruled", "sheet")
+            vein.button(mut v, e, "more", "More", .More)
+            vein.button(mut v, e, "again", "Another", .Second)
+            vein.menu(mut v, e, "menu", [vein.Action { words: "Rename" }, vein.Action { words: "Remove" }], s.menu, { i => .Picked(i) })
+            vein.sheet(mut v, e, "over", s.second, vein.SheetBar { title: "Over it", done: "Done", detent: .Large }, { t => .Seconds(t) }) { mut v => ruled(mut v, e, "ruled", "second") }
+        }
+        vein.sheet(mut v, e, "longed", s.long, vein.SheetBar { title: "Many", detent: .Both }, { t => .Sheets(t) }) { mut v =>
+            v.lazy("rows", 200u64, 44.0) { mut v, i => v.row("row", ui.Box { h: .Fixed(44.0), align: .Center }) { mut v => vein.text(mut v, e, "w", "Row $i", .Body, .Primary) } }
+        }
+        vein.popover(mut v, e, "carded", s.card, 260.0, 0.0, .Shut) { mut v => ruled(mut v, e, "ruled", "card") }
+        vein.bare.layer(mut v, e, "paneled", s.panel, .Some(.Shut)) { mut v, move o =>
+            o.panel(mut v, e, ui.Box { w: .Fixed(300.0) }) { mut v, move p =>
+                p.inside(mut v, ui.Box {}) { mut v => ruled(mut v, e, "ruled", "panel") }
+            }
+        }
+    }
+}
+
+priv struct Size { wide: i32, high: i32 }
+
+/// How wide a sheet is at most.
+priv const SHEET: f32 = 560.0
+
+/// A tablet standing and lying down.
+priv const SIZES: [Size; 2] = [Size { wide: 820, high: 1180 }, Size { wide: 1180, high: 820 }]
+
+priv fn shown(wide: i32, high: i32) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone_of<Msg>(wide, high)
+    let app = App { system: p.system }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+/// The row of `name` is as wide as it was told, and no wider than what it stands in.
+priv fn fits(p: testing.Phone<Msg>, name: str, most: f32) -> bool {
+    let a = p.rect("$name starts")
+    let z = p.rect("$name ends")
+    let wide = z.x + z.w - a.x
+    p.check(wide <= most + 0.5 && a.x >= 0.0, "$name: the row is ${wide.to_i32()} wide, from ${a.x.to_i32()}, of at most ${most.to_i32()}")
+}
+
+/// The row of `name` ends inside a sheet of the widest kind in the middle of a window `wide` across.
+priv fn in_sheet(p: testing.Phone<Msg>, name: str, wide: f32) -> bool {
+    let z = p.rect("$name ends")
+    let edge = (wide + SHEET) * 0.5
+    fits(p, name, SHEET) && p.check(z.x + z.w <= edge + 0.5, "$name: the row goes past the sheet's edge: ${(z.x + z.w).to_i32()} of ${edge.to_i32()}")
+}
+
+test "layer room: on a tablet a sheet's page is told the sheet's size, and its row stays in the sheet" {
+    for size in SIZES {
+        let (wide, high) = (size.wide, size.high)
+        let (p, app) = shown(wide, high)
+        assert p.tap(mut app, "Open sheet")
+        assert p.settle(mut app)
+        assert p.check(p.find(testing.containing("sheet 560 by ")) is .Some(_), "not told the sheet's width")
+        assert in_sheet(p, "sheet", wide.to_f32())
+    }
+}
+
+test "layer room: on a phone a sheet's page is as wide as before" {
+    let (p, app) = shown(393, 852)
+    assert p.tap(mut app, "Open sheet")
+    assert p.settle(mut app)
+    assert p.check(p.find(testing.containing("sheet 393 by ")) is .Some(_), "not the phone's width")
+}
+
+test "layer room: a list in a sheet pulled taller has its rows to the window's foot while the finger is still down" {
+    let (p, app) = shown(393, 852)
+    assert p.tap(mut app, "Open list")
+    assert p.settle(mut app)
+    let from = p.rect("Row 1")
+    p.finger_down(mut app, from.x + 4.0, from.y + 4.0)
+    p.move_to(mut app, from.x + 4.0, from.y - 356.0)
+    assert p.check(from.y - p.rect("Row 1").y > 300.0, "the sheet did not come up")
+    let low = p.rect("Row 14")
+    assert p.check(low.y > 400.0 && low.y < 852.0, "Row 14 at ${low.y.to_i32()}")
+    p.lift(mut app)
+}
+
+test "layer room: a sheet opened from a right-to-left place is laid from the right, its bar too" {
+    let (p, app) = shown(393, 852)
+    app.mirrored = true
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.tap(mut app, "Open sheet")
+    assert p.settle(mut app)
+    assert p.check(p.rect("sheet starts").x > p.rect("sheet ends").x, "the body is laid from the left")
+    assert p.check(p.rect("Finish").x < p.rect("A set").x, "Done stands on the right")
+}
+
+test "layer room: a popover and a bare panel tell their own width, and the page its window again once they are shut" {
+    let (p, app) = shown(1180, 820)
+    assert p.tap(mut app, "Open card")
+    assert p.settle(mut app)
+    assert p.check(p.find(testing.containing("card 260 by ")) is .Some(_), "popover")
+    assert fits(p, "card", 260.0)
+    assert p.key(mut app, "esc")
+    assert p.settle(mut app)
+    assert p.tap(mut app, "Open panel")
+    assert p.settle(mut app)
+    assert p.check(p.find(testing.containing("panel 300 by ")) is .Some(_), "bare panel")
+    assert fits(p, "panel", 300.0)
+    assert p.key(mut app, "esc")
+    assert p.settle(mut app)
+    assert p.sees("page 1180 by 820")
+}
+
+test "layer room: a menu and a sheet opened from inside a sheet stand in the window" {
+    for size in SIZES {
+        let (wide, high) = (size.wide, size.high)
+        let (p, app) = shown(wide, high)
+        assert p.tap(mut app, "Open sheet")
+        assert p.settle(mut app)
+        let button = p.rect("More")
+        assert p.tap(mut app, "More")
+        assert p.settle(mut app)
+        let line = p.rect("Rename")
+        assert p.check(line.x >= 0.0 && line.x + line.w <= wide.to_f32() && line.y + line.h <= high.to_f32(), "out of the window")
+        assert p.check(line.x < button.x + button.w + 40.0 && line.x + line.w > button.x - 40.0, "not by its button: ${line.x.to_i32()} and ${button.x.to_i32()}")
+        for x in p.problems(mut app) { assert p.check(x.kind != "off the window", "${x.words}: ${x.why}") }
+        assert p.key(mut app, "esc")
+        assert p.settle(mut app)
+        assert p.tap(mut app, "Another")
+        assert p.settle(mut app)
+        assert in_sheet(p, "second", wide.to_f32())
+        for x in p.problems(mut app) { assert p.check(x.kind != "off the window", "${x.words}: ${x.why}") }
+    }
+}

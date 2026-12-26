@@ -1,0 +1,191 @@
+/// `View.door` and `fn frame`: a box that shaders paint. No shader runs here: what a window would be given is read
+/// from the bytes of the frame.
+namespace testing.door_tests
+
+pub enum Msg { Tapped(ui.DoorTap), Seen(ui.DoorView), Pressed }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    /// The records are written by `frame`.
+    written: bool = false
+    /// A button lies over the door.
+    covered: bool = false
+    follows: bool = false
+    moving: u32 = 0
+    /// Asks `frame` for no more frames.
+    rests: bool = false
+    frames: u64 = 0
+    /// The last byte of the notes `frame` was handed.
+    noted: u8 = 0
+    /// What `frame` was told the door's box shows.
+    shown: Option<ui.DoorView> = .None
+    tapped: Option<ui.DoorTap> = .None
+    seen: Option<ui.DoorView> = .None
+    pressed: u64 = 0
+}
+
+priv fn shader() -> ui.Shader { ui.Shader { id: 7u64, code: "record 8\n--- vertex\n", record: 8u32 } }
+
+/// Two records of eight bytes.
+priv fn records(first: u8) -> [u8; 16] { [first, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8] }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        v.stack("all", ui.Box.fill()) { mut v =>
+            let camera = v.zoom_by_fingers(2.0, false, 0.5, 2400.0, 1200.0)
+            let first = records(9u8)
+            let draw = ui.Draw { shader: shader(), records: ui.Kept.of(first), written: s.written }
+            let said = v.door("door", ui.Box.fill(), ui.Door { draws: [move draw], camera: .Some(camera), wide: 2400.0, high: 1200.0, moving: s.moving, follow: s.follows, note: [7u8, 8u8] })
+            if said.tap is .Some(t) { v.answer(.Tapped(t)) }
+            if said.view is .Some(view) { if s.seen is .None { v.answer(.Seen(view)) } }
+            if s.covered { v.button_box("over", "Over", .Fill, .Fill, ui.StyleId.none(), .Pressed) }
+        }
+    }
+
+    fn frame(mut s: Self, mut f: ui.Frame) {
+        s.frames += 1u64
+        for i in 0..f.len() { let note = f.note(i); if note.len() == 2u64 { s.noted = note[1] } }
+        for i in f.named("door") {
+            let next = records((s.frames % 250u64).to_u8())
+            f.write(i, 0u64, next)
+            s.shown = f.view(i)
+            if s.rests { f.rest(i) }
+        }
+    }
+
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Tapped(t) => s.tapped = .Some(t)
+            .Seen(view) => s.seen = .Some(view)
+            .Pressed => s.pressed += 1
+        }
+    }
+}
+
+/// The same with no `frame` of its own.
+pub struct Still { system: vein.System = vein.System {} }
+
+impl ui.App<Msg> for Still {
+    fn draw(_s: Self, mut v: ui.View<Msg>) {
+        let first = records(9u8)
+        let draw = ui.Draw { shader: shader(), records: ui.Kept.of(first), written: true }
+        let _ = v.door("door", ui.Box.fill(), ui.Door { draws: [move draw], moving: 60u32 })
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+priv fn word(bytes: Vec<u8>, at: u64) -> u32 {
+    (bytes[at].to_u32()) | (bytes[at + 1].to_u32() << 8u32) | (bytes[at + 2].to_u32() << 16u32) | (bytes[at + 3].to_u32() << 24u32)
+}
+priv fn float(bytes: Vec<u8>, at: u64) -> f32 { f32.from_bits(word(bytes, at)) }
+
+/// Where the calls of `WindowHost.door` begin in a frame's bytes: after the text, at a whole word. See
+/// pkg/ui/ios/picture.blood.
+priv fn calls_at(bytes: Vec<u8>) -> u64 {
+    let sizes: [u64; 8] = [80u64, 64u64, 48u64, 64u64, 64u64, 64u64, 32u64, 1u64]
+    let at: u64 = 32
+    for i in 0..8u64 { at += word(bytes, i * 4u64).to_u64() * sizes[i] }
+    (at + 3u64) / 4u64 * 4u64
+}
+
+/// Each call as its op, the top bit of its id, and where its data starts and how long it is.
+priv fn calls(bytes: Vec<u8>) -> Vec<(u32, bool, u64, u64)> {
+    let all: Vec<(u32, bool, u64, u64)> = []
+    let at = calls_at(bytes)
+    if at >= bytes.len() { return all }
+    let n = word(bytes, at)
+    at += 4u64
+    for _ in 0..n {
+        let length = word(bytes, at + 12u64).to_u64()
+        all.push((word(bytes, at), word(bytes, at + 8u64) >= 0x8000_0000u32, at + 16u64, length))
+        at += 16u64 + (length + 3u64) / 4u64 * 4u64
+    }
+    all
+}
+
+/// Where the data of the first call with `op` starts, or 0.
+priv fn data_of(bytes: Vec<u8>, op: u32) -> u64 {
+    for c in calls(bytes) { if c.0 == op { return c.2 } }
+    0u64
+}
+
+/// The first byte of what `frame` wrote for the door.
+priv fn written(p: testing.Phone<Msg>) -> u8 {
+    let bytes = ui.ios.frame_bytes(p.w, false)
+    for c in calls(bytes) { if c.0 == 1u32 && c.1 { return bytes[c.2] } }
+    0u8
+}
+
+test "a door's shader, its records and its place go with the frame" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    let bytes = ui.ios.frame_bytes(p.w, false)
+    let got = calls(bytes)
+    assert p.check(got.len() == 3u64, "${got.len()} calls")
+    assert got[0].0 == 0u32 && got[1].0 == 1u32 && got[1].3 == 16u64 && got[2].0 == 2u32
+    // One door; its uniforms follow the count: the world's 0, 0 is half a world before the middle of the screen.
+    let at = data_of(bytes, 2u32)
+    assert word(bytes, at) == 1u32
+    let uniforms = at + 4u64
+    assert p.check(float(bytes, uniforms + 16u64) == 201.0 - 1200.0, "${float(bytes, uniforms + 16u64)}")
+    assert float(bytes, uniforms + 20u64) == 437.0 - 600.0
+    assert float(bytes, uniforms + 24u64) == 1.0 && float(bytes, uniforms + 28u64) == 1.0
+    // After the 28 numbers of its place: one draw, of two records and six corners.
+    let draws = uniforms + 112u64
+    assert word(bytes, draws) == 1u32
+    assert word(bytes, draws + 36u64) == 2u32 && word(bytes, draws + 40u64) == 6u32
+}
+
+test "a tap says where in the door's world it fell, and what lies over the door keeps it" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    p.tap_at(mut app, 221.0, 447.0)
+    let got = app.tapped ?? ui.DoorTap { x: 0.0, y: 0.0, time: 0.0 }
+    assert p.check(got.x == 1220.0 && got.y == 610.0, "${got.x}, ${got.y}")
+    app.tapped = .None
+    app.covered = true
+    p.show(mut app)
+    p.tap_at(mut app, 221.0, 447.0)
+    assert app.tapped is .None && app.pressed == 1u64
+}
+
+test "a door that follows its camera says what it shows" {
+    let p = testing.phone<Msg>()
+    let app = App { follows: true }
+    p.show(mut app)
+    p.rest(mut app, 0.5)
+    let view = app.seen ?? ui.DoorView { x: 0.0, y: 0.0, wide: 0.0, high: 0.0, zoom: 0.0 }
+    assert p.check(view.wide == 402.0 && view.high == 874.0 && view.x == 999.0, "${view.x}, ${view.wide} by ${view.high}")
+}
+
+test "what `frame` writes moves without `draw`, for as long as the door wants frames" {
+    let p = testing.phone<Msg>()
+    let app = App { written: true, moving: 60u32 }
+    p.show(mut app)
+    let first = written(p)
+    assert first != 9u8 && first != 0u8
+    assert app.noted == 8u8
+    let view = app.shown ?? ui.DoorView { x: 0.0, y: 0.0, wide: 0.0, high: 0.0, zoom: 0.0 }
+    assert p.check(view.wide == 402.0 && view.high == 874.0 && view.x == 999.0 && view.zoom == 1.0, "${view.x}, ${view.wide} by ${view.high}")
+    let work = p.work()
+    let frames = app.frames
+    p.rest(mut app, 0.5)
+    assert p.check(app.frames > frames + 10u64, "${app.frames - frames} frames")
+    assert p.work().since(work).draws() == 0u64
+    assert written(p) != first
+    app.rests = true
+    p.rest(mut app, 0.5)
+    let settled = app.frames
+    p.rest(mut app, 0.5)
+    assert p.check(app.frames == settled, "${app.frames - settled} frames after it rested")
+}
+
+test "a door whose records `frame` writes, in an app without one, says so" {
+    let p = testing.phone<Msg>()
+    let app = Still {}
+    p.forgiving = true
+    p.show(mut app)
+    assert p.check(p.mistake().contains("fn frame"), "said: ${p.mistake()}")
+}

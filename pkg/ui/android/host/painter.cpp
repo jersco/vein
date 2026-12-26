@@ -71,6 +71,8 @@ void Painter::begin() {
     clearBitmaps();
     wrapped.clear();
     textures.clear();
+    // What it held of doors is gone: the app is told, and sends it all again.
+    if (doored) { doored = false; losses++; }
     gpu->sheet(MASKS, masks.side);
     gpu->sheet(COLORS, colors.side);
 }
@@ -100,6 +102,20 @@ void Painter::resize(int wide, int high, float s) {
     width = (float)wide / s; height = (float)high / s;
 }
 void Painter::clearText() { clearBitmaps(); wrapped.clear(); }
+
+uint64_t Painter::door(uint32_t op, uint64_t id, const uint8_t *data, size_t size, bool &lost) {
+    // With nowhere to draw, what comes is dropped: once there is, it is asked for again.
+    if (!ready()) { dropped = true; return losses; }
+    if (dropped) { dropped = false; losses++; }
+    // A backend that paints no doors hands the window over to the one that does.
+    if (!gpu->door(op, id, data, size)) {
+        if (!fail_over() || !gpu->door(op, id, data, size)) return losses;
+        lost = true;
+        losses++;
+    }
+    doored = true;
+    return losses;
+}
 
 // MARK: A frame
 
@@ -261,9 +277,18 @@ void Painter::band(uint32_t key, const Box &only) {
             draw(from, end - from);
         } else if (k == IMAGES) {
             for (uint32_t first = start; first < end;) {
+                // A door's marker stands among the pictures (64), and what follows it only has its textures loaded (128).
+                const auto marks = [&](uint32_t i) { return u32(s.data, (size_t)i * 64 + 60) & 192; };
+                if (const uint32_t mark = marks(first); mark) {
+                    float door;
+                    memcpy(&door, s.data + (size_t)first * 64 + 32, sizeof door);
+                    if (mark & 64) { draw(first, 1, (uint32_t)door); out.draws.back().door = true; }
+                    first++;
+                    continue;
+                }
                 const uint32_t slot = u32(s.data, (size_t)first * 64 + 56);
                 uint32_t some = 1;
-                while (first + some < end && u32(s.data, (size_t)(first + some) * 64 + 56) == slot) some++;
+                while (first + some < end && !marks(first + some) && u32(s.data, (size_t)(first + some) * 64 + 56) == slot) some++;
                 draw(first, some, slot);
                 first += some;
             }

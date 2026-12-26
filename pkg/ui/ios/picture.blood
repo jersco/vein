@@ -7,7 +7,9 @@ fn put4(mut b: std.bytes.Bytes, v: simd<f32, 4>) { let a = v.to_array(); for i i
 fn put_half(mut b: std.bytes.Bytes, v: simd<f16, 4>) { let a = v.to_array(); for i in 0..4u64 { b.push_u16_le(a[i].to_bits()) } }
 fn put_words(mut b: std.bytes.Bytes, v: simd<u32, 4>) { let a = v.to_array(); for i in 0..4u64 { b.push_u32_le(a[i]) } }
 
-/// Eight counts, then quads, triangles, icons, runs, strokes, images, clips and the text.
+/// Eight counts, then quads, triangles, icons, runs, strokes, images, clips and the text. Where there is a door, then
+/// from the next whole word: how many calls of `WindowHost.door` a window that has nothing yet would get, and for each
+/// its op, its id, how long its data is, and the data made up to a whole word.
 pub fn frame_bytes<Msg>(w: ui.Scene<Msg>, dark: bool) -> Vec<u8> { packed_up(w, encoded(w, dark)) }
 
 /// `frame_bytes` with the pictures named by their slots, as `present` names them. What has to be loaded for them is
@@ -56,5 +58,20 @@ priv fn packed_up<Msg>(w: ui.Scene<Msg>, fb: ui.engine.FrameBuffers) -> Vec<u8> 
     }
     for c in fb.clips { put4(mut b, c.rect); put4(mut b, c.radii) }
     if spliced { b.push_bytes(fb.text.view_of()) } else { b.push_bytes(w.slab.v.decl.bytes.view_of()) }
+    if fb.doors.len() == 0u64 { return b.into_vec() }
+    let fresh = ui.engine.DoorBook {}
+    let calls = w.slab.v.decl.door_calls(fb.doors, fb.images, mut fresh, w.now_ns, w.calm())
+    let out = b.into_vec()
+    while out.len() % 4u64 != 0u64 { out.push(0u8) }
+    let b = std.bytes.Bytes.with_capacity(out.len())
+    b.push_bytes(out.view_of())
+    b.push_u32_le(calls.len().to_u32())
+    for c in calls {
+        b.push_u32_le(c.op)
+        b.push_u64_le(c.id)
+        b.push_u32_le(c.data.len().to_u32())
+        b.push_bytes(c.data.view_of())
+        for _ in 0..((4u64 - c.data.len() % 4u64) % 4u64) { b.push_byte(0u8) }
+    }
     b.into_vec()
 }

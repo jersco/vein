@@ -1,0 +1,258 @@
+/// A box that a package paints on the graphics chip with shaders of its own: a relief, a chart with a million points, a
+/// shader behind a header, thousands of small pictures. The box is laid out, clipped, faded, turned, covered and tapped
+/// like any other; what is in it is for the shaders. An app seldom calls this itself: a package does.
+/// docs/design/door.md says what a shader is given and how it is made.
+namespace ui
+
+/// A program for one record drawn many times, in every painter's language. `node scripts/shaders.mjs FOLDER` writes it
+/// from a WGSL file: keep what it writes, and nobody who uses it needs that tool.
+pub struct Shader {
+    /// Another number for other code: the painter compiles each once.
+    pub id: u64
+    /// What the painters take.
+    pub code: str
+    /// The bytes of one record.
+    pub record: u32
+    /// The bytes of one vertex of the shape, for a shader that draws one (`ui.Draw.vertices`).
+    pub shape: u32 = 0
+}
+
+/// Bytes the screen keeps: sent to it once, however often they are declared, and again when it has lost them. A package
+/// that holds on to them declares them with `View.held`, which copies them only when the screen lacks them.
+pub struct Kept { bytes: Vec<u8> = [], hash: u64 = 0, size: u64 = 0 }
+
+pub fn Kept.of(bytes: [u8]) -> ui.Kept {
+    let size = bytes.len()
+    let b: Vec<u8> = Vec.with_capacity<u8>(size)
+    b.resize_u8(size, 0u8)
+    b.copy_from_slice(0u64, bytes, 0u64, size)
+    let hash = std.hash.FNV_BASIS
+    for x in b { hash = (hash ^ x.to_u64()).wrapping_mul(std.hash.FNV_PRIME) }
+    // The top bit names what an app's `frame` writes.
+    ui.Kept { bytes: b, hash: (hash & 0x7FFF_FFFF_FFFF_FFFFu64) | 1u64, size }
+}
+
+pub fn Kept.len(k: ui.Kept) -> u64 { k.size }
+
+fn Kept.copied(k: ui.Kept) -> ui.Kept {
+    let bytes: Vec<u8> = Vec.with_capacity<u8>(k.bytes.len())
+    bytes.append_copy(k.bytes)
+    ui.Kept { bytes, hash: k.hash, size: k.size }
+}
+
+/// `k`, to declare a door with from where a package holds it: a copy of its bytes, or only their name when the screen
+/// has them already.
+pub fn View.held<Msg>(v: ui.View<Msg>, k: ui.Kept) -> ui.Kept {
+    for h in v.door_held { if h == k.hash { return ui.Kept { hash: k.hash, size: k.size } } }
+    k.copied()
+}
+
+/// A picture a shader reads, named as `View.picture` names one, and its size in pixels. With `across` it is cut into
+/// that many by `down` squares, each a layer of its own that repeats, with smaller copies for when it is seen small.
+pub struct Texture {
+    pub source: str
+    pub wide: u32
+    pub high: u32
+    pub across: u32 = 0
+    pub down: u32 = 1
+}
+
+/// One thing a shader draws: itself once for each record, with `corners` vertices or with a shape.
+pub struct Draw {
+    pub shader: ui.Shader
+    /// One after another, `shader.record` bytes each.
+    pub records: ui.Kept = ui.Kept {}
+    pub corners: u32 = 6
+    /// A shape that each record draws in place of `corners`: `shader.shape` bytes a vertex.
+    pub vertices: ui.Kept = ui.Kept {}
+    /// The shape's triangles, three `u16` each, when `vertices` are not in that order.
+    pub indices: ui.Kept = ui.Kept {}
+    pub textures: Vec<ui.Texture> = []
+    /// The shader's own values, laid out as its uniform block has them.
+    pub numbers: Vec<f32> = []
+    /// The app's `fn frame` writes the records: these are what is shown until it has.
+    pub written: bool = false
+}
+
+/// The part of the world a door's box shows: its corner, its size and how many points of the screen one of its points is.
+@derive(Copy)
+pub struct DoorView { pub x: f32, pub y: f32, pub wide: f32, pub high: f32, pub zoom: f32 }
+
+/// A finger tapped a door at `x`, `y` of its world. `time` is the engine's clock then, in seconds, as `ui.Frame.time`.
+@derive(Copy)
+pub struct DoorTap { pub x: f32, pub y: f32, pub time: f64 }
+
+/// What a door tells the draw that declares it: what it showed last, when `follow` asks for that, and a tap it heard.
+@derive(Copy)
+pub struct DoorSeen { pub view: Option<ui.DoorView>, pub tap: Option<ui.DoorTap> }
+
+/// What a door shows. With a `camera` (`View.zoom_by_fingers`) the shaders are given the place of a world `wide` by
+/// `high` under it, its middle in the box's middle until the fingers move it; without one the world is the box itself,
+/// from its top left.
+pub struct Door {
+    /// Painted in this order.
+    pub draws: Vec<ui.Draw>
+    pub camera: Option<ui.Zoom> = .None
+    pub wide: f32 = 0.0
+    pub high: f32 = 0.0
+    /// How many frames a second it wants while it is on screen: 0 when nothing in it moves by itself.
+    pub moving: u32 = 0
+    /// `draw` runs again each time the camera has gone a quarter of the view on, or grown or shrunk it by a quarter, and
+    /// is told what is in view.
+    pub follow: bool = false
+    /// Under a camera, a tap goes to the frontmost door that takes taps, and `draw` is told it.
+    pub taps: bool = true
+    /// What `fn frame` is to know of this door, in the package's own bytes: `Frame.note` gives them back. So what a draw
+    /// makes up as it goes, such as who walks where, need not be kept in the app's state as well.
+    pub note: Vec<u8> = []
+}
+
+/// A box that the shaders of `door` paint.
+pub fn View.door<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, move door: ui.Door) -> ui.DoorSeen {
+    let nothing = ui.DoorSeen { view: .None, tap: .None }
+    v.rect(key, b)
+    let .Some(node) = ui.last_scoped_node(v) else { return nothing }
+    let id = v.decl.id[node.to_u64()]
+    let asked = move door
+    let hears = asked.taps && asked.camera is .Some
+    let draws: Vec<ui.engine.DrawAt> = Vec.with_capacity<ui.engine.DrawAt>(asked.draws.len())
+    for i in 0..asked.draws.len() { draws.push(ui.engine.DrawAt.of(mut asked.draws[i])) }
+    let told: Option<ui.DoorView> = .None
+    if asked.follow {
+        let known = false
+        for seen in v.door_views { if seen.0 == id.bits { known = true; if seen.1.zoom > 0.0 { told = .Some(seen.1) } } }
+        // Its place is kept from the first draw on: what notes the view after a frame may not allocate.
+        if !known { v.door_views.push((id.bits, ui.DoorView { x: 0.0, y: 0.0, wide: 0.0, high: 0.0, zoom: 0.0 })) }
+    }
+    v.decl.doors.push(ui.engine.DoorAt {
+        node, number: id.bits, key: key.clone(), wide: asked.wide, high: asked.high, of: asked.camera, moving: asked.moving, follow: asked.follow
+        taps: asked.taps, told, draws, drawn_ns: v.now_ns, note: std.mem.replace(mut asked.note, [])
+    })
+    // Marks the node as one that a door paints, for what keeps a subtree from one draw to the next.
+    v.decl.images.push(ui.engine.ImageAt { node, image: ui.ImageId { raw: ui.engine.DOOR_NODE } })
+    let seen = ui.DoorSeen { view: told, tap: .None }
+    // Under a camera a tap is heard as `View.tap` hears one, in the world's own points.
+    if !hears { return seen }
+    let .Some(t) = v.tapped(node, .Left) else { return seen }
+    ui.DoorSeen { view: told, tap: .Some(ui.DoorTap { x: t.x, y: t.y, time: v.now_ns.to_f64() / 1.0e9 }) }
+}
+
+/// What an app's `fn frame` is handed: the doors of the frame being painted, and what it may write of them. Most apps
+/// never need it: it is for records that move by the app's own reckoning, such as what a physics package throws about.
+pub struct Frame {
+    /// The engine's clock, in seconds.
+    pub time: f64
+    /// The person asked for less motion, or to save power.
+    pub calm: bool
+    priv doors: Vec<ui.engine.DoorAt>
+    priv unheard: bool = false
+}
+
+/// The doors declared with `key`, to hand to what follows.
+pub fn Frame.named(f: ui.Frame, key: str) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for i in 0..f.doors.len() { if f.doors[i].key == key { found.push(i) } }
+    found
+}
+
+/// How many doors there are: each number under it is one, to hand to what follows. For a package that knows its own by
+/// their notes.
+pub fn Frame.len(f: ui.Frame) -> u64 { f.doors.len() }
+
+/// What the draw that declared door `i` left for this (`ui.Door.note`).
+pub fn Frame.note(f: ui.Frame, i: u64) -> [u8] {
+    if i >= f.doors.len() { return [] }
+    f.doors[i].note.view_of()
+}
+
+/// What door `i`'s box shows now.
+pub fn Frame.view(f: ui.Frame, i: u64) -> Option<ui.DoorView> {
+    if i >= f.doors.len() { return .None }
+    f.doors[i].view()
+}
+
+/// Seconds since the draw that declared door `i`.
+pub fn Frame.since(f: ui.Frame, i: u64) -> f64 {
+    if i >= f.doors.len() { return 0.0 }
+    f.time - f.doors[i].drawn_ns.to_f64() / 1.0e9
+}
+
+/// The records of draw `d` of door `i` as `draw` declared them: nothing unless that draw is `written`.
+pub fn Frame.declared(f: ui.Frame, i: u64, d: u64) -> [u8] {
+    if i >= f.doors.len() || d >= f.doors[i].draws.len() { return [] }
+    f.doors[i].draws[d].records.bytes.view_of()
+}
+
+/// Shows `records` in place of draw `d` of door `i`, until `draw` next declares it. The draw must be `written`.
+pub fn Frame.write(mut f: ui.Frame, i: u64, d: u64, records: [u8]) {
+    if i >= f.doors.len() || d >= f.doors[i].draws.len() || !f.doors[i].draws[d].written { return }
+    f.doors[i].draws[d].write(records)
+}
+
+/// Asks for no frame of door `i`'s own: nothing that can be seen in it moves, as of this frame. It is still written when
+/// something else paints, such as the camera, and each frame says anew.
+pub fn Frame.rest(mut f: ui.Frame, i: u64) {
+    if i < f.doors.len() { f.doors[i].rested = true }
+}
+
+/// Runs the app's `fn frame` when a door on screen has records that it writes. Between the step that lays a frame out and
+/// the one that shows it.
+pub fn Scene.run_frame<A: ui.App<Msg>, Msg>(mut w: ui.Scene<Msg>, mut app: A) {
+    if !w.slab.v.decl.written_seen(w.slab.shown, w.slab.v.vw, w.slab.v.vh) { return }
+    let doors = std.mem.replace(mut w.slab.v.decl.doors, [])
+    // Each door's box as this frame has laid it out, which is what `Frame.view` answers from.
+    for i in 0..doors.len() {
+        doors[i].rested = false
+        let node = doors[i].node.to_u64()
+        if node < w.slab.shown.presented.len() { doors[i].rect = w.slab.shown.presented[node] }
+    }
+    let f = ui.Frame { time: w.now_ns.to_f64() / 1.0e9, calm: w.calm(), doors }
+    ui.App.frame(mut app, mut f)
+    w.doors.unheard = f.unheard
+    w.slab.v.decl.doors = std.mem.replace(mut f.doors, [])
+    if w.doors.unheard {
+        w.slab.v.mistake("A door's records are written by `fn frame`, and the app has none, so nothing in it moves. Add to your `impl ui.App`: fn frame(mut s: Self, mut f: ui.Frame) { ... }")
+    }
+}
+
+/// Notes what the screen holds, for `View.held` to leave out.
+fn Scene.note_held<Msg>(mut w: ui.Scene<Msg>) {
+    w.slab.v.door_held.clear()
+    w.slab.v.door_held.append_copy(w.doors.held)
+    w.draft.door_held.clear()
+    w.draft.door_held.append_copy(w.doors.held)
+}
+
+/// Tells each door that follows its camera what it shows now, and has `draw` run again when that is far from what it was
+/// last told.
+fn Scene.watch_doors<Msg>(mut w: ui.Scene<Msg>) {
+    let far = false
+    for door in w.slab.v.decl.doors {
+        let node = door.node.to_u64()
+        if !door.follow || node >= w.slab.shown.presented.len() { continue }
+        let rect = w.slab.shown.presented[node]
+        if !(rect.w > 0.0 && rect.h > 0.0) || !(door.zoom() > 0.0) { continue }
+        let (ox, oy) = door.origin(rect)
+        let k = door.zoom()
+        let now = ui.DoorView { x: (rect.x - ox) / k, y: (rect.y - oy) / k, wide: rect.w / k, high: rect.h / k, zoom: k }
+        if view_moved(door.told, now) { far = true }
+        noted(mut w.slab.v.door_views, door.number, now)
+        noted(mut w.draft.door_views, door.number, now)
+    }
+    if far { w.invalidate() }
+}
+
+priv fn noted(mut views: Vec<(u64, ui.DoorView)>, number: u64, now: ui.DoorView) {
+    for i in 0..views.len() { if views[i].0 == number { views[i] = (number, now) } }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn view_moved(told: Option<ui.DoorView>, now: ui.DoorView) -> bool {
+    let .Some(t) = told else { return true }
+    let grown = now.zoom / t.zoom
+    std.f32.abs(now.x - t.x) > t.wide / 4.0 || std.f32.abs(now.y - t.y) > t.high / 4.0 || grown > 1.25 || grown < 0.8
+        || now.wide > t.wide * 1.25 || now.high > t.high * 1.25
+}
+
+/// Whether nothing is to move that need not: the person asked for less motion, or to save power.
+fn Scene.calm<Msg>(w: ui.Scene<Msg>) -> bool { !(w.motion.pref is .Full) || w.doors.saving_power }

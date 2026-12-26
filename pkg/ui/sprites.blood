@@ -57,11 +57,6 @@ pub struct Walk {
 @derive(Copy)
 pub struct Bend { pub x: f32, pub y: f32, pub lift: f32 = 0.0, pub first: u32, pub back: u32 = 0 }
 
-/// A finger tapped a world at `x`, `y` of it. `sprite` and `walk` name the frontmost thing that stands there, by its
-/// place in `World.sprites` or `World.walks`; the ground is never named, and one of the two at most.
-@derive(Copy)
-pub struct Tap { pub x: f32, pub y: f32, pub sprite: Option<u64> = .None, pub walk: Option<u64> = .None }
-
 /// What stands where. Keep it in your state and change it when something changes: `View.sprites` takes a copy.
 pub struct World {
     /// Its size in points. Give the camera the same: `View.zoom_by_fingers(..., wide: .., high: ..)`.
@@ -76,42 +71,36 @@ pub struct World {
 
 /// A box that shows `world` under `camera`, its middle in the box's middle until the fingers move it. Put it inside the
 /// container that `camera` belongs to. `light` is multiplied into all that does not glow: dusk is a colour here, and
-/// costs nothing but a paint. Gives where a finger tapped the world, in the draw that hears of it.
+/// costs nothing but a paint. Gives where a finger or the left button tapped the world, in the draw that hears of it.
 pub fn View.sprites<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, sheet: ui.Sheet, world: ui.World, camera: ui.Zoom,
     light: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }) -> Option<ui.Tap> {
     v.rect(key, b)
     let .Some(node) = ui.last_scoped_node(v) else { return .None }
-    let id = v.decl.id[node.to_u64()]
     let image = ui.ImageId { raw: SHEET | (sheet.source.hash() & 0xFFFFFFFu64).to_u32() }
     let at = ui.engine.WorldAt.of(node, sheet, world, camera, light, v.now_ns)
     v.decl.worlds.push(move at)
     v.decl.images.push(ui.engine.ImageAt { node, image })
-    let .Some(r) = v.pan_request else { return .None }
-    if r.id != id || r.how != .Any { return .None }
-    v.pan_request = .None
-    v.request_consumed = true
+    let t = v.tapped(node, .Left)?
     let n = v.decl.worlds.len()
-    .Some(v.decl.worlds[n - 1u64].hit(r.event.x, r.event.y))
+    let top = v.decl.worlds[n - 1u64].hit(t.x, t.y)
+    .Some(ui.Tap { sprite: top.sprite, walk: top.walk, ..t })
 }
 
 /// The `ImageId` of a sheet: a picture, as `View.picture` names one, whose pieces come with their places in it.
 const SHEET: u32 = PICTURE | (3u32 << 28u32)
 
-/// A finger tapped at `x`, `y` of the box. When a world is in front there, the point of the world it was on, and the
-/// world's box.
-fn Scene.tapped_world<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> Option<ui.PanRequest> {
-    let n = w.slab.v.decl.worlds.len()
-    for k in 0..n {
-        let at = n - 1u64 - k
-        let i = w.slab.v.decl.worlds[at].node.to_u64()
-        if i >= w.slab.shown.id.len() || !w.slab.shown.holds(i, x, y) { continue }
-        // Something painted over it has the tap. What it stands in does not.
-        if w.covered(i, x, y) { return .None }
-        let rect = w.slab.shown.presented[i]
-        let (ox, oy) = w.slab.v.decl.worlds[at].origin(rect)
-        let scale = w.slab.v.decl.worlds[at].scale
-        let event = ui.PanEvent { kind: ui.DragKind.End, x: (x - ox) / scale, y: (y - oy) / scale, rect }
-        return .Some(ui.PanRequest { id: w.slab.shown.id[i], how: .Any, event })
+/// Where a point of the screen is in the world drawn at `node`, in its own points, if one is.
+fn Scene.in_world<Msg>(w: ui.Scene<Msg>, node: u32, rect: ui.Rect, x: f32, y: f32) -> Option<(f32, f32)> {
+    for at in w.slab.v.decl.worlds {
+        if at.node != node { continue }
+        let (ox, oy) = at.origin(rect)
+        return .Some(((x - ox) / at.scale, (y - oy) / at.scale))
+    }
+    for at in w.slab.v.decl.doors {
+        if at.node != node { continue }
+        let (ox, oy) = at.origin(rect)
+        let scale = at.zoom()
+        return .Some(((x - ox) / scale, (y - oy) / scale))
     }
     .None
 }
@@ -240,6 +229,10 @@ fn append_images(src: ui.engine.Decl, from: u64, first: u64, base: u64, mut dst:
         let s = src.images[i]
         let node = shifted_index(s.node, first, base)
         dst.images.push(ui.engine.ImageAt { node, ..s })
+        if s.image.raw == ui.engine.DOOR_NODE {
+            for i in 0..src.doors.len() { if src.doors[i].node == s.node { dst.doors.push(src.doors[i].moved(node)); break } }
+            continue
+        }
         if (s.image.raw & ui.SHEET) != ui.SHEET { continue }
         for w in src.worlds { if w.node == s.node { dst.worlds.push(w.moved(node)); break } }
     }
