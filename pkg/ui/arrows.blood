@@ -1,0 +1,65 @@
+/// The arrow keys move the keyboard through a set of buttons that belong together, as through radio buttons.
+namespace ui
+
+priv const ARROWS: str = "ui.arrow_keys"
+
+/// Up and down move the keyboard from button to button inside this box, and round from the last to the first. Tab still
+/// passes through them all.
+///
+/// ```blood
+/// v.col("sizes", ui.Box { gap: 8.0 }) { mut v =>
+///     v.arrow_keys()
+///     for i in 0..sizes.len() { size_button(mut v, i) }
+/// }
+/// ```
+pub fn View.arrow_keys<Msg>(mut v: ui.View<Msg>) { let _ = v.slide(ARROWS, 0.0) }
+
+/// The box with `View.arrow_keys` that the node `id` is in, or none.
+priv fn arrow_group<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> ui.Id {
+    let .Some(node) = w.slab.v.decl.find(id) else { return ui.Id.none() }
+    let i = node.to_u64()
+    loop {
+        let mark = w.slab.v.decl.id[i].child(ARROWS)
+        for k in w.slab.v.springs.slides { if k.id == mark { return w.slab.v.decl.id[i] } }
+        if w.slab.v.decl.parent[i] == ui.NO_NODE { return ui.Id.none() }
+        i = w.slab.v.decl.parent[i].to_u64()
+    }
+}
+
+/// The button after `from` in the order Tab goes, or before it with `reverse`, round at the ends.
+fn tab_focus_from<Msg>(w: Scene<Msg>, from: ui.Id, reverse: bool) -> ui.Id {
+    let table = w.latch.routes()
+    let n = w.routing.displayed.tabs.len()
+    let first = ui.Id.none()
+    let seen = from.is_none()
+    for k in 0..n {
+        let i = if reverse { n - k - 1 } else { k }
+        let target = w.routing.displayed.tabs[i]
+        let p = ui.authority.Pick { stamp: table.stamp, target }
+        if ui.authority.admit(w.authority, p) is .None { continue }
+        let id = ui.Id { bits: target.owner.key }
+        if first.is_none() { first = id }
+        if seen { return id }
+        if id == from { seen = true }
+    }
+    first
+}
+
+/// Up or Down on a button of such a box: the one before it or after it gets the keyboard.
+fn move_by_arrow<Msg>(mut w: ui.Scene<Msg>, down: bool) -> ui.engine.FrameKind {
+    let group = arrow_group(w, w.eph.focus)
+    if group.is_none() { return .Idle }
+    let order = tab_order(w)
+    let at = w.eph.focus
+    for _ in 0..order.len() {
+        let .Some(k) = tab_next(w, order, at, !down) else { break }
+        let next = w.slab.v.decl.id[order[k].to_u64()]
+        if next == w.eph.focus { break }
+        if arrow_group(w, next) == group {
+            clear_pending_focus(mut w)
+            return if tab_take(mut w, order[k].to_u64()) { .Paint } else { .Idle }
+        }
+        at = next
+    }
+    .Idle
+}

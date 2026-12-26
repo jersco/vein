@@ -1,0 +1,319 @@
+/// An app's places, chosen from one row, with nothing of Vein's look on it: what the bar of `vein.tab_view` is made of.
+namespace vein.bare
+
+/// How the places are laid out and move.
+pub struct TabsSpec {
+    /// The air inside the box, round the places.
+    pub air: f32 = 0.0
+    /// The springs of the mark's edge that goes ahead and of the one that comes after: the farther apart they are, the
+    /// more the mark stretches on its way. `.None` is the theme's.
+    pub ahead: Option<ui.motion.Token> = .None
+    pub behind: Option<ui.motion.Token> = .None
+    /// Whether a finger can slide along the places and choose where it lets go.
+    pub slides: bool = true
+}
+
+/// Places of equal width in the box `b`, drawn by you: each is pressed, says its words and badge to a screen reader and
+/// which is chosen, and `send` gets the place that was picked. Your app keeps `chosen`. A finger that slides along the
+/// box carries the mark and picks where it lets go.
+///
+/// In your block `t.mark` declares what goes to the chosen place, and `t.places` the places, in the order they are
+/// seen. The mark goes without `draw`, stretches on its way, and a second pick catches it where it is, as fast as it
+/// is.
+///
+/// ```blood
+/// vein.bare.tabs(mut v, e, "tabs", ui.Box { h: .Fixed(56.0) }, tabs, s.tab, { i => .Tab(i) }) { mut v, move t =>
+///     t.mark(mut v, 16.0, 2.0, v.style(ui.Style { bg: .Some(ink), pad: ui.Insets.zero() })) { mut v => }
+///     t.places(mut v, e, tabs) { mut v, move p, i =>
+///         vein.text(mut v, e, "name", tabs[i].words, .Caption, if p.on { .Primary } else { .Secondary })
+///     }
+/// }
+/// ```
+@inline
+pub fn tabs<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, tabs: [vein.Tab], chosen: u64, send: |u64| -> Msg, spec: TabsSpec = TabsSpec {}, body: |mut ui.View<Msg>, move State| -> ()) {
+    // Each place's message twice: one for its press, one for a finger that lets go on it.
+    let to: Vec<u64> = []
+    for k in 0..tabs.len() * 2 { to.push(k % tabs.len()) }
+    let msgs = [send(x) for x in to]
+    v.stack(key, b) { mut v =>
+        let t = choosing(mut v, e, tabs.len(), chosen, spec, move msgs)
+        body(mut v, t)
+    }
+}
+
+/// Keeps the messages, hears the finger and moves the two edges of the mark.
+priv fn choosing<Msg>(mut v: ui.View<Msg>, e: vein.Env, count: u64, chosen: u64, spec: TabsSpec, move msgs: Vec<Msg>) -> State {
+    let n = std.num.max<u64>(count, 1)
+    let last = (n - 1).to_f32()
+    let wide = v.room(ui.Size { w: v.width(), h: 0.0 }).w
+    let slot = std.num.max<f32>((wide - spec.air * 2.0) / n.to_f32(), 1.0)
+    let way: f32 = if v.rtl() { -1.0 } else { 1.0 }
+    let off = e.is_disabled()
+    // Where the two edges of the mark are, counted in places, what a finger adds to both, in points, and the place it is
+    // over.
+    let here = std.num.min<u64>(chosen, n - 1).to_f32()
+    let l = v.slide("left", here)
+    let r = v.slide("right", here)
+    let hand = v.slide("hand", 0.0)
+    // Where the color of the places is: with the edge of the mark that comes after, so that a place takes it as the mark
+    // arrives. One number, which no change of direction can make jump.
+    let ink = v.slide("ink", here)
+    let over = v.slide("over", -1.0)
+    let sliding = over.x >= 0.0
+    let lit: u64 = if sliding { over.x.to_u64() } else { chosen }
+    let aim: f32 = if sliding { 0.0 } else { here }
+    let picked: u64 = n
+    if spec.slides && !off && v.pan(.Sideways, .Some(hand)) is .Some(ev) {
+        // From the middle of the first place, the way the places run.
+        let first = if way > 0.0 { ev.rect.x + spec.air + slot * 0.5 } else { ev.rect.x + wide - spec.air - slot * 0.5 }
+        let at = ev.x - first
+        let p = std.num.max<f32>(0.0, std.num.min<f32>(way * at / slot, last))
+        let now = (p + 0.5).to_u64()
+        if ev.kind is .End | .Cancel {
+            let go = if ev.kind is .End { now } else { chosen }
+            let speed = way * ev.vx / slot
+            v.slide_hold(l, l.x + p, speed)
+            v.slide_hold(r, r.x + p, speed)
+            v.slide_hold(ink, p, speed)
+            v.slide_set(hand, 0.0)
+            v.slide_set(over, -1.0)
+            sliding = false
+            lit = go
+            aim = go.to_f32()
+            if go != chosen { picked = go }
+        } else {
+            if ev.kind is .Start {
+                // The mark is left where it is seen, and runs to the finger, which has it from here.
+                v.slide_hold(l, l.x - way * at / slot, l.v)
+                v.slide_hold(r, r.x - way * at / slot, r.v)
+                v.slide_set(hand, at)
+            }
+            if now != lit { v.feel(.Tick) }
+            v.slide_set(over, now.to_f32())
+            sliding = true
+            lit = now
+            aim = 0.0
+            // Nothing more to say until the finger is over another place.
+            let mid = first + way * slot * now.to_f32()
+            let reach: f32 = 100000.0
+            let low = if (way > 0.0 && now == 0) || (way < 0.0 && now + 1 == n) { mid - reach } else { mid - slot * 0.5 }
+            let high = if (way > 0.0 && now + 1 == n) || (way < 0.0 && now == 0) { mid + reach } else { mid + slot * 0.5 }
+            v.quiet_within(ui.Rect { x: low, y: ev.y - reach, w: high - low, h: reach * 2.0 })
+        }
+    }
+    // Under a finger the edges catch up with it, both alike. On their own the one in front is the faster.
+    let catch_up = e.theme.motion.follow
+    let ahead = spec.ahead ?? vein.spring(0.22, 0.0)
+    let behind = spec.behind ?? vein.spring(0.36, 0.0)
+    // Which way the mark has to go, from where it is now: a `draw` on the way changes neither spring.
+    let on = aim >= (l.x + r.x) * 0.5 - 0.001
+    let to_left = if sliding { catch_up } else if on { behind } else { ahead }
+    let to_right = if sliding { catch_up } else if on { ahead } else { behind }
+    // A held edge does not go anywhere by itself.
+    if v.slide_now(l).held {
+        v.slide_to(l, aim, to_left)
+        v.slide_to(r, aim, to_right)
+    }
+    if v.slide_now(ink).held { v.slide_to(ink, aim, behind) }
+    let colored = v.live("ink", aim, behind)
+    let left = v.live("left", aim, to_left)
+    let right = v.live("right", aim, to_right)
+    let msg: u32 = 0u32
+    let k: u64 = 0
+    for m in move msgs {
+        if k < count {
+            let at = v.hold_msg(m)
+            if k == 0 { msg = at }
+        } else if picked < n && k - count == picked {
+            v.answer(m)
+        }
+        k += 1
+    }
+    State { on: sliding, active: sliding, disabled: off, at: left, press: hand, lift: hand, trail: right, hand, travel: slot, msg, chosen, lit, count: n, air: spec.air, ink: colored }
+}
+
+/// What goes to the chosen place: a box `w` by `h` points in the middle of a place, filled, rounded and cut as `style`
+/// says, `w` of 0 for a whole place. On its way it is wider. What your block declares in it goes with it: see
+/// `State.still` for what stays.
+///
+/// ```blood
+/// t.mark(mut v, 0.0, 44.0, v.style(ui.Style { bg: .Some(well), radius: 12.0, pad: ui.Insets.zero() })) { mut v => }
+/// ```
+@inline
+pub fn State.mark<Msg>(t: State, mut v: ui.View<Msg>, w: f32, h: f32, style: ui.StyleId, body: |mut ui.View<Msg>| -> ()) {
+    v.row("mark", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: t.from_edge(w), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        t.held_by(mut v, 1.0, ui.Box { w: .Fixed(t.mark_wide(w)), h: .Fixed(h) }) { mut v =>
+            v.col("box", ui.Box { h: .Fill, style }) { mut v =>
+                v.decorative()
+                t.goes(mut v)
+                body(mut v)
+            }
+        }
+    }
+}
+
+/// Inside `State.mark`, a box as large as the whole of `tabs` that stays where the places are while the mark goes over
+/// it: what is drawn in it again, in other colors, turns those colors where the mark is, and nowhere else. `w` and `h`
+/// are the mark's and `high` is the height of your box.
+@inline
+pub fn State.still<Msg>(t: State, mut v: ui.View<Msg>, w: f32, h: f32, high: f32, body: |mut ui.View<Msg>| -> ()) {
+    let across = t.travel * t.count.to_f32() + t.air * 2.0
+    t.held_by(mut v, -1.0, ui.Box { w: .Fixed(across), h: .Fixed(high) }) { mut v =>
+        v.col("still", ui.Box { h: .Fill }) { mut v =>
+            v.shift(if v.rtl() { t.from_edge(w) } else { 0.0 - t.from_edge(w) }, (h - high) * 0.5)
+            t.stays(mut v)
+            body(mut v)
+        }
+    }
+}
+
+/// The places, one beside the other: `body` draws each, told how it is and which it is. All of a place is pressed, and
+/// what `body` declares lies one over the other in it.
+/// `p.on` is the chosen one, `p.at` goes to 1 as it becomes the one chosen or under the finger, and `p.press` as a
+/// finger comes down on it. What should change as the mark gets there, and not at the press, goes in `p.reached` and
+/// `p.unreached`.
+///
+/// ```blood
+/// t.places(mut v, e, tabs) { mut v, move p, i => vein.icon(mut v, e, "icon", tabs[i].symbol, 22.0, .Primary) }
+/// ```
+@inline
+pub fn State.places<Msg>(t: State, mut v: ui.View<Msg>, e: vein.Env, tabs: [vein.Tab], body: |mut ui.View<Msg>, move State, u64| -> ()) {
+    v.row("places", ui.Box { h: .Fill, pad: ui.Insets { left: t.air, top: 0.0, right: t.air, bottom: 0.0 } }) { mut v =>
+        for i in 0..tabs.len() {
+            v.stack_ix(i, ui.Box { w: .Fixed(t.travel), h: .Fill }) { mut v =>
+                let p = t.place(mut v, e, tabs[i], i)
+                v.stack("face", ui.Box { h: .Fill }) { mut v =>
+                    v.decorative()
+                    body(mut v, p, i)
+                }
+            }
+        }
+    }
+}
+
+/// Declares what is pressed of the place `i`, and says how that place is.
+fn State.place<Msg>(t: State, mut v: ui.View<Msg>, e: vein.Env, tab: vein.Tab, i: u64) -> State {
+    let id = v.scope_id().child("action")
+    v.button_held("action", tab.words, .Fill, .Fill, v.style(e.unseen()), t.msg + i.to_u32())
+    v.describe(if i == t.chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, tab.badge)
+    let lit = i == t.lit
+    let at = v.live("lit", if lit { 1.0 } else { 0.0 }, e.theme.motion.slide, std.f32.NAN, true)
+    let held = !t.disabled && e.held == id
+    let down = v.live("down", if held { 1.0 } else { 0.0 }, if held { e.theme.motion.touch } else { e.theme.motion.press })
+    // The color goes by the mark at the place it comes to and the one it leaves; those it only passes stay as they are.
+    // Under a finger it goes by `at`, and so it does for who asked for less motion, where no mark travels.
+    let by_mark = !t.active && !e.look.calm && (i == t.lit || at.x > 0.001)
+    State { on: i == t.chosen, active: lit && t.active, pressed: held, focused: e.key_focus == id, at, press: down, lift: down, id, index: i, by_mark, ..t }
+}
+
+/// Inside `State.places`, for the place `p`: what `body` declares shows as the mark reaches this place and goes as the
+/// mark leaves it, without `draw`, over a box as large as the one this is called in. Draw what the chosen place looks
+/// like here, and in `State.unreached` what the others look like.
+///
+/// ```blood
+/// t.places(mut v, e, tabs) { mut v, move p, i =>
+///     v.stack("icon", ui.Box.fixed(24.0, 24.0)) { mut v =>
+///         p.unreached(mut v) { mut v => vein.icon(mut v, e, "rest", tabs[i].symbol, 22.0, .Secondary) }
+///         p.reached(mut v) { mut v => vein.icon(mut v, e, "chosen", tabs[i].symbol, 22.0, .Primary) }
+///     }
+/// }
+/// ```
+@inline
+pub fn State.reached<Msg>(p: State, mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    p.as_marked(mut v, "reached", 1.0, body)
+}
+
+/// The other half of `State.reached`: what shows while the mark is not at this place.
+///
+/// ```blood
+/// p.unreached(mut v) { mut v => vein.text(mut v, e, "name", tabs[i].words, .Caption, .Secondary) }
+/// ```
+@inline
+pub fn State.unreached<Msg>(p: State, mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    p.as_marked(mut v, "unreached", 0.0, body)
+}
+
+/// A box that shows as much as `there` says with the mark at its place, and the rest of 1 with it away.
+@inline
+priv fn State.as_marked<Msg>(p: State, mut v: ui.View<Msg>, key: str, there: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { h: .Fill }) { mut v =>
+        let away = 1.0 - there
+        if p.by_mark {
+            let i = p.index.to_f32()
+            v.follow(p.ink, [ui.Stop { at: i - 1.0, opacity: away }, ui.Stop { at: i, opacity: there }, ui.Stop { at: i + 1.0, opacity: away }])
+        } else {
+            v.follow(p.at, [ui.Stop { at: 0.0, opacity: away }, ui.Stop { at: 1.0, opacity: there }])
+        }
+        body(mut v)
+    }
+}
+
+/// The width of one place, for a mark that is not to be wider than its place.
+///
+/// ```blood
+/// t.mark(mut v, std.num.min<f32>(56.0, t.place_wide() - 8.0), 44.0, v.style(pill)) { mut v => }
+/// ```
+pub fn State.place_wide(t: State) -> f32 { t.travel }
+
+/// A box for each place, where `places` has its, with nothing to press: for what `State.still` shows. `body` draws in
+/// the middle of each and is told which it is.
+///
+/// ```blood
+/// t.still(mut v, 56.0, 44.0, 56.0) { mut v =>
+///     t.boxes(mut v) { mut v, i => vein.icon(mut v, e, "icon", tabs[i].symbol, 22.0, .Primary) }
+/// }
+/// ```
+@inline
+pub fn State.boxes<Msg>(t: State, mut v: ui.View<Msg>, body: |mut ui.View<Msg>, u64| -> ()) {
+    v.row("boxes", ui.Box { h: .Fill, pad: ui.Insets { left: t.air, top: 0.0, right: t.air, bottom: 0.0 } }) { mut v =>
+        for i in 0..t.count {
+            v.col_ix(i, ui.Box { w: .Fixed(t.travel), h: .Fill, justify: .Center, align: .Center }) { mut v => body(mut v, i) }
+        }
+    }
+}
+
+priv fn State.mark_wide(t: State, w: f32) -> f32 { if w > 0.0 { std.num.min<f32>(w, t.travel) } else { t.travel } }
+
+/// From the edge of your box to the mark while it is at the first place.
+priv fn State.from_edge(t: State, w: f32) -> f32 { t.air + (t.travel - t.mark_wide(w)) * 0.5 }
+
+/// The box this is called in goes where the mark is: its left edge with one number and its right with the other.
+priv fn State.goes<Msg>(t: State, mut v: ui.View<Msg>) {
+    let d = t.travel
+    let back = v.rtl()
+    let (l, r) = if back { (t.trail, t.at) } else { (t.at, t.trail) }
+    let way: f32 = if back { -1.0 } else { 1.0 }
+    let left = [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: way * d, wider: 0.0 - way * d }]
+    let right = [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, wider: way * d }]
+    // What makes it wider goes first: a width is never less than nothing, also between the two.
+    if back { v.follow(l, left, 0.0, 0.5) }
+    v.follow(r, right, 0.0, 0.5)
+    if !back { v.follow(l, left, 0.0, 0.5) }
+}
+
+/// The box this is called in goes the other way as fast as the mark's left edge, and so stays.
+priv fn State.stays<Msg>(t: State, mut v: ui.View<Msg>) {
+    let back = v.rtl()
+    let l = if back { t.trail } else { t.at }
+    let way: f32 = if back { -1.0 } else { 1.0 }
+    v.follow(l, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: 0.0 - way * t.travel }])
+}
+
+/// A box `b` that goes `k` times a finger's way, between the first place and the last. The way there is and what of it is
+/// past either end are each on a box of their own: several movements by one number do not add up on one box.
+@inline
+priv fn State.held_by<Msg>(t: State, mut v: ui.View<Msg>, k: f32, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
+    let far = (t.count - 1).to_f32() * t.travel
+    let low: f32 = if v.rtl() { 0.0 - far } else { 0.0 }
+    let high = low + far
+    v.col("hand", b) { mut v =>
+        v.follow(t.hand, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: k }])
+        v.col("low", ui.Box { h: .Fill }) { mut v =>
+            v.follow(t.hand, [ui.Stop { at: low - 1.0, x: k }, ui.Stop { at: low }, ui.Stop { at: low + 1.0 }])
+            v.col("high", ui.Box { h: .Fill }) { mut v =>
+                v.follow(t.hand, [ui.Stop { at: high - 1.0 }, ui.Stop { at: high }, ui.Stop { at: high + 1.0, x: 0.0 - k }])
+                body(mut v)
+            }
+        }
+    }
+}

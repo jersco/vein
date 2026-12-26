@@ -1,0 +1,326 @@
+/// The client against a real Better Auth server: `sh scripts/test/betterauth/run.sh` starts one with each of the two
+/// ways an app's server is set up and runs these. Without it they do nothing.
+///
+/// The test stands where a phone does: it makes the client's calls itself, the requests with `curl`, and keeps what
+/// `secure` is given.
+namespace betterauth.server_tests
+
+struct Phone {
+    auth: betterauth.Auth
+    cmds: ui.Cmds<bool> = ui.Cmds<bool>.new()
+    /// How many of the calls are done.
+    done: u64 = 0
+    keys: Vec<str> = []
+    values: Vec<str> = []
+    told: Vec<str> = []
+    events: Vec<betterauth.Event> = []
+    /// The last answer to `fetch`, `post` or `send_to_server`.
+    answer: str = ""
+    seeds: u8 = 0
+}
+
+fn server() -> str needs { std.sys.Env } { std.sys.Env.var("BETTERAUTH_TEST") ?? "" }
+fn mode() -> str needs { std.sys.Env } { std.sys.Env.var("BETTERAUTH_MODE") ?? "expo" }
+
+fn phone() -> Phone needs { std.sys.Env } { Phone { auth: betterauth.client(server(), "myapp") } }
+
+fn said(e: betterauth.Event) -> str {
+    match e {
+        .Session(u) => if u is .Some(user) { "in ${user.email}" } else { "out" },
+        .TwoFactor(_) => "two factor",
+        .Sent => "sent",
+        .Done => "done",
+        .ResetPassword(_) => "reset",
+        .Passkey(_) => "passkey",
+        .Answer { response, .. } => "answer ${response.status}",
+        .Failed(why) => "failed ${if why.their_code == "" { why.code.clone() } else { why.their_code.clone() }}",
+    }
+}
+
+/// One run of `curl`, not following redirects. `jar` is a browser's cookie file, or "".
+fn curl(q: http.Request, jar: str) -> http.Response needs { std.sys.Process } {
+    let cmd = std.sys.command("curl")
+    for a in ["-s", "-i", "--max-time", "20", "-X"] { std.sys.arg(mut cmd, a) }
+    std.sys.arg(mut cmd, q.method)
+    for h in q.headers { std.sys.arg(mut cmd, "-H"); std.sys.arg(mut cmd, "${h.name}: ${h.value}") }
+    if q.body.len() > 0 { std.sys.arg(mut cmd, "--data-binary"); std.sys.arg(mut cmd, std.text.from_utf8_slice(q.body.view_of()) ?? "") }
+    if jar != "" { for a in ["-c", "-b"] { std.sys.arg(mut cmd, a); std.sys.arg(mut cmd, jar) } }
+    std.sys.arg(mut cmd, q.url)
+    let out = try { std.sys.Process.run(cmd)?.stdout.clone() } catch { _ => "" }
+    let cut = std.text.find_sub_in(out, 0u64, out.len(), "\r\n\r\n") ?? out.len()
+    let head: str = out[0..cut].clone()
+    let body: str = if cut < out.len() { out[cut + 4..out.len()].clone() } else { "" }
+    let status = 0i64
+    let headers: Vec<http.Header> = []
+    let cookies: Vec<str> = []
+    for line in head.split("\r\n") {
+        if status == 0 { let words = line.split(" "); if words.len() > 1 { status = number(words[1]) }; continue }
+        let at = std.text.find_byte_in(line, 0u64, line.len(), ':')
+        if at >= line.len() { continue }
+        let name = std.text.ascii_lower_str(line[0..at].clone())
+        let value = std.text.trim(line[at + 1..line.len()].clone())
+        // Joined as a phone joins them.
+        if name == "set-cookie" { cookies.push(value.clone()) } else { headers.push(http.Header { name, value }) }
+    }
+    if cookies.len() > 0 { headers.push(http.Header { name: "set-cookie", value: std.text.join(cookies, ", ") }) }
+    http.Response { status, headers, body: std.bytes.of_str(body) }
+}
+
+fn number(s: str) -> i64 {
+    let n = 0i64
+    for i in 0..s.len() { n = n * 10 + (s.byte(i) - '0').to_u64().to_i64() }
+    n
+}
+
+fn header(res: http.Response, name: str) -> str {
+    for h in res.headers { if h.name == name { return h.value.clone() } }
+    ""
+}
+
+fn query(url: str, name: str) -> str {
+    let at = std.text.find_byte_in(url, 0u64, url.len(), '?')
+    if at >= url.len() { return "" }
+    let rest: str = url[at + 1..url.len()].clone()
+    for pair in rest.split("&") {
+        let cut = std.text.find_byte_in(pair, 0u64, pair.len(), '=')
+        if pair[0..cut].clone() == name && cut < pair.len() {
+            let out = ""
+            std.enc.push_percent_decode_lossy(mut out, pair[cut + 1..pair.len()].clone())
+            return out
+        }
+    }
+    ""
+}
+
+fn browser_jar(n: u64) -> str needs { std.sys.Env, std.sys.Process } {
+    "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/betterauth-browser-${std.sys.Process.pid()}-$n"
+}
+
+fn get(url: str) -> http.Request { http.Request { url: url.clone() } }
+
+/// The sign-in sheet: the provider's page is nowhere, so it goes straight to where that page would send the person.
+fn browse(page: str, jar: str) -> web.Event needs { std.sys.Process } {
+    let first = header(curl(get(page), jar), "location")
+    if first == "" { return .Failed(native.Error { code: "cancelled", words: "Cancelled." }) }
+    let back = "${query(first, "redirect_uri")}?code=made-up&state=${query(first, "state")}"
+    let link = header(curl(get(back), jar), "location")
+    if link.starts_with("myapp:") { .Back(link) } else { .Failed(native.Error { code: "cancelled", words: "Cancelled." }) }
+}
+
+/// Makes every call the client has made, as a phone would, until it makes no more.
+fn Phone.run(mut p: Phone) needs { std.sys.Env, std.sys.Process } {
+    while p.done < p.cmds.calls.len() {
+        let id = p.cmds.calls[p.done].id
+        let name = p.cmds.calls[p.done].name.clone()
+        let args = p.cmds.calls[p.done].args.clone()
+        p.done += 1
+        if name == "http.send" {
+            let .Some(asked) = http.asked(name, args.view_of()) else { assert false; return }
+            p.hand(id, native.reply(http.Event.Got(curl(asked.request.clone(), ""))))
+            continue
+        }
+        let values = native.call_values(args.view_of())
+        if name == "secure.get" {
+            let key = values.text()
+            let found: Option<str> = .None
+            for i in 0..p.keys.len() { if p.keys[i] == key { found = .Some(p.values[i].clone()) } }
+            p.hand(id, native.reply(secure.Event.Value { key: key.clone(), value: found }))
+        } else if name == "secure.put" {
+            let key = values.text()
+            let value = values.text()
+            let had = false
+            for i in 0..p.keys.len() { if p.keys[i] == key { p.values[i] = value.clone(); had = true } }
+            if !had { p.keys.push(key.clone()); p.values.push(value.clone()) }
+            p.hand(id, native.reply(secure.Event.Kept(key.clone())))
+        } else if name == "secure.seed" {
+            p.seeds += 1u8
+            let pid = std.sys.Process.pid()
+            p.hand(id, native.reply(secure.Event.Seed(secure.Dice.new([p.seeds, (pid % 251u32).to_u8(), 7u8]))))
+        } else if name == "web.sign_in" {
+            let page = values.text()
+            p.hand(id, native.reply(browse(page, browser_jar(p.done))))
+        }
+    }
+}
+
+fn Phone.hand(mut p: Phone, id: u64, move r: native.Reply) {
+    r.id = id
+    let .Some(step) = p.auth.heard(mut r) else { return }
+    if p.auth.take(step, mut p.cmds) is .Some(e) {
+        if e is .Answer { response, .. } { p.answer = std.text.from_utf8_slice(response.body.view_of()) ?? "" }
+        p.told.push(said(e))
+        p.events.push(e.clone())
+    }
+}
+
+/// What has been told since the last time this was asked.
+fn Phone.news(mut p: Phone) -> str needs { std.sys.Env, std.sys.Process } {
+    p.run()
+    let all = std.text.join(p.told, ", ")
+    p.told = []
+    all
+}
+
+/// What the server last emailed this person of this kind: the link or the code.
+fn mailed(kind: str, to: str) -> str needs { std.sys.Env, std.sys.Process } {
+    let res = curl(get("${server()}/test/mail?to=$to"), "")
+    let all = try { std.json.Value.parse(std.text.from_utf8_slice(res.body.view_of()) ?? "")? } catch { std.json.Bad { .. } => return "" }
+    let found = ""
+    for i in 0..all.len() {
+        let .Some(one) = all.at_view(i) else { continue }
+        if (one.get_view("kind").and_then({ move k => k.as_str() }) ?? "") != kind { continue }
+        for field in ["url", "otp"] {
+            if one.get_view(field) is .Some(x) { found = x.as_str() ?? "" }
+        }
+    }
+    found
+}
+
+/// Opens a link from an email as a browser would, and gives what it sends the person on to.
+fn click(url: str) -> str needs { std.sys.Env, std.sys.Process } { header(curl(get(url), browser_jar(999u64)), "location") }
+
+fn Phone.open(mut p: Phone, link: str) {
+    let r = native.reply(native.Life.Opened(link.clone()))
+    if p.auth.heard(mut r) is .Some(step) {
+        if p.auth.take(step, mut p.cmds) is .Some(e) { p.told.push(said(e)); p.events.push(e.clone()) }
+    }
+}
+
+@derive(std.Json)
+struct Password { password: str }
+
+fn check(got: str, want: str, at: str) needs { std.sys.Stdio } {
+    if got != want { std.sys.Stdio.eprintln("  $at: got \"$got\", want \"$want\"") }
+    assert got == want
+}
+
+const PASS: str = "a-made-up-password-1"
+
+test "sign up, a signed-in request, a restart and signing out" { 
+    provide { std.sys.Host } { if server() != "" { signing() } }
+ }
+
+fn signing() needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let p = phone()
+    p.auth.start(mut p.cmds)
+    check(p.news(), "out", "start")
+    p.auth.sign_up(mut p.cmds, "ada@example.test", PASS, "Ada")
+    check(p.news(), "in ada@example.test", "sign up")
+    let _ = p.auth.send_to_server(mut p.cmds, http.Request { url: "/api/me" })
+    check(p.news(), "answer 200", "own server")
+    check(p.answer, "{\"email\":\"ada@example.test\"}", "who the server sees")
+    let _ = p.auth.fetch(mut p.cmds, "/list-sessions")
+    check(p.news(), "answer 200", "fetch")
+    // The next start: the session is there before the server answers, and the server says nothing new.
+    let next = phone()
+    next.keys = p.keys.clone()
+    next.values = p.values.clone()
+    next.auth.start(mut next.cmds)
+    check(next.news(), "in ada@example.test", "restart")
+    next.auth.sign_out(mut next.cmds)
+    check(next.news(), "out", "sign out")
+    let _ = next.auth.send_to_server(mut next.cmds, http.Request { url: "/api/me" })
+    check(next.news(), "answer 401", "own server after signing out")
+    next.auth.sign_in(mut next.cmds, "ada@example.test", "wrong-password")
+    check(next.news(), "failed INVALID_EMAIL_OR_PASSWORD", "wrong password")
+    next.auth.sign_in(mut next.cmds, "ada@example.test", PASS)
+    check(next.news(), "in ada@example.test", "sign in")
+    // Ended from elsewhere: told at the next look.
+    let other = phone()
+    other.auth.start(mut other.cmds)
+    other.auth.sign_in(mut other.cmds, "ada@example.test", PASS)
+    let _ = other.news()
+    let _ = other.auth.post(mut other.cmds, "/revoke-other-sessions", Password { password: "" })
+    check(other.news(), "answer 200", "revoke")
+    next.auth.refresh(mut next.cmds)
+    check(next.news(), "out", "ended")
+}
+
+test "an email code, a magic link and a new password" { 
+    provide { std.sys.Host } { if server() != "" { emails() } }
+ }
+
+fn emails() needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let p = phone()
+    p.auth.start(mut p.cmds)
+    let _ = p.news()
+    p.auth.send_email_otp(mut p.cmds, "cody@example.test")
+    check(p.news(), "sent", "send code")
+    p.auth.email_otp(mut p.cmds, "cody@example.test", mailed("code", "cody@example.test"))
+    check(p.news(), "in cody@example.test", "code")
+    p.auth.sign_out(mut p.cmds)
+    let _ = p.news()
+    p.auth.magic_link(mut p.cmds, "mo@example.test")
+    check(p.news(), "sent", "magic link")
+    p.open(click(mailed("magic", "mo@example.test")))
+    // Only `expo()` brings the session back with the link.
+    check(p.news(), if mode() == "expo" { "in mo@example.test" } else { "failed failed" }, "opened")
+    p.auth.sign_out(mut p.cmds)
+    let _ = p.news()
+    p.auth.sign_up(mut p.cmds, "ren@example.test", PASS, "Ren")
+    p.auth.sign_out(mut p.cmds)
+    let _ = p.news()
+    p.auth.request_password_reset(mut p.cmds, "ren@example.test")
+    check(p.news(), "sent", "forgot")
+    p.open(click(mailed("reset", "ren@example.test")))
+    check(p.news(), "reset", "reset link")
+    let token = ""
+    for e in p.events { if e is .ResetPassword(t) { token = t.clone() } }
+    p.auth.reset_password(mut p.cmds, token, "another-made-up-password")
+    check(p.news(), "done", "reset")
+    p.auth.sign_in(mut p.cmds, "ren@example.test", "another-made-up-password")
+    check(p.news(), "in ren@example.test", "the new password")
+}
+
+test "two-factor's second step" { 
+    provide { std.sys.Host } { if server() != "" { second_step() } }
+ }
+
+fn second_step() needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let p = phone()
+    p.auth.start(mut p.cmds)
+    p.auth.sign_up(mut p.cmds, "tess@example.test", PASS, "Tess")
+    let _ = p.news()
+    let _ = p.auth.post(mut p.cmds, "/two-factor/enable", Password { password: PASS.clone() })
+    check(p.news(), "answer 200", "enable")
+    let backup = first_backup_code(p.answer)
+    p.auth.sign_out(mut p.cmds)
+    let _ = p.news()
+    p.auth.sign_in(mut p.cmds, "tess@example.test", PASS)
+    check(p.news(), "two factor", "sign in")
+    p.auth.send_two_factor_otp(mut p.cmds)
+    check(p.news(), "sent", "send the code")
+    p.auth.verify_two_factor(mut p.cmds, .Otp(mailed("second", "tess@example.test")))
+    check(p.news(), "in tess@example.test", "the code")
+    p.auth.sign_out(mut p.cmds)
+    let _ = p.news()
+    p.auth.sign_in(mut p.cmds, "tess@example.test", PASS)
+    let _ = p.news()
+    p.auth.verify_two_factor(mut p.cmds, .BackupCode(backup))
+    check(p.news(), "in tess@example.test", "a backup code")
+}
+
+fn first_backup_code(answer: str) -> str {
+    let v = try { std.json.Value.parse(answer)? } catch { std.json.Bad { .. } => return "" }
+    let .Some(all) = v.get_view("backupCodes") else { return "" }
+    all.at_view(0u64).and_then({ move x => x.as_str() }) ?? ""
+}
+
+test "a provider's token, and a provider's page" { 
+    provide { std.sys.Host } { if server() != "" { providers() } }
+ }
+
+fn providers() needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let p = phone()
+    p.auth.start(mut p.cmds)
+    let _ = p.news()
+    p.auth.id_token(mut p.cmds, "apple", "not-the-token")
+    check(p.news(), "failed INVALID_TOKEN", "a wrong token")
+    p.auth.id_token(mut p.cmds, "apple", "made-up-apple-token")
+    check(p.news(), "in apple@example.test", "a token")
+    p.auth.sign_out(mut p.cmds)
+    let _ = p.news()
+    p.auth.social(mut p.cmds, "fake")
+    // Without `expo()` the sheet finds no page to give it the state cookie, and the person closes it.
+    check(p.news(), if mode() == "expo" { "in social@example.test" } else { "failed cancelled" }, "a page")
+}

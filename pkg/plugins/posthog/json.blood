@@ -1,0 +1,68 @@
+/// Properties as JSON, and the ids and times PostHog takes.
+namespace posthog
+
+/// `a` with the members of `b`, which take the place of those of the same name.
+fn merged(a: [posthog.Prop], b: [posthog.Prop]) -> Vec<posthog.Prop> {
+    let out: Vec<posthog.Prop> = []
+    for i in 0u64..a.len() { out.push(a[i].clone()) }
+    for i in 0u64..b.len() {
+        let there = false
+        for k in 0u64..out.len() { if out[k].name == b[i].name { out[k] = b[i].clone(); there = true } }
+        if !there { out.push(b[i].clone()) }
+    }
+    out
+}
+
+/// The members of an object without its braces.
+fn inner(props: [posthog.Prop]) -> str {
+    let out: Vec<str> = []
+    for i in 0u64..props.len() { out.push("${std.json.encode(props[i].name)}:${props[i].json}") }
+    std.text.join(out, ",")
+}
+fn object(props: [posthog.Prop]) -> str { "{${inner(props)}}" }
+
+fn parsed(text: str) -> Option<std.json.Value> {
+    try { .Some(std.json.Value.parse(text)?) } catch { std.json.Bad { .. } => .None }
+}
+fn member(v: std.json.Value, name: str) -> Option<std.json.Value> {
+    if v is .Object { keys, values } { for i in 0u64..keys.len() { if keys[i] == name { return .Some(values[i].clone()) } } }
+    .None
+}
+fn members(text: str) -> Vec<posthog.Prop> {
+    let out: Vec<posthog.Prop> = []
+    if parsed(text) is .Some(v) { if v is .Object { keys, values } { for i in 0u64..keys.len() { out.push(posthog.Prop { name: keys[i].clone(), json: values[i].encode() }) } } }
+    out
+}
+fn text_of(v: std.json.Value) -> str { if v is .Str { value } { value.clone() } else { "" } }
+fn whole_of(v: std.json.Value) -> i64 { if v is .Number { value } { (try std.num.parse_i64(value.text)).ok() ?? 0 } else { 0 } }
+
+fn blank(s: str) -> bool {
+    for i in 0u64..s.len() { if s.byte(i) > 32u8 { return false } }
+    true
+}
+
+fn digits(n: u64, width: u64) -> str {
+    let out = "$n"
+    while out.len() < width { out = "0$out" }
+    out
+}
+
+/// "2026-12-25T10:30:00.000Z" for a moment in milliseconds since 1970.
+fn iso(ms: u64) -> str {
+    let seconds = ms / 1000u64
+    let date = std.time.civil_from_days((seconds / 86400u64).to_i64())
+    let of_day = seconds % 86400u64
+    "${date.year}-${digits(date.month.to_u64(), 2u64)}-${digits(date.day.to_u64(), 2u64)}T${digits(of_day / 3600u64, 2u64)}:${digits(of_day / 60u64 % 60u64, 2u64)}:${digits(of_day % 60u64, 2u64)}.${digits(ms % 1000u64, 3u64)}Z"
+}
+
+/// An id that begins with its moment (UUID version 7), which PostHog asks of a session. The rest is from `salt`, so the
+/// same moment and salt give the same id.
+fn uuid7(at: u64, salt: str) -> str {
+    let hex = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$at $salt").view_of()))
+    let time = ""
+    for i in 0u64..12u64 { time.push_byte("0123456789abcdef".byte((at >> (44u64 - 4u64 * i)) & 15u64)) }
+    let variant = "89ab".byte((hex.byte(3u64).to_u64()) % 4u64)
+    let last = ""
+    last.push_byte(variant)
+    "${time[0..8]}-${time[8..12]}-7${hex[0..3]}-$last${hex[4..7]}-${hex[8..20]}"
+}

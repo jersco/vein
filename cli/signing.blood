@@ -1,0 +1,154 @@
+/// What the programs of an app ask Apple for on an iPhone, and what of it the profiles allow.
+namespace tool
+
+const APP_GROUPS: str = "com.apple.security.application-groups"
+
+/// One program of an app that asks for something: the app itself, its widgets or its share screen.
+struct Program { kind: str, target: str, bundle: str, wants: Data }
+
+/// What Xcode signs a program with: what `generate` wrote, unless a build says otherwise. `kind`: App, Widgets or Share.
+pub fn signed_with(kind: str, file: str) -> Data { text("$$(VEIN_ENTITLEMENTS_$kind:default=$file)") }
+
+/// As `generate` wrote what each one asks for.
+fn Project.programs(p: Project, a: App) -> Vec<Program> needs { Mac } fails { Stop } {
+    let share = if p.share_screen(a) is .Some(s) { s.name.clone() } else { a.name.clone() }
+    let found: Vec<Program> = []
+    for (kind, folder, side, ending) in [("App", a.name.clone(), "", ""), ("Widgets", a.name.clone(), "Widgets", ".widgets"), ("Share", share, "Share", ".share")] {
+        let file = p.path("$MADE/$folder/$kind.entitlements")
+        if !exists(file) { continue }
+        let wants = parse(run(["plutil", "-convert", "json", "-o", "-", file.clone()]).out, file)?
+        if wants.fields().len() > 0 { found.push(Program { kind: kind.clone(), target: "${a.target()}$side", bundle: "${a.bundle()}$ending", wants }) }
+    }
+    found
+}
+
+/// A "*" at the end of what a profile has stands for any rest, and a name with "$(" is one Xcode fills in.
+fn covers(may: str, want: str) -> bool { may == want || (may.ends_with("*") && want.starts_with(may[..may.len() - 1])) || want.contains("$(") }
+
+/// What of `wants` a profile with `has` allows, and what it does not: a key, or one thing in its list.
+fn granted(wants: Data, has: Data) -> (Data, Vec<(str, str)>) {
+    let kept = dict()
+    let left: Vec<(str, str)> = []
+    for f in wants.fields() {
+        let may = has.get(f.key)
+        if f.value is .List(items) && items.len() > 0 {
+            // A profile says "*" where any list will do.
+            if may is .Some(.Text(_)) { kept.set(f.key, f.value.clone()); continue }
+            let allowed = has.at(f.key).items()
+            let fine: Vec<Data> = []
+            for x in items { if allowed.any({ y => covers(y.str_or(""), x.str_or("")) }) { fine.push(x.clone()) } else { left.push((f.key.clone(), x.str_or(""))) } }
+            if fine.len() > 0 { kept.set(f.key, .List(fine)) }
+        } else if may is .None || (f.value is .Flag(true) && may is .Some(.Flag(false))) {
+            left.push((f.key.clone(), ""))
+        } else { kept.set(f.key, f.value.clone()) }
+    }
+    (kept, left)
+}
+
+/// What a program keeps and loses with the profile, of those for its bundle, that allows it the most.
+fn most_allowed(x: Program, profiles: Vec<Data>) -> (Data, Vec<(str, str)>) {
+    let most = granted(x.wants, .Null)
+    for has in profiles {
+        let id = has.word("application-identifier", "")
+        // After the team's id.
+        let bundle = try { id.split_once(".")?.after } catch { NotFound {} => "" }
+        if !covers(bundle, x.bundle) { continue }
+        let one = granted(x.wants, has)
+        if one.1.len() < most.1.len() { most = one }
+    }
+    most
+}
+
+/// The entitlements of each provisioning profile on this Mac.
+fn profiles() -> Vec<Data> needs { Mac } {
+    let folder = "${std.sys.Env.var("HOME") ?? ""}/Library/Developer/Xcode/UserData/Provisioning Profiles"
+    let found: Vec<Data> = []
+    for f in list(folder) {
+        if kind_of(f.name) != ".mobileprovision" { continue }
+        found.push(parse(run(["sh", "-c", "security cms -D -i \"$$1\" | plutil -extract Entitlements json -o - -", "sh", "$folder/${f.name}"]).out, f.name) ?? .Null)
+    }
+    found
+}
+
+fn lost_without(key: str) -> str {
+    if key.contains(".healthkit") { "Health data cannot be read" }
+    else if key.ends_with(".associated-domains") { "links to your site do not open the app" }
+    else if key == "aps-environment" { "push notifications do not arrive" }
+    else { "what needs it does not work" }
+}
+
+fn add_once(mut list: Vec<str>, item: str) { if !has(list, item) { list.push(item.clone()) } }
+
+/// The settings that build `a` with only what `profiles` allow, and the words that say what is lost without the rest.
+/// A program that asks for more than it may gets a file of its own with what it may. `registering`: Apple has just been
+/// asked for all of it.
+pub fn Project.left_out(p: Project, a: App, profiles: Vec<Data>, registering: bool) -> (Vec<str>, str) needs { Mac } fails { Stop } {
+    let settings: Vec<str> = []
+    let kinds: Vec<str> = []
+    let groups: Vec<str> = []
+    let grouped: Vec<str> = []
+    let targets: Vec<str> = []
+    let names: Vec<str> = []
+    let bundles: Vec<str> = []
+    let lost: Vec<str> = []
+    for x in p.programs(a)? {
+        kinds.push(x.kind.clone())
+        let (kept, left) = most_allowed(x, profiles)
+        if left.len() == 0 { continue }
+        let file = p.path("$MADE/${a.name}/signed/${x.kind}.entitlements")
+        write(file, kept.plist())?
+        settings.push("VEIN_ENTITLEMENTS_${x.kind}=$file")
+        for (key, item) in left {
+            if key == APP_GROUPS && item != "" {
+                add_once(mut groups, item)
+                add_once(mut grouped, x.bundle)
+                add_once(mut targets, x.target)
+            } else {
+                add_once(mut names, key.replace("com.apple.developer.", ""))
+                add_once(mut bundles, x.bundle)
+                add_once(mut lost, lost_without(key))
+            }
+        }
+    }
+    let words: Vec<str> = []
+    if groups.len() > 0 {
+        let cut: Vec<str> = []
+        if has(kinds, "Widgets") { cut.push("widgets do not see the app's data") }
+        if has(kinds, "Share") { cut.push("what is shared does not reach the app") }
+        if cut.len() == 0 { cut.push("the app cannot share what it keeps with its extensions") }
+        let which = std.text.join(groups, ", ")
+        words.push("Building without the App Group $which: the profile of ${std.text.join(grouped, ", ")} does not have it, so ${std.text.join(cut, " and ")}.")
+        // Apple has no way to register a group from the command line.
+        words.push("To get it: open ${p.path(p.xcodeproj())}, and under Signing & Capabilities of ${std.text.join(targets, ", ")} choose your team and tick $which in App Groups (+ adds it). Then run this again with --register.")
+    }
+    if names.len() > 0 {
+        let why = if registering { "Apple's profile does not allow it for" } else { "no profile on this Mac allows it for" }
+        words.push("Building without ${std.text.join(names, ", ")}: $why ${std.text.join(bundles, ", ")}, so ${std.text.join(lost, " and ")}.")
+        words.push(if registering { "Some of these need a paid Apple Developer membership." } else { "To register the app with your Apple team, run this again with --register." })
+    }
+    (settings, std.text.join(words, "\n"))
+}
+
+/// Health, widgets that share data and the like need a profile made for this app. What none allows is left out.
+pub fn Project.permits(p: Project, a: App, register: bool) -> Vec<str> needs { Mac } fails { Stop } {
+    if p.programs(a)?.len() == 0 { return [] }
+    if register { return ["-allowProvisioningUpdates"] }
+    let (settings, words) = p.left_out(a, profiles(), false)?
+    if words != "" { say(yellow(words)) }
+    settings
+}
+
+/// Runs Xcode's build. Registering can make the profiles and still not get all that is asked for, such as an App Group:
+/// it is then built once more without that.
+pub fn Project.signed_build(p: Project, a: App, args: Vec<str>) -> Ran needs { Mac } fails { Stop } {
+    let r = run(args.clone())
+    if r.ok || !has(args, "-allowProvisioningUpdates") { return r }
+    let why = what_went_wrong(r)
+    if !why.contains("entitlement") && !why.contains("capability") { return r }
+    let (settings, words) = p.left_out(a, profiles(), true)?
+    if settings.len() == 0 { return r }
+    say(yellow(words))
+    let again = args.clone()
+    for x in settings { again.push(x.clone()) }
+    run(again)
+}

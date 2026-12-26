@@ -1,0 +1,227 @@
+/// The places of a tab bar: they keep their room, a finger slides along them, and the mark goes where it is without
+/// `draw`. `vein.bare.tabs` is tried with a look of this file's own, so that where the mark is can be read.
+namespace testing.tabs_tests
+
+pub enum Msg { Tab(u64) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    tab: u64 = 0
+    backwards: bool = false
+    /// Vein's own bar, in place of this file's look, and with seven places in place of four.
+    veins: bool = false
+    seven: bool = false
+}
+
+priv fn places() -> [vein.Tab; 4] {
+    [vein.Tab { words: "Today", symbol: "sun.max" }, vein.Tab { words: "Beds", symbol: "leaf" }, vein.Tab { words: "Seeds", symbol: "circle" }, vein.Tab { words: "Shed", symbol: "house" }]
+}
+
+priv fn seven_places() -> [vein.Tab; 7] {
+    let four = places()
+    [four[0].clone(), four[1].clone(), four[2].clone(), four[3].clone(), vein.Tab { words: "Pond", symbol: "drop" }, vein.Tab { words: "Bees", symbol: "ladybug" }, vein.Tab { words: "Gate", symbol: "lock" }]
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        let tabs = places()
+        if s.veins {
+            let all = seven_places()
+            vein.tab_view(mut v, e, "tabs", if s.seven { all.as_slice() } else { tabs.as_slice() }, s.tab, { i => .Tab(i) }) { mut v => v.col("page", ui.Box { h: .Fill }) { mut v => vein.text(mut v, e, "title", "Garden", .Body, .Primary) } }
+            return
+        }
+        let root = v.style(ui.Style { direction: if s.backwards { .RightToLeft } else { .LeftToRight }, pad: ui.Insets.zero() })
+        v.col("root", ui.Box { style: root, pad: ui.Insets.xy(20.0, 100.0) }) { mut v =>
+            vein.bare.tabs(mut v, e, "bar", ui.Box { h: .Fixed(60.0) }, tabs, s.tab, { i => .Tab(i) }) { mut v, move t =>
+                t.mark(mut v, 20.0, 4.0, v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xff00ffu32, 1.0)), pad: ui.Insets.zero() })) { mut v =>
+                    vein.text(mut v, e, "here", "^", .Body, .Primary)
+                }
+                t.places(mut v, e, tabs) { mut v, move p, i =>
+                    v.col("face", ui.Box { h: .Fill }) { mut v =>
+                        vein.text(mut v, e, "name", tabs[i].words, .Caption, if p.on { .Primary } else { .Secondary })
+                        p.reached(mut v) { mut v => vein.text(mut v, e, "got", "${tabs[i].words}!", .Caption, .Primary) }
+                    }
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Tab(i) => s.tab = i } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// The middle of `words` as they are painted now.
+priv fn middle(p: testing.Phone<Msg>, words: str) -> f32 {
+    for t in ui.ios.letterings(p.w) { if t.words == words { return t.rect.x + t.rect.w * 0.5 } }
+    assert false
+    0.0
+}
+
+/// How wide the mark is painted, found by its color.
+priv fn mark_wide(p: testing.Phone<Msg>) -> f32 {
+    for i in 0..p.w.slab.shown.style.len() {
+        if p.w.slab.shown.style[i].bg is .Some(c) && c.r > 0.9 && c.g < 0.1 && c.b > 0.9 { return p.w.slab.shown.presented[i].w }
+    }
+    assert false
+    0.0
+}
+
+priv fn middle_of(r: ui.Rect) -> f32 { r.x + r.w * 0.5 }
+
+/// How much of the text `words` shows, 0 when there is none.
+priv fn shows(p: testing.Phone<Msg>, words: str) -> f32 {
+    let d = p.w.slab.v.decl
+    for i in 0..std.num.min<u64>(d.len(), p.w.slab.shown.alpha.len()) {
+        let (at, len) = (d.text_at[i].to_u64(), d.text_len[i].to_u64())
+        if len != words.len() { continue }
+        if std.bytes.eq(d.bytes[at..at + len], words.bytes()) { return p.w.slab.shown.alpha[i] }
+    }
+    0.0
+}
+
+/// Every painted rectangle in the color of Vein's rule.
+priv fn rules(p: testing.Phone<Msg>) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    for i in 0..p.w.slab.shown.style.len() {
+        if p.w.slab.shown.style[i].bg is .Some(c) && c.b > 0.9 && c.r < 0.3 && c.g < 0.45 && p.w.slab.shown.presented[i].h == 3.0 { out.push(p.w.slab.shown.presented[i]) }
+    }
+    out
+}
+
+test "each place keeps its room whatever is chosen, and a press picks one" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, veins: true }
+    p.show(mut app)
+    let before = [p.rect("Today"), p.rect("Beds"), p.rect("Seeds"), p.rect("Shed")]
+    assert p.chosen("Today")
+    assert p.tap(mut app, "Seeds") && app.tab == 2 && p.chosen("Seeds")
+    let words = ["Today", "Beds", "Seeds", "Shed"]
+    for i in 0..4u64 { assert p.check(p.rect(words[i]).x == before[i].x && p.rect(words[i]).w == before[i].w, "${words[i]} stayed") }
+}
+
+test "the mark stays under a sliding finger, which draws only as it passes to another place" {
+    for backwards in [false, true] {
+        let p = testing.phone<Msg>()
+        let app = App { system: p.system, backwards }
+        p.show(mut app)
+        let (today, beds, shed) = (p.rect("Today"), p.rect("Beds"), p.rect("Shed"))
+        let y = today.y + 30.0
+        assert p.check(std.f32.abs(middle(p, "^") - middle_of(today)) < 1.0, "it starts under the chosen one")
+        p.finger_down(mut app, middle_of(today), y)
+        p.move_to(mut app, middle_of(beds), y)
+        let before = p.work()
+        p.move_to(mut app, middle_of(beds) + 11.0, y)
+        assert p.check(p.work().since(before).draws() == 0, "${p.work().since(before).draws()} draws inside one place")
+        assert p.check(std.f32.abs(middle(p, "^") - (middle_of(beds) + 11.0)) < 1.0, "under the finger: ${middle(p, "^")} for ${middle_of(beds) + 11.0}")
+        // Past the last place it stops there.
+        let past = middle_of(shed) + (middle_of(shed) - middle_of(today)) * 0.2
+        p.move_to(mut app, past, y)
+        assert p.check(std.f32.abs(middle(p, "^") - middle_of(shed)) < 1.0, "it stops at the end: ${middle(p, "^")} for ${middle_of(shed)}")
+        p.lift(mut app)
+        p.settle(mut app)
+        assert p.check(app.tab == 3 && p.chosen("Shed"), "chose ${app.tab}")
+        assert p.check(std.f32.abs(middle(p, "^") - middle_of(shed)) < 1.0, "it rests there")
+    }
+}
+
+test "a pick draws once, and nothing draws while the mark travels" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system, veins: true }
+    p.show(mut app)
+    p.settle(mut app)
+    assert p.tap(mut app, "Shed")
+    let before = p.work()
+    for _ in 0..60 { p.frame(mut app) }
+    assert p.check(p.work().since(before).draws() == 0, "${p.work().since(before).draws()} draws on the way")
+}
+
+test "a second pick on the way takes the mark from where it is" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    let (today, shed) = (middle_of(p.rect("Today")), middle_of(p.rect("Shed")))
+    assert p.tap(mut app, "Shed")
+    for _ in 0..8 { p.frame(mut app) }
+    let (a, b) = (middle(p, "^"), 0.0f32)
+    assert p.check(a > today + 20.0 && a < shed - 20.0, "on the way: $a between $today and $shed")
+    assert p.check(mark_wide(p) > 30.0, "stretched on the way: ${mark_wide(p)}")
+    assert p.tap(mut app, "Today")
+    b = middle(p, "^")
+    assert p.check(std.f32.abs(b - a) < 40.0, "no jump: from $a to $b")
+    p.settle(mut app)
+    assert p.check(app.tab == 0 && std.f32.abs(middle(p, "^") - today) < 1.0, "back at $today: ${middle(p, "^")}")
+    assert p.check(std.f32.abs(mark_wide(p) - 20.0) < 0.5, "as wide as asked for at rest: ${mark_wide(p)}")
+}
+
+test "a place takes its color as the mark arrives, and those it only passes stay as they were" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    assert p.check(shows(p, "Today!") > 0.99 && shows(p, "Shed!") < 0.01, "the chosen one has it")
+    let seeds = middle_of(p.rect("Seeds"))
+    assert p.tap(mut app, "Shed")
+    let far: u64 = 0
+    for _ in 0..90 {
+        p.frame(mut app)
+        assert p.check(shows(p, "Beds!") < 0.01 && shows(p, "Seeds!") < 0.01, "passed by: ${shows(p, "Beds!")} ${shows(p, "Seeds!")}")
+        if middle(p, "^") < seeds {
+            far += 1
+            assert p.check(shows(p, "Shed!") < 0.01, "colored from afar: ${shows(p, "Shed!")} with the mark at ${middle(p, "^")}")
+        }
+    }
+    assert p.check(far > 0, "some frames had the mark more than a place away")
+    p.settle(mut app)
+    assert p.check(shows(p, "Shed!") > 0.99 && shows(p, "Today!") < 0.01, "${shows(p, "Shed!")} ${shows(p, "Today!")}")
+}
+
+test "Vein's rule keeps off the rounded corners of the bar, seven places on a narrow phone, also on its way" {
+    let p = testing.phone_of<Msg>(320.0, 568.0)
+    p.animations()
+    let app = App { system: p.system, veins: true, seven: true }
+    p.show(mut app)
+    p.settle(mut app)
+    // From the edge of the bar in, by its radius.
+    let (first, last) = (p.rect("Today"), p.rect("Gate"))
+    let (left, right) = (first.x - 5.0 + 16.0, last.x + last.w + 5.0 - 16.0)
+    for words in ["Gate", "Today", "Gate"] {
+        assert p.tap(mut app, words)
+        for f in 0..50 {
+            p.frame(mut app)
+            let found = rules(p)
+            assert p.check(found.len() == 1, "${found.len()} rules")
+            let r = found[0]
+            assert p.check(r.x > left - 0.5 && r.x + r.w < right + 0.5, "frame $f to $words: ${r.x}..${r.x + r.w} past $left..$right")
+        }
+        p.settle(mut app)
+        let r = rules(p)[0]
+        assert p.check(std.f32.abs(middle_of(r) - middle_of(p.rect(words))) < 0.5, "under its icon")
+    }
+}
+
+test "a draw while the mark is on its way leaves it on its way" {
+    let (p, q) = (testing.phone<Msg>(), testing.phone<Msg>())
+    let (a, b) = (App { system: p.system, tab: 3 }, App { system: q.system, tab: 3 })
+    p.animations()
+    q.animations()
+    p.show(mut a)
+    q.show(mut b)
+    p.settle(mut a)
+    q.settle(mut b)
+    assert p.tap(mut a, "Today") && q.tap(mut b, "Today")
+    for _ in 0..6 {
+        p.frame(mut a)
+        q.frame(mut b)
+    }
+    // A draw, with nothing new to show.
+    q.show(mut b)
+    for _ in 0..4 {
+        p.frame(mut a)
+        q.frame(mut b)
+    }
+    assert p.check(std.f32.abs(middle(p, "^") - middle(q, "^")) < 4.0 && std.f32.abs(mark_wide(p) - mark_wide(q)) < 4.0, "${middle(p, "^")} ${mark_wide(p)} against ${middle(q, "^")} ${mark_wide(q)}")
+}

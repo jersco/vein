@@ -1,0 +1,155 @@
+/// Every page of the Gallery at eleven sizes of screen and text, from an iPhone SE at twice the text to a tablet:
+/// nothing may be newly cut short, squeezed or out of its box. What is by design is in `by_design`, with its reason.
+namespace gallery.sizes_tests
+
+priv const PAGES: [str; 42] = ["Tab bars", "Pictures", "100,000 rows", "A wall", "A map", "General", "Privacy", "Turning", "Text", "What fits", "Cards", "Questions", "Sign in", "Sign up", "Address", "Map", "Web page", "Browser", "Video", "Live camera", "Camera", "Photo library", "Bluetooth", "NFC tags", "Writing", "Mail", "Rows", "Pages", "Order", "Wheels", "Charts", "Hero", "Inbox", "Groups", "Big list", "Layout", "Fonts and icons", "Clocks", "Markdown", "Editor", "Chat", "Table"]
+priv const OVER: [str; 8] = ["Show sheet", "Show small sheet", "Show alert", "Show confirmation", "Show menu", "Show commands", "Show popover", "Show cover"]
+/// The five tabs come first, then the pages, six families of parts, the desktop window, and what opens over a page.
+priv const PARTS: u64 = 5u64 + PAGES.len()
+priv const WINDOW: u64 = PARTS + 6u64
+priv const COUNT: u64 = WINDOW + 1u64 + OVER.len()
+
+priv fn label(i: u64) -> str {
+    if i < 5u64 { return "tab $i" }
+    if i < PARTS { return PAGES[i - 5u64].clone() }
+    if i < WINDOW { return "parts ${i - PARTS}" }
+    if i == WINDOW { return "window" }
+    OVER[i - WINDOW - 1u64].clone()
+}
+
+/// Opens entry `i`: a tab, a page, a family of parts, the desktop window, or a page with something open over it.
+priv fn open(i: u64, mut p: testing.Phone<gallery.Msg>) -> gallery.App {
+    let app = gallery.App {}
+    if i < 5u64 { app.tab = i }
+    else if i < PARTS { app.go(.Screen(PAGES[i - 5u64].clone())) }
+    else if i < WINDOW { app.components = true; app.catalog.side.chosen = i - PARTS }
+    else if i == WINDOW { app.windowed = true }
+    else { app.tab = 2 }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    if i > WINDOW {
+        let _ = p.scroll_to(mut app, OVER[i - WINDOW - 1u64])
+        let _ = p.settle(mut app)
+        let _ = p.tap(mut app, OVER[i - WINDOW - 1u64])
+        let _ = p.settle(mut app)
+    }
+    app
+}
+
+priv fn phone(wide: i32, high: i32, text: f32, dark: bool) -> testing.Phone<gallery.Msg> {
+    let p = testing.phone_of<gallery.Msg>(wide, high)
+    // An iPhone SE has no notch, an Android phone a lower bar, a phone on its side neither.
+    if wide > high { p.safe_area(0u32, 21u32) }
+    else if wide == 320 || wide == 375 { p.safe_area(20u32, 0u32) }
+    else if wide == 360 { p.safe_area(32u32, 24u32) }
+    else if wide == 1024 { p.safe_area(24u32, 20u32) }
+    else { p.safe_area(59u32, 34u32) }
+    if dark { p.dark() }
+    if text != 1.0 { p.text_size(text) }
+    p
+}
+
+priv fn where_things_are(p: testing.Phone<gallery.Msg>) -> str {
+    let out = ""
+    for f in p.all() { out.push("${f.words}@${f.rect.y.to_i32()};") }
+    out
+}
+
+/// Whether `words` name a day of a month or of a week.
+priv fn a_day(words: str) -> bool {
+    words.ends_with(", 2026") || (words.len() > 0u64 && words.len() <= 2u64 && words.byte(0) >= '1' && words.byte(0) <= '9')
+}
+
+/// Whether what was found on `page` is meant to be so. Each line says why; a line that no longer holds comes out.
+priv fn by_design(page: str, kind: str, words: str) -> bool {
+    match (kind, page, words) {
+        // Seven days beside each other in 320 to 430 points: each is narrower than a finger and taller than one.
+        ("too small", "tab 1", _) | ("too small", "parts 4", _) => a_day(words)
+        // What is left over a sheet or a list of commands on a low screen or at large text. It also closes by being
+        // pulled down, by Escape and by its own buttons.
+        ("too small", "Show sheet", "Dismiss") | ("too small", "Show small sheet", "Dismiss") | ("too small", "Show commands", "Dismiss") => true
+        // A file's name stays on its line, and at twice the text a narrow phone has no room for all of it: a file list
+        // cuts it too. A screen reader says it whole.
+        ("cut off", "parts 5", "App.blood") => true
+        // The words of an editor longer than its box, drawn under the tab bar: the editor scrolls them.
+        ("sticks out", "Editor", _) => words.starts_with("# A note") || words.starts_with("# pace in minutes")
+        // A link inside a line of words is as high as the line.
+        ("too small", "Markdown", "the guide") => true
+        // The words lie over the camera's picture, and the testing phone has no camera.
+        ("hard to read", "Live camera", "Back camera, live") => true
+        _ => false
+    }
+}
+
+/// Fails with a line for each thing on any page that is not meant to be so.
+priv fn check(wide: i32, high: i32, text: f32) {
+    let found = 0u64
+    for i in 0u64..COUNT {
+        let p = phone(wide, high, text, false)
+        let app = open(i, mut p)
+        let said: std.Set<str> = Set.new()
+        let before = ""
+        // To the end of the page, or far enough down one that has none.
+        for _screen in 0..24 {
+            for x in p.problems(mut app) {
+                let key = "${x.kind}|${x.words}"
+                if said.contains(key.clone()) || by_design(label(i), x.kind, x.words) { continue }
+                said.insert(key)
+                found += 1u64
+                let _ = dbg("SZ|${wide}x$high@$text|${label(i)}|${x.kind}|${x.words}|${x.why}")
+            }
+            if i > WINDOW { break () }
+            before = where_things_are(p)
+            p.scroll(mut app, high.to_f32() * 0.6)
+            let _ = p.settle(mut app)
+            if where_things_are(p) == before { break () }
+        }
+    }
+    assert found == 0u64
+}
+
+/// `PAGES` is typed by hand, so these tap every button on a tab of a very tall phone and fail for a page that opens
+/// and is not in it. At least `rows` pages must open, so a tab that could not be tapped does not pass by itself.
+priv fn every_row_is_measured(tab: u64, rows: u64) {
+    let opened: std.Set<str> = Set.new()
+    let p = phone(402, 4000, 1.0, false)
+    let app = gallery.App { tab: tab }
+    p.show(mut app)
+    let tried: std.Set<str> = Set.new()
+    for x in p.all() {
+        match x.role { .Button => (), _ => continue }
+        if x.words.len() == 0u64 || tried.contains(x.words.clone()) { continue }
+        tried.insert(x.words.clone())
+        app = gallery.App { tab: tab }
+        // Half a second, not `settle`: what never stops moving would hold each tap for ten.
+        for _ in 0..30 { p.frame(mut app) }
+        let _ = p.tap(mut app, x.words.clone())
+        if app.path.len() == 0u64 { continue }
+        let title = app.path.items[app.path.len() - 1u64].clone()
+        let listed = false
+        for page in PAGES { if page == title { listed = true } }
+        if !listed { let _ = dbg("SZ|no sizes for the page|$title") }
+        assert listed
+        opened.insert(title)
+    }
+    let _ = dbg("SZ|tab $tab opened ${opened.len()}")
+    assert opened.len() >= rows
+}
+
+test "sizes: every page a row on the first tab opens is measured" { every_row_is_measured(0u64, 0u64) }
+test "sizes: every page a row on the second tab opens is measured" { every_row_is_measured(1u64, 30u64) }
+test "sizes: every page a row on the third tab opens is measured" { every_row_is_measured(2u64, 0u64) }
+test "sizes: every page a row on the fourth tab opens is measured" { every_row_is_measured(3u64, 0u64) }
+test "sizes: every page a row on the fifth tab opens is measured" { every_row_is_measured(4u64, 0u64) }
+
+test "sizes: 320x568 at 1.0" { check(320, 568, 1.0) }
+test "sizes: 320x568 at 1.35" { check(320, 568, 1.35) }
+test "sizes: 320x568 at 2.0" { check(320, 568, 2.0) }
+test "sizes: 360x800 at 1.0" { check(360, 800, 1.0) }
+test "sizes: 360x800 at 2.0" { check(360, 800, 2.0) }
+test "sizes: 375x667 at 1.35" { check(375, 667, 1.35) }
+test "sizes: 430x932 at 2.0" { check(430, 932, 2.0) }
+test "sizes: 844x390 at 1.0" { check(844, 390, 1.0) }
+test "sizes: 844x390 at 1.35" { check(844, 390, 1.35) }
+test "sizes: 1024x1366 at 1.0" { check(1024, 1366, 1.0) }
+test "sizes: 1024x1366 at 2.0" { check(1024, 1366, 2.0) }

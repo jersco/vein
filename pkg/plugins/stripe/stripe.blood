@@ -1,0 +1,179 @@
+/// Payments through Stripe's payment sheet. Your server makes a PaymentIntent or a SetupIntent with its secret key and
+/// gives the app the client secret. The app shows the sheet and hears how it ended.
+///
+///     let _ = stripe.payment_sheet(mut cmds, stripe.PaymentSheet {
+///         publishable_key: "pk_test_…",
+///         merchant_display_name: "Example Shop",
+///         intent: .Payment(secret),
+///     })
+namespace stripe
+
+/// What the sheet is for, with the client secret your server got from Stripe.
+@derive(native.Data)
+pub enum Intent {
+    /// A PaymentIntent's: money is taken now.
+    Payment(str)
+    /// A SetupIntent's: a way to pay is saved for later, and nothing is taken.
+    Setup(str)
+}
+
+/// A Stripe customer, so that the sheet offers what they saved and can save more.
+pub struct Customer {
+    /// "cus_…"
+    pub id: str
+    /// The client secret of a CustomerSession that your server made for this customer.
+    pub session_client_secret: str
+}
+
+/// What the sheet shows and takes.
+pub struct PaymentSheet {
+    /// "pk_test_…" or "pk_live_…". A secret key ("sk_…", "rk_…") is refused: it must never be in an app.
+    pub publishable_key: str
+    /// Your shop's name, as the person reads it on the sheet and in Apple Pay.
+    pub merchant_display_name: str
+    pub intent: Intent
+    pub customer: Option<Customer> = .None
+    /// Offers Apple Pay on an iPhone. `app.json` needs `"stripe": {"merchant_id": "merchant.com.you.app"}`.
+    pub apple_pay: bool = false
+    /// Offers Google Pay on Android. It is Google's test environment with a test key.
+    pub google_pay: bool = false
+    /// The country your Stripe account is in, such as "US". Apple Pay and Google Pay need it.
+    pub merchant_country_code: str = ""
+    /// Google Pay with a SetupIntent needs a currency, such as "usd": a SetupIntent has none of its own.
+    pub currency_code: str = ""
+    /// Also offers ways to pay that finish days later, such as bank debits.
+    pub allows_delayed_payment_methods: bool = false
+    /// The sheet takes its colors, corners and font from this: give it the theme your screens are drawn with.
+    pub theme: vein.Theme = vein.Theme {}
+}
+
+/// What the app is told, once for each sheet.
+@derive(native.Events)
+pub enum Event {
+    /// The person went through with it. The money, or the saved way to pay, can still be on its way: your server's
+    /// webhook decides.
+    Completed
+    /// The person closed the sheet.
+    Cancelled
+    /// Stripe or the bank said no, or it never got that far. `words` are Stripe's own where Stripe answered. `code` is
+    /// "missing", "unavailable" or "failed". `their_code` is the bank's reason where it gave one, such as
+    /// "insufficient_funds", else Stripe's code, such as "card_declined", else Stripe's type; "" where Stripe said nothing.
+    Failed(native.Error)
+}
+
+/// The colors of one mode, as 0xAARRGGBB.
+@derive(native.Data)
+pub struct Paint {
+    pub tint: u32
+    pub on_tint: u32
+    pub background: u32
+    pub surface: u32
+    pub border: u32
+    pub divider: u32
+    pub text: u32
+    pub secondary: u32
+    pub placeholder: u32
+    pub danger: u32
+}
+
+/// What the sheet's looks are made of.
+@derive(native.Data)
+pub struct Look {
+    pub light: Paint
+    pub dark: Paint
+    pub field_radius: f32
+    pub button_radius: f32
+    pub border: f32
+    /// 0 for the system's font, 1 for the app's own, else `ui.ios.family_key` of a family's name.
+    pub font: u32
+}
+
+@derive(native.Calls)
+pub enum Call {
+    PaymentSheet {
+        publishable_key: str,
+        merchant_display_name: str,
+        intent: Intent,
+        customer_id: str,
+        customer_session_client_secret: str,
+        apple_pay: bool,
+        google_pay: bool,
+        merchant_country_code: str,
+        currency_code: str,
+        delayed: bool,
+        look: Look,
+        /// Why no sheet can be shown, seen before Stripe was asked. "" when nothing is wrong.
+        refused: str,
+    }
+}
+
+/// Shows Stripe's payment sheet, and is answered once with an `Event`.
+pub fn payment_sheet<Msg>(mut c: ui.Cmds<Msg>, sheet: PaymentSheet) -> u64 {
+    let refused = wrong(sheet.publishable_key, sheet.intent, sheet.customer, sheet.apple_pay || sheet.google_pay, sheet.merchant_country_code)
+    let customer_id = ""
+    let session = ""
+    if sheet.customer is .Some(x) {
+        customer_id = x.id.clone()
+        session = x.session_client_secret.clone()
+    }
+    native.send(mut c, Call.PaymentSheet {
+        // A secret key goes no further than this: not to the phone's side, and not into a log.
+        publishable_key: if refused == "" { sheet.publishable_key.clone() } else { "" },
+        merchant_display_name: sheet.merchant_display_name.clone(),
+        intent: sheet.intent.clone(),
+        customer_id,
+        customer_session_client_secret: session,
+        apple_pay: sheet.apple_pay,
+        google_pay: sheet.google_pay,
+        merchant_country_code: sheet.merchant_country_code.clone(),
+        currency_code: sheet.currency_code.clone(),
+        delayed: sheet.allows_delayed_payment_methods,
+        look: look(sheet.theme),
+        refused,
+    })
+}
+
+/// What keeps a sheet from being shown at all, in words for whoever builds the app, or "".
+pub fn wrong(publishable_key: str, intent: Intent, customer: Option<Customer>, wallets: bool, country: str) -> str {
+    if publishable_key.starts_with("sk_") || publishable_key.starts_with("rk_") {
+        return "That is a secret key, which must never be in an app. Give the publishable key, which starts with pk_. Roll the secret one in Stripe's Dashboard: it has been in an app."
+    }
+    if !publishable_key.starts_with("pk_") { return "The publishable key starts with pk_test_ or pk_live_. It is in Stripe's Dashboard, under API keys." }
+    let fits = match intent {
+        .Payment(s) => s.starts_with("pi_") && s.contains("_secret_")
+        .Setup(s) => s.starts_with("seti_") && s.contains("_secret_")
+    }
+    if !fits { return "The intent takes its client secret, which looks like pi_…_secret_… for a payment and seti_…_secret_… to save a way to pay. Your server gets it from Stripe." }
+    if customer is .Some(x) && (!x.id.starts_with("cus_") || x.session_client_secret == "") {
+        return "A customer is their id, cus_…, with the client secret of a CustomerSession made for them."
+    }
+    if wallets && country.len() != 2u64 { return "Apple Pay and Google Pay need merchant_country_code, the two letters of your Stripe account's country, such as US." }
+    ""
+}
+
+fn argb(rgb: u32, a: f32) -> u32 { ((a * 255.0 + 0.5).to_u32() << 24u32) | (rgb & 0xFFFFFFu32) }
+
+fn of(t: vein.Tone, dark: bool) -> u32 { if dark { argb(t.dark, t.dark_a) } else { argb(t.light, t.light_a) } }
+
+fn paint(c: vein.Colors, dark: bool) -> Paint {
+    Paint {
+        tint: of(c.tint, dark), on_tint: of(c.on_tint, dark), background: of(c.background, dark), surface: of(c.card, dark),
+        border: of(c.outline, dark), divider: of(c.line, dark), text: of(c.primary, dark), secondary: of(c.secondary, dark),
+        placeholder: of(c.tertiary, dark), danger: of(c.danger, dark),
+    }
+}
+
+/// The parts of a theme that Stripe's sheet can take.
+pub fn look(theme: vein.Theme) -> Look {
+    let font = match theme.text.design {
+        .Family(key) => key
+        .Custom => 1u32
+        _ => 0u32
+    }
+    Look {
+        light: paint(theme.colors, false), dark: paint(theme.colors, true),
+        field_radius: theme.shape.inner, button_radius: theme.shape.control, border: theme.shape.outline, font,
+    }
+}
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

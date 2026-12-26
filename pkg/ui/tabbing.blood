@@ -1,0 +1,285 @@
+/// Tab and Shift+Tab. Their order is read from what the screen declares, not from what shows, so that a stop scrolled
+/// out of sight has its turn too, and is scrolled into view.
+namespace ui
+
+/// How much room a stop that is scrolled to keeps to the edge of its scroll view, and to what lies over it.
+priv const TAB_ROOM: f32 = 12.0
+/// How far from an edge of a scroll view something still counts as standing on that edge, as a floating tab bar does.
+priv const TAB_EDGE: f32 = 40.0
+/// How high a navigation bar under a status bar gets.
+priv const BAR_MOST: f32 = 160.0
+
+/// Rows a list has not declared, which a step of Tab would pass over: where its box is, which scroll view it is in, and
+/// how far to move that one so that the rows come.
+struct TabGap { scroll: u64, by: f32 }
+
+/// Moves the keyboard to the stop after the one that has it, or before it with `reverse`, round at the ends, and brings
+/// that one into view. True when something changed.
+fn tab_on<Msg>(mut w: ui.Scene<Msg>, reverse: bool) -> bool {
+    let order = tab_order(w)
+    let .Some(at) = tab_next(w, order, w.eph.focus, reverse) else { return false }
+    let node = order[at].to_u64()
+    // A long list declares only the rows near the screen: the rest are scrolled to first, and Tab goes on from there.
+    if tab_gap(w, order, node, reverse) is .Some(gap) && tab_scroll(mut w, gap.scroll, gap.by) != 0.0 {
+        // They are declared by the next draw, and the step is taken then: one press, one move of the ring.
+        w.tab_again = .Some((reverse, w.drawn))
+        return true
+    }
+    tab_take(mut w, node)
+}
+
+/// Gives the node the keyboard and scrolls it into view. True when something changed.
+fn tab_take<Msg>(mut w: ui.Scene<Msg>, node: u64) -> bool {
+    let id = w.slab.v.decl.id[node]
+    let moved = focus_button(mut w.eph, id)
+    let field_moved = ui.engine.place_field_focus(mut w, id)
+    let shown = tab_show(mut w, node)
+    moved || field_moved || shown
+}
+
+/// The buttons the screen declares, in the order it is read: stops of the Tab key and others.
+fn tab_order<Msg>(w: ui.Scene<Msg>) -> Vec<u32> {
+    let nodes: Vec<u32> = []
+    for i in 0..w.slab.v.decl.len() {
+        if ui.engine.is_clickable(w.slab.v.decl, i, w.slab.v.decl.kind[i]) { nodes.push(i.to_u32()) }
+    }
+    if !ui.engine.any_standing(w.slab.v.decl, w.slab.shown) { return nodes }
+    let read = ui.engine.reading_order(w.slab.v.decl, w.slab.shown, nodes)
+    [nodes[k] for k in read]
+}
+
+/// Where in `order` the stop after `from` stands, or before it with `reverse`. With the keyboard nowhere, the first
+/// stop on the screen, or the last with `reverse`.
+fn tab_next<Msg>(w: ui.Scene<Msg>, order: Vec<u32>, from: ui.Id, reverse: bool) -> Option<u64> {
+    let n = order.len()
+    if n == 0 { return .None }
+    let start: u64 = if reverse { n - 1 } else { 0 }
+    if from.is_none() {
+        for k in 0..n {
+            let i = if reverse { n - k - 1 } else { k }
+            let seen = w.slab.shown.seen(order[i].to_u64())
+            if seen.w > 0.0 && seen.h > 0.0 && tab_stop(w, order[i].to_u64()) { return .Some(i) }
+        }
+    } else {
+        let found: Option<u64> = .None
+        for k in 0..n { if w.slab.v.decl.id[order[k].to_u64()] == from { found = .Some(k) } }
+        if found is .Some(k) {
+            start = if reverse { (k + n - 1) % n } else { (k + 1) % n }
+        } else if w.slab.v.decl.find(from) is .Some(node) {
+            // What has the keyboard is no button: go on from where it is.
+            for k in 0..n {
+                let i = if reverse { n - k - 1 } else { k }
+                if (reverse && order[i] < node) || (!reverse && order[i] > node) { start = i; break }
+            }
+        }
+    }
+    for step in 0..n {
+        let i = if reverse { (start + n - step) % n } else { (start + step) % n }
+        if tab_stop(w, order[i].to_u64()) { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether the Tab key stops at node `i`: a button it may stand on, under no sheet, dialog or menu, that shows or would
+/// once its scroll views were moved.
+fn tab_stop<Msg>(w: ui.Scene<Msg>, i: u64) -> bool {
+    let n = w.slab.v.decl.len()
+    if i >= n || i >= w.slab.shown.id.len() || w.slab.shown.id[i] != w.slab.v.decl.id[i] { return false }
+    if w.slab.v.decl.is_inert(i) || !(w.slab.shown.alpha[i] > 0.0) { return false }
+    if !(w.slab.shown.presented[i].w > 0.0 && w.slab.shown.presented[i].h > 0.0) { return false }
+    if ui.engine.node_in_disabled_subtree(w.slab.v.decl, i) { return false }
+    // A sheet or a dialog over the whole window holds the keys: what is not in it or drawn over it is behind it, also
+    // what shows nowhere and so is under nothing.
+    if tab_modal(w) is .Some(m) {
+        if !(i >= m && (i < w.slab.v.decl.end[m].to_u64() || w.slab.shown.style[i].overlay)) { return false }
+    }
+    let id = w.slab.v.decl.id[i]
+    let field = ui.engine.current_field(w, id) is .Some(_)
+    if !ui.engine.tabbed(w.slab.v.decl, i, field || !ui.engine.node_in_decorative_subtree(w.slab.v.decl, i)) { return false }
+    let .Some(right) = w.authority.right(id.bits) else { return false }
+    if !right.enabled || ui.engine.node_occluded_by(w.slab.v.decl, w.slab.shown, i, w.routing.backdrops.view_of()) {
+        return false
+    }
+    tab_reachable(w, i)
+}
+
+/// The backdrop that lies over the whole window, if one does: that of the sheet, dialog or menu in front.
+fn tab_modal<Msg>(w: ui.Scene<Msg>) -> Option<u64> {
+    let found: Option<u64> = .None
+    for b in w.routing.backdrops {
+        let k = b.to_u64()
+        if k >= w.slab.v.decl.len() || k >= w.slab.shown.id.len() || w.slab.shown.id[k] != w.slab.v.decl.id[k] { continue }
+        let .Some(cover) = ui.engine.modal_backdrop_cover(w.slab.v.decl, w.slab.shown, k) else { continue }
+        if ui.engine.clip_to(cover, w.slab.shown.presented[0]) == w.slab.shown.presented[0] { found = .Some(k) }
+    }
+    found
+}
+
+/// Whether node `i` shows, or would once the scroll views round it were moved to it.
+fn tab_reachable<Msg>(w: ui.Scene<Msg>, i: u64) -> bool {
+    let seen = w.slab.shown.seen(i)
+    if seen.w > 0.0 && seen.h > 0.0 { return true }
+    let area = w.slab.shown.presented[i]
+    let scrolled = false
+    let up = w.slab.v.decl.parent[i]
+    while up != ui.NO_NODE {
+        let p = up.to_u64()
+        let view = w.slab.shown.presented[p]
+        if w.slab.v.decl.kind[p] is .Scroll {
+            scrolled = true
+            // Up and down it can be moved anywhere in the view; sideways it stays.
+            let left = std.num.max<f32>(area.x, view.x)
+            let wide = std.num.min<f32>(area.x + area.w, view.x + view.w) - left
+            if !(wide > 0.0 && view.h > 0.0) { return false }
+            area = ui.Rect { x: left, y: view.y, w: wide, h: std.num.min<f32>(area.h, view.h) }
+        } else if w.slab.shown.style[p].clip_children {
+            area = ui.engine.clip_to(view, area)
+            if !(area.w > 0.0 && area.h > 0.0) { return false }
+        }
+        up = w.slab.v.decl.parent[p]
+    }
+    if !scrolled { return false }
+    let on = ui.engine.clip_to(w.slab.shown.presented[0], area)
+    on.w > 0.0 && on.h > 0.0
+}
+
+/// Moves the scroll view at node `p` by `by` points, as far as it goes. How far it moved.
+fn tab_scroll<Msg>(mut w: ui.Scene<Msg>, p: u64, by: f32) -> f32 {
+    let id = w.slab.v.decl.id[p]
+    let tall = ui.engine.scroll_viewport_h(w.slab.v.decl, p, w.slab.laid.target[p])
+    let most = ui.nonneg_f32(ui.engine.content_h_laid(w.slab.v.decl, p, w.slab.laid.target) - tall)
+    let before = w.eph.scroll_of(id)
+    if by == 0.0 || !w.eph.scroll_by(id, by, most, w.now_ns) { return 0.0 }
+    w.scroll_moved = true
+    w.eph.scroll_of(id) - before
+}
+
+/// Scrolls until the node shows with room round it, clear of the bars over its scroll view: the innermost scroll view
+/// first, then those round it. No spring: it is there at once.
+fn tab_show<Msg>(mut w: ui.Scene<Msg>, node: u64) -> bool {
+    let area = w.slab.shown.presented[node]
+    let moved = false
+    let up = w.slab.v.decl.parent[node]
+    while up != ui.NO_NODE {
+        let p = up.to_u64()
+        if w.slab.v.decl.kind[p] is .Scroll {
+            let view = w.slab.shown.presented[p]
+            // Inside another scroll view it is that one's bars that count, on the next round.
+            let (over, under) = if tab_scroller(w, p) is .Some(_) { (0.0f32, 0.0f32) } else { tab_bars(w, p, area) }
+            let top = view.y + over
+            let bottom = view.y + view.h - under
+            let by = if area.y - TAB_ROOM < top || area.h + 2.0 * TAB_ROOM > bottom - top { area.y - TAB_ROOM - top }
+                else if area.y + area.h + TAB_ROOM > bottom { area.y + area.h + TAB_ROOM - bottom }
+                else { 0.0 }
+            let went = tab_scroll(mut w, p, by)
+            if went != 0.0 { moved = true }
+            area = ui.Rect { y: area.y - went, ..area }
+        }
+        up = w.slab.v.decl.parent[p]
+    }
+    moved
+}
+
+/// The scroll view round node `i`, the nearest one.
+fn tab_scroller<Msg>(w: ui.Scene<Msg>, i: u64) -> Option<u64> {
+    let up = w.slab.v.decl.parent[i]
+    while up != ui.NO_NODE {
+        if w.slab.v.decl.kind[up.to_u64()] is .Scroll { return .Some(up.to_u64()) }
+        up = w.slab.v.decl.parent[up.to_u64()]
+    }
+    .None
+}
+
+/// How far a navigation bar, or whatever else is drawn over the top of the scroll view `p`, reaches into it where `node`
+/// is. 0 for a scroll view inside another, whose bars are the outer one's.
+pub fn bar_over<Msg>(w: ui.Scene<Msg>, p: u64, node: u64) -> f32 {
+    if tab_scroller(w, p) is .Some(_) { return 0.0 }
+    let (over, _) = tab_bars(w, p, w.slab.shown.presented[node])
+    over
+}
+
+/// How far what is drawn over the scroll view `p`, where `area` is, reaches into it from its top and from its bottom: a
+/// navigation bar, a tab bar, the foot of a sheet.
+fn tab_bars<Msg>(w: ui.Scene<Msg>, p: u64, area: ui.Rect) -> (f32, f32) {
+    let view = w.slab.shown.presented[p]
+    let over: f32 = 0.0
+    let under: f32 = 0.0
+    for j in w.slab.v.decl.end[p].to_u64()..std.num.min<u64>(w.slab.v.decl.len(), w.slab.shown.id.len()) {
+        if !(w.slab.shown.alpha[j] > 0.0) { continue }
+        let r = w.slab.shown.presented[j]
+        // A bar takes less than half of the view, or, of a short one, what a bar under a status bar does.
+        if !(r.w > 0.0 && r.h > 0.0 && r.h < std.num.max<f32>(view.h * 0.5, BAR_MOST) && r.h < view.h) { continue }
+        if r.x >= area.x + area.w || r.x + r.w <= area.x || r.y >= view.y + view.h || r.y + r.h <= view.y { continue }
+        let k = w.slab.v.decl.kind[j]
+        let inked = k is .Button | .Text | .Icon | .Surface { .. } || w.slab.shown.style[j].gradient is .Some(_)
+            || (w.slab.shown.style[j].bg is .Some(c) && c.a > 0.0)
+        if !inked { continue }
+        if r.y < view.y + TAB_EDGE { over = std.num.max<f32>(over, r.y + r.h - view.y) }
+        else if r.y + r.h > view.y + view.h - TAB_EDGE { under = std.num.max<f32>(under, view.y + view.h - r.y) }
+    }
+    (over, under)
+}
+
+/// The rows that a step from the node that has the keyboard to `to` would pass over without their being declared, if
+/// its list has stops at all. A step into a list from outside goes to that end of it; a step on inside it, a screen on.
+fn tab_gap<Msg>(w: ui.Scene<Msg>, order: Vec<u32>, to: u64, reverse: bool) -> Option<TabGap> {
+    let .Some(node) = w.slab.v.decl.find(w.eph.focus) else { return .None }
+    let from = node.to_u64()
+    for l in w.slab.v.lazies.items {
+        let count = l.rows.len()
+        if l.first == 0 && l.end >= count { continue }
+        let .Some(at) = w.slab.v.decl.find(l.id) else { continue }
+        let c = at.to_u64()
+        let tops = (ui.engine.points(l.rows.top(std.num.min<u64>(l.first + 1, count))),
+            ui.engine.points(l.rows.top(if l.end > 0 { l.end - 1 } else { 0 })), l.first > 0, l.end < count)
+        if tab_gap_in(w, order, c, from, to, reverse, tops) is .Some(gap) { return .Some(gap) }
+    }
+    for l in w.slab.v.lazies.lists {
+        if l.first == 0 && l.end >= l.count { continue }
+        let .Some(at) = w.slab.v.decl.find(l.rows_id) else { continue }
+        let c = at.to_u64()
+        let tops = (ui.engine.points(l.rows.top(std.num.min<u64>(l.first + 1, l.count))),
+            ui.engine.points(l.rows.top(if l.end > 0 { l.end - 1 } else { 0 })), l.first > 0, l.end < l.count)
+        if tab_gap_in(w, order, c, from, to, reverse, tops) is .Some(gap) { return .Some(gap) }
+    }
+    for l in w.slab.v.lazies.walls.list {
+        let count = l.top.len()
+        if count == 0 || (l.first == 0 && l.end >= count) { continue }
+        let .Some(at) = w.slab.v.decl.find(l.id) else { continue }
+        let c = at.to_u64()
+        let last = std.num.min<u64>(if l.end > 0 { l.end - 1 } else { 0 }, count - 1)
+        let tops = (l.top[std.num.min<u64>(l.first + 1, count - 1)], l.top[last], l.first > 0, l.end < count)
+        if tab_gap_in(w, order, c, from, to, reverse, tops) is .Some(gap) { return .Some(gap) }
+    }
+    .None
+}
+
+/// Whether the step from node `from` to node `to` goes over the place just before node `g`, round at the ends.
+priv fn passes(from: u64, to: u64, reverse: bool, g: u64) -> bool {
+    if reverse { if to >= from { g <= from || g > to } else { to < g && g <= from } }
+    else if to <= from { g > from || g <= to }
+    else { from < g && g <= to }
+}
+
+/// `tab_gap` of one list, whose box is node `c`. `rows`: where in it the second declared row and the last one start,
+/// and whether rows are missing before the declared ones and after them.
+fn tab_gap_in<Msg>(w: ui.Scene<Msg>, order: Vec<u32>, c: u64, from: u64, to: u64, reverse: bool,
+    rows: (f32, f32, bool, bool)) -> Option<TabGap> {
+    let (second, last, before, after) = rows
+    let end = w.slab.v.decl.end[c].to_u64()
+    let head = before && passes(from, to, reverse, c + 1)
+    let tail = after && passes(from, to, reverse, end)
+    if !head && !tail { return .None }
+    let stops = false
+    for i in order { if i.to_u64() > c && i.to_u64() < end && tab_stop(w, i.to_u64()) { stops = true; break } }
+    if !stops { return .None }
+    let .Some(p) = tab_scroller(w, c) else { return .None }
+    let list = w.slab.shown.presented[c]
+    let view = w.slab.shown.presented[p]
+    let by = if reverse {
+        if tail { list.y + list.h - view.y - view.h } else { list.y + second - view.y - view.h }
+    } else {
+        if head { list.y - view.y } else { list.y + last - view.y }
+    }
+    .Some(TabGap { scroll: p, by })
+}

@@ -1,0 +1,55 @@
+/// Screen behind the Lists tab: a map of little pictures, larger than the screen, under the fingers.
+namespace gallery
+
+/// Tiles 48 by 24 points, this many each way.
+priv const ACROSS: u64 = 40u64
+priv const MAP_WIDE: f32 = 1920.0
+priv const MAP_HIGH: f32 = 960.0
+
+priv fn map_world() -> ui.World {
+    let grass = ui.Cut { x: 0u16, y: 0u16, w: 98u16, h: 50u16, foot_x: 49i16, foot_y: 25i16 }
+    let water = ui.Cut { x: 100u16, y: 0u16, w: 98u16, h: 50u16, foot_x: 49i16, foot_y: 25i16 }
+    let tree = ui.Cut { x: 200u16, y: 0u16, w: 36u16, h: 66u16, foot_x: 19i16, foot_y: 60i16 }
+    let step = ui.Cut { x: 240u16, y: 0u16, w: 12u16, h: 32u16, foot_x: 6i16, foot_y: 30i16 }
+    let w = ui.World { wide: MAP_WIDE, high: MAP_HIGH }
+    // Row by row from the far corner: back to front, so that nothing needs sorting.
+    for sum in 0..(ACROSS * 2u64 - 1u64) {
+        for tx in sum.saturating_sub(ACROSS - 1u64)..=std.num.min<u64>(sum, ACROSS - 1u64) {
+            let ty = sum - tx
+            let x = (tx.to_f32() - ty.to_f32()) * 24.0 + MAP_WIDE / 2.0
+            let y = (tx.to_f32() + ty.to_f32()) * 12.0 + 12.0
+            let lake = (tx + ACROSS + 30u64 - ty) % 29u64 < 4u64
+            w.sprites.push(ui.Sprite { cut: if lake { water } else { grass }, x, y, flat: true })
+            if !lake && (tx * 7u64 + ty * 13u64) % 11u64 == 0u64 { w.sprites.push(ui.Sprite { cut: tree, x, y }) }
+        }
+    }
+    w.cuts.push(step)
+    w.cuts.push(ui.Cut { x: 254u16, ..step })
+    for i in 0..12u64 {
+        let y = MAP_HIGH / 2.0 + (i % 5u64).to_f32() * 22.0 - 66.0
+        let x = MAP_WIDE / 2.0 - 160.0 + (i * 47u64 % 320u64).to_f32()
+        let coat: ui.Color = if i % 2u64 == 0u64 { ui.Color.srgb(255u8, 255u8, 255u8, 1.0) } else { ui.Color.srgb(120u8, 170u8, 255u8, 1.0) }
+        let stand = ui.Sprite { cut: step, x, y, tint: coat }
+        w.walks.push(ui.Walk { sprite: stand, to_x: x + 90.0, to_y: y + 45.0, secs: 5.0, done: (i % 7u64).to_f32() / 7.0, first: 0u32, steps: 2u32, beat: 0.2, back: .Some(0u32) })
+    }
+    w
+}
+
+fn App.map_page(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    vein.section(mut v, e, "map", "A map", "Drag it with one finger, pinch it, tap a place.") { mut v =>
+        let side = v.width() - 32.0
+        v.stack("window", ui.Box { w: .Fixed(side), h: .Fixed(360.0) }) { mut v =>
+            let camera = v.zoom_by_fingers(3.0, false, 0.4, MAP_WIDE, MAP_HIGH)
+            let sheet = ui.Sheet { source: "asset:tiles.png", wide: 268u32, high: 66u32, px: 0.5 }
+            let light = if s.map_night { ui.Color.srgb(120u8, 135u8, 190u8, 1.0) } else { ui.Color.srgb(255u8, 255u8, 255u8, 1.0) }
+            if v.sprites("world", ui.Box.fill(), sheet, map_world(), camera, light) is .Some(tap) { v.answer(.Spot(tap)) }
+        }
+        vein.toggle(mut v, e, "night", "Night", s.map_night) { on => .MapNight(on) }
+        vein.row(mut v, e, "spot", vein.Row { title: "Tapped", value: s.map_spot.clone() })
+    }
+}
+
+fn App.spot(mut s: App, tap: ui.Tap) {
+    let what: str = if tap.walk is .Some(_) { "A walker" } else if tap.sprite is .Some(_) { "A tree" } else { "${tap.x.to_i32()}, ${tap.y.to_i32()}" }
+    s.map_spot = what
+}

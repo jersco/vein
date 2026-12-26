@@ -1,0 +1,100 @@
+/// A list that runs sideways, in a page that runs down: a finger flicks and catches the one as it does the other.
+namespace testing.sideways_tests
+
+pub enum Msg { Pressed }
+
+pub struct App { pressed: u64 = 0 }
+
+impl ui.App<Msg> for App {
+    /// A scroll view turned on its side, so that its rows of 40 points run from left to right, with a page below.
+    fn draw(_s: Self, mut v: ui.View<Msg>) {
+        v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+            v.col("lying", ui.Box { w: .Fixed(200.0), h: .Fixed(200.0) }) { mut v =>
+                v.turn(-90.0)
+                v.scroll("list", ui.Box { h: .Fixed(200.0) }) { mut v =>
+                    for i in 0..60u64 { v.button_box("row ${i}", "Row ${i}", .Fill, .Fixed(40.0), ui.StyleId.none(), .Pressed) }
+                }
+            }
+            for i in 0..40u64 { v.button_box("below ${i}", "Below ${i}", .Fill, .Fixed(40.0), ui.StyleId.none(), .Pressed) }
+        }
+    }
+
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg { .Pressed => s.pressed += 1 }
+    }
+}
+
+/// How many points the list has gone, told by the first row that can be seen whole.
+priv fn gone(p: testing.Phone<Msg>) -> f32 {
+    for k in 0..60u64 {
+        if !p.sees("Row ${k}") { continue }
+        let r = p.rect("Row ${k}")
+        if r.w > 39.0 { return k.to_f32() * 40.0 - r.x }
+    }
+    -10000.0
+}
+
+/// A quick flick to the left that begins on the list: 60 points in a twentieth of a second.
+priv fn flick(mut p: testing.Phone<Msg>, mut app: App) {
+    p.finger_down(mut app, 180.0, 100.0)
+    p.move_to(mut app, 120.0, 100.0, 0.05)
+    p.lift(mut app)
+}
+
+test "a sideways list glides on when it is flicked, and comes to rest" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.animations()
+    p.show(mut app)
+    flick(mut p, mut app)
+    let let_go = gone(p)
+    assert let_go > 40.0 && let_go < 70.0
+    assert p.settle(mut app)
+    // 1200 points a second slide some 600 far, as a list that runs down does.
+    let rest = gone(p)
+    assert rest - let_go > 450.0 && rest - let_go < 700.0
+    assert app.pressed == 0u64
+}
+
+test "a finger catches a gliding sideways list and presses nothing" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.animations()
+    p.show(mut app)
+    flick(mut p, mut app)
+    p.wait(mut app, 0.1)
+    p.finger_down(mut app, 100.0, 100.0)
+    let caught = gone(p)
+    p.lift(mut app)
+    p.wait(mut app, 0.5)
+    assert std.f32.abs(gone(p) - caught) < 1.0
+    assert app.pressed == 0u64
+}
+
+test "past its end a sideways list comes back" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.animations()
+    p.show(mut app)
+    p.finger_down(mut app, 40.0, 100.0)
+    p.move_to(mut app, 160.0, 100.0, 0.1)
+    // Pulled past the start, it hangs behind the finger.
+    let pulled = gone(p)
+    assert pulled < -30.0 && pulled > -100.0
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert std.f32.abs(gone(p)) < 1.0
+}
+
+test "a finger that goes down on a sideways list moves the page" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    let before = p.rect("Below 0").y
+    p.finger_down(mut app, 100.0, 180.0)
+    p.move_to(mut app, 100.0, 60.0)
+    p.rest(mut app, 0.1)
+    p.lift(mut app)
+    assert before - p.rect("Below 0").y > 100.0
+    assert app.pressed == 0u64
+}

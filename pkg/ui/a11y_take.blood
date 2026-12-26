@@ -1,0 +1,69 @@
+/// Where a screen reader is to move its cursor. A sheet, a menu or a dialog that comes up takes it, to its heading or
+/// else its first words, and gives it back when it goes to what opened it. The node to move to carries a number in
+/// `Sem.takes`; a host moves there when the number is not the one it saw last.
+namespace ui.engine
+
+/// One dialog that is up, what a screen reader pressed to open it, none when nothing was, and where the cursor went.
+@derive(Copy)
+struct A11yOpen { dialog: ui.Id, from: ui.Id, to: ui.Id, kept: bool }
+
+/// Marks in the tree just built the node the cursor is to go to.
+priv fn take_cursor(mut a: ui.engine.Access) {
+    if !a.acted.is_none() { a.pressed = a.acted }
+    while a.opened.len() > 0u64 {
+        let top = a.opened[a.opened.len() - 1u64]
+        if a.curr.find_dialog(top.dialog) { break }
+        a.opened.truncate(a.opened.len() - 1u64)
+        a.point(top.from)
+    }
+    for node in a.curr.nodes {
+        if !(node.role is .Dialog) { continue }
+        let known = false
+        for open in a.opened { if open.dialog == node.id { known = true } }
+        if known { continue }
+        a.opened.push(A11yOpen { dialog: node.id, from: a.pressed, to: ui.Id.none(), kept: false })
+        a.pressed = ui.Id.none()
+    }
+    // What is in a dialog may show only frames after the dialog does, as it slides in, and what a first frame lays
+    // out may be laid out anew by the next: the cursor follows until what it was sent to has been there twice.
+    if a.opened.len() > 0u64 {
+        let top = a.opened[a.opened.len() - 1u64]
+        if !top.kept {
+            if a.curr.find(top.to) is .Some(_) {
+                a.opened[a.opened.len() - 1u64] = A11yOpen { kept: true, ..top }
+            } else if a.curr.first_in(top.dialog) is .Some(id) {
+                a.opened[a.opened.len() - 1u64] = A11yOpen { to: id, ..top }
+                a.point(id)
+            }
+        }
+    }
+    for i in 0..a.curr.nodes.len() {
+        let node = a.curr.nodes[i]
+        if node.id == a.pointed { a.curr.nodes[i] = ui.engine.Sem { takes: a.turn, ..node } }
+    }
+}
+
+priv fn Access.point(mut a: ui.engine.Access, id: ui.Id) {
+    a.pointed = id
+    a.turn = if a.turn == 255u8 { 1u8 } else { a.turn + 1u8 }
+}
+
+priv fn SemTree.find_dialog(t: ui.engine.SemTree, id: ui.Id) -> bool {
+    for node in t.nodes { if node.id == id && node.role is .Dialog { return true } }
+    false
+}
+
+/// The first heading with words inside `dialog`, or else the first node with words.
+priv fn SemTree.first_in(t: ui.engine.SemTree, dialog: ui.Id) -> Option<ui.Id> {
+    let first: Option<ui.Id> = .None
+    let inside: Vec<ui.Id> = [dialog]
+    // A node comes after the one it is inside of.
+    for node in t.nodes {
+        if !inside.contains(node.parent) { continue }
+        inside.push(node.id)
+        if node.label_len == 0u32 { continue }
+        if node.role is .Heading { return .Some(node.id) }
+        if first is .None { first = .Some(node.id) }
+    }
+    first
+}

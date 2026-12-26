@@ -1,0 +1,168 @@
+/// Notifications the app schedules itself. They arrive whether or not it is running.
+namespace notify
+
+@derive(native.Data)
+pub struct Note {
+    /// A new note with the same id replaces the old one.
+    pub id: str
+    pub title: str
+    pub body: str = ""
+    /// Comes back in `Tapped`.
+    pub data: str = ""
+    pub sound: bool = true
+    /// The number on the app's icon. Negative leaves it alone.
+    pub badge: i64 = -1
+    /// Buttons under the notification.
+    pub buttons: Vec<Button> = []
+    /// The Android channel it belongs to, made with `channel`. "" is the app's own.
+    pub channel: str = ""
+}
+/// How much a channel may interrupt: in the list only, with a sound, or also dropping in from the top.
+@derive(native.Data)
+pub enum Importance { Low, Normal, High }
+/// A kind of notification, which people can turn off by itself in Android's settings. Android keeps what the channel was
+/// first made with, apart from its name.
+@derive(native.Data)
+pub struct Channel { pub id: str, pub name: str, pub importance: Importance = .High, pub sound: bool = true, pub vibrate: bool = true }
+@derive(native.Data)
+pub struct Button { pub id: str, pub words: str, pub destructive: bool = false }
+
+/// How often `every` brings a note. Times of day are the phone's own, so 9 stays 9 when the clocks change.
+pub enum Every {
+    /// Every so many seconds from now on, 60 at least.
+    Seconds(f64)
+    /// Every week on this day at this time: `.Week { day: .Mon, hour: 9, minute: 0 }`.
+    Week { day: std.time.Weekday, hour: i64, minute: i64 }
+    /// Every month on this day at this time. A month without that day brings it on the 1st of the next, so the 31st
+    /// comes on 1 March for February: keep to 1 to 28 to have it every month on its day.
+    Month { day: i64, hour: i64, minute: i64 }
+}
+
+@derive(native.Events)
+pub enum Event {
+    /// From `here`: whether this device can show notes. Some browsers cannot.
+    Here(native.Here)
+    /// From `access` and `ask`: whether the app may. An iPhone says `Partly` when notes only come in quietly.
+    Access(native.Access)
+    /// The person tapped the note, or the button `button`.
+    Tapped { id: str, button: str, data: str }
+    /// It came while the app was open. It is shown anyway. `data` is `Note.data`, or what a server put under "data".
+    Arrived { id: str, title: str, body: str, data: str }
+    Scheduled(str)
+    /// The ids still to come.
+    Waiting(Vec<str>)
+    /// From `exact` and `ask_exact`: whether notes come at their moment. `SettingsOnly` says they may come late until the
+    /// person allows it, and `Partly` that they may and there is nothing to allow.
+    Exact(native.Access)
+    Failed(native.Error)
+}
+
+@derive(native.Calls)
+pub enum Call {
+    /// Answered with `Here`.
+    Here
+    /// Answered with `Access`.
+    Access
+    /// Answered with `Access`.
+    Ask
+    /// Answered with `Scheduled`.
+    After { note: Note, seconds: f64 }
+    /// Answered with `Scheduled`.
+    Daily { note: Note, hour: i64, minute: i64 }
+    /// Answered with `Scheduled`.
+    At { note: Note, time: f64 }
+    /// Answered with `Scheduled`.
+    Every { note: Note, seconds: f64 }
+    /// Answered with `Scheduled`. `weekday` is 1 for Sunday to 7 for Saturday.
+    Weekly { note: Note, weekday: i64, hour: i64, minute: i64 }
+    /// Answered with `Scheduled`.
+    Monthly { note: Note, day: i64, hour: i64, minute: i64 }
+    @native.Calls(silent: true)
+    Cancel { id: str }
+    @native.Calls(silent: true)
+    CancelAll
+    /// Answered with `Waiting`.
+    Waiting
+    @native.Calls(silent: true)
+    Badge { count: i64 }
+    @native.Calls(silent: true)
+    Category { id: str, buttons: [Button] }
+    @native.Calls(silent: true)
+    Channel { channel: Channel }
+    /// Answered with `Exact`.
+    Exact
+    /// Answered with `Exact`.
+    AskExact
+}
+
+/// Whether this device can show notes, answered with `Here`.
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Here) }
+/// Whether the app may, without asking the person. Answered with `Access`.
+pub fn access<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Access) }
+/// Asks for permission where the system still asks (`CanAsk`), and answers `Access` either way.
+pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Ask) }
+/// Shows the note once, this many seconds from now. Answered with `Scheduled`.
+pub fn after<Msg>(mut c: ui.Cmds<Msg>, note: Note, seconds: f64) -> u64 {
+    if native.refuse_far(mut c, "notify", seconds) is .Some(id) { return id }
+    native.send(mut c, Call.After { note: note.clone(), seconds })
+}
+/// Every day at this time.
+pub fn daily<Msg>(mut c: ui.Cmds<Msg>, note: Note, hour: i64, minute: i64) -> u64 {
+    if !is_time(hour, minute) { return native.refuse(mut c, "notify", NO_TIME) }
+    native.send(mut c, Call.Daily { note: note.clone(), hour, minute })
+}
+/// Once, at this moment in seconds since 1970, not milliseconds.
+pub fn at<Msg>(mut c: ui.Cmds<Msg>, note: Note, time: f64) -> u64 {
+    if native.refuse_far(mut c, "notify", time) is .Some(id) { return id }
+    native.send(mut c, Call.At { note: note.clone(), time })
+}
+/// Again and again: every so many seconds, weekly or monthly, until `cancel`. Answered with `Scheduled`.
+///
+/// ```blood
+/// let _ = notify.every(mut cmds, note, .Week { day: .Mon, hour: 9, minute: 0 })
+/// ```
+pub fn every<Msg>(mut c: ui.Cmds<Msg>, note: Note, how: Every) -> u64 {
+    match how {
+        .Seconds(seconds) => {
+            if native.refuse_far(mut c, "notify", seconds) is .Some(id) { return id }
+            if !(seconds >= 60.0) { return native.refuse(mut c, "notify", "A repeating note comes once a minute at most: 60 seconds or more.") }
+            native.send(mut c, Call.Every { note: note.clone(), seconds })
+        }
+        .Week { day, hour, minute } => {
+            if !is_time(hour, minute) { return native.refuse(mut c, "notify", NO_TIME) }
+            native.send(mut c, Call.Weekly { note: note.clone(), weekday: counted_from_sunday(day), hour, minute })
+        }
+        .Month { day, hour, minute } => {
+            if !is_time(hour, minute) { return native.refuse(mut c, "notify", NO_TIME) }
+            if day < 1 || day > 31 { return native.refuse(mut c, "notify", "A day of the month is 1 to 31.") }
+            native.send(mut c, Call.Monthly { note: note.clone(), day, hour, minute })
+        }
+    }
+}
+priv const NO_TIME: str = "A time of day is an hour from 0 to 23 and a minute from 0 to 59."
+priv fn is_time(hour: i64, minute: i64) -> bool { hour >= 0 && hour < 24 && minute >= 0 && minute < 60 }
+/// As the phones count: 1 for Sunday.
+priv fn counted_from_sunday(day: std.time.Weekday) -> i64 {
+    match day { .Sun => 1, .Mon => 2, .Tue => 3, .Wed => 4, .Thu => 5, .Fri => 6, .Sat => 7 }
+}
+/// Takes back a note, waiting or shown.
+pub fn cancel<Msg>(mut c: ui.Cmds<Msg>, id: str) { let _ = native.send(mut c, Call.Cancel { id: id.clone() }) }
+/// Takes back every note, waiting or shown.
+pub fn cancel_all<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.send(mut c, Call.CancelAll) }
+/// The ids of the notes still to come, answered with `Waiting`.
+pub fn waiting<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Waiting) }
+/// The number on the app's icon, 0 for none. Android counts the notes shown by itself: there only 0 does something,
+/// and takes them all away.
+pub fn badge<Msg>(mut c: ui.Cmds<Msg>, n: i64) { let _ = native.send(mut c, Call.Badge { count: n }) }
+/// Names a set of buttons that a message from a server can ask for by `id`, as its "category".
+pub fn category<Msg>(mut c: ui.Cmds<Msg>, id: str, buttons: Vec<Button>) { let _ = native.send(mut c, Call.Category { id: id.clone(), buttons }) }
+/// Makes or renames an Android channel. Elsewhere it does nothing.
+pub fn channel<Msg>(mut c: ui.Cmds<Msg>, ch: Channel) { let _ = native.send(mut c, Call.Channel { channel: ch.clone() }) }
+
+/// Whether a note comes at its moment, answered with `Exact`. An iPhone's does; Android's may come late: see
+/// "On time on Android" in docs/device.md.
+pub fn exact<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Exact) }
+/// Opens the page where the person allows that, where they can, and answers `Exact` once they are back.
+pub fn ask_exact<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.AskExact) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

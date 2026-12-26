@@ -1,0 +1,81 @@
+/// A screen reader goes through a page from its bar: the way back, then the title, which is a heading, then the page.
+namespace testing.bar_reading_tests
+
+pub enum Msg { Tapped(vein.BarTap), Pressed }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    large: bool = true
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    let bar = vein.Bar { title: "Recipes", back: true, action: "plus", action_words: "Add", large: s.large }
+    vein.navigation(mut v, e, "page", bar, { t => Msg.Tapped(t) }) { mut v =>
+        vein.button(mut v, e, "go", "Soups", Msg.Pressed)
+    }
+}
+
+/// What is said, in order, as VoiceOver finds it: what has words.
+priv fn said(p: testing.Phone<Msg>) -> str {
+    let out = ""
+    for n in ui.ios.spoken(p.w) {
+        if n.words == "" { continue }
+        let kind = if n.role == .Heading { "heading " } else if n.role == .Button { "button " } else { "" }
+        out.push("$kind${n.words}; ")
+    }
+    out
+}
+
+priv fn shown(large: bool) -> testing.Phone<Msg> {
+    let p = testing.phone_of<Msg>(402, 874)
+    p.screen_reader()
+    let app = App { large: large }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    p
+}
+
+test "the way back and a large title are read before the page" {
+    assert said(shown(true)) == "button Back; button Add; heading Recipes; button Soups; "
+}
+
+test "a title kept in the bar is a heading too" {
+    assert said(shown(false)) == "button Back; heading Recipes; button Add; button Soups; "
+}
+
+/// Two boxes with a head each, declared after what it hangs over.
+pub struct Two {}
+
+impl ui.App<Msg> for Two {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        v.col("app", ui.Box { h: .Fill }) { mut v =>
+            for side in ["one", "two"] {
+                v.col(side.clone(), ui.Box { h: .Fill }) { mut v =>
+                    v.text_box("body", "body $side", .Fill, .Fixed(40.0), v.style(ui.Style {}))
+                    v.col("head", ui.Box {}) { mut v =>
+                        v.reads_first()
+                        v.text_box("name", "head $side", .Fill, .Fixed(20.0), v.style(ui.Style {}))
+                    }
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+test "each part that says so is read first in its own box" {
+    let p = testing.phone_of<Msg>(402, 874)
+    p.screen_reader()
+    let app = Two {}
+    p.show(mut app)
+    let order = ""
+    for n in ui.ios.spoken(p.w) { if n.words != "" { order.push("${n.words}; ") } }
+    assert order == "head one; body one; head two; body two; "
+}

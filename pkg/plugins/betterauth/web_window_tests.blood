@@ -1,0 +1,39 @@
+/// The window of a provider's page on the web. It is inside `betterauth` to say the client is in a browser.
+namespace betterauth
+
+fn answered<E: native.Events, Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, call: str, e: E) -> Option<betterauth.Event> {
+    let r = native.reply(e)
+    for x in c.calls { if x.name == call { r.id = x.id } }
+    let .Some(step) = a.heard(mut r) else { return .None }
+    a.take(step, mut c)
+}
+
+fn on_the_web(said: http.Event) -> (betterauth.Auth, ui.Cmds<bool>) {
+    let a = betterauth.client("https://api.example.com", "myapp")
+    a.web = true
+    let c = ui.Cmds<bool>.new()
+    a.social(mut c, "google")
+    // In the tap, before anything is asked of anybody.
+    assert c.calls[0].name == "web.prepare"
+    let _ = answered(mut a, mut c, "secure.seed", secure.Event.Seed(secure.Dice.new([1u8])))
+    let _ = answered(mut a, mut c, "http.send", said)
+    (move a, move c)
+}
+
+fn names(c: ui.Cmds<bool>) -> str {
+    let all = ""
+    for x in c.calls { all.push("${x.name} ") }
+    all
+}
+
+test "on the web the provider's window is opened in the tap, and sent to the page" {
+    let page = http.Response { status: 200, headers: [], body: std.bytes.of_str("{\"url\":\"https://accounts.example.net/o\"}") }
+    let (a, c) = on_the_web(.Got(page))
+    // Stopping after `sign_in` closes nothing: the window is the page's by then.
+    assert names(c) == "web.prepare secure.seed http.send web.sign_in native.stop "
+}
+
+test "on the web the window is closed when no page is to come" {
+    let (a, c) = on_the_web(.Got(http.Response { status: 500, headers: [], body: std.bytes.of_str("") }))
+    assert names(c) == "web.prepare secure.seed http.send native.stop "
+}

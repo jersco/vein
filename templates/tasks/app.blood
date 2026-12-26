@@ -1,0 +1,95 @@
+/// The app: its state, how it looks (`screen`) and what each message does (`update`).
+/// Edit this file. `vein dev` shows every save.
+namespace tasks
+
+/// What is kept on the phone. A field you add later starts with its default.
+@derive(std.Json)
+pub struct Kept {
+    tasks: Vec<Task> = []
+    goal: f32 = 3.0
+    next_id: u64 = 1
+}
+
+@derive(std.Json)
+pub struct Task { id: u64, text: str, done: bool = false }
+
+pub enum Msg { Draft(str), Add, Toggle(u64), ClearDone, Goal(f32), None }
+
+pub struct App {
+    kept: Kept = Kept {}
+    draft: str = ""
+    /// Dark mode, text size, the time and more, kept up to date for you.
+    system: vein.System = vein.System {}
+    /// Set after a change worth saving. It is cleared for you.
+    dirty: bool = false
+}
+
+/// Called after a change that set `dirty`, and when the app starts.
+pub fn App.save(s: App) -> str { std.json.encode(s.kept) }
+pub fn App.load(data: str) -> App { App { kept: std.json.decode<Kept>(data) ?? Kept {} } }
+
+pub fn App.done_count(s: App) -> u64 {
+    let n: u64 = 0
+    for t in s.kept.tasks { if t.done { n += 1 } }
+    n
+}
+
+/// What Blood calls. The code is in `screen` and `update`, because the compiler rebuilds a changed function of its own
+/// faster than one in an `impl`: a save shows up about twice as soon.
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> {
+        let r = native.Reply.read(id, bytes)
+        s.heard(mut r)
+    }
+}
+
+/// How every screen looks. `vein.Theme {}` is Vein's look; change a color, a size or a spring here, for example
+/// `vein.Theme { colors: vein.Colors { tint: vein.same(0xdc2626u32) } }`.
+fn look() -> vein.Theme { vein.Theme {} }
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(look())
+    let done = s.done_count()
+    vein.navigation(mut v, e, "today", vein.Bar { title: "Today" }, { _t => .None }) { mut v =>
+        vein.section(mut v, e, "goal", "", "") { mut v =>
+            vein.row(mut v, e, "progress", vein.Row { title: "Done today", value: "${done} of ${s.kept.goal.to_u64()}" })
+            vein.slider(mut v, e, "goal", "Daily goal", s.kept.goal, { x => .Goal(x) }, vein.Range { min: 1.0, max: 10.0, step: 1.0 })
+        }
+        vein.section(mut v, e, "new", "", "") { mut v =>
+            vein.text_field(mut v, e, "draft", "New task", s.draft) { move x => .Draft(move x) }
+            vein.button(mut v, e, "add", "Add", .Add, vein.ButtonSpec { disabled: s.draft.trim() == "" })
+            v.key(.Enter, ui.Mods {}, .Add)
+        }
+        if s.kept.tasks.len() == 0 { vein.content_unavailable(mut v, e, "empty", "Nothing yet", "checklist", "Add your first task.") }
+        else {
+            vein.section(mut v, e, "tasks", "Tasks", "") { mut v => for t in s.kept.tasks { vein.check(mut v, e, "${t.id}", t.text, t.done, { _on => .Toggle(t.id) }) } }
+        }
+        if done > 0 { vein.section(mut v, e, "tidy", "", "") { mut v => vein.button(mut v, e, "clear", "Clear completed", .ClearDone, vein.ButtonSpec { role: .Destructive }) } }
+    }
+}
+
+/// What each message does.
+pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Draft(x) => { s.draft = x.clone(); return }
+        .Add => {
+            let text = s.draft.trim().clone()
+            if text.len() == 0 { return }
+            s.kept.tasks.push(Task { id: s.kept.next_id, text })
+            s.kept.next_id += 1
+            s.draft = ""
+        }
+        .Toggle(id) => { for x in mut s.kept.tasks { if x.id == id { x.done = !x.done } } }
+        .ClearDone => { let _ = s.kept.tasks.retain { x => !x.done } }
+        .Goal(x) => s.kept.goal = x
+        .None => return
+    }
+    s.dirty = true
+}
+
+/// What the phone tells the app: answers from plugins such as `health` or `notify`, as messages.
+/// `vein add health` adds a plugin, then a line here: `if health.heard(mut r) is .Some(e) { return .Some(.Health(e)) }`
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> { .None }
