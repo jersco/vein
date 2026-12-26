@@ -1,0 +1,194 @@
+/// Movement that does not run `draw`. `View.live` is a number on a spring: `draw` only says where it goes. `View.follow`
+/// binds what a box shows to it: where it is, how large, how faded, which color. The screen is then only painted until
+/// the number has arrived, and touches and VoiceOver go along.
+///
+///     v.col("panel", ui.Box { style: st }) { mut v =>
+///         let up = v.live("up", if open { 1.0 } else { 0.0 }, ui.motion.SETTLE, 0.0)
+///         v.follow(up, [ui.Stop { at: 0.0, y: 300.0 }, ui.Stop { at: 1.0 }])
+///         body(mut v)
+///     }
+///
+/// What `draw` shows only while a number is on its way, such as a panel on its way out, it keeps declaring: a later
+/// `draw` can leave it out. Read `Slide.x` in `draw` only to decide what to declare, never to place or paint it, as
+/// `draw` does not run while the number moves.
+namespace ui
+
+/// How a box looks when the number it follows is at `at`. Between two stops everything is in between, and past the
+/// ends the lengths and the scale go on, so a spring that overshoots or a rubber band shows. Opacity, colors, corner
+/// and shadow stop at the ends.
+@derive(Copy)
+pub struct Stop {
+    pub at: f32
+    /// Points from where layout put it. Neighbours stay.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    /// Times as large, about the point `View.follow` names. Text, icons, shadows and touches follow.
+    pub scale: f32 = 1.0
+    /// Degrees clockwise about that point, as `View.turn` turns: touches follow. A plus that becomes a cross goes
+    /// from 0.0 to 45.0.
+    pub turn: f32 = 0.0
+    /// How much of the box and what is in it shows, on top of its style. At 0 it cannot be touched and VoiceOver
+    /// does not find it.
+    pub opacity: f32 = 1.0
+    /// Points added to the box itself, not to what is in it: a knob that stretches under a finger, a plate. Which side
+    /// stays is named by `View.follow`'s `ax`, `ay`.
+    pub wider: f32 = 0.0
+    pub taller: f32 = 0.0
+    /// The corner radius, the fill, the color of words and the depth of the shadow (its alpha). `.None` is as the style
+    /// has it.
+    pub radius: Option<f32> = .None
+    pub fill: Option<ui.Color> = .None
+    pub ink: Option<ui.Color> = .None
+    pub shadow: Option<f32> = .None
+}
+
+/// A number that goes to `target` on a spring while the screen is only painted: see `View.follow`. A new one starts
+/// at `from`, or at `target`. A new target on the way keeps the speed. With Reduce Motion it is there at once, and
+/// while a finger holds it (`View.drag`) the target waits. It is forgotten when a draw stops asking, so names belong to
+/// the container they are used in.
+pub fn View.live<Msg>(mut v: ui.View<Msg>, name: str, target: f32, token: ui.motion.Token, from: f32 = std.f32.NAN) -> ui.Slide {
+    hold_memo(mut v)
+    let i = v.springs.slide(v.scope_id().child(name), if std.f32.is_finite(from) { from } else { target })
+    v.springs.slides[i].live = true
+    v.springs.slides[i].for_ever = false
+    if !v.springs.slides[i].held { v.springs.aim_slide(i, target, token, v.now_ns) }
+    v.springs.slides[i].read(v.now_ns)
+}
+
+/// How far the scroll view `key` in the innermost open container is pulled past its top, in points, for `View.follow`:
+/// 0 at rest and scrolled down. `draw` does not run as it changes. For what stretches or shows while a page is pulled.
+/// Ask before opening the scroll view. On Android a pulled page stretches as a whole and this stays 0.
+pub fn View.scroll_pull<Msg>(mut v: ui.View<Msg>, key: str) -> ui.Slide {
+    let i = tied_to(mut v, key, "pull of $key", .Pull)
+    v.springs.slides[i].read(v.now_ns)
+}
+
+/// How many points of what scrolls in `key`, a scroll view or a box with one in the innermost open container, lie past
+/// its top, or with `foot` past its foot: 0 where nothing is beyond that side. A scroll view counts when it comes within
+/// `near` points of the side; of several, the last one declared. For `View.follow`: what lies over the edge of a page
+/// comes in as the page goes under it, and `draw` does not run as it moves. A strip moved sideways keeps its own number.
+///
+/// ```blood
+/// let under = v.scroll_past("page")
+/// v.col("edge", ui.Box { h: .Fixed(80.0) }) { mut v => v.follow(under, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 16.0 }]) }
+/// ```
+pub fn View.scroll_past<Msg>(mut v: ui.View<Msg>, key: str, foot: bool = false, near: f32 = 0.0) -> ui.Slide {
+    let i = tied_to(mut v, key, if foot { "past the foot of $key" } else { "past the top of $key" }, if foot { .Foot } else { .Top })
+    v.springs.slides[i].near = near
+    v.springs.slides[i].read(v.now_ns)
+}
+
+priv fn tied_to<Msg>(mut v: ui.View<Msg>, key: str, name: str, tie: ui.engine.ScrollTie) -> u64 {
+    hold_memo(mut v)
+    let i = v.springs.slide(v.scope_id().child(name), 0.0)
+    v.springs.slides[i].tied = v.scope_id().child(key)
+    v.springs.slides[i].tie = tie
+    i
+}
+
+/// Runs `draw` once more when `of` has arrived, for what is declared only for its way out: a panel that has slid shut
+/// is then left out, and the keyboard it held goes with it. Ask in each draw that still declares it.
+///
+/// `for_ever` is for a number that is sent back each time it arrives, such as the breath of what is still loading:
+/// while nothing that follows it (`View.follow`) can be seen, it asks the screen for nothing, and goes on where it is
+/// seen again.
+pub fn View.draw_when_there<Msg>(mut v: ui.View<Msg>, of: ui.Slide, for_ever: bool = false) {
+    let .Some(i) = v.springs.slide_near(of.id, v.springs.near) else { return }
+    v.springs.slides[i].for_ever = for_ever
+    if v.springs.slides[i].held || v.springs.slides[i].track.is_active(v.now_ns) { v.springs.slides[i].wake = true }
+}
+
+/// Binds the innermost open container and everything in it to `of`: as the number passes through `stops`, two or
+/// three in rising order of `at`, it moves, grows, turns, fades and changes color, without `draw` running. `ax`, `ay`
+/// name the point of its box it grows and turns about: 0.5, 0.5 is the middle. Neighbours stay.
+pub fn View.follow<Msg>(mut v: ui.View<Msg>, of: ui.Slide, stops: [ui.Stop], ax: f32 = 0.5, ay: f32 = 0.5) {
+    if v.open.len() == 0 { return }
+    let node = v.open[v.open.len() - 1]
+    follow_node(mut v, node, of, stops, ax, ay, false)
+}
+
+/// The same for the last node, which need not be a container: a button, a canvas, a text.
+pub fn View.follow_last<Msg>(mut v: ui.View<Msg>, of: ui.Slide, stops: [ui.Stop], ax: f32 = 0.5, ay: f32 = 0.5) {
+    let .Some(node) = ui.last_scoped_node(v) else { return }
+    follow_node(mut v, node, of, stops, ax, ay, false)
+}
+
+/// A live number a part hands on to what is declared after it, in a container around it: it is worth `low` while `of`
+/// is at `at`, and `high` one further.
+@derive(Copy)
+struct Handed { of: ui.Slide, at: f32, low: f32, high: f32 }
+
+fn View.hand_on<Msg>(mut v: ui.View<Msg>, what: ui.Handed) {
+    hold_memo(mut v)
+    v.springs.handed.push(what)
+}
+
+/// `View.follow` for the first node of the screen, the page, asked for from a layer over it.
+fn View.follow_root<Msg>(mut v: ui.View<Msg>, f: ui.engine.FollowAt) {
+    if v.decl.len() == 0 { return }
+    let stops = [f.stops[k] for k in 0..f.count]
+    follow_node(mut v, 0u32, ui.Slide { id: f.of, x: f.x, v: 0.0, to: 0.0, held: false }, stops, f.ax, f.ay, f.page)
+}
+
+/// `View.follow_root` for another node: what stands behind a sheet composed in place.
+fn View.follow_node_at<Msg>(mut v: ui.View<Msg>, node: u32, f: ui.engine.FollowAt) {
+    let stops = [f.stops[k] for k in 0..f.count]
+    follow_node(mut v, node, ui.Slide { id: f.of, x: f.x, v: 0.0, to: 0.0, held: false }, stops, f.ax, f.ay, f.page)
+}
+
+/// Whether `what` can take `count` stops. A wrong count is a mistake in the app, and nothing would move: a test fails
+/// on it (`Decl.mistake`), and a running app says it on its console.
+fn View.takes_stops<Msg>(mut v: ui.View<Msg>, what: str, count: u64) -> bool {
+    if count == 2 || count == 3 { return true }
+    v.decl.mistake = dbg("$what was given $count stops and takes 2 or 3, so nothing follows. For a longer way, nest boxes and give each a part of it.")
+    false
+}
+
+priv fn follow_node<Msg>(mut v: ui.View<Msg>, node: u32, of: ui.Slide, stops: [ui.Stop], ax: f32, ay: f32, page: bool) {
+    if !v.takes_stops("View.follow", stops.len()) { return }
+    hold_memo(mut v)
+    let three = [stops[0]; 3]
+    for k in 0..stops.len() { three[k] = stops[k] }
+    // Moving and growing go the way of `View.zoom`, which keeps words sharp and touches with them.
+    let moves = for k in 0..stops.len() { if stops[k].scale != 1.0 || stops[k].x != 0.0 || stops[k].y != 0.0 { break true } } else { false }
+    if moves { add_zoom(mut v, ui.engine.ZoomAt { node, s: 1.0, ax, ay, of: of.id }) }
+    let turns = for k in 0..stops.len() { if stops[k].turn != 0.0 { break true } } else { false }
+    if turns { add_turn(mut v, ui.engine.TurnAt { node, degrees: 0.0, ax, ay, of: of.id }) }
+    v.decl.follows.push(ui.engine.FollowAt { node, of: of.id, x: of.x, stops: three, count: stops.len(), ax, ay, page })
+    // `commit` reads them in tree order.
+    let i = v.decl.follows.len() - 1
+    while i > 0 && v.decl.follows[i - 1].node > node {
+        let before = v.decl.follows[i - 1]
+        v.decl.follows[i - 1] = v.decl.follows[i]
+        v.decl.follows[i] = before
+        i -= 1
+    }
+}
+
+/// Puts the numbers as they are now into what follows them, once those tied to a scroll view have taken how far it
+/// is pulled.
+@budget(max_heap_allocs: 0)
+fn place_numbers<Msg>(mut w: ui.Scene<Msg>, drafted: bool) {
+    if drafted {
+        w.draft.springs.follow_scrolls(w.eph, w.now_ns, w.slab.v.decl, w.slab.laid)
+        ui.engine.place_follows(mut w.slab.v.decl, w.draft.springs, w.now_ns)
+        ui.engine.place_worlds(mut w.slab.v.decl, w.draft.springs, w.now_ns)
+    } else {
+        w.slab.v.springs.follow_scrolls(w.eph, w.now_ns, w.slab.v.decl, w.slab.laid)
+        ui.engine.place_follows(mut w.slab.v.decl, w.slab.v.springs, w.now_ns)
+        ui.engine.place_worlds(mut w.slab.v.decl, w.slab.v.springs, w.now_ns)
+    }
+}
+
+/// Whether a `View.live` number was still on its way at `t_ns`. The book in use is the one that drew last.
+@budget(max_heap_allocs: 0)
+priv fn live_busy<Msg>(w: ui.Scene<Msg>, t_ns: u64) -> bool {
+    if w.draft.springs.draw > w.slab.v.springs.draw { w.draft.springs.live_busy(t_ns, w.slab.v.decl, w.slab.shown, w.slab.v.vw, w.slab.v.vh) }
+    else { w.slab.v.springs.live_busy(t_ns, w.slab.v.decl, w.slab.shown, w.slab.v.vw, w.slab.v.vh) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn live_held<Msg>(w: ui.Scene<Msg>) -> bool {
+    if w.draft.springs.draw > w.slab.v.springs.draw { w.draft.springs.live_held() }
+    else { w.slab.v.springs.live_held() }
+}

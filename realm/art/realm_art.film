@@ -1,0 +1,780 @@
+/// Every picture the game is drawn with, as a bloodshot film: one frame is one sprite. The camera stands 30 degrees
+/// over the ground and turned 45, so a tile is a diamond twice as wide as it is high. `make.py` renders the frames,
+/// cuts each out of its ground and packs them into one sheet.
+namespace bloodshot.realm_art
+
+/// Pictures are this wide and high; a tile's diamond is `TILE` wide, and the middle of the tile it stands on is at
+/// `ANCHOR_X`, `ANCHOR_Y`.
+priv const FRAME: f32 = 384.0
+priv const TILE: f32 = 128.0
+priv const ANCHOR_Y: f32 = 288.0
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+priv fn rgb(r: u8, g: u8, b: u8) -> bloodshot.V3 { bloodshot.V3.srgb(r, g, b) }
+priv fn at(x: f32, y: f32, z: f32) -> bloodshot.Transform3D { bloodshot.Transform3D.at(v(x, y, z)) }
+priv fn turned(by: bloodshot.Transform3D, axis: bloodshot.V3, angle: f32) -> bloodshot.Transform3D { by.rotated_about(axis, angle) }
+priv fn under(parent: bloodshot.Transform3D, child: bloodshot.Transform3D) -> bloodshot.Transform3D {
+    bloodshot.Transform3D.compose(parent, child)
+}
+
+@derive(Copy)
+priv struct Kit {
+    block: bloodshot.MeshId
+    soft: bloodshot.MeshId
+    ball: bloodshot.MeshId
+    gem: bloodshot.MeshId
+    cone: bloodshot.MeshId
+    post: bloodshot.MeshId
+    roof: bloodshot.MeshId
+    spire: bloodshot.MeshId
+    card: bloodshot.MeshId
+}
+
+/// What a surface is: its colour, and whether it is the ground, the thing, or the part painted in a player's colour.
+@derive(Copy)
+priv struct Paint {
+    color: bloodshot.V3
+    rough: f32 = 0.85
+    group: u8 = 1u8
+    /// The night layer: everything black but what gives light.
+    dark: bool = false
+    glow: f32 = 0.0
+}
+
+priv fn put(mut s: bloodshot.Scene3D, mesh: bloodshot.MeshId, pose: bloodshot.Transform3D, p: Paint) {
+    let black = v(0.0, 0.0, 0.0)
+    s.instance(mesh, pose, bloodshot.Material3D {
+        albedo: if p.dark { black } else { p.color }, roughness: p.rough, matte_group: p.group
+        emission: if p.dark && p.glow > 0.0 { p.color.mul(p.glow) } else { black }
+    })
+}
+
+/// A box of this size with its middle at `x, y, z`.
+priv fn box(mut s: bloodshot.Scene3D, k: Kit, x: f32, y: f32, z: f32, w: f32, h: f32, d: f32, p: Paint) {
+    put(mut s, k.block, at(x, y, z).scaled(w, h, d), p)
+}
+priv fn pill(mut s: bloodshot.Scene3D, k: Kit, x: f32, y: f32, z: f32, w: f32, h: f32, d: f32, p: Paint) {
+    put(mut s, k.soft, at(x, y, z).scaled(w, h, d), p)
+}
+
+/// A small fixed scatter, the same every time: -1 to 1.
+priv fn dice(n: u64) -> f32 {
+    let x = ((n.wrapping_mul(2654435761u64).wrapping_add(911u64)) >> 7u64) % 2001u64
+    x.to_f32() / 1000.0 - 1.0
+}
+
+priv fn tile(mut s: bloodshot.Scene3D, k: Kit, color: bloodshot.V3, rough: f32) {
+    box(mut s, k, 0.0, -0.02, 0.0, 1.035, 0.04, 1.035, Paint { color, rough })
+}
+
+priv fn grass(mut s: bloodshot.Scene3D, k: Kit, n: u64) {
+    tile(mut s, k, if n % 2u64 == 0u64 { rgb(122u8, 162u8, 74u8) } else { rgb(128u8, 167u8, 76u8) }, 0.95)
+    let blade = Paint { color: rgb(136u8, 176u8, 78u8) }
+    for i in 0..(5u64 + n * 2u64) {
+        let x = dice(n * 100u64 + i * 7u64) * 0.36
+        let z = dice(n * 100u64 + i * 13u64 + 3u64) * 0.36
+        put(mut s, k.cone, at(x, 0.0, z).scaled(0.028, 0.06, 0.028), blade)
+    }
+    if n == 3u64 {
+        for i in 0..5u64 {
+            let x = dice(i * 29u64 + 5u64) * 0.3
+            let z = dice(i * 31u64 + 11u64) * 0.3
+            put(mut s, k.gem, at(x, 0.02, z).scaled(0.022, 0.022, 0.022), Paint { color: rgb(240u8, 226u8, 150u8) })
+        }
+    }
+}
+
+priv fn water(mut s: bloodshot.Scene3D, k: Kit, n: u64) {
+    tile(mut s, k, rgb(62u8, 128u8, 164u8), 0.35)
+    for i in 0..3u64 {
+        let x = dice(n * 41u64 + i * 17u64) * 0.3
+        let z = dice(n * 43u64 + i * 19u64 + 1u64) * 0.3
+        let turn = at(x, 0.0, z).yaw(std.f32.PI * 0.25)
+        put(mut s, k.soft, turn.scaled(0.2, 0.008, 0.03), Paint { color: rgb(150u8, 204u8, 220u8), rough: 0.5 })
+    }
+}
+
+priv fn sand(mut s: bloodshot.Scene3D, k: Kit, n: u64) {
+    tile(mut s, k, rgb(216u8, 192u8, 134u8), 0.95)
+    for i in 0..4u64 {
+        let x = dice(n * 51u64 + i * 23u64) * 0.36
+        let z = dice(n * 57u64 + i * 37u64 + 2u64) * 0.36
+        put(mut s, k.gem, at(x, 0.005, z).scaled(0.03, 0.018, 0.03), Paint { color: rgb(182u8, 160u8, 118u8) })
+    }
+}
+
+priv fn floor_of_wood(mut s: bloodshot.Scene3D, k: Kit, n: u64) {
+    tile(mut s, k, rgb(92u8, 128u8, 62u8), 0.95)
+    for i in 0..6u64 {
+        let x = dice(n * 61u64 + i * 41u64) * 0.36
+        let z = dice(n * 67u64 + i * 43u64 + 4u64) * 0.36
+        put(mut s, k.gem, at(x, 0.0, z).scaled(0.07, 0.05, 0.07), Paint { color: rgb(74u8, 112u8, 50u8) })
+    }
+}
+
+/// Stony ground: its own floor, with loose stone and low outcrops that stay inside the tile.
+priv fn hills(mut s: bloodshot.Scene3D, k: Kit, n: u64) {
+    tile(mut s, k, rgb(146u8, 150u8, 104u8), 0.95)
+    let rock = Paint { color: rgb(160u8, 154u8, 140u8) }
+    for i in 0..9u64 {
+        let x = dice(n * 71u64 + i * 47u64) * 0.4
+        let z = dice(n * 73u64 + i * 53u64 + 6u64) * 0.4
+        let r = 0.028 + 0.018 * dice(n * 79u64 + i * 59u64)
+        put(mut s, k.gem, at(x, r * 0.3, z).scaled(r, r * 0.7, r), rock)
+    }
+    let h = Paint { color: rgb(160u8, 162u8, 112u8) }
+    if n == 0u64 {
+        put(mut s, k.ball, at(-0.06, -0.05, 0.04).scaled(0.22, 0.14, 0.2), h)
+        put(mut s, k.gem, at(0.2, 0.04, -0.14).scaled(0.09, 0.09, 0.09), rock)
+    } else {
+        put(mut s, k.ball, at(0.1, -0.04, -0.04).scaled(0.18, 0.11, 0.2), h)
+        put(mut s, k.gem, at(-0.14, 0.05, 0.14).scaled(0.11, 0.12, 0.1), rock)
+        put(mut s, k.gem, at(-0.05, 0.02, 0.22).scaled(0.06, 0.05, 0.06), rock)
+    }
+}
+
+priv fn rocks(mut s: bloodshot.Scene3D, k: Kit, n: u64, gold: bool) {
+    let stone = Paint { color: if gold { rgb(128u8, 112u8, 96u8) } else { rgb(166u8, 164u8, 162u8) } }
+    for i in 0..5u64 {
+        let seed = n * 71u64 + i * 47u64 + (if gold { 1000u64 } else { 0u64 })
+        let x = dice(seed) * 0.26
+        let z = dice(seed + 9u64) * 0.26
+        let r = 0.13 + 0.06 * dice(seed + 17u64)
+        put(mut s, k.gem, turned(at(x, r * 0.45, z), v(0.0, 1.0, 0.0), dice(seed + 23u64) * 3.0).scaled(r, r * 1.1, r), stone)
+        if gold {
+            let bit = Paint { color: rgb(244u8, 190u8, 46u8), rough: 0.35 }
+            put(mut s, k.gem, turned(at(x + 0.07, r * 1.0, z + 0.05), v(1.0, 0.0, 1.0), dice(seed + 31u64)).scaled(0.055, 0.065, 0.055), bit)
+        }
+    }
+}
+
+priv fn oak(mut s: bloodshot.Scene3D, k: Kit) {
+    put(mut s, k.post, at(0.0, 0.0, 0.0).scaled(0.11, 0.75, 0.11), Paint { color: rgb(112u8, 76u8, 48u8) })
+    let a = Paint { color: rgb(86u8, 140u8, 58u8) }
+    let b = Paint { color: rgb(104u8, 154u8, 60u8) }
+    put(mut s, k.gem, at(0.0, 1.0, 0.0).scaled(0.46, 0.44, 0.46), a)
+    put(mut s, k.gem, at(0.26, 0.76, 0.16).scaled(0.27, 0.26, 0.27), b)
+    put(mut s, k.gem, at(-0.22, 0.82, -0.04).scaled(0.29, 0.27, 0.29), b)
+    put(mut s, k.gem, at(0.04, 1.34, -0.04).scaled(0.27, 0.25, 0.27), b)
+}
+
+priv fn pine(mut s: bloodshot.Scene3D, k: Kit) {
+    put(mut s, k.post, at(0.0, 0.0, 0.0).scaled(0.09, 0.4, 0.09), Paint { color: rgb(102u8, 70u8, 46u8) })
+    let a = Paint { color: rgb(46u8, 108u8, 76u8) }
+    let b = Paint { color: rgb(56u8, 122u8, 80u8) }
+    put(mut s, k.cone, at(0.0, 0.28, 0.0).scaled(0.42, 0.66, 0.42), a)
+    put(mut s, k.cone, at(0.0, 0.66, 0.0).yaw(0.4).scaled(0.34, 0.6, 0.34), b)
+    put(mut s, k.cone, at(0.0, 1.02, 0.0).yaw(0.8).scaled(0.25, 0.58, 0.25), a)
+}
+
+priv fn birch(mut s: bloodshot.Scene3D, k: Kit) {
+    put(mut s, k.post, at(0.0, 0.0, 0.0).scaled(0.075, 0.9, 0.075), Paint { color: rgb(226u8, 220u8, 204u8) })
+    for i in 0..3u64 {
+        box(mut s, k, 0.0, 0.2 + i.to_f32() * 0.2, 0.0, 0.085, 0.035, 0.085, Paint { color: rgb(70u8, 62u8, 56u8) })
+    }
+    let a = Paint { color: rgb(196u8, 170u8, 56u8) }
+    let b = Paint { color: rgb(214u8, 188u8, 70u8) }
+    put(mut s, k.gem, at(0.0, 1.14, 0.0).scaled(0.29, 0.44, 0.29), a)
+    put(mut s, k.gem, at(0.14, 0.9, 0.12).scaled(0.19, 0.25, 0.19), b)
+    put(mut s, k.gem, at(-0.14, 1.02, -0.04).scaled(0.17, 0.24, 0.17), b)
+}
+
+priv fn house(mut s: bloodshot.Scene3D, k: Kit, dark: bool) {
+    let wall = Paint { color: rgb(232u8, 214u8, 178u8), dark }
+    let beam = Paint { color: rgb(112u8, 76u8, 50u8), dark }
+    let tiles = Paint { color: rgb(186u8, 90u8, 62u8), dark }
+    let base = Paint { color: rgb(146u8, 140u8, 132u8), dark }
+    let lit = Paint { color: rgb(255u8, 196u8, 110u8), dark, glow: 1.0 }
+    let pane = if dark { lit } else { Paint { color: rgb(62u8, 70u8, 90u8), rough: 0.3 } }
+    box(mut s, k, 0.0, 0.05, 0.0, 0.84, 0.1, 0.68, base)
+    box(mut s, k, 0.0, 0.32, 0.0, 0.76, 0.46, 0.6, wall)
+    for x in [-0.375f32, 0.375f32] { for z in [-0.295f32, 0.295f32] { box(mut s, k, x, 0.32, z, 0.06, 0.47, 0.06, beam) } }
+    box(mut s, k, 0.0, 0.53, 0.0, 0.8, 0.05, 0.64, beam)
+    put(mut s, k.roof, at(0.0, 0.55, 0.0).scaled(0.94, 0.46, 0.78), tiles)
+    // the ridge in the player's colour
+    box(mut s, k, 0.0, 1.02, 0.0, 0.98, 0.07, 0.09, Paint { color: rgb(214u8, 214u8, 214u8), group: 3u8, dark })
+    // door on the face toward +z, windows on both faces seen
+    box(mut s, k, -0.12, 0.23, 0.302, 0.17, 0.28, 0.03, beam)
+    box(mut s, k, 0.18, 0.32, 0.302, 0.15, 0.15, 0.025, pane)
+    box(mut s, k, 0.382, 0.32, -0.02, 0.025, 0.16, 0.17, pane)
+    box(mut s, k, -0.22, 0.86, -0.14, 0.13, 0.36, 0.13, base)
+}
+
+priv fn hall(mut s: bloodshot.Scene3D, k: Kit, dark: bool) {
+    let stone = Paint { color: rgb(196u8, 188u8, 172u8), dark }
+    let trim = Paint { color: rgb(150u8, 142u8, 130u8), dark }
+    let beam = Paint { color: rgb(112u8, 76u8, 50u8), dark }
+    let slate = Paint { color: rgb(92u8, 104u8, 128u8), dark }
+    let own = Paint { color: rgb(214u8, 214u8, 214u8), group: 3u8, dark }
+    let pane = if dark { Paint { color: rgb(255u8, 196u8, 110u8), dark, glow: 1.0 } } else { Paint { color: rgb(58u8, 64u8, 84u8), rough: 0.3 } }
+    box(mut s, k, 0.0, 0.06, 0.0, 1.78, 0.12, 1.5, trim)
+    box(mut s, k, -0.12, 0.45, 0.0, 1.2, 0.68, 0.98, stone)
+    put(mut s, k.roof, at(-0.12, 0.79, 0.0).scaled(1.36, 0.62, 1.16), slate)
+    box(mut s, k, -0.12, 1.42, 0.0, 1.38, 0.08, 0.1, own)
+    // the tower at the front right
+    box(mut s, k, 0.58, 0.72, 0.34, 0.52, 1.24, 0.52, stone)
+    box(mut s, k, 0.58, 1.37, 0.34, 0.62, 0.1, 0.62, trim)
+    put(mut s, k.spire, at(0.58, 1.42, 0.34).scaled(0.4, 0.62, 0.4), slate)
+    put(mut s, k.post, at(0.58, 2.0, 0.34).scaled(0.028, 0.46, 0.028), beam)
+    box(mut s, k, 0.72, 2.34, 0.34, 0.26, 0.17, 0.02, own)
+    // door and windows
+    box(mut s, k, -0.2, 0.34, 0.49, 0.3, 0.46, 0.05, beam)
+    for x in [-0.56f32, 0.2f32] { box(mut s, k, x, 0.54, 0.495, 0.13, 0.22, 0.03, pane) }
+    box(mut s, k, 0.845, 0.62, 0.34, 0.03, 0.24, 0.13, pane)
+    box(mut s, k, 0.845, 1.04, 0.34, 0.03, 0.2, 0.13, pane)
+    box(mut s, k, 0.58, 0.82, 0.605, 0.13, 0.22, 0.03, pane)
+    box(mut s, k, 0.485, 0.45, 0.0, 0.03, 0.2, 0.16, pane)
+}
+
+/// The same walls half built: posts, a few boards, a heap.
+priv fn site(mut s: bloodshot.Scene3D, k: Kit, wide: f32, deep: f32) {
+    let beam = Paint { color: rgb(178u8, 134u8, 86u8) }
+    let base = Paint { color: rgb(146u8, 140u8, 132u8) }
+    box(mut s, k, 0.0, 0.05, 0.0, wide, 0.1, deep, base)
+    let x = wide * 0.44
+    let z = deep * 0.42
+    for i in [-1.0f32, 0.0f32, 1.0f32] {
+        for side in [-1.0f32, 1.0f32] { box(mut s, k, x * i, 0.34, z * side, 0.06, 0.6, 0.06, beam) }
+    }
+    for side in [-1.0f32, 1.0f32] {
+        box(mut s, k, 0.0, 0.62, z * side, wide * 0.94, 0.05, 0.05, beam)
+        box(mut s, k, x * side, 0.62, 0.0, 0.05, 0.05, deep * 0.9, beam)
+    }
+    box(mut s, k, -x * 0.5, 0.2, -z, wide * 0.42, 0.24, 0.05, Paint { color: rgb(232u8, 214u8, 178u8) })
+    for i in 0..4u64 {
+        let f = i.to_f32()
+        box(mut s, k, wide * 0.18, 0.13 + f * 0.035, deep * 0.12 - f * 0.03, wide * 0.4, 0.03, 0.09, beam)
+    }
+}
+
+/// How large a person is beside the buildings.
+priv const SMALL: f32 = 0.75
+
+/// What a villager is at, and how many pictures it takes to go through it once.
+@derive(Copy, Eq)
+priv enum Pose { Walk, Logs, Sack, Chop, Hoe, Spear, Stab, Bow, Shoot, Ride, Charge, Push }
+
+priv fn pose_of(word: str) -> Pose {
+    match word {
+        "logs" => .Logs, "sack" => .Sack, "chop" => .Chop, "hoe" => .Hoe, "spear" => .Spear, "stab" => .Stab
+        "bow" => .Bow, "shoot" => .Shoot, "ride" => .Ride, "charge" => .Charge, "push" => .Push, _ => .Walk
+    }
+}
+
+/// One villager facing `dir` eighths of a turn from toward +x, at `step` of a pose. With `locks` the hair is the part
+/// that is tinted, and the coat is not: the same picture again, for a head of any colour.
+priv fn villager(mut s: bloodshot.Scene3D, k: Kit, pose: Pose, dir: u64, step: u64, locks: bool) {
+    let skin = Paint { color: rgb(226u8, 172u8, 130u8) }
+    let hair = if locks { Paint { color: rgb(214u8, 214u8, 214u8), group: 3u8 } } else { Paint { color: rgb(84u8, 54u8, 36u8) } }
+    let legs = Paint { color: rgb(88u8, 72u8, 62u8) }
+    let coat = Paint { color: rgb(214u8, 214u8, 214u8), group: if locks { 1u8 } else { 3u8 } }
+    let belt = Paint { color: rgb(92u8, 62u8, 40u8) }
+    let wood = Paint { color: rgb(150u8, 104u8, 62u8) }
+    let iron = Paint { color: rgb(176u8, 180u8, 190u8), rough: 0.4 }
+    let walking = pose == .Walk || pose == .Logs || pose == .Sack || pose == .Spear || pose == .Bow || pose == .Push
+    let mounted = pose == .Ride || pose == .Charge
+    let phase = if walking { step.to_f32() / 6.0 * 2.0 * std.f32.PI } else { 0.0 }
+    let swing = if walking { std.f32.sin(phase) * 0.62 } else { 0.0 }
+    let bob = if walking { std.f32.abs(std.f32.cos(phase)) * 0.028 } else { 0.0 }
+    // The stroke of a tool: high, coming down, struck, and back.
+    let chop: [f32; 4] = [2.7, 1.9, 0.75, 1.5]
+    let hoe: [f32; 4] = [1.25, 0.85, 0.45, 0.8]
+    let z = v(0.0, 0.0, 1.0)
+    let body = at(0.0, bob * SMALL, 0.0).yaw(dir.to_f32() * std.f32.PI * 0.25).scaled(SMALL, SMALL, SMALL)
+    if mounted { horse(mut s, k, body, pose, step) }
+    if pose == .Push { cart(mut s, k, body, step, locks) }
+    // In the saddle they sit higher, and lean into a charge.
+    let body = if mounted { under(body, at(0.0, 0.2, 0.0)) } else { body }
+    // Bent over the hoe.
+    let lean = if pose == .Hoe { -0.45f32 } else if pose == .Chop { -0.12f32 } else if pose == .Charge || pose == .Push { -0.3f32 } else if pose == .Stab { -0.22f32 } else { 0.0 }
+    let trunk = under(body, turned(at(0.0, 0.27, 0.0), z, lean))
+    for side in [-1.0f32, 1.0f32] {
+        let stance = if walking { swing * side } else if mounted { 0.35 } else { 0.22 * side }
+        let hip = turned(at(0.0, 0.27, (if mounted { 0.13 } else { 0.07 }) * side), z, stance)
+        put(mut s, k.soft, under(body, under(hip, at(0.0, -0.13, 0.0))).scaled(0.105, 0.27, 0.105), legs)
+        let raised = match pose {
+            .Walk => -swing * side * 0.9
+            .Logs => 2.3
+            .Sack => 1.1
+            .Chop => chop[step % 4u64]
+            .Hoe => hoe[step % 4u64]
+            // The spear arm, the shield arm.
+            .Spear => if side > 0.0 { 0.5 } else { 0.9 }
+            .Stab => if side > 0.0 { [0.3f32, 1.0, 1.55, 0.9][step % 4u64] } else { 1.0 }
+            // The bow is held out in the left hand; the right draws the string.
+            .Bow => if side < 0.0 { 0.55 } else { -swing * side * 0.9 }
+            .Shoot => if side < 0.0 { 1.57 } else { [1.5f32, 1.0, 0.55, 1.3][step % 4u64] }
+            .Ride => 0.8
+            .Charge => if side > 0.0 { 1.35 } else { 0.8 }
+            .Push => 1.25
+        }
+        let shoulder = turned(at(0.0, 0.26, 0.17 * side), z, raised)
+        put(mut s, k.soft, under(trunk, under(shoulder, at(0.0, -0.11, 0.015 * side))).scaled(0.082, 0.23, 0.082), coat)
+        put(mut s, k.ball, under(trunk, under(shoulder, at(0.0, -0.245, 0.015 * side))).scaled(0.042, 0.042, 0.042), skin)
+        if side > 0.0 && (pose == .Chop || pose == .Hoe) {
+            let long = if pose == .Hoe { 0.34f32 } else { 0.24 }
+            put(mut s, k.block, under(trunk, under(shoulder, at(0.0, -0.24 - long * 0.5, -0.1))).scaled(0.035, long, 0.035), wood)
+            put(mut s, k.block, under(trunk, under(shoulder, at(0.05, -0.24 - long, -0.1))).scaled(0.13, 0.075, 0.04), iron)
+        }
+    }
+    put(mut s, k.soft, under(trunk, at(0.0, 0.15, 0.0)).scaled(0.2, 0.34, 0.27), coat)
+    put(mut s, k.soft, under(trunk, at(0.0, 0.04, 0.0)).scaled(0.21, 0.05, 0.28), belt)
+    put(mut s, k.ball, under(trunk, at(0.01, 0.43, 0.0)).scaled(0.128, 0.128, 0.128), skin)
+    put(mut s, k.ball, under(trunk, at(-0.022, 0.468, 0.0)).scaled(0.132, 0.11, 0.138), hair)
+    let soldier = pose == .Spear || pose == .Stab || pose == .Charge || pose == .Ride
+    if soldier {
+        put(mut s, k.ball, under(trunk, at(-0.012, 0.5, 0.0)).scaled(0.142, 0.105, 0.148), iron)
+        put(mut s, k.cone, under(trunk, at(-0.012, 0.575, 0.0)).scaled(0.035, 0.08, 0.035), iron)
+    }
+    if pose == .Spear || pose == .Stab {
+        // A shield in the owner's colour, rimmed, and a spear.
+        put(mut s, k.soft, under(trunk, at(0.1, 0.18, -0.23)).scaled(0.24, 0.3, 0.05), wood)
+        put(mut s, k.soft, under(trunk, at(0.112, 0.18, -0.25)).scaled(0.18, 0.23, 0.04), coat)
+        let lay = if pose == .Spear { 0.0f32 } else { -1.45 }
+        let push: f32 = if pose == .Stab { [-0.1f32, 0.02, 0.22, 0.05][step % 4u64] } else { 0.0 }
+        let shaft = if pose == .Spear { at(0.12, 0.3, 0.2) } else { turned(at(0.22 + push, 0.17, 0.19), z, lay) }
+        put(mut s, k.block, under(trunk, shaft).scaled(0.028, 0.82, 0.028), wood)
+        put(mut s, k.cone, under(trunk, under(shaft, at(0.0, 0.4, 0.0))).scaled(0.04, 0.13, 0.04), iron)
+    }
+    if pose == .Charge || pose == .Ride {
+        let tip = if pose == .Charge { -1.4f32 } else { -0.25 }
+        let shaft = turned(at(0.16, 0.24, 0.21), z, tip)
+        put(mut s, k.block, under(trunk, shaft).scaled(0.028, 0.86, 0.028), wood)
+        put(mut s, k.cone, under(trunk, under(shaft, at(0.0, 0.42, 0.0))).scaled(0.04, 0.12, 0.04), iron)
+    }
+    if pose == .Bow || pose == .Shoot {
+        // A hood in the owner's colour, a quiver, and the bow as a bent stick.
+        put(mut s, k.ball, under(trunk, at(-0.035, 0.485, 0.0)).scaled(0.142, 0.118, 0.146), coat)
+        put(mut s, k.soft, under(trunk, turned(at(-0.15, 0.24, 0.07), z, -0.35)).scaled(0.085, 0.3, 0.085), belt)
+        let grip = if pose == .Shoot { at(0.28, 0.27, -0.17) } else { at(0.14, 0.14, -0.21) }
+        put(mut s, k.block, under(trunk, grip).scaled(0.03, 0.22, 0.03), wood)
+        for end in [-1.0f32, 1.0f32] {
+            put(mut s, k.block, under(trunk, under(grip, turned(at(-0.035, 0.18 * end, 0.0), z, 0.45 * end))).scaled(0.026, 0.17, 0.026), wood)
+        }
+    }
+    if pose == .Logs {
+        // Two on the shoulder.
+        put(mut s, k.soft, under(trunk, at(0.02, 0.37, 0.17)).scaled(0.5, 0.11, 0.11), wood)
+        put(mut s, k.soft, under(trunk, at(-0.03, 0.45, 0.2)).scaled(0.46, 0.1, 0.1), Paint { color: rgb(178u8, 132u8, 80u8) })
+    }
+    if pose == .Sack {
+        put(mut s, k.ball, under(trunk, at(0.2, 0.17, 0.0)).scaled(0.14, 0.16, 0.17), Paint { color: rgb(208u8, 182u8, 128u8) })
+    }
+}
+
+/// The horse under a rider, its legs going two and two.
+priv fn horse(mut s: bloodshot.Scene3D, k: Kit, body: bloodshot.Transform3D, pose: Pose, step: u64) {
+    let hide = Paint { color: rgb(128u8, 88u8, 56u8) }
+    let dark = Paint { color: rgb(62u8, 44u8, 32u8) }
+    let z = v(0.0, 0.0, 1.0)
+    let phase = step.to_f32() / 4.0 * 2.0 * std.f32.PI
+    for (x, lag) in [(0.2f32, 0.0f32), (-0.2f32, 1.6f32)] {
+        for side in [-1.0f32, 1.0f32] {
+            let swing = std.f32.sin(phase + lag + (if side > 0.0 { std.f32.PI } else { 0.0 })) * (if pose == .Charge { 0.7 } else { 0.45 })
+            let hip = turned(at(x, 0.3, 0.1 * side), z, swing)
+            put(mut s, k.soft, under(body, under(hip, at(0.0, -0.15, 0.0))).scaled(0.08, 0.32, 0.08), hide)
+        }
+    }
+    put(mut s, k.soft, under(body, at(0.0, 0.37, 0.0)).scaled(0.62, 0.26, 0.26), hide)
+    put(mut s, k.soft, under(body, turned(at(0.3, 0.5, 0.0), z, -0.55)).scaled(0.14, 0.34, 0.15), hide)
+    put(mut s, k.soft, under(body, turned(at(0.42, 0.6, 0.0), z, -0.5)).scaled(0.24, 0.13, 0.13), hide)
+    put(mut s, k.soft, under(body, turned(at(0.27, 0.57, 0.0), z, -0.55)).scaled(0.07, 0.3, 0.05), dark)
+    put(mut s, k.soft, under(body, turned(at(-0.33, 0.33, 0.0), z, -0.5)).scaled(0.09, 0.27, 0.09), dark)
+}
+
+/// A handcart pushed ahead, with what it carries under the owner's cloth.
+priv fn cart(mut s: bloodshot.Scene3D, k: Kit, body: bloodshot.Transform3D, step: u64, locks: bool) {
+    let wood = Paint { color: rgb(150u8, 104u8, 62u8) }
+    let beam = Paint { color: rgb(100u8, 68u8, 46u8) }
+    let sack = Paint { color: rgb(208u8, 182u8, 128u8) }
+    let cloth = Paint { color: rgb(214u8, 214u8, 214u8), group: if locks { 1u8 } else { 3u8 } }
+    put(mut s, k.block, under(body, at(0.58, 0.23, 0.0)).scaled(0.48, 0.13, 0.36), wood)
+    put(mut s, k.soft, under(body, at(0.64, 0.34, 0.03)).scaled(0.3, 0.17, 0.28), cloth)
+    put(mut s, k.ball, under(body, at(0.45, 0.34, -0.06)).scaled(0.1, 0.11, 0.1), sack)
+    for side in [-1.0f32, 1.0f32] {
+        put(mut s, k.ball, under(body, at(0.58, 0.14, 0.2 * side)).scaled(0.14, 0.14, 0.035), beam)
+        put(mut s, k.block, under(body, turned(at(0.58, 0.14, 0.225 * side), v(0.0, 0.0, 1.0), step.to_f32() * 0.4)).scaled(0.22, 0.03, 0.02), wood)
+        put(mut s, k.block, under(body, at(0.28, 0.27, 0.13 * side)).scaled(0.2, 0.03, 0.03), beam)
+    }
+}
+
+/// One who fell: lying, with the shield beside them, turned one of four ways.
+priv fn fallen(mut s: bloodshot.Scene3D, k: Kit, n: u64) {
+    let lies = at(0.0, 0.0, 0.0).yaw(0.3 + n.to_f32() * 1.66)
+    let skin = Paint { color: rgb(226u8, 172u8, 130u8) }
+    let coat = Paint { color: rgb(214u8, 214u8, 214u8), group: 3u8 }
+    let legs = Paint { color: rgb(88u8, 72u8, 62u8) }
+    let wood = Paint { color: rgb(150u8, 104u8, 62u8) }
+    put(mut s, k.soft, under(lies, at(0.0, 0.05, 0.0).yaw(0.5)).scaled(0.26, 0.1, 0.19), coat)
+    put(mut s, k.ball, under(lies, at(0.14, 0.05, -0.08)).scaled(0.085, 0.075, 0.085), skin)
+    for side in [-1.0f32, 1.0f32] { put(mut s, k.soft, under(lies, at(-0.16, 0.035, 0.09 + 0.05 * side).yaw(0.5 + 0.2 * side)).scaled(0.2, 0.065, 0.065), legs) }
+    put(mut s, k.soft, under(lies, at(0.04, 0.02, 0.2)).scaled(0.18, 0.025, 0.16), wood)
+}
+
+/// A piece of wall a tile long. 0 and 1 run along the two axes, 2 is the corner, 3 and 4 the gates; from 5 on the
+/// same in stone.
+priv fn wall(mut s: bloodshot.Scene3D, k: Kit, n: u64) {
+    let stone = n >= 5u64
+    let what = n % 5u64
+    let turn = what == 1u64 || what == 4u64
+    let place = bloodshot.Transform3D.at(v(0.0, 0.0, 0.0)).yaw(if turn { std.f32.PI * 0.5 } else { 0.0 })
+    let log = Paint { color: rgb(146u8, 104u8, 66u8) }
+    let tip = Paint { color: rgb(176u8, 134u8, 90u8) }
+    let rock = Paint { color: rgb(176u8, 170u8, 160u8) }
+    let trim = Paint { color: rgb(146u8, 140u8, 132u8) }
+    let own = Paint { color: rgb(214u8, 214u8, 214u8), group: 3u8 }
+    if what <= 1u64 {
+        if stone {
+            put(mut s, k.block, under(place, at(0.0, 0.19, 0.0)).scaled(1.02, 0.38, 0.17), rock)
+            for i in 0..4u64 { put(mut s, k.block, under(place, at(i.to_f32() * 0.26 - 0.39, 0.43, 0.0)).scaled(0.13, 0.11, 0.19), trim) }
+        } else {
+            for i in 0..9u64 {
+                let x = i.to_f32() * 0.112 - 0.448
+                let h = 0.36 + 0.035 * dice(i * 17u64 + n)
+                put(mut s, k.post, under(place, at(x, 0.0, 0.0)).scaled(0.11, h, 0.11), log)
+                put(mut s, k.cone, under(place, at(x, h, 0.0)).scaled(0.058, 0.1, 0.058), tip)
+            }
+        }
+    } else if what == 2u64 {
+        let p = if stone { rock } else { log }
+        box(mut s, k, 0.0, 0.3, 0.0, 0.28, 0.6, 0.28, p)
+        put(mut s, k.roof, at(0.0, 0.6, 0.0).scaled(0.36, 0.22, 0.36), own)
+    } else {
+        // Two posts with the owner's banner over an open way.
+        let p = if stone { rock } else { log }
+        for side in [-1.0f32, 1.0f32] {
+            put(mut s, k.block, under(place, at(0.4 * side, 0.33, 0.0)).scaled(0.2, 0.66, 0.22), p)
+            put(mut s, k.block, under(place, at(0.4 * side, 0.7, 0.0)).scaled(0.25, 0.09, 0.27), trim)
+        }
+        put(mut s, k.block, under(place, at(0.0, 0.6, 0.0)).scaled(0.62, 0.11, 0.1), p)
+        put(mut s, k.block, under(place, at(0.0, 0.5, 0.0)).scaled(0.24, 0.17, 0.03), own)
+    }
+}
+
+priv fn farm(mut s: bloodshot.Scene3D, k: Kit) {
+    tile(mut s, k, rgb(142u8, 104u8, 66u8), 0.95)
+    let crop = Paint { color: rgb(218u8, 184u8, 78u8) }
+    let green = Paint { color: rgb(132u8, 164u8, 62u8) }
+    for row in 0..5u64 {
+        let z = row.to_f32() * 0.19 - 0.38
+        box(mut s, k, 0.0, 0.01, z, 0.92, 0.04, 0.08, Paint { color: rgb(112u8, 80u8, 50u8) })
+        for i in 0..9u64 {
+            let x = i.to_f32() * 0.1 - 0.4 + dice(row * 13u64 + i) * 0.015
+            put(mut s, k.cone, at(x, 0.02, z).scaled(0.035, 0.1 + 0.03 * dice(row * 31u64 + i), 0.035), if row > 2u64 { green } else { crop })
+        }
+    }
+}
+
+priv fn log_at(mut s: bloodshot.Scene3D, k: Kit, x: f32, y: f32, z: f32, long: f32) {
+    put(mut s, k.soft, at(x, y, z).scaled(long, 0.11, 0.11), Paint { color: rgb(146u8, 100u8, 60u8) })
+    box(mut s, k, x + long * 0.5, y, z, 0.02, 0.085, 0.085, Paint { color: rgb(214u8, 178u8, 124u8) })
+}
+
+/// A shrine: a tall carved stone with a gold point, a ring of low ones about it, the banner of whoever holds it and a
+/// fire before it, which is what is seen of it at night.
+priv fn shrine(mut s: bloodshot.Scene3D, k: Kit, dark: bool) {
+    let stone = Paint { color: rgb(188u8, 182u8, 170u8), dark }
+    let old = Paint { color: rgb(142u8, 138u8, 130u8), dark }
+    let gold = Paint { color: rgb(236u8, 190u8, 76u8), rough: 0.35, dark }
+    let own = Paint { color: rgb(214u8, 214u8, 214u8), group: 3u8, dark }
+    pill(mut s, k, 0.0, 0.05, 0.0, 1.0, 0.1, 1.0, old)
+    pill(mut s, k, 0.0, 0.14, 0.0, 0.62, 0.1, 0.62, stone)
+    box(mut s, k, 0.0, 0.7, 0.0, 0.24, 1.06, 0.2, stone)
+    put(mut s, k.spire, at(0.0, 1.23, 0.0).scaled(0.2, 0.26, 0.18), gold)
+    for i in 0..7u64 {
+        let a = i.to_f32() * std.f32.PI * 2.0 / 7.0 + 0.4
+        let high = 0.26 + 0.08 * dice(i * 13u64 + 3u64)
+        put(mut s, k.soft, at(0.44 * std.f32.cos(a), high * 0.5 + 0.06, 0.44 * std.f32.sin(a)).scaled(0.13, high, 0.11), old)
+    }
+    put(mut s, k.post, at(-0.3, 0.1, 0.3).scaled(0.03, 1.2, 0.03), Paint { color: rgb(112u8, 76u8, 50u8), dark })
+    box(mut s, k, -0.13, 1.12, 0.3, 0.34, 0.3, 0.02, own)
+    let fire = Paint { color: rgb(255u8, 150u8, 60u8), dark, glow: 2.0 }
+    put(mut s, k.cone, at(0.28, 0.16, 0.28).scaled(0.11, 0.24, 0.11), fire)
+    put(mut s, k.gem, at(0.28, 0.16, 0.28).scaled(0.16, 0.08, 0.16), old)
+}
+
+priv fn camp(mut s: bloodshot.Scene3D, k: Kit) {
+    let beam = Paint { color: rgb(112u8, 76u8, 50u8) }
+    for x in [-0.34f32, 0.1f32] { for z in [-0.34f32, 0.02f32] { box(mut s, k, x, 0.22, z, 0.06, 0.44, 0.06, beam) } }
+    put(mut s, k.roof, at(-0.12, 0.43, -0.16).scaled(0.62, 0.3, 0.56), Paint { color: rgb(160u8, 118u8, 70u8) })
+    box(mut s, k, -0.12, 0.74, -0.16, 0.66, 0.05, 0.06, Paint { color: rgb(214u8, 214u8, 214u8), group: 3u8 })
+    for i in 0..3u64 { log_at(mut s, k, 0.08, 0.06, 0.1 + i.to_f32() * 0.12, 0.6) }
+    for i in 0..2u64 { log_at(mut s, k, 0.08, 0.17, 0.16 + i.to_f32() * 0.12, 0.6) }
+    put(mut s, k.post, at(-0.34, 0.0, 0.28).scaled(0.11, 0.14, 0.11), beam)
+}
+
+priv fn quarry(mut s: bloodshot.Scene3D, k: Kit) {
+    let cut = Paint { color: rgb(196u8, 192u8, 184u8) }
+    let dull = Paint { color: rgb(154u8, 150u8, 144u8) }
+    let beam = Paint { color: rgb(112u8, 76u8, 50u8) }
+    box(mut s, k, 0.0, 0.02, 0.0, 0.95, 0.05, 0.95, dull)
+    for i in 0..3u64 { box(mut s, k, -0.28 + i.to_f32() * 0.21, 0.12, 0.28, 0.18, 0.16, 0.2, cut) }
+    box(mut s, k, -0.17, 0.28, 0.28, 0.18, 0.16, 0.2, cut)
+    box(mut s, k, 0.3, 0.1, -0.06, 0.2, 0.14, 0.2, cut)
+    // a crane: a mast, an arm and a block on its rope
+    box(mut s, k, -0.16, 0.52, -0.24, 0.08, 1.0, 0.08, beam)
+    put(mut s, k.block, turned(at(0.1, 0.96, -0.24), v(0.0, 0.0, 1.0), 0.22).scaled(0.62, 0.06, 0.06), beam)
+    box(mut s, k, 0.34, 0.72, -0.24, 0.015, 0.5, 0.015, beam)
+    box(mut s, k, 0.34, 0.42, -0.24, 0.16, 0.13, 0.16, cut)
+    box(mut s, k, -0.16, 1.07, -0.24, 0.12, 0.1, 0.12, Paint { color: rgb(214u8, 214u8, 214u8), group: 3u8 })
+}
+
+priv fn store(mut s: bloodshot.Scene3D, k: Kit) {
+    let plank = Paint { color: rgb(166u8, 114u8, 70u8) }
+    let beam = Paint { color: rgb(100u8, 68u8, 46u8) }
+    let thatch = Paint { color: rgb(208u8, 172u8, 90u8) }
+    box(mut s, k, 0.0, 0.05, 0.0, 0.94, 0.1, 0.72, Paint { color: rgb(146u8, 140u8, 132u8) })
+    box(mut s, k, 0.0, 0.3, 0.0, 0.86, 0.42, 0.64, plank)
+    for x in [-0.42f32, -0.14f32, 0.14f32, 0.42f32] { box(mut s, k, x, 0.3, 0.325, 0.05, 0.43, 0.02, beam) }
+    put(mut s, k.roof, at(0.0, 0.5, 0.0).scaled(1.04, 0.54, 0.86), thatch)
+    box(mut s, k, 0.0, 1.05, 0.0, 1.08, 0.07, 0.09, Paint { color: rgb(214u8, 214u8, 214u8), group: 3u8 })
+    box(mut s, k, 0.0, 0.24, 0.335, 0.26, 0.3, 0.02, beam)
+    for i in 0..2u64 { put(mut s, k.ball, at(0.36 - i.to_f32() * 0.14, 0.08, 0.46).scaled(0.08, 0.1, 0.08), Paint { color: rgb(208u8, 182u8, 128u8) }) }
+}
+
+priv fn barracks(mut s: bloodshot.Scene3D, k: Kit, dark: bool) {
+    let stone = Paint { color: rgb(178u8, 170u8, 158u8), dark }
+    let beam = Paint { color: rgb(100u8, 68u8, 46u8), dark }
+    let tiles = Paint { color: rgb(120u8, 74u8, 66u8), dark }
+    let own = Paint { color: rgb(214u8, 214u8, 214u8), group: 3u8, dark }
+    let pane = if dark { Paint { color: rgb(255u8, 196u8, 110u8), dark, glow: 1.0 } } else { Paint { color: rgb(58u8, 64u8, 84u8), rough: 0.3 } }
+    box(mut s, k, -0.04, 0.3, -0.1, 0.92, 0.6, 0.56, stone)
+    put(mut s, k.roof, at(-0.04, 0.6, -0.1).scaled(1.04, 0.4, 0.74), tiles)
+    for x in [-0.46f32, 0.38f32] { box(mut s, k, x, 0.56, -0.1, 0.14, 1.12, 0.14, stone) }
+    for x in [-0.46f32, 0.38f32] { box(mut s, k, x, 1.18, -0.1, 0.18, 0.1, 0.18, own) }
+    box(mut s, k, -0.2, 0.2, 0.19, 0.2, 0.34, 0.03, beam)
+    box(mut s, k, 0.14, 0.34, 0.19, 0.14, 0.14, 0.025, pane)
+    box(mut s, k, 0.43, 0.34, -0.1, 0.025, 0.14, 0.14, pane)
+    // spears in a rack
+    box(mut s, k, 0.22, 0.2, 0.4, 0.42, 0.04, 0.04, beam)
+    for i in 0..4u64 {
+        let x = 0.07 + i.to_f32() * 0.1
+        box(mut s, k, x, 0.3, 0.41, 0.018, 0.6, 0.018, beam)
+        put(mut s, k.cone, at(x, 0.6, 0.41).scaled(0.03, 0.1, 0.03), Paint { color: rgb(196u8, 200u8, 210u8), rough: 0.4, dark })
+    }
+}
+
+priv fn stable(mut s: bloodshot.Scene3D, k: Kit) {
+    let beam = Paint { color: rgb(112u8, 76u8, 50u8) }
+    let hay = Paint { color: rgb(218u8, 186u8, 92u8) }
+    box(mut s, k, -0.06, 0.26, -0.28, 0.84, 0.5, 0.06, Paint { color: rgb(166u8, 114u8, 70u8) })
+    for x in [-0.46f32, -0.06f32, 0.34f32] { box(mut s, k, x, 0.27, 0.06, 0.06, 0.54, 0.06, beam) }
+    put(mut s, k.roof, at(-0.06, 0.52, -0.11).scaled(0.98, 0.3, 0.6), Paint { color: rgb(196u8, 160u8, 86u8) })
+    box(mut s, k, -0.06, 0.83, -0.11, 1.0, 0.05, 0.07, Paint { color: rgb(214u8, 214u8, 214u8), group: 3u8 })
+    for x in [-0.3f32, 0.12f32] { pill(mut s, k, x, 0.1, -0.12, 0.24, 0.18, 0.2, hay) }
+    for i in 0..6u64 { box(mut s, k, -0.45 + i.to_f32() * 0.18, 0.12, 0.42, 0.04, 0.24, 0.04, beam) }
+    box(mut s, k, 0.0, 0.18, 0.42, 0.94, 0.035, 0.03, beam)
+}
+
+/// The frames, in order: what is drawn and over what. `make.py` asks for this list.
+priv fn names() -> Vec<str> {
+    let all: Vec<str> = ["void", "bare"]
+    for i in 0..4u64 { all.push("grass.$i") }
+    for i in 0..2u64 { all.push("water.$i") }
+    for i in 0..2u64 { all.push("sand.$i") }
+    for i in 0..2u64 { all.push("wood.$i") }
+    for i in 0..2u64 { all.push("hills.$i") }
+    for i in 0..2u64 { all.push("gold.$i") }
+    for i in 0..2u64 { all.push("stone.$i") }
+    all.push("oak")
+    all.push("pine")
+    all.push("birch")
+    all.push("house")
+    all.push("house.night")
+    all.push("house.site")
+    all.push("hall")
+    all.push("hall.night")
+    all.push("hall.site")
+    for b in ["farm", "camp", "quarry", "store", "barracks", "barracks.night", "stable", "shrine", "shrine.night"] { all.push(b.clone()) }
+    for i in 0..4u64 { all.push("fallen.$i") }
+    for i in 0..10u64 { all.push("wall.$i") }
+    // Each pose from every side it is seen from, and again for the hair.
+    for layer in ["man", "hair"] {
+        for (pose, sides, frames) in [("walk", 8u64, 6u64), ("logs", 8u64, 6u64), ("sack", 8u64, 6u64), ("chop", 4u64, 4u64), ("hoe", 4u64, 4u64), ("spear", 8u64, 6u64), ("stab", 4u64, 4u64), ("bow", 8u64, 6u64), ("shoot", 4u64, 4u64), ("ride", 8u64, 4u64), ("charge", 4u64, 4u64), ("push", 8u64, 4u64)] {
+            for d in 0..sides { for f in 0..frames { all.push("$layer.$pose.${d * (8u64 / sides)}.$f") } }
+        }
+    }
+    all
+}
+
+priv fn number(text: str) -> u64 { std.text.parse_u64(text) ?? 0u64 }
+
+priv fn draw_named(mut s: bloodshot.Scene3D, k: Kit, name: str) {
+    let parts = name.split(".")
+    let what = parts[0].clone()
+    let n = if parts.len() > 1 { number(parts[1]) } else { 0u64 }
+    if what == "grass" { grass(mut s, k, n) }
+    if what == "water" { water(mut s, k, n) }
+    if what == "sand" { sand(mut s, k, n) }
+    if what == "wood" { floor_of_wood(mut s, k, n) }
+    if what == "hills" { hills(mut s, k, n) }
+    if what == "gold" { rocks(mut s, k, n, true) }
+    if what == "stone" { rocks(mut s, k, n, false) }
+    if what == "oak" { oak(mut s, k) }
+    if what == "pine" { pine(mut s, k) }
+    if what == "birch" { birch(mut s, k) }
+    if what == "house" {
+        if parts.len() > 1 && parts[1] == "site" { site(mut s, k, 0.84, 0.68) } else { house(mut s, k, parts.len() > 1) }
+    }
+    if what == "hall" {
+        if parts.len() > 1 && parts[1] == "site" { site(mut s, k, 1.7, 1.42) } else { hall(mut s, k, parts.len() > 1) }
+    }
+    if what == "farm" { farm(mut s, k) }
+    if what == "fallen" { fallen(mut s, k, n) }
+    if what == "wall" { wall(mut s, k, n) }
+    if what == "camp" { camp(mut s, k) }
+    if what == "shrine" { shrine(mut s, k, parts.len() > 1) }
+    if what == "quarry" { quarry(mut s, k) }
+    if what == "store" { store(mut s, k) }
+    if what == "barracks" { barracks(mut s, k, parts.len() > 1) }
+    if what == "stable" { stable(mut s, k) }
+    if what == "man" || what == "hair" { villager(mut s, k, pose_of(parts[1].clone()), number(parts[2]), number(parts[3]), what == "hair") }
+}
+
+/// Flat pieces of ground stand by themselves; everything else stands on the ground that catches its shadow.
+priv fn on_ground(name: str) -> bool {
+    !(name == "void" || name.starts_with("grass") || name.starts_with("water") || name.starts_with("sand") || name.starts_with("wood") || name.starts_with("hills") || name == "farm" || name.ends_with(".night"))
+}
+
+priv fn expose(kit: Kit, mut s: bloodshot.Scene3D, name: str, frame: u64) {
+    let dist: f32 = 100.0
+    let ppu = TILE / std.f32.sqrt(2.0)
+    let high = FRAME / ppu
+    let fov = 2.0 * std.f32.atan(high * 0.5 / dist) * 180.0 / std.f32.PI
+    let c = dist * 0.8660254
+    let lift = (ANCHOR_Y - FRAME * 0.5) / (ppu * 0.8660254)
+    let eye = v(c * 0.70710678, dist * 0.5 + lift, c * 0.70710678)
+    let cam = bloodshot.Camera3D { eye, target: v(0.0, lift, 0.0), fov_y_deg: fov, focus_distance: dist }
+    let night = name.ends_with(".night")
+    s.begin(cam, bloodshot.Trace3D {
+        spp: 32u32, bounces: 3u32, sample_key: .Some(frame), denoise_passes: 2u32
+        environment: if night { v(0.0, 0.0, 0.0) } else { v(0.40, 0.47, 0.64) }, exposure: 1.0
+    })
+    if on_ground(name) { box(mut s, kit, 0.0, -0.1, 0.0, 14.0, 0.2, 14.0, Paint { color: rgb(128u8, 160u8, 82u8), group: 2u8 }) }
+    draw_named(mut s, kit, name)
+    if !night { s.directional(kit.card, v(0.42, -0.74, -0.52), 5.0, v(3.3, 2.95, 2.35)) }
+}
+
+priv struct Rig {
+    kit: Kit
+    list: Vec<str>
+}
+
+impl bloodshot.Painter for Rig {
+    fn draw(r: Rig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("art", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            let i = sample.frame
+            if i < r.list.len() { expose(r.kit, mut stage.scene3d, r.list[i], i) }
+        }
+    }
+}
+
+/// A mesh of flat faces, each with its own light: the carved look.
+priv fn flat(faces: [bloodshot.V3]) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let i: u64 = 0u64
+    while i + 2u64 < faces.len() {
+        let a = faces[i]
+        let b = faces[i + 1u64]
+        let c = faces[i + 2u64]
+        let n = b.sub(a).cross(c.sub(a))
+        let len = n.length()
+        if len > 0.000001 {
+            let u = n.mul(1.0 / len)
+            let base = m.positions.len()
+            m.vertex(a, u, 0.0, 0.0)
+            m.vertex(b, u, 1.0, 0.0)
+            m.vertex(c, u, 0.0, 1.0)
+            m.triangle(base, base + 1u64, base + 2u64)
+        }
+        i = i + 3u64
+    }
+    m
+}
+
+priv fn ring_point(i: u64, of: u64, r: f32, y: f32) -> bloodshot.V3 {
+    let a = i.to_f32() / of.to_f32() * 2.0 * std.f32.PI
+    v(std.f32.cos(a) * r, y, std.f32.sin(a) * r)
+}
+
+/// A cone of `sides` flat faces, radius 1, height 1.
+priv fn cone_mesh(sides: u64, turn: f32) -> bloodshot.Mesh3D {
+    let f: Vec<bloodshot.V3> = []
+    let tip = v(0.0, 1.0, 0.0)
+    for i in 0..sides {
+        let a = ring_point(i, sides, 1.0, 0.0)
+        let b = ring_point((i + 1u64) % sides, sides, 1.0, 0.0)
+        f.push(a); f.push(tip); f.push(b)
+        f.push(v(0.0, 0.0, 0.0)); f.push(a); f.push(b)
+    }
+    flat(f)
+}
+
+/// A gable roof one wide, high and deep, its ridge along x.
+priv fn roof_mesh() -> bloodshot.Mesh3D {
+    let a = v(-0.5, 0.0, 0.5)
+    let b = v(0.5, 0.0, 0.5)
+    let c = v(0.5, 0.0, -0.5)
+    let d = v(-0.5, 0.0, -0.5)
+    let e = v(-0.5, 1.0, 0.0)
+    let f = v(0.5, 1.0, 0.0)
+    let t: Vec<bloodshot.V3> = [a, b, f, a, f, e, c, d, e, c, e, f, b, c, f, d, a, e, a, d, c, a, c, b]
+    flat(t)
+}
+
+/// An uneven stone of twenty faces, radius about 1: rocks, leaves and nuggets.
+priv fn gem_mesh() -> bloodshot.Mesh3D {
+    let p: f32 = 1.618034
+    let s: f32 = 0.5257
+    let at: Vec<bloodshot.V3> = [
+        v(-s, p * s, 0.0), v(s, p * s, 0.0), v(-s, -p * s, 0.0), v(s, -p * s, 0.0)
+        v(0.0, -s, p * s), v(0.0, s, p * s), v(0.0, -s, -p * s), v(0.0, s, -p * s)
+        v(p * s, 0.0, -s), v(p * s, 0.0, s), v(-p * s, 0.0, -s), v(-p * s, 0.0, s)
+    ]
+    let tri: Vec<u64> = [0u64, 11u64, 5u64, 0u64, 5u64, 1u64, 0u64, 1u64, 7u64, 0u64, 7u64, 10u64, 0u64, 10u64, 11u64,
+        1u64, 5u64, 9u64, 5u64, 11u64, 4u64, 11u64, 10u64, 2u64, 10u64, 7u64, 6u64, 7u64, 1u64, 8u64,
+        3u64, 9u64, 4u64, 3u64, 4u64, 2u64, 3u64, 2u64, 6u64, 3u64, 6u64, 8u64, 3u64, 8u64, 9u64,
+        4u64, 9u64, 5u64, 2u64, 4u64, 11u64, 6u64, 2u64, 10u64, 8u64, 6u64, 7u64, 9u64, 8u64, 1u64]
+    let f: Vec<bloodshot.V3> = []
+    for i in 0..tri.len() {
+        let k = tri[i]
+        f.push(at[k].mul(1.0 + 0.13 * dice(k * 97u64 + 13u64)))
+    }
+    flat(f)
+}
+
+priv fn film(move list: Vec<str>) -> bloodshot.Scene<Rig> fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let kit = Kit {
+        block: g.add(bloodshot.Mesh3D.slab(v(1.0, 1.0, 1.0), 0.0))
+        soft: g.add(bloodshot.Mesh3D.slab(v(1.0, 1.0, 1.0), 0.32))
+        ball: g.add(bloodshot.Mesh3D.sphere(1.0, 3u64))
+        gem: g.add(gem_mesh())
+        cone: g.add(cone_mesh(7u64, 0.0))
+        post: g.add(bloodshot.Mesh3D.lathe([bloodshot.profile3d(0.0, 0.0), bloodshot.profile3d(1.0, 0.0), bloodshot.profile3d(0.72, 1.0), bloodshot.profile3d(0.0, 1.0)], 10u64))
+        roof: g.add(roof_mesh())
+        spire: g.add(cone_mesh(4u64, 0.0))
+        card: g.add(bloodshot.Mesh3D.panel())
+    }
+    let length = list.len() * bloodshot.ms(1000) / 60u64 + bloodshot.ms(20)
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Sprites")
+    seq.seek(length)
+    bloodshot.Scene<Rig> {
+        title: "Realm art", duration_ns: length, rig: move Rig { kit, list }, geometry: move g
+        spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: []
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let list = names()
+        if std.sys.Env.var("REALM_LIST") is .Some(_) {
+            for i in 0..list.len() { std.sys.Stdio.eprintln("$i ${list[i]}") }
+            return 0u8
+        }
+        try { bloodshot.run_cli(film(move list)?) } catch {
+            e => { std.sys.Stdio.eprintln("art: ${e.detail}"); 1u8 }
+        }
+    }
+}

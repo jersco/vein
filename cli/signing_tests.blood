@@ -1,0 +1,79 @@
+/// What a build for an iPhone leaves out when a profile does not allow it, with profiles that are nobody's. On a Mac only,
+/// where such builds are made: what reads the property lists is the Mac's own `plutil`.
+namespace tool.signing_tests
+
+const GROUP: str = "\"com.apple.security.application-groups\": [\"group.com.example.toy\"]"
+
+/// A project in `.vein/` with the app "toy" as `generate` leaves it: an app, widgets and a share screen's entitlements.
+priv fn project(at: str) -> tool.Project needs { tool.Mac } fails { tool.Stop } {
+    let home = tool.here()
+    let root = "$home/.vein/test-signing/$at"
+    tool.remove(root)
+    let asks = [
+        ("App", "{$GROUP, \"com.apple.developer.healthkit\": true, \"com.apple.developer.associated-domains\": [\"applinks:example.com\"], \"keychain-access-groups\": [\"$$(AppIdentifierPrefix)com.example.toy\"]}"),
+        ("Widgets", "{$GROUP}"),
+        ("Share", "{$GROUP}"),
+    ]
+    for i in 0..asks.len() { tool.write("$root/.vein/made/toy/${asks[i].0}.entitlements", tool.parse(asks[i].1, "asks")?.plist())? }
+    let toy = tool.App { name: "toy", folder: "toy", config: tool.parse("{\"name\": \"Toy\", \"bundle\": \"com.example.toy\"}", "app.json")? }
+    tool.Project { home, root: root.clone(), pkg: "../../../pkg", apps: [toy], packs: [] }
+}
+
+/// The entitlements of a provisioning profile, out of its property list. `groups`: what stands in its list of App Groups.
+priv fn profile(p: tool.Project, bundle: str, groups: str) -> tool.Data needs { tool.Mac } fails { tool.Stop } {
+    let file = p.path("$bundle.plist")
+    let allows = "<key>com.apple.developer.healthkit</key><true/><key>com.apple.developer.associated-domains</key><string>*</string>"
+    let ids = "<key>application-identifier</key><string>TEAM000000.$bundle</string><key>keychain-access-groups</key><array><string>TEAM000000.*</string></array>"
+    let xml = "<plist version=\"1.0\"><dict><key>Name</key><string>Made up</string><key>Entitlements</key><dict>$ids$allows<key>com.apple.security.application-groups</key><array>$groups</array></dict></dict></plist>"
+    tool.write(file, xml)?
+    tool.parse(tool.run(["plutil", "-extract", "Entitlements", "json", "-o", "-", file.clone()]).out, file)?
+}
+
+priv fn all_three(p: tool.Project, groups: str) -> Vec<tool.Data> needs { tool.Mac } fails { tool.Stop } {
+    let found: Vec<tool.Data> = []
+    for bundle in ["com.example.toy", "com.example.toy.widgets", "com.example.toy.share"] { found.push(profile(p, bundle.clone(), groups.clone())?) }
+    found
+}
+
+test "an App Group that no profile has is left out of each program, and the rest stays" {
+    if !(std.os.target() is .MacOs) { return }
+    provide { std.sys.Host } {
+        let p = project("unregistered")?
+        // The capability is on and the group is not registered: the key is there, with nothing in it.
+        let (settings, words) = p.left_out(p.apps[0], all_three(p, "")?, false)?
+        assert settings.len() == 3 && settings[0].starts_with("VEIN_ENTITLEMENTS_App=")
+        let app = tool.read_text(p.path(".vein/made/toy/signed/App.entitlements"))?
+        assert !app.contains("application-groups") && app.contains("healthkit") && app.contains("applinks:example.com") && app.contains("keychain-access-groups")
+        assert words.contains("group.com.example.toy") && words.contains("widgets do not see the app's data") && words.contains("what is shared does not reach")
+        assert words.contains("Toy, ToyWidgets, ToyShare") && words.contains("--register") && !words.contains("healthkit")
+        assert words.split("\n").len() == 2
+        tool.remove(p.root)
+    }
+}
+
+test "profiles that allow all leave the build as it is, and without any profile nothing is asked for" {
+    if !(std.os.target() is .MacOs) { return }
+    provide { std.sys.Host } {
+        let p = project("registered")?
+        let (settings, words) = p.left_out(p.apps[0], all_three(p, "<string>group.com.example.toy</string>")?, false)?
+        assert settings.len() == 0 && words == ""
+        let (settings, words) = p.left_out(p.apps[0], [], false)?
+        assert settings.len() == 3 && words.contains("healthkit") && words.contains("Health data cannot be read")
+        assert !tool.read_text(p.path(".vein/made/toy/signed/App.entitlements"))?.contains("<key>")
+        tool.remove(p.root)
+    }
+}
+
+test "a build that registers and still may not have it all is built once more without that" {
+    if !(std.os.target() is .MacOs) { return }
+    provide { std.sys.Host } {
+        let p = project("again")?
+        // In place of xcodebuild: it fails as Xcode does until it is told what to sign the app with.
+        let script = p.path("xcodebuild.sh")
+        tool.write(script, "case \"$$*\" in *VEIN_ENTITLEMENTS_App=*) exit 0 ;; esac\necho \"error: Provisioning profile doesn't match the entitlements file's value for the com.apple.security.application-groups entitlement.\"\nexit 65\n")?
+        assert p.signed_build(p.apps[0], ["sh", script.clone(), "-allowProvisioningUpdates"])?.ok
+        // Nothing was asked of Apple, so there is nothing to try again.
+        assert !p.signed_build(p.apps[0], ["sh", script.clone()])?.ok
+        tool.remove(p.root)
+    }
+}

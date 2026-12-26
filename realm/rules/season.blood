@@ -1,0 +1,109 @@
+/// What a season is for: renown, five shrines to hold for more of it, and an end. After it the world stands still
+/// until a new one is made.
+namespace realm.rules
+
+pub const SHRINES: u64 = 5u64
+/// How long a season lasts, unless a world says another length.
+/// What holding a shrine for an hour is worth.
+pub const HONOUR: u64 = 5u64
+/// The most renown trade can bring, so that two friends cannot win by carting the same goods to and fro.
+pub const TRADED_MOST: u64 = 300u64
+
+/// Where soldiers or carts are bound: a town or a shrine, by its number.
+@derive(Copy, Eq, std.Json)
+pub enum Place { Town(u64), Shrine(u64) }
+
+/// A shrine as it stands: who holds it, who of theirs stands there, and since when.
+@derive(Copy, std.Json)
+pub struct Shrine { pub tx: u64, pub ty: u64, pub holder: Option<u64> = .None, pub guard: Troops = Troops {}, pub since: u64 = 0 }
+
+pub fn shrine_name(k: u64) -> str {
+    match k { 0u64 => "Old Tower", 1u64 => "Great Tree", 2u64 => "Hot Springs", 3u64 => "Standing Stones", _ => "Sunken Hall" }
+}
+
+/// The tile a place is on.
+pub fn World.spot(w: World, at: Place) -> (u64, u64) {
+    match at { .Town(t) => (w.towns[t].tx, w.towns[t].ty), .Shrine(k) => (w.shrines[k].tx, w.shrines[k].ty) }
+}
+
+pub fn World.over(w: World) -> bool { w.now >= w.ends }
+
+/// 100 a level of its hall, 5 a villager, 1 for every ten of goods traded, and `HONOUR` an hour for each shrine held.
+pub fn World.renown(w: World, town: u64) -> u64 {
+    let t = w.towns[town]
+    let held = t.honour
+    for s in w.shrines { if s.holder is .Some(h) && h == town { held += w.now - s.since } }
+    100u64 * t.level + 5u64 * t.villagers + std.num.min<u64>(t.traded / 10u64, TRADED_MOST) + HONOUR * held / HOUR
+}
+
+/// The towns and their renown, the most renowned first.
+pub fn World.standings(w: World) -> Vec<(u64, u64)> {
+    let all: Vec<(u64, u64)> = []
+    for t in 0..w.towns.len() { all.push((t, w.renown(t))) }
+    all.sort_by({ a, b => if a.1 > b.1 || a.1 == b.1 && a.0 < b.0 { std.Ordering.Less } else { std.Ordering.Greater } })
+    all
+}
+
+/// How far round a shrine it holds a town sees.
+pub const WATCH: u64 = 7u64
+
+/// Whether soldiers of `town` at a shrine see a tile.
+pub fn World.watches(w: World, town: u64, tx: u64, ty: u64) -> bool {
+    for s in w.shrines {
+        if s.holder is .Some(h) && h == town && far_sq(tx, ty, s.tx, s.ty) <= WATCH * WATCH { return true }
+    }
+    false
+}
+
+/// A shrine passes to `holder`, with `guard` of theirs at it, or to nobody. The time the last one held it is theirs.
+fn World.hand(mut w: World, k: u64, holder: Option<u64>, guard: Troops) {
+    let s = w.shrines[k]
+    if s.holder is .Some(h) { w.towns[h].honour += w.now - s.since }
+    w.shrines[k] = Shrine { holder, guard, since: w.now, ..s }
+}
+
+/// Soldiers come to a shrine: they take it when nobody is there, join their own, or fight whoever holds it.
+fn World.storm(mut w: World, p: Party, k: u64) {
+    let s = w.shrines[k]
+    let me = p.town
+    if s.holder is .Some(them) && them != me {
+        w.towns[me].settle(w.now)
+        w.towns[them].settle(w.now)
+        let fought = w.fight(p.troops, s.guard, 0u64)
+        w.fell_away(me, p.troops, fought.attackers)
+        w.fell_away(them, s.guard, fought.defenders)
+        let won = fought.attackers.total() > 0u64 && fought.defenders.total() == 0u64
+        let id = w.keep(move Report { id: 0u64, at: w.now, attacker: me, defender: them, shrine: .Some(k), attackers: p.troops
+            defenders: s.guard, wall_level: 0u64, wall: 0u64, rounds: fought.rounds, taken: Goods {}, won })
+        w.tell(them, .Attacked(me, id))
+        w.tell(me, .Raided(them, id))
+        if won {
+            w.hand(k, .Some(me), fought.attackers)
+        } else {
+            w.hand(k, if fought.defenders.total() > 0u64 { .Some(them) } else { .None }, fought.defenders)
+            if fought.attackers.total() > 0u64 { w.send_home(p, fought.attackers, Goods {}) }
+        }
+    } else {
+        if s.holder is .None { w.tell(me, .Holds(k)) }
+        w.hand(k, .Some(me), s.guard.and(p.troops))
+    }
+}
+
+/// Whether there is a way from every town to every other and to every shrine.
+priv fn World.connected(w: World, land: Land) -> bool {
+    for a in 0..w.towns.len() {
+        for b in 0..w.towns.len() { if a != b && w.way(land, a, .Town(b), PACE) is .None { return false } }
+        for k in 0..land.shrines.len() { if w.way(land, a, .Shrine(k), PACE) is .None { return false } }
+    }
+    true
+}
+
+/// The seed of the map after this one: the next on whose land everyone can reach everyone.
+pub fn next_seed(seed: u64) -> u64 {
+    let s = seed + 1u64
+    loop {
+        let land = new_land(s)
+        if new_world(land).connected(land) { return s }
+        s += 1u64
+    }
+}

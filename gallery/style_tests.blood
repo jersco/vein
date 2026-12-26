@@ -1,0 +1,313 @@
+/// Styling and animation hooks, used the way an app would use them.
+namespace gallery.style_tests
+
+priv enum Msg { Go, Plain, Set(bool), Open(bool), Show, Next, Stepped(u64) }
+
+priv struct App {
+    system: vein.System = vein.System {}
+    went: u64 = 0
+    on: bool = false
+    open: bool = false
+    shown: bool = false
+    step: u64 = 0
+    driven: f32 = 0.0
+    off: bool = false
+    busy: bool = false
+    /// What `vein.live` said in the last draw.
+    knob: f32 = -1.0
+    listing: bool = false
+    tabbed: bool = false
+    small: bool = false
+    /// The theme has a tint of its own.
+    violet: bool = false
+    /// The theme sets a size of its own for a mouse.
+    fine: bool = false
+}
+
+priv fn App.small_page(s: App, mut v: ui.View<Msg>) {
+    // Buttons smaller than a finger, which take the room around them.
+    let e = s.system.env(vein.Theme { size: vein.Sizes { button_small: 28.0, touch: 0.0 } })
+    let small = vein.ButtonSpec { style: .Bordered, size: .Small }
+    v.col("page", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets.all(40.0) }) { mut v =>
+        vein.button(mut v, e, "up", "Upper", .Go, small)
+        vein.button(mut v, e, "low", "Lower", .Plain, small)
+    }
+}
+
+priv fn App.tabs_page(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    vein.tab_view(mut v, e, "tabs", [vein.Tab { words: "Home", symbol: "house" }, vein.Tab { words: "Search", symbol: "magnifyingglass" }], 0, { _i => Msg.Show }) { mut v =>
+        vein.button(mut v, e, "own", "My own", .Go, vein.ButtonSpec { style: .Own(7u32) })
+    }
+}
+
+priv fn App.page(s: App, mut v: ui.View<Msg>) {
+    let theme = vein.Theme { size: vein.Sizes { button_large: 70.0 } }
+    if s.violet { theme.colors.tint = vein.same(0x8b5cf6u32) }
+    // As high as a finger's button, set on purpose.
+    if s.fine { theme.mouse.size.button_large = 48.0 }
+    let e = s.system.env(theme)
+    if s.small { s.small_page(mut v); return }
+    if s.tabbed { s.tabs_page(mut v); return }
+    if s.listing { vein.form(mut v, e, "rows") { mut v => sheet_of_rows(mut v, e, ["Flour", "Eggs"]) }; return }
+    let large = vein.ButtonSpec { style: .Prominent, size: .Large }
+    v.stack("page", ui.Box.fill()) { mut v =>
+        vein.form(mut v, e, "form") { mut v =>
+            vein.button(mut v, e.disabled(s.off).loading(s.busy), "go", "Go", .Go, large)
+            vein.button(mut v, e.tuned(.Button).with { t => t.size.button_large = 90.0 }, "plain", "Here only", .Plain, large)
+            vein.toggle(mut v, e.disabled(s.off), "wifi", "Wifi", s.on) { on => Msg.Set(on) }
+            if vein.live(v, "wifi", .Toggle) is .Some(at) { v.text("at", "knob ${(at.x * 10.0 + 0.5).to_u64()}", v.style(ui.Style {})) }
+            if s.driven > 0.0 { vein.drive(mut v, "more", .Disclosure, s.driven) }
+            vein.row(mut v, e, "more", vein.Row { title: "More", tap: .Some(.Open(!s.open)), ends: .Open(s.open) })
+            vein.unfold(mut v, e, "more.inside", s.open) { mut v => vein.span(mut v, e, "inside", "Inside", .Body, .Primary) }
+            vein.appear(mut v, e, "card", s.shown, vein.Appear { pose: .Some(vein.rise) }) { mut v => vein.span(mut v, e, "words", "A card", .Body, .Primary) }
+            vein.swap(mut v, e, "steps", s.step, vein.Appear { pose: .Some(vein.from_right) }) { mut v, n => vein.span(mut v, e, "step", "Step ${n}", .Body, .Primary) }
+        }
+    }
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.page(mut v) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Go => s.went += 1
+            .Plain => ()
+            .Set(on) => s.on = on
+            .Open(open) => s.open = open
+            .Show => s.shown = !s.shown
+            .Next => s.step += 1
+            .Stepped(_) => ()
+        }
+    }
+}
+
+priv fn start() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    (p, app)
+}
+
+test "a theme changes one kind of component, and one place" {
+    let (p, app) = start()
+    p.show(mut app)
+    let go = p.rect("Go")
+    let here = p.rect("Here only")
+    assert p.equals(go.h.to_u64(), 70u64, "every button")
+    assert p.equals(here.h.to_u64(), 90u64, "this button")
+}
+
+test "a mouse gets what the theme sets, and its own size where that is set too" {
+    // The page's theme makes a large button 70 high, which a mouse gets as well. A size set for the mouse comes
+    // before it there, and only there, and what one place sets is so on both.
+    for (mouse, fine, high) in [(false, false, 70u64), (true, false, 70u64), (true, true, 48u64), (false, true, 70u64)] {
+        let p = testing.phone<Msg>()
+        let app = App { system: p.system, fine }
+        if mouse { p.mouse() }
+        p.show(mut app)
+        assert p.equals(p.rect("Go").h.to_u64(), high, "mouse ${mouse}, its own size ${fine}")
+        assert p.equals(p.rect("Here only").h.to_u64(), 90u64, "this button")
+    }
+}
+
+test "a mouse's theme has sizes of its own throughout, and can be held to either" {
+    let fine = vein.Theme {}.fit(true)
+    assert fine.size.switch_w == 24.0 && fine.size.switch_h == 16.0 && fine.size.button == 30.0 && fine.size.touch == 0.0
+    assert fine.text.body == 13.0 && fine.text.caption2 == 11.0 && fine.space.row == fine.mouse.row
+    let coarse = vein.Theme {}.fit(false)
+    assert coarse.size.button == 40.0 && coarse.size.touch == 44.0 && coarse.text.body == 16.0
+    let held = vein.Theme {}
+    held.forms.density = .Touch
+    assert held.fit(true).size.button == 40.0
+    held.forms.density = .Mouse
+    assert held.fit(false).size.button == 30.0
+}
+
+test "a tint of your own reaches the switch that is on and the focus ring" {
+    for violet in [false, true] {
+        let p = testing.phone<Msg>()
+        let app = App { system: p.system, on: true, violet }
+        p.show(mut app)
+        p.wait(mut app, 1.0)
+        let tint = ui.Color.from_rgb(if violet { 0x8b5cf6u32 } else { 0x3b5cf6u32 }, 1.0)
+        let ring = ui.Color.from_rgb(if violet { 0x8b5cf6u32 } else { 0x7698fdu32 }, 1.0)
+        let d = p.w.slab.v.decl
+        let filled = false
+        let ringed = false
+        for i in 0..d.len() {
+            let slot = d.style[i].to_u64()
+            if slot >= d.styles.len() { continue }
+            if d.styles[slot].bg == .Some(tint) { filled = true }
+            if d.styles[slot].focus_ink == .Some(ring) { ringed = true }
+        }
+        assert filled && ringed
+    }
+}
+
+test "disabled and loading come from the Env" {
+    let (p, app) = start()
+    app.off = true
+    p.show(mut app)
+    assert p.disabled("Go") && p.disabled("Wifi")
+    app.off = false
+    app.busy = true
+    p.show(mut app)
+    assert p.disabled("Go") && p.equals(p.value("Go"), "Loading", "what it says")
+    assert p.equals(app.went, 0u64, "taps")
+}
+
+test "a component's animation can be read" {
+    let (p, app) = start()
+    p.show(mut app)
+    assert p.sees("knob 0")
+    assert p.tap(mut app, "Wifi")
+    assert p.sees("knob 10")
+}
+
+test "a component's animation can be driven" {
+    let (p, app) = start()
+    p.show(mut app)
+    assert p.gone("Inside")
+    app.driven = 0.5
+    p.show(mut app)
+    assert p.sees("Inside")
+}
+
+test "a piece of the page appears, leaves and changes" {
+    let (p, app) = start()
+    p.animations()
+    p.show(mut app)
+    assert p.gone("A card") && p.sees("Step 0")
+    app.shown = true
+    app.step = 1
+    p.show(mut app)
+    p.wait(mut app, 0.05)
+    assert p.check(p.moving(), "it is on its way")
+    assert p.settle(mut app)
+    assert p.sees("A card") && p.sees("Step 1") && p.gone("Step 0")
+    app.shown = false
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.gone("A card")
+}
+
+test "keyframes run through their times, and a spring can start late" {
+    let keys = [vein.Key { at: 0.0, value: 0.0 }, vein.Key { at: 0.1, value: 10.0, ease: .Linear }, vein.Key { at: 0.2, value: 4.0, ease: .Hold }]
+    assert vein.keyframes(-1.0, keys) == 0.0 && vein.keyframes(0.05, keys) == 5.0
+    assert vein.keyframes(0.15, keys) == 10.0 && vein.keyframes(3.0, keys) == 4.0
+    let spring = vein.spring(0.3, 0.0)
+    assert vein.after(0.1, 0.2, spring) == 0.0 && vein.after(10.0, 0.2, spring) == 1.0
+    let half = vein.after(0.3, 0.2, spring)
+    assert half > 0.1 && half < 1.0
+}
+
+// An `Env` used after a loop whose callback keeps a local. Blood 0.0.22 refuses this (`UseUninit`) as soon as a
+// function type is anywhere inside the value, so nothing an app passes around holds one: not `Env`, `ui.View` or
+// `System`. See docs/design/blood-bugs.md.
+priv fn sheet_of_rows(mut v: ui.View<Msg>, e: vein.Env, names: [str]) {
+    for i in 0..names.len() {
+        let at = i * 2
+        vein.stepper(mut v, e, names[i], names[i], 1, { n => .Stepped(at + n.to_u64()) }, vein.StepSpec { min: 0, max: 9 })
+    }
+    vein.span(mut v, e, "after", "After the rows", .Body, .Primary)
+}
+
+test "an Env can be used after a loop with a callback that keeps a local" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, listing: true }
+    p.show(mut app)
+    assert p.sees("After the rows") && p.sees("Flour")
+}
+
+test "a tab bar stands as far in at both sides, with all names where they fit, and a button can have a style of your own" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, tabbed: true }
+    p.show(mut app)
+    let (home, search) = (p.rect("Home"), p.rect("Search"))
+    assert home.x > 16.0 && std.f32.abs(402.0 - search.x - search.w - home.x) < 0.1 && std.f32.abs(home.w - search.w) < 0.1
+    assert p.tap(mut app, "My own") && app.went == 1
+}
+
+test "a small button answers to 44 points, and never takes a touch from its neighbor" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, small: true }
+    p.show(mut app)
+    let (up, low) = (p.rect("Upper"), p.rect("Lower"))
+    assert up.h < 30.0
+    // Above the upper one, where nothing else is.
+    p.tap_at(mut app, up.x + 4.0, up.y - 6.0)
+    assert app.went == 1
+    // Just inside the lower one, which is within reach of the upper one.
+    p.tap_at(mut app, low.x + 4.0, low.y + 1.0)
+    assert app.went == 1
+    // In the gap, the nearer one.
+    p.tap_at(mut app, up.x + 4.0, up.y + up.h + 1.0)
+    assert app.went == 2
+    // Too far.
+    p.tap_at(mut app, up.x + 4.0, up.y - 12.0)
+    assert app.went == 2
+}
+
+// The same page in an app with `App.paint` and in one without it.
+priv fn painted_page(mut v: ui.View<Msg>, system: vein.System) {
+    // No room round a part for a finger, so that what shows of it is all of it.
+    let e = system.env(vein.Theme { parts: vein.Parts { button: 7, icon_button: 7, chip: 7, field: 7 }, size: vein.Sizes { touch: 0.0 } })
+    v.col("page", ui.Box { h: .Fill, gap: 20.0, pad: ui.Insets.all(40.0) }) { mut v =>
+        vein.button(mut v, e, "go", "Go", .Go, vein.ButtonSpec { style: .Prominent })
+        vein.icon_button(mut v, e, "add", "Add", "plus", .Plain)
+        vein.chip(mut v, e, "tag", "Tag", true, .Plain)
+        vein.field(mut v, e, "name", vein.FieldOptions { hint: "Name" }, "") { move _x => Msg.Plain }
+    }
+}
+
+priv struct Forgot { system: vein.System = vein.System {}, went: u64 = 0 }
+
+impl ui.App<Msg> for Forgot {
+    fn draw(s: Self, mut v: ui.View<Msg>) { painted_page(mut v, s.system) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { if msg is .Go { s.went += 1 } }
+}
+
+priv struct Painting { system: vein.System = vein.System {} }
+
+impl ui.App<Msg> for Painting {
+    fn paint(_s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
+        vein.fill_rect(mut g, ui.Rect { x: 0.0, y: 0.0, w: p.w, h: p.h }, p.radius, p.fill)
+        true
+    }
+    fn draw(s: Self, mut v: ui.View<Msg>) { painted_page(mut v, s.system) }
+    fn on(mut _s: Self, _msg: Msg, mut cmds: ui.Cmds<Msg>) {}
+}
+
+test "parts keep their ordinary look in an app that does not draw them, and it is said once" {
+    let p = testing.phone<Msg>()
+    let app = Forgot { system: p.system }
+    p.show(mut app)
+    // An icon button has nothing behind it to begin with.
+    for name in ["Go", "Tag", "Name"] { assert p.fill(name) is .Some(_) }
+    assert p.painter_note() is .Some(words) && words.contains("fn paint(")
+    assert p.tap(mut app, "Go") && app.went == 1
+    assert p.fill("Go") is .Some(_) && p.painter_note() is .None
+
+    let q = testing.phone<Msg>()
+    let drawn = Painting { system: q.system }
+    q.show(mut drawn)
+    for name in ["Go", "Add", "Tag", "Name"] { assert q.fill(name) is .None }
+    assert q.painter_note() is .None
+}
+
+priv struct Tipped { system: vein.System = vein.System {} }
+
+impl ui.App<Msg> for Tipped {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme { parts: vein.Parts { sheet: 7 } })
+        vein.sheet(mut v, e, "tip", true, vein.SheetBar { done: "", detent: .Fit }, { _t => Msg.Plain }) { mut v => vein.span(mut v, e, "words", "A tip", .Body, .Primary) }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut cmds: ui.Cmds<Msg>) {}
+}
+
+test "a painter is asked for the sheet that is as high as what is in it" {
+    let p = testing.phone<Msg>()
+    let app = Tipped { system: p.system }
+    p.show(mut app)
+    assert p.sees("A tip") && p.painter_note() is .Some(_)
+}

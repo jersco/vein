@@ -1,0 +1,156 @@
+/// What goes out: the headers Better Auth's Expo client sends, the session with them, and what `secure` keeps.
+namespace betterauth
+
+fn Auth.wait(mut a: betterauth.Auth, id: u64, what: What) { a.waiting.push(Pending { id, what: what.clone(), epoch: a.epoch }) }
+
+/// Something to do after this update, by way of a question to `secure` that finds nothing.
+fn Auth.later<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, what: What) -> u64 {
+    let id = secure.get(mut c, "betterauth.none")
+    a.wait(id, what)
+    id
+}
+
+fn Auth.ask<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, what: What, method: str, url: str, body: str, bare: bool) -> u64 {
+    let q = http.Request { url: url.clone(), method: method.clone(), headers: a.headers(body != "", bare), body: std.bytes.of_str(body), cookies: true }
+    let id = http.send(mut c, q)
+    a.wait(id, what)
+    id
+}
+
+fn Auth.ask_for<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, path: str, what: What) {
+    let _ = a.ask(mut c, what, "GET", "${a.base}$path", "", false)
+}
+
+fn Auth.post_as<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, path: str, body: str, what: What, bare: bool = false) {
+    let _ = a.ask(mut c, what, "POST", "${a.base}$path", body, bare)
+}
+
+/// `bare` is for a request with a provider's token: it needs no session and says nothing of the app, as Expo's client.
+fn Auth.headers(a: betterauth.Auth, body: bool, bare: bool) -> Vec<http.Header> {
+    let out: Vec<http.Header> = []
+    if body { out.push(http.Header { name: "Content-Type", value: "application/json" }) }
+    // A browser sends its own cookies and says where it is.
+    if a.web { return out }
+    if !bare {
+        out.push(http.Header { name: "expo-origin", value: "${a.scheme}://" })
+        out.push(http.Header { name: "x-skip-oauth-proxy", value: "true" })
+    }
+    if bare { return out }
+    let cookie = ""
+    for k in a.jar {
+        // The bearer token stands for the session.
+        if a.bearer != "" && is_session(k.name) { continue }
+        if cookie != "" { cookie.push("; ") }
+        cookie.push("${k.name}=${k.value}")
+    }
+    if cookie != "" {
+        out.push(http.Header { name: "Cookie", value: cookie })
+        // Better Auth asks where a request with a cookie comes from.
+        out.push(http.Header { name: "Origin", value: "${a.scheme}://" })
+    }
+    if a.bearer != "" { out.push(http.Header { name: "Authorization", value: "Bearer ${a.bearer}" }) }
+    out
+}
+
+/// What needs a link back: first the randomness that only this app knows.
+fn Auth.with_state<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, flow: Flow) {
+    let id = secure.seed(mut c)
+    a.wait(id, .Seed(flow.clone()))
+}
+
+/// The address the server comes back to. A browser needs none of the secret: its cookie does not come with the address.
+fn Auth.back(mut a: betterauth.Auth, state: str, page: bool) -> str {
+    if a.web {
+        if page { return a.back_page.clone() }
+        // A link in an email opens the app itself, not the page that closes.
+        return a.back_page.replace("back.html", "")
+    }
+    a.states.push(state.clone())
+    while a.states.len() > 5 { try { let _ = a.states.remove(0)? } catch { std.NotFound {} => () } }
+    "${a.scheme}://sign-in?state=$state"
+}
+
+fn Auth.go<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, flow: Flow, state: str) {
+    let back = a.back(state, flow is .Social(_))
+    match flow {
+        .SignUp(email, password, name) => {
+            let parts: Vec<str> = [text("email", email), text("password", password), text("name", name)]
+            if back != "" { parts.push(text("callbackURL", back)) }
+            a.post_as(mut c, "/sign-up/email", object(parts), .SignedIn)
+        },
+        .Social(provider) => {
+            let parts: Vec<str> = [text("provider", provider)]
+            if back != "" { parts.push(text("callbackURL", back)); parts.push(text("errorCallbackURL", back)) }
+            a.post_as(mut c, "/sign-in/social", object(parts), .Social)
+        },
+        .MagicLink(email) => {
+            let parts: Vec<str> = [text("email", email)]
+            if back != "" {
+                // The app is to come back signed in: said in the address, so a server that cannot do that is heard.
+                parts.push(text("callbackURL", if a.web { back.clone() } else { "${back}&session=1" }))
+                parts.push(text("errorCallbackURL", back))
+            }
+            a.post_as(mut c, "/sign-in/magic-link", object(parts), .Sent)
+        },
+        .Reset(email) => {
+            let parts: Vec<str> = [text("email", email)]
+            if back != "" { parts.push(text("redirectTo", back)) }
+            a.post_as(mut c, "/request-password-reset", object(parts), .Sent)
+        },
+    }
+}
+
+/// Where this client's session is kept. Another server's is kept apart.
+fn Auth.key(a: betterauth.Auth) -> str { "betterauth.${a.server}" }
+
+/// Takes what an answer set: cookies, and the token of a server with the `bearer()` plugin. A browser does this itself.
+fn Auth.absorb(mut a: betterauth.Auth, set_cookie: str, token: str) {
+    if a.web { return }
+    for k in set_cookies(set_cookie) {
+        let name = k.name.clone()
+        a.jar.retain { had => had.name != name }
+        if !k.gone { a.jar.push(Cookie { name: k.name.clone(), value: k.value.clone() }) }
+        else if is_session(k.name) { a.bearer = "" }
+    }
+    if token != "" { a.bearer = token.clone() }
+}
+
+fn Auth.forget(mut a: betterauth.Auth) {
+    a.jar = []
+    a.bearer = ""
+    a.two_factor = false
+}
+
+/// Writes down what the next start needs, when it changed. All of it is secret but the user, and all goes to `secure`.
+fn Auth.save<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>) {
+    // Before the kept session is read, a write would wipe it.
+    if !a.known { return }
+    let cookies: Vec<str> = []
+    for k in a.jar { cookies.push("[${quoted(k.name)},${quoted(k.value)}]") }
+    let states: Vec<str> = []
+    for s in a.states { states.push(quoted(s)) }
+    let parts: Vec<str> = [raw("cookies", list(cookies)), text("bearer", a.bearer), raw("states", list(states))]
+    if a.user is .Some(u) { parts.push(raw("user", u.json)) }
+    let all = object(parts)
+    // Nobody who never signed in needs a line in the keychain.
+    if all == a.kept || (a.kept == "" && cookies.len() == 0 && a.bearer == "" && states.len() == 0 && a.user.is_none()) { return }
+    a.kept = all.clone()
+    let id = secure.put(mut c, a.key(), all)
+    a.wait(id, .Kept)
+}
+
+fn Auth.restore(mut a: betterauth.Auth, kept: str) {
+    let .Some(v) = object_in(kept) else { return }
+    a.kept = kept.clone()
+    if v.get_view("cookies") is .Some(all) {
+        for i in 0..all.len() {
+            let .Some(pair) = all.at_view(i) else { continue }
+            let .Some(name) = pair.at_view(0u64) else { continue }
+            let .Some(value) = pair.at_view(1u64) else { continue }
+            a.jar.push(Cookie { name: name.as_str() ?? "", value: value.as_str() ?? "" })
+        }
+    }
+    a.bearer = text_of(v, "bearer")
+    for s in strings_of(v, "states") { a.states.push(s.clone()) }
+    a.user = user_in(v)
+}

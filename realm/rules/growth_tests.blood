@@ -1,0 +1,150 @@
+/// Gathering and growing back: what is carried home is gone from the land, the land recovers, and nobody is ever stuck.
+namespace realm.rules.rules_tests
+
+priv fn grown_land() -> realm.rules.Land { realm.rules.new_land(66u64) }
+
+/// A world where no computer neighbour does anything, and town 0 has `hands` villagers at `res`.
+priv fn at_work(l: realm.rules.Land, res: realm.rules.Res, hands: u64) -> realm.rules.World {
+    let w = realm.rules.new_world(l)
+    for i in 0..w.towns.len() { w.towns[i].bot = false }
+    w.ends = 100u64 * realm.rules.DAY
+    assert w.order(l, 0u64, .Work(res, hands)) is .None
+    w
+}
+
+/// How many patches of `what` are in `stage`.
+priv fn counted(w: realm.rules.World, what: realm.rules.Wild, stage: realm.rules.Stage) -> u64 {
+    let n = 0u64
+    for p in w.patches { if p.what == what && p.stage == stage { n += 1u64 } }
+    n
+}
+
+test "trees are felled one by one, and what came home is what is gone from the land" {
+    let l = grown_land()
+    let w = at_work(l, .Wood, 6u64)
+    let first = w.towns[0u64].digs[0u64].tile
+    assert first != realm.rules.NOWHERE && w.towns[0u64].digs[0u64].pace == 100u64
+    // Six, at three wood an hour each, are through a tree of forty in less than three hours.
+    w.advance(l, 3u64 * realm.rules.HOUR)
+    assert w.patch_at(first) is .Some(p) && p.stage == .Spent
+    let next = w.towns[0u64].digs[0u64].tile
+    assert next != first && next != realm.rules.NOWHERE
+    w.advance(l, 7u64 * realm.rules.HOUR)
+    assert w.order(l, 0u64, .Work(.Wood, 0u64)) is .None
+    let came = w.towns[0u64].parts(.Wood, w.now) - 200u64 * realm.rules.PART
+    let gone = 0u64
+    for p in w.patches {
+        if p.what == .Tree { gone += realm.rules.Wild.Tree.holds() * realm.rules.PART - p.left }
+    }
+    let felled = counted(w, .Tree, .Spent)
+    assert felled == 3u64
+    // A tree is down within the second it is used up.
+    assert came >= gone && came - gone <= felled * 72u64
+}
+
+test "stumps grow back where trees still stand, and turn to meadow where none do" {
+    let l = grown_land()
+    let w = at_work(l, .Wood, 6u64)
+    w.advance(l, 8u64 * realm.rules.HOUR)
+    assert w.order(l, 0u64, .Work(.Wood, 0u64)) is .None
+    let stumps = counted(w, .Tree, .Spent)
+    assert stumps >= 3u64
+    w.advance(l, 3u64 * realm.rules.DAY)
+    assert counted(w, .Tree, .Spent) == 0u64 && counted(w, .Tree, .Young) > 0u64
+    // A tree that stood alone leaves grass.
+    let alone = realm.rules.NOWHERE
+    for it in l.items {
+        if it.what != .Tree || it.tx < 2u64 || it.ty < 2u64 { continue }
+        let near = 0u64
+        for other in l.items {
+            if other.what == .Tree && realm.rules.steps_apart(it.tx, it.ty, other.tx, other.ty) <= 3u64 { near += 1u64 }
+        }
+        let tile = it.ty * l.size + it.tx
+        if near == 1u64 && w.patch_at(tile) is .None { alone = tile; break }
+    }
+    assert alone != realm.rules.NOWHERE
+    let bare = realm.rules.new_world(l)
+    for i in 0..bare.towns.len() { bare.towns[i].bot = false }
+    bare.patches.push(realm.rules.Patch { tile: alone, what: .Tree, stage: .Spent })
+    bare.advance(l, 3u64 * realm.rules.DAY)
+    assert bare.patch_at(alone) is .Some(p) && p.stage == .Bare
+}
+
+test "with nothing left in reach a town scrapes by, and is never stuck" {
+    let l = grown_land()
+    let w = realm.rules.new_world(l)
+    for i in 0..w.towns.len() { w.towns[i].bot = false }
+    // Every tree a villager of town 0 could walk to is gone.
+    let tiles: Vec<u64> = []
+    for it in l.items {
+        if it.what == .Tree && realm.rules.steps_apart(it.tx, it.ty, w.towns[0u64].tx, w.towns[0u64].ty) <= realm.rules.RANGE * 2u64 {
+            tiles.push(it.ty * l.size + it.tx)
+        }
+    }
+    tiles.sort_by({ a, b => if a < b { std.Ordering.Less } else { std.Ordering.Greater } })
+    for tile in tiles { w.patches.push(realm.rules.Patch { tile, what: .Tree, stage: .Pit }) }
+    w.towns[0u64].stock[realm.rules.Res.Wood.index()] = 0u64
+    assert w.order(l, 0u64, .Work(.Wood, 6u64)) is .None
+    assert w.towns[0u64].digs[0u64].tile == realm.rules.NOWHERE && w.towns[0u64].pace(.Wood) == realm.rules.SCRAPE
+    // Slower, but in a day there is a farm's and a house's worth.
+    w.advance(l, realm.rules.DAY)
+    assert w.towns[0u64].has(.Wood, w.now) >= 110u64
+}
+
+test "veins run low and new ones are found farther out" {
+    let l = grown_land()
+    let w = at_work(l, .Gold, 6u64)
+    w.advance(l, 12u64 * realm.rules.DAY)
+    assert counted(w, .Gold, .Pit) >= 8u64
+    let fresh = 0u64
+    for p in w.patches {
+        if p.what == .Gold && p.stage == .Stands && l.item_at(p.tile % l.size, p.tile / l.size) is .None { fresh += 1u64 }
+    }
+    assert fresh > 0u64
+    assert w.towns[0u64].digs[3u64].tile != realm.rules.NOWHERE
+}
+
+test "bushes fill again, and herds wander" {
+    let l = grown_land()
+    let w = at_work(l, .Food, 6u64)
+    let first = w.towns[0u64].digs[1u64].tile
+    let .Some(was) = w.thing(l, first % l.size, first / l.size) else { assert false; return }
+    assert was.what == .Berries
+    w.advance(l, 10u64 * realm.rules.HOUR)
+    assert w.patch_at(first) is .Some(p) && p.stage == .Spent
+    assert w.order(l, 0u64, .Work(.Food, 0u64)) is .None
+    w.advance(l, 3u64 * realm.rules.DAY)
+    assert w.patch_at(first) is .None
+    assert counted(w, .Game, .Stands) > 0u64
+}
+
+/// A season of the computer neighbours. Prints what they hold and have left, day by day.
+test "over a season no two towns share a dig, and nobody runs dry" {
+    let l = grown_land()
+    let w = realm.rules.new_world(l)
+    for day in 1..=10u64 {
+        w.advance(l, day * realm.rules.DAY)
+        let (wood, food, stone, gold, people) = (0u64, 0u64, 0u64, 0u64, 0u64)
+        // How many towns scrape for each resource.
+        let scraping = [0u64, 0u64, 0u64, 0u64]
+        let digs: Vec<u64> = []
+        for t in w.towns {
+            wood += t.has(.Wood, w.now)
+            food += t.has(.Food, w.now)
+            stone += t.has(.Stone, w.now)
+            gold += t.has(.Gold, w.now)
+            people += t.people()
+            for r in realm.rules.resources() { if t.pace(r) == realm.rules.SCRAPE { scraping[r.index()] += 1u64 } }
+            for d in t.digs {
+                if d.tile == realm.rules.NOWHERE { continue }
+                for other in digs { assert other != d.tile }
+                digs.push(d.tile)
+            }
+        }
+        for i in 1..w.patches.len() { assert w.patches[i - 1u64].tile < w.patches[i].tile }
+        let felled = counted(w, .Tree, .Spent) + counted(w, .Tree, .Bare) + counted(w, .Tree, .Young)
+        let _ = dbg("balance $day ${wood / 10u64} ${food / 10u64} ${stone / 10u64} ${gold / 10u64} ${people / 10u64} ${scraping[0u64]} ${scraping[1u64]} ${scraping[2u64]} ${scraping[3u64]} $felled ${w.patches.len()}")
+        // Wild food runs short, and fields are what answers it. A town or two may cut down all it can reach.
+        assert scraping[0u64] < 3u64 && scraping[2u64] + scraping[3u64] < 3u64
+    }
+}

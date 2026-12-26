@@ -1,0 +1,479 @@
+/// The screen: the map, and over it the stores, what is under way, and the sheets to build and to put people to work.
+namespace realm
+
+fn look() -> vein.Theme { vein.Theme {} }
+
+fn kind_name(k: rules.Kind) -> str {
+    match k {
+        .Hall => "Town hall", .House => "House", .Farm => "Farm", .LumberCamp => "Lumber camp", .Quarry => "Quarry"
+        .Storehouse => "Storehouse", .Barracks => "Barracks", .Stable => "Stable"
+    }
+}
+
+/// What a building is for.
+fn kind_use(k: rules.Kind) -> str {
+    match k {
+        .Hall => "Villagers come from here."
+        .House => "Room for five more."
+        .Farm => "Food for five villagers, twice what they find wild."
+        .LumberCamp => "A quarter more wood."
+        .Quarry => "A quarter more stone and gold."
+        .Storehouse => "Keeps stores safe."
+        .Barracks => "Trains spearmen and archers."
+        .Stable => "Trains riders."
+    }
+}
+
+// Stone, gold and goods have no drawing on Android under iPhone's names, so Android's are said.
+fn stone_symbol() -> str { vein.Icon { apple: "mountain.2.fill", android: "landscape.fill" }.name() }
+fn gold_symbol() -> str { vein.Icon { apple: "circle.hexagongrid.fill", android: "paid.fill" }.name() }
+fn goods_symbol() -> str { vein.Icon { apple: "shippingbox.fill", android: "inventory_2.fill" }.name() }
+
+fn kind_symbol(k: rules.Kind) -> str {
+    match k {
+        .Hall => "building.columns.fill", .House => "house.fill", .Farm => "leaf.fill", .LumberCamp => "tree.fill"
+        .Quarry => stone_symbol(), .Storehouse => goods_symbol(), .Barracks => "shield.fill", .Stable => "hare.fill"
+    }
+}
+
+fn unit_name(u: rules.Unit) -> str {
+    match u { .Villager => "Villager", .Scout => "Scout", .Spearman => "Spearman", .Archer => "Archer", .Rider => "Rider", .Cart => "Cart" }
+}
+
+fn res_name(r: rules.Res) -> str { match r { .Wood => "wood", .Food => "food", .Stone => "stone", .Gold => "gold" } }
+
+fn res_symbol(r: rules.Res) -> str {
+    match r { .Wood => "tree.fill", .Food => "leaf.fill", .Stone => stone_symbol(), .Gold => gold_symbol() }
+}
+
+fn job_words(j: Job) -> str {
+    match j {
+        .Resting => "Nothing to do."
+        .Gathering(r) => match r { .Wood => "Cutting wood.", .Food => "Getting food.", .Stone => "Breaking stone.", .Gold => "Digging gold." }
+    }
+}
+
+/// A wait in real time, roughly.
+fn wait_words(secs: u64) -> str {
+    if secs < 60u64 { return "${std.num.max<u64>(secs, 1u64)} s" }
+    if secs < rules.HOUR { return "${secs / 60u64} min" }
+    let minutes = (secs % rules.HOUR) / 60u64
+    if minutes == 0u64 { "${secs / rules.HOUR} h" } else { "${secs / rules.HOUR} h $minutes min" }
+}
+
+priv fn cost_words(p: rules.Price) -> str {
+    let out = ""
+    for r in rules.resources() {
+        if p.of(r) == 0u64 { continue }
+        let one = "${p.of(r)} ${res_name(r)}"
+        out = if out == "" { one } else { "$out, $one" }
+    }
+    out
+}
+
+fn why_not(no: rules.Refused) -> str {
+    match no {
+        .Short(r) => "Not enough ${res_name(r)}"
+        .NoRoom => "No room: build a house"
+        .NoPlot => "No open ground for it"
+        .NoSlots => "The town is full"
+        .BuildersBusy => "The builders have their hands full"
+        .Needs(k) => if k == .Stable { "Needs a stable" } else { "Needs a barracks" }
+        .NoHands => "Nobody is free"
+        .Top => "As high as it goes"
+        .Gone => "It is built already"
+        .NoRoad => "No way there"
+        .Nobody => "Choose who goes"
+        .NoCart => "Not enough carts"
+        .Again => "Already ordered"
+        .Over => "The season is over"
+        .TooMuch => "Too much"
+    }
+}
+
+/// A rate by the hour of the world, said by the hour or the minute of the one who plays.
+priv fn rate_words(per_hour: i64, speed: u64) -> str {
+    let (n, unit) = if speed == 1u64 { (per_hour, "h") } else { (per_hour * speed.to_i64() / 60i64, "min") }
+    if n > 0i64 { "+$n/$unit" } else if n < 0i64 { "$n/$unit" } else { "none" }
+}
+
+priv fn App.what_building(s: App, t: u64, k: u64) -> Picked {
+    let town = s.kept.world.towns[t]
+    let b = town.buildings[k]
+    let whose = if t == 0u64 { "Your town" } else { town.name.clone() }
+    if b.ready > 0u64 {
+        let left = wait_words(b.ready.saturating_sub(s.kept.world.now) / s.kept.speed)
+        return Picked { title: "${kind_name(b.kind)}, being built", detail: "$whose. Ready in $left." }
+    }
+    let offer: Offer = if t != 0u64 { .Send(.Town(t)) }
+        else if b.kind == .Hall { .Villager }
+        else if b.kind == .Barracks || b.kind == .Stable { .People }
+        else { .Nothing }
+    Picked { title: kind_name(b.kind), detail: "$whose. ${kind_use(b.kind)}", offer }
+}
+
+priv fn thing_name(p: rules.Patch) -> str {
+    if p.stage == .Spent { return match p.what { .Tree => "Stump", .Game => "Bones", .Fish => "Fished out", .Berries => "Picked bushes", _ => "Worked out" } }
+    if p.stage == .Young { return "Sapling" }
+    if p.stage == .Pit { return "Old pit" }
+    match p.what { .Tree => "Tree", .Gold => "Gold", .Stone => "Stone", .Berries => "Berries", .Game => "Deer", .Fish => "Fish" }
+}
+
+/// What is left in a thing, or what will become of it.
+priv fn thing_words(w: rules.World, p: rules.Patch) -> str {
+    if p.stage == .Young { return "It will be a tree in a day or two." }
+    if p.stage == .Pit { return "Nothing is left here." }
+    if p.stage == .Spent { return if p.what == .Gold || p.what == .Stone { "Nothing is left. Another will be found farther out." } else { "It grows back in time." } }
+    let left = p.left
+    for t in w.towns {
+        for d in t.digs { if d.tile == p.tile { left = d.left } }
+    }
+    "${left / rules.PART} ${res_name(p.what.res())} left."
+}
+
+/// What a tap on the map says.
+pub fn App.what(s: App, tap: ui.Tap) -> Option<Picked> {
+    if s.watching is .Some(_) { return .None }
+    if tap.walk is .Some(w) {
+        if w / 3u64 >= s.map.walkers.len() { return .None }
+        match s.map.walkers[w / 3u64] {
+            .Villager(p) => {
+                let whose = if p.town == 0u64 { "Your town" } else { s.kept.world.towns[p.town].name.clone() }
+                return .Some(Picked { title: "Villager", detail: "$whose. ${job_words(p.job)}" })
+            }
+            .Party(id, _) => return s.what_party(id)
+            .Other => return .None
+        }
+    }
+    if tap.sprite is .Some(i) && i >= s.map.ground && i - s.map.ground < s.map.stands.len() {
+        match s.map.stands[i - s.map.ground] {
+            .Wild(tile) => {
+                if s.kept.world.thing(s.land, tile % s.land.size, tile / s.land.size) is .Some(thing) {
+                    let res = thing.what.res()
+                    return .Some(Picked { title: thing_name(thing), detail: thing_words(s.kept.world, thing), offer: .Hands(res) })
+                }
+            }
+            .Building(t, k) => return .Some(s.what_building(t, k))
+            .Soldier(t) => {
+                let whose = if t == 0u64 { "Your town" } else { s.kept.world.towns[t].name.clone() }
+                let n = s.kept.world.towns[t].garrison()
+                return .Some(Picked { title: "On guard", detail: "$whose: ${many_words(n)}.", offer: if t == 0u64 { .Nothing } else { .Send(.Town(t)) } })
+            }
+            .Shrine(k) => return .Some(Picked { title: rules.shrine_name(k), detail: "${s.holding_words(k)}. Whoever holds it gets ${rules.HONOUR} renown an hour.", offer: .Send(.Shrine(k)) })
+            .Wall(t) => {
+                let town = s.kept.world.towns[t]
+                let whose = if t == 0u64 { "Your town" } else { town.name.clone() }
+                return .Some(Picked { title: wall_name(town.wall), detail: "$whose. It withstands ${town.wall_left(s.kept.world.now)} of ${rules.wall_health(town.wall)}.", offer: if t == 0u64 { .Nothing } else { .Send(.Town(t)) } })
+            }
+            .Air => {}
+        }
+    }
+    let .Some((tx, ty)) = s.map.frame.tile(tap.x, tap.y) else { return .None }
+    if !s.all && s.land.seen(tx, ty) == 0u64 && !s.kept.world.watches(0u64, tx, ty) { return .Some(Picked { title: "Unknown", detail: "Nobody of yours has been here." }) }
+    let (px, py) = rules.Kind.House.around(tx, ty)
+    if s.kept.world.plot(s.land, 0u64, .House, px, py) { return .Some(Picked { title: "Open ground", detail: "Near enough the hall to build on.", offer: .BuildHere(tx, ty) }) }
+    let title = match s.land.at(tx, ty) { .Water => "Water", .Ford => "Ford", .Sand => "Shore", .Wood => "Forest", .Hills => "Hills", .Grass => "Grass", .Dry => "Dry land", .Rock => "Mountain" }
+    .Some(Picked { title, detail: "Tile $tx, $ty." })
+}
+
+priv fn App.what_party(s: App, id: u64) -> Option<Picked> {
+    for p in s.kept.world.parties {
+        if p.id != id { continue }
+        let left = wait_words(p.arrives.saturating_sub(s.kept.world.now) / s.kept.speed)
+        let who = if p.carts > 0u64 { if p.carts == 1u64 { "A cart" } else { "${p.carts} carts" } } else { many_words(p.troops) }
+        return .Some(Picked { title: s.party_words(p), detail: "$who. There in $left." })
+    }
+    .None
+}
+
+priv fn App.town_name(s: App, t: u64) -> str { s.kept.world.towns[t].name.clone() }
+
+/// Whether a place is yours: your town, or a shrine you hold.
+priv fn App.yours(s: App, at: rules.Place) -> bool {
+    match at { .Town(t) => t == 0u64, .Shrine(k) => s.kept.world.shrines[k].holder is .Some(h) && h == 0u64 }
+}
+
+/// Where a party is bound, from your side.
+priv fn App.party_words(s: App, p: rules.Party) -> str {
+    let place = s.place_name(p.other)
+    if p.town != 0u64 {
+        let them = s.town_name(p.town)
+        return if p.purpose == .Home { "$them going home" }
+            else if !s.yours(p.other) { "$them on the road" }
+            else if p.purpose == .Trade { "Carts from $them" }
+            else if p.other == .Town(0u64) { "$them is coming" }
+            else { "$them is coming for $place" }
+    }
+    match p.purpose {
+        .Raid => "Marching on $place"
+        .Trade => "Carts to $place"
+        .Home => "Coming home from $place"
+    }
+}
+
+/// The stores across the top: how much of each, and how fast it grows.
+priv fn App.strip(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let town = s.kept.world.towns[0u64]
+    vein.card(mut v, e, "stores", vein.CardSpec {}) { mut v =>
+        v.row("cells", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            for r in rules.resources() {
+                let per_hour = town.rate(r) * rules.HOUR.to_i64() / rules.PART.to_i64()
+                cell(mut v, e, res_name(r), res_symbol(r), "${town.has(r, s.kept.world.now)}", rate_words(per_hour, s.kept.speed))
+            }
+            // Soldiers take room too: when nobody is free it says how many of them there are.
+            let under = if town.idle() == 0u64 && town.soldiers() > 0u64 { "${town.soldiers()} armed" } else { "${town.idle()} free" }
+            cell(mut v, e, "people", "person.2.fill", "${town.people()}/${town.room()}", under)
+        }
+        vein.text(mut v, e, "season", s.season_words(), .Caption, .Secondary)
+    }
+}
+
+priv fn cell(mut v: ui.View<Msg>, e: vein.Env, key: str, symbol: str, figure: str, under: str) {
+    v.col(key, ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+        v.row("top", ui.Box { w: .Fill, align: .Center, gap: 4.0 }) { mut v =>
+            vein.image(mut v, e, "symbol", symbol, 12.0, .Secondary)
+            vein.text(mut v, e, "figure", figure, .Headline, .Primary)
+        }
+        vein.text(mut v, e, "under", under, .Caption, .Secondary)
+    }
+}
+
+/// One thing being made: what, and the second of the world it is done.
+priv struct Making { name: str, done: u64 }
+
+/// What is under way in your town, soonest first.
+priv fn App.making(s: App) -> Vec<Making> {
+    let town = s.kept.world.towns[0u64]
+    let all: Vec<Making> = []
+    for b in town.buildings { if b.ready > 0u64 { all.push(Making { name: kind_name(b.kind), done: b.ready }) } }
+    if town.raising > 0u64 { all.push(Making { name: "A higher hall", done: town.raising }) }
+    for q in town.queue { all.push(Making { name: unit_name(q.unit), done: q.done }) }
+    if town.walling > 0u64 { all.push(Making { name: wall_name(town.wall + 1u64), done: town.walling }) }
+    // Yours on the road, and whoever is bound for you.
+    for p in s.kept.world.parties {
+        if p.town == 0u64 || s.yours(p.other) && p.purpose != .Home { all.push(Making { name: s.party_words(p), done: p.arrives }) }
+    }
+    all.sort_by({ a, b => if a.done < b.done { std.Ordering.Less } else { std.Ordering.Greater } })
+    all
+}
+
+priv fn App.under_way(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let all = s.making()
+    if all.len() == 0u64 { return }
+    v.row("under", ui.Box { w: .Fill }) { mut v =>
+        vein.card(mut v, e, "making", vein.CardSpec {}) { mut v =>
+            for i in 0..std.num.min<u64>(all.len(), 3u64) {
+                v.row("made$i", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { mut v =>
+                    vein.text(mut v, e, "name", all[i].name.clone(), .Subheadline, .Primary)
+                    v.spacer("gap", .Fill, .Fixed(1.0))
+                    vein.ticking(mut v, e, "left", .Down(s.moment(all[i].done)), .Subheadline, .Secondary)
+                }
+            }
+            if all.len() > 3u64 { vein.text(mut v, e, "more", "and ${all.len() - 3u64} more", .Caption, .Secondary) }
+        }
+    }
+}
+
+priv fn App.picked_card(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Picked) {
+    vein.card(mut v, e, "picked", vein.CardSpec { title: p.title.clone(), detail: p.detail.clone() }) { mut v =>
+        vein.buttons(mut v, e, "do") { mut v =>
+            vein.button(mut v, e, "close", "Close", .Close, vein.ButtonSpec { style: .Bordered, fill: true })
+            let go = vein.ButtonSpec { style: .Prominent, fill: true }
+            match p.offer {
+                .Nothing => {}
+                .BuildHere(tx, ty) => vein.button(mut v, e, "here", "Build here", .BuildOn(tx, ty), go)
+                .Villager => vein.button(mut v, e, "train", "Train a villager", .Train(.Villager), go)
+                .People => vein.button(mut v, e, "people", "Train", .Open(.People), go)
+                .Send(at) => vein.button(mut v, e, "visit", if at is .Shrine(_) { "Send soldiers" } else { "Attack or trade" }, .Visit(at), go)
+                .Hands(r) => {
+                    let town = s.kept.world.towns[0u64]
+                    if town.idle() > 0u64 { vein.button(mut v, e, "hands", "Send one", .Work(r, town.work[r.index()].to_i64() + 1i64), go) }
+                }
+            }
+        }
+    }
+}
+
+/// Where a `kind` asked for now would go: about the tile chosen, or else the nearest open ground.
+fn App.spot_for(s: App, kind: rules.Kind) -> (u64, u64) {
+    if s.plot is .Some((tx, ty)) { return kind.around(tx, ty) }
+    s.kept.world.free_plot(s.land, 0u64, kind) ?? (0u64, 0u64)
+}
+
+priv fn App.build_sheet(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let bar = vein.SheetBar { title: "Build", subtitle: if s.plot is .Some(_) { "On the tile you chose" } else { "" }, detent: .Both }
+    vein.sheet(mut v, e, "build", s.panel == .Build, bar, { t => .Sheet(t) }) { mut v =>
+        let w = s.kept.world
+        vein.section(mut v, e, "kinds", "", "") { mut v =>
+            for kind in [rules.Kind.House, .Farm, .LumberCamp, .Quarry, .Storehouse, .Barracks, .Stable] {
+                let price = rules.building_price(kind, 1u64)
+                // Looked for only while the sheet is up.
+                let (bx, by) = if s.panel == .Build { s.spot_for(kind) } else { (0u64, 0u64) }
+                let no = w.refusal(s.land, 0u64, .Build(kind, bx, by))
+                vein.row(mut v, e, kind_name(kind), vein.Row {
+                    title: kind_name(kind)
+                    caption: if no is .Some(why) { why_not(why) } else { kind_use(kind) }
+                    detail: [.Words("${cost_words(price)} · ${wait_words(price.secs / s.kept.speed)}")]
+                    picture: .Symbol(kind_symbol(kind))
+                    // With no room near the hall the board still opens: room may be found by looking.
+                    tap: if no is .None || no is .Some(.NoPlot) { .Some(.Board(.Take(kind))) } else { .None }
+                })
+            }
+            let town = w.towns[0u64]
+            if town.wall < rules.TOP_WALL {
+                let price = rules.wall_price(town.wall + 1u64)
+                let no = w.refusal(s.land, 0u64, .Wall)
+                vein.row(mut v, e, "wall", vein.Row {
+                    title: if town.wall == 0u64 { "A palisade" } else { "A stone wall" }
+                    caption: if town.walling > 0u64 { "Being built" } else if no is .Some(why) { why_not(why) } else { "Keeps raiders out until they break it." }
+                    detail: [.Words("${cost_words(price)} · ${wait_words(price.secs / s.kept.speed)}")]
+                    picture: .Symbol("shield.fill")
+                    tap: if no is .None { .Some(.Wall) } else { .None }
+                })
+            }
+            if town.level < rules.TOP_LEVEL {
+                let price = rules.building_price(.Hall, town.level)
+                let no = w.refusal(s.land, 0u64, .Upgrade)
+                vein.row(mut v, e, "higher", vein.Row {
+                    title: "A higher hall"
+                    caption: if town.raising > 0u64 { "Being raised" } else if no is .Some(why) { why_not(why) } else { "Room for ten more people and eight more buildings." }
+                    detail: [.Words("${cost_words(price)} · ${wait_words(price.secs / s.kept.speed)}")]
+                    picture: .Symbol(kind_symbol(.Hall))
+                    tap: if no is .None { .Some(.Upgrade) } else { .None }
+                })
+            }
+        }
+    }
+}
+
+priv fn App.people_sheet(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let town = s.kept.world.towns[0u64]
+    let bar = vein.SheetBar { title: "People", subtitle: "${town.people()} of ${town.room()}, ${town.soldiers()} soldiers", detent: .Both }
+    vein.sheet(mut v, e, "people", s.panel == .People, bar, { t => .Sheet(t) }) { mut v =>
+        let town = s.kept.world.towns[0u64]
+        vein.section(mut v, e, "work", "At work", "${town.idle()} of ${town.villagers} villagers are free.") { mut v =>
+            for r in rules.resources() {
+                let n = town.work[r.index()]
+                let title = match r { .Wood => "Wood", .Food => "Food", .Stone => "Stone", .Gold => "Gold" }
+                vein.stepper(mut v, e, res_name(r), "$title: $n", n.to_i64(), { hands => .Work(r, hands) }, vein.StepSpec { min: 0i64, max: (n + town.idle()).to_i64(), name: title })
+            }
+        }
+        vein.section(mut v, e, "train", "Train", "") { mut v =>
+            for unit in rules.units() {
+                let price = rules.unit_price(unit)
+                let no = s.kept.world.refusal(s.land, 0u64, .Train(unit))
+                vein.row(mut v, e, unit_name(unit), vein.Row {
+                    title: unit_name(unit)
+                    caption: if no is .Some(why) { why_not(why) } else { "${cost_words(price)} · ${wait_words(price.secs / s.kept.speed)}" }
+                    value: if unit == .Villager { "${town.villagers}" } else { "${town.army[unit.index()]}" }
+                    tap: if no is .None { .Some(.Train(unit)) } else { .None }
+                })
+            }
+        }
+    }
+}
+
+priv fn App.realm_sheet(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    vein.sheet(mut v, e, "realm", s.panel == .Realm, vein.SheetBar { title: "Realm", detent: .Both }, { t => .Sheet(t) }) { mut v =>
+        s.neighbours(mut v, e)
+        s.season_part(mut v, e)
+        vein.section(mut v, e, "time", "How fast time goes", "A preview: a realm with friends would go at the pace of life.") { mut v =>
+            for speed in SPEEDS {
+                let title = if speed == 1u64 { "As in life" } else if speed == 60u64 { "An hour to a minute" } else { "Ten hours to a minute" }
+                vein.row(mut v, e, "speed$speed", vein.Row { title, value: if s.kept.speed == speed { "✓" } else { "" }, tap: .Some(.Speed(speed)) })
+            }
+        }
+        vein.section(mut v, e, "preview", "", "") { mut v =>
+            vein.toggle(mut v, e, "whole", "Show the whole land", s.all, { on => .Whole(on) })
+            vein.button(mut v, e, "over", "Start over", .Over, vein.ButtonSpec { role: .Destructive })
+        }
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    // The controls darken with the sky: white cards glare over a town at night.
+    let system = s.system
+    if lamps(minute(s.kept.world)) > 0.5 { system.look.dark = true }
+    let e = system.env(look())
+    // Once, so that the clock is wound.
+    if !s.ticking && s.system.now > 0.0 { v.answer(.Start) }
+    // A fight is shown by day: by night one side cannot be told from the other, or from the ground.
+    let light = daylight(if s.watching is .Some(_) { NOON } else { minute(s.kept.world) })
+    v.stack("root", ui.Box.fill()) { mut v =>
+        // What has not been seen is mist; past the edge of the whole land is the sea.
+        let ground = if s.all { ui.Color { r: 0.267, g: 0.463, b: 0.624, a: 1.0 } } else { ui.Color { r: 0.41, g: 0.47, b: 0.55, a: 1.0 } }
+        let mist = v.style(ui.Style { bg: .Some(ui.Color { r: ground.r * light.r, g: ground.g * light.g, b: ground.b * light.b, a: 1.0 }) })
+        v.stack("map", ui.Box { w: .Fill, h: .Fill, style: mist }) { mut v =>
+            // It opens on home. The whole land has a camera of its own: it is measured from elsewhere.
+            // A fight that is watched has its own too, sent after the march and in to the gate.
+            let seed = s.kept.world.seed
+            let key = if s.watching is .Some(watch) { "replay${watch.report}" } else if s.all { "whole$seed" } else { "known$seed" }
+            v.stack(key, ui.Box.fill()) { mut v =>
+                let town = s.kept.world.towns[0u64]
+                let home: Option<(f32, f32)> = if s.watching is .Some(_) { .None } else { .Some(s.map.frame.place(town.tx.to_f32(), town.ty.to_f32())) }
+                // The whole land is a diamond: the eye keeps to it.
+                let camera = v.zoom_by_fingers(2.5, false, 0.55, s.map.frame.wide, s.map.frame.high, home, if s.all { .Diamond } else { .Box })
+                if s.watching is .Some(watch) {
+                    if sight(s.kept.world, watch, s.map.frame) is .Some(at) { aim(mut v, camera, s.map.frame, at) }
+                } else if s.look is .Some((tx, ty)) {
+                    let (px, py) = s.map.frame.place(tx.to_f32(), ty.to_f32())
+                    aim(mut v, camera, s.map.frame, Sight { x: px, y: py, wide: 1.0, high: 1.0, most: 1.5 })
+                }
+                let tapped = if s.placing is .None && !s.settling { v.sprites("world", ui.Box.fill(), sheet(), s.map.world, camera, light) }
+                    else { v.sprites("world", ui.Box.fill(), sheet(), s.stepped_back(), camera, light) }
+                if tapped is .Some(t) { v.answer(.Tapped(t)) }
+                s.board(mut v, camera, light, e.look.calm)
+            }
+        }
+        let safe = e.look.safe
+        v.col("over", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: safe.left + 10.0, top: safe.top + 6.0, right: safe.right + 10.0, bottom: safe.bottom + 8.0 } }) { mut v =>
+            // As wide as a phone at most, so that on a desktop the controls stay together.
+            v.col("column", ui.Box { w: .Fill, max_w: 480.0, h: .Fill, gap: 8.0 }) { mut v =>
+                if s.watching is .Some(watch) {
+                    v.spacer("rest", .Fill, .Fill)
+                    s.watch_card(mut v, e, watch)
+                } else {
+                    s.strip(mut v, e)
+                    // While something is placed the land is what matters.
+                    if s.placing is .None { s.under_way(mut v, e) }
+                    v.spacer("rest", .Fill, .Fill)
+                    if s.placing is .Some(p) { s.placing_card(mut v, e, p) }
+                    else {
+                        if s.kept.world.over() && !s.shut { s.season_card(mut v, e) }
+                        else if s.picked is .Some(p) { s.picked_card(mut v, e, p) }
+                        else if s.stamped.len() > 0u64 { s.stamped_card(mut v, e) }
+                        else if s.has_news() { s.away_card(mut v, e) }
+                        else if s.unread() is .Some(id) { s.news_card(mut v, e, id) }
+                        v.row("bar", ui.Box { w: .Fill, justify: .Center, gap: 10.0 }) { mut v =>
+                            let spec = vein.ButtonSpec { style: .Floating, size: .Large }
+                            vein.button(mut v, e, "build", "Build", .Open(.Build), spec, "hammer.fill")
+                            vein.button(mut v, e, "folk", "People", .Open(.People), spec, "person.2.fill")
+                            vein.button(mut v, e, "realm", "Realm", .Open(.Realm), spec, "gearshape.fill")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    s.build_sheet(mut v, e)
+    s.people_sheet(mut v, e)
+    s.realm_sheet(mut v, e)
+    s.town_sheet(mut v, e)
+}
+
+/// Sends the camera to show the map's point `px`, `py` `scale` times as large, a little above the middle where the card
+/// is not in the way, and within the map's edges. A finger on it keeps it.
+priv fn aim<Msg>(mut v: ui.View<Msg>, camera: ui.Zoom, f: Frame, at: Sight) {
+    if camera.x.held || camera.y.held || camera.scale.held { return }
+    let (wide, high) = (v.width(), v.height())
+    // As close as it may, and no closer than shows it all between the cards over and under the map.
+    let scale = std.num.min<f32>(at.most, std.num.min<f32>((wide - 24.0) / at.wide, high * 0.55 / at.high))
+    let (px, py) = (at.x, at.y)
+    let far_x = std.num.max<f32>(scale * f.wide - wide, 0.0) / 2.0
+    let far_y = std.num.max<f32>(scale * f.high - high, 0.0) / 2.0
+    let x = std.num.max<f32>(0.0 - far_x, std.num.min<f32>((f.wide / 2.0 - px) * scale, far_x))
+    let y = std.num.max<f32>(0.0 - far_y, std.num.min<f32>((f.high / 2.0 - py) * scale - high * 0.08, far_y))
+    v.slide_to(camera.scale, scale, ui.motion.DRIFT)
+    v.slide_to(camera.x, x, ui.motion.DRIFT)
+    v.slide_to(camera.y, y, ui.motion.DRIFT)
+}

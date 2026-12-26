@@ -1,0 +1,154 @@
+/// Computer neighbours: simple habits, played by the same orders as a person gives, with the world's dice.
+namespace realm.rules
+
+/// The open plot nearest the hall for another `kind`, with a little chance in it.
+pub fn World.free_plot(w: World, land: Land, town: u64, kind: Kind) -> Option<(u64, u64)> {
+    let cx = w.towns[town].tx
+    let cy = w.towns[town].ty
+    let (wide, deep) = kind.cells()
+    let best: Option<(u64, u64)> = .None
+    let least = 0xFFFFFFFFu64
+    for dy in 0..=(RING * 2u64) {
+        for dx in 0..=(RING * 2u64) {
+            let tx = cx + dx - RING
+            let ty = cy + dy - RING
+            // From the middle of the hall to the middle of the plot, in half tiles.
+            let d = far_sq(tx * 2u64 + wide, ty * 2u64 + deep, cx * 2u64 + 2u64, cy * 2u64 + 2u64)
+            let score = d + mix(w.seed, tx * land.size + ty, town) % 37u64
+            if score >= least || !w.plot(land, town, kind, tx, ty) { continue }
+            least = score
+            best = .Some((tx, ty))
+        }
+    }
+    best
+}
+
+priv fn World.try_build(mut w: World, land: Land, town: u64, kind: Kind) -> bool {
+    // They do not line buildings up: what waits could have been better spent by then.
+    if w.busy(town) >= BUILDERS { return false }
+    let .Some((tx, ty)) = w.free_plot(land, town, kind) else { return false }
+    w.order(land, town, .Build(kind, tx, ty)) is .None
+}
+
+/// Sends idle villagers where the town has too few of them for what it wants: wood most, then food, stone and gold.
+priv fn World.share_hands(mut w: World, land: Land, town: u64) {
+    let wants: [u64; 4] = [7u64, 7u64, 3u64, 2u64]
+    let idle = w.towns[town].idle()
+    for _ in 0..idle {
+        let pick = 0u64
+        for r in 1..4u64 {
+            if (w.towns[town].work[r] * 100u64) / wants[r] < (w.towns[town].work[pick] * 100u64) / wants[pick] { pick = r }
+        }
+        let res = resources()[pick]
+        let _ = w.order(land, town, .Work(res, w.towns[town].work[pick] + 1u64))
+    }
+}
+
+priv fn Town.wants(t: Town, k: Kind) -> bool {
+    for b in t.buildings { if b.kind == k && b.ready > 0u64 { return false } }
+    match k {
+        .House => t.people() + 2u64 > t.room() && t.standing(.House) < 8u64
+        .Farm => t.work[Res.Food.index()] > 5u64 * t.standing(.Farm)
+        .LumberCamp => t.standing(.LumberCamp) == 0u64 && t.villagers >= 8u64
+        .Quarry => t.standing(.Quarry) == 0u64 && t.villagers >= 10u64
+        .Storehouse => t.standing(.Storehouse) == 0u64 && t.villagers >= 12u64
+        .Barracks => t.standing(.Barracks) == 0u64 && t.villagers >= 14u64
+        .Stable => t.standing(.Stable) == 0u64 && t.level >= 2u64
+        .Hall => false
+    }
+}
+
+fn World.think(mut w: World, land: Land, town: u64) {
+    w.share_hands(land, town)
+    for kind in [Kind.House, Kind.Farm, Kind.LumberCamp, Kind.Barracks, Kind.Quarry, Kind.Storehouse, Kind.Stable] {
+        if w.towns[town].wants(kind) && w.roll(4u64) != 0u64 && w.try_build(land, town, kind) { break }
+    }
+    if w.towns[town].villagers >= 16u64 && w.roll(6u64) == 0u64 { let _ = w.order(land, town, .Upgrade) }
+    let now = w.now
+    if w.towns[town].villagers + w.towns[town].queue.len() < 14u64 + 8u64 * w.towns[town].level && w.towns[town].has(.Food, now) >= 80u64 {
+        let _ = w.order(land, town, .Train(.Villager))
+    }
+    if w.towns[town].standing(.Barracks) > 0u64 && w.roll(10u64) == 0u64 { let _ = w.order(land, town, .Wall) }
+    w.trade_habit(land, town)
+    w.raid_habit(land, town)
+    w.shrine_habit(land, town)
+    let guard = w.towns[town].soldiers() + w.towns[town].marching
+    if guard < 6u64 + 4u64 * w.towns[town].level && w.towns[town].has(.Food, now) >= 160u64 && w.towns[town].rate(.Food) > 8i64 {
+        let unit: Unit = if w.roll(3u64) == 0u64 { .Archer } else { .Spearman }
+        let _ = w.order(land, town, .Train(unit))
+    }
+}
+
+/// How long the neighbours leave each other alone at the start.
+pub const PEACE: u64 = 2u64 * DAY
+
+/// Whether a town has anyone of its own on the road.
+priv fn World.out(w: World, town: u64) -> bool {
+    for p in w.parties { if p.town == town { return true } }
+    false
+}
+
+/// The other towns, the nearest first.
+priv fn World.neighbours(w: World, town: u64) -> Vec<u64> {
+    let all: Vec<(u64, u64)> = []
+    for i in 0..w.towns.len() {
+        if i != town { all.push((far_sq(w.towns[town].tx, w.towns[town].ty, w.towns[i].tx, w.towns[i].ty), i)) }
+    }
+    all.sort_by({ a, b => if a.0 < b.0 || a.0 == b.0 && a.1 < b.1 { std.Ordering.Less } else { std.Ordering.Greater } })
+    [p.1 for p in all]
+}
+
+/// Now and then, with soldiers enough, two in three go against the nearest town that looks weaker.
+priv fn World.raid_habit(mut w: World, land: Land, town: u64) {
+    let mine = w.towns[town].soldiers()
+    if w.now < PEACE || mine < 8u64 || w.out(town) || w.roll(24u64) != 0u64 { return }
+    for other in w.neighbours(town) {
+        if w.towns[other].soldiers() * 3u64 >= mine * 2u64 { continue }
+        let at = w.towns[town].garrison()
+        let send = Troops { spearmen: at.spearmen * 2u64 / 3u64, archers: at.archers * 2u64 / 3u64, riders: at.riders * 2u64 / 3u64 }
+        let _ = w.order(land, town, .March(.Town(other), send))
+        return
+    }
+}
+
+/// Soldiers enough and none of them out, half of them take the nearest shrine that is free, or, once the peace is over,
+/// one that is weakly held.
+priv fn World.shrine_habit(mut w: World, land: Land, town: u64) {
+    if w.out(town) || w.roll(12u64) != 0u64 { return }
+    let at = w.towns[town].garrison()
+    if at.total() < 6u64 { return }
+    let send = at.half()
+    let home = w.spot(.Town(town))
+    let near: Vec<(u64, u64)> = []
+    for k in 0..w.shrines.len() { near.push((far_sq(home.0, home.1, w.shrines[k].tx, w.shrines[k].ty), k)) }
+    near.sort_by({ a, b => if a.0 < b.0 || a.0 == b.0 && a.1 < b.1 { std.Ordering.Less } else { std.Ordering.Greater } })
+    for (_, k) in near {
+        let s = w.shrines[k]
+        if s.holder is .Some(h) && (h == town || w.now < PEACE || s.guard.total() * 3u64 >= send.total() * 2u64) { continue }
+        let _ = w.order(land, town, .March(.Shrine(k), send))
+        return
+    }
+}
+
+/// Short of one thing and long of another, it carts the one to a neighbour for the other.
+priv fn World.trade_habit(mut w: World, land: Land, town: u64) {
+    if w.out(town) || w.roll(8u64) != 0u64 { return }
+    let now = w.now
+    let (least, most) = (0u64, 0u64)
+    for r in 1..4u64 {
+        if w.towns[town].has(resources()[r], now) < w.towns[town].has(resources()[least], now) { least = r }
+        if w.towns[town].has(resources()[r], now) > w.towns[town].has(resources()[most], now) { most = r }
+    }
+    let (short, long) = (resources()[least], resources()[most])
+    if w.towns[town].has(short, now) >= 120u64 || w.towns[town].has(long, now) < 500u64 { return }
+    if w.towns[town].army[Unit.Cart.index()] == 0u64 {
+        let _ = w.order(land, town, .Train(.Cart))
+        return
+    }
+    let give = goods(long, 150u64)
+    // As much as the other will still call fair.
+    let asked = goods(short, give.worth() * 10u64 / 11u64 / goods(short, 1u64).worth())
+    let near = w.neighbours(town)
+    let other = near[w.roll(2u64)]
+    let _ = w.order(land, town, .Trade(other, give, asked))
+}

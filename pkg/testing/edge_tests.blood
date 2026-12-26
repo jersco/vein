@@ -1,0 +1,196 @@
+/// The edge over what scrolls under a bar or out of a box: there only while something is under it, at the real edge,
+/// and as the theme, a kind of bar or one place says.
+namespace testing.edge_tests
+
+priv enum Msg { Pick, Tab(u64), Leave }
+
+priv struct App {
+    system: vein.System = vein.System {}
+    theme: vein.Theme = vein.Theme {}
+    /// 0 a page with a strip of chips, 1 the same strip in a card, 2 a long page under tabs, 3 a cover with a title,
+    /// 4 a strip in a faintly filled box, 5 a strip narrower than the page, beside nothing that shows, 6 a strip that
+    /// is given no width, in a padded column.
+    page: u64 = 0u64
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(s.theme)
+        if s.page == 2 {
+            let tabs: Vec<vein.Tab> = [vein.Tab { words: "Home", symbol: "house" }, vein.Tab { words: "More", symbol: "gearshape" }]
+            vein.tab_view(mut v, e, "tabs", tabs, 0, { i => .Tab(i) }) { mut v => long(mut v, e.above_tabs()) }
+            return
+        }
+        if s.page == 3 {
+            v.stack("root", ui.Box { h: .Fill }) { mut v =>
+                vein.cover(mut v, e, "run", true, vein.SheetBar { title: "Intervals", cancel: "End" }, { _t => .Leave }) { mut v, move clear =>
+                    v.col("page", ui.Box { h: .Fill, pad: clear }) { mut v => vein.text(mut v, e, "what", "The whole window", .Body, .Primary) }
+                }
+            }
+            return
+        }
+        vein.screen(mut v, e, "page", vein.Bar { title: "Food" }) { mut v =>
+            if s.page == 0 { chips(mut v, e) }
+            else if s.page == 4 {
+                let faint = v.style(ui.Style { bg: .Some(ui.Color.clear().with_alpha(0.05)), radius: 9.0, corners: .Rounded, pad: ui.Insets.zero() })
+                v.col("faint", ui.Box { style: faint, pad: ui.Insets.all(12.0) }) { mut v => chips(mut v, e) }
+            } else if s.page == 5 {
+                v.col("narrow", ui.Box { w: .Fixed(240.0) }) { mut v => chips(mut v, e) }
+            } else if s.page == 6 {
+                v.col("inset", ui.Box { pad: ui.Insets.all(12.0) }) { mut v => blocks(mut v, e) }
+            } else {
+                // A card with room round what is in it.
+                vein.section(mut v, e, "card", "", "") { mut v => v.col("in", ui.Box { pad: ui.Insets { left: 12.0, top: 12.0, right: 12.0, bottom: 12.0 } }) { mut v => chips(mut v, e) } }
+            }
+            for i in 0..30u64 { vein.text(mut v, e, "t$i", "Line $i", .Body, .Primary) }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn chips(mut v: ui.View<Msg>, e: vein.Env) {
+    vein.scroll_row(mut v, e, "chips", 44.0, 8.0) { mut v =>
+        for i in 0..8u64 { vein.chip(mut v, e, "c$i", "Filter number $i", false, .Pick) }
+    }
+}
+
+priv fn blocks(mut v: ui.View<Msg>, e: vein.Env) {
+    vein.side_scroll(mut v, e, "blocks", 640.0, 44.0) { mut v =>
+        for i in 0..6u64 { v.col("b$i", ui.Box.fixed(100.0, 44.0)) { mut v => vein.text(mut v, e, "n", "Block $i", .Body, .Primary) } }
+    }
+}
+
+priv fn long(mut v: ui.View<Msg>, e: vein.Env) {
+    vein.screen(mut v, e, "page", vein.Bar { title: "Days" }) { mut v =>
+        for i in 0..60u64 { vein.text(mut v, e, "t$i", "Day $i", .Body, .Primary) }
+    }
+}
+
+/// The boxes that show of the fades: a ramp with nothing of its color at one end, and something of it to be seen.
+priv fn fades(p: testing.Phone<Msg>) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    for i in 0..p.w.slab.shown.style.len() {
+        let st = p.w.slab.shown.style[i]
+        if st.gradient is .Some(g) && (g.from.a < 0.01 || g.to.a < 0.01) && p.w.slab.shown.alpha[i] > 0.01 {
+            let r = p.w.slab.shown.presented[i]
+            if r.w > 0.0 && r.h > 0.0 { out.push(r) }
+        }
+    }
+    out
+}
+
+/// The fades further down than any bar's.
+priv fn in_page(p: testing.Phone<Msg>) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    for f in fades(p) { if f.y > 100.0 { out.push(f) } }
+    out
+}
+
+priv fn said(all: Vec<ui.Rect>) -> str {
+    let out = ""
+    for r in all { out = "$out [${r.x}, ${r.y}, ${r.w}x${r.h}]" }
+    out
+}
+
+priv fn shows(app: App) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone_of<Msg>(402, 874)
+    let on = App { system: p.system, theme: app.theme, page: app.page }
+    p.safe_area(59, 34)
+    p.show(mut on)
+    let _ = p.settle(mut on)
+    (p, on)
+}
+
+test "edge: the header's is there once the page is under it, and reaches past the bar" {
+    let (p, app) = shows(App {})
+    assert p.check(fades(p).len() == 0, "at the top nothing lies over the page: ${said(fades(p))}")
+    p.scroll(mut app, 200.0)
+    let _ = p.settle(mut app)
+    let under = fades(p)
+    assert p.check(under.len() == 1, "one fade under the bar: ${said(under)}")
+    // From low in the row of buttons, and past the bar's end.
+    let r = under[0]
+    assert p.check(std.f32.abs(r.y - 89.8) < 1.0 && r.y + r.h > 59.0 + 54.0 + 16.0 && r.w > 401.0, said(under))
+    p.scroll(mut app, -400.0)
+    let _ = p.settle(mut app)
+    assert p.check(fades(p).len() == 0, "and back at the top it is gone: ${said(fades(p))}")
+}
+
+test "edge: the tab bar's goes when the page's end is reached" {
+    let (p, app) = shows(App { page: 2 })
+    assert p.check(fades(p).len() == 1, "the page goes on under the bar: ${said(fades(p))}")
+    let r = fades(p)[0]
+    assert p.check(r.y + r.h > 800.0 && r.y < 874.0 - 34.0 - 56.0, said(fades(p)))
+    p.scroll(mut app, 100000.0)
+    let _ = p.settle(mut app)
+    let left = fades(p)
+    assert p.check(left.len() == 1 && left[0].y < 200.0, "only the header's: ${said(left)}")
+}
+
+test "edge: a strip of chips on a page runs to the screen's sides, with no fade inside it" {
+    let (p, app) = shows(App {})
+    let _ = p.swipe(mut app, "Filter number 1", .Left, 40.0)
+    let _ = p.settle(mut app)
+    assert p.check(p.rect("Filter number 0").x < 20.0, "it moved: ${p.rect("Filter number 0").x}")
+    for f in fades(p) { assert p.check(f.y > 200.0 || f.y + f.h < p.rect("Filter number 1").y, "a fade over the chips: ${said(fades(p))}") }
+}
+
+test "edge: a strip in a card fades at the card's inner edges, and nowhere inside them" {
+    let (p, app) = shows(App { page: 1 })
+    let first = fades(p)
+    assert p.check(first.len() == 1 && first[0].x > 200.0, "at its start only the end with more beyond it: ${said(first)}")
+    let _ = p.swipe(mut app, "Filter number 1", .Left, 40.0)
+    let _ = p.settle(mut app)
+    let both = fades(p)
+    assert p.check(both.len() == 2, "one at each side: ${said(both)}")
+    // The card stands at the page's margin, with a line of a point round it.
+    let e = app.system.env(app.theme)
+    let (from, to) = (e.theme.space.margin + e.theme.shape.outline, 402.0 - e.theme.space.margin - e.theme.shape.outline)
+    for f in both { assert p.check(std.f32.abs(f.x - from) < 1.5 || std.f32.abs(f.x + f.w - to) < 1.5, "from $from to $to: ${said(both)}") }
+}
+
+test "edge: a strip in a faintly filled box runs to its sides and fades there" {
+    let (p, app) = shows(App { page: 4 })
+    let at = in_page(p)
+    let margin = app.system.env(app.theme).theme.space.margin
+    assert p.check(at.len() == 1 && std.f32.abs(at[0].x + at[0].w - (402.0 - margin)) < 1.5, "at the box's right side: ${said(at)}")
+}
+
+test "edge: a strip cut short of the screen's sides fades where it is cut" {
+    let (p, app) = shows(App { page: 5 })
+    let at = in_page(p)
+    let margin = app.system.env(app.theme).theme.space.margin
+    assert p.check(at.len() == 1 && std.f32.abs(at[0].x + at[0].w - (margin + 240.0)) < 1.5, "at its own right side: ${said(at)}")
+}
+
+test "edge: a strip given no width scrolls to its end within the room there is" {
+    let (p, app) = shows(App { page: 6 })
+    let _ = p.swipe(mut app, "Block 1", .Left, 600.0)
+    let _ = p.settle(mut app)
+    let room = 402.0 - app.system.env(app.theme).theme.space.margin - 12.0
+    assert p.check(p.rect("Block 5").x + 100.0 < room + 1.5, "the last one reaches ${p.rect("Block 5").x + 100.0}, the place ends at $room")
+}
+
+test "edge: a theme, a kind of bar or one place says how, or that there is none" {
+    let off = shows(App { theme: vein.Theme { edge: vein.Edge { form: .Nothing } } })
+    off.0.scroll(mut off.1, 200.0)
+    let _ = off.0.settle(mut off.1)
+    assert off.0.check(fades(off.0).len() == 0, said(fades(off.0)))
+    let tabs_only = shows(App { page: 2, theme: vein.Theme {}.only(.TabBar, vein.Only { edge: .Some(vein.Edge { form: .Line }) }) })
+    tabs_only.0.scroll(mut tabs_only.1, 200.0)
+    let _ = tabs_only.0.settle(mut tabs_only.1)
+    let left = fades(tabs_only.0)
+    assert tabs_only.0.check(left.len() == 1 && left[0].y < 200.0, "the header still fades, the tab bar does not: ${said(left)}")
+    let long = shows(App { theme: vein.Theme { edge: vein.Edge { length: 120.0 } } })
+    long.0.scroll(mut long.1, 200.0)
+    let _ = long.0.settle(mut long.1)
+    assert long.0.check(fades(long.0).len() == 1 && std.f32.abs(fades(long.0)[0].h - 120.0) < 0.5, said(fades(long.0)))
+}
+
+test "edge: a cover's edge takes no room, so what is in it stands just under the bar" {
+    let (p, app) = shows(App { page: 3 })
+    p.wait(mut app, 1.0)
+    let at = p.rect("The whole window")
+    assert p.check(at.y > 100.0 && at.y < 160.0, "under the bar: ${at.y}")
+}

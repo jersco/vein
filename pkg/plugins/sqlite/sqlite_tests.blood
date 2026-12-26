@@ -1,0 +1,41 @@
+namespace sqlite.sqlite_tests
+
+test "rows are read with the kind of each value" {
+    let rows = sqlite.Rows { columns: ["id", "words"], rows: [[.Int(7), .Text("milk")], [.Null, .Num(0.5)]], changed: 0, last_id: 7 }
+    let .Some(.Rows(got)) = sqlite.heard(mut native.reply(sqlite.Event.Rows(rows))) else { assert false; return }
+    assert got.columns.len() == 2u64 && got.last_id == 7
+    assert got.rows[0][0].int() == 7 && got.rows[0][1].text() == "milk" && got.rows[1][0] is .Null && got.rows[1][1].num() == 0.5
+}
+
+fn refused(sql: str) -> bool {
+    let c = ui.Cmds.new<u64>()
+    sqlite.run(mut c, sql, [])
+    c.calls[0].name == "native.refuse"
+}
+
+test "text with a second statement is refused, not half run" {
+    assert refused("DELETE FROM a; DELETE FROM b") && refused("SELECT 1; -- then\n SELECT 2;")
+    assert !refused("DELETE FROM a;") && !refused("; SELECT 1;; /* done; */ -- ;")
+    assert !refused("SELECT 'it''s; fine', \"x;y\", [c;d], `e;f` FROM a")
+    // A trigger has statements in its body, which are part of it.
+    assert !refused("CREATE TRIGGER t AFTER INSERT ON a BEGIN UPDATE b SET x = CASE x WHEN 1 THEN 2 END; DELETE FROM b; END;")
+    assert refused("CREATE TEMP TRIGGER t AFTER INSERT ON a BEGIN SELECT 1; END; SELECT 2")
+}
+
+test "a batch goes whole or not at all, and each of its statements is one" {
+    let c = ui.Cmds.new<u64>()
+    sqlite.batch(mut c, [sqlite.Statement { sql: "CREATE TABLE a (x)" }, sqlite.Statement { sql: "INSERT INTO a VALUES (?);", values: [.Int(1)] }])
+    assert c.calls[0].name == "sqlite.batch"
+    for bad in ["DELETE FROM a; DELETE FROM a", "COMMIT", " -- done\n end transaction", "; rollback", "SAVEPOINT here"] {
+        let c = ui.Cmds.new<u64>()
+        sqlite.batch(mut c, [sqlite.Statement { sql: "DELETE FROM a" }, sqlite.Statement { sql: bad.clone() }])
+        assert c.calls[0].name == "native.refuse"
+    }
+}
+
+test "a column is found by its name, and what is not there is Null" {
+    let got = sqlite.Rows { columns: ["id", "words"], rows: [[.Int(1), .Text("milk")], [.Int(2), .Text("eggs")]], changed: 0, last_id: 2 }
+    let words = got.column("words")
+    assert words == 1u64 && got.get(1u64, words).text() == "eggs"
+    assert got.column("Words") == 2u64 && got.get(0u64, 2u64) is .Null && got.get(2u64, words) is .Null
+}

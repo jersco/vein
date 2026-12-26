@@ -1,0 +1,335 @@
+/// Secrets in text that was not made to be read by a program: a line of a log, an address, a header, a body that is no
+/// whole JSON. One rule. After a secret's name and `=` or `:` comes its value. A quoted value ends at its closing
+/// quote, one in a pair at `&` or `;`, any other with the line. An option and a tag name their value without either:
+/// `--password X`, `<password>X</password>`. When it cannot be told whether something is a secret, it is hidden. A line is read once, and what is looked at ahead of a word is bounded, so a long one takes no longer
+/// for each letter.
+namespace drive.wire
+
+/// Words a name is made of. Bytes of other alphabets count, so that no character is cut.
+fn in_word(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' || b == '-' || b == '.' || b >= 128u8 }
+
+fn word_end(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && in_word(s.byte(i)) { i += 1 }
+    i
+}
+
+fn spaces_end(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t' || s.byte(i) == '\r') { i += 1 }
+    i
+}
+
+/// Whether `%` and then these two stand at `at`, as an address writes a character.
+fn at_code(s: str, at: u64, first: u8, second: u8) -> bool {
+    at + 2 < s.len() && s.byte(at) == '%' && s.byte(at + 1) == first && (s.byte(at + 2) == second || s.byte(at + 2) == second + 32u8)
+}
+
+/// Whether the pair that goes on at `at` is over.
+fn pair_ends(s: str, at: u64) -> bool { s.byte(at) == '&' || s.byte(at) == ';' || at_code(s, at, '2', '6') }
+
+/// How far is looked ahead of a name: enough to tell a secret by, or to find the `=` after it.
+const AHEAD: u64 = 64u64
+
+/// Where the first word of a value that begins at `from` ends, `most` bytes on at the latest.
+fn bare_end(s: str, from: u64, most: u64) -> u64 {
+    let i = from
+    while i < s.len() {
+        // Not in the middle of a character.
+        if i >= from + most && (s.byte(i) & 0xC0u8) != 0x80u8 { break }
+        let b = s.byte(i)
+        if b == ' ' || b == ',' || b == ')' || b == ']' || b == '}' || b == '"' || b == '\'' || pair_ends(s, i) { break }
+        i += 1
+    }
+    i
+}
+
+/// Where the quoted text that begins at `from` ends, after its closing quote. `.None` when it was cut before that.
+fn closing_quote(s: str, from: u64) -> Option<u64> {
+    let quote = s.byte(from)
+    let i = from + 1
+    while i < s.len() {
+        if s.byte(i) == '\\' { i += 2; continue }
+        if s.byte(i) == quote { return .Some(i + 1) }
+        i += 1
+    }
+    .None
+}
+
+/// Where the value of the name that ends at `end` begins, and whether it is one of a pair, as after `=`.
+fn value_after(s: str, end: u64) -> Option<(u64, bool)> {
+    let i = end
+    // `password']: x`, `user[password]=x`, JSON with its quotes escaped, `\"password\":`, and as an address writes it:
+    // `%22password%22%3A`.
+    while i < s.len() && i < end + AHEAD {
+        if at_code(s, i, '2', '2') || at_code(s, i, '2', '7') || at_code(s, i, '5', 'D') { i += 3 }
+        else if s.byte(i) == ']' || s.byte(i) == '\'' || s.byte(i) == '"' || s.byte(i) == '\\' || s.byte(i) == ' ' || s.byte(i) == '\t' { i += 1 }
+        else { break }
+    }
+    if i >= s.len() { return .None }
+    if s.byte(i) == '=' { return .Some((spaces_end(s, i + 1), true)) }
+    if s.byte(i) == ':' { return .Some((spaces_end(s, i + 1), false)) }
+    if at_code(s, i, '3', 'D') { return .Some((spaces_end(s, i + 3), true)) }
+    if at_code(s, i, '3', 'A') { return .Some((spaces_end(s, i + 3), false)) }
+    .None
+}
+
+/// What to say in place of the value that begins at `from`, and where it ends. `json` is a value after a name in
+/// quotes, which ends as JSON's does. `address` is where the address that the value stands in ends, 0 outside one.
+fn hidden_value(s: str, from: u64, pair: bool, json: bool, cookie: bool, address: u64) -> (str, u64) {
+    if from >= s.len() { return ("", from) }
+    // A text in JSON as an address writes it, up to its closing `%22`. `%5C` takes the next one with it.
+    if at_code(s, from, '2', '2') {
+        let i = from + 3
+        while i < s.len() && s.byte(i) != '&' && !at_code(s, i, '2', '2') { i += if at_code(s, i, '5', 'C') { 6u64 } else { 1u64 } }
+        let end = if at_code(s, i, '2', '2') { i + 3 } else { std.num.min<u64>(i, s.len()) }
+        return ("%22$HIDDEN%22", end)
+    }
+    if s.byte(from) == '"' || s.byte(from) == '\'' {
+        let quote = s[from..from + 1].clone()
+        return ("$quote$HIDDEN$quote", closing_quote(s, from) ?? s.len())
+    }
+    if json {
+        if s.byte(from) == '{' || s.byte(from) == '[' { return ("\"$HIDDEN\"", s.len()) }
+        let i = from
+        while i < s.len() && s.byte(i) != ',' && s.byte(i) != '}' && s.byte(i) != ']' { i += 1 }
+        return ("\"$HIDDEN\"", i)
+    }
+    // A cookie's pairs are all secrets, to the end of the line.
+    let i = if pair && !cookie { from } else { s.len() }
+    while i < s.len() && !pair_ends(s, i) && !(from < address && (i >= address || s.byte(i) == '#')) { i += 1 }
+    (HIDDEN.clone(), i)
+}
+
+/// Whether the word at `from..to` ends a secret's name of two or three words, as "API key" does.
+fn spaced_name(s: str, from: u64, to: u64) -> bool {
+    let at = from
+    for _ in 0..2 {
+        if at < 2 || s.byte(at - 1) != ' ' || !in_word(s.byte(at - 2)) { return false }
+        at -= 1
+        while at > 0 && in_word(s.byte(at - 1)) { at -= 1 }
+        let name = joined(s[at..to].clone())
+        for had in SPACED { if name == had { return true } }
+    }
+    false
+}
+
+/// Whether what follows a name that is often something else looks like a secret: long, letters and digits mixed, or
+/// digits enough for a code that was sent to somebody.
+fn looks_secret(value: str, name: str) -> bool {
+    let (digits, letters) = (0u64, 0u64)
+    for i in 0..value.len() {
+        if std.text.is_ascii_digit(value.byte(i)) { digits += 1 }
+        if std.text.is_ascii_alpha(value.byte(i)) { letters += 1 }
+    }
+    if value.len() >= 12 { return true }
+    if digits > 0 && letters > 0 { return value.len() >= 4 }
+    digits == value.len() && value.len() >= if name == "pin" { 4u64 } else { 6u64 }
+}
+
+fn all_digits(s: str) -> bool {
+    for i in 0..s.len() { if !std.text.is_ascii_digit(s.byte(i)) { return false } }
+    s != ""
+}
+
+/// Whether the name at `from..to`, with its value at `value`, names a secret here. In a `query` a weak name is meant.
+fn names_secret(s: str, from: u64, to: u64, value: u64, query: bool) -> bool {
+    let name = s[from..to].clone()
+    let quoted = value < s.len() && (s.byte(value) == '"' || s.byte(value) == '\'')
+    let start = if quoted { value + 1 } else { value }
+    let end = bare_end(s, start, AHEAD)
+    let first = s[start..end].clone()
+    // `tokens: 1523` is how many there were.
+    if std.text.ascii_lower_str(name.clone()).ends_with("tokens") && all_digits(first.clone()) { return false }
+    if strong_name(name.clone()) || spaced_name(s, from, to) { return true }
+    // `user_pin` and `reset_code` end in a weak word, and count as one does.
+    let words = parts(name)
+    if words.len() == 0 { return false }
+    let last = words[words.len() - 1].clone()
+    if !is_weak(last.clone()) { return false }
+    if query { return true }
+    // In a query, or written as a key of a map, it is meant.
+    let before = if from == 0 { 0u8 } else { s.byte(from - 1) }
+    if from >= 3 && (at_code(s, from - 3, '2', '6') || at_code(s, from - 3, '3', 'F') || at_code(s, from - 3, '2', '2')) { return true }
+    before == '&' || before == ';' || before == '?' || before == '\'' || before == '"' || (end < s.len() && s.byte(end) == '&') || looks_secret(first, last)
+}
+
+/// The value of a name that has no `=` or `:`: after an option, as `--password X` writes it, or inside a tag, as
+/// `<password>X</password>` does. Only for a name that is surely a secret's. What to say, and where it begins and ends.
+fn named_otherwise(s: str, from: u64, to: u64) -> Option<(str, u64, u64)> {
+    let tag = from > 0 && s.byte(from - 1) == '<' && to < s.len() && s.byte(to) == '>'
+    if s.byte(from) != '-' && !tag { return .None }
+    let name = s[from..to].clone()
+    if !strong_name(name.clone()) { return .None }
+    if tag {
+        let stop = to + 1
+        while stop < s.len() && s.byte(stop) != '<' { stop += 1 }
+        return if stop > to + 1 { .Some((HIDDEN.clone(), to + 1, stop)) } else { .None }
+    }
+    let start = spaces_end(s, to)
+    if start == to || start >= s.len() { return .None }
+    let stop = start
+    while stop < s.len() && s.byte(stop) != ' ' && s.byte(stop) != '\t' && s.byte(stop) != '\r' { stop += 1 }
+    // `--max-tokens 100` is how many there may be.
+    if std.text.ascii_lower_str(name).ends_with("tokens") && all_digits(s[start..stop].clone()) { return .None }
+    if s.byte(start) == '"' || s.byte(start) == '\'' {
+        let said = hidden_value(s, start, false, false, false, 0)
+        return .Some((said.0, start, said.1))
+    }
+    .Some((HIDDEN.clone(), start, stop))
+}
+
+/// A quoted text's inside, as it was before it was quoted.
+fn unquoted(s: str) -> str { s.replace("\\\"", "\"").replace("\\\\", "\\") }
+
+/// Whether an address's `//` stands at `at`, also as JSON may write it: `\/\/`. Gives what follows.
+fn slashes(s: str, at: u64) -> Option<u64> {
+    if at + 1 < s.len() && s.byte(at) == '/' && s.byte(at + 1) == '/' { return .Some(at + 2) }
+    if at + 3 < s.len() && s.byte(at) == '\\' && s.byte(at + 1) == '/' && s.byte(at + 2) == '\\' && s.byte(at + 3) == '/' { return .Some(at + 4) }
+    .None
+}
+
+/// Where the address that goes on at `from` ends: at a space or a quote.
+fn address_end(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && s.byte(i) != ' ' && s.byte(i) != '\t' && s.byte(i) != '\r' && s.byte(i) != '"' && s.byte(i) != '\'' && s.byte(i) != '<' && s.byte(i) != '>' { i += 1 }
+    i
+}
+
+/// The `@` before the host of the address whose `//` ends at `from`, when somebody is named there.
+fn user_end(s: str, from: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    let i = from
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '/' || b == '?' || b == '#' || b == '\\' || b == ' ' || b == '\t' || b == '\r' || b == '"' || b == '\'' || b == '<' || b == '>' { break }
+        if b == '@' { found = .Some(i) }
+        i += 1
+    }
+    found
+}
+
+/// Where a host and its port end: they are no names of secrets.
+fn host_end(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && (in_word(s.byte(i)) || s.byte(i) == '[' || s.byte(i) == ']') { i += 1 }
+    if i + 1 < s.len() && s.byte(i) == ':' && std.text.is_ascii_digit(s.byte(i + 1)) {
+        i += 1
+        while i < s.len() && std.text.is_ascii_digit(s.byte(i)) { i += 1 }
+    }
+    i
+}
+
+/// One line, read from its start to its end. In a `form` every name is one of a query.
+fn scan(s: str, form: bool) -> str {
+    let out = ""
+    // Up to `told` it is said already.
+    let (i, told) = (0u64, 0u64)
+    // Up to here it is an address.
+    let address = 0u64
+    while i < s.len() {
+        if s.byte(i) == '"' {
+            let close = closing_quote(s, i)
+            let end = if close is .Some(e) { e - 1 } else { s.len() }
+            let inside = s[i + 1..end].clone()
+            // A name as JSON writes it.
+            if close is .Some(e) && value_after(s, e) is .Some(v) && secret_name(inside.clone()) {
+                let said = hidden_value(s, v.0, v.1, true, false, address)
+                out.push(s[told..v.0])
+                out.push(said.0)
+                i = said.1
+                told = i
+                continue
+            }
+            // Any other quoted text, or one that was cut: what it holds is read as a line of its own.
+            let plain = unquoted(inside.clone())
+            let clean = if secret_value(plain.clone()) { HIDDEN.clone() } else { hide_line(plain.clone()) }
+            if clean != plain {
+                out.push(s[told..i + 1])
+                // Quoted again only when quoting was taken off, so that nothing else changes.
+                out.push(if plain == inside { clean.clone() } else { clean.replace("\\", "\\\\").replace("\"", "\\\"") })
+                told = end
+            }
+            i = if close is .Some(e) { e } else { s.len() }
+            continue
+        }
+        // A character as an address writes it parts two words: `%26password`.
+        if s.byte(i) == '%' && i + 2 < s.len() && std.text.is_ascii_hexdigit(s.byte(i + 1)) && std.text.is_ascii_hexdigit(s.byte(i + 2)) { i += 3; continue }
+        if !in_word(s.byte(i)) { i += 1; continue }
+        let end = word_end(s, i)
+        let word = s[i..end].clone()
+        // An address: who is named before the host is hidden, the rest is read as any other text is.
+        if end < s.len() && s.byte(end) == ':' && slashes(s, end + 1) is .Some(from) {
+            if from >= address { address = address_end(s, from) }
+            let host = from
+            if user_end(s, from) is .Some(at) {
+                out.push(s[told..from])
+                out.push(HIDDEN)
+                told = at
+                host = at + 1
+            }
+            i = host_end(s, host)
+            continue
+        }
+        let low = std.text.ascii_lower_str(word.clone())
+        if low == "bearer" || low == "basic" {
+            let from = spaces_end(s, end)
+            let stop = bare_end(s, from, s.len())
+            if from > end && token_like(s[from..stop].clone()) {
+                out.push(s[told..from])
+                out.push(HIDDEN)
+                i = stop
+                told = i
+                continue
+            }
+        }
+        // A full stop at its end is the sentence's, not the token's.
+        let last = end
+        while last > i && s.byte(last - 1) == '.' { last -= 1 }
+        if secret_value(s[i..last].clone()) {
+            out.push(s[told..i])
+            out.push(HIDDEN)
+            i = last
+            told = i
+            continue
+        }
+        if last == i { i = end; continue }
+        if value_after(s, end) is .Some(v) && names_secret(s, i, end, v.0, form || i < address) {
+            let said = hidden_value(s, v.0, v.1, i > 0 && (s.byte(i - 1) == '\'' || s.byte(i - 1) == '"'), low.contains("cookie"), address)
+            out.push(s[told..v.0])
+            out.push(said.0)
+            i = said.1
+            told = i
+            continue
+        }
+        if named_otherwise(s, i, end) is .Some(said) {
+            out.push(s[told..said.1])
+            out.push(said.0)
+            i = said.2
+            told = i
+            continue
+        }
+        i = end
+    }
+    out.push(s[told..])
+    out
+}
+
+/// One line, or one whole JSON.
+fn hide_one(text: str, form: bool) -> str {
+    if (text.starts_with("{") || text.starts_with("[")) && hide_json(text.clone()) is .Some(j) { return j }
+    scan(text, form)
+}
+
+/// A line of a log, or any text that is not JSON, with what looks secret in it hidden: tokens, `Authorization`, cookies,
+/// `password=...`, a password in an address, also with JSON in the middle of it. A value that stands on the line after
+/// its name is not seen.
+pub fn hide_line(text: str) -> str {
+    if (text.starts_with("{") || text.starts_with("[")) && hide_json(text.clone()) is .Some(j) { return j }
+    std.text.join(text.split("\n").map { l => hide_one(l.clone(), false) }, "\n")
+}
+
+/// A form's pairs, or a query: there a weak name is meant.
+fn hide_query(pairs: str) -> str {
+    std.text.join(pairs.split("\n").map { l => hide_one(l.clone(), true) }, "\n")
+}

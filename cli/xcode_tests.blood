@@ -1,0 +1,166 @@
+/// The Xcode project `vein` writes, from a small project made for the test. It is only files, so it is written and read
+/// on any system.
+namespace tool.xcode_tests
+
+/// A project in `.vein/`, beside this folder's own packages, with these apps as (package, app.json, plugins).
+priv fn project(at: str, apps: [(str, str, str)]) -> tool.Project needs { tool.Mac } fails { tool.Stop } {
+    let home = tool.here()
+    let root = "$home/.vein/test-xcode/$at"
+    tool.remove(root)
+    for a in apps {
+        let deps = "Dep { name: \"ui\", allow_ffi: true }, Dep { name: \"vein\", allow_ffi: true }, Dep { name: \"native\", allow_ffi: true }${a.2}"
+        tool.write("$root/${a.0}/package.blood", std.bytes.of_str("Package { name: \"${a.0}\", deps: [$deps] }\n").view_of())?
+        tool.write("$root/${a.0}/app.json", std.bytes.of_str(a.1).view_of())?
+        tool.write("$root/${a.0}/app.blood", std.bytes.of_str(tool.read_text("$home/templates/blank/app.blood")?.replace("blank", a.0)).view_of())?
+    }
+    // The framework, where it is: three folders up.
+    let p = tool.Project { home, root: root.clone(), pkg: "../../../pkg", apps: [], packs: [], adding: true }
+    p.look()?
+    p
+}
+
+priv fn written(p: tool.Project) -> str needs { tool.Mac } fails { tool.Stop } {
+    p.generate()?
+    tool.read_text(p.path("${p.xcodeproj()}/project.pbxproj"))?
+}
+
+test "the widgets plugin builds without widgets: what it shares with them comes along" {
+    provide { std.sys.Host } {
+        let shared = "widget/ios/Shared.swift"
+        let with = project("widgets", [("toy", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\"}", ", Dep { name: \"widgets\", allow_ffi: true }")])?
+        let project_with = written(with)?
+        assert project_with.contains("plugins/widgets/Widgets.swift") && project_with.contains(shared)
+        // It is the app's own, and it says why it reads the settings. No widgets come with it.
+        assert !project_with.contains("ToyWidgets")
+        assert tool.read_text(with.path(".vein/made/toy/PrivacyInfo.xcprivacy"))?.contains("1C8F.1")
+        tool.remove(with.root)
+        let plain = project("plain", [("toy", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\"}", "")])?
+        assert !written(plain)?.contains(shared)
+        tool.remove(plain.root)
+    }
+}
+
+test "an app that only signs in is built with nothing of the page view" {
+    provide { std.sys.Host } {
+        let signs = project("signin", [("toy", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\"}", ", Dep { name: \"web\", allow_ffi: true }")])?
+        assert [m.name.clone() for m in signs.plugins("toy")?] == ["web"]
+        let files = written(signs)?
+        assert files.contains("plugins/web/Web.swift") && !files.contains("Webview") && !files.contains("Share.swift") && !files.contains("Clipboard.swift")
+        let script = signs.plugin_list(signs.app("toy")?)?
+        assert script.contains("web/web.js") && !script.contains("webview") && !script.contains("share")
+        tool.remove(signs.root)
+        // With pages in the app they are all there, so the lines above would notice.
+        let shows = project("pages", [("toy", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\"}", ", Dep { name: \"webview\", allow_ffi: true }")])?
+        assert [m.name.clone() for m in shows.plugins("toy")?] == ["clipboard", "share", "webview"]
+        assert written(shows)?.contains("plugins/webview/Webview.swift")
+        tool.remove(shows.root)
+    }
+}
+
+test "an app that only chooses and saves pictures asks neither phone for the camera or the microphone" {
+    provide { std.sys.Host } {
+        let only = project("onlyphotos", [("toy", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\"}", ", Dep { name: \"photos\", allow_ffi: true }")])?
+        only.generate()?
+        let plist = tool.read_text(only.path(".vein/made/toy/Info.plist"))?
+        assert plist.contains("NSPhotoLibraryAddUsageDescription")
+        for key in ["NSCameraUsageDescription", "NSMicrophoneUsageDescription", "NSPhotoLibraryUsageDescription"] { assert !plist.contains(key) }
+        let manifest = only.manifest(only.app("toy")?, only.plugins("toy")?, [], false)?
+        for word in ["CAMERA", "RECORD_AUDIO", "READ_MEDIA", "READ_EXTERNAL", "android.hardware.camera", "android.hardware.microphone"] { assert !manifest.contains(word) }
+        tool.remove(only.root)
+        // With the packages that do need them they are there, so the lines above would notice.
+        let both = project("takes", [("toy", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\"}", ", Dep { name: \"camera\", allow_ffi: true }, Dep { name: \"recorder\", allow_ffi: true }")])?
+        both.generate()?
+        let asks = tool.read_text(both.path(".vein/made/toy/Info.plist"))?
+        assert asks.contains("NSCameraUsageDescription") && asks.contains("NSMicrophoneUsageDescription")
+        let may = both.manifest(both.app("toy")?, both.plugins("toy")?, [], false)?
+        assert may.contains("android.permission.CAMERA") && may.contains("android.permission.RECORD_AUDIO")
+        tool.remove(both.root)
+    }
+}
+
+test "what ML Kit's barcode reader puts into an Android manifest is only in an app that has barcodes" {
+    provide { std.sys.Host } {
+        let camera = project("nocodes", [("toy", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\"}", ", Dep { name: \"camera\", allow_ffi: true }")])?
+        let without = camera.manifest(camera.app("toy")?, camera.plugins("toy")?, [], false)?
+        for word in ["mlkit", "datatransport", "com.google.android.gms"] { assert !without.contains(word) }
+        tool.remove(camera.root)
+        let codes = project("codes", [("toy", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\"}", ", Dep { name: \"camera\", allow_ffi: true }, Dep { name: \"barcodes\", allow_ffi: true }")])?
+        let with_them = codes.manifest(codes.app("toy")?, codes.plugins("toy")?, [], false)?
+        for word in ["com.example.toy.mlkitinitprovider", "BarcodeRegistrar", "datatransport", "android.permission.INTERNET"] { assert with_them.contains(word) }
+        tool.remove(codes.root)
+    }
+}
+
+test "two apps with one title are two Xcode targets, and two files" {
+    provide { std.sys.Host } {
+        let p = project("twins", [
+            ("one", "{\"name\": \"Blank\", \"bundle\": \"com.example.one\"}", ""),
+            ("two", "{\"name\": \"blank\", \"bundle\": \"com.example.two\"}", ""),
+            ("three", "{\"name\": \"Other\", \"bundle\": \"com.example.three\"}", ""),
+        ])?
+        let one = p.app("one")?
+        let two = p.app("two")?
+        let three = p.app("three")?
+        // What a build is asked for by: each its own. An app with a title of its own keeps the plain names.
+        assert one.target() == "Blank_one" && two.target() == "blank_two" && three.target() == "Other"
+        assert p.file_name(one) == "Blank (one)" && p.file_name(two) == "blank (two)" && p.file_name(three) == "Other"
+        // What people see under the icon is still the title.
+        assert one.title() == "Blank"
+        let text = written(p)?
+        for target in ["Blank_one", "blank_two", "Other"] { assert text.contains("productName = $target;") }
+        assert text.contains("com.example.one") && text.contains("com.example.two")
+        tool.remove(p.root)
+    }
+}
+
+test "the name a twin was given is not written into its app.json" {
+    provide { std.sys.Host } {
+        let p = project("written", [
+            ("one", "{\"name\": \"Blank\", \"bundle\": \"com.example.one\"}", ""),
+            ("two", "{\"name\": \"Blank\", \"bundle\": \"com.example.two\"}", ""),
+        ])?
+        // Like `vein add`, this writes the app's app.json back and reads the project again.
+        let one = p.app("one")?
+        p.add_widget(one)?
+        assert !tool.read_text(p.path("one/app.json"))?.contains("\"target\"")
+        assert p.app("one")?.target() == "Blank_one" && p.app("two")?.target() == "Blank_two"
+        tool.remove(p.root)
+    }
+}
+
+test "an app named like another's widgets gets its package's name too" {
+    provide { std.sys.Host } {
+        let p = project("sides", [
+            ("notes", "{\"name\": \"Notes\", \"bundle\": \"com.example.notes\"}", ""),
+            ("more", "{\"name\": \"Notes Widgets\", \"bundle\": \"com.example.more\"}", ""),
+        ])?
+        assert p.app("notes")?.target() == "Notes" && p.app("more")?.target() == "NotesWidgets_more"
+        tool.remove(p.root)
+    }
+}
+
+test "two apps that ask for one target by name are refused" {
+    provide { std.sys.Host } {
+        let said = try {
+            let _ = project("asked", [
+                ("one", "{\"name\": \"A\", \"bundle\": \"com.example.one\", \"target\": \"Same\"}", ""),
+                ("two", "{\"name\": \"B\", \"bundle\": \"com.example.two\", \"target\": \"Same\"}", ""),
+            ])?
+            ""
+        } catch { tool.Stop { words, .. } => words.clone() }
+        assert said.contains("one") && said.contains("two") && said.contains("\"target\"")
+        tool.remove("${tool.here()}/.vein/test-xcode/asked")
+    }
+}
+
+test "an app's dark and tinted icons go into the build beside its icon" {
+    provide { std.sys.Host } {
+        let p = project("icons", [("toy", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\"}", "")])?
+        for name in ["icon.png", "icon-dark.png"] { tool.write("${p.root}/toy/$name", std.bytes.of_str(name).view_of())? }
+        let _ = written(p)?
+        let said = tool.read_text(p.path(".vein/made/toy/Assets.xcassets/AppIcon.appiconset/Contents.json"))?
+        assert said.contains("\"filename\":\"icon.png\"") && said.contains("\"value\":\"dark\"") && !said.contains("tinted")
+        assert tool.read_text(p.path(".vein/made/toy/Assets.xcassets/AppIcon.appiconset/icon-dark.png"))? == "icon-dark.png"
+        tool.remove(p.root)
+    }
+}

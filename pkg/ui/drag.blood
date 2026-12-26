@@ -1,0 +1,167 @@
+/// A finger that drags a live number, without `draw`: `View.drag` binds it, the engine moves the number with it, gives
+/// like a rubber band past the ends and lets it fly to a rest. `draw` runs only to tell the news.
+///
+///     let at = v.live("at", if open { 1.0 } else { 0.0 }, ui.motion.SETTLE)
+///     v.col("panel", ui.Box {}) { mut v =>
+///         v.follow(at, [ui.Stop { at: 0.0, y: 300.0 }, ui.Stop { at: 1.0 }])
+///         // 300 points up make 1.0.
+///         if v.drag(at, .Vertical, -300.0, [0.0, 1.0], ui.motion.SETTLE) is .Some(.LetGo { rest }) && rest == 0.0 { v.answer(.Close) }
+///         body(mut v)
+///     }
+namespace ui
+
+/// What a drag bound with `View.drag` tells: the only times `draw` runs for it.
+@derive(Copy)
+pub enum DragNews {
+    Began
+    /// The number is now nearer to `rest` than to the one it was nearest to: the moment for a tick.
+    Crossed { rest: f32 }
+    /// The finger left it: it is on its way to `rest`.
+    LetGo { rest: f32 }
+}
+
+@derive(Copy)
+struct Bound { of: ui.Id, per: f32, rests: [f32; 3], count: u64, token: ui.motion.Token, give: f32, throw: f32, lands: bool, quiet: bool, shares: bool }
+
+/// While a finger drags over the innermost open container the way `how` says, `of` goes with it, `per` points for 1.0
+/// of the number (negative when it grows as the finger goes up or left). `rests`, one to three in rising order, are
+/// where it may come to rest; past the first and last it follows `give` of the way. Let go, it goes on with the
+/// finger's speed to the rest nearest to where it would be `throw` seconds later, on the spring `token`. `draw` says
+/// where it goes from then on, so a rest the app's state does not agree with, is left again. `of` is from `View.live`.
+/// With `lands` it is taken over no faster than it can stop at the rest without going past: for a page, which must
+/// not show what is behind its edge. A `quiet` one tells only `LetGo`, for one that does nothing before that.
+///
+/// With `shares` an up or down drag and the lists inside the container take one finger in turns: going up, the container
+/// goes to its end and then the list scrolls on; going down, the list scrolls to its top and then the container comes,
+/// with no jump and either way again without lifting. Let go with the container at that end, the list glides on; away
+/// from it the container flies to a rest. A sheet is one, and a header that folds over its list can be.
+///
+/// Returns news in the draw that hears it, and `.None` in every other one. That draw only listens: what it declares
+/// is not shown. Call `View.keep_drawing` in it when the drag needs more on the screen than there was.
+pub fn View.drag<Msg>(mut v: ui.View<Msg>, of: ui.Slide, how: ui.Pan, per: f32, rests: [f32], token: ui.motion.Token, give: f32 = 0.4, throw: f32 = 0.2, lands: bool = false, quiet: bool = false, shares: bool = false) -> Option<ui.DragNews> {
+    if v.open.len() == 0 || rests.len() == 0 || rests.len() > 3 || per == 0.0 { return .None }
+    hold_memo(mut v)
+    let node = v.open[v.open.len() - 1]
+    let id = v.decl.id[node.to_u64()]
+    let three = [rests[0]; 3]
+    for k in 0..rests.len() { three[k] = rests[k] }
+    let bind = ui.Bound { of: of.id, per, rests: three, count: rests.len(), token, give, throw, lands, quiet, shares }
+    v.pans.push(ui.PanAt { id, node, how, bind: .Some(bind) })
+    let .Some(r) = v.pan_request else { return .None }
+    if r.id != id || r.how != how { return .None }
+    v.pan_request = .None
+    v.request_consumed = true
+    r.news
+}
+
+/// The rest nearest to `x`.
+@budget(max_heap_allocs: 0)
+fn Bound.nearest(b: ui.Bound, x: f32) -> f32 {
+    let best = b.rests[0u64]
+    for k in 1..b.count { if std.f32.abs(b.rests[k] - x) < std.f32.abs(best - x) { best = b.rests[k] } }
+    best
+}
+
+/// `x` as a rubber band lets it be: past an end it goes `give` of the way.
+@budget(max_heap_allocs: 0)
+fn Bound.held(b: ui.Bound, x: f32) -> f32 {
+    let low = b.rests[0u64]
+    let high = b.rests[b.count - 1]
+    if x < low { low + (x - low) * b.give } else if x > high { high + (x - high) * b.give } else { x }
+}
+
+/// Puts the live number `of` under the finger. The book in use is the one that drew last.
+fn Scene.hold_slide<Msg>(mut w: ui.Scene<Msg>, of: ui.Id, x: f32, speed: f32) {
+    if w.draft.springs.draw > w.slab.v.springs.draw { w.draft.springs.hold(of, x, speed) }
+    else { w.slab.v.springs.hold(of, x, speed) }
+}
+
+/// Lets the live number `of` go on to `to` from where it is, as fast as it was.
+fn Scene.free_slide<Msg>(mut w: ui.Scene<Msg>, of: ui.Id, to: f32, token: ui.motion.Token) {
+    if w.draft.springs.draw > w.slab.v.springs.draw { w.draft.springs.free(of, to, token, w.now_ns) }
+    else { w.slab.v.springs.free(of, to, token, w.now_ns) }
+}
+
+/// The button `key` was let go of and sends its message: nothing is pressed now, and what turns over with a press of it
+/// does (`View.flips_on_press`).
+fn Scene.released<Msg>(mut w: ui.Scene<Msg>, key: u64) {
+    let _ = w.eph.press_to(ui.Id.none())
+    if w.draft.springs.draw > w.slab.v.springs.draw { w.draft.springs.flip(key, w.now_ns) }
+    else { w.slab.v.springs.flip(key, w.now_ns) }
+}
+
+/// Where the live number `of` is now.
+fn Scene.slide_at<Msg>(w: ui.Scene<Msg>, of: ui.Id) -> Option<f32> {
+    if w.draft.springs.draw > w.slab.v.springs.draw { w.draft.springs.value(of, w.now_ns) }
+    else { w.slab.v.springs.value(of, w.now_ns) }
+}
+
+/// Where the live number `of` is on its way to, when no finger holds it.
+fn Scene.slide_going<Msg>(w: ui.Scene<Msg>, of: ui.Id) -> Option<f32> {
+    if w.draft.springs.draw > w.slab.v.springs.draw { w.draft.springs.going(of) }
+    else { w.slab.v.springs.going(of) }
+}
+
+/// Follows a finger that drags a bound number: moves it and paints, and runs `draw` only for news.
+fn drag_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, now: ui.PanNow, b: ui.Bound, e: ui.PanEvent, phase: u32) {
+    let upright = now.how is .Vertical || now.how is .Down
+    let shared = now.deep > 0u64
+    let raw = if !shared { now.start + (if upright { e.dy } else { e.dx }) / b.per }
+        else if phase == ui.PAN_CANCEL { now.raw }
+        else { w.share_move(now, b, e.my) }
+    let x = b.held(raw)
+    // While the list moves under the finger the container stands, and has no speed.
+    let speed = if shared && phase == ui.PAN_MOVE && x == b.held(now.raw) { 0.0 } else { (if upright { e.vy } else { e.vx }) / b.per }
+    if shared && phase == ui.PAN_MOVE && w.pan is .Some(p) { w.pan = .Some(ui.PanNow { raw, ..p }) }
+    w.hold_slide(b.of, x, speed)
+    if phase == ui.PAN_MOVE {
+        let near = b.nearest(x)
+        let crossed = near != now.near
+        if crossed && w.pan is .Some(p) { w.pan = .Some(ui.PanNow { near, ..p }) }
+        if crossed && !b.quiet { let _ = send_news(mut w, mut app, ui.PanRequest { id: now.id, how: now.how, event: e, news: .Some(.Crossed { rest: near }) }) }
+        w.repaint()
+        return
+    }
+    let to = if phase == ui.PAN_END { b.nearest(x + speed * b.throw) } else { b.nearest(now.start) }
+    // With the container at the end the list is under, the flick is the list's. Only one that goes down a list already
+    // at its top is the container's: what scrolls never throws it away.
+    let end = if b.per < 0.0 { b.rests[b.count - 1] } else { b.rests[0u64] }
+    if shared && phase == ui.PAN_END && std.f32.abs((x - end) * b.per) < 0.5 && !(e.vy > 0.0 && w.lists_at_top(now.under, now.deep)) {
+        to = end
+        speed = 0.0
+        w.hold_slide(b.of, x, 0.0)
+        w.glides = true
+    }
+    // A critically damped spring goes past when it starts faster than its way times its frequency, about 15 here.
+    let most = std.f32.abs(to - x) * 15.0
+    if b.lands { w.hold_slide(b.of, x, std.num.min<f32>(std.num.max<f32>(speed, 0.0 - most), most)) }
+    w.free_slide(b.of, to, b.token)
+    // When the app is not told, the draw that heard the news may have sent it back where it was.
+    if !send_news(mut w, mut app, ui.PanRequest { id: now.id, how: now.how, event: e, news: .Some(.LetGo { rest: to }) }) {
+        w.free_slide(b.of, to, b.token)
+    }
+    w.repaint()
+}
+
+/// Tells `draw` where a world was tapped.
+fn world_tapped<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, r: ui.PanRequest) {
+    let _ = send_news(mut w, mut app, r)
+    w.repaint()
+}
+
+/// Runs `draw` for one piece of news. True when it sent the app a message.
+priv fn send_news<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, r: ui.PanRequest) -> bool {
+    begin_probe_draw(mut w, ui.Id.none(), false)
+    w.draft.pan_request = .Some(r)
+    w.draft.springs.finger = .Some(r.event)
+    ui.App.draw(app, mut w.draft)
+    w.draft.pan_request = .None
+    w.draft.springs.finger = .None
+    w.felt = w.draft.felt
+    let changed = w.draft.springs.keep
+    let (reply, _kind) = finish_input_draft(mut w)
+    if move reply is .Some(msg) { dispatch(mut w, mut app, msg); return true }
+    // What it keeps for itself changed: the screen is drawn again to show it.
+    if changed { w.invalidate() }
+    false
+}

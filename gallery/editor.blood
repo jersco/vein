@@ -1,0 +1,62 @@
+/// `vein.markdown_editor`, and `vein.styled_editor` once more as a field for code.
+namespace gallery
+
+pub struct Writing {
+    note: vein.MarkdownDraft = vein.MarkdownDraft { words: "# A note\n\nWrite **bold**, *italic* and `code`, or a [link](https://blood-lang.org).\n\n- [x] book the physio\n- [ ] new shoes\n\n> Drink before you are thirsty.\n" }
+    code: str = "# pace in minutes per kilometre\ndef pace(minutes, km):\n    return round(minutes / km, 2) if km else None\n"
+    preview: bool = false
+}
+
+pub enum WriteTap { Note(vein.MarkdownSaid), Code(vein.EditorSaid), Preview(bool) }
+
+fn Writing.on(mut w: Writing, tap: WriteTap) {
+    match tap {
+        .Note(said) => w.note.take(said.clone())
+        .Code(said) => if said is .Text(words) { w.code = words.clone() }
+        .Preview(on) => w.preview = on
+    }
+}
+
+/// Draws the screen `title` when it is this one.
+fn App.editor_screen(s: App, mut v: ui.View<Msg>, e: vein.Env, title: str) -> bool {
+    if title != "Editor" { return false }
+    let w = s.writing
+    vein.navigation(mut v, e, title, vein.Bar { title: title.clone(), large: false, back: true }, { _t => .Back }) { mut v =>
+        vein.section(mut v, e, "note", "Markdown", "") { mut v =>
+            vein.toggle(mut v, e, "preview", "Preview", w.preview, { on => .Write(.Preview(on)) })
+            vein.markdown_editor(mut v, e, "note", "Write", w.note, { move said => .Write(.Note(move said)) }, vein.MarkdownEditorSpec { lines: 9, preview: w.preview })
+        }
+        // The same editor with other looks: code in its colors.
+        vein.section(mut v, e, "code", "Code", "") { mut v =>
+            vein.styled_editor(mut v, e, "code", "def", w.code, { words, from, to => python(e, words, from, to) }, { move said => .Write(.Code(move said)) }, vein.EditorSpec { lines: 5 })
+        }
+    }
+    true
+}
+
+priv fn python(e: vein.Env, words: str, from: u64, to: u64) -> Vec<ui.TextRun> {
+    let runs: Vec<ui.TextRun> = []
+    let state: markdown.Carried = .Nothing
+    let at: u64 = 0
+    // Read from the start: a string or a comment may have opened above.
+    while at < to {
+        let end = at
+        while end < words.len() && words.byte(end) != '\n' { end += 1 }
+        let (lexemes, next) = markdown.highlight(words[at..end].clone(), markdown.language("python"), state)
+        state = next
+        if at >= from {
+            let done = at
+            for l in lexemes {
+                if at + l.from > done { runs.push(ui.TextRun { from: done, to: at + l.from, face: .Mono }) }
+                let ink: Option<ui.Color> = if l.kind is .Keyword { .Some(e.color(.Purple)) } else if l.kind is .Comment { .Some(e.color(.Secondary)) }
+                    else if l.kind is .Number { .Some(e.color(.Orange)) } else if l.kind is .String { .Some(e.color(.Green)) }
+                    else if l.kind is .Call { .Some(e.color(.Blue)) } else { .None }
+                runs.push(ui.TextRun { from: at + l.from, to: at + l.to, face: .Mono, ink })
+                done = at + l.to
+            }
+            if end > done { runs.push(ui.TextRun { from: done, to: end, face: .Mono }) }
+        }
+        at = end + 1
+    }
+    runs
+}

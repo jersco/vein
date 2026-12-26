@@ -1,0 +1,122 @@
+/// Time passing. Nothing ticks: the world jumps from one thing that happens to the next, so that a month takes a
+/// moment, and the same orders at the same seconds give the same world wherever it is played.
+namespace realm.rules
+
+priv enum Due { Built(u64), Trained(u64), Raised, Walled, Hungry, Think, Arrives(u64), Spent(u64), Dawn }
+
+priv struct Next { at: u64, town: u64, due: Due }
+
+/// How often a computer neighbour looks at its town.
+pub const THINK: u64 = 1800u64
+
+/// When a town's soldiers next go hungry, if the stores will not feed them.
+priv fn Town.hungry_at(t: Town) -> Option<u64> {
+    let rate = t.rate(.Food)
+    // Only those at home can leave.
+    if rate >= 0i64 || t.soldiers() == 0u64 { return .None }
+    let eats = (0i64 - rate).to_u64()
+    let empty = t.since + (t.stock[Res.Food.index()] + eats - 1u64) / eats
+    // One goes home an hour, not all at once.
+    .Some(std.num.max<u64>(empty, t.left + HOUR))
+}
+
+priv fn World.next(w: World) -> Option<Next> {
+    let best: Option<Next> = .None
+    let soonest = 0xFFFFFFFFFFFFFFFFu64
+    for i in 0..w.towns.len() {
+        for k in 0..w.towns[i].buildings.len() {
+            let ready = w.towns[i].buildings[k].ready
+            if ready > 0u64 && ready < soonest { soonest = ready; best = .Some(Next { at: ready, town: i, due: .Built(k) }) }
+        }
+        for k in 0..w.towns[i].queue.len() {
+            let done = w.towns[i].queue[k].done
+            if done < soonest { soonest = done; best = .Some(Next { at: done, town: i, due: .Trained(k) }) }
+        }
+        let up = w.towns[i].raising
+        if up > 0u64 && up < soonest { soonest = up; best = .Some(Next { at: up, town: i, due: .Raised }) }
+        let wall = w.towns[i].walling
+        if wall > 0u64 && wall < soonest { soonest = wall; best = .Some(Next { at: wall, town: i, due: .Walled }) }
+        if w.towns[i].hungry_at() is .Some(at) && at < soonest { soonest = at; best = .Some(Next { at, town: i, due: .Hungry }) }
+        for r in resources() {
+            if w.towns[i].spent_at(r) is .Some(at) && at < soonest { soonest = at; best = .Some(Next { at, town: i, due: .Spent(r.index()) }) }
+        }
+        if w.towns[i].bot {
+            let at = w.towns[i].thought + THINK
+            if at < soonest { soonest = at; best = .Some(Next { at, town: i, due: .Think }) }
+        }
+    }
+    for k in 0..w.parties.len() {
+        let at = w.parties[k].arrives
+        if at < soonest { soonest = at; best = .Some(Next { at, town: w.parties[k].town, due: .Arrives(k) }) }
+    }
+    let dawn = (w.dawns + 1u64) * DAY
+    if dawn < soonest { best = .Some(Next { at: dawn, town: 0u64, due: .Dawn }) }
+    best
+}
+
+/// Plays the world on to `until`, or to the end of its season.
+pub fn World.advance(mut w: World, land: Land, until: u64) {
+    let until = std.num.min<u64>(until, w.ends)
+    loop {
+        let .Some(next) = w.next() else { break }
+        if next.at > until { break }
+        w.now = std.num.max<u64>(w.now, next.at)
+        w.happen(land, next.town, next.due)
+    }
+    w.now = std.num.max<u64>(w.now, until)
+}
+
+priv fn World.happen(mut w: World, land: Land, town: u64, due: Due) {
+    let now = w.now
+    match due {
+        .Built(k) => {
+            w.towns[town].settle(now)
+            w.towns[town].buildings[k].ready = 0u64
+            let kind = w.towns[town].buildings[k].kind
+            w.tell(town, .Built(kind))
+            // A new field takes hands off what grows wild.
+            w.tend(land, town)
+        }
+        .Trained(k) => {
+            w.towns[town].settle(now)
+            let unit = w.towns[town].queue[k].unit
+            for i in (k + 1u64)..w.towns[town].queue.len() { w.towns[town].queue[i - 1u64] = w.towns[town].queue[i] }
+            w.towns[town].queue.truncate(w.towns[town].queue.len() - 1u64)
+            if unit == .Villager { w.towns[town].villagers += 1u64 } else { w.towns[town].army[unit.index()] += 1u64 }
+            w.tell(town, .Trained(unit))
+        }
+        .Raised => {
+            w.towns[town].settle(now)
+            w.towns[town].level += 1u64
+            w.towns[town].raising = 0u64
+            w.tell(town, .Built(.Hall))
+        }
+        .Walled => {
+            w.towns[town].wall += 1u64
+            w.towns[town].walling = 0u64
+            w.towns[town].hit = 0u64
+            let level = w.towns[town].wall
+            w.tell(town, .Walled(level))
+        }
+        .Arrives(k) => w.arrive(k)
+        .Spent(i) => w.spend(land, town, i)
+        .Dawn => {
+            w.dawns += 1u64
+            w.dawn(land)
+        }
+        .Hungry => {
+            w.towns[town].settle(now)
+            w.towns[town].left = now
+            for unit in [Unit.Spearman, Unit.Archer, Unit.Rider] {
+                if w.towns[town].army[unit.index()] == 0u64 { continue }
+                w.towns[town].army[unit.index()] -= 1u64
+                w.tell(town, .Left(unit))
+                break
+            }
+        }
+        .Think => {
+            w.towns[town].thought = now
+            w.think(land, town)
+        }
+    }
+}

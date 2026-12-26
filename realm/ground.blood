@@ -1,0 +1,181 @@
+/// The ground, with its height: each tile lifted by how high it stands, the sides of what stands higher than the tiles
+/// before it, light on the slopes that face the sun and shadow under cliffs, and one ground reaching into the next.
+namespace realm
+
+/// The height of a town's ground: what stands at it is drawn where the flat map has it.
+const LEVEL: i64 = 2i64
+/// Pixels of the sheet that one step of height lifts a picture, about 7 points.
+const RISE: i64 = 19i64
+
+/// How high a tile is, in steps above a town's ground. Water lies flush with its shore: a step down to it would draw a
+/// saw along every coast.
+pub fn risen(l: rules.Land, tx: u64, ty: u64) -> i64 { std.num.max<i64>(l.height(tx, ty).to_i64() - LEVEL, 0i64) }
+
+/// A picture drawn `steps` above where its sprite stands: its foot goes down as far, so that where it stands, and so
+/// what covers what, stays as it was.
+pub fn lifted(c: ui.Cut, steps: i64) -> ui.Cut { ui.Cut { foot_y: c.foot_y + (steps * RISE).to_i16(), ..c } }
+
+priv fn high_at(l: rules.Land, x: i64, y: i64, otherwise: i64) -> i64 {
+    if x < 0i64 || y < 0i64 || x >= l.size.to_i64() || y >= l.size.to_i64() { otherwise } else { risen(l, x.to_u64(), y.to_u64()) }
+}
+
+/// The neighbours of a tile, as the pieces of `shore_cut` are numbered: four sides, then four corners.
+const AROUND: [(i64, i64); 8] = [(1i64, 0i64), (0i64, 1i64), (-1i64, 0i64), (0i64, -1i64), (1i64, 1i64), (-1i64, 1i64), (-1i64, -1i64), (1i64, -1i64)]
+
+/// Which of the pieces reaching in from the neighbours a tile wants: a side where that neighbour is of the other kind, a
+/// corner where only the one across it is.
+priv fn banks(mut out: Vec<u64>, other: |i64, i64| -> bool) {
+    out.clear()
+    for i in 0..8u64 {
+        let (dx, dy) = AROUND[i]
+        if !other(dx, dy) { continue }
+        if i >= 4u64 && (other(dx, 0i64) || other(0i64, dy)) { continue }
+        out.push(i)
+    }
+}
+
+/// Which land reaches into which: each kind into the kinds before it, the later over the earlier.
+priv const LAND: [rules.Ground; 6] = [.Sand, .Rock, .Hills, .Dry, .Wood, .Grass]
+
+priv fn rank(g: rules.Ground) -> u64 {
+    match g { .Sand => 0u64, .Rock => 1u64, .Hills => 2u64, .Dry => 3u64, .Wood => 4u64, .Grass => 5u64, .Water => 6u64, .Ford => 6u64 }
+}
+
+/// The colour a ground is seen in, over the picture it is drawn with.
+priv fn hue(g: rules.Ground) -> (f32, f32, f32) {
+    match g {
+        .Water => (0.86, 0.90, 0.95)
+        .Ford => (0.74, 0.90, 0.98)
+        .Dry => (1.12, 0.99, 0.70)
+        .Rock => (0.88, 0.87, 0.92)
+        _ => (1.0, 1.0, 1.0)
+    }
+}
+
+priv fn picture(g: rules.Ground, n: u64) -> ui.Cut {
+    match g { .Water => water_cut(n), .Ford => sand_cut(n), .Sand => sand_cut(n), .Wood => wood_cut(n), .Hills => hills_cut(n), .Rock => hills_cut(n), .Grass => grass_cut(n), .Dry => grass_cut(n) }
+}
+
+priv fn reaching_cut(g: rules.Ground, side: u64) -> ui.Cut {
+    match g { .Hills => scree_cut(side), .Rock => scree_cut(side), .Wood => litter_cut(side), .Grass => meadow_cut(side), .Dry => meadow_cut(side), _ => shore_cut(side) }
+}
+
+/// From this height snow lies on rock.
+priv const SNOW: i64 = 8i64
+
+/// How the sun falls on a tile: brighter on a slope that faces it, from the upper left, darker under what towers there.
+priv fn light_on(l: rules.Land, tx: u64, ty: u64, high: i64) -> f32 {
+    let (x, y) = (tx.to_i64(), ty.to_i64())
+    let slope = (high_at(l, x + 1i64, y, high) - high_at(l, x - 1i64, y, high)).to_f32() * 0.07 + (high_at(l, x, y + 1i64, high) - high_at(l, x, y - 1i64, high)).to_f32() * 0.025
+    let light = std.num.clamp<f32>(1.0 + slope, 0.84, 1.2)
+    for k in 1..4i64 {
+        if high_at(l, x - k, y, high) > high + k { return light * 0.84 }
+    }
+    light
+}
+
+/// The ground, every picture of it on its own tile, what reaches in from the tiles round it, and the fields on it. What
+/// lies at a town's height or under it is flat and comes back to front, as the engine takes such sprites without
+/// sorting; what stands above goes among what stands, so that a hill covers what is behind it.
+fn ground_under(l: rules.Land, seen: Vec<u8>, f: Frame, move fields: Vec<ui.Sprite>, mut standing: Vec<Standing>) -> Vec<ui.Sprite> {
+    fields.sort_by({ a, b => if a.y < b.y { std.Ordering.Less } else if a.y > b.y { std.Ordering.Greater } else { std.Ordering.Equal } })
+    let laid = 0u64
+    let sprites: Vec<ui.Sprite> = Vec.with_capacity<ui.Sprite>(l.size * l.size * 2u64)
+    let pieces: Vec<ui.Sprite> = []
+    let reaching: Vec<u64> = []
+    // Diagonal by diagonal, the farthest first: that is their order from back to front.
+    for sum in 0..(l.size * 2u64 - 1u64) {
+        let first = sum.saturating_sub(l.size - 1u64)
+        let last = std.num.min<u64>(sum, l.size - 1u64)
+        for tx in first..=last {
+            let ty = sum - tx
+            let k = seen[ty * l.size + tx].to_u64()
+            if k == 0u64 { continue }
+            pieces.clear()
+            let (x, y) = f.place(tx.to_f32(), ty.to_f32())
+            tile_pieces(l, tx, ty, x, y, mut reaching, mut pieces)
+            // The mist over what is barely seen, and at the edge of what is.
+            let high = risen(l, tx, ty)
+            if k == 1u64 { pieces.push(ui.Sprite { cut: lifted(veil_cut(), high), x, y, flat: true }) }
+            banks(mut reaching, { dx, dy => unseen(l, seen, tx, ty, dx, dy) })
+            for side in reaching { pieces.push(ui.Sprite { cut: lifted(fog_cut(side), high), x, y, flat: true }) }
+            if high <= 0i64 {
+                for p in pieces { sprites.push(p) }
+            } else {
+                // A little behind what stands on the tile, and in front of what stands behind it.
+                for p in pieces { put(mut standing, .Air, ui.Sprite { flat: false, y: p.y - 6.0, cut: ui.Cut { foot_y: p.cut.foot_y - 16i16, ..p.cut }, ..p }) }
+            }
+        }
+        // The fields of this row lie over its ground.
+        let (_, row) = f.place(sum.to_f32(), 0.0)
+        while laid < fields.len() && fields[laid].y <= row {
+            sprites.push(fields[laid])
+            laid += 1u64
+        }
+    }
+    sprites
+}
+
+/// Whether the tile `dx`, `dy` from one stands as high.
+priv fn level(l: rules.Land, tx: u64, ty: u64, dx: i64, dy: i64) -> bool {
+    let high = risen(l, tx, ty)
+    high_at(l, tx.to_i64() + dx, ty.to_i64() + dy, high) == high
+}
+
+/// The pictures of one tile: the sides that show under it, its top, and what reaches into it.
+priv fn tile_pieces(l: rules.Land, tx: u64, ty: u64, x: f32, y: f32, mut reaching: Vec<u64>, mut out: Vec<ui.Sprite>) {
+    let n = rules.mix(tx, ty, l.seed) >> 8u64
+    let g = l.at(tx, ty)
+    let high = risen(l, tx, ty)
+    let snow = g == .Rock && high >= SNOW - LEVEL
+    let light = light_on(l, tx, ty, high)
+    // The sides toward the eye, down to the lower of the two tiles before it.
+    let before = std.num.min<i64>(high_at(l, tx.to_i64() + 1i64, ty.to_i64(), -1i64), high_at(l, tx.to_i64(), ty.to_i64() + 1i64, -1i64))
+    if before < high {
+        let (side, shade): (ui.Cut, f32) = if g == .Rock { (hills_cut(n), 0.72) } else if high <= 0i64 { (sand_cut(n), 0.7) } else { (hills_cut(n), 0.78) }
+        for step in before..high {
+            // Darker toward its foot.
+            let k = shade * (if step == before { 0.86 } else { 1.0 })
+            out.push(ui.Sprite { cut: lifted(side, step), x, y, flat: true, tint: ui.Color { r: k, g: k * 0.95, b: k * 0.92, a: 1.0 } })
+        }
+    }
+    let (r, gr, b) = if snow { (1.24f32, 1.3f32, 1.46f32) } else { hue(g) }
+    let cut = if snow { sand_cut(n) } else { picture(g, n) }
+    out.push(ui.Sprite { cut: lifted(cut, high), x, y, flat: true, tint: ui.Color { r: r * light, g: gr * light, b: b * light, a: 1.0 } })
+
+    // Sand reaches into the water, and each kind of land into those below it, on the same height.
+    if g == .Water || g == .Ford {
+        banks(mut reaching, { dx, dy => !wet(l, tx, ty, dx, dy) })
+        for side in reaching { out.push(ui.Sprite { cut: lifted(foam_cut(side), high), x, y, flat: true }) }
+        if g == .Water {
+            banks(mut reaching, { dx, dy => !wet(l, tx, ty, dx, dy) && level(l, tx, ty, dx, dy) })
+            for side in reaching { out.push(ui.Sprite { cut: lifted(shore_cut(side), high), x, y, flat: true }) }
+        }
+        return
+    }
+    if snow { return }
+    for kind in rank(g)..6u64 {
+        let other = LAND[kind]
+        if other == g { continue }
+        banks(mut reaching, { dx, dy => of_ground(l, tx, ty, dx, dy, other) && level(l, tx, ty, dx, dy) })
+        let (r, gr, b) = hue(other)
+        for side in reaching { out.push(ui.Sprite { cut: lifted(reaching_cut(other, side), high), x, y, flat: true, tint: ui.Color { r: r * light, g: gr * light, b: b * light, a: 1.0 } }) }
+    }
+}
+
+priv fn wet(l: rules.Land, tx: u64, ty: u64, dx: i64, dy: i64) -> bool {
+    let (x, y) = (tx.to_i64() + dx, ty.to_i64() + dy)
+    if x < 0i64 || y < 0i64 || x >= l.size.to_i64() || y >= l.size.to_i64() { return true }
+    let g = l.at(x.to_u64(), y.to_u64())
+    g == .Water || g == .Ford
+}
+
+priv fn unseen(l: rules.Land, seen: Vec<u8>, tx: u64, ty: u64, dx: i64, dy: i64) -> bool {
+    let (x, y) = (tx.to_i64() + dx, ty.to_i64() + dy)
+    x < 0i64 || y < 0i64 || x >= l.size.to_i64() || y >= l.size.to_i64() || seen[y.to_u64() * l.size + x.to_u64()] == 0u8
+}
+
+priv fn of_ground(l: rules.Land, tx: u64, ty: u64, dx: i64, dy: i64, g: rules.Ground) -> bool {
+    let (x, y) = (tx.to_i64() + dx, ty.to_i64() + dy)
+    x >= 0i64 && y >= 0i64 && x < l.size.to_i64() && y < l.size.to_i64() && l.at(x.to_u64(), y.to_u64()) == g
+}
