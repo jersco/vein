@@ -1,0 +1,225 @@
+/// What a player may ask of their town. The app shows what would be refused and why; the server alone decides.
+namespace realm.rules
+
+pub const BUILDERS: u64 = 2u64
+pub const TOP_LEVEL: u64 = 4u64
+
+@derive(Copy, Eq)
+pub enum Order {
+    /// This many villagers at this resource.
+    Work(Res, u64)
+    Build(Kind, u64, u64)
+    /// The hall's next level.
+    Upgrade
+    Train(Unit)
+    /// The next level of the wall.
+    Wall
+    /// Soldiers to a town, against it, or to a shrine, to hold it.
+    March(Place, Troops)
+    /// The guard of a shrine, home.
+    Recall(u64)
+    /// Carts to a town: what is brought, and what is asked for it.
+    Trade(u64, Goods, Goods)
+}
+
+@derive(Copy, Eq)
+pub enum Refused {
+    /// Not enough of this.
+    Short(Res)
+    NoRoom
+    NoPlot
+    NoSlots
+    BuildersBusy
+    Needs(Kind)
+    NoHands
+    Top
+    NoRoad
+    Nobody
+    NoCart
+    /// Sent before.
+    Again
+    /// The season has ended.
+    Over
+    /// More than there could ever be.
+    TooMuch
+}
+
+/// No order names more of anything than this.
+priv const MUCH: u64 = 1000000u64
+
+/// The largest number an order names.
+priv fn Order.most(o: Order) -> u64 {
+    match o {
+        .March(_, t) => std.num.max<u64>(t.spearmen, std.num.max<u64>(t.archers, t.riders))
+        .Trade(_, give, asked) => {
+            let most = 0u64
+            for r in resources() { most = std.num.max<u64>(most, std.num.max<u64>(give.of(r), asked.of(r))) }
+            most
+        }
+        .Work(_, count) => count
+        _ => 0u64
+    }
+}
+
+/// An order on its way, with a number of its own.
+@derive(Copy)
+pub struct Sent { pub id: u64, pub town: u64, pub order: Order }
+
+priv fn Town.lacks(t: Town, p: Price, at: u64) -> Option<Refused> {
+    for r in resources() { if t.parts(r, at) < p.of(r) * PART { return .Some(.Short(r)) } }
+    .None
+}
+
+priv fn Town.pay(mut t: Town, p: Price, at: u64) {
+    t.settle(at)
+    for r in resources() { t.stock[r.index()] -= p.of(r) * PART }
+}
+
+pub fn wall_price(level: u64) -> Price {
+    if level <= 1u64 { Price { wood: 300u64, secs: 4u64 * HOUR } } else { Price { wood: 100u64, stone: 600u64, secs: 12u64 * HOUR } }
+}
+
+/// The carts that a load takes.
+pub fn carts_for(g: Goods) -> u64 { (g.total() + LOAD - 1u64) / LOAD }
+
+/// Why a town may not do `order` now, if it may not.
+pub fn World.refusal(w: World, land: Land, town: u64, order: Order) -> Option<Refused> {
+    if w.over() { return .Some(.Over) }
+    // An order comes from anyone's machine: numbers are bounded before anything is added up, or one order could stop a
+    // shared world for good.
+    if order.most() > MUCH { return .Some(.TooMuch) }
+    match order {
+        .Work(res, count) => {
+            if count > w.towns[town].idle() + w.towns[town].work[res.index()] { return .Some(.NoHands) }
+            .None
+        }
+        .Build(kind, tx, ty) => {
+            if kind == .Hall || !w.plot(land, town, kind, tx, ty) { return .Some(.NoPlot) }
+            if w.towns[town].buildings.len() > 12u64 * w.towns[town].level { return .Some(.NoSlots) }
+            if w.busy(town) >= BUILDERS { return .Some(.BuildersBusy) }
+            w.towns[town].lacks(building_price(kind, 1u64), w.now)
+        }
+        .Upgrade => {
+            if w.towns[town].level >= TOP_LEVEL || w.towns[town].raising > 0u64 { return .Some(.Top) }
+            if w.busy(town) >= BUILDERS { return .Some(.BuildersBusy) }
+            w.towns[town].lacks(building_price(.Hall, w.towns[town].level), w.now)
+        }
+        .Train(unit) => {
+            let at = unit.trained_at()
+            if w.towns[town].standing(at) == 0u64 { return .Some(.Needs(at)) }
+            if w.towns[town].people() >= w.towns[town].room() { return .Some(.NoRoom) }
+            w.towns[town].lacks(unit_price(unit), w.now)
+        }
+        .Wall => {
+            if w.towns[town].wall >= TOP_WALL || w.towns[town].walling > 0u64 { return .Some(.Top) }
+            if w.busy(town) >= BUILDERS { return .Some(.BuildersBusy) }
+            w.towns[town].lacks(wall_price(w.towns[town].wall + 1u64), w.now)
+        }
+        .March(to, troops) => {
+            if to is .Town(t) && (t == town || t >= w.towns.len()) { return .Some(.NoRoad) }
+            if to is .Shrine(k) && k >= w.shrines.len() { return .Some(.NoRoad) }
+            if troops.total() == 0u64 { return .Some(.Nobody) }
+            for u in soldiery() { if troops.of(u) > w.towns[town].army[u.index()] { return .Some(.NoHands) } }
+            if w.way(land, town, to, pace(troops, 0u64)) is .None { return .Some(.NoRoad) }
+            .None
+        }
+        .Recall(k) => {
+            if !(k < w.shrines.len() && w.shrines[k].holder is .Some(h) && h == town) { return .Some(.Nobody) }
+            if w.way(land, town, .Shrine(k), pace(w.shrines[k].guard, 0u64)) is .None { return .Some(.NoRoad) }
+            .None
+        }
+        .Trade(to, give, _) => {
+            if to == town || to >= w.towns.len() { return .Some(.NoRoad) }
+            if give.total() == 0u64 { return .Some(.Nobody) }
+            if carts_for(give) > w.towns[town].army[Unit.Cart.index()] { return .Some(.NoCart) }
+            for r in resources() { if w.towns[town].has(r, w.now) < give.of(r) { return .Some(.Short(r)) } }
+            if w.way(land, town, .Town(to), pace(Troops {}, 1u64)) is .None { return .Some(.NoRoad) }
+            .None
+        }
+    }
+}
+
+/// How many of a town's builders are at work.
+pub fn World.busy(w: World, town: u64) -> u64 {
+    w.towns[town].building() + (if w.towns[town].raising > 0u64 { 1u64 } else { 0u64 }) + (if w.towns[town].walling > 0u64 { 1u64 } else { 0u64 })
+}
+
+/// Does `order` for a town at the world's present moment, or says why not.
+pub fn World.order(mut w: World, land: Land, town: u64, order: Order) -> Option<Refused> {
+    if w.refusal(land, town, order) is .Some(no) { return .Some(no) }
+    let now = w.now
+    match order {
+        .Work(res, count) => {
+            w.towns[town].settle(now)
+            w.towns[town].work[res.index()] = count
+            w.tend(land, town)
+        }
+        .Build(kind, tx, ty) => {
+            let price = building_price(kind, 1u64)
+            w.towns[town].pay(price, now)
+            w.towns[town].buildings.push(Building { kind, tx, ty, ready: now + price.secs })
+        }
+        .Upgrade => {
+            let price = building_price(.Hall, w.towns[town].level)
+            w.towns[town].pay(price, now)
+            w.towns[town].raising = now + price.secs
+        }
+        .Train(unit) => {
+            let price = unit_price(unit)
+            w.towns[town].pay(price, now)
+            // One after another in the same building.
+            let from = now
+            for q in w.towns[town].queue {
+                if q.unit.trained_at() == unit.trained_at() && q.done > from { from = q.done }
+            }
+            w.towns[town].queue.push(Queued { unit, done: from + price.secs })
+        }
+        .Wall => {
+            let price = wall_price(w.towns[town].wall + 1u64)
+            w.towns[town].pay(price, now)
+            w.towns[town].walling = now + price.secs
+        }
+        .March(to, troops) => {
+            let .Some(way) = w.way(land, town, to, pace(troops, 0u64)) else { return .Some(.NoRoad) }
+            w.towns[town].settle(now)
+            for u in soldiery() { w.towns[town].army[u.index()] -= troops.of(u) }
+            w.towns[town].marching += troops.total()
+            w.set_out(town, to, .Raid, move way, troops, 0u64, Goods {}, Goods {})
+        }
+        .Recall(k) => {
+            let guard = w.shrines[k].guard
+            let .Some(way) = w.way(land, town, .Shrine(k), pace(guard, 0u64)) else { return .Some(.NoRoad) }
+            w.hand(k, .None, Troops {})
+            let back: Vec<u64> = Vec.with_capacity<u64>(way.route.len())
+            for i in 0..way.route.len() { back.push(way.route[way.route.len() - 1u64 - i]) }
+            w.set_out(town, .Shrine(k), .Home, Way { route: move back, secs: way.secs }, guard, 0u64, Goods {}, Goods {})
+        }
+        .Trade(to, give, asked) => {
+            let .Some(way) = w.way(land, town, .Town(to), pace(Troops {}, 1u64)) else { return .Some(.NoRoad) }
+            let carts = carts_for(give)
+            w.towns[town].settle(now)
+            for r in resources() { w.towns[town].stock[r.index()] -= give.of(r) * PART }
+            w.towns[town].army[Unit.Cart.index()] -= carts
+            w.towns[town].carting += carts
+            w.set_out(town, .Town(to), .Trade, move way, Troops {}, carts, give, asked)
+        }
+    }
+    .None
+}
+
+/// An order that came from afar: taken once, however often it is sent.
+pub fn World.take(mut w: World, land: Land, sent: Sent) -> Option<Refused> {
+    for id in w.taken { if id == sent.id { return .Some(.Again) } }
+    let no = w.order(land, sent.town, sent.order)
+    w.taken.push(sent.id)
+    while w.taken.len() > 64u64 {
+        for i in 1..w.taken.len() { w.taken[i - 1u64] = w.taken[i] }
+        w.taken.truncate(w.taken.len() - 1u64)
+    }
+    no
+}
+
+priv fn World.set_out(mut w: World, town: u64, other: Place, purpose: Purpose, move way: Way, troops: Troops, carts: u64, load: Goods, asked: Goods) {
+    w.parties_made += 1u64
+    w.parties.push(Party { id: w.parties_made, town, other, purpose, left: w.now, arrives: w.now + way.secs, troops, carts, load, asked, route: move way.route })
+}

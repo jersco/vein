@@ -1,0 +1,143 @@
+/// A row that can be moved and has a held menu too: held, the menu opens; a finger that goes on closes it and takes the
+/// row with it.
+namespace testing.menu_lift_tests
+
+@derive(Eq, Show)
+pub enum Msg { Move(u64, u64), Delete(u64), Listed(str) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    order: Vec<u64> = [1u64, 2u64, 3u64, 4u64]
+    got: Vec<Msg> = []
+    listed: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.form(mut v, e, "form") { mut v =>
+            if s.listed { s.as_list(mut v, e) } else { s.reordered(mut v, e) }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg { .Move(a, b) => vein.move_item(mut s.order, a, b), _ => () }
+        s.got.push(msg.clone())
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn row(s: App, mut v: ui.View<Msg>, e: vein.Env, id: u64) {
+    vein.context_menu(mut v, e, "menu", [vein.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(id) }]) { mut v =>
+        vein.cell(mut v, e, "row", vein.Cell {}) { mut v => vein.span(mut v, e, "words", "Row $id", .Body, .Primary) }
+    }
+}
+
+priv fn App.reordered(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    vein.section(mut v, e, "rows", "", "") { mut v =>
+        vein.reorder(mut v, e, "list", s.order.len(), { from, to => .Move(from, to) }) { mut v, i => row(s, mut v, e, s.order[i]) }
+    }
+}
+
+priv fn App.as_list(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let spec = vein.ListSpec { count: s.order.len(), reorder: .Hold }
+    vein.list(mut v, e, "list", spec, { i => s.order[i] }, { x => .Listed(match x { .Move(_) => "moved", _ => "other" }) }) { mut v, r =>
+        if r.part is .Row { row(s, mut v, e, s.order[r.row]) }
+    }
+}
+
+priv fn open(listed: bool) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system, listed: listed }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    (p, app)
+}
+
+/// A finger on the first row until its menu is open. Where it is.
+priv fn held(mut p: testing.Phone<Msg>, mut app: App) -> (f32, f32) {
+    let at = p.rect("Row 1")
+    let (x, y) = (at.x + 4.0, at.y + at.h * 0.5)
+    p.finger_down(mut app, x, y)
+    p.wait(mut app, 1.0)
+    assert p.check(p.sees(testing.button("Delete")), "the menu is open")
+    (x, y)
+}
+
+test "held and moved on, the menu closes and the row goes with the finger from where it lies" {
+    for listed in [false, true] {
+        let (p, app) = open(listed)
+        let tall = p.rect("Row 2").y - p.rect("Row 1").y
+        let was = p.rect("Row 1").y
+        let (x, y) = held(mut p, mut app)
+        // Down, which is toward the menu: a row that can be moved goes every way.
+        p.move_to(mut app, x, y + 11.0, 0.1)
+        p.wait(mut app, 1.0)
+        assert p.check(p.gone("Delete"), "the menu gave the finger up, listed $listed")
+        assert p.check(std.f32.abs(p.rect("Row 1").y - was) < 2.0, "no jump: ${p.rect("Row 1").y - was}, listed $listed")
+        p.move_to(mut app, x, y + 11.0 + tall * 2.0, 0.4)
+        p.wait(mut app, 1.0)
+        assert p.check(std.f32.abs(p.rect("Row 1").y - was - tall * 2.0) < 3.0, "with the finger: ${p.rect("Row 1").y - was} of ${tall * 2.0}, listed $listed")
+        p.lift(mut app)
+        let _ = p.settle(mut app)
+        let moved = if listed { app.got.len() == 1 && app.got[0] == Msg.Listed("moved") } else { app.got.len() == 1 && app.got[0] == Msg.Move(0, 2) }
+        assert p.check(moved, "one move and no line of the menu, listed $listed: ${app.got.len()}")
+        assert p.gone("Delete")
+    }
+}
+
+test "lifted without moving, or drifted less than ten points since the menu opened, the menu stays" {
+    for listed in [false, true] {
+        let (p, app) = open(listed)
+        let at = p.rect("Row 1")
+        let (x, y) = (at.x + 4.0, at.y + at.h * 0.5)
+        p.finger_down(mut app, x, y)
+        // Six points while it waits for the hold, then nine more: fifteen from where it came down, nine from the menu.
+        p.move_to(mut app, x, y + 6.0, 0.1)
+        p.wait(mut app, 1.0)
+        p.move_to(mut app, x, y + 15.0, 0.1)
+        p.wait(mut app, 0.5)
+        assert p.check(p.sees(testing.button("Delete")), "still the menu's, listed $listed")
+        p.lift(mut app)
+        let _ = p.settle(mut app)
+        assert p.check(p.sees(testing.button("Delete")) && app.got.len() == 0, "open, and nothing moved, listed $listed")
+        assert p.tap(mut app, "Delete") && p.settle(mut app)
+        assert app.got.len() == 1 && app.got[0] == Msg.Delete(1)
+    }
+}
+
+test "a finger that says little leaves the row ten points behind it, not all of its first leap" {
+    for listed in [false, true] {
+        let (p, app) = open(listed)
+        let was = p.rect("Row 1").y
+        let (x, y) = held(mut p, mut app)
+        // One event, eighty points on.
+        p.move_to(mut app, x, y + 80.0, 0.0)
+        p.wait(mut app, 1.0)
+        let went = p.rect("Row 1").y - was
+        assert p.check(std.f32.abs(went - 70.0) < 3.0, "behind by the slop: $went of 80, listed $listed")
+        p.lift(mut app)
+        let _ = p.settle(mut app)
+    }
+}
+
+test "the right button opens the menu and moving it lifts nothing" {
+    let (p, app) = open(false)
+    p.mouse()
+    let was = p.rect("Row 1").y
+    assert p.right_click(mut app, "Row 1") && p.settle(mut app)
+    assert p.sees(testing.button("Delete"))
+    assert p.check(std.f32.abs(p.rect("Row 1").y - was) < 3.0 && app.got.len() == 0, "stayed: ${p.rect("Row 1").y - was} ${app.got.len()}")
+}
+
+test "a mouse held and dragged lifts the row, as a finger does" {
+    let (p, app) = open(false)
+    p.mouse()
+    let tall = p.rect("Row 2").y - p.rect("Row 1").y
+    let (x, y) = held(mut p, mut app)
+    p.move_to(mut app, x, y + tall, 0.3)
+    p.wait(mut app, 1.0)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.gone("Delete") && app.got.len() == 1 && app.got[0] == Msg.Move(0, 1)
+}

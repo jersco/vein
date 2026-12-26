@@ -1,0 +1,132 @@
+/// The land: what each tile is, how high it stands, what grows and lies on it, and where the towns go. shape.blood and
+/// stock.blood make it from a seed, in whole numbers only, so that the same seed gives the same land on every machine.
+namespace realm.rules
+
+/// The side of the usual world, in tiles. A land says its own: `Land.size`.
+pub const USUAL: u64 = 192u64
+pub const TOWNS: u64 = 10u64
+/// The highest a tile stands, in steps.
+pub const PEAK: u64 = 12u64
+/// How many steps round a town's hall, as a square, the ground is flat, open grass: the room to build in.
+pub const HOME_STEPS: u64 = 13u64
+/// From this height the ground is bare rock that nobody crosses.
+pub const CRAG: u64 = 7u64
+
+@derive(Copy, Eq)
+pub enum Ground {
+    Water
+    /// Shallow water that is waded.
+    Ford
+    Sand, Grass, Dry, Wood, Hills, Rock
+}
+
+pub fn Ground.walkable(g: Ground) -> bool { g != .Water && g != .Rock }
+
+@derive(Copy, Eq, std.Json)
+pub enum Wild { Tree, Gold, Stone, Berries, Game, Fish }
+
+/// Something the land has grown or holds, on a tile.
+@derive(Copy)
+pub struct Item { pub what: Wild, pub tx: u64, pub ty: u64 }
+
+/// A place for a town, and how far around it has been seen.
+@derive(Copy)
+pub struct Site { pub tx: u64, pub ty: u64, pub sight: u64 }
+
+pub struct Land {
+    pub seed: u64
+    /// Tiles a side. A tile's number is `ty * size + tx`.
+    pub size: u64
+    ground: Vec<Ground>
+    high: Vec<u8>
+    pub items: Vec<Item>
+    /// For each tile, one more than the place in `items` of what lies there; 0 for nothing.
+    lies: Vec<u32>
+    pub sites: Vec<Site>
+    /// The tiles of the places that can be held for renown, in the order of `shrine_name`.
+    pub shrines: Vec<(u64, u64)>
+}
+
+/// A number that looks random and is always the same for the same three.
+pub fn mix(a: u64, b: u64, c: u64) -> u64 {
+    let x = a.wrapping_mul(0x9E3779B97F4A7C15u64) ^ b.wrapping_mul(0xC2B2AE3D27D4EB4Fu64) ^ c.wrapping_mul(0x165667B19E3779F9u64)
+    let x = (x ^ (x >> 29u64)).wrapping_mul(0xBF58476D1CE4E5B9u64)
+    let x = (x ^ (x >> 27u64)).wrapping_mul(0x94D049BB133111EBu64)
+    x ^ (x >> 31u64)
+}
+
+priv fn ease(t: u64) -> u64 { t * t * (3072u64 - 2u64 * t) / 1048576u64 }
+priv fn corner(i: u64, j: u64, seed: u64) -> u64 { mix(i, j, seed) % 1024u64 }
+
+/// Smooth noise in 0..1024: random at the corners of cells `cell` tiles wide, eased between.
+pub fn noise(x: u64, y: u64, cell: u64, seed: u64) -> u64 {
+    let (cx, cy) = (x / cell, y / cell)
+    let fx = ease((x % cell) * 1024u64 / cell)
+    let fy = ease((y % cell) * 1024u64 / cell)
+    let top = corner(cx, cy, seed) * (1024u64 - fx) + corner(cx + 1u64, cy, seed) * fx
+    let low = corner(cx, cy + 1u64, seed) * (1024u64 - fx) + corner(cx + 1u64, cy + 1u64, seed) * fx
+    (top * (1024u64 - fy) + low * fy) / 1048576u64
+}
+
+/// The square of how far apart two tiles are.
+pub fn far_sq(ax: u64, ay: u64, bx: u64, by: u64) -> u64 {
+    let dx = if ax > bx { ax - bx } else { bx - ax }
+    let dy = if ay > by { ay - by } else { by - ay }
+    dx * dx + dy * dy
+}
+
+pub fn Land.at(l: Land, tx: u64, ty: u64) -> Ground { l.ground[ty * l.size + tx] }
+
+/// How high a tile stands, 0 at the sea to `PEAK`.
+pub fn Land.height(l: Land, tx: u64, ty: u64) -> u64 { l.high[ty * l.size + tx].to_u64() }
+
+/// Whether anyone can stand on a tile.
+pub fn Land.walkable(l: Land, tx: u64, ty: u64) -> bool { tx < l.size && ty < l.size && l.at(tx, ty).walkable() }
+
+/// Whether a building can cover a tile: open, dry ground with nothing on it.
+pub fn Land.can_build(l: Land, tx: u64, ty: u64) -> bool {
+    tx < l.size && ty < l.size && (l.at(tx, ty) == .Grass || l.at(tx, ty) == .Dry) && l.item_at(tx, ty) is .None
+}
+
+/// What lies on a tile, by its place in `items`.
+pub fn Land.item_at(l: Land, tx: u64, ty: u64) -> Option<u64> {
+    let n = l.lies[ty * l.size + tx].to_u64()
+    if n == 0u64 { .None } else { .Some(n - 1u64) }
+}
+
+/// Whether a tile has ground beside it that can be stood on.
+pub fn Land.shored(l: Land, tx: u64, ty: u64) -> bool {
+    l.walkable(tx + 1u64, ty) || l.walkable(tx, ty + 1u64) || tx > 0u64 && l.walkable(tx - 1u64, ty) || ty > 0u64 && l.walkable(tx, ty - 1u64)
+}
+
+/// Whether a tile is free for something wild: fish want water by a shore, everything else open ground.
+pub fn Land.takes(l: Land, what: Wild, tx: u64, ty: u64) -> bool {
+    if tx >= l.size || ty >= l.size || l.item_at(tx, ty) is .Some(_) { return false }
+    if what == .Fish { l.at(tx, ty) == .Water && l.shored(tx, ty) } else { l.walkable(tx, ty) && l.at(tx, ty) != .Ford }
+}
+
+/// Puts `what` on a tile that is free and fits it, and says whether it did: fish in water by a shore, all else on dry
+/// ground that can be walked on.
+pub fn Land.put(mut l: Land, what: Wild, tx: u64, ty: u64) -> bool {
+    if !l.takes(what, tx, ty) { return false }
+    l.items.push(Item { what, tx, ty })
+    l.lies[ty * l.size + tx] = l.items.len().to_u32()
+    true
+}
+
+/// How clearly the town at `l.sites[0]` and its friends see a tile: 0 not at all, 4 wholly. The steps between are the
+/// edge of the fog.
+pub fn Land.seen(l: Land, tx: u64, ty: u64) -> u64 {
+    let best = 0u64
+    for s in l.sites {
+        if s.sight == 0u64 { continue }
+        // The edge is ragged, as a walked border is.
+        let reach = s.sight + noise(tx, ty, 6u64, l.seed + 9u64) / 160u64
+        let d = far_sq(tx, ty, s.tx, s.ty)
+        for k in 1..=4u64 {
+            let inner = reach.saturating_sub(k - 1u64)
+            if d < inner * inner && k > best { best = k }
+        }
+    }
+    best
+}

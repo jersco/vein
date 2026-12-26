@@ -1,0 +1,79 @@
+namespace widget.widget_tests
+
+test "a tree closes every stack it opens" {
+    let v = widget.View.new()
+    v.column(widget.Stack {}) { mut v => v.button("add") { mut v => v.symbol("plus", 20.0, .Tint) } }
+    let b = v.packed()
+    assert b[0] == 1u8 && b[b.len() - 1] == 0u8 && b[b.len() - 2] == 0u8
+}
+
+test "give says how much room it needs" {
+    let small = [0u8, 0u8]
+    assert widget.give([1u8, 2u8, 3u8], mut small) == 3 && small[0] == 0u8
+    let enough = [0u8, 0u8, 0u8]
+    assert widget.give([1u8, 2u8, 3u8], mut enough) == 3 && enough[2] == 3u8
+}
+
+fn drawn(body: |mut widget.View| -> ()) -> widget.View { let v = widget.View.new(); body(mut v); v }
+
+test "a control is one button, and only that" {
+    let button = drawn({ mut v => v.control("drink", "drop.fill", "3 glasses") })
+    assert button.control_fault(.Control, false) == ""
+    assert button.control_fault(.Control, true) == "app.json says this control is a switch, so v.control needs on:"
+    let nothing = drawn({ mut _v => () })
+    assert nothing.control_fault(.Control, false) == "the .Control size calls no v.control"
+    assert nothing.control_fault(.Small, false) == ""
+}
+
+test "a switch says whether it is on, both ways" {
+    for on in [false, true] {
+        let v = drawn({ mut v => v.control("light", "lightbulb", "Bedroom", .Some(on)) })
+        assert v.control_fault(.Control, true) == ""
+        assert v.control_fault(.Control, false) == "v.control is given on:, so app.json needs \"switch\": true for this kind"
+        let b = v.packed()
+        assert b[0] == 18u8 && b[b.len() - 1] == (if on { 2u8 } else { 1u8 })
+    }
+}
+
+test "anything else in a control, or a control anywhere else, is a fault" {
+    let more = drawn({ mut v => v.control("a", "bolt", "A"); v.text("and this", widget.Font {}) })
+    let before = drawn({ mut v => v.background(.White, .Black); v.control("a", "bolt", "A") })
+    let inside = drawn({ mut v => v.column(widget.Stack {}) { mut v => v.control("a", "bolt", "A") } })
+    for v in [more.control_fault(.Control, false), before.control_fault(.Control, false), inside.control_fault(.Control, false)] {
+        assert v == "the .Control size draws more than v.control, and a control can show nothing else"
+    }
+    let twice = drawn({ mut v => v.control("a", "bolt", "A"); v.control("b", "bolt", "B") })
+    assert twice.control_fault(.Control, false) == "the .Control size calls v.control 2 times: a control is one button or one switch"
+    assert drawn({ mut v => v.control("a", "bolt", "A") }).control_fault(.Medium, false) == "v.control is for the .Control size only, and medium calls it"
+}
+
+test "a control that opens the app says where, before or after it, and a switch cannot" {
+    let after = drawn({ mut v => v.control("", "camera.fill", "Snap"); v.opens("meals://add") })
+    let before = drawn({ mut v => v.opens("meals://add"); v.control("", "camera.fill", "Snap") })
+    assert after.control_fault(.Control, false) == "" && before.control_fault(.Control, false) == ""
+    let lit = drawn({ mut v => v.control("", "lightbulb", "Bedroom", .Some(true)); v.opens("meals://light") })
+    assert lit.control_fault(.Control, true) == "a switch cannot open the app: leave v.opens out, or make the control a button"
+    let alone = drawn({ mut v => v.opens("meals://add") })
+    assert alone.control_fault(.Control, false) == "the .Control size calls no v.control"
+}
+
+test "what a drawing reads at a moment: words, clocks, and bars that fill by themselves" {
+    let v = drawn({ mut v =>
+        v.background(.White, .Black)
+        v.row(widget.Stack {}) { mut v =>
+            v.symbol("timer", 12.0, .Tint)
+            v.text("Parked", widget.Font {})
+            v.spacer()
+        }
+        v.bar_between(1000.0, 4600.0, 6.0, .Tint)
+        v.clock(1000.0, widget.Font {})
+        v.button("more") { mut v => v.ring(0.25, 3.0, .Tint) { mut v => v.text("+1 h", widget.Font {}) } }
+        v.opens("app://parking")
+    })
+    assert widget.read(v.packed(), 900.0) == "Parked · 0% · 1:40 · 25% · +1 h"
+    assert widget.read(v.packed(), 2800.0) == "Parked · 50% · 30:00 · 25% · +1 h"
+    assert widget.read(v.packed(), 20000.0) == "Parked · 100% · 5:16:40 · 25% · +1 h"
+    // A bar that ends where it begins is full from then on.
+    let none = drawn({ mut v => v.bar_between(50.0, 50.0, 4.0, .Tint) })
+    assert widget.read(none.packed(), 49.0) == "0%" && widget.read(none.packed(), 50.0) == "100%"
+}

@@ -1,0 +1,199 @@
+/// How `View.turn` reaches the screen. A turned row is encoded where it would be if nothing were turned, and
+/// every instance it makes names a turned clip: two entries in `FrameBuffers.clips` that the shaders read.
+///
+///   entry 0: the row's own clip (`rect`, all zero for none) and its corner radii, the first one told as
+///            `-1 - radius`. A first radius below zero is what marks a turned clip.
+///   entry 1: `rect` is the turn `(c, s, tx, ty)`, `radii.x` the slot of what cuts it from outside, or -1.
+///
+/// What cuts from outside is an ordinary clip on screen, or again a turned pair when it is itself turned. The
+/// vertex shader turns the corners; the fragment shader turns the pixel back before it computes shapes.
+namespace ui.engine
+
+/// The turn rows are being encoded under, and where in each buffer its instances begin.
+@derive(Copy)
+struct TurnPen {
+    k: u32 = 0u32
+    turn: ui.Turn = ui.Turn {}
+    /// The upright box on screen that cuts the turn from outside; all zero when nothing does.
+    cut: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    quads: u64 = 0u64
+    images: u64 = 0u64
+    runs: u64 = 0u64
+    icons: u64 = 0u64
+    tris: u64 = 0u64
+    strokes: u64 = 0u64
+    /// The last clip made, which the instances after it mostly share.
+    made_k: u32 = 0u32
+    made_slot: u32 = 0u32
+    made: ui.engine.ClipRect = ui.engine.ClipRect { rect: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0]), radii: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0]) }
+    /// Where the cuts from outside the turn `chain_k` start.
+    chain_k: u32 = 0u32
+    chain: u32 = 0u32
+}
+
+/// Room in `FrameBuffers.clips` for the turned clips of a frame.
+@budget(max_heap_allocs: 0)
+fn turn_room(shown: ui.engine.Shown) -> u64 {
+    if shown.turns.len() < 2 { 0u64 } else { std.num.min<u64>(8u64 * (shown.id.len() + shown.turns.len()), ui.engine.MAX_CLIPS) }
+}
+
+/// Call before row `node` makes any instance: what was made since the last change of turn gets that turn.
+@inline
+@budget(max_heap_allocs: 0)
+fn turn_mark(mut pen: ui.engine.TurnPen, shown: ui.engine.Shown, node: u64, mut fb: ui.engine.FrameBuffers) {
+    let k = shown.turn_index(node)
+    if k == pen.k { return }
+    turn_flush(mut pen, shown, mut fb)
+    pen.k = k
+    if k == 0u32 { return }
+    pen.turn = shown.turns[k.to_u64()].turn
+    pen.cut = shown.cut_box(k)
+    pen.quads = fb.quads.len()
+    pen.images = fb.images.len()
+    pen.runs = fb.runs.len()
+    pen.icons = fb.icons.len()
+    pen.tris = fb.tris.len()
+    pen.strokes = fb.strokes.len()
+}
+
+/// A box in the coordinates being encoded, as the upright box on screen that draw bands are made of.
+@inline
+@budget(max_heap_allocs: 0)
+fn TurnPen.screen(pen: ui.engine.TurnPen, b: (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
+    if pen.k == 0u32 { return b }
+    let (x0, y0, x1, y1) = b
+    if !(x1 > x0 && y1 > y0) { return b }
+    let r = pen.turn.around(ui.Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+    clip_aabb(r.x, r.y, r.right(), r.bottom(), pen.cut)
+}
+
+/// Two clip entries for something turned by `t`, or a slot the shells drop when the table is full.
+@budget(max_heap_allocs: 0)
+priv fn push_turned(own: ui.engine.ClipRect, t: ui.Turn, next: u32, mut fb: ui.engine.FrameBuffers) -> u32 {
+    let at = fb.clips.len()
+    if at + 2u64 > ui.engine.MAX_CLIPS { return ui.engine.MAX_CLIPS.to_u32() }
+    let r = std.simd.f32x4.to_array(own.radii)
+    fb.clips.push(ui.engine.ClipRect { rect: own.rect, radii: std.simd.f32x4.from_array([-1.0 - r[0u64], r[1u64], r[2u64], r[3u64]]) })
+    let link: f32 = if next == ui.engine.NO_CLIP { -1.0 } else { next.to_f32() }
+    fb.clips.push(ui.engine.ClipRect {
+        rect: std.simd.f32x4.from_array([t.c, t.s, t.tx, t.ty])
+        radii: std.simd.f32x4.from_array([link, 0.0, 0.0, 0.0])
+    })
+    at.to_u32()
+}
+
+/// Where the cuts from outside turn `k` start in `fb.clips`, or `NO_CLIP` when nothing cuts it.
+@budget(max_heap_allocs: 0)
+priv fn cut_chain(shown: ui.engine.Shown, k: u32, mut fb: ui.engine.FrameBuffers) -> u32 {
+    let found: [u32; 8] = [0u32; 8]
+    let depth: u64 = 0
+    let at = k
+    while at != 0u32 && depth < 8u64 {
+        let t = shown.turns[at.to_u64()]
+        if !is_no_clip(t.clip) { found[depth] = at; depth += 1u64 }
+        at = t.parent
+    }
+    // The outermost first, so each can name the one outside it.
+    let next = ui.engine.NO_CLIP
+    for d in 0u64..depth {
+        let t = shown.turns[found[depth - 1u64 - d].to_u64()]
+        if t.parent == 0u32 {
+            next = intern_fb_clip(mut fb, t.clip, t.radii)
+        } else {
+            let own = ui.engine.clip_rect_rounded(safe_clip(t.clip), t.radii[0u64], t.radii[1u64], t.radii[2u64], t.radii[3u64])
+            next = push_turned(own, shown.turns[t.parent.to_u64()].turn, next, mut fb)
+        }
+    }
+    next
+}
+
+/// The slot of the turned clip for something whose own clip is `own`.
+@budget(max_heap_allocs: 0)
+priv fn turned_clip(mut pen: ui.engine.TurnPen, shown: ui.engine.Shown, own: ui.engine.ClipRect, mut fb: ui.engine.FrameBuffers) -> u32 {
+    if pen.made_k == pen.k && same_clip_bits(pen.made, own) { return pen.made_slot }
+    if pen.chain_k != pen.k {
+        pen.chain = cut_chain(shown, pen.k, mut fb)
+        pen.chain_k = pen.k
+    }
+    let slot = push_turned(own, pen.turn, pen.chain, mut fb)
+    pen.made_k = pen.k
+    pen.made = own
+    pen.made_slot = slot
+    slot
+}
+
+/// The clip an instance already has, by its slot or inline.
+@budget(max_heap_allocs: 0)
+priv fn own_clip(fb: ui.engine.FrameBuffers, indexed: bool, slot: u32, inline_rect: simd<f32, 4>) -> ui.engine.ClipRect {
+    let none = std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0])
+    if !indexed { return ui.engine.ClipRect { rect: inline_rect, radii: none } }
+    if slot == ui.engine.NO_CLIP { return ui.engine.ClipRect { rect: none, radii: none } }
+    if slot.to_u64() < fb.clips.len() { return fb.clips[slot.to_u64()] }
+    ui.engine.ClipRect { rect: std.simd.f32x4.from_array([-1.0, -1.0, 0.0, 0.0]), radii: none }
+}
+
+/// Gives every instance made since the last call the turn it was made under.
+@budget(max_heap_allocs: 0)
+fn turn_flush(mut pen: ui.engine.TurnPen, shown: ui.engine.Shown, mut fb: ui.engine.FrameBuffers) {
+    if pen.k == 0u32 { return }
+    let none = std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0])
+    let hidden = std.simd.f32x4.from_array([-1.0, -1.0, 0.0, 0.0])
+    for i in pen.quads..fb.quads.len() {
+        let q = fb.quads[i]
+        let own = own_clip(fb, (q.flags & ui.engine.QUAD_CLIP_INDEX) != 0u32, q.flags >> 16u32, q.clip)
+        let slot = turned_clip(mut pen, shown, own, mut fb)
+        fb.quads[i] = q.with_clip_ix(slot)
+    }
+    for i in pen.images..fb.images.len() {
+        let im = fb.images[i]
+        let own = own_clip(fb, (im.flags & ui.engine.IMAGE_CLIP_INDEX) != 0u32, im.flags >> 16u32, im.clip)
+        let slot = turned_clip(mut pen, shown, own, mut fb)
+        fb.images[i] = im.with_clip_ix(slot)
+    }
+    for i in pen.runs..fb.runs.len() {
+        let run = fb.runs[i]
+        let lanes = std.simd.f32x4.to_array(run.clip)
+        let indexed = (run.align & ui.engine.RUN_CLIP_INDEX) != 0u8
+        let own = own_clip(fb, indexed, lanes[0u64].to_bits(), run.clip)
+        let slot = turned_clip(mut pen, shown, own, mut fb)
+        fb.runs[i] = if slot.to_u64() < ui.engine.MAX_CLIPS {
+            let band: f32 = if (run.align & ui.engine.RUN_BANDED) != 0u8 { lanes[1u64] } else { 0.0 }
+            ui.engine.TextRun { align: run.align | ui.engine.RUN_CLIP_INDEX, clip: std.simd.f32x4.from_array([std.f32.from_bits(slot), band, 0.0, 0.0]), ..run }
+        } else {
+            ui.engine.TextRun { align: run.align & (255u8 - ui.engine.RUN_CLIP_INDEX - ui.engine.RUN_BANDED), clip: hidden, ..run }
+        }
+    }
+    for i in pen.icons..fb.icons.len() {
+        let ir = fb.icons[i]
+        if (ir.kind & ui.engine.ICON_KIND_MASK) == ui.engine.ICON_PREWARM { continue }
+        let lanes = std.simd.f32x4.to_array(ir.clip)
+        let indexed = (ir.kind & ui.engine.ICON_CLIP_INDEX) != 0u8
+        let own = own_clip(fb, indexed, lanes[0u64].to_bits(), ir.clip)
+        let slot = turned_clip(mut pen, shown, own, mut fb)
+        fb.icons[i] = if slot.to_u64() < ui.engine.MAX_CLIPS {
+            ui.engine.IconRun { kind: ir.kind | ui.engine.ICON_CLIP_INDEX, clip: std.simd.f32x4.from_array([std.f32.from_bits(slot), 0.0, 0.0, 0.0]), ..ir }
+        } else {
+            ui.engine.IconRun { kind: ir.kind & (255u8 - ui.engine.ICON_CLIP_INDEX), clip: hidden, ..ir }
+        }
+    }
+    for i in pen.tris..fb.tris.len() {
+        let t = fb.tris[i]
+        let meta = std.simd.u32x4.to_array(t.meta)
+        let own = own_clip(fb, true, meta[0u64], none)
+        meta[0u64] = turned_clip(mut pen, shown, own, mut fb)
+        fb.tris[i] = ui.engine.TriInst { meta: std.simd.u32x4.from_array(meta), ..t }
+    }
+    for i in pen.strokes..fb.strokes.len() {
+        let s = fb.strokes[i]
+        let meta = std.simd.u32x4.to_array(s.meta)
+        let own = own_clip(fb, true, meta[0u64], none)
+        meta[0u64] = turned_clip(mut pen, shown, own, mut fb)
+        fb.strokes[i] = ui.engine.StrokeInst { meta: std.simd.u32x4.from_array(meta), ..s }
+    }
+    pen.quads = fb.quads.len()
+    pen.images = fb.images.len()
+    pen.runs = fb.runs.len()
+    pen.icons = fb.icons.len()
+    pen.tris = fb.tris.len()
+    pen.strokes = fb.strokes.len()
+}

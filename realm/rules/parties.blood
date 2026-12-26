@@ -1,0 +1,234 @@
+/// Those on the road between towns: soldiers going to fight, carts going to trade, and both on their way home. They take
+/// real hours, and whoever is away still eats.
+namespace realm.rules
+
+/// Seconds to a tile on foot; riders alone go in half, carts take half as long again.
+/// What a cart carries.
+pub const LOAD: u64 = 200u64
+/// The fights and news that are kept.
+pub const REPORTS: u64 = 12u64
+
+/// So many of each resource.
+@derive(Copy, Eq, std.Json)
+pub struct Goods { pub wood: u64 = 0, pub food: u64 = 0, pub stone: u64 = 0, pub gold: u64 = 0 }
+
+pub fn Goods.of(g: Goods, r: Res) -> u64 { match r { .Wood => g.wood, .Food => g.food, .Stone => g.stone, .Gold => g.gold } }
+
+pub fn Goods.with(g: Goods, r: Res, n: u64) -> Goods {
+    match r {
+        .Wood => Goods { wood: n, ..g }
+        .Food => Goods { food: n, ..g }
+        .Stone => Goods { stone: n, ..g }
+        .Gold => Goods { gold: n, ..g }
+    }
+}
+
+pub fn goods(r: Res, n: u64) -> Goods { Goods {}.with(r, n) }
+pub fn Goods.total(g: Goods) -> u64 { g.wood + g.food + g.stone + g.gold }
+
+/// What a resource is worth against wood.
+priv fn worth(r: Res) -> u64 { match r { .Wood => 10u64, .Food => 10u64, .Stone => 15u64, .Gold => 30u64 } }
+pub fn Goods.worth(g: Goods) -> u64 {
+    let n = 0u64
+    for r in resources() { n += g.of(r) * worth(r) }
+    n
+}
+
+/// What a party is out for.
+@derive(Copy, Eq, std.Json)
+pub enum Purpose { Raid, Trade, Home }
+
+/// A party on the road. `route` is the tiles it goes by, `ty * Land.size + tx`, from where it left to where it is bound.
+@derive(std.Json)
+pub struct Party {
+    pub id: u64
+    /// Whose it is, and the place it is bound for or comes home from.
+    pub town: u64
+    pub other: Place
+    pub purpose: Purpose
+    pub left: u64
+    pub arrives: u64
+    pub troops: Troops
+    pub carts: u64 = 0
+    /// What the carts carry, and what is asked for it.
+    pub load: Goods
+    pub asked: Goods
+    pub route: Vec<u64>
+}
+
+/// A fight that was: who came, who stood, how it went round by round and what was taken.
+@derive(std.Json)
+pub struct Report {
+    pub id: u64
+    pub at: u64
+    pub attacker: u64
+    /// Whose soldiers stood there: the town that was come to, or the holder of the shrine.
+    pub defender: u64
+    pub shrine: Option<u64> = .None
+    pub attackers: Troops
+    pub defenders: Troops
+    /// The defender's wall: its level, and what it withstood as the fight began.
+    pub wall_level: u64
+    pub wall: u64
+    pub rounds: Vec<Round>
+    pub taken: Goods
+    pub won: bool
+}
+
+/// The way from one town's gate to another's, and what it costs in seconds at a pace of `secs` to a tile.
+pub struct Way { pub route: Vec<u64>, pub secs: u64 }
+
+/// The tile `out` from `at` on the side that looks toward `to`.
+pub fn toward(at: (u64, u64), to: (u64, u64), out: u64) -> (u64, u64) {
+    let dx = to.0.to_i64() - at.0.to_i64()
+    let dy = to.1.to_i64() - at.1.to_i64()
+    let ax = if dx < 0i64 { 0i64 - dx } else { dx }
+    let ay = if dy < 0i64 { 0i64 - dy } else { dy }
+    if ax >= ay { (if dx > 0i64 { at.0 + out } else { at.0 - out }, at.1) }
+    else { (at.0, if dy > 0i64 { at.1 + out } else { at.1 - out }) }
+}
+
+/// The way from a town's gate to another's, or to a shrine; none when the land does not let one through.
+pub fn World.way(w: World, land: Land, from: u64, to: Place, secs: u64) -> Option<Way> {
+    let a = toward(w.spot(.Town(from)), w.spot(to), RING)
+    let b = match to {
+        .Town(_) => toward(w.spot(to), w.spot(.Town(from)), RING)
+        .Shrine(_) => toward(w.spot(to), a, 2u64)
+    }
+    let turns = path(land, w.walls(), a, b)
+    if turns.len() < 2u64 { return .None }
+    let far = 0.0f32
+    let route: Vec<u64> = []
+    for i in 0..turns.len() {
+        route.push(turns[i].1 * land.size + turns[i].0)
+        if i > 0u64 {
+            let dx = turns[i].0.to_f32() - turns[i - 1u64].0.to_f32()
+            let dy = turns[i].1.to_f32() - turns[i - 1u64].1.to_f32()
+            far += std.f32.sqrt(dx * dx + dy * dy)
+        }
+    }
+    far += land.toll(turns).to_f32() / 10.0
+    .Some(Way { route, secs: std.num.max<u64>((far * secs.to_f32()).to_u64(), 60u64) })
+}
+
+/// How long a tile takes these.
+pub fn pace(troops: Troops, carts: u64) -> u64 {
+    if carts > 0u64 { PACE * 3u64 / 2u64 }
+    else if troops.total() > 0u64 && troops.riders == troops.total() { PACE / 2u64 }
+    else { PACE }
+}
+
+/// The same people turned round, with who is left and what they carry now.
+fn World.send_home(mut w: World, p: Party, troops: Troops, load: Goods) {
+    let secs = p.arrives - p.left
+    let back: Vec<u64> = Vec.with_capacity<u64>(p.route.len())
+    for i in 0..p.route.len() { back.push(p.route[p.route.len() - 1u64 - i]) }
+    w.parties.push(Party { id: p.id, town: p.town, other: p.other, purpose: .Home, left: w.now, arrives: w.now + secs, troops, carts: p.carts, load, asked: p.asked, route: move back })
+}
+
+/// What a town can give of what is asked, above what it keeps for itself.
+priv fn Town.spares(t: Town, g: Goods, at: u64) -> bool {
+    for r in resources() { if g.of(r) > 0u64 && t.has(r, at) < g.of(r) + 100u64 { return false } }
+    true
+}
+
+/// Counts out of a town's people on the road those of `sent` who are not among `left`.
+fn World.fell_away(mut w: World, town: u64, sent: Troops, left: Troops) {
+    for u in soldiery() { w.towns[town].marching = w.towns[town].marching.saturating_sub(sent.of(u) - left.of(u)) }
+}
+
+/// Keeps a fight, under a number of its own that it returns.
+fn World.keep(mut w: World, move report: Report) -> u64 {
+    w.reports_made += 1u64
+    let id = w.reports_made
+    w.reports.push(Report { id, ..report })
+    while w.reports.len() > REPORTS { let _ = (try w.reports.remove(0u64)).ok() }
+    id
+}
+
+priv fn Town.gain(mut t: Town, g: Goods, at: u64) {
+    t.settle(at)
+    for r in resources() { t.stock[r.index()] += g.of(r) * PART }
+}
+
+fn World.arrive(mut w: World, k: u64) {
+    let .Ok(p) = (try w.parties.remove(k)) else { return }
+    let now = w.now
+    let me = p.town
+    let them = match p.other {
+        .Town(t) => t
+        .Shrine(k) => if p.purpose == .Raid { w.storm(p, k); return } else { me }
+    }
+    match p.purpose {
+        .Home => {
+            w.towns[me].settle(now)
+            for u in soldiery() {
+                w.towns[me].army[u.index()] += p.troops.of(u)
+                w.towns[me].marching = w.towns[me].marching.saturating_sub(p.troops.of(u))
+            }
+            w.towns[me].army[Unit.Cart.index()] += p.carts
+            w.towns[me].carting = w.towns[me].carting.saturating_sub(p.carts)
+            w.towns[me].gain(p.load, now)
+            w.tell(me, .Returned(p.troops.total(), p.load.total()))
+        }
+        .Trade => {
+            // Taken when what is brought is worth a tenth more than what is asked, and there is that to spare.
+            let fair = p.load.worth() * 10u64 >= p.asked.worth() * 11u64
+            let load = p.load
+            if fair && w.towns[them].spares(p.asked, now) {
+                w.towns[them].gain(p.load, now)
+                for r in resources() { w.towns[them].stock[r.index()] -= p.asked.of(r) * PART }
+                for t in [me, them] { w.towns[t].traded += p.load.total() + p.asked.total() }
+                load = p.asked
+                w.tell(me, .Traded(them))
+                w.tell(them, .Traded(me))
+            } else {
+                w.tell(me, .Declined(them))
+            }
+            w.send_home(p, p.troops, load)
+        }
+        .Raid => {
+            w.towns[them].settle(now)
+            let there = w.towns[them].garrison()
+            w.towns[me].settle(now)
+            let wall = w.towns[them].wall_left(now)
+            let fought = w.fight(p.troops, there, wall)
+            for u in soldiery() {
+                w.towns[them].army[u.index()] = fought.defenders.of(u)
+            }
+            w.fell_away(me, p.troops, fought.attackers)
+            if w.towns[them].wall > 0u64 {
+                w.towns[them].hit = wall_health(w.towns[them].wall) - fought.wall
+                w.towns[them].hit_at = now
+            }
+            let won = fought.attackers.total() > 0u64 && fought.defenders.total() == 0u64 && fought.wall == 0u64
+            let taken = if won { w.plunder(them, fought.attackers.carry()) } else { Goods {} }
+            let id = w.keep(move Report { id: 0u64, at: now, attacker: me, defender: them, attackers: p.troops, defenders: there
+                wall_level: w.towns[them].wall, wall, rounds: fought.rounds, taken, won })
+            w.tell(them, .Attacked(me, id))
+            w.tell(me, .Raided(them, id))
+            if fought.attackers.total() > 0u64 { w.send_home(p, fought.attackers, taken) }
+        }
+    }
+}
+
+/// Takes from a town's stores what raiders can carry: never more than a third of anything, and nothing of what its
+/// storehouse keeps safe, so that nobody is knocked out.
+priv fn World.plunder(mut w: World, town: u64, carry: u64) -> Goods {
+    let now = w.now
+    let safe: u64 = if w.towns[town].standing(.Storehouse) > 0u64 { 400u64 } else { 100u64 }
+    let free = Goods {}
+    for r in resources() {
+        let has = w.towns[town].has(r, now)
+        free = free.with(r, std.num.min<u64>(has.saturating_sub(safe), has / 3u64))
+    }
+    let all = free.total()
+    if all == 0u64 { return free }
+    let taken = Goods {}
+    for r in resources() {
+        let n = if all <= carry { free.of(r) } else { free.of(r) * carry / all }
+        taken = taken.with(r, n)
+        w.towns[town].stock[r.index()] -= n * PART
+    }
+    taken
+}

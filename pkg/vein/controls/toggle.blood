@@ -1,0 +1,158 @@
+/// The switch.
+namespace vein
+
+/// `send` gets the new setting. Tap the row, or drag the switch. With `labels_hidden` the switch is drawn alone, no
+/// wider than itself, for a row that has its own words; `words` is still what VoiceOver says.
+pub fn toggle<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, send: |bool| -> Msg, labels_hidden: bool = false) {
+    let e = around.tuned(.Toggle)
+    let none: Vec<bare.Part> = []
+    if !labels_hidden { switch_cell(mut v, e, key, words, on, { x => send(x) }, false, none) { mut _v, move _s => } }
+    // Alone it is as wide as a finger needs, with the switch at its end, which stays where it was.
+    else { v.col(key, ui.Box { w: .Fixed(std.num.max<f32>(e.theme.size.switch_w, e.theme.size.touch)) }) { mut v => switch_cell(mut v, e, "bare", words, on, { x => send(x) }, true, none) { mut _v, move _s => } } }
+}
+
+/// `toggle` with parts of your own: name them in `own`, `.Thumb`, `.Track` or both, and your block is asked for those,
+/// with `s.part` saying which. The track is the switch's box, the thumb a box of the knob's size that goes where the
+/// knob goes. The rest stays Vein's, and `vein.toggle_look` draws Vein's part from the same `s`.
+///
+/// ```blood
+/// vein.toggle_with(mut v, e, "wifi", "Wi-Fi", s.wifi, { on => .Wifi(on) }, [.Thumb]) { mut v, move s =>
+///     vein.toggle_look(mut v, e, s)
+///     vein.image(mut v, e, "tick", "checkmark", 14.0, .Primary)
+/// }
+/// ```
+@inline
+pub fn toggle_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, send: |bool| -> Msg, own: Vec<bare.Part>, body: |mut ui.View<Msg>, move bare.State| -> ()) {
+    let e = around.tuned(.Toggle)
+    switch_cell(mut v, e, key, words, on, { x => send(x) }, false, own) { mut v, move s => body(mut v, s) }
+}
+
+/// A row that is one switch: the behaviour is `bare.toggle`, the row and the knob are drawn here.
+@inline
+priv fn switch_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, on: bool, send: |bool| -> Msg, labels_hidden: bool, own: Vec<bare.Part>, body: |mut ui.View<Msg>, move bare.State| -> ()) {
+    let (rows, one, g) = row_open(mut v, e, key, 0.0)
+    bare.toggle(mut v, e, "row", words, ui.Box { h: .Fixed(one) }, on, { x => send(x) }, switch_spec(e)) { mut v, move s =>
+        if e.row_chosen && !e.is_disabled() { chosen_plate(mut v, e, rows, one) }
+        let inside = cell_box(mut v, e, rows, one, "", .Switch(on))
+        v.row("content", inside) { mut v =>
+            v.decorative()
+            if !labels_hidden {
+                span(mut v, e, "label", words, .Body, .Primary)
+                spacer(mut v)
+            }
+            let room = if labels_hidden { std.num.max<f32>(e.theme.size.switch_w, e.theme.size.touch) } else { e.theme.size.switch_w }
+            v.col("switch", ui.Box { w: .Fixed(room), h: .Fill, justify: .Center, align: .End }) { mut v =>
+                s.swipe(mut v)
+                if own.len() == 0 { toggle_look(mut v, e, s) }
+                else {
+                    v.stack("track", ui.Box { w: .Fixed(e.theme.size.switch_w), h: .Fixed(e.theme.size.switch_h) }) { mut v =>
+                        let parts: [bare.Part] = [.Track, .Thumb]
+                        for part in parts {
+                            if !own.contains(part) { toggle_look(mut v, e, s.of(part)); continue }
+                            let knob = part is .Thumb
+                            let margin = switch_margin(e)
+                            v.col(if knob { "rail" } else { "own" }, ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, if knob { margin } else { 0.0 }) }) { mut v =>
+                                if knob { v.shift(if v.rtl() { 0.0 - margin } else { margin }, 0.0) }
+                                v.stack("in", ui.Box { w: if knob { .Fixed(e.theme.size.switch_knob_w) } else { .Fill }, h: .Fill }) { mut v =>
+                                    if knob { s.thumb(mut v) }
+                                    body(mut v, s.of(part))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    v.end(move g)
+}
+
+/// The margin round the knob, the same on all sides.
+priv fn switch_margin(e: Env) -> f32 { (e.theme.size.switch_h - e.theme.size.switch_knob_h) * 0.5 }
+
+/// How far the knob goes, and whether parts are painted: those are told where the knob is, so `draw` runs while it
+/// moves. The others follow a live number, and `draw` runs for the news of it.
+priv fn switch_spec(e: Env) -> bare.ToggleSpec {
+    let travel = std.num.max<f32>(e.theme.size.switch_w - e.theme.size.switch_knob_w - switch_margin(e) * 2.0, 1.0)
+    bare.ToggleSpec { travel, drawn: e.theme.parts.toggle_track != 0u32 || e.theme.parts.toggle_knob != 0u32 }
+}
+
+/// Vein's switch, drawn from what a `toggle`'s block is told: all of it, or with `s.of(.Track)` or `s.of(.Thumb)` the
+/// one part. In a block of `bare.toggle` it takes the colors, shapes and painters of the theme with it.
+///
+/// ```blood
+/// vein.bare.toggle(mut v, e, "wifi", "Wi-Fi", ui.Box {}, s.wifi, { on => .Wifi(on) }) { mut v, move s =>
+///     vein.toggle_look(mut v, e, s)
+/// }
+/// ```
+pub fn toggle_look<Msg>(mut v: ui.View<Msg>, around: Env, s: bare.State) {
+    let e = around.tuned(.Toggle)
+    if s.part is .Thumb { switch_knob(mut v, e, s); return }
+    let size = e.theme.size
+    let told = e.theme.parts.toggle_track != 0u32 || e.theme.parts.toggle_knob != 0u32
+    // Where the knob is declared: at its place when told, else at "off", and it follows from there.
+    let here: f32 = if told { s.value } else { 0.0 }
+    let r = e.theme.shape.switch_track
+    let c = e.theme.colors
+    let own = e.theme.parts.toggle_track
+    let off = e.outlined(ui.Style { bg: .Some(e.of(c.switch_off)), pad: ui.Insets.zero() }, r)
+    if c.switch_edge is .Some(tone) {
+        let ink = e.of(tone)
+        off = ui.Style { border_w: e.theme.shape.line, border: .Some(ink.with_alpha(ink.a * (1.0 - ui.clamp01(here)))), ..off }
+    }
+    let look = if own != 0u32 { ui.Style { bg: .Some(mix(e.of(c.switch_off), e.of(c.switch_on ?? c.tint), ui.clamp01(here))), ..off } } else { off }
+    let mine = own != 0u32 && own < OVER
+    let track = v.style(if mine { look } else { off })
+    let drawn = Doing { on: ui.clamp01(s.value) }
+    v.stack("track", ui.Box { w: .Fixed(size.switch_w), h: .Fixed(size.switch_h), style: track }) { mut v =>
+        if mine { v.painted(e.told(own, .ToggleTrack, look, drawn)) }
+        if !mine {
+            let green = v.style(ui.Style { corners: e.corners(r), radius: r, bg: .Some(e.of(c.switch_on ?? c.tint)), opacity: if told { ui.clamp01(here) } else { 1.0 }, transition: .Snap })
+            v.col("on", ui.Box { h: .Fill, style: green }) { mut v => if !told { v.follow(s.at, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }]) } }
+            if own != 0u32 {
+                let over = v.open_col("over", ui.Box { h: .Fill })
+                v.painted(e.told(own, .ToggleTrack, look, drawn))
+                v.end(move over)
+                v.decorative()
+            }
+        }
+        if s.part is .Whole { switch_knob(mut v, e, s) }
+    }
+}
+
+/// The knob on its rail, which stretches toward where it is going. Right to left it starts at the other end.
+priv fn switch_knob<Msg>(mut v: ui.View<Msg>, e: Env, s: bare.State) {
+    let size = e.theme.size
+    let c = e.theme.colors
+    let margin = switch_margin(e)
+    let travel = switch_spec(e).travel
+    let told = e.theme.parts.toggle_track != 0u32 || e.theme.parts.toggle_knob != 0u32
+    let here: f32 = if told { s.value } else { 0.0 }
+    let way: f32 = if v.rtl() { -1.0 } else { 1.0 }
+    let press = if !told { 0.0 } else { e.touch(mut v, s.stop(), s.pressed) }
+    let long = press * 5.0
+    v.col("rail", ui.Box { h: .Fill, pad: ui.Insets.xy(0.0, margin) }) { mut v =>
+        let (kw, kh) = (size.switch_knob_w + long, size.switch_knob_h)
+        v.shift(way * (margin + travel * here - long * ui.clamp01(here)), 0.0)
+        if !told { v.follow(s.at, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: way * travel }]) }
+        let lip = e.theme.shadows.button
+        let thumb = ui.Style { transition: .Snap, shadow_blur: lip.blur, shadow_dy: lip.dy, shadow_alpha: if e.is_disabled() { 0.0 } else { lip.alpha }, ..e.knob(e.theme.shape.switch_knob) }
+        let lit = e.picked(c.switch_knob, e.of(c.knob))
+        let unlit = e.picked(c.knob_off, lit)
+        let colored = c.switch_knob is .Some(_) || c.knob_off is .Some(_)
+        if colored { thumb = ui.Style { bg: .Some(mix(unlit, lit, ui.clamp01(here))), ..thumb } }
+        piece(mut v, e, "thumb", ui.Box { w: .Fixed(kw), h: .Fixed(kh) }, e.theme.parts.toggle_knob, .ToggleKnob, thumb, Doing { on: ui.clamp01(here), press })
+        if !told {
+            if colored { v.follow_last(s.at, [ui.Stop { at: 0.0, fill: .Some(unlit) }, ui.Stop { at: 1.0, fill: .Some(lit) }]) }
+            // Under a finger it stretches toward the other side.
+            let side: f32 = if s.on { 1.0 } else { 0.0 }
+            v.follow_last(s.press, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, wider: 5.0 }], if way < 0.0 { 1.0 - side } else { side })
+        }
+    }
+}
+
+/// A radius that runs parallel to `r`, `gap` points further in.
+priv fn inside(r: f32, gap: f32) -> f32 { if r >= CAPSULE { r } else { ui.nonneg_f32(r - gap) } }
+
+/// The moving part of a control.
+fn Env.knob(e: Env, r: f32) -> ui.Style { e.outlined(ui.Style { bg: .Some(e.of(e.theme.colors.knob)) }, r) }

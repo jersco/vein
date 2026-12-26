@@ -1,0 +1,164 @@
+/// The app and its place on the system: in front or away, what it is, the time, the person's languages, links to other
+/// apps, the keyboard and the screen. That the app started, and the links that open it, every app hears without any
+/// package: `native.life`.
+/// It is not called `app`, the name a test gives its app, which would hide it.
+namespace application
+
+/// This app, as it is installed.
+@derive(native.Data)
+pub struct About {
+    /// The name under its icon, and its identifier.
+    pub name: str
+    pub id: str
+    pub version: str
+    pub build: str
+    /// When the app was put on the device, in seconds since 1970, or 0 where it is not told.
+    pub installed: i64
+    /// Where this copy came from: "store" for the App Store and Google Play, "testflight", "web", the identifier of
+    /// another store, or "" where it is not told, as in a browser, a simulator or a build you put on a phone yourself.
+    /// An app can be lied to about this: a server that has to know asks `attest`.
+    pub source: str = ""
+    /// A build made for development: `vein dev`, on an iPhone also `vein build sim` and a Debug run from Xcode, and a
+    /// project that Vein Go shows. `false` in what you give people. `vein test` runs no build: there it is what the test
+    /// says, `false` unless asked (`application.fake.about("store", true)`). For what should not count while you work, such
+    /// as analytics.
+    pub dev: bool = false
+}
+
+/// How the device is set up for where its person is. The first day of a week, the units and the order of a date come
+/// with `Clock`, and so does the time zone, which the clock's sums need.
+@derive(native.Data)
+pub struct Locale {
+    /// Every language they asked for, the first one first, such as ["fr-CA", "en-US"].
+    pub languages: Vec<str>
+    pub country: str
+    /// A code such as "EUR", or "" where the device does not say, as in a browser.
+    pub currency: str
+    /// What stands before the decimals, and between the thousands.
+    pub decimal: str
+    pub grouping: str
+    pub hours24: bool
+    pub right_to_left: bool
+    /// "gregory", "buddhist", "japanese", "islamic" and so on, as browsers name them.
+    pub calendar: str
+}
+
+/// What the app is told.
+@derive(native.Events)
+pub enum Event {
+    /// The person is looking at the app, or no longer is.
+    Active, Inactive
+    About(application.About)
+    Locale(application.Locale)
+    /// The time, from `watch_clock`.
+    @native.Events(newest: true)
+    Time(application.Clock)
+    /// The moment, from `now`.
+    Now(i64)
+    /// Whether some app on this device would take `link`, from `can_open`.
+    CanOpen { link: str, can: bool }
+    Failed(native.Error)
+}
+
+/// The time and the device's time zone. `now` is in seconds since 1970, in UTC, as are all moments here.
+@derive(native.Data)
+pub struct Clock {
+    pub now: i64 = 0
+    /// From each moment on, how many seconds the zone is ahead of UTC, oldest first. Covers five years back and two ahead.
+    pub zone: Vec<application.Shift> = []
+    /// The zone's name, "America/New_York", for servers that work out days themselves.
+    pub place: str = ""
+    /// The day a week starts on where the device is set up for: 0 for Sunday, 1 for Monday, 6 for Saturday.
+    pub week_start: i64 = 0
+    /// Whether people there use kilograms and centimeters, rather than pounds and feet.
+    pub metric: bool = true
+    /// Whether they write the day before the month: "23 December", not "December 23".
+    pub day_first: bool = false
+}
+/// From `from` on, the zone is `ahead` seconds ahead of UTC.
+@derive(native.Data)
+pub struct Shift { pub from: i64, pub ahead: i64 }
+
+/// How many seconds the device's zone is ahead of UTC at `moment`: summer and winter time included.
+pub fn Clock.ahead(c: Clock, moment: i64) -> i64 {
+    let out: i64 = if c.zone.len() > 0 { c.zone[0].ahead } else { 0 }
+    for s in c.zone { if s.from <= moment { out = s.ahead } }
+    out
+}
+/// The local day of `moment`, counted in days since 1970: `std.time.civil_from_days` gives its date.
+pub fn Clock.day(c: Clock, moment: i64) -> i64 { std.i64.div_floor(moment + c.ahead(moment), 86400) }
+/// The local time of day of `moment`, in minutes after midnight.
+pub fn Clock.minute(c: Clock, moment: i64) -> i64 { (moment + c.ahead(moment) - c.day(moment) * 86400) / 60 }
+/// The moment of a local day and minute.
+pub fn Clock.at(c: Clock, day: i64, minute: i64) -> i64 {
+    let local = day * 86400 + minute * 60
+    // The zone near that moment, asked twice: the first guess can be on the other side of a change.
+    let guess = local - c.ahead(local)
+    local - c.ahead(guess)
+}
+
+/// What an app can ask for. The functions below ask in their own words.
+@derive(native.Calls)
+pub enum Call {
+    About, Locale, Now
+    @native.Calls(stays: true)
+    Clock
+    @native.Calls(silent: true)
+    Open { link: str }
+    /// An address with no scheme, which nothing opens: a development build says so in its log.
+    @native.Calls(silent: true)
+    Bare { link: str }
+    CanOpen { link: str }
+    @native.Calls(silent: true)
+    Settings
+    @native.Calls(silent: true)
+    HideKeyboard
+    @native.Calls(silent: true)
+    DragHidesKeyboard { on: bool }
+    @native.Calls(silent: true)
+    Awake { on: bool }
+}
+
+/// Asks what this app is: its name, identifier, version, where this copy came from and whether it is a development
+/// build. Sends `About`.
+pub fn about<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.About) }
+/// Sends `Locale` once.
+pub fn locale<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Locale) }
+/// Sends `Time` now, at each new minute, and when the app comes back or the zone changes, until `unwatch`.
+pub fn watch_clock<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Clock) }
+/// Ends a `watch_clock`.
+pub fn unwatch<Msg>(mut c: ui.Cmds<Msg>, id: u64) { native.stop(mut c, id) }
+/// Sends `Now` once: the moment to the second, for what `watch_clock`'s minutes are too coarse for, such as a stopwatch
+/// that must be right after the app was away.
+pub fn now<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Now) }
+/// Opens a link in whichever app takes it: https, which goes to the browser itself, tel:, mailto:, maps:. One that could
+/// run code or read a file of the app's (`native.never_opened`) is not opened. Nor is an address with no scheme, such as
+/// "example.com" for "https://example.com": a development build says so in its log.
+pub fn open<Msg>(mut c: ui.Cmds<Msg>, link: str) -> u64 {
+    if !native.never_opened(link) { return native.send(mut c, Call.Open { link: link.clone() }) }
+    if native.scheme_of(link) == "" { let _ = native.send(mut c, Call.Bare { link: link.clone() }) }
+    0
+}
+/// Asks whether some app on this device would take `link`, to decide whether to show a button. Sends `CanOpen`.
+/// An iPhone only answers for the schemes the app lists: this plugin lists tel, sms, mailto, maps, facetime and
+/// itms-apps, and another app's scheme goes in app.json as `LSApplicationQueriesSchemes` in `plist`, and on Android as
+/// an `<intent>` in `android.queries`. A browser only knows for web, mail and telephone links.
+pub fn can_open<Msg>(mut c: ui.Cmds<Msg>, link: str) -> u64 { native.send(mut c, Call.CanOpen { link: link.clone() }) }
+/// This app's page in Settings, for permissions that were refused.
+pub fn open_settings<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.send(mut c, Call.Settings) }
+/// Puts the keyboard away, as setting a `@FocusState` to false does: whatever is being written in lets go of it, one of
+/// Blood's fields or a native text view. What was written stays. A tap beside a field does this by itself, and one on a
+/// button does not, so call it where a button should, such as for sending a message.
+pub fn hide_keyboard<Msg>(mut c: ui.Cmds<Msg>) {
+    c.focus(ui.Id.none())
+    let _ = native.send(mut c, Call.HideKeyboard)
+}
+/// While `on`, a finger dragged down into the keyboard puts it away, as `scrollDismissesKeyboard(.interactively)` does,
+/// except that the keyboard goes at once rather than following the finger. For a conversation above a native text view,
+/// such as `vein.growing_field`. On iPhone and Android.
+/// A field of Blood's own keeps its focus, and a tap brings its keyboard back.
+pub fn drag_hides_keyboard<Msg>(mut c: ui.Cmds<Msg>, on: bool) { let _ = native.send(mut c, Call.DragHidesKeyboard { on }) }
+/// Keeps the screen from turning off.
+pub fn stay_awake<Msg>(mut c: ui.Cmds<Msg>, on: bool) { let _ = native.send(mut c, Call.Awake { on }) }
+/// The answers, in `App.heard`.
+pub fn heard(mut r: native.Reply) -> Option<application.Event> { native.heard(mut r) }

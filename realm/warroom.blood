@@ -1,0 +1,216 @@
+/// What a neighbour can be sent, the fights there have been, and the one being watched.
+namespace realm
+
+/// What is being offered in trade: a resource by its number and how much of it, for another.
+@derive(Copy)
+pub struct Deal { pub give: u64 = 0, pub some: u64 = 100, pub want: u64 = 2, pub ask: u64 = 50 }
+
+priv fn res_at(i: u64) -> rules.Res { rules.resources()[std.num.min<u64>(i, 3u64)] }
+priv fn res_title(r: rules.Res) -> str { match r { .Wood => "Wood", .Food => "Food", .Stone => "Stone", .Gold => "Gold" } }
+priv fn soldiers_words(n: u64) -> str { if n == 1u64 { "1 soldier" } else { "$n soldiers" } }
+
+fn many_words(t: rules.Troops) -> str {
+    let out = ""
+    for u in rules.soldiery() {
+        let n = t.of(u)
+        if n == 0u64 { continue }
+        let name = match u { .Spearman => if n == 1u64 { "spearman" } else { "spearmen" }, .Archer => if n == 1u64 { "archer" } else { "archers" }, _ => if n == 1u64 { "rider" } else { "riders" } }
+        out = if out == "" { "$n $name" } else { "$out, $n $name" }
+    }
+    if out == "" { "nobody" } else { out }
+}
+
+priv fn goods_words(g: rules.Goods) -> str {
+    let out = ""
+    for r in rules.resources() {
+        if g.of(r) == 0u64 { continue }
+        let one = "${g.of(r)} ${res_name(r)}"
+        out = if out == "" { one } else { "$out, $one" }
+    }
+    if out == "" { "nothing" } else { out }
+}
+
+fn wall_name(level: u64) -> str { match level { 0u64 => "No wall", 1u64 => "A palisade", _ => "A stone wall" } }
+
+/// How long the road to a town takes, in real time.
+priv fn App.road_words(s: App, to: rules.Place, troops: rules.Troops, carts: u64) -> str {
+    if s.kept.world.way(s.land, 0u64, to, rules.pace(troops, carts)) is .Some(way) { "${wait_words(way.secs / s.kept.speed)} each way" }
+    else { "No way there" }
+}
+
+priv fn App.army_part(s: App, mut v: ui.View<Msg>, e: vein.Env, to: rules.Place) {
+    let town = s.kept.world.towns[0u64]
+    let footer = if to is .Shrine(_) { "Soldiers there still eat from your stores." } else { "What their storehouse keeps safe stays with them." }
+    vein.section(mut v, e, "send", "Send soldiers", footer) { mut v =>
+        let any = false
+        for u in rules.soldiery() {
+            let have = town.army[u.index()]
+            if have == 0u64 { continue }
+            any = true
+            let chosen = s.muster.of(u)
+            let many = match u { .Spearman => "Spearmen", .Archer => "Archers", _ => "Riders" }
+            let words = "$many: $chosen of $have"
+            vein.stepper(mut v, e, unit_name(u), words, chosen.to_i64(), { n => .Muster(u, n) }, vein.StepSpec { min: 0i64, max: have.to_i64(), name: unit_name(u) })
+        }
+        if !any {
+            vein.row(mut v, e, "none", vein.Row { title: "No soldiers at home", caption: "Train them at a barracks." })
+            return
+        }
+        let no = s.kept.world.refusal(s.land, 0u64, .March(to, s.muster))
+        let title = if to is .Shrine(k) {
+            let holder = s.kept.world.shrines[k].holder
+            if holder is .Some(h) { if h == 0u64 { "Send them to the guard" } else { "Storm ${s.place_name(to)}" } } else { "Take ${s.place_name(to)}" }
+        } else { "March on ${s.place_name(to)}" }
+        vein.row(mut v, e, "march", vein.Row {
+            title
+            caption: if no is .Some(why) { why_not(why) } else { s.road_words(to, s.muster, 0u64) }
+            picture: .Symbol("shield.fill")
+            tap: if no is .None { .Some(.March(to)) } else { .None }
+        })
+    }
+}
+
+priv fn App.trade_part(s: App, mut v: ui.View<Msg>, e: vein.Env, to: u64) {
+    let town = s.kept.world.towns[0u64]
+    let d = s.deal
+    let (give, want) = (res_at(d.give), res_at(d.want))
+    vein.section(mut v, e, "trade", "Trade", "They take it if what you bring is worth a tenth more to them, and they can spare the rest.") { mut v =>
+        vein.picker(mut v, e, "give", ["Wood", "Food", "Stone", "Gold"], d.give, { i => .Give(i) })
+        let have = town.has(give, s.kept.world.now)
+        vein.stepper(mut v, e, "some", "Bring ${d.some} ${res_name(give)}", d.some.to_i64(), { n => .GiveSome(n) }, vein.StepSpec { min: 0i64, max: std.num.max<u64>(have, d.some).to_i64(), by: 50i64, name: "Bring" })
+        vein.picker(mut v, e, "want", ["Wood", "Food", "Stone", "Gold"], d.want, { i => .Want(i) })
+        vein.stepper(mut v, e, "ask", "For ${d.ask} ${res_name(want)}", d.ask.to_i64(), { n => .AskSome(n) }, vein.StepSpec { min: 0i64, max: 2000i64, by: 50i64, name: "For" })
+        let load = rules.goods(give, d.some)
+        let no = s.kept.world.refusal(s.land, 0u64, .Trade(to, load, rules.goods(want, d.ask)))
+        let carts = rules.carts_for(load)
+        vein.row(mut v, e, "cart", vein.Row {
+            title: if carts == 1u64 { "Send a cart" } else { "Send $carts carts" }
+            caption: if no is .Some(why) { why_not(why) } else { s.road_words(.Town(to), rules.Troops {}, carts) }
+            picture: .Symbol(goods_symbol())
+            tap: if no is .None { .Some(.Trade(to)) } else { .None }
+        })
+    }
+}
+
+/// A neighbour or a shrine: what stands there, and what can be sent.
+pub fn App.town_sheet(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let at: rules.Place = if s.panel is .Visit(p) { p } else { .Town(1u64) }
+    let (title, subtitle) = match at {
+        .Town(t) => {
+            let town = s.kept.world.towns[t]
+            (town.name.clone(), "${wall_name(town.wall)}, ${soldiers_words(town.garrison().total())} at home")
+        }
+        .Shrine(k) => (rules.shrine_name(k), s.holding_words(k))
+    }
+    let bar = vein.SheetBar { title, subtitle, detent: .Both }
+    vein.sheet(mut v, e, "town", s.panel is .Visit(_), bar, { t => .Sheet(t) }) { mut v =>
+        s.army_part(mut v, e, at)
+        match at {
+            .Town(t) => s.trade_part(mut v, e, t)
+            .Shrine(k) => if s.kept.world.shrines[k].holder is .Some(h) && h == 0u64 {
+                vein.section(mut v, e, "back", "", "") { mut v =>
+                    let no = s.kept.world.refusal(s.land, 0u64, .Recall(k))
+                    vein.row(mut v, e, "recall", vein.Row { title: "Bring the guard home", caption: if no is .Some(why) { why_not(why) } else { "The shrine is then free to take." }, tap: if no is .None { .Some(.Recall(k)) } else { .None } })
+                }
+            }
+        }
+    }
+}
+
+/// The neighbours and the fights there have been, in the sheet of the realm.
+pub fn App.neighbours(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let w = s.kept.world
+    vein.section(mut v, e, "towns", "Neighbours", "") { mut v =>
+        for t in 1..w.towns.len() {
+            vein.row(mut v, e, "town$t", vein.Row { title: w.towns[t].name.clone(), caption: s.road_words(.Town(t), rules.Troops {}, 0u64), tap: .Some(.Visit(.Town(t))) })
+        }
+    }
+    s.shrine_part(mut v, e)
+    let mine: Vec<u64> = []
+    for i in 0..w.reports.len() {
+        let k = w.reports.len() - 1u64 - i
+        if w.reports[k].attacker == 0u64 || w.reports[k].defender == 0u64 { mine.push(k) }
+    }
+    if mine.len() == 0u64 { return }
+    vein.section(mut v, e, "fights", "Battles", "") { mut v =>
+        for k in mine {
+            let r = w.reports[k]
+            vein.row(mut v, e, "fight${r.id}", vein.Row { title: s.fight_title(r), caption: "${wait_words(w.now.saturating_sub(r.at) / s.kept.speed)} ago", tap: .Some(.Watch(r.id)) })
+        }
+    }
+}
+
+priv fn App.fight_title(s: App, r: rules.Report) -> str {
+    let mine = r.attacker == 0u64
+    let them = s.kept.world.towns[if mine { r.defender } else { r.attacker }].name.clone()
+    if r.shrine is .Some(k) {
+        let at = s.place_name(.Shrine(k))
+        return if mine { "You stormed $at" } else { "$them stormed $at" }
+    }
+    if mine { "You attacked $them" } else { "$them attacked you" }
+}
+
+/// The newest fight of yours not yet looked at or put aside.
+pub fn App.unread(s: App) -> Option<u64> {
+    let found: Option<u64> = .None
+    for r in s.kept.world.reports {
+        if r.id > s.kept.read && (r.attacker == 0u64 || r.defender == 0u64) { found = .Some(r.id) }
+    }
+    found
+}
+
+pub fn App.news_card(s: App, mut v: ui.View<Msg>, e: vein.Env, id: u64) {
+    let .Some(k) = report_at(s.kept.world, id) else { return }
+    let r = s.kept.world.reports[k]
+    let ago = wait_words(s.kept.world.now.saturating_sub(r.at) / s.kept.speed)
+    vein.card(mut v, e, "news", vein.CardSpec { title: s.fight_title(r), detail: "$ago ago." }) { mut v =>
+        vein.buttons(mut v, e, "do") { mut v =>
+            vein.button(mut v, e, "later", "Dismiss", .Read(id), vein.ButtonSpec { style: .Bordered, fill: true })
+            vein.button(mut v, e, "watch", "Watch", .Watch(id), vein.ButtonSpec { style: .Prominent, fill: true })
+        }
+    }
+}
+
+/// Under the fight as it is watched: where it stands, and at the end what came of it.
+pub fn App.watch_card(s: App, mut v: ui.View<Msg>, e: vein.Env, watch: Watch) {
+    let .Some(k) = report_at(s.kept.world, watch.report) else { return }
+    let r = s.kept.world.reports[k]
+    let played = std.num.min<u64>(watch.round, r.rounds.len())
+    let wall = if played == 0u64 { r.wall } else { r.rounds[played - 1u64].wall }
+    // Said once the eye has seen it, not as it happens.
+    let over = watch.round >= verdict(r)
+    let mine = r.attacker == 0u64
+    let them = s.kept.world.towns[if mine { r.defender } else { r.attacker }].name.clone()
+    let (title, detail) = if over {
+        let title = if mine { if r.won { "You broke through" } else { "$them held" } }
+            else { if r.won { "$them broke through" } else { "You held" } }
+        let lost_att = 0u64
+        let lost_def = 0u64
+        for round in r.rounds {
+            lost_att += round.attackers_lost.total()
+            lost_def += round.defenders_lost.total()
+        }
+        let (yours, theirs) = if mine { (lost_att, lost_def) } else { (lost_def, lost_att) }
+        let took = if r.taken.total() == 0u64 { "" } else if mine { " You took ${goods_words(r.taken)}." } else { " They took ${goods_words(r.taken)}." }
+        (title, "You lost ${soldiers_words(yours)}, $them ${soldiers_words(theirs)}.$took")
+    } else {
+        let now = if watch.round == 0u64 { "They march in." } else if r.wall == 0u64 { "They fight." }
+            else if wall == 0u64 { "The gate is down." } else { "The wall holds." }
+        (s.fight_title(r), "$now")
+    }
+    vein.card(mut v, e, "watching", vein.CardSpec { title, detail }) { mut v =>
+        // How the fight stands: a bar a side, as long as what of it is still up beside the larger army.
+        let left = standing_after(r, watch.round)
+        let most = std.num.max<u64>(std.num.max<u64>(r.attackers.total(), r.defenders.total()), 1u64).to_f32()
+        for (key, town, up) in [("attackers", r.attacker, left.0), ("defenders", r.defender, left.1)] {
+            let bar = v.style(ui.Style { bg: .Some(colour(town)), radius: 3.0 })
+            v.row(key, ui.Box { w: .Fill, h: .Fixed(6.0) }) { mut v =>
+                v.rect("up", ui.Box { w: .Fixed(260.0 * up.to_f32() / most), h: .Fixed(6.0), style: bar })
+            }
+        }
+        vein.buttons(mut v, e, "do") { mut v =>
+            if over { vein.button(mut v, e, "again", "Watch again", .Watch(watch.report), vein.ButtonSpec { style: .Bordered, fill: true }) }
+            vein.button(mut v, e, "done", "Done", .Done, vein.ButtonSpec { style: .Prominent, fill: true })
+        }
+    }
+}

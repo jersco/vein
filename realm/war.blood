@@ -1,0 +1,360 @@
+/// Soldiers and walls on the map: who stands guard in a town, who is on the road, and a fight shown round by round.
+namespace realm
+
+/// A fight being looked at: which, and how far into it. Round 0 is the march in; then its rounds, one more to see how
+/// the last one left them, and from `verdict` the eye steps back and is told what came of it.
+@derive(Copy, Eq)
+pub struct Watch { pub report: u64, pub round: u64 }
+
+/// Where a fight's report is, if it is still kept.
+pub fn report_at(w: rules.World, id: u64) -> Option<u64> {
+    for i in 0..w.reports.len() { if w.reports[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The step of a watched fight from which its outcome is said.
+pub fn verdict(r: rules.Report) -> u64 { r.rounds.len() + 2u64 }
+
+/// What the eye is to hold: the middle of it, how wide and high it is in the world's points, and how close the eye may
+/// go.
+@derive(Copy)
+pub struct Sight { pub x: f32, pub y: f32, pub wide: f32, pub high: f32, pub most: f32 }
+
+/// Where the camera is sent while a fight is watched: both sides whole, on the march the ground the attackers cross
+/// too, and from the verdict a step back. None when the eye is free again.
+pub fn sight(w: rules.World, watch: Watch, f: Frame) -> Option<Sight> {
+    let .Some(k) = report_at(w, watch.report) else { return .None }
+    let r = w.reports[k]
+    if watch.round > verdict(r) { return .None }
+    let (gate, out) = gate_of(w, r)
+    let per = each(r)
+    // The ranks stand in rows, out from the gate and in from it.
+    let far = 1.2 + 0.75 * behind(r.attackers.total(), per) + (if watch.round == 0u64 { MARCH } else { 0.0f32 })
+    let near = 0.0f32 - 1.2 - 0.75 * behind(r.defenders.total(), per)
+    let (ox, oy) = (out.0.to_f32(), out.1.to_f32())
+    let (left, top, right, bottom) = (std.f32.MAX, std.f32.MAX, 0.0f32 - std.f32.MAX, 0.0f32 - std.f32.MAX)
+    for (depth, along) in [(far, -1.6f32), (far, 1.7f32), (near, -1.6f32), (near, 1.7f32)] {
+        let (x, y) = f.place(gate.0.to_f32() + ox * depth - oy * along, gate.1.to_f32() + oy * depth + ox * along)
+        left = std.num.min<f32>(left, x)
+        right = std.num.max<f32>(right, x)
+        top = std.num.min<f32>(top, y)
+        bottom = std.num.max<f32>(bottom, y)
+    }
+    // A person is taller than the ground under them.
+    top -= TALL
+    let most: f32 = if watch.round == 0u64 { 1.8 } else if watch.round == verdict(r) { 1.3 } else { 2.4 }
+    .Some(Sight { x: (left + right) / 2.0, y: (top + bottom) / 2.0, wide: right - left, high: bottom - top, most })
+}
+
+/// The rows behind the first of `n` soldiers, six to a row.
+priv fn behind(n: u64, per: u64) -> f32 { std.num.max<u64>((shown(n, per) + 5u64) / 6u64, 1u64).to_f32() - 1.0 }
+
+/// How many tiles the attackers march in from.
+priv const MARCH: f32 = 6.0
+priv const TALL: f32 = 34.0
+
+/// How many soldiers of a fight each one drawn stands for.
+priv fn each(r: rules.Report) -> u64 { std.num.max<u64>(shown(std.num.max<u64>(r.attackers.total(), r.defenders.total()), SHOWN), 1u64) }
+
+/// How many of each side still stand after `round` rounds of a fight.
+pub fn standing_after(r: rules.Report, round: u64) -> (u64, u64) {
+    let (att, def) = lost_after(r, std.num.min<u64>(round, r.rounds.len()))
+    (r.attackers.total().saturating_sub(att.total()), r.defenders.total().saturating_sub(def.total()))
+}
+
+/// The soldiers of one guard, column or side that are drawn at most; beyond that each stands for several.
+priv const SHOWN: u64 = 18u64
+
+/// How many are drawn for each, and so how many of `n` of a kind are.
+priv fn shown(n: u64, per: u64) -> u64 { (n + per - 1u64) / per }
+
+/// The kinds of `t`, one for each soldier drawn: spears in front, riders behind them, bows last.
+priv fn ranks(t: rules.Troops, per: u64) -> Vec<rules.Unit> {
+    let out: Vec<rules.Unit> = []
+    for u in [rules.Unit.Spearman, .Rider, .Archer] {
+        for _ in 0..shown(t.of(u), per) { out.push(u) }
+    }
+    out
+}
+
+priv fn standing_pose(u: rules.Unit) -> Pose { match u { .Rider => RIDE, .Archer => BOW, _ => SPEAR } }
+priv fn striking_pose(u: rules.Unit) -> Pose { match u { .Rider => CHARGE, .Archer => SHOOT, _ => STAB } }
+
+/// The three layers of one person, standing: body, coat, hair.
+priv fn figure(mut all: Vec<Standing>, cuts: Vec<ui.Cut>, what: Stand, pose: Pose, dir: u64, x: f32, y: f32, look: Looks) {
+    let tints = [ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, look.coat, look.hair]
+    for layer in 0..3u64 {
+        put(mut all, what, ui.Sprite { cut: cuts[run(layer, pose, dir).to_u64()], x, y, tint: tints[layer] })
+    }
+}
+
+/// Soldiers standing guard in rings about a tile, from `near` tiles out.
+fn muster(mut all: Vec<Standing>, cuts: Vec<ui.Cut>, l: rules.Land, what: Stand, owner: u64, there: rules.Troops, at: (u64, u64), near: u64, walls: Vec<(u64, u64)>, seen: Vec<u8>, f: Frame) {
+    if there.total() == 0u64 { return }
+    let per = std.num.max<u64>(shown(there.total(), SHOWN), 1u64)
+    let men = ranks(there, per)
+    let k = 0u64
+    for far in near..=(near + 3u64) {
+        // Ring by ring, the side toward the eye first.
+        for side in 0..(far * 8u64) {
+            if k >= men.len() { return }
+            let step = side % (far * 2u64)
+            let (tx, ty) = match side / (far * 2u64) {
+                0u64 => (at.0 + far, at.1 + step - far)
+                1u64 => (at.0 + far - step, at.1 + far)
+                2u64 => (at.0 - far, at.1 + far - step)
+                _ => (at.0 + step - far, at.1 - far)
+            }
+            if rules.mix(tx, ty, l.seed + 13u64) % 3u64 != 0u64 { continue }
+            if seen[ty * l.size + tx] == 0u8 || !l.walkable(tx, ty) || l.item_at(tx, ty) is .Some(_) || rules.among(walls, (tx, ty)) { continue }
+            let (x, y) = f.place(tx.to_f32(), ty.to_f32())
+            let n = rules.mix(k, owner, l.seed + 17u64)
+            figure(mut all, cuts, what, standing_pose(men[k]), 6u64, x, y, looks(owner, n))
+            k += 1u64
+        }
+    }
+}
+
+priv fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// The wall round a town, a piece on each tile of its line that is land. `broken` is a gate that is down.
+fn wall(mut all: Vec<Standing>, mut lying: Vec<ui.Sprite>, l: rules.Land, t: rules.Town, i: u64, level: u64, broken: Option<(u64, u64)>, seen: Vec<u8>, f: Frame, night: f32) {
+    if level == 0u64 { return }
+    for (tx, ty) in t.line() {
+        if tx >= l.size || ty >= l.size || seen[ty * l.size + tx] == 0u8 || l.at(tx, ty) == .Water { continue }
+        if broken is .Some(gap) && gap.0 == tx && gap.1 == ty { continue }
+        let kind = if apart(tx, t.tx) == rules.RING && apart(ty, t.ty) == rules.RING { 2u64 }
+            else if t.gate(tx, ty) { if tx == t.tx { 3u64 } else { 4u64 } }
+            else if apart(ty, t.ty) == rules.RING { 0u64 } else { 1u64 }
+        let n = if level >= 2u64 { kind + 5u64 } else { kind }
+        let (x, y) = f.place(tx.to_f32(), ty.to_f32())
+        let tint = dim(seen[ty * l.size + tx].to_u64())
+        cast_shadow(mut lying, wall_shadow_cut(n), x, y, night)
+        put(mut all, .Wall(i), ui.Sprite { cut: wall_cut(n), x, y, tint })
+        if wall_own_cut(n) is .Some(own) {
+            put(mut all, .Wall(i), ui.Sprite { cut: own, x, y, tint: ui.Color { a: tint.a, ..colour(i) } })
+        }
+    }
+}
+
+/// A walk of the three layers of one person along `places`, `done` of the way, taking `secs` for all of it.
+priv fn column(mut world: ui.World, places: Vec<(f32, f32)>, dirs: Vec<u64>, pose: Pose, secs: f32, done: f32, off: (f32, f32), look: Looks) {
+    if places.len() < 2u64 { return }
+    let tints = [ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, look.coat, look.hair]
+    let (x, y) = (places[0u64].0 + off.0, places[0u64].1 + off.1)
+    let (bx, by) = (places[places.len() - 1u64].0 + off.0, places[places.len() - 1u64].1 + off.1)
+    for layer in 0..3u64 {
+        let bend = world.bends.len().to_u32()
+        for i in 1..(places.len() - 1u64) {
+            world.bends.push(ui.Bend { x: places[i].0 + off.0, y: places[i].1 + off.1, first: run(layer, pose, dirs[i]) })
+        }
+        let first = run(layer, pose, dirs[0u64])
+        let body = ui.Sprite { cut: world.cuts[first.to_u64()], x, y, tint: tints[layer] }
+        world.walks.push(ui.Walk { sprite: body, to_x: bx, to_y: by, secs, done, first, steps: pose.steps.to_u32(), beat: 0.15
+            bend, bends: (places.len() - 2u64).to_u32() })
+    }
+}
+
+/// Those on the road: a column of soldiers or of carts along its way, where the time says it is.
+fn road(mut world: ui.World, mut walkers: Vec<Walker>, l: rules.Land, w: rules.World, seen: Vec<u8>, f: Frame, speed: u64) {
+    for p in w.parties {
+        let places: Vec<(f32, f32)> = []
+        let dirs: Vec<u64> = []
+        for k in p.route { places.push(f.place((k % l.size).to_f32(), (k / l.size).to_f32())) }
+        let far = 0.0f32
+        for i in 1..p.route.len() {
+            let (a, b) = (p.route[i - 1u64], p.route[i])
+            dirs.push(facing((b % l.size).to_i64() - (a % l.size).to_i64(), (b / l.size).to_i64() - (a / l.size).to_i64()))
+            let (from, to) = (places[i - 1u64], places[i])
+            far += std.f32.sqrt((to.0 - from.0) * (to.0 - from.0) + (to.1 - from.1) * (to.1 - from.1))
+        }
+        if far <= 0.0 { continue }
+        let span = std.num.max<u64>(p.arrives - p.left, 1u64)
+        let done = w.now.saturating_sub(p.left).to_f32() / span.to_f32()
+        // Another town's are seen only where you can see.
+        if p.town != 0u64 && p.other != .Town(0u64) {
+            let at = p.route[std.num.min<u64>((done * p.route.len().to_f32()).to_u64(), p.route.len() - 1u64)]
+            if seen[at] == 0u8 { continue }
+        }
+        let men = ranks(p.troops, std.num.max<u64>(shown(p.troops.total(), SHOWN), 1u64))
+        let many = men.len() + p.carts
+        for i in 0..many {
+            let n = rules.mix(p.id, i, l.seed + 19u64)
+            let pose = if i < men.len() { standing_pose(men[i]) } else { PUSH }
+            // In file, a step apart, a little to one side and the other.
+            let behind = done - i.to_f32() * 13.0 / far
+            let off = ((n % 7u64).to_f32() - 3.0, ((n >> 8u64) % 5u64).to_f32() - 2.0)
+            column(mut world, places, dirs, pose, span.to_f32() / speed.to_f32(), std.num.max<f32>(behind, 0.0), off, looks(p.town, n))
+            walkers.push(.Party(p.id, i.to_f32() * 13.0 / far))
+        }
+    }
+}
+
+/// One side of a fight as it is drawn: who, where each stood at the start and where the other side is.
+priv struct Side { owner: u64, men: Vec<rules.Unit>, places: Vec<(f32, f32)>, standing: Vec<bool>, dir: u64 }
+
+/// Where the attackers came to, a town's gate or the ground before a shrine, and the step out toward them, in tiles.
+fn gate_of(w: rules.World, r: rules.Report) -> ((u64, u64), (i64, i64)) {
+    let from = w.spot(.Town(r.attacker))
+    let at = if r.shrine is .Some(k) { w.spot(.Shrine(k)) } else { w.spot(.Town(r.defender)) }
+    let gate = rules.toward(at, from, if r.shrine is .None { rules.RING } else { 2u64 })
+    let ox = if gate.0 > at.0 { 1i64 } else if gate.0 < at.0 { 0i64 - 1i64 } else { 0i64 }
+    let oy = if gate.1 > at.1 { 1i64 } else if gate.1 < at.1 { 0i64 - 1i64 } else { 0i64 }
+    (gate, (ox, oy))
+}
+
+/// A side drawn up facing `dir`: rows of six, the first `rows.0` tiles out from the gate (less than none is inside it)
+/// and each further one `rows.1` on, and who of them still stands with `lost` gone.
+priv fn drawn_up(owner: u64, troops: rules.Troops, lost: rules.Troops, per: u64, gate: (u64, u64), out: (i64, i64), dir: u64, rows: (f32, f32), f: Frame) -> Side {
+    let men = ranks(troops, per)
+    let places: Vec<(f32, f32)> = []
+    let (ox, oy) = (out.0.to_f32(), out.1.to_f32())
+    for i in 0..men.len() {
+        let row = (i / 6u64).to_f32()
+        let along = (i % 6u64).to_f32() - 2.5 + (row % 2.0) * 0.3
+        let depth = rows.0 + row * rows.1
+        places.push(f.place(gate.0.to_f32() + ox * depth - oy * along * 0.6, gate.1.to_f32() + oy * depth + ox * along * 0.6))
+    }
+    let standing = still_up(men, troops, lost, per)
+    Side { owner, men, places, standing, dir }
+}
+
+/// Which of those drawn still stand with `lost` gone.
+priv fn still_up(men: Vec<rules.Unit>, troops: rules.Troops, lost: rules.Troops, per: u64) -> Vec<bool> {
+    let had = rules.Troops {}
+    let out: Vec<bool> = []
+    for u in men {
+        had = had.with(u, had.of(u) + 1u64)
+        out.push(had.of(u) <= shown(troops.of(u).saturating_sub(lost.of(u)), per))
+    }
+    out
+}
+
+priv fn both(a: rules.Troops, b: rules.Troops) -> rules.Troops {
+    rules.Troops { spearmen: a.spearmen + b.spearmen, archers: a.archers + b.archers, riders: a.riders + b.riders }
+}
+
+/// A walk that goes nowhere: the pose moves while it lasts, and then stands.
+priv fn busy(mut world: ui.World, pose: Pose, dir: u64, at: (f32, f32), look: Looks) {
+    let tints = [ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, look.coat, look.hair]
+    for layer in 0..3u64 {
+        let first = run(layer, pose, dir)
+        let body = ui.Sprite { cut: world.cuts[first.to_u64()], x: at.0, y: at.1, tint: tints[layer] }
+        world.walks.push(ui.Walk { sprite: body, to_x: at.0, to_y: at.1, secs: 0.9, first, steps: pose.steps.to_u32(), beat: 0.22 })
+    }
+}
+
+/// The losses of both sides after `rounds` rounds of a fight.
+priv fn lost_after(r: rules.Report, rounds: u64) -> (rules.Troops, rules.Troops) {
+    let att = rules.Troops {}
+    let def = rules.Troops {}
+    for i in 0..rounds {
+        att = both(att, r.rounds[i].attackers_lost)
+        def = both(def, r.rounds[i].defenders_lost)
+    }
+    (att, def)
+}
+
+/// The round from which the attackers are inside: the one that left no wall.
+priv fn breach(r: rules.Report) -> u64 {
+    for i in 0..r.rounds.len() { if r.rounds[i].wall == 0u64 { return i + 1u64 } }
+    r.rounds.len() + 1u64
+}
+
+/// Draws one side as the fight stands: the others coming on from `from` off their places in `secs`, fighting or
+/// waiting; and of the fallen some of those down since `ago`, `two_ago` rounds, fainter, and none from before.
+priv fn drawn_side(mut world: ui.World, mut all: Vec<Standing>, mut walkers: Vec<Walker>, side: Side, ago: Vec<bool>, two_ago: Vec<bool>, seed: u64, round: u64, over: bool, from: (f32, f32), secs: f32) {
+    for i in 0..side.men.len() {
+        let look = looks(side.owner, rules.mix(seed, i, 23u64))
+        let (x, y) = side.places[i]
+        if !side.standing[i] {
+            let n = rules.mix(seed, i, 31u64)
+            let a: f32 = if ago[i] { 0.95 } else if two_ago[i] { 0.45 } else { continue }
+            if n % 3u64 == 0u64 { continue }
+            // Each lies his own way.
+            let (lx, ly) = (x + (n % 23u64).to_f32() - 11.0, y - 6.0 + ((n >> 8u64) % 13u64).to_f32() - 6.0)
+            put(mut all, .Air, ui.Sprite { cut: fallen_cut(n >> 16u64), x: lx, y: ly, tint: ui.Color { r: 1.0, g: 1.0, b: 1.0, a } })
+            put(mut all, .Air, ui.Sprite { cut: fallen_own_cut(n >> 16u64), x: lx, y: ly, tint: ui.Color { a, ..colour(side.owner) } })
+            continue
+        }
+        let u = side.men[i]
+        if from.0 != 0.0 || from.1 != 0.0 {
+            column(mut world, [(x + from.0, y + from.1), (x, y)], [side.dir], standing_pose(u), secs, 0.0, (0.0, 0.0), look)
+            walkers.push(.Other)
+        } else if round > 0u64 && !over {
+            busy(mut world, striking_pose(u), side.dir, (x, y), look)
+            walkers.push(.Other)
+        } else {
+            figure(mut all, world.cuts, .Air, standing_pose(u), side.dir, x, y, look)
+        }
+    }
+}
+
+/// An arrow from every bow of `from` still drawn, each at one of `to`. They come after every person among the walks, so
+/// that three walks are still one of someone.
+priv fn volley(mut world: ui.World, from: Side, to: Side, seed: u64, round: u64) {
+    if to.men.len() == 0u64 { return }
+    for i in 0..from.men.len() {
+        if from.men[i] != .Archer || !from.standing[i] { continue }
+        let n = rules.mix(seed, i * 64u64 + round, 29u64)
+        let (ax, ay) = from.places[i]
+        let (bx, by) = to.places[n % to.men.len()]
+        let (dx, dy) = (bx - ax, by - ay)
+        let way = if dy >= 0.0 { if dx >= 0.0 { 0u64 } else { 1u64 } } else { if dx < 0.0 { 2u64 } else { 3u64 } }
+        let first = world.cuts.len().to_u32()
+        world.cuts.push(arrow_cut(way))
+        // Once there it is gone: what it stands as then is a clear pixel of the sheet.
+        let gone = ui.Cut { x: 0u16, y: 0u16, w: 1u16, h: 1u16, foot_x: 0i16, foot_y: 0i16 }
+        let secs = 0.35 + (n % 30u64).to_f32() / 100.0
+        // From the shoulder.
+        world.walks.push(ui.Walk { sprite: ui.Sprite { cut: gone, x: ax, y: ay - 18.0 }, to_x: bx, to_y: by - 12.0, secs, first, steps: 1u32 })
+    }
+}
+
+/// The fight as it stands after `round` rounds of it.
+fn battle(mut world: ui.World, mut all: Vec<Standing>, mut walkers: Vec<Walker>, w: rules.World, watch: Watch, f: Frame) {
+    let .Some(k) = report_at(w, watch.report) else { return }
+    let r = w.reports[k]
+    let (gate, out) = gate_of(w, r)
+    let played = std.num.min<u64>(watch.round, r.rounds.len())
+    let over = watch.round > r.rounds.len()
+    let (att_lost, def_lost) = lost_after(r, played)
+    let per = each(r)
+    let (in_dir, out_dir) = (facing(0i64 - out.0, 0i64 - out.1), facing(out.0, out.1))
+    let (before, within): ((f32, f32), (f32, f32)) = ((1.2, 0.75), (-1.2, -0.75))
+    let att = drawn_up(r.attacker, r.attackers, att_lost, per, gate, out, in_dir, before, f)
+    let def = drawn_up(r.defender, r.defenders, def_lost, per, gate, out, out_dir, within, f)
+    let (gx, gy) = f.place(gate.0.to_f32(), gate.1.to_f32())
+    // The attackers march in from farther out, and go in through where the wall was.
+    let (fx, fy) = f.place(gate.0.to_f32() + out.0.to_f32() * MARCH, gate.1.to_f32() + out.1.to_f32() * MARCH)
+    let from: (f32, f32) = if watch.round == 0u64 { (fx - gx, fy - gy) } else { (0.0, 0.0) }
+    let in_at = breach(r)
+    if played >= in_at && (!over || r.won) {
+        let (then_lost, _) = lost_after(r, in_at)
+        let then = drawn_up(r.attacker, r.attackers, then_lost, per, gate, out, in_dir, before, f)
+        let inner = drawn_up(r.attacker, r.attackers, att_lost, per, gate, out, in_dir, (-0.6, -0.55), f)
+        for i in 0..att.places.len() {
+            // Who fell before going in lies outside.
+            if !then.standing[i] { continue }
+            if watch.round == in_at { from = (att.places[i].0 - inner.places[i].0, att.places[i].1 - inner.places[i].1) }
+            att.places[i] = inner.places[i]
+        }
+    }
+    let secs: f32 = if watch.round == 0u64 { 1.9 } else { 0.85 }
+    // Who stood one and two rounds ago, to tell how long the fallen have lain.
+    let (att_ago, def_ago) = lost_after(r, std.num.min<u64>(watch.round.saturating_sub(1u64), r.rounds.len()))
+    let (att_two, def_two) = lost_after(r, std.num.min<u64>(watch.round.saturating_sub(2u64), r.rounds.len()))
+    let (a1, a2) = (still_up(att.men, r.attackers, att_ago, per), still_up(att.men, r.attackers, att_two, per))
+    let (d1, d2) = (still_up(def.men, r.defenders, def_ago, per), still_up(def.men, r.defenders, def_two, per))
+    drawn_side(mut world, mut all, mut walkers, att, a1, a2, r.id * 2u64, watch.round, over, from, secs)
+    drawn_side(mut world, mut all, mut walkers, def, d1, d2, r.id * 2u64 + 1u64, watch.round, over, (0.0, 0.0), secs)
+    let fighting = watch.round > 0u64 && !over
+    let wall_now = if played == 0u64 { r.wall } else { r.rounds[played - 1u64].wall }
+    let wall_before = if played <= 1u64 { r.wall } else { r.rounds[played - 2u64].wall }
+    if fighting && wall_now < wall_before {
+        put(mut all, .Air, ui.Sprite { cut: dust_cut(), x: gx, y: gy + 2.0, tint: ui.Color { r: 1.0, g: 1.0, b: 1.0, a: if wall_now == 0u64 { 0.95 } else { 0.6 } } })
+    }
+    if !fighting { return }
+    volley(mut world, att, def, r.id * 2u64, watch.round)
+    volley(mut world, def, att, r.id * 2u64 + 1u64, watch.round)
+}

@@ -1,0 +1,352 @@
+/// What is gathered runs out, and grows back. Trees are felled one by one and leave stumps, and saplings come back and
+/// spread from what still stands, or the ground turns to meadow. Bushes and shoals recover, herds wander, veins run low
+/// while new ones are found further out. The land itself never changes: the world keeps only what has become of it, tile
+/// by tile.
+///
+/// A town's villagers at a resource are at one thing at a time, its dig, and nobody else's town is at the same one. The
+/// dig empties as fast as the store fills; when it is empty they go on to the next nearest. When nothing is left within
+/// reach they scrape together deadwood, roots and rubble, slower: nobody is ever without a way back.
+namespace realm.rules
+
+// The numbers of gathering and growing back, all of them.
+
+/// How many whole units of its resource a thing holds when it is full.
+pub fn Wild.holds(w: Wild) -> u64 {
+    match w { .Tree => 40u64, .Berries => 60u64, .Game => 100u64, .Fish => 150u64, .Gold => 100u64, .Stone => 140u64 }
+}
+
+pub fn Wild.res(w: Wild) -> Res {
+    match w { .Tree => .Wood, .Gold => .Gold, .Stone => .Stone, _ => .Food }
+}
+
+/// Days a stump stands before a sapling or grass takes its place, and a sapling before it is a tree.
+pub const STUMP_DAYS: u64 = 2u64
+pub const YOUNG_DAYS: u64 = 2u64
+/// Days until picked bushes and fished water are full again, a hunted-out herd is replaced, and a new vein is found.
+pub const BERRY_DAYS: u64 = 2u64
+pub const HERD_DAYS: u64 = 2u64
+pub const VEIN_DAYS: u64 = 1u64
+/// Work is at full pace up to this many tiles from the hall, loses `FARTHER` in a hundred for each tile more, and
+/// never falls under `LEAST`.
+pub const NEAR: u64 = 20u64
+pub const FARTHER: u64 = 2u64
+pub const LEAST: u64 = 40u64
+/// Nobody walks farther than this for anything.
+pub const RANGE: u64 = 72u64
+/// The pace, in a hundred, of what is picked up when nothing is left to work.
+pub const SCRAPE: u64 = 33u64
+/// The saplings the woods sow each day.
+priv const SEEDS: u64 = 48u64
+
+/// The tile of no dig.
+pub const NOWHERE: u64 = 0xFFFFFFFFu64
+
+/// How what is on a tile stands: full or partly worked, used up, growing again, a worked-out pit, or nothing.
+@derive(Copy, Eq, std.Json)
+pub enum Stage { Stands, Spent, Young, Pit, Bare }
+
+/// What has become of a tile since the land was made. `left` is in parts, as stores are; `since` is when it came to be
+/// this way.
+@derive(Copy, std.Json)
+pub struct Patch { pub tile: u64, pub what: Wild, pub stage: Stage, pub left: u64 = 0, pub since: u64 = 0 }
+
+/// What a town's villagers at one resource are at: the tile, what is left in it in parts, and their pace in a hundred.
+@derive(Copy, std.Json)
+pub struct Dig { pub tile: u64 = NOWHERE, pub left: u64 = 0, pub pace: u64 = 100 }
+
+/// The villagers at a resource who take it from the land: for food, those that no farm has room for.
+pub fn Town.hands(t: Town, r: Res) -> u64 {
+    let n = t.work[r.index()]
+    if r == .Food { n - std.num.min<u64>(n, 5u64 * t.standing(.Farm)) } else { n }
+}
+
+pub fn Town.pace(t: Town, r: Res) -> u64 { if r.index() < t.digs.len() { t.digs[r.index()].pace } else { 100u64 } }
+
+/// How fast the villagers take a resource from the land, in parts a second.
+pub fn Town.taken(t: Town, r: Res) -> u64 {
+    let each = match r {
+        .Wood => a_second(WOOD_AN_HOUR) * (if t.standing(.LumberCamp) > 0u64 { 5u64 } else { 4u64 }) / 4u64
+        .Stone => a_second(STONE_AN_HOUR) * (if t.standing(.Quarry) > 0u64 { 5u64 } else { 4u64 }) / 4u64
+        .Gold => a_second(GOLD_AN_HOUR) * (if t.standing(.Quarry) > 0u64 { 5u64 } else { 4u64 }) / 4u64
+        // What grows wild is gathered at half the pace of a field.
+        .Food => a_second(FARM_AN_HOUR) / 2u64
+    }
+    t.hands(r) * each * t.pace(r) / 100u64
+}
+
+/// When a dig will be empty, if anyone is at it.
+pub fn Town.spent_at(t: Town, r: Res) -> Option<u64> {
+    if r.index() >= t.digs.len() || t.digs[r.index()].tile == NOWHERE { return .None }
+    let taken = t.taken(r)
+    if taken == 0u64 { return .None }
+    .Some(t.since + (t.digs[r.index()].left + taken - 1u64) / taken)
+}
+
+/// Where the patch of a tile is, or would go, among the patches, which are kept in the order of their tiles.
+priv fn World.slot(w: World, tile: u64) -> u64 {
+    let (low, high) = (0u64, w.patches.len())
+    while low < high {
+        let mid = (low + high) / 2u64
+        if w.patches[mid].tile < tile { low = mid + 1u64 } else { high = mid }
+    }
+    low
+}
+
+/// What the world knows of a tile, if it is no longer as the land was made.
+pub fn World.patch_at(w: World, tile: u64) -> Option<Patch> {
+    let i = w.slot(tile)
+    if i < w.patches.len() && w.patches[i].tile == tile { .Some(w.patches[i]) } else { .None }
+}
+
+/// What is on a tile now: the land's own, unless something has become of it. None for open ground.
+pub fn World.thing(w: World, land: Land, tx: u64, ty: u64) -> Option<Patch> {
+    if tx >= land.size || ty >= land.size { return .None }
+    let tile = ty * land.size + tx
+    if w.patch_at(tile) is .Some(p) { return if p.stage == .Bare { .None } else { .Some(p) } }
+    let .Some(i) = land.item_at(tx, ty) else { return .None }
+    let what = land.items[i].what
+    .Some(Patch { tile, what, stage: .Stands, left: what.holds() * PART })
+}
+
+fn World.forget(mut w: World, tile: u64) {
+    let i = w.slot(tile)
+    if i >= w.patches.len() || w.patches[i].tile != tile { return }
+    for k in (i + 1u64)..w.patches.len() { w.patches[k - 1u64] = w.patches[k] }
+    w.patches.truncate(w.patches.len() - 1u64)
+}
+
+/// Writes down what has become of a tile. What is as the land made it, or open ground where the land had nothing, is not
+/// written.
+fn World.mark(mut w: World, land: Land, p: Patch) {
+    let own = land.item_at(p.tile % land.size, p.tile / land.size)
+    let as_made = own is .Some(i) && p.stage == .Stands && land.items[i].what == p.what && p.left == p.what.holds() * PART
+    let open = own is .None && p.stage == .Bare
+    if as_made || open { w.forget(p.tile); return }
+    let i = w.slot(p.tile)
+    if i < w.patches.len() && w.patches[i].tile == p.tile { w.patches[i] = p; return }
+    w.patches.push(p)
+    let k = w.patches.len() - 1u64
+    while k > i {
+        w.patches[k] = w.patches[k - 1u64]
+        k -= 1u64
+    }
+    w.patches[i] = p
+}
+
+priv fn gap(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// How many steps apart two tiles are, as a square is measured.
+pub fn steps_apart(ax: u64, ay: u64, bx: u64, by: u64) -> u64 { std.num.max<u64>(gap(ax, bx), gap(ay, by)) }
+
+priv fn World.claimed(w: World, tile: u64) -> bool {
+    for t in w.towns { for d in t.digs { if d.tile == tile { return true } } }
+    false
+}
+
+/// The nearest thing that yields `r`, stands, is within reach of a town's hall and is nobody's dig.
+priv fn World.seek(w: World, land: Land, town: u64, r: Res) -> Option<u64> {
+    let (hx, hy) = (w.towns[town].tx, w.towns[town].ty)
+    let best = NOWHERE
+    let least = RANGE * RANGE + 1u64
+    for it in land.items {
+        if it.what.res() != r { continue }
+        let tile = it.ty * land.size + it.tx
+        let d = far_sq(it.tx, it.ty, hx, hy)
+        if d > least || d == least && tile > best { continue }
+        if w.patch_at(tile) is .Some(_) || w.claimed(tile) { continue }
+        best = tile
+        least = d
+    }
+    for p in w.patches {
+        if p.stage != .Stands || p.what.res() != r { continue }
+        let d = far_sq(p.tile % land.size, p.tile / land.size, hx, hy)
+        if d > least || d == least && p.tile > best { continue }
+        if w.claimed(p.tile) { continue }
+        best = p.tile
+        least = d
+    }
+    if best == NOWHERE { .None } else { .Some(best) }
+}
+
+priv fn pace_to(land: Land, t: Town, tile: u64) -> u64 {
+    let far = steps_apart(t.tx, t.ty, tile % land.size, tile / land.size).saturating_sub(NEAR)
+    std.num.max<u64>(100u64.saturating_sub(far * FARTHER), LEAST)
+}
+
+/// Puts a dig down: what is left in it stays for whoever comes next.
+priv fn World.leave(mut w: World, land: Land, town: u64, i: u64) {
+    let d = w.towns[town].digs[i]
+    w.towns[town].digs[i] = Dig {}
+    if d.tile == NOWHERE { return }
+    let .Some(was) = w.thing(land, d.tile % land.size, d.tile / land.size) else { return }
+    let stage: Stage = if d.left == 0u64 { .Spent } else { .Stands }
+    w.mark(land, Patch { stage, left: d.left, since: w.now, ..was })
+}
+
+/// Sees that a town's villagers have something to be at, for every resource they are sent to.
+pub fn World.tend(mut w: World, land: Land, town: u64) {
+    while w.towns[town].digs.len() < 4u64 { w.towns[town].digs.push(Dig {}) }
+    let now = w.now
+    for r in resources() {
+        let i = r.index()
+        if w.towns[town].hands(r) == 0u64 {
+            w.towns[town].settle(now)
+            w.leave(land, town, i)
+            continue
+        }
+        if w.towns[town].digs[i].tile != NOWHERE { continue }
+        w.towns[town].settle(now)
+        match w.seek(land, town, r) {
+            .Some(tile) => {
+                let .Some(found) = w.thing(land, tile % land.size, tile / land.size) else { continue }
+                w.towns[town].digs[i] = Dig { tile, left: found.left, pace: pace_to(land, w.towns[town], tile) }
+            }
+            .None => w.towns[town].digs[i] = Dig { pace: SCRAPE }
+        }
+    }
+}
+
+/// A dig is empty: it leaves its mark, and its villagers look for the next.
+fn World.spend(mut w: World, land: Land, town: u64, i: u64) {
+    let now = w.now
+    w.towns[town].settle(now)
+    w.towns[town].digs[i].left = 0u64
+    w.leave(land, town, i)
+    w.tend(land, town)
+}
+
+/// Whether something could come up or be found on a tile: dry ground with nothing on it or known of it, outside every
+/// town's home.
+priv fn World.open_ground(w: World, land: Land, tx: u64, ty: u64) -> bool {
+    if tx >= land.size || ty >= land.size { return false }
+    let g = land.at(tx, ty)
+    if g != .Grass && g != .Dry && g != .Wood && g != .Hills { return false }
+    if land.item_at(tx, ty) is .Some(_) || w.patch_at(ty * land.size + tx) is .Some(_) { return false }
+    for t in w.towns { if steps_apart(tx, ty, t.tx, t.ty) <= HOME_STEPS { return false } }
+    for s in w.shrines { if far_sq(tx, ty, s.tx, s.ty) <= 8u64 { return false } }
+    true
+}
+
+/// A new vein or herd, a little farther from the nearest town than the one that is gone.
+priv fn World.strike(mut w: World, land: Land, from: u64, what: Wild) {
+    let (fx, fy) = (from % land.size, from / land.size)
+    let town = 0u64
+    for i in 1..w.towns.len() {
+        if far_sq(fx, fy, w.towns[i].tx, w.towns[i].ty) < far_sq(fx, fy, w.towns[town].tx, w.towns[town].ty) { town = i }
+    }
+    let (hx, hy) = (w.towns[town].tx, w.towns[town].ty)
+    let was = steps_apart(fx, fy, hx, hy)
+    // One in three new veins is a rich one of three tiles, and two in three are used up without a find: as much comes
+    // to light as is gone.
+    let many: u64 = if what == .Game { 1u64 } else if w.roll(3u64) == 0u64 { 3u64 } else { 0u64 }
+    let found = 0u64
+    if many == 0u64 { return }
+    for _ in 0..80u64 {
+        // A tile on the edge of a square round the hall, a few steps wider than the last.
+        let out = std.num.min<u64>(was + 2u64 + w.roll(10u64), RANGE - 2u64)
+        let along = w.roll(out * 2u64 + 1u64)
+        let (ox, oy) = match w.roll(4u64) {
+            0u64 => (along, 0u64)
+            1u64 => (along, out * 2u64)
+            2u64 => (0u64, along)
+            _ => (out * 2u64, along)
+        }
+        if hx + ox < out || hy + oy < out { continue }
+        let (tx, ty) = (hx + ox - out, hy + oy - out)
+        // A vein is a few tiles side by side.
+        for k in 0..many {
+            if found >= many { return }
+            if !w.open_ground(land, tx + k % 2u64, ty + k / 2u64) { continue }
+            let tile = (ty + k / 2u64) * land.size + tx + k % 2u64
+            w.mark(land, Patch { tile, what, stage: .Stands, left: what.holds() * PART, since: w.now })
+            found += 1u64
+        }
+        if found > 0u64 { return }
+    }
+}
+
+/// Whether a tree still stands within three tiles, to sow what was felled.
+priv fn World.wooded(w: World, land: Land, tile: u64) -> bool {
+    let (tx, ty) = (tile % land.size, tile / land.size)
+    for dy in 0..7u64 {
+        for dx in 0..7u64 {
+            if tx + dx < 3u64 || ty + dy < 3u64 { continue }
+            if w.thing(land, tx + dx - 3u64, ty + dy - 3u64) is .Some(p) && p.what == .Tree && p.stage == .Stands { return true }
+        }
+    }
+    false
+}
+
+/// The woods sow themselves: a few saplings a day beside trees that stand.
+priv fn World.sow(mut w: World, land: Land) {
+    if land.items.len() == 0u64 { return }
+    for _ in 0..SEEDS {
+        let it = land.items[w.roll(land.items.len())]
+        let (dx, dy) = (w.roll(5u64), w.roll(5u64))
+        if it.what != .Tree || it.tx + dx < 2u64 || it.ty + dy < 2u64 { continue }
+        if !(w.thing(land, it.tx, it.ty) is .Some(p) && p.stage == .Stands) { continue }
+        let (tx, ty) = (it.tx + dx - 2u64, it.ty + dy - 2u64)
+        if !w.open_ground(land, tx, ty) || land.at(tx, ty) == .Dry { continue }
+        w.mark(land, Patch { tile: ty * land.size + tx, what: .Tree, stage: .Young, since: w.now })
+    }
+}
+
+/// Every herd that nobody is hunting may move a little way.
+priv fn World.wander(mut w: World, land: Land) {
+    let herds: Vec<u64> = []
+    for it in land.items { if it.what == .Game && w.patch_at(it.ty * land.size + it.tx) is .None { herds.push(it.ty * land.size + it.tx) } }
+    for p in w.patches { if p.what == .Game && p.stage == .Stands { herds.push(p.tile) } }
+    for tile in herds {
+        let (dx, dy) = (w.roll(5u64), w.roll(5u64))
+        if w.claimed(tile) || w.roll(2u64) == 0u64 { continue }
+        let (tx, ty) = (tile % land.size, tile / land.size)
+        if tx + dx < 2u64 || ty + dy < 2u64 || !w.open_ground(land, tx + dx - 2u64, ty + dy - 2u64) { continue }
+        let .Some(herd) = w.thing(land, tx, ty) else { continue }
+        w.mark(land, Patch { stage: .Bare, left: 0u64, since: w.now, ..herd })
+        w.mark(land, Patch { tile: (ty + dy - 2u64) * land.size + tx + dx - 2u64, since: w.now, ..herd })
+    }
+}
+
+/// What a night does for the land.
+fn World.dawn(mut w: World, land: Land) {
+    let now = w.now
+    let were: Vec<Patch> = Vec.with_capacity<Patch>(w.patches.len())
+    for p in w.patches { were.push(p) }
+    for p in were {
+        let age = now.saturating_sub(p.since)
+        let full = Patch { stage: .Stands, left: p.what.holds() * PART, since: now, ..p }
+        if p.stage == .Young {
+            if age >= YOUNG_DAYS * DAY { w.mark(land, full) }
+            continue
+        }
+        if p.stage != .Spent { continue }
+        match p.what {
+            .Tree => if age >= STUMP_DAYS * DAY {
+                let stage: Stage = if w.wooded(land, p.tile) { .Young } else { .Bare }
+                w.mark(land, Patch { stage, since: now, ..p })
+            }
+            .Berries => if age >= BERRY_DAYS * DAY { w.mark(land, full) }
+            .Fish => if age >= BERRY_DAYS * DAY { w.mark(land, full) }
+            .Game => if age >= HERD_DAYS * DAY {
+                w.mark(land, Patch { stage: .Bare, since: now, ..p })
+                w.strike(land, p.tile, .Game)
+            }
+            _ => if age >= VEIN_DAYS * DAY {
+                w.mark(land, Patch { stage: .Pit, since: now, ..p })
+                w.strike(land, p.tile, p.what)
+            }
+        }
+    }
+    w.sow(land)
+    w.wander(land)
+    // Whoever was scraping looks again.
+    for town in 0..w.towns.len() {
+        for r in resources() {
+            if w.towns[town].pace(r) == SCRAPE && w.towns[town].digs[r.index()].tile == NOWHERE {
+                w.towns[town].settle(now)
+                w.towns[town].digs[r.index()] = Dig {}
+            }
+        }
+        w.tend(land, town)
+    }
+}

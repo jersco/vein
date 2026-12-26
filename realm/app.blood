@@ -1,0 +1,306 @@
+/// One town on the land, played on this device: the rules of realm/rules run by the clock, and what they say is drawn.
+namespace realm
+
+/// What has risen from the foot of the screen.
+@derive(Copy, Eq)
+pub enum Panel { Closed, Build, People, Realm, Visit(rules.Place) }
+
+pub enum Msg {
+    Start, Step
+    Tapped(ui.Tap), Close
+    Open(Panel), Sheet(vein.SheetTap), BuildOn(u64, u64)
+    Build(rules.Kind), Upgrade, Train(rules.Unit), Work(rules.Res, i64)
+    Speed(u64), Whole(bool), Over
+    Wall
+    Visit(rules.Place), Muster(rules.Unit, i64), March(rules.Place), Recall(u64)
+    Give(u64), GiveSome(i64), Want(u64), AskSome(i64), Trade(u64)
+    /// A fight by its report's number: looked at, put aside, and the looking done.
+    Watch(u64), Read(u64), Done
+    /// The next step of the fight watched, of the watching this number stands for.
+    Beat(u64)
+    /// The camera to a tile, and there.
+    Look(u64, u64), Looked
+    /// What happened while you were away has been read; the season's end has; a new map.
+    Welcomed, Shut, NewSeason
+}
+
+/// What is offered to do about the thing tapped.
+@derive(Copy, Eq)
+pub enum Offer { Nothing, BuildHere(u64, u64), Villager, People, Hands(rules.Res), Send(rules.Place) }
+
+/// What the card at the bottom says.
+pub struct Picked { pub title: str, pub detail: str, pub offer: Offer = .Nothing }
+
+/// What is saved: the world, how fast its time goes, the moment of the wall clock at which it stood so, the last
+/// fight looked at, and the world's second at which you went away while what happened since is still to be read.
+@derive(std.Json)
+pub struct Kept { pub world: rules.World, pub speed: u64, pub wall: f64, pub read: u64 = 0, pub away: Option<u64> = .None, pub seen: u64 = 0 }
+
+/// The land of the preview: the home town has wood, open ground and a shore, and every town can be walked to.
+pub const SEED: u64 = 66u64
+
+/// Game seconds to a second: as in life, an hour to a minute, or ten hours.
+pub const SPEEDS: [u64; 3] = [1u64, 60u64, 600u64]
+
+pub struct App {
+    system: vein.System = vein.System {}
+    land: rules.Land = rules.new_land(SEED)
+    pub kept: Kept = fresh(SEED)
+    /// The world as it is drawn, made anew when `shown` no longer says what is in it.
+    map: Map = first_map()
+    shown: u64 = 0
+    picked: Option<Picked> = .None
+    /// The tile the next building goes to, when it was asked for on the map.
+    plot: Option<(u64, u64)> = .None
+    panel: Panel = .Closed
+    /// Who is chosen to march, and what is offered in trade.
+    muster: rules.Troops = rules.Troops {}
+    deal: Deal = Deal {}
+    pub watching: Option<Watch> = .None
+    /// Goes up with each watching, so that the steps of an earlier one are not taken for this one's.
+    run: u64 = 0
+    /// The tile the camera is on its way to.
+    look: Option<(u64, u64)> = .None
+    /// The end of the season has been put aside.
+    shut: bool = false
+    all: bool = false
+    ticking: bool = false
+    /// The app is off the screen: nobody sees what happens.
+    hidden: bool = false
+    pub dirty: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) {
+        s.system.follow(mut w, ev)
+        if ev.kind == ui.EV_AWAY { s.hidden = (ev.mods & 1u32) == 1u32 }
+    }
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> { .None }
+}
+
+/// A town that has been going for two days, run by the neighbours' habits, then left a day, so that there are stores to
+/// spend and the builders are free. Yours from here.
+priv fn settled(seed: u64) -> rules.World {
+    let land = rules.new_land(seed)
+    let w = rules.new_world(land)
+    w.towns[0u64].bot = true
+    w.advance(land, 2u64 * rules.DAY)
+    w.towns[0u64].bot = false
+    w.advance(land, 3u64 * rules.DAY)
+    w
+}
+
+priv fn fresh(seed: u64) -> Kept { Kept { world: settled(seed), speed: 60u64, wall: 0.0 } }
+
+priv fn first_map() -> Map { draw_map(rules.new_land(SEED), settled(SEED), Show {}) }
+
+pub fn App.save(s: App) -> str { std.json.encode(s.kept) }
+
+pub fn App.load(data: str) -> App {
+    let kept = std.json.decode<Kept>(data) ?? fresh(SEED)
+    // A world of other rules cannot be played on.
+    let kept = if kept.world.rules == rules.RULES { kept } else { fresh(SEED) }
+    let land = rules.new_land(kept.world.seed)
+    let map = draw_map(land, kept.world, Show { lamps: lamps(minute(kept.world)), speed: kept.speed })
+    App { kept, land, map }
+}
+
+/// Midday, in minutes after midnight.
+pub const NOON: u64 = 720u64
+
+/// The time of day of the world, in minutes after midnight: two days in, it is ten in the morning.
+pub fn minute(w: rules.World) -> u64 { (w.now / 60u64 + 600u64) % 1440u64 }
+
+/// What the sun lends the land at `minute`.
+pub fn daylight(minute: u64) -> ui.Color {
+    // Night, dawn, day, dusk: the minute each is at its fullest.
+    let at: [u64; 7] = [300u64, 390u64, 510u64, 1020u64, 1140u64, 1260u64, 1440u64]
+    let red: [f32; 7] = [0.62, 0.95, 1.0, 1.0, 1.0, 0.62, 0.62]
+    let green: [f32; 7] = [0.69, 0.80, 1.0, 1.0, 0.78, 0.69, 0.69]
+    let blue: [f32; 7] = [0.84, 0.78, 1.0, 1.0, 0.64, 0.84, 0.84]
+    let m = minute % 1440u64
+    if m <= at[0u64] { return ui.Color { r: red[0u64], g: green[0u64], b: blue[0u64], a: 1.0 } }
+    for i in 1..7u64 {
+        if m <= at[i] {
+            let t = (m - at[i - 1u64]).to_f32() / (at[i] - at[i - 1u64]).to_f32()
+            return ui.Color {
+                r: red[i - 1u64] + (red[i] - red[i - 1u64]) * t
+                g: green[i - 1u64] + (green[i] - green[i - 1u64]) * t
+                b: blue[i - 1u64] + (blue[i] - blue[i - 1u64]) * t
+                a: 1.0
+            }
+        }
+    }
+    ui.Color { r: red[0u64], g: green[0u64], b: blue[0u64], a: 1.0 }
+}
+
+/// How lit the windows are: they come on through dusk and go out through dawn.
+pub fn lamps(minute: u64) -> f32 {
+    let m = minute % 1440u64
+    if m >= 1200u64 || m < 360u64 { 1.0 }
+    else if m >= 1110u64 { (m - 1110u64).to_f32() / 90.0 }
+    else if m < 450u64 { (450u64 - m).to_f32() / 90.0 }
+    else { 0.0 }
+}
+
+/// Everything the map draws, in one number.
+priv fn drawn(w: rules.World, lit: u64, all: bool, speed: u64, watching: Option<Watch>) -> u64 {
+    let n = rules.mix(lit, if all { 1u64 } else { 2u64 }, speed)
+    if watching is .Some(watch) { n = rules.mix(n, watch.report, watch.round + 1u64) }
+    n = rules.mix(n, w.seed, 5u64)
+    for s in w.shrines { n = rules.mix(n, if s.holder is .Some(h) { h + 1u64 } else { 0u64 }, s.guard.total()) }
+    for p in w.parties { n = rules.mix(n, p.id, p.left) }
+    for t in w.towns {
+        for b in t.buildings { n = rules.mix(n, b.tx * 65536u64 + b.ty, if b.ready > 0u64 { 1u64 } else { 2u64 }) }
+        n = rules.mix(n, t.villagers, t.level)
+        n = rules.mix(n, t.wall, t.garrison().total())
+        n = rules.mix(n, t.garrison().spearmen, t.garrison().riders)
+        for hands in t.work { n = rules.mix(n, hands, 3u64) }
+    }
+    n
+}
+
+priv fn App.refresh(mut s: App) {
+    // In eighths, so that dusk does not make the map anew at every minute.
+    let lit = std.f32.floor(lamps(if s.watching is .Some(_) { NOON } else { minute(s.kept.world) }) * 8.0).to_u64()
+    let now = drawn(s.kept.world, lit, s.all, s.kept.speed, s.watching)
+    if now != s.shown {
+        s.shown = now
+        s.map = draw_map(s.land, s.kept.world, Show { lamps: lit.to_f32() / 8.0, all: s.all, speed: s.kept.speed, watch: s.watching })
+    }
+    s.march_on()
+}
+
+/// Puts those on the road where the time now has them: the engine walks them on from there until the next draw.
+priv fn App.march_on(mut s: App) {
+    for k in 0..s.map.walkers.len() {
+        let .Party(id, behind) = s.map.walkers[k] else { continue }
+        for p in s.kept.world.parties {
+            if p.id != id { continue }
+            let done = s.kept.world.now.saturating_sub(p.left).to_f32() / std.num.max<u64>(p.arrives - p.left, 1u64).to_f32()
+            for layer in 0..3u64 { s.map.world.walks[k * 3u64 + layer].done = std.num.max<f32>(done - behind, 0.0) }
+        }
+    }
+}
+
+/// Plays the world on to the moment `wall` of the wall clock.
+priv fn App.catch_up(mut s: App, wall: f64) {
+    if s.kept.wall <= 0.0 { s.kept.wall = wall }
+    let before = s.kept.world.now
+    let gone = (wall - s.kept.wall) * s.kept.speed.to_f64()
+    if gone >= 1.0 {
+        let steps = std.f64.floor(gone).to_u64()
+        // A month at most: after longer away the world has waited.
+        let most = 30u64 * rules.DAY
+        if steps > most { s.kept.wall = wall } else { s.kept.wall += steps.to_f64() / s.kept.speed.to_f64() }
+        s.kept.world.advance(s.land, before + std.num.min<u64>(steps, most))
+    }
+    s.look_back(before)
+}
+
+/// Whether the player has been gone long enough to be told what happened: the world is so far past what was last on the
+/// screen. Off the screen an app may be asleep, closed or still running, so the time between two ticks says nothing.
+priv fn App.look_back(mut s: App, before: u64) {
+    if s.hidden { return }
+    let last = if s.kept.seen == 0u64 { before } else { s.kept.seen }
+    s.kept.seen = s.kept.world.now
+    if s.kept.world.now < last + AWAY || s.kept.away is .Some(_) { return }
+    // With nothing to tell there is no leaving to remember: what happens while you look on is not news of it.
+    s.kept.away = .Some(last)
+    if !s.has_news() { s.kept.away = .None }
+    s.dirty = true
+}
+
+/// The wall clock's moment at which the world comes to `second`.
+pub fn App.moment(s: App, second: u64) -> f64 {
+    s.kept.wall + second.saturating_sub(s.kept.world.now).to_f64() / s.kept.speed.to_f64()
+}
+
+/// How often the figures on screen are counted anew.
+priv fn App.period(s: App) -> std.time.Duration {
+    std.time.millis(if s.kept.speed == 1u64 { 5000i64 } else if s.kept.speed == 60u64 { 1000i64 } else { 500i64 })
+}
+
+priv fn App.give(mut s: App, order: rules.Order) -> bool {
+    if s.kept.world.order(s.land, 0u64, order) is .Some(_) { return false }
+    s.dirty = true
+    true
+}
+
+/// A new season on the land of `seed`, from the wall clock's moment `wall`.
+priv fn App.begin(mut s: App, seed: u64, wall: f64) {
+    s.kept = Kept { wall, speed: s.kept.speed, ..fresh(seed) }
+    s.land = rules.new_land(seed)
+    s.picked = .None
+    s.panel = .Closed
+    s.watching = .None
+    s.shut = false
+    s.dirty = true
+}
+
+pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    s.catch_up(cmds.now())
+    match msg {
+        .Start => if !s.ticking { s.ticking = true; cmds.after(s.period(), .Step) }
+        .Step => cmds.after(s.period(), .Step)
+        .Beat(run) => if run == s.run && s.watching is .Some(watch) && report_at(s.kept.world, watch.report) is .Some(k) {
+            if watch.round <= verdict(s.kept.world.reports[k]) {
+                s.watching = .Some(Watch { round: watch.round + 1u64, ..watch })
+                cmds.after(std.time.millis(900i64), .Beat(run))
+            }
+        }
+        .Tapped(tap) => s.picked = s.what(tap)
+        .Close => s.picked = .None
+        .Open(panel) => { s.panel = panel; s.picked = .None; s.plot = .None }
+        .Sheet(_) => { s.panel = .Closed; s.plot = .None }
+        .Wall => if s.give(.Wall) { s.panel = .Closed }
+        .Visit(at) => { s.panel = .Visit(at); s.picked = .None; s.muster = rules.Troops {} }
+        .Muster(unit, n) => s.muster = s.muster.with(unit, std.num.max<i64>(n, 0i64).to_u64())
+        .March(to) => if s.give(.March(to, s.muster)) { s.panel = .Closed }
+        .Recall(k) => if s.give(.Recall(k)) { s.panel = .Closed }
+        .Give(i) => s.deal.give = i
+        .GiveSome(n) => s.deal.some = std.num.max<i64>(n, 0i64).to_u64()
+        .Want(i) => s.deal.want = i
+        .AskSome(n) => s.deal.ask = std.num.max<i64>(n, 0i64).to_u64()
+        .Trade(t) => {
+            let resources = rules.resources()
+            if s.give(.Trade(t, rules.goods(resources[s.deal.give], s.deal.some), rules.goods(resources[s.deal.want], s.deal.ask))) { s.panel = .Closed }
+        }
+        .Watch(id) => {
+            s.watching = .Some(Watch { report: id, round: 0u64 })
+            s.run += 1u64
+            // The march in takes longer than a round.
+            cmds.after(std.time.millis(2000i64), .Beat(s.run))
+            s.panel = .Closed
+            s.picked = .None
+            s.kept.read = std.num.max<u64>(s.kept.read, id)
+            s.dirty = true
+        }
+        .Read(id) => { s.kept.read = id; s.dirty = true }
+        .Done => s.watching = .None
+        .BuildOn(tx, ty) => { s.panel = .Build; s.picked = .None; s.plot = .Some((tx, ty)) }
+        .Build(kind) => {
+            let at = s.spot_for(kind)
+            if s.give(.Build(kind, at.0, at.1)) { s.panel = .Closed; s.plot = .None; s.picked = .None }
+        }
+        .Upgrade => if s.give(.Upgrade) { s.panel = .Closed }
+        .Train(unit) => { let _ = s.give(.Train(unit)) }
+        .Work(res, hands) => { let _ = s.give(.Work(res, std.num.max<i64>(hands, 0i64).to_u64())) }
+        .Speed(speed) => { s.kept.speed = speed; s.dirty = true }
+        .Whole(all) => s.all = all
+        .Look(tx, ty) => {
+            s.look = .Some((tx, ty))
+            s.panel = .Closed
+            s.picked = .None
+            cmds.after(std.time.millis(900i64), .Looked)
+        }
+        .Looked => s.look = .None
+        .Welcomed => { s.kept.away = .None; s.dirty = true }
+        .Shut => s.shut = true
+        .Over => s.begin(s.kept.world.seed, cmds.now())
+        .NewSeason => s.begin(rules.next_seed(s.kept.world.seed), cmds.now())
+    }
+    s.refresh()
+}

@@ -1,0 +1,435 @@
+/// Looks over the town the way a person does. Run it with `vein test`.
+namespace realm.app_tests
+
+priv fn open(p: testing.Phone<realm.Msg>) -> realm.App { realm.App { system: p.system } }
+
+/// The same town with its clock `hours` further on.
+priv fn later(p: testing.Phone<realm.Msg>, hours: u64) -> realm.App {
+    let app = open(p)
+    app.kept.world.advance(realm.rules.new_land(realm.SEED), app.kept.world.now + hours * realm.rules.HOUR)
+    app
+}
+
+test "the town, by day and by night" {
+    let p = testing.phone<realm.Msg>()
+    let app = open(p)
+    p.picture(mut app, "town by day")
+    let night = later(p, 11u64)
+    assert realm.minute(night.kept.world) == 1260u64
+    p.picture(mut night, "town by night")
+}
+
+/// Two fingers together, to as far out as it goes, and along to where what is known ends.
+test "the town from far" {
+    let p = testing.phone<realm.Msg>()
+    let app = open(p)
+    p.show(mut app)
+    p.finger_down(mut app, 21.0, 437.0)
+    p.second_down(mut app, 381.0, 437.0)
+    p.both_to(mut app, 161.0, 437.0, 241.0, 437.0)
+    p.second_lift(mut app)
+    p.lift(mut app)
+    p.rest(mut app, 1.0)
+    p.picture(mut app, "town from far")
+    for _ in 0..3u64 {
+        p.finger_down(mut app, 60.0, 300.0)
+        p.move_by(mut app, 320.0, 420.0, 0.2)
+        p.lift(mut app)
+        p.rest(mut app, 2.0)
+    }
+    p.picture(mut app, "town at the edge")
+}
+
+test "the map is handed over back to front, so that the engine has nothing to sort" {
+    let p = testing.phone<realm.Msg>()
+    let app = realm.App { system: p.system }
+    let sprites = realm.draw_map(realm.rules.new_land(realm.SEED), app.kept.world, realm.Show { all: true }).world.sprites
+    // The ground first, then what stands, each by how far down it is.
+    for i in 1..sprites.len() {
+        let (a, b) = (sprites[i - 1u64], sprites[i])
+        assert p.check(if a.flat == b.flat { a.y <= b.y } else { a.flat }, "out of order at $i")
+    }
+}
+
+test "a shadow lies over the next row's ground and under what stands there" {
+    let p = testing.phone<realm.Msg>()
+    let app = realm.App { system: p.system }
+    let sprites = realm.draw_map(realm.rules.new_land(realm.SEED), app.kept.world, realm.Show { all: true }).world.sprites
+    let age = std.num.min<u64>(app.kept.world.towns[0u64].level, 3u64) - 1u64
+    // A hall, and its shadow before it.
+    let hall = 0u64
+    while hall < sprites.len() && (sprites[hall].flat || sprites[hall].cut != realm.hall_aged_look(age)) { hall += 1u64 }
+    assert p.check(hall < sprites.len(), "no hall")
+    let (x, y) = (sprites[hall].x, sprites[hall].y)
+    let cast = 0u64
+    while cast < hall && !(sprites[cast].x == x && sprites[cast].y == y + realm.SHADOW_DROP && sprites[cast].cut == realm.hall_aged_shadow(age)) { cast += 1u64 }
+    assert p.check(cast < hall && sprites[cast].flat, "no shadow under the hall")
+    // The ground of the next row toward the eye is laid before the shadow, so the shadow lies on it.
+    let ground = 0u64
+    for i in 0..sprites.len() {
+        if !sprites[i].flat || sprites[i].y != y + 12.0 { continue }
+        assert p.check(i < cast, "ground over the shadow at $i")
+        ground += 1u64
+    }
+    assert ground > 0u64
+}
+
+test "the sheet is no larger than a phone holds" {
+    let p = testing.phone<realm.Msg>()
+    // Phones and browsers shrink a larger picture, which blurs it and lets its pieces bleed into each other.
+    assert p.check(realm.SHEET_WIDE <= 4096u32 && realm.SHEET_HIGH <= 4096u32, "sheet ${realm.SHEET_WIDE} by ${realm.SHEET_HIGH}")
+}
+
+test "nobody walks or works inside a building" {
+    let p = testing.phone<realm.Msg>()
+    let app = realm.App { system: p.system }
+    let map = realm.draw_map(realm.rules.new_land(realm.SEED), app.kept.world, realm.Show {})
+    let walls = app.kept.world.walls()
+    assert map.world.walks.len() > 30u64
+    for walk in map.world.walks {
+        let (x, y) = (walk.sprite.x, walk.sprite.y)
+        for i in 0..=walk.bends.to_u64() {
+            let (bx, by) = if i < walk.bends.to_u64() { (map.world.bends[walk.bend.to_u64() + i].x, map.world.bends[walk.bend.to_u64() + i].y) } else { (walk.to_x, walk.to_y) }
+            for k in 0..=64u64 {
+                let f = k.to_f32() / 64.0
+                let .Some((tx, ty)) = map.frame.tile(x + (bx - x) * f, y + (by - y) * f) else { continue }
+                assert p.check(!realm.rules.among(walls, (tx, ty)), "in a wall at tile $tx $ty")
+            }
+            x = bx
+            y = by
+        }
+    }
+}
+
+test "the town on a wide window" {
+    let p = testing.phone_of<realm.Msg>(1280, 800)
+    p.mouse()
+    let app = open(p)
+    p.picture(mut app, "town on a mac")
+}
+
+test "a tap says what is there" {
+    let p = testing.phone<realm.Msg>()
+    // Nobody out of doors, so that no villager stands before the hall.
+    let empty = open(p)
+    empty.kept.world.towns[0u64].villagers = 0u64
+    for r in 0..4u64 { empty.kept.world.towns[0u64].work[r] = 0u64 }
+    let app = realm.App.load(empty.save())
+    p.show(mut app)
+    // Your hall stands where the screen opens.
+    p.tap_at(mut app, 201.0, 417.0)
+    assert p.sees("Town hall")
+    assert p.tap(mut app, "Close")
+    assert !p.sees("Town hall")
+}
+
+test "a house is ordered, paid for, and counts down" {
+    let p = testing.phone<realm.Msg>()
+    let app = open(p)
+    p.show(mut app)
+    let wood = app.kept.world.towns[0u64].has(.Wood, app.kept.world.now)
+    let houses = app.kept.world.towns[0u64].buildings.len()
+    assert p.tap(mut app, "Build")
+    p.rest(mut app, 1.0)
+    p.picture(mut app, "town build sheet")
+    assert p.tap(mut app, "House, Room for five more., 50 wood · 1 min")
+    assert app.kept.world.towns[0u64].buildings.len() == houses + 1u64
+    assert app.kept.world.towns[0u64].has(.Wood, app.kept.world.now) < wood
+    assert app.dirty
+    p.rest(mut app, 1.0)
+    p.picture(mut app, "town building")
+}
+
+test "villagers are put to work and the day goes on by itself" {
+    let p = testing.phone<realm.Msg>()
+    let app = open(p)
+    p.show(mut app)
+    assert p.tap(mut app, "People")
+    p.rest(mut app, 1.0)
+    p.picture(mut app, "town people sheet")
+    let now = app.kept.world.now
+    p.wait(mut app, 3.0)
+    // A minute of the world to a second.
+    assert app.kept.world.now >= now + 120u64
+}
+
+test "what is saved comes back as it was" {
+    let p = testing.phone<realm.Msg>()
+    let app = open(p)
+    p.show(mut app)
+    let data = app.save()
+    let again = realm.App.load(data.clone())
+    assert again.save() == data
+}
+
+test "people walk and the fingers move the map without a draw" {
+    let p = testing.phone<realm.Msg>()
+    let app = open(p)
+    // As in life, so that the clock asks for no draw meanwhile.
+    app.kept.speed = 1u64
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    let work = p.work()
+    p.finger_down(mut app, 200.0, 420.0)
+    p.move_by(mut app, -120.0, 60.0, 0.3)
+    assert p.work().since(work).draws() == 0u64
+    assert p.moving()
+    p.lift(mut app)
+}
+
+/// Your town with soldiers, carts and a wall, and Ashby behind a palisade with a guard of its own.
+priv fn armed(p: testing.Phone<realm.Msg>) -> realm.App {
+    let app = open(p)
+    // As many as the houses hold, and the food for them.
+    app.kept.world.towns[0u64].villagers = 6u64
+    let work = [2u64, 2u64, 1u64, 1u64]
+    for r in 0..4u64 { app.kept.world.towns[0u64].work[r] = work[r] }
+    app.kept.world.towns[0u64].stock[realm.rules.Res.Food.index()] = 3000u64 * realm.rules.PART
+    app.kept.world.towns[0u64].army[realm.rules.Unit.Spearman.index()] = 8u64
+    app.kept.world.towns[0u64].army[realm.rules.Unit.Archer.index()] = 5u64
+    app.kept.world.towns[0u64].army[realm.rules.Unit.Rider.index()] = 3u64
+    app.kept.world.towns[0u64].army[realm.rules.Unit.Cart.index()] = 2u64
+    app.kept.world.towns[0u64].wall = 1u64
+    app.kept.world.towns[1u64].army[realm.rules.Unit.Spearman.index()] = 5u64
+    app.kept.world.towns[1u64].army[realm.rules.Unit.Archer.index()] = 4u64
+    app.kept.world.towns[1u64].army[realm.rules.Unit.Rider.index()] = 0u64
+    app.kept.world.towns[1u64].wall = 1u64
+    app.kept.world.towns[1u64].bot = false
+    realm.App.load(app.save())
+}
+
+test "a walled town with its guard, by day and by night" {
+    let p = testing.phone<realm.Msg>()
+    let app = armed(p)
+    p.picture(mut app, "town walled")
+    app.kept.world.advance(realm.rules.new_land(realm.SEED), app.kept.world.now + 11u64 * realm.rules.HOUR)
+    // A turn of the clock, so that the windows are lit.
+    p.wait(mut app, 1.0)
+    p.picture(mut app, "town walled by night")
+    let wide = testing.phone_of<realm.Msg>(1280, 800)
+    wide.mouse()
+    let big = armed(wide)
+    wide.picture(mut big, "town walled on a mac")
+    big.kept.world.advance(realm.rules.new_land(realm.SEED), big.kept.world.now + 11u64 * realm.rules.HOUR)
+    wide.wait(mut big, 1.0)
+    wide.picture(mut big, "town walled on a mac by night")
+}
+
+test "soldiers are sent to a neighbour, arrive hours later, and the fight can be watched" {
+    let p = testing.phone<realm.Msg>()
+    let app = armed(p)
+    p.show(mut app)
+    assert p.tap(mut app, "Realm")
+    p.rest(mut app, 1.0)
+    assert p.tap(mut app, testing.containing("Ashby,"))
+    p.rest(mut app, 1.0)
+    for _ in 0..8u64 { assert p.tap(mut app, "Increment Spearman") }
+    for _ in 0..5u64 { assert p.tap(mut app, "Increment Archer") }
+    for _ in 0..3u64 { assert p.tap(mut app, "Increment Rider") }
+    p.picture(mut app, "town neighbour sheet")
+    assert p.tap(mut app, testing.containing("March on Ashby"))
+    assert app.kept.world.parties.len() >= 1u64
+    assert app.kept.world.towns[0u64].marching == 16u64
+    p.rest(mut app, 1.0)
+    assert p.sees(testing.containing("Marching on Ashby"))
+    // Half way there.
+    let land = realm.rules.new_land(realm.SEED)
+    let arrives = app.kept.world.parties[app.kept.world.parties.len() - 1u64].arrives
+    app.kept.world.advance(land, (app.kept.world.now + arrives) / 2u64)
+    p.wait(mut app, 1.0)
+    p.picture(mut app, "town marching")
+    app.kept.world.advance(land, arrives)
+    p.wait(mut app, 1.0)
+    assert p.sees("You attacked Ashby")
+    let land = realm.rules.new_land(realm.SEED)
+    assert p.tap(mut app, "Watch")
+    let watch = app.watching ?? realm.Watch { report: 0u64, round: 0u64 }
+    let k = realm.report_at(app.kept.world, watch.report) ?? 0u64
+    let rounds = app.kept.world.reports[k].rounds.len()
+    let verdict = realm.verdict(app.kept.world.reports[k])
+    // No mist over a fight that is shown, and the eye after it: the march, then close in, then back.
+    let plain = realm.draw_map(land, app.kept.world, realm.Show {})
+    let shown = realm.draw_map(land, app.kept.world, realm.Show { watch: .Some(watch) })
+    assert shown.ground > plain.ground
+    // Everybody fighting is inside what the eye is told to hold, and from the end of the replay it is free again.
+    let fight = realm.draw_map(land, app.kept.world, realm.Show { watch: .Some(realm.Watch { round: 1u64, ..watch }) })
+    let held = realm.sight(app.kept.world, realm.Watch { round: 1u64, ..watch }, fight.frame) ?? realm.Sight { x: 0.0, y: 0.0, wide: 0.0, high: 0.0, most: 0.0 }
+    let fighters = 0u64
+    for walk in fight.world.walks {
+        if !(walk.secs == 0.9 && walk.beat == 0.22) { continue }
+        fighters += 1u64
+        let (x, y) = (walk.sprite.x, walk.sprite.y)
+        assert p.check(std.f32.abs(x - held.x) <= held.wide / 2.0 && std.f32.abs(y - held.y) <= held.high / 2.0, "a fighter at $x $y is out of the eye's ${held.wide} by ${held.high} round ${held.x} ${held.y}")
+    }
+    assert fighters > 0u64
+    assert realm.sight(app.kept.world, realm.Watch { round: verdict, ..watch }, shown.frame) is .Some(_)
+    assert realm.sight(app.kept.world, realm.Watch { round: rounds + 3u64, ..watch }, shown.frame) is .None
+    p.wait(mut app, 0.5)
+    p.picture(mut app, "fight coming on")
+    p.wait(mut app, 1.0)
+    // The march in takes two seconds, whatever step the clock was at.
+    assert (app.watching ?? realm.Watch { report: 0u64, round: 9u64 }).round == 0u64
+    p.wait(mut app, 1.4)
+    p.picture(mut app, "fight at the wall")
+    p.wait(mut app, 2.2)
+    p.picture(mut app, "fight within")
+    // What came of it is not said before it has been seen.
+    for _ in 0..80u64 {
+        if (app.watching ?? watch).round >= verdict { break }
+        assert p.gone("Watch again") && p.gone(testing.containing("You lost"))
+        p.wait(mut app, 0.3)
+    }
+    p.wait(mut app, 3.0)
+    assert p.sees("Watch again") && p.sees(testing.containing("You lost"))
+    p.picture(mut app, "fight over")
+    assert p.tap(mut app, "Done")
+    assert p.sees("Build")
+}
+
+/// A sheet opens half high: what is further down takes dragging it up first.
+fn drag_sheet_up(mut p: testing.Phone<realm.Msg>, mut app: realm.App) {
+    p.finger_down(mut app, 200.0, 445.0)
+    p.move_by(mut app, 0.0, -320.0, 0.3)
+    p.lift(mut app)
+    p.rest(mut app, 1.0)
+}
+
+test "a cart is sent from a neighbour's sheet" {
+    let p = testing.phone<realm.Msg>()
+    let app = armed(p)
+    p.show(mut app)
+    assert p.tap(mut app, "Realm")
+    p.rest(mut app, 1.0)
+    assert p.tap(mut app, testing.containing("Ashby,"))
+    p.rest(mut app, 1.0)
+    let wood = app.kept.world.towns[0u64].has(.Wood, app.kept.world.now)
+    drag_sheet_up(mut p, mut app)
+    assert p.scroll_to(mut app, testing.containing("Send a cart"))
+    p.rest(mut app, 1.0)
+    p.picture(mut app, "town cart row")
+    assert p.tap(mut app, testing.containing("Send a cart"))
+    assert p.check(app.kept.world.towns[0u64].carting == 1u64, p.words())
+    assert app.kept.world.towns[0u64].has(.Wood, app.kept.world.now) < wood
+    p.rest(mut app, 1.0)
+    assert p.sees(testing.containing("Carts to Ashby"))
+}
+
+/// The shrine nearest to the player's town: which one that is goes with the lie of the land.
+priv fn near_shrine() -> u64 {
+    let land = realm.rules.new_land(realm.SEED)
+    let home = land.sites[0u64]
+    let (best, least) = (0u64, 1000000u64)
+    for k in 0..land.shrines.len() {
+        let (tx, ty) = land.shrines[k]
+        let far = std.num.max<u64>(if tx > home.tx { tx - home.tx } else { home.tx - tx }, if ty > home.ty { ty - home.ty } else { home.ty - ty })
+        if far < least { best = k; least = far }
+    }
+    best
+}
+
+test "after a night away, three lines say what happened and each leads there" {
+    let p = testing.phone<realm.Msg>()
+    let app = armed(p)
+    p.show(mut app)
+    p.rest(mut app, 1.0)
+    assert p.gone("While you were away")
+    // Something to come back to: a house going up.
+    let land = realm.rules.new_land(realm.SEED)
+    let near = near_shrine()
+    let (tx, ty) = app.kept.world.free_plot(land, 0u64, .House) ?? (0u64, 0u64)
+    assert app.kept.world.order(land, 0u64, .Build(.House, tx, ty)) is .None
+    app.kept.world.shrines[near].holder = .None
+    app.kept.world.shrines[near].guard = realm.rules.Troops {}
+    assert app.kept.world.order(land, 0u64, .March(.Shrine(near), realm.rules.Troops { spearmen: 6u64 })) is .None
+    // Eight hours of the realm and more, gone by at once: at 60 to 1, ten minutes.
+    app.kept.wall -= 900.0
+    p.wait(mut app, 2.0)
+    assert p.check(p.sees("While you were away") && p.sees("House finished"), p.words())
+    p.picture(mut app, "season away")
+    // A line leads to its place, and the card stays for the others.
+    assert p.tap(mut app, testing.containing("hold the ${realm.rules.shrine_name(near)}"))
+    p.rest(mut app, 2.0)
+    assert p.sees("While you were away")
+    p.picture(mut app, "season led there")
+    assert p.tap(mut app, "Done")
+    assert p.gone("While you were away")
+}
+
+/// The host's word that the app left the screen, or is back, while the app goes on running: a window behind another.
+priv fn leaves(mut p: testing.Phone<realm.Msg>, mut app: realm.App, gone: u32) {
+    ui.App.system_event(mut app, mut p.w, ui.engine.HostEvent { kind: ui.EV_AWAY, mods: gone, a: 0, b: 0, t_ns: p.w.now_ns })
+}
+
+test "what happened while the app ran off the screen is told when it is back" {
+    let p = testing.phone<realm.Msg>()
+    let app = open(p)
+    app.kept.speed = 600u64
+    p.show(mut app)
+    let land = realm.rules.new_land(realm.SEED)
+    let (tx, ty) = app.kept.world.free_plot(land, 0u64, .House) ?? (0u64, 0u64)
+    assert app.kept.world.order(land, 0u64, .Build(.House, tx, ty)) is .None
+    leaves(mut p, mut app, 1u32)
+    // A minute of the clock is ten hours of the realm, and the app keeps counting them.
+    for _ in 0..60u64 { p.wait(mut app, 1.0) }
+    assert p.gone("While you were away")
+    leaves(mut p, mut app, 0u32)
+    p.wait(mut app, 1.0)
+    assert p.check(p.sees("While you were away") && p.sees("House finished"), p.words())
+}
+
+test "a shrine is visited from the realm's sheet and soldiers take it" {
+    let p = testing.phone<realm.Msg>()
+    let app = armed(p)
+    let near = near_shrine()
+    let name = realm.rules.shrine_name(near)
+    // Free, whoever of the neighbours has been there by now, and none of them sets out after it.
+    for i in 1..app.kept.world.towns.len() { app.kept.world.towns[i].bot = false }
+    app.kept.world.shrines[near].holder = .None
+    app.kept.world.shrines[near].guard = realm.rules.Troops {}
+    p.show(mut app)
+    assert p.tap(mut app, "Realm")
+    p.rest(mut app, 1.0)
+    p.picture(mut app, "season sheet")
+    drag_sheet_up(mut p, mut app)
+    assert p.scroll_to(mut app, testing.containing(name))
+    assert p.tap(mut app, testing.containing(name))
+    p.rest(mut app, 1.0)
+    for _ in 0..6u64 { assert p.tap(mut app, "Increment Spearman") }
+    p.picture(mut app, "season shrine sheet")
+    assert p.tap(mut app, testing.containing("Take the $name"))
+    let land = realm.rules.new_land(realm.SEED)
+    app.kept.world.advance(land, app.kept.world.parties[app.kept.world.parties.len() - 1u64].arrives)
+    p.wait(mut app, 1.0)
+    let guard = app.kept.world.shrines[near].guard.spearmen
+    assert p.check(guard == 6u64, "guard $guard, parties under way ${app.kept.world.parties.len()}")
+    // The banner and the guard stand at it by day and its fire by night.
+    let shown = realm.draw_map(land, app.kept.world, realm.Show {})
+    let at = 0u64
+    for s in shown.stands { if s is .Shrine(k) && k == near { at += 1u64 } }
+    assert at >= 3u64
+    app.kept.world.advance(land, app.kept.world.now + 12u64 * realm.rules.HOUR)
+    p.wait(mut app, 1.0)
+    p.picture(mut app, "season map")
+}
+
+test "the season ends with a winner, and a new map begins" {
+    let p = testing.phone<realm.Msg>()
+    let app = open(p)
+    p.show(mut app)
+    app.kept.world.ends = app.kept.world.now + 60u64
+    p.wait(mut app, 3.0)
+    assert p.check(p.sees(testing.containing("the season")), p.words())
+    p.picture(mut app, "season over")
+    let seed = app.kept.world.seed
+    assert p.tap(mut app, "New map")
+    p.rest(mut app, 1.0)
+    assert app.kept.world.seed > seed && !app.kept.world.over()
+    p.picture(mut app, "season new map")
+}
+
+test "a world saved by other rules is let go of" {
+    let app = realm.App {}
+    app.kept.speed = 600u64
+    assert realm.App.load(app.save()).kept.speed == 600u64
+    assert realm.App.load(app.save().replace("\"rules\":2", "\"rules\":1")).kept.speed == 60u64
+}

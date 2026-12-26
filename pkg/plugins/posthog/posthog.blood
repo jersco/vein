@@ -1,0 +1,138 @@
+/// PostHog, for an app: the events a person makes, who they are, feature flags, and the crashes, in your PostHog
+/// project, under the names PostHog's own libraries use.
+///
+/// ```blood
+/// pub struct App { ph: posthog.Client = posthog.Client { key: "phc_…", host: .EU } }
+/// // at .Started
+/// s.ph.start(mut cmds)
+/// // in App.heard, before anything else
+/// if s.ph.heard(mut r) is .Some(e) { return .Some(.PostHog(e)) }
+/// // in App.update
+/// .PostHog(e) => s.ph.take(mut cmds, e)
+/// .Buy => s.ph.capture(mut cmds, "checkout", [posthog.prop("seats", 3i64)])
+/// ```
+///
+/// What `report` queues goes to PostHog too, so an app has one destination for its reports: leave `report.heard` to this
+/// package. Events wait in `report`'s queue, up to 1,000 of them, and are sent when there is a network.
+///
+/// Nothing is sent from a build made for development or from `vein test`, unless `in_dev` says so. Once a person has
+/// opted out nothing leaves the phone, and what waited is deleted. Nothing typed into a field is ever read.
+namespace posthog
+
+/// Where the project's data is.
+@derive(native.Data)
+pub enum Host {
+    US, EU
+    /// Your own server, such as "https://ph.example.com".
+    Own(str)
+}
+
+/// Whose events make a person in PostHog, which changes what your project pays for.
+@derive(native.Data)
+pub enum Profiles {
+    /// Those of people who were identified, have a group or an alias. The default, as PostHog's own.
+    IdentifiedOnly
+    Always
+    /// Nobody: `identify`, `alias` and `group` do nothing.
+    Never
+}
+
+/// One property: a name and any value that can be written as JSON. `posthog.prop("seats", 3i64)`.
+@derive(native.Data, std.Json)
+pub struct Prop { pub name: str, pub json: str }
+/// One property, such as `posthog.prop("plan", s.plan)`.
+pub fn prop<T: std.Json>(name: str, value: T) -> posthog.Prop { posthog.Prop { name: name.clone(), json: std.json.encode(value) } }
+
+/// What a feature flag says.
+@derive(native.Data)
+pub enum Flag {
+    Off, On
+    /// A flag with several variants says which one.
+    Variant(str)
+}
+/// Whether it is on, or on a variant.
+pub fn Flag.on(f: posthog.Flag) -> bool { !(f is .Off) }
+/// The variant's key, or "".
+pub fn Flag.variant(f: posthog.Flag) -> str { if f is .Variant(key) { key.clone() } else { "" } }
+
+/// PostHog in an app. Keep one in your app's struct: it holds the person, the flags and what is on the way.
+pub struct Client {
+    /// The project's key, "phc_…". It is in the app for anyone to read, as in every app that uses PostHog.
+    pub key: str
+    pub host: posthog.Host = .US
+    pub profiles: posthog.Profiles = .IdentifiedOnly
+    /// Capture "Application Installed", "Updated", "Opened" and "Backgrounded".
+    pub app_events: bool = true
+    /// Load the feature flags at the start and when the person changes. An app without flags saves the requests.
+    pub load_flags: bool = true
+    /// Send from a development build too.
+    pub in_dev: bool = false
+    /// What the client holds. Leave it as it is.
+    pub state: posthog.State = posthog.State.new()
+}
+
+/// Reads what was kept from the last time, loads the flags and captures that the app opened. Call it at
+/// `native.Life.Started`; a call that captures or asks something does it too.
+pub fn Client.start<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>) { c.begin(mut cmds) }
+
+/// Something a person did, with what to know about it. What is in the properties leaves the phone: put in nothing that a
+/// person typed and no password.
+pub fn Client.capture<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, name: str, props: Vec<posthog.Prop> = []) {
+    c.run(mut cmds, .Capture { name: name.clone(), props: props.clone() })
+}
+/// The screen the person is on now: captured as "$screen", and said with every event after it.
+pub fn Client.screen<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, name: str, props: Vec<posthog.Prop> = []) {
+    c.run(mut cmds, .Screen { name: name.clone(), props: props.clone() })
+}
+/// An error the app met, in PostHog's error tracking. The app's own crashes go there by themselves.
+pub fn Client.exception<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, name: str, error: native.Error, props: Vec<posthog.Prop> = []) {
+    c.run(mut cmds, .Exception { name: name.clone(), error: error.clone(), props: props.clone() })
+}
+/// Who the person is, after they signed in: your own id for them. What they did before is counted as theirs. `set`
+/// changes what PostHog knows about them, `set_once` only what it does not know yet.
+pub fn Client.identify<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, id: str, set: Vec<posthog.Prop> = [], set_once: Vec<posthog.Prop> = []) {
+    c.run(mut cmds, .Identify { id: id.clone(), set: set.clone(), set_once: set_once.clone() })
+}
+/// Another name for the same person.
+pub fn Client.alias<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, alias: str) { c.run(mut cmds, .Alias(alias.clone())) }
+/// The company, team or project the person is in now, such as `group(cmds, "company", "id7")`, said with every event.
+pub fn Client.group<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, kind: str, key: str, props: Vec<posthog.Prop> = []) {
+    c.run(mut cmds, .Group { kind: kind.clone(), key: key.clone(), props: props.clone() })
+}
+/// Properties that go with every event from now on, also after a restart.
+pub fn Client.register<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, props: Vec<posthog.Prop>) { c.run(mut cmds, .Register(props.clone())) }
+pub fn Client.unregister<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, name: str) { c.run(mut cmds, .Unregister(name.clone())) }
+/// When the person signs out: a new anonymous id, and nothing of theirs left. What waits to be sent stays theirs.
+pub fn Client.reset<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>) { c.run(mut cmds, .Reset) }
+
+/// What the flag `key` says, or `.None` before the flags have come or when there is none of that name. Tells PostHog
+/// that it was read ("$feature_flag_called", once for each answer), as experiments need. In a screen use `peek`.
+pub fn Client.flag<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, key: str) -> Option<posthog.Flag> {
+    c.run(mut cmds, .Read(key.clone()))
+    c.peek(key)
+}
+/// What the flag says, without telling PostHog: for a screen.
+pub fn Client.peek(c: posthog.Client, key: str) -> Option<posthog.Flag> {
+    if c.state.known(key) is .Some(k) { .Some(k.value()) } else { .None }
+}
+/// What was written with the flag's answer in PostHog, as JSON.
+pub fn Client.payload(c: posthog.Client, key: str) -> Option<std.json.Value> {
+    let .Some(k) = c.state.known(key) else { return .None }
+    if k.payload == "" { return .None }
+    parsed(k.payload)
+}
+/// Asks for the flags again. `take` of `.Flags` says they came.
+pub fn Client.reload_flags<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>) { c.run(mut cmds, .Reload) }
+
+/// Sends what waits now, without the ten seconds.
+pub fn Client.flush<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>) { c.run(mut cmds, .Flush) }
+
+/// The person said no: from this moment nothing is captured or sent, what waited is deleted, and the phone remembers.
+pub fn Client.opt_out<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>) { c.choose(mut cmds, false) }
+pub fn Client.opt_in<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>) { c.choose(mut cmds, true) }
+/// What the person last said, for the switch that shows it. `false` until the phone has answered `start`.
+pub fn Client.opted_out(c: posthog.Client) -> bool {
+    match c.state.choice { .Some(yes) => !yes, .None => c.state.kept.opted_out }
+}
+/// The id events are captured under: yours after `identify`, else one made up on this phone. "" before `start` is done.
+pub fn Client.distinct_id(c: posthog.Client) -> str { c.state.kept.distinct.clone() }

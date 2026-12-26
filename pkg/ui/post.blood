@@ -1,0 +1,63 @@
+/// What comes by itself, not from what the person just did: an answer or an event of the phone's, a moment of
+/// `Cmds.at`. `update` runs at once and what it asks for is done at once, in order. The view is drawn once, at the next
+/// frame, however many came before it.
+namespace ui
+
+/// `dispatch` for a message nobody is waiting to see yet. The view is still drawn at once when the update asks for the
+/// focus, an animation or a change of what can be pressed: those are about the view as the update leaves it.
+pub fn post<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, move msg: Msg) {
+    let floor = w.cmd_pending.len()
+    let next = move msg
+    loop {
+        if w.watching { w.heard.push(next.clone()) }
+        let sink = dispatch_prepare(mut w)
+        ui.App.on(mut app, next, mut sink)
+        take_effects(mut w, move sink)
+        if about_the_view(w, floor) { draw_now(mut w, mut app, floor); return }
+        let .Some(sent) = pop_next_send(mut w, floor) else { break }
+        next = move sent
+    }
+    w.stale()
+}
+
+/// `on` has run and nothing was drawn since: a view drawn before it is not the app's any more.
+fn Scene.stale<Msg>(mut w: ui.Scene<Msg>) {
+    w.invalidate()
+    w.behind = true
+}
+
+/// Draws the view that `post` left for the next frame, before what the person does is done with it: a row that is gone
+/// cannot be pressed.
+pub fn catch_up<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A) {
+    if w.behind { draw_now(mut w, mut app, w.cmd_pending.len()) }
+}
+
+priv fn draw_now<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, floor: u64) {
+    begin_draft(mut w)
+    w.draft.clear_simple_field_rollback()
+    let drv = ui.engine.InputDriver.for_dispatch(floor)
+    pump_input_app(mut w, mut app, mut drv, .Draw)
+}
+
+/// Whether something asked for since `floor` is about the view as the update leaves it.
+fn about_the_view<Msg>(w: ui.Scene<Msg>, floor: u64) -> bool {
+    for i in floor..w.cmd_pending.len() {
+        if w.cmd_pending[i] is .Focus { .. } | .Animate { .. } | .Authority { .. } { return true }
+    }
+    false
+}
+
+/// Moves what `on` asked for into the window: the effects to run, and the calls the host is to make.
+fn take_effects<Msg>(mut w: ui.Scene<Msg>, move sink: ui.Cmds<Msg>) {
+    loop {
+        let .Some(eff) = sink.pop() else { break }
+        w.cmd_pending.push(move eff)
+    }
+    w.native_serial = sink.serial
+    sink.calls.reverse()
+    loop {
+        let call = try { sink.calls.pop()? } catch { NotFound {} => break }
+        w.native.push(move call)
+    }
+    w.cmd_buf = move sink
+}

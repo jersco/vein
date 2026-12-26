@@ -1,0 +1,172 @@
+/// What is said of the season, how it ended, and what happened while you were away.
+namespace realm
+
+/// Game seconds gone by at once that count as having been away: a night.
+pub const AWAY: u64 = 8u64 * rules.HOUR
+
+/// One thing that happened while you were away, and where a finger on it leads. The least `rank` is told first.
+priv struct Line { rank: u64, at: u64, words: str, symbol: str, go: Msg }
+
+priv fn counted(n: u64, one: str, many: str) -> str { if n == 1u64 { "1 $one" } else { "$n $many" } }
+
+priv fn ordinal(n: u64) -> str { match n { 1u64 => "1st", 2u64 => "2nd", 3u64 => "3rd", _ => "${n}th" } }
+
+/// A town by its name, a shrine as "the East shrine".
+pub fn App.place_name(s: App, at: rules.Place) -> str {
+    match at { .Town(t) => s.kept.world.towns[t].name.clone(), .Shrine(k) => "the ${rules.shrine_name(k)}" }
+}
+
+priv fn App.look_at(s: App, at: rules.Place) -> Msg {
+    let (tx, ty) = s.kept.world.spot(at)
+    .Look(tx, ty)
+}
+
+/// How a fight went, from your side.
+priv fn App.fight_words(s: App, r: rules.Report) -> str {
+    let mine = r.attacker == 0u64
+    let them = s.kept.world.towns[if mine { r.defender } else { r.attacker }].name.clone()
+    if r.shrine is .Some(k) {
+        let shrine = "the ${rules.shrine_name(k)}"
+        return if mine { if r.won { "You took $shrine from $them" } else { "$them held $shrine against you" } }
+            else { if r.won { "$them took $shrine from you" } else { "Your guard held $shrine against $them" } }
+    }
+    if mine { if r.won { "You broke through at $them" } else { "$them held you off" } }
+    else { if r.won { "$them broke into your town" } else { "You held against $them" } }
+}
+
+/// Where your newest building of a kind stands.
+priv fn App.newest(s: App, kind: rules.Kind) -> Msg {
+    let found = s.look_at(.Town(0u64))
+    for b in s.kept.world.towns[0u64].buildings { if b.kind == kind && b.ready == 0u64 { let (x, y) = b.lot().middle(); found = .Look(x, y) } }
+    found
+}
+
+/// What there is to tell of the time since the world's second `since`, the weightiest first, three at most.
+priv fn App.away_lines(s: App, since: u64) -> Vec<Line> {
+    let w = s.kept.world
+    let lines: Vec<Line> = []
+    let built: Vec<rules.Kind> = []
+    let trained: Vec<rules.Unit> = []
+    let hungry = 0u64
+    let (built_at, trained_at, hungry_at) = (0u64, 0u64, 0u64)
+    for news in w.news {
+        if news.town != 0u64 || news.at <= since { continue }
+        let at = news.at
+        match news.what {
+            .Attacked(_, id) => if report_at(w, id) is .Some(k) { lines.push(Line { rank: 0u64, at, words: s.fight_words(w.reports[k]), symbol: "shield.fill", go: .Watch(id) }) }
+            .Raided(_, id) => if report_at(w, id) is .Some(k) { lines.push(Line { rank: 1u64, at, words: s.fight_words(w.reports[k]), symbol: "shield.fill", go: .Watch(id) }) }
+            .Left(_) => { hungry += 1u64; hungry_at = at }
+            .Holds(k) => lines.push(Line { rank: 3u64, at, words: "Your soldiers hold the ${rules.shrine_name(k)}", symbol: "star.fill", go: s.look_at(.Shrine(k)) })
+            .Returned(soldiers, goods) => {
+                if soldiers + goods == 0u64 { continue }
+                let words = if soldiers == 0u64 { "Your carts are home with $goods goods" }
+                    else if goods == 0u64 { "${counted(soldiers, "soldier is", "soldiers are")} home" }
+                    else { "${counted(soldiers, "soldier is", "soldiers are")} home with $goods goods" }
+                lines.push(Line { rank: 4u64, at, words, symbol: goods_symbol(), go: s.look_at(.Town(0u64)) })
+            }
+            .Declined(them) => lines.push(Line { rank: 4u64, at, words: "${w.towns[them].name} turned your trade down", symbol: goods_symbol(), go: s.look_at(.Town(them)) })
+            .Traded(them) => lines.push(Line { rank: 5u64, at, words: "You traded with ${w.towns[them].name}", symbol: goods_symbol(), go: s.look_at(.Town(them)) })
+            .Walled(level) => lines.push(Line { rank: 5u64, at, words: "${wall_name(level)} stands round your town", symbol: "shield.fill", go: s.look_at(.Town(0u64)) })
+            .Built(kind) => { built.push(kind); built_at = at }
+            .Trained(unit) => { trained.push(unit); trained_at = at }
+        }
+    }
+    if hungry > 0u64 { lines.push(Line { rank: 2u64, at: hungry_at, words: "${counted(hungry, "soldier", "soldiers")} left for lack of food", symbol: "leaf.fill", go: s.look_at(.Town(0u64)) }) }
+    if built.len() > 0u64 {
+        let last = built[built.len() - 1u64]
+        let words = if built.len() == 1u64 { "${kind_name(last)} finished" } else { "${built.len()} buildings finished" }
+        lines.push(Line { rank: 6u64, at: built_at, words, symbol: "hammer.fill", go: s.newest(last) })
+    }
+    if trained.len() > 0u64 {
+        let villagers = 0u64
+        for u in trained { if u == .Villager { villagers += 1u64 } }
+        let others = trained.len() - villagers
+        let words = if others == 0u64 { counted(villagers, "new villager", "new villagers") }
+            else if villagers == 0u64 { "${counted(others, "more is", "more are")} trained" }
+            else { "${counted(villagers, "new villager", "new villagers")} and $others more trained" }
+        lines.push(Line { rank: 7u64, at: trained_at, words, symbol: "person.2.fill", go: s.look_at(.Town(0u64)) })
+    }
+    lines.sort_by({ a, b => if a.rank < b.rank || a.rank == b.rank && a.at > b.at { std.Ordering.Less } else { std.Ordering.Greater } })
+    lines.truncate(3u64)
+    lines
+}
+
+/// Whether there is anything to tell of the time since you left.
+pub fn App.has_news(s: App) -> bool {
+    if s.kept.away is .Some(since) { s.away_lines(since).len() > 0u64 } else { false }
+}
+
+pub fn App.away_card(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let since = s.kept.away ?? 0u64
+    let gone = wait_words(s.kept.world.now.saturating_sub(since) / s.kept.speed)
+    vein.card(mut v, e, "away", vein.CardSpec { title: "While you were away", detail: "$gone went by." }) { mut v =>
+        let lines = s.away_lines(since)
+        for i in 0..lines.len() {
+            vein.row(mut v, e, "line$i", vein.Row { title: lines[i].words.clone(), picture: .Symbol(lines[i].symbol.clone()), tap: .Some(lines[i].go) })
+        }
+        vein.buttons(mut v, e, "do") { mut v =>
+            vein.button(mut v, e, "done", "Done", .Welcomed, vein.ButtonSpec { style: .Prominent, fill: true })
+        }
+    }
+}
+
+/// Where you stand in the season, in a line.
+pub fn App.season_words(s: App) -> str {
+    let w = s.kept.world
+    let days = w.ends / rules.DAY
+    let day = std.num.min<u64>(w.now / rules.DAY + 1u64, days)
+    let place = 1u64
+    let all = w.standings()
+    for i in 0..all.len() { if all[i].0 == 0u64 { place = i + 1u64 } }
+    "Day $day of $days · ${w.renown(0u64)} renown, ${ordinal(place)}"
+}
+
+pub fn App.season_card(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let w = s.kept.world
+    let all = w.standings()
+    let (winner, top) = all[0u64]
+    let mine = w.renown(0u64)
+    let place = 1u64
+    for i in 0..all.len() { if all[i].0 == 0u64 { place = i + 1u64 } }
+    let (title, detail) = if winner == 0u64 { ("You win the season", "$top renown, ahead of ${w.towns[all[1u64].0].name} with ${all[1u64].1}.") }
+        else { ("${w.towns[winner].name} wins the season", "$top renown. You came ${ordinal(place)} with $mine.") }
+    vein.card(mut v, e, "ended", vein.CardSpec { title, detail }) { mut v =>
+        vein.buttons(mut v, e, "do") { mut v =>
+            vein.button(mut v, e, "shut", "Look around", .Shut, vein.ButtonSpec { style: .Bordered, fill: true })
+            vein.button(mut v, e, "new", "New map", .NewSeason, vein.ButtonSpec { style: .Prominent, fill: true })
+        }
+    }
+}
+
+/// The standings, in the sheet of the realm.
+pub fn App.season_part(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let w = s.kept.world
+    let help = "The most renowned at the end wins. 100 a level of the hall, 5 a villager, 1 for ten goods traded (300 at most), 5 an hour for each shrine."
+    vein.section(mut v, e, "season", if w.over() { "The season is over" } else { "Season, day ${w.now / rules.DAY + 1u64} of ${w.ends / rules.DAY}" }, help) { mut v =>
+        let all = w.standings()
+        for i in 0..all.len() {
+            let (t, renown) = all[i]
+            vein.row(mut v, e, "rank$t", vein.Row { title: "${i + 1u64}. ${if t == 0u64 { "You" } else { w.towns[t].name.clone() }}", value: "$renown" })
+        }
+        if w.over() { vein.button(mut v, e, "new", "New map", .NewSeason, vein.ButtonSpec { style: .Prominent, fill: true }) }
+    }
+}
+
+/// The shrines, with who holds each: each leads to where soldiers are sent to it.
+pub fn App.shrine_part(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let w = s.kept.world
+    vein.section(mut v, e, "shrines", "Shrines", "") { mut v =>
+        for k in 0..w.shrines.len() {
+            vein.row(mut v, e, "shrine$k", vein.Row { title: rules.shrine_name(k), caption: s.holding_words(k), tap: .Some(.Visit(.Shrine(k))) })
+        }
+    }
+}
+
+pub fn App.holding_words(s: App, k: u64) -> str {
+    let w = s.kept.world
+    let shrine = w.shrines[k]
+    if shrine.holder is .Some(t) {
+        let who = if t == 0u64 { "Yours" } else { "Held by ${w.towns[t].name}" }
+        "$who, ${counted(shrine.guard.total(), "soldier", "soldiers")} on guard"
+    } else { "Nobody holds it" }
+}

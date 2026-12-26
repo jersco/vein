@@ -1,0 +1,152 @@
+/// The Blood compiler: getting it, and running it for each platform.
+namespace tool
+
+/// What Blood's compiler needs in its environment. `warm` keeps it in memory between builds (`daemon.blood`).
+pub fn Project.env(p: Project, warm: bool) -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = []
+    if warm {
+        // It needs about 1 GB, and stops by itself when nobody stopped it.
+        all.push(("BLOOD_DAEMON", "1"))
+        all.push(("BLOOD_DAEMON_MAX_MB", "4096"))
+        all.push(("BLOOD_DAEMON_IDLE_MS", "1800000"))
+    }
+    all
+}
+
+/// For WebAssembly, Blood looks for a linker called wasm-ld. `folder` says which of ours it finds. `.toolchain/web/clang`
+/// is there when the system's compiler cannot build for the web; see `web_tools`.
+pub fn Project.web_env(p: Project, folder: str) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs } {
+    let env = p.env(false)
+    env.push(("PATH", "${p.home}/.toolchain/web/$folder:${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}"))
+    // Named as well as first in PATH: on Linux, Blood would take the system's `wasm-ld-22` before it.
+    env.push(("BLOOD_WASM_LD", "${p.home}/.toolchain/web/$folder/wasm-ld"))
+    let ours = "${p.home}/.toolchain/web/clang"
+    if exists(ours.clone()) { env.push(("BLOOD_CC", ours)) }
+    env
+}
+
+/// Two compilers cannot share a project, and Xcode builds an app and its widgets side by side: they take turns.
+pub fn Project.compile(p: Project, args: Vec<str>, env: Vec<(str, str)>, alone: bool) -> Ran needs { Mac } fails { Stop } {
+    run_blood(p.compiler(args, env, alone)?)
+}
+
+/// The compiler, asked to build `args`, for whoever runs it. `alone`: waits for other builds of the project.
+fn Project.compiler(p: Project, args: Vec<str>, env: Vec<(str, str)>, alone: bool) -> std.sys.Command needs { Mac } fails { Stop } {
+    let all: Vec<str> = if alone { [if std.os.target() is .MacOs { "lockf" } else { "flock" }, if std.os.target() is .MacOs { "-k" } else { "-x" }, p.path(".vein/build.lock"), p.blood(), "build"] } else { [p.blood(), "build"] }
+    for a in own_store(args) { all.push(a.clone()) }
+    make_dir(p.path(".vein"))?
+    command(all, p.cwd(), env)
+}
+
+/// `vein for-xcode`: the build step in the Xcode project, which compiles a package for the platform Xcode is building.
+pub fn for_xcode() needs { Mac } fails { Stop } {
+    let platform = std.sys.Env.var("PLATFORM_NAME") ?? ""
+    let target = if platform == "iphoneos" { "ios-arm64" } else if platform == "iphonesimulator" { "ios-sim-arm64" } else if platform == "macosx" { "maccatalyst-arm64" }
+        else { fail Stop { words: "error: vein cannot build for \"$platform\"." } }
+    let said = std.sys.Env.var("SRCROOT") ?? fail Stop { words: "error: only Xcode runs this." }
+    // Xcode says /tmp for /private/tmp, and a project reached through a link must not look like two folders.
+    let root = std.sys.Fs.resolve(said) ?? said.clone()
+    let out = std.sys.Env.var("DERIVED_FILE_DIR") ?? "$root/build"
+    let name = std.sys.Env.var("BLOOD_PACKAGE") ?? ""
+    let home = home()?
+    let p = Project { home: home.clone(), root: root.clone(), pkg: if home == root { "pkg" } else { ".vein/pkg" }, apps: [], packs: [] }
+    if !p.own() && !exists(p.path(p.pkg)) { p.bring()? }
+    // This step writes the bridge again. In a build `vein dev` started, it has to have `drive` in it, and in no other.
+    p.drive = std.sys.Env.var("VEIN_DRIVE") is .Some(_) && std.sys.Env.var("CONFIGURATION") is .Some("Debug")
+    if std.sys.Env.var("VEIN_SCREEN") is .Some(_) && std.sys.Env.var("CONFIGURATION") is .Some("Debug") { p.sharing = .Some("") }
+    p.look()?
+    p.locked_or_stop()?
+    make_dir(out)?
+    // Swift is compiled after this step, so what a plugin declares is what it is compiled against.
+    // The project names the package for people; a build `vein dev` started compiles the one beside it.
+    let built = name.clone()
+    // An app and its share screen are programs of their own, each with its Swift.
+    let programs: Vec<App> = []
+    for a in p.apps { programs.push(a.clone()); if p.share_screen(a) is .Some(s) { programs.push(s) } }
+    for a in programs {
+        if a.entry() != name { continue }
+        built = p.entry(a)
+        let t = p.declared(a)?
+        p.all_answered(a, t, "swift")?
+        p.write_typed(a, t)?
+    }
+    let args: Vec<str> = [built, "--emit", "staticlib", "--target", target, "--emit-header", "$out/BloodApp.h", "-o", "$out/libBloodApp.a"]
+    // A Debug build keeps `dbg()`, which a release build strips.
+    if std.sys.Env.var("CONFIGURATION") is .Some("Debug") { args.push("--dev"); args.push("--opt"); args.push("2") }
+    let r = p.compile(args, p.env(false), true)?
+    say(r.words())
+    if !r.ok { fail Stop { words: "error: Blood could not compile $name." } }
+    // A release build carries the shaders compiled, so that the first start after an install does not compile them.
+    // Not a Debug one: `vein dev` should not wait for it.
+    if platform != "macosx" && std.sys.Env.var("CONFIGURATION") is .Some("Release") {
+        let minimum = std.sys.Env.var("IPHONEOS_DEPLOYMENT_TARGET") ?? "17.0"
+        let built = run(["sh", p.path("${p.pkg}/ui/mac/build-metallib.sh"), platform.clone(), minimum, out.clone()])
+        if !built.ok { say("warning: the shaders were not compiled ahead, so the app compiles them when it starts.\n${built.words()}") }
+    }
+}
+
+// Downloads
+
+/// Which compiler web builds get.
+pub enum WebClang {
+    /// The system's, or the one BLOOD_CC names.
+    Theirs,
+    /// None here can build for the web, as Apple's in Xcode 26 cannot.
+    Lacking,
+    /// `./vein` has put Zig in clang's place already: a Linux without clang 16, or a Mac without Apple's tools.
+    Zig,
+}
+
+pub fn web_clang(home: str) -> WebClang needs { std.sys.Process, std.sys.Env } {
+    let named = std.sys.Env.var("BLOOD_CC") ?? ""
+    if named == "$home/.toolchain/zig-cc/clang" { return .Zig }
+    if named != "" { return .Theirs }
+    if run(["clang", "--print-targets"]).out.contains("wasm32") { .Theirs } else { .Lacking }
+}
+
+/// Finds what web builds need besides Blood, or has it downloaded.
+pub fn web_tools(home: str) needs { Mac } fails { Stop } { set_web_tools(home, web_clang(home))? }
+
+pub fn set_web_tools(home: str, clang: WebClang) needs { Mac } fails { Stop } {
+    let web = "$home/.toolchain/web"
+    let ours = "$web/clang"
+    if clang is .Theirs {
+        // A newer Xcode can, where the last one could not.
+        if exists(ours.clone()) { remove(ours.clone()); remove("$web/link") }
+        if run(["$web/link", "--version"]).ok { return }
+        let user = std.sys.Env.var("HOME") ?? ""
+        let rust = run(["sh", "-c", "ls -d \"$user\"/.rustup/toolchains/*/lib/rustlib/*/bin/rust-lld 2>/dev/null | head -1"]).out.trim()
+        let wasm_ld = run(["which", "wasm-ld"])
+        let zig = run(["which", "zig"])
+        if wasm_ld.ok { return linker(web, "\"${wasm_ld.out.trim()}\"")? }
+        if zig.ok { return linker(web, "\"${zig.out.trim()}\" wasm-ld")? }
+        if rust != "" { return linker(web, "\"$rust\" -flavor wasm")? }
+    }
+    // What a new compiler writes, only as new a linker reads: our Zig links what our Zig compiles.
+    let get = command(["$home/vein", "get-zig"], "", [])
+    // It says what it downloads, and how large that is.
+    get.stderr = .Inherit
+    let zig = or_stop(run_command(get))?.out.trim()
+    if clang is .Lacking { script(ours, "exec \"$zig\" clang \"$$@\"\n")? }
+    linker(web, "\"$zig\" wasm-ld")?
+}
+
+/// Writes the scripts that `web_env` points to, around the linker `runs`.
+fn linker(web: str, runs: str) needs { Mac } fails { Stop } {
+    script("$web/link", "exec $runs \"$$@\"\n")?
+    // What the page provides is not known when Blood links.
+    script("$web/bin/wasm-ld", "exec \"$web/link\" --allow-undefined \"$$@\"\n")?
+    // For `vein dev`, which links by itself: keeps the list of files instead.
+    script("$web/dev/wasm-ld", "while [ $$# -gt 0 ]; do case $$1 in @*) list=$${1#@} ;; -o) shift; out=$$1 ;; esac; shift; done\ncp \"$$list\" \"$$out\"\n")?
+}
+
+fn script(path: str, lines: str) needs { Mac } fails { Stop } {
+    write(path, "#!/bin/sh\n$lines")?
+    let _ = or_stop(run(["chmod", "+x", path.clone()]))?
+}
+
+pub fn sha256(bytes: [u8]) -> str {
+    let hex = ""
+    std.enc.push_hex(mut hex, std.crypto.sha256(bytes), 32)
+    hex
+}

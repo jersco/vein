@@ -1,0 +1,69 @@
+/// The gauge: a dial of ticks with a reading in the middle.
+namespace chart
+
+pub struct Gauge {
+    /// What it measures, under the reading.
+    pub words: str = ""
+    /// The reading in the middle, such as "72%".
+    pub shown: str = ""
+    /// How far the ticks are lit, from 0 to 1.
+    pub value: f32 = 0.0
+}
+
+/// Where the words under the value start on a dial 58 across.
+priv const WORDS_TOP: f32 = 43.0
+
+/// `Gauge` with `.accessoryCircular`: a dial of ticks that light up to `value`. The ticks rise at the value, as along a
+/// pulse line (`theme.pulse`).
+///
+/// ```blood
+/// chart.gauge(mut v, e, "water", chart.Gauge { words: "water", shown: "72%", value: 0.72 })
+/// ```
+pub fn gauge<Msg>(mut v: ui.View<Msg>, around: vein.Env, key: str, spec: chart.Gauge) {
+    let e = around.tuned(.Gauge)
+    let (words, shown) = (spec.words.clone(), spec.shown.clone())
+    let at = ui.clamp01(spec.value)
+    let (ink, off) = (e.accent(), e.of(e.theme.colors.tick))
+    let line = e.theme.pulse
+    let side = e.theme.size.gauge
+    let k = side / 58.0
+    v.stack(key, ui.Box.fixed(side, side)) { mut v =>
+        let at = v.spring("at", at, e.theme.motion.reflow)
+        v.canvas_static("dial", ui.Size { w: side, h: side }) { mut g =>
+            let mid = ui.canvas.Pt.new(side * 0.5, side * 0.5)
+            let (rest, crest) = (line.rest * 0.75 * k, line.crest * 0.75 * k)
+            let inner = side * 0.5 - crest
+            let (start, sweep): (f32, f32) = (ui.motion.TAU * 0.375, ui.motion.TAU * 0.75)
+            let count = std.num.max<f32>(std.f32.floor(sweep * (inner + rest * 0.5) / (line.pitch * 0.8 * k)) + 1.0, 2.0).to_u64()
+            let step = sweep / (count - 1).to_f32()
+            let lit = std.f32.round(ui.clamp01(at) * count.to_f32()).to_u64()
+            let head = ui.clamp01(at) * (count - 1).to_f32()
+            // The ticks the rise reaches are drawn one by one, the others as arcs.
+            let first = std.num.max<f32>(std.f32.ceil(head - line.reach - 1.0), 0.0).to_u64()
+            let past = std.num.min<u64>(std.f32.floor(head + line.reach + 1.0).to_u64() + 1, count)
+            line.ticks(mut g, mid, inner, rest, start, step, 0, std.num.min<u64>(first, lit), ink)
+            line.ticks(mut g, mid, inner, rest, start, step, lit, first, off)
+            line.ticks(mut g, mid, inner, rest, start, step, past, lit, ink)
+            line.ticks(mut g, mid, inner, rest, start, step, std.num.max<u64>(past, lit), count, off)
+            for i in first..past {
+                let long = rest + (crest - rest) * line.rise(i.to_f32() - head)
+                let angle = start + i.to_f32() * step
+                let (x, y) = (std.f32.cos(angle), std.f32.sin(angle))
+                g.line(ui.canvas.Pt.new(mid.x + x * inner, mid.y + y * inner), ui.canvas.Pt.new(mid.x + x * (inner + long), mid.y + y * (inner + long)), ui.canvas.StrokeStyle { width: line.width, ink: if i < lit { ink } else { off } })
+            }
+        }
+        v.decorative()
+        // A long value is set smaller, to stay inside the ticks.
+        let points = 20.0 * k
+        let wide = v.measure_text(shown, e.type_at(points, ui.FACE_MEDIUM, .Center).tabular())
+        if wide > 31.0 * k { points = points * 31.0 * k / wide }
+        v.col("value", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            vein.figures(mut v, e, "figures", shown, e.type_at(points, ui.FACE_MEDIUM, .Center), e.color(.Primary))
+        }
+        vein.aloud(mut v, "said", shown)
+        let small = v.style(ui.Style { font: e.type_at(10.0 * k, ui.FACE_MEDIUM, .Center), color: .Some(e.color(.Secondary)) })
+        v.col("words", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: WORDS_TOP * k, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.text_box("label", words, .Fill, .Fixed(14.0 * k), small)
+        }
+    }
+}
