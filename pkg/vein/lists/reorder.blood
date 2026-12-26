@@ -1,0 +1,155 @@
+/// Rows that change places: hold one until it lifts, drag it, let go. The others make room on springs and your app hears
+/// only what was decided. The finger costs no `draw`: the painter follows it, and `draw` runs when it comes near
+/// another place. Cards in a grid and columns of cards are in the `board` package.
+namespace vein
+
+/// Takes the item at `from` and puts it back at `to`, as a `.Move` of a `board.grid` or a `reorder` says.
+pub fn move_item<T>(mut items: Vec<T>, from: u64, to: u64) {
+    if from == to { return }
+    try {
+        let item = items.remove(from)?
+        items.insert(std.num.min<u64>(to, items.len()), move item)?
+    } catch { NotFound {} => () }
+}
+
+/// As many points down as the number says.
+priv const DOWN: [ui.Stop; 2] = [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, y: 1.0 }]
+
+/// "Move up" and "Move down" for a screen reader, on the card or row at place `at` (from 0) of `of`. `name` is said with
+/// them where the words alone would not tell which; `.None` is for an end with no way to go.
+pub fn move_buttons<Msg>(mut v: ui.View<Msg>, e: Env, name: str, at: u64, of: u64, move up: Option<Msg>, move down: Option<Msg>) {
+    if up is .Some(msg) { move_button(mut v, if name == "" { e.say("Move up") } else { e.fill("Move up {name}", [("name", name.clone())]) }, at, of, move msg) }
+    if down is .Some(msg) { move_button(mut v, if name == "" { e.say("Move down") } else { e.fill("Move down {name}", [("name", name.clone())]) }, at + 2, of, move msg) }
+}
+
+/// One of them: `to` is the place (from 1) it takes the card or row to.
+priv fn move_button<Msg>(mut v: ui.View<Msg>, words: str, to: u64, of: u64, move msg: Msg) {
+    v.spoken_action(words, move msg)
+    v.describe_place(to, of)
+}
+
+/// `onMove`: rows that change places. Hold one until it lifts, then drag it. `send` gets the place it came from and
+/// the place it goes to: `vein.move_item(mut s.items, from, to)`. VoiceOver offers "Move up" and "Move down" on every
+/// row.
+@inline
+pub fn reorder<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, send: |u64, u64| -> Msg, body: |mut ui.View<Msg>, u64| -> ()) {
+    v.col(key, ui.Box {}) { mut v =>
+        let from = v.slide("from", -1.0)
+        let hand = v.slide("hand", 0.0)
+        let tall = v.slide("tall", 52.0)
+        // The place the finger is over.
+        let over = v.slide("over", -1.0)
+        say(mut v, LIFTED, from.x >= 0.0)
+        // While a row is up: where each begins, and where the last ends.
+        let tops: Vec<f32> = []
+        if from.x >= 0.0 {
+            let y: f32 = 0.0
+            for i in 0..count {
+                tops.push(y)
+                y += v.room_at(v.scope_id().index(i).child(if i == 0 { ROWS } else { MORE }), ui.Size { w: 0.0, h: tall.x }).h
+            }
+            tops.push(y)
+        }
+        // One spring for the lift: the row is at another place as soon as it is dropped, and settles there.
+        let lift = v.spring("lift", if from.x >= 0.0 && hand.held { 1.0 } else { 0.0 }, e.theme.motion.slide)
+        if from.x >= 0.0 && !hand.held && hand.x == 0.0 && lift < 0.005 { v.slide_set(from, -1.0) }
+        for i in 0..count {
+            let cell = v.open_stack_ix(i, ui.Box {})
+            let events: Vec<(u64, u64)> = []
+            if reorder_pan(mut v, i, count, from, hand, tall, over, tops) is .Some(to) { if to != i { events.push((i, to)) } }
+            let dropped = events.len()
+            if i > 0 { events.push((i, i - 1)) }
+            if i + 1 < count { events.push((i, i + 1)) }
+            let msgs: Vec<Option<Msg>> = [.Some(send(x.0, x.1)) for x in events]
+            let next = 0u64
+            if dropped > 0 { if pick(mut msgs, next) is .Some(m) { v.answer(move m) }; next += 1 }
+            let up = from.x == i.to_f32()
+            let p = if up { lift } else { 0.0 }
+            let lifted = if up { v.style(ui.Style { overlay: true, bg: .Some(e.card(v)), corners: e.corners(12.0), radius: 12.0 * ui.clamp01(p), shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.11 * ui.clamp01(p), transition: .Snap, pad: ui.Insets.zero() }) } else { v.style(ui.Style { pad: ui.Insets.zero() }) }
+            v.col(if i == 0 { ROWS } else { MORE }, ui.Box { style: lifted }) { mut v =>
+                if up { v.zoom(1.0 + 0.035 * p) }
+                body(mut v, i)
+            }
+            let up: Option<Msg> = if i > 0 { next += 1; pick(mut msgs, next - 1) } else { .None }
+            let down: Option<Msg> = if i + 1 < count { pick(mut msgs, next) } else { .None }
+            move_buttons(mut v, e, "", i, count, move up, move down)
+            v.end(cell)
+        }
+    }
+}
+
+/// How far row `from` goes to stand at place `to`, with rows of the heights `tops` says, or all `tall`.
+priv fn slot(tops: Vec<f32>, from: u64, to: u64, tall: f32) -> f32 {
+    if tops.len() <= from + 1 || tops.len() <= to + 1 { return (to.to_f32() - from.to_f32()) * tall }
+    if to >= from { tops[to + 1] - tops[from + 1] } else { tops[to] - tops[from] }
+}
+
+/// The place whose slot is nearest to `dy` below where row `from` started.
+priv fn slot_at(tops: Vec<f32>, from: u64, count: u64, tall: f32, dy: f32) -> u64 {
+    let best = from
+    let near = std.f32.abs(dy)
+    for to in 0..count {
+        let d = std.f32.abs(dy - slot(tops, from, to, tall))
+        if d < near { near = d; best = to }
+    }
+    best
+}
+
+/// Moves row `i` out of the way, or with the finger, both without `draw`, and says where it was dropped.
+priv fn reorder_pan<Msg>(mut v: ui.View<Msg>, i: u64, count: u64, from: ui.Slide, hand: ui.Slide, tall: ui.Slide, over: ui.Slide, tops: Vec<f32>) -> Option<u64> {
+    let gap = v.slide("gap", 0.0)
+    let me = i.to_f32()
+    if v.pan(.Hold, .None, .Some(hand)) is .Some(ev) {
+        if ev.kind is .Start {
+            v.slide_set(over, me)
+            v.slide_set(from, me)
+            v.slide_set(tall, std.num.max<f32>(ev.rect.h, 1.0))
+            v.slide_hold(hand, 0.0, 0.0)
+        } else if ev.kind is .Move {
+            let f = from.x.to_u64()
+            let to = slot_at(tops, f, count, tall.x, ev.dy)
+            if to.to_f32() != over.x { v.feel(.Tick); v.slide_set(over, to.to_f32()) }
+            // Nothing more to say until the row passes a neighbour; past the first and the last there is none.
+            let began = ev.y - ev.dy
+            let here = slot(tops, f, to, tall.x)
+            let top = if to == 0 { -100000.0 } else { began + (slot(tops, f, to - 1, tall.x) + here) * 0.5 }
+            let end = if to + 1 >= count { 100000.0 } else { began + (here + slot(tops, f, to + 1, tall.x)) * 0.5 }
+            v.quiet_within(ui.Rect { x: -100000.0, y: top, w: 200000.0, h: end - top })
+        } else {
+            let f = from.x.to_u64()
+            let to = if ev.kind is .End { slot_at(tops, f, count, tall.x, ev.dy) } else { i }
+            // The row is drawn in its new place from now on.
+            v.slide_set(from, to.to_f32())
+            v.slide_hold(hand, ev.dy - slot(tops, f, to, tall.x), 0.0)
+            v.slide_to(hand, 0.0, ui.motion.SETTLE)
+            return .Some(to)
+        }
+        return .None
+    }
+    if from.x < 0.0 { return .None }
+    // As many points down as the number says.
+    if from.x == me { v.follow(hand, DOWN); return .None }
+    if !hand.held {
+        // Dropped: everyone is where they belong, and the row slides home.
+        if gap.x != 0.0 || gap.to != 0.0 { v.slide_set(gap, 0.0) }
+        return .None
+    }
+    let to = slot_at(tops, from.x.to_u64(), count, tall.x, hand.x).to_f32()
+    let away = if me > from.x && me <= to { 0.0 - tall.x } else if me < from.x && me >= to { tall.x } else { 0.0 }
+    v.follow(v.live("gap", away, ui.motion.SETTLE), DOWN)
+    .None
+}
+
+/// Points a second something scrolls by while a held thing's finger is at `y`, inside `port` (what scrolls, on the
+/// screen), up below zero: faster the nearer its head or foot.
+pub fn edge_speed(y: f32, port: ui.Rect) -> f32 {
+    let band = std.num.min<f32>(EDGE_BAND, port.h * 0.25)
+    let (top, foot) = (port.y + band, port.y + port.h - band)
+    let deep = if y < top { y - top } else if y > foot { y - foot } else { 0.0 }
+    let share = std.num.min<f32>(std.f32.abs(deep) / EDGE_BAND, 1.0)
+    if deep < 0.0 { 0.0 - FASTEST * share * share } else { FASTEST * share * share }
+}
+
+/// How near an edge a carried thing has to be for the page to come along.
+priv const EDGE_BAND: f32 = 72.0
+priv const FASTEST: f32 = 900.0

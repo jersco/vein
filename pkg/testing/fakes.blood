@@ -1,0 +1,212 @@
+/// Answers in the phone's place. A test says what the server, the camera or the location answers, so a screen that asks
+/// for them is as easy to test as any other, also when the answer is slow or fails.
+///
+/// ```blood
+/// p.fake("http.send", http.fake.got(200, "[\"Milk\"]"))
+/// assert p.tap(mut app, "Load") && p.wait_for(mut app, "Milk")
+/// ```
+///
+/// The app hears the answers through `fn reply` of its `ui.App`:
+/// `fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> { let r = native.Reply.read(id, bytes); s.heard(mut r) }`
+namespace testing
+
+/// What the plugin `plugin` says when something happened, in its raw form: `testing.answer("camera", "photo", args)`. A
+/// test writes a plugin's own event instead, such as `notify.Event.Allowed(true)`, or takes one from its `fake` package.
+pub fn answer(plugin: str, event: str, move body: native.Args) -> native.Answer { native.answer(plugin, event, move body) }
+
+/// A call that could not be done. `code` is "denied", "missing", "cancelled", "unavailable" or "failed".
+pub fn failure(plugin: str, code: str, words: str) -> native.Answer { native.failure(plugin, code, words) }
+
+struct Fake { call: str, holding: str, answer: native.Answer }
+
+/// A call the app made to the phone.
+struct Asked {
+    id: u64
+    name: str
+    args: Vec<u8>
+    /// When its answer arrives, and which one.
+    due: Option<u64> = .None
+    reply: Option<u64> = .None
+}
+
+fn Phone.take_calls<Msg>(mut p: Phone<Msg>, move calls: Vec<ui.NativeCall>) {
+    for c in calls {
+        // Pictures and native views are drawn by a real phone only.
+        if c.name == "view.place" { p.place_editors(c.args.clone()); continue }
+        if c.name == "picture.load" { continue }
+        if c.name == "@clock.wake" {
+            p.wake = .Some(p.time() + std.f64.from_bits(std.bytes.load_u64_le(c.args.view_of(), 0)))
+            continue
+        }
+        if c.name == "native.stop" {
+            let r = native.Args.new().data(c.args).packed()
+            let stopped = std.bytes.load_u64_le(r, 8)
+            p.calls.retain { a => a.id != stopped }
+            continue
+        }
+        p.calls.push(testing.Asked { id: c.id, name: c.name.clone(), args: c.args.clone() })
+        // A call the app itself refused answers as a phone does, with no fake to write.
+        if c.name == "native.refuse" {
+            let said = native.call_values(c.args)
+            let plugin = said.text()
+            p.fakes.push(testing.Fake { call: c.name.clone(), holding: "", answer: native.failure(plugin, "failed", said.text()) })
+            p.calls[p.calls.len() - 1].due = .Some(p.w.now_ns)
+            p.calls[p.calls.len() - 1].reply = .Some(p.fakes.len() - 1)
+            continue
+        }
+        p.plan(p.calls.len() - 1)
+    }
+}
+
+priv fn holds(bytes: Vec<u8>, part: str) -> bool {
+    let n = part.len()
+    if n == 0 { return true }
+    if n > bytes.len() { return false }
+    for i in 0..=bytes.len() - n {
+        let same = true
+        for k in 0..n { if bytes[i + k] != part.byte(k) { same = false; break } }
+        if same { return true }
+    }
+    false
+}
+
+/// Sets when and with what the call `i` is answered: the newest fake that fits.
+priv fn Phone.plan<Msg>(mut p: Phone<Msg>, i: u64) {
+    let k = p.fakes.len()
+    while k > 0 {
+        k -= 1
+        if p.fakes[k].call != p.calls[i].name || !holds(p.calls[i].args, p.fakes[k].holding) { continue }
+        p.calls[i].due = .Some(p.w.now_ns + (ui.nonneg_f32(p.fakes[k].answer.after).to_f64() * 1_000_000_000.0).to_u64())
+        p.calls[i].reply = .Some(k)
+        return
+    }
+}
+
+/// From now on every call `name`, such as "torch.set", gets this answer: the plugin's own event, such as
+/// `torch.Event.Changed { on: true }`. With `holding`, only the calls with that text in what they ask for, such as a
+/// part of an address. The newest fake that fits wins.
+pub fn Phone.fake<E: native.Events, Msg>(mut p: Phone<Msg>, name: str, event: E, holding: str = "", after: f32 = 0.0) {
+    let answer = native.answered(event)
+    if after > 0.0 { answer.after = after }
+    p.fakes.push(testing.Fake { call: name.clone(), holding: holding.clone(), answer: move answer })
+    for i in 0..p.calls.len() { if p.calls[i].reply is .None && p.calls[i].due is .None { p.plan(i) } }
+}
+
+/// How often the app called `name` so far.
+pub fn Phone.asked<Msg>(p: Phone<Msg>, name: str, holding: str = "") -> u64 {
+    let n: u64 = 0
+    for c in p.calls { if c.name == name && holds(c.args, holding) { n += 1 } }
+    n
+}
+
+/// What the Live Activity `name` reads on the Lock Screen at this moment of the test, or "" when none shows: its words,
+/// clocks and bars, as `widget.read` gives them. From the moment of its `later` drawing it reads that one, as the phone
+/// does, with the app closed too: `p.away(mut app, 3600.0)`.
+pub fn Phone.activity<Msg>(p: Phone<Msg>, name: str) -> str {
+    let k = p.calls.len()
+    while k > 0 {
+        k -= 1
+        let call = p.calls[k].name.clone()
+        if call != "widgets.show" && call != "widgets.finish_activity" { continue }
+        let said = native.call_values(p.calls[k].args)
+        if said.text() != name { continue }
+        if call == "widgets.finish_activity" { return "" }
+        let drawing = said.data()
+        let at = said.num()
+        let later = said.data()
+        let shown = if later.len() > 0 && p.time() >= at { later } else { drawing }
+        // The Lock Screen's tree comes first, with its length before it.
+        if shown.len() < 4 { return "" }
+        let size = std.bytes.load_u32_le(shown.view_of(), 0).to_u64()
+        return widget.read(shown[4..std.num.min<u64>(4 + size, shown.len())], p.time())
+    }
+    ""
+}
+
+fn Phone.next_answer<Msg>(p: Phone<Msg>) -> Option<u64> {
+    let best: Option<u64> = .None
+    for c in p.calls { if c.due is .Some(t) && (best is .None || t < (best ?? 0)) { best = .Some(t) } }
+    best
+}
+
+fn Phone.answer_due<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
+    let i: u64 = 0
+    while i < p.calls.len() {
+        if p.calls[i].due is .Some(t) && t <= p.w.now_ns && p.calls[i].reply is .Some(k) {
+            p.calls[i].due = .None
+            let a = p.fakes[k].answer.clone()
+            p.deliver(mut app, p.calls[i].id, a.plugin, a.event, a.error, a.body)
+        }
+        i += 1
+    }
+}
+
+fn Phone.deliver<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, id: u64, plugin: str, event: str, error: Option<native.Error>, body: Vec<u8>, mods: u32 = 0u32) {
+    let head = native.Args.new().text(plugin).text(event).flag(error is .None)
+    if error is .Some(e) { head = head.text(e.code).text(e.words).text(e.their_code) }
+    let bytes = head.packed()
+    for b in body { bytes.push(b) }
+    // `a` and `b` of the event are the low and high half of the call's id.
+    let _ = p.happen(mut app, p.event(native.EV_NATIVE, mods, half(id), half(id >> 32u64)), bytes.view_of())
+}
+
+/// One of the phone's own views says something to the app. As a host's, it goes ahead of the frame: what the app makes
+/// of it is drawn at the next `refresh`, and what the phone is sent at once is still of the last one.
+fn Phone.view_said<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, view: u64, event: str, move body: native.Args) {
+    p.deliver(mut app, view, "view", event, .None, body.packed(), ui.ios.LATER)
+}
+
+/// The screen's next refresh, when something said is waiting for it. A host says all it has to before that one.
+fn Phone.refresh<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
+    if p.w.waits { p.tick(mut app, 8_000_000) }
+}
+
+/// The phone says something by itself: a plugin's event that nobody asked for, such as `application.Event.Active`.
+pub fn Phone.says<E: native.Events, A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, event: E) {
+    let what = native.answered(event)
+    p.ready(mut app)
+    p.deliver(mut app, 0, what.plugin, what.event, what.error, what.body)
+    p.show(mut app)
+}
+
+/// A plugin's view in the screen says something: `p.view_says(mut app, "maps.map", maps.Event.Pinned(2))`. With several
+/// of one kind, `nth` picks, counted from 0 in the order they are drawn. False when the app shows no such view.
+pub fn Phone.view_says<E: native.Events, A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, view: str, event: E, nth: u64 = 0) -> bool {
+    let what = native.answered(event)
+    p.ready(mut app)
+    let keys: Vec<u64> = []
+    let there: Vec<str> = []
+    for n in p.w.slab.v.natives {
+        if n.kind == view { keys.push(n.key) }
+        there.push(n.kind.clone())
+    }
+    if nth >= keys.len() {
+        p.note("view_says: the screen has ${keys.len()} of $view. Its views are: ${if there.len() == 0 { "none" } else { std.text.join(there, ", ") }}")
+        return false
+    }
+    p.view_said_event(mut app, keys[nth], what)
+    true
+}
+
+priv fn Phone.view_said_event<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, view: u64, what: native.Answer) {
+    p.deliver(mut app, view, "view", what.event, what.error, what.body)
+    p.show(mut app)
+}
+
+/// Answers the newest call `name` now, for an answer at a moment of the test's choosing. False when the app has not
+/// made that call.
+pub fn Phone.answer<E: native.Events, A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, name: str, event: E) -> bool {
+    let answer = native.answered(event)
+    p.ready(mut app)
+    let k = p.calls.len()
+    while k > 0 {
+        k -= 1
+        if p.calls[k].name != name { continue }
+        p.deliver(mut app, p.calls[k].id, answer.plugin, answer.event, answer.error, answer.body)
+        p.show(mut app)
+        return true
+    }
+    let made = std.text.join(p.calls.map { c => c.name.clone() }, ", ")
+    p.note("answer: the app has not called ${name}. It called: ${if made == "" { "nothing" } else { made }}")
+    false
+}

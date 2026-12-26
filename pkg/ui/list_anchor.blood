@@ -1,0 +1,54 @@
+/// What a list keeps still: the row that was looked at, when the data changes under it and when items are found to be
+/// another height than was guessed.
+namespace ui
+
+/// How far the page has to go for what was looked at to stay where it is, after the rows changed. `from` is the top of
+/// the screen in the list's points.
+priv fn kept_still(live: [ui.engine.ListSlot], rows: ui.engine.Fenwick, shape: ListShape, from: f32, key: |u64| -> u64) -> f32 {
+    // The first row in sight that is still beside one it was beside: a row that moved by itself does not take the
+    // page with it. Where every row did, the first that is found.
+    let anchored: Option<f32> = .None
+    let alone: Option<f32> = .None
+    for s in live {
+        if anchored is .Some(_) { break }
+        if s.top + s.h <= from || (s.key & (LIST_HEADER | LIST_FOOTER)) != 0u64 { continue }
+        // Look near where it was first: that is where a change usually leaves it.
+        let found: Option<u64> = .None
+        let d: u64 = 0
+        while d < 2000 && found is .None {
+            for way in [false, true] {
+                if found is .Some(_) { continue }
+                let at = if way { s.at + d } else if s.at >= d { s.at - d } else { continue }
+                if at >= shape.items { continue }
+                let item = shape.item(at)
+                if item.kind is .Row && key(item.row) == s.key { found = .Some(at) }
+            }
+            d += 1
+        }
+        let .Some(at) = found else { continue }
+        let beside = for n in live {
+            let now = if n.at + 1 == s.at && at > 0 { at - 1 } else if n.at == s.at + 1 && at + 1 < shape.items { at + 1 } else { continue }
+            let item = shape.item(now)
+            if (if item.kind is .Row { key(item.row) } else { header_key(item) }) == n.key { break true }
+        } else { false }
+        let by = ui.engine.points(rows.top(at)) - s.top
+        if beside { anchored = .Some(by) } else if alone is .None { alone = .Some(by) }
+    }
+    anchored ?? (alone ?? 0.0)
+}
+
+namespace ui.engine
+
+/// The place of the first item on the screen that had been measured. It stays where it is, whatever is found out about
+/// the ones made above it: on the way back up they are first made when they are already in sight.
+priv fn first_seen(live: [ListSlot], rows: Fenwick, from: f32, tall: f32) -> Option<u64> {
+    let found: Option<u64> = .None
+    // At the very top there is nothing to hold on to.
+    if !(from > 0.5) { return found }
+    for slot in live {
+        if !slot.measured || slot.at >= rows.len() || (found is .Some(a) && a < slot.at) { continue }
+        let top = points(rows.top(slot.at))
+        if top < from + tall && top + points(rows.height(slot.at)) > from { found = .Some(slot.at) }
+    }
+    found
+}

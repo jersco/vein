@@ -1,0 +1,200 @@
+/// What a plugin's plugin.json asks of a build, tried with a plugin that is nobody's of Vein's, and the keys of app.json
+/// that nothing reads.
+namespace tool.settings_tests
+
+/// A project in `.vein/` with one app, "toy", that has these deps, and a plugin "torch" of its own beside it.
+priv fn project(at: str, app_json: str, deps: str, manifest: str) -> tool.Project needs { tool.Mac } fails { tool.Stop } {
+    let home = tool.here()
+    let root = "$home/.vein/test-settings/$at"
+    tool.remove(root)
+    let files = [
+        ("toy/package.blood", "Package { name: \"toy\", deps: [Dep { name: \"ui\", allow_ffi: true }, Dep { name: \"vein\", allow_ffi: true }, Dep { name: \"native\", allow_ffi: true }$deps] }\n"),
+        ("toy/app.json", app_json.clone()),
+        ("toy/app.blood", tool.read_text("$home/templates/blank/app.blood")?.replace("blank", "toy")),
+        ("torch/package.blood", "Package { name: \"torch\" }\n"),
+        ("torch/plugin.json", manifest.clone()),
+        ("torch/Torch.swift", "final class TorchPlugin: Plugin {}\n"),
+        ("torch/Page.swift", "final class BloodShare {}\n"),
+        ("torch/worker.js", "addEventListener('sync', () => {})\n"),
+    ]
+    for i in 0..files.len() { tool.write("$root/${files[i].0}", std.bytes.of_str(files[i].1).view_of())? }
+    let p = tool.Project { home, root: root.clone(), pkg: "../../../pkg", apps: [], packs: [] }
+    p.look()?
+    p
+}
+
+const TORCH: str = ", Dep { name: \"torch\" }"
+const ASKS: str = "{\"config\": [\"glow\"], \"practice\": [\"spare\"], \"actions\": \"Torch.pick\", \"share_page\": [\"Page.swift\"]}"
+
+priv fn refused(p: tool.Project) -> str needs { tool.Mac } {
+    try { p.check_settings(p.app("toy")?)?; "" } catch { tool.Stop { words, .. } => words.clone() }
+}
+
+test "a key of app.json that nothing reads stops the build, with the one meant or the plugin that reads it" {
+    provide { std.sys.Host } {
+        let p = project("keys", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\", \"lanch\": {}}", "", "{}")?
+        assert refused(p).contains("\"lanch\", which nothing reads. Did you mean launch?")
+        tool.remove(p.root)
+        let p = project("renamed", "{\"name\": \"Toy\", \"speech\": \"Two eggs\"}", "", "{}")?
+        assert refused(p).contains("\"speech\", which is now \"dictation\".")
+        tool.remove(p.root)
+        // The plugin is there, but the app does not use it.
+        let p = project("unused", "{\"name\": \"Toy\", \"glow\": 1}", "", ASKS)?
+        assert refused(p).contains("the torch plugin reads: add it (vein add torch)")
+        tool.remove(p.root)
+        let p = project("used", "{\"name\": \"Toy\", \"glow\": 1, \"spare\": [1]}", TORCH, ASKS)?
+        assert refused(p) == ""
+        tool.remove(p.root)
+        let p = project("listed", "{\"name\": \"Toy\", \"actions\": [{\"id\": \"on\", \"title\": \"On\"}]}", "", ASKS)?
+        assert refused(p).contains("\"actions\"") && refused(p).contains("vein add ")
+        tool.remove(p.root)
+    }
+}
+
+test "two plugins of which one says they cannot be in one app are refused at add and at build" {
+    provide { std.sys.Host } {
+        let apart = "{\"not_with\": {\"lamp\": \"both would light the same bulb\"}}"
+        let p = project("apart", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\"}", TORCH, apart)?
+        tool.write("${p.root}/lamp/package.blood", std.bytes.of_str("Package { name: \"lamp\" }\n").view_of())?
+        tool.write("${p.root}/lamp/plugin.json", std.bytes.of_str("{}").view_of())?
+        p.look()?
+        assert refused(p) == ""
+        let before = tool.read_text(p.path("toy/package.blood"))?
+        let said = try { p.add(p.app("toy")?, ["lamp"])?; "" } catch { tool.Stop { words, .. } => words.clone() }
+        assert said == "torch and lamp cannot both be in one app: both would light the same bulb. Remove one: vein remove torch, or vein remove lamp."
+        assert tool.read_text(p.path("toy/package.blood"))? == before
+        // Put there by hand, it stops the build.
+        tool.write("${p.root}/toy/package.blood", std.bytes.of_str(before.replace(TORCH, "$TORCH, Dep { name: \"lamp\" }")).view_of())?
+        p.adding = false
+        p.look()?
+        assert refused(p).contains("cannot both be in one app")
+        tool.remove(p.root)
+    }
+}
+
+test "a word app.json says for a plugin brings what the plugin keeps for it, and a word it has nothing for stops the build" {
+    provide { std.sys.Host } {
+        let asks = "{\"config\": [\"beam\"], \"android\": {\"brought_by\": {\"beam\": {\"wide\": {\"libraries\": [\"org.example:wide:1\"]}}}}}"
+        let p = project("brought", "{\"name\": \"Toy\", \"beam\": [\"wide\"]}", TORCH, asks)?
+        assert refused(p) == ""
+        assert p.plugins("toy")?.filter { m => m.name == "torch" }[0].info.at("android").words("libraries") == ["org.example:wide:1"]
+        tool.remove(p.root)
+        let p = project("brought-not", "{\"name\": \"Toy\", \"beam\": [\"wid\"]}", TORCH, asks)?
+        assert refused(p).contains("toy/app.json: \"beam\" has \"wid\", which the torch plugin does not know. Did you mean wide?")
+        tool.remove(p.root)
+    }
+}
+
+test "app.json asks for a recording to go on only of an app with a package that records" {
+    provide { std.sys.Host } {
+        let asks = "{\"name\": \"Toy\", \"background_recording\": \"Your walk\"}"
+        let p = project("records", asks, TORCH, "{\"background_recording\": \"Holds\"}")?
+        assert refused(p) == ""
+        tool.remove(p.root)
+        let p = project("records-not", asks, "", "{\"background_recording\": \"Holds\"}")?
+        assert refused(p).contains("\"background_recording\", which the ") && refused(p).contains("add it (vein add ")
+        tool.remove(p.root)
+    }
+}
+
+test "a plugin that is not Vein's gets the same parts of a build" {
+    provide { std.sys.Host } {
+        let json = "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\", \"apple_team\": \"ABCDE12345\", \"domains\": [\"example.com\"], \"glow\": {\"level\": 3}, \"spare\": \"abc\", \"receives\": [\"text\"], \"actions\": [{\"id\": \"on\", \"title\": \"Light on\"}]}"
+        let p = project("parts", json, TORCH, ASKS)?
+        // Without the declarations, which would be compiled and run.
+        p.adding = true
+        p.generate()?
+        let xcode = tool.read_text(p.path("${p.xcodeproj()}/project.pbxproj"))?
+        assert xcode.contains("torch/Page.swift") && xcode.contains("ToyShare") && xcode.contains("VEIN_PRACTICE_SPARE")
+        // Only an app whose app.json says "guest" can load another app's code.
+        assert !xcode.contains("BLOOD_GUEST")
+        let plist = tool.read_text(p.path(".vein/made/toy/Info.plist"))?
+        assert plist.contains("<key>BloodConfig</key>") && plist.contains("<key>level</key>") && plist.contains("$$(VEIN_PRACTICE_SPARE)") && !plist.contains("abc")
+        assert tool.read_text(p.path(".vein/made/toy/Actions.swift"))?.contains("Torch.pick(\"on\")")
+        assert tool.read_text(p.path(".vein/made/toy/App.entitlements"))?.contains("webcredentials:example.com")
+        // The web page of a release has what the plugin reads, and not what it practices with.
+        p.page(p.app("toy")?, "${p.root}/web", "code", false)?
+        let page = tool.read_text("${p.root}/web/index.html")?
+        assert page.contains("\"glow\":{\"level\":3}") && !page.contains("\"spare\"")
+        assert tool.read_text("${p.root}/web/app.webmanifest")?.contains("share-target")
+        tool.remove(p.root)
+    }
+}
+
+/// In Vein Go the bundle is Go's, so a plugin that read BloodConfig from it would read Go's app.json, not the project's.
+test "a plugin reads its config from whoever it belongs to" {
+    provide { std.sys.Host } {
+        let swift = tool.read_text("${tool.here()}/pkg/native/ios/Plugin.swift")?
+        assert swift.contains("final var config: [String: Any] { native.config }")
+        assert swift.contains("BloodNative.openGuest(scope:") && swift.contains("app/app.json")
+    }
+}
+
+test "only an app's own app.json asks for the loader of other code, and no release but Vein Go's carries it" {
+    provide { std.sys.Host } {
+        let p = project("loads", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\", \"guest\": true}", "", "{}")?
+        p.adding = true
+        p.generate()?
+        let xcode = tool.read_text(p.path("${p.xcodeproj()}/project.pbxproj"))?
+        // Once, in the build that is made to be tried.
+        assert xcode.split("BLOOD_GUEST=1").len() == 2 && xcode.contains("DEBUG BLOOD_GUEST")
+        // The host finds what to sweep in a list the build writes, and names no package itself.
+        assert tool.read_text(p.path(".vein/made/toy/Starts.swift"))?.contains("let bloodLingeringPlugins: [String] = []")
+        let said = try { p.release_or_stop(p.app("toy")?)?; "" } catch { tool.Stop { words, .. } => words.clone() }
+        assert said.contains("\"guest\": true") && said.contains("no release")
+        tool.remove(p.root)
+    }
+    assert tool.manifest_fault(tool.parse("{\"guest\": true}", "plugin.json")?).contains("not a plugin's to say")
+}
+
+priv fn sized(json: str) -> str {
+    try {
+        let size = tool.mac_window(tool.parse(json, "app.json")?, "app.json")?
+        if size is .Some(s) { "${s.0} by ${s.1}" } else { "none" }
+    } catch { tool.Stop { words, .. } => words.clone() }
+}
+
+test "a Mac window's first size is two whole numbers no smaller than the window can be, and nothing else" {
+    assert sized("{\"name\": \"Toy\"}") == "none" && sized("{\"mac\": {}}") == "none"
+    assert sized("{\"mac\": {\"window\": {\"width\": 420, \"height\": 560}}}") == "420 by 560"
+    assert sized("{\"mac\": {\"window\": {\"width\": 340, \"height\": 8000}}}") == "340 by 8000"
+    for wrong in ["{\"width\": 339, \"height\": 560}", "{\"width\": 420, \"height\": 479}", "{\"width\": 420, \"height\": 8001}",
+        "{\"width\": 420}", "{\"width\": \"420\", \"height\": 560}", "{\"width\": 420.5, \"height\": 560}",
+        "{\"width\": -420, \"height\": 560}", "{\"width\": 420, \"height\": 560, \"x\": 1}", "[420, 560]", "null"] {
+        assert sized("{\"mac\": {\"window\": $wrong}}").starts_with("app.json: a window's \"width\"")
+    }
+    for wrong in ["true", "{\"windows\": {}}", "\"420x560\""] {
+        assert sized("{\"mac\": $wrong}").starts_with("app.json: \"mac\" holds only \"window\"")
+    }
+}
+
+test "a made-up plugin's entitlement and manifest take what app.json says" {
+    provide { std.sys.Host } {
+        let asks = "{\"config\": [\"glow\"], \"entitlements\": {\"com.example.lit\": [\"{glow.merchant}\"]}, \"android\": {\"application\": \"<meta-data android:name=\\\"lit\\\" android:value=\\\"{glow.merchant}\\\"/>\"}}"
+        for (at, app_json, said) in [("lit", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\", \"glow\": {\"merchant\": \"shop.example\"}}", true), ("unlit", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\"}", false)] {
+            let p = project(at.clone(), app_json.clone(), TORCH, asks)?
+            p.adding = true
+            p.generate()?
+            let entitled = tool.read_text(p.path(".vein/made/toy/App.entitlements"))?
+            let manifest = p.manifest(p.app("toy")?, p.plugins("toy")?, [], false)?
+            assert entitled.contains("com.example.lit") == said && entitled.contains("shop.example") == said
+            assert manifest.contains("\"lit\"") == said && manifest.contains("shop.example") == said
+            tool.remove(p.root)
+        }
+    }
+}
+
+test "an app's vein.lock keeps its versions while the plugins name the same libraries" {
+    provide { std.sys.Host } {
+        let p = project("locked", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\"}", TORCH, "{\"android\": {\"libraries\": [\"g:lib:1.0\"]}}")?
+        // Older than what a list of versions would give now, and no server is asked about them.
+        let kept: Vec<str> = ["g:lib:1.0:aar:${"a".repeat(64)}", "g:old:0.1:jar:${"b".repeat(64)}"]
+        tool.write("${p.root}/vein.lock", std.bytes.of_str("{\"android\": {\"toy\": {\"wanted\": [\"g:lib:1.0\"], \"libraries\": [\"${kept[0]}\", \"${kept[1]}\"]}}}").view_of())?
+        let app = p.app("toy")?
+        for anew in [false, true] {
+            let (lines, _) = p.android_lines(app, p.plugins("toy")?, anew)?
+            assert std.text.join(lines, " ") == std.text.join(kept, " ")
+        }
+        tool.remove(p.root)
+    }
+}

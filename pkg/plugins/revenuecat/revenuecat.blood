@@ -1,0 +1,189 @@
+/// Subscriptions and purchases with RevenueCat: its own kit on iPhone, Mac, Android and the web.
+///
+/// Take `store` for one-off things or a plan with nothing to check on a server, with no third party. Take this when a
+/// server, a web shop or several platforms must agree on who has what. Never both: each finishes purchases.
+///
+/// ```blood
+/// // at start
+/// let _ = revenuecat.configure(mut cmds, revenuecat.Configuration { apple: "appl_…", google: "goog_…" })
+/// let _ = revenuecat.offerings(mut cmds)
+/// // in `update`
+/// .Offerings(o) => s.offering = o.current
+/// .CustomerInfo(info) => s.pro = info.has(PRO)
+/// // a button
+/// let _ = revenuecat.purchase(mut cmds, package)
+/// ```
+///
+/// `PRO` is the entitlement's identifier from the dashboard, written once: `const PRO: str = "pro"`.
+namespace revenuecat
+
+/// The public key of each platform, from the dashboard's API keys. These are not secret. A key that begins with `test_`
+/// is the Test Store's: it works in development builds only, and a release build with one stops as it starts.
+@derive(native.Data)
+pub struct Configuration {
+    /// `appl_…` (or `test_…`), for iPhone and Mac.
+    pub apple: str = ""
+    /// `goog_…` (or `test_…`), for Android.
+    pub google: str = ""
+    /// `rcb_…` (or `test_…`), for the web, which needs RevenueCat's own web billing.
+    pub web: str = ""
+    /// The app's own id of the person, where it has one already. "" is an id RevenueCat makes up.
+    pub app_user_id: str = ""
+}
+
+/// Such as 3 and "month". `unit` is "day", "week", "month" or "year".
+@derive(native.Data)
+pub struct Period { pub count: i64, pub unit: str }
+/// "3 days", "1 week".
+pub fn Period.words(p: Period) -> str { "${p.count} ${p.unit}${if p.count == 1 { "" } else { "s" }}" }
+
+/// `price` is written the way the store writes it.
+@derive(native.Data)
+pub struct Product {
+    pub id: str, pub name: str, pub about: str, pub price: str
+    /// How often a subscription is paid for, and `None` for a one-time purchase.
+    pub period: Option<Period> = .None
+    /// What the price comes to each month, for a period longer than a month, and "" for every other.
+    pub monthly: str = ""
+    /// How long it is free at first, if this person can still have that.
+    pub trial: Option<Period> = .None
+}
+
+/// A product under a name such as "$$rc_monthly" that stays when the product changes. Give it to `purchase` as it came.
+@derive(native.Data)
+pub struct Package { pub id: str, pub offering: str, pub product: Product }
+
+@derive(native.Data)
+pub struct Offering { pub id: str, pub about: str, pub available_packages: Vec<Package> }
+
+pub fn Offering.package(o: Offering, id: str) -> Option<Package> {
+    for p in o.available_packages { if p.id == id { return .Some(p.clone()) } }
+    .None
+}
+pub fn Offering.monthly(o: Offering) -> Option<Package> { o.package("$$rc_monthly") }
+pub fn Offering.annual(o: Offering) -> Option<Package> { o.package("$$rc_annual") }
+
+/// What there is to sell. `current` is the offering the dashboard says to show.
+@derive(native.Data)
+pub struct Offerings { pub current: Option<Offering>, pub all: Vec<Offering> }
+
+pub fn Offerings.offering(o: Offerings, id: str) -> Option<Offering> {
+    for one in o.all { if one.id == id { return .Some(one.clone()) } }
+    .None
+}
+
+/// Something the person has access to now.
+@derive(native.Data)
+pub struct Entitlement {
+    pub id: str
+    /// The product that gives it.
+    pub product: str
+    /// Seconds since 1970, and 0 for one that does not end.
+    pub expiration_date: i64 = 0
+    pub will_renew: bool = false
+    /// In its free start.
+    pub trial: bool = false
+    /// The last payment did not go through. Ask the person to look at it: `manage_subscriptions`.
+    pub billing_issue: bool = false
+    pub sandbox: bool = false
+}
+
+@derive(native.Data)
+pub struct CustomerInfo {
+    /// The first id this person had here.
+    pub original_app_user_id: str
+    pub active_entitlements: Vec<Entitlement>
+    /// Product ids.
+    pub active_subscriptions: Vec<str>
+    pub all_purchased_product_ids: Vec<str>
+    /// The last day of the longest one, in seconds since 1970, and 0 where there is none.
+    pub latest_expiration_date: i64 = 0
+    /// Where the person ends a subscription, and "" where there is nothing to end.
+    pub management_url: str = ""
+}
+
+pub fn CustomerInfo.entitlement(c: CustomerInfo, id: str) -> Option<Entitlement> {
+    for e in c.active_entitlements { if e.id == id { return .Some(e.clone()) } }
+    .None
+}
+/// Whether the person has this entitlement now.
+pub fn CustomerInfo.has(c: CustomerInfo, id: str) -> bool { c.entitlement(id) is .Some(_) }
+
+@derive(native.Events)
+pub enum Event {
+    Offerings(Offerings)
+    /// What the person has. It answers `customer_info`, `restore`, `log_in` and `log_out`, and comes by itself whenever it
+    /// changes: a renewal, a purchase on another device, a yes from a parent.
+    CustomerInfo(CustomerInfo)
+    /// The product's id, and what the person has now.
+    Purchased(str, CustomerInfo)
+    Cancelled
+    /// Someone else, such as a parent, has to say yes first. `CustomerInfo` comes by itself if they do.
+    Waiting
+    /// `their_code` is RevenueCat's own error number, such as "3", and "" where the fault is not theirs.
+    Failed(native.Error)
+}
+
+@derive(native.Calls)
+pub enum Call {
+    @native.Calls(silent: true)
+    Configure { configuration: Configuration }
+    Offerings
+    Purchase { offering: str, package: str }
+    Restore
+    CustomerInfo
+    LogIn { app_user_id: str }
+    LogOut
+    @native.Calls(silent: true)
+    SetAttributes { attributes: [Attribute] }
+    @native.Calls(silent: true)
+    ManageSubscriptions
+}
+
+/// Something the dashboard and your server learn about the person. "" takes it away. "$$email", "$$displayName" and the
+/// other names that begin with `$$` are RevenueCat's.
+@derive(native.Data)
+pub struct Attribute { pub key: str, pub value: str }
+
+const SECRET: str = "This is a secret key (sk_…), which must never be in an app: anyone can read it out of one. Delete it in RevenueCat's dashboard, and put the public key there (appl_, goog_, rcb_ or test_)."
+
+/// At start, before anything else here. A key that is wrong shows in `Failed`, or at the first call that needs it.
+pub fn configure<Msg>(mut c: ui.Cmds<Msg>, configuration: Configuration) -> u64 {
+    let keys = [configuration.apple.clone(), configuration.google.clone(), configuration.web.clone()]
+    for key in keys { if key.starts_with("sk_") { return native.refuse(mut c, "revenuecat", SECRET) } }
+    native.send(mut c, Call.Configure { configuration: configuration.clone() })
+}
+/// What there is to sell, with prices, answered with `Offerings`.
+pub fn offerings<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Offerings) }
+/// Shows the store's payment sheet. Answered with `Purchased`, `Cancelled`, `Waiting` or `Failed`.
+pub fn purchase<Msg>(mut c: ui.Cmds<Msg>, package: Package) -> u64 { native.send(mut c, Call.Purchase { offering: package.offering.clone(), package: package.id.clone() }) }
+/// For a "Restore Purchases" button. May ask for the store's password. Answered with `CustomerInfo`.
+pub fn restore<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Restore) }
+/// What the person has, answered with `CustomerInfo`.
+pub fn customer_info<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.CustomerInfo) }
+/// Once the person has signed in to the app, with its id of them.
+pub fn log_in<Msg>(mut c: ui.Cmds<Msg>, app_user_id: str) -> u64 { native.send(mut c, Call.LogIn { app_user_id: app_user_id.clone() }) }
+/// When they sign out: from here on an id RevenueCat makes up.
+pub fn log_out<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.LogOut) }
+/// Puts these on the person, such as `revenuecat.Attribute { key: "$$email", value: "ada@example.com" }`.
+pub fn set_attributes<Msg>(mut c: ui.Cmds<Msg>, attributes: [Attribute]) -> u64 { native.send(mut c, Call.SetAttributes { attributes }) }
+/// Opens where the person changes or ends a subscription.
+pub fn manage_subscriptions<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.ManageSubscriptions) }
+pub fn heard(mut r: native.Reply) -> Option<Event> {
+    let said: Option<Event> = native.heard(mut r)
+    if said is .Some(.Failed(why)) { return .Some(meant(why)) }
+    said
+}
+
+/// What RevenueCat's error numbers mean, which are the same in all of their kits.
+priv fn meant(why: native.Error) -> Event {
+    let code = match why.their_code {
+        "1" => return .Cancelled
+        "20" => return .Waiting
+        "3" => "denied"
+        "5" => "missing"
+        "10" | "35" => "unavailable"
+        _ => why.code.clone()
+    }
+    .Failed(native.Error { code, words: why.words.clone(), their_code: why.their_code.clone() })
+}

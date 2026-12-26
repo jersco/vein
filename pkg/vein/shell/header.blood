@@ -1,0 +1,323 @@
+/// The header of a page: its title, and what stands before and after it.
+namespace vein
+
+/// `back: true` shows a back button, which a column of a `split_view` does by itself. `action` is the SF Symbol of a button on the right, or empty for none.
+@derive(Eq)
+pub struct Bar {
+    pub title: str = ""
+    /// A smaller line in grey under the title.
+    pub subtitle: str = ""
+    /// SwiftUI's `.large` title, which scrolls with the page. `false` keeps a small one in the bar.
+    pub large: bool = true
+    pub back: bool = false
+    /// No back button, also where one would come by itself.
+    pub no_back: bool = false
+    /// What VoiceOver calls the back button.
+    pub back_words: str = "Back"
+    pub action: str = ""
+    /// What VoiceOver calls the action button.
+    pub action_words: str = "Action"
+    /// Pull the page down to refresh it: answer `.Refresh` by loading, and give `.Busy` until that is done.
+    pub refresh: Refresh = .Off
+    /// `false` for a page that scrolls itself or not at all, such as a map or a chat: the body gets the room under
+    /// the bar, and the title is small.
+    pub scrolls: bool = true
+}
+
+@derive(Copy, Eq)
+pub enum Refresh { Off, Ready, Busy }
+
+@derive(Copy, Eq)
+pub enum BarTap { Back, Action, Refresh }
+
+/// A screen with a navigation bar over a scrolling `form`. Your app keeps its own path of screens and
+/// draws the top one, giving each a different `key`. A page of `places_view` uses it too: beside a sidebar that a mouse
+/// uses, the bar is a window's header. A title too long for the room in the bar is shown large under it, and its
+/// subtitle with it.
+///
+/// The titles take their fonts from the theme: `text.large_title`, `text.title` (the weight), `text.headings` (the design)
+/// and `text.headline` for the small one. Change them for bars alone with `Theme.only` or `Env.with` for `.NavBar`.
+@inline
+pub fn navigation<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send: |BarTap| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    bar_page(mut v, around, key, bar, { t => .Some(send(t)) }, { mut v => body(mut v) })
+}
+
+/// `navigation` for a bar with nothing to tap.
+///
+/// ```blood
+/// vein.screen(mut v, e, "about", vein.Bar { title: "About" }) { mut v => vein.text(mut v, e, "v", "1.0", .Body, .Primary) }
+/// ```
+@inline
+pub fn screen<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, body: |mut ui.View<Msg>| -> ()) {
+    bar_page(mut v, around, key, bar, { _t => .None }, { mut v => body(mut v) })
+}
+
+/// The row of buttons, which a finger's bar has at its top.
+priv const BAR_ROW: f32 = 44.0
+
+@inline
+priv fn bar_page<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send: |BarTap| -> Option<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    let e = around.tuned(.NavBar)
+    let bar_h = e.theme.size.nav_bar
+    let pane = e.host.pane
+    // With no safe area over it, as in a browser, the buttons would touch the window's edge. A window's header has them
+    // in its middle as it is.
+    let top = if pane { e.look.safe.top } else { std.num.max<f32>(e.look.safe.top, e.space(.Near)) }
+    let under = if pane || !bar.scrolls { top + bar_h } else { top + bar_h - 4.0 }
+    let back = !bar.no_back && (bar.back || e.shows_back())
+    if !e.host.back.is_none() { v.slide_set(ui.Slide { id: e.host.back, x: 0.0, v: 0.0, to: 0.0, held: false }, if back { 1.0 } else { 0.0 }) }
+    // What the bar holds has the edges of the page's cards: a button's ground stands `ground` points inside it.
+    let s = e.theme.size
+    let ground = (s.icon_button - std.num.min<f32>(s.button, s.icon_button)) * 0.5
+    let room = v.room_in(key, ui.Size { w: v.width(), h: v.height() }).w
+    let spare = if bar.scrolls { (room - e.theme.space.widest) * 0.5 } else { 0.0 }
+    let start = std.num.max<f32>(std.num.max<f32>(e.margin(room) + e.look.safe.left, spare) - ground, e.host.lead)
+    let end = std.num.max<f32>(e.margin(room) + e.look.safe.right, spare) - ground
+    let fit = bar_fit(mut v, e, key, bar, room - start - end)
+    // What the bar has no room for stands large under it.
+    let large = !fit.title || (bar.large && bar.scrolls && !pane)
+    // On its way in or out the page has the corners of the screen, and the buttons over it fade in their place.
+    stand_alone(mut v, e)
+    let side = pushed(v)
+    let w = v.width()
+    let round = if side is .Some(p) && p.upper { e.screen_corners() } else { 0.0 }
+    let page = e.of(e.theme.colors.background)
+    let paper = v.style(e.ringed(ui.Style { bg: .Some(page), pad: ui.Insets.zero(), corners: e.corners(round), radius: round, clip_children: round > 0.0, transition: .Snap }))
+    // The bar's own buttons stand on a ground of their own.
+    let on = Env { barred: true, ..e }
+    v.host_parts([.Leading, .Trailing, .Foot], true, e.space(.Tight), e.space(.Near))
+    v.stack(key, ui.Box { h: .Fill }) { mut v =>
+        let pulled = false
+        let past = false
+        v.stack("paper", ui.Box { h: .Fill, style: paper }) { mut v =>
+            let (fired, pull) = pull_down(mut v, e, bar.refresh)
+            pulled = fired
+            v.col("lie", ui.Box { h: .Fill }) { mut v =>
+                past = !large || (bar.scrolls && v.scrolled("page", 36.0))
+                let page_open = open_page(mut v, e, bar, under, large, pull)
+                body(mut v)
+                v.end(move page_open)
+                // A foot said in the body stands under what scrolls, with the edges of the page.
+                if v.has_part(.Foot) {
+                    held_foot(mut v, e, page, start + ground - e.look.safe.left, end + ground - e.look.safe.right) { mut v => v.place_part(.Foot) }
+                }
+            }
+            // What scrolls goes under the bar and is gone there: nothing shows through between the buttons.
+            let solid = v.style(ui.Style { bg: .Some(page), corners: .Sharp, pad: ui.Insets.zero() })
+            v.col("cover", ui.Box { h: .Fixed(top + bar_h) }) { mut v =>
+                v.rect("solid", ui.Box { h: .Fill, style: solid })
+                if pane {
+                    let line = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.outline)), corners: .Sharp, pad: ui.Insets.zero() })
+                    v.rect("line", ui.Box { h: .Fixed(e.theme.shape.line), style: line })
+                } else {
+                    let tail = v.style(ui.Style { gradient: .Some(ui.Gradient { from: page, to: page.with_alpha(0.0), vertical: true }), pad: ui.Insets.zero() })
+                    v.rect("fade", ui.Box { h: .Fixed(bar_h - BAR_ROW), style: tail })
+                }
+            }
+            v.decorative()
+            if pull > 4.0 {
+                let st = v.style(ui.Style { opacity: ui.clamp01(pull / 56.0), transition: .Snap, pad: ui.Insets.zero() })
+                v.col("wait", ui.Box { h: .Fixed(top + bar_h + pull), justify: .End, style: st }) { mut v =>
+                    v.row("middle", ui.Box { h: .Fixed(40.0), justify: .Center, align: .Center }) { mut v => pull_line(mut v, e, "line", ui.clamp01(pull / 84.0), bar.refresh is .Busy) }
+                }
+            }
+        }
+        v.stack("bar", ui.Box { h: .Fixed(top + bar_h), pad: ui.Insets { left: start, top, right: end, bottom: 0.0 } }) { mut v =>
+            // It hangs over the page, so it is declared after it. The way back and the title are read first.
+            v.reads_first()
+            v.row("buttons", ui.Box { h: .Fixed(if pane { bar_h - e.theme.shape.line } else { BAR_ROW }), align: .Center, gap: if pane { 8.0 } else { 4.0 }, style: v.style(ui.Style { transition: .Snap, pad: ui.Insets.zero() }) }) { mut v =>
+                // They stay where they are while the page under them goes, and fade into the other page's.
+                if side is .Some(p) {
+                    let l = p.level
+                    v.follow(p.at, [ui.Stop { at: l - 1.0, x: 0.0 - w, opacity: -0.1 }, ui.Stop { at: l, opacity: 1.1 }, ui.Stop { at: l + 1.0, x: w * BEHIND, opacity: -0.1 }])
+                }
+                // One place calls `send`, as the compiler wants of a closure that is passed on.
+                for tap in [BarTap.Refresh, BarTap.Back, BarTap.Action] {
+                    let msg = send(tap)
+                    if tap is .Refresh { if pulled && msg is .Some(m) { v.answer(move m) }; continue }
+                    if tap is .Back {
+                        let before = v.node_count()
+                        if back {
+                            if msg is .Some(m) { v.way_out(.Back); icon_button(mut v, on, "back", back_of(e, bar.back_words), "chevron.backward", move m) }
+                            else if e.shows_back() { v.way_out(.Back); held_back(mut v, on, back_of(e, bar.back_words), e.way_back_at) }
+                        }
+                        v.place_part(.Leading)
+                        // With nothing before it the title starts where the page's cards do, not a button's air past them.
+                        let lead = if !pane && v.node_count() == before { ground } else { bar_air(e) }
+                        bar_words(mut v, e, bar, lead, large, past, side, fit)
+                        continue
+                    }
+                    if bar.action != "" && msg is .Some(m) { icon_button(mut v, on, "action", if bar.action_words == "Action" { e.say("Action") } else { bar.action_words.clone() }, bar.action, move m) }
+                    v.place_part(.Trailing)
+                }
+            }
+        }
+    }
+    v.parts_done()
+}
+
+/// Opens what lies under the bar: a `form` with the large title at its top, or the plain room of a page that scrolls
+/// itself. Close it with `View.end`.
+priv fn open_page<Msg>(mut v: ui.View<Msg>, e: Env, bar: Bar, under: f32, large: bool, pull: f32) -> ui.Group {
+    if !bar.scrolls {
+        let st = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background)), pad: ui.Insets { left: 0.0, top: under, right: 0.0, bottom: 0.0 } })
+        let g = v.open_col("page", ui.Box { h: .Fill, style: st })
+        if large {
+            let margin = e.margin(v.width())
+            v.col("top", ui.Box { pad: ui.Insets { left: margin + e.look.safe.left, top: 0.0, right: margin + e.look.safe.right, bottom: e.space(.Tight) } }) { mut v => head_words(mut v, e, bar) }
+        }
+        return g
+    }
+    let page = form_box(mut v, e, "page")
+    let g = v.open_scroll("page", page)
+    page_head(mut v, e, bar, under, large, pull)
+    g
+}
+
+/// The large title, at the top of what scrolls under the bar.
+priv fn page_head<Msg>(mut v: ui.View<Msg>, e: Env, bar: Bar, under: f32, large: bool, pull: f32) {
+    if pull != 0.0 { v.shift(0.0, pull) }
+    // The page's gap follows it, so the room is that much less: the large title stands 8 points under the bar.
+    v.spacer(UNDER_BAR, .Fill, .Fixed(std.num.max<f32>(under + 8.0 - e.space(.Item), 0.0)))
+    if large { head_words(mut v, e, bar) }
+}
+
+priv fn head_words<Msg>(mut v: ui.View<Msg>, e: Env, bar: Bar) {
+    v.col(PAGE_HEAD, ui.Box { gap: e.space(.Lines), pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: e.space(.Tight) } }) { mut v =>
+        let font = unbroken(mut v, e, bar.title, e.font(.LargeTitle), v.room(ui.Size { w: v.width(), h: 1.0 }).w)
+        v.text_box("title", bar.title, .Fill, .Hug, v.style(ui.Style { font, color: .Some(e.color(.Primary)) }))
+        v.describe_heading()
+        v.transition(e.theme.text_motion.words)
+        if bar.subtitle != "" { v.text_box("subtitle", bar.subtitle, .Fill, .Hug, v.style(ui.Style { font: e.font(.Subheadline), color: .Some(e.color(.Secondary)) })) }
+    }
+}
+
+/// What of a bar's words has room in it.
+@derive(Copy)
+priv struct Fit {
+    /// The title as a whole. If not, it stands large under the bar.
+    title: bool
+    /// Enough of the title to be worth showing, cut off.
+    some: bool
+    subtitle: bool
+}
+
+/// The least of a title the bar shows cut off, in heights of its font: about 12 letters.
+priv const TITLE_LEAST: f32 = 6.2
+
+/// `guess` is the room of the whole row, for the frame before the room of the words is known.
+priv fn bar_fit<Msg>(mut v: ui.View<Msg>, e: Env, key: str, bar: Bar, guess: f32) -> Fit {
+    let at = v.scope_id().child(key).child("bar").child("buttons").child("middle")
+    let room = v.room_at(at, ui.Size { w: guess, h: BAR_ROW }).w - bar_air(e) * 2.0
+    let title = v.measure_text(bar.title, e.bar_font()) <= room
+    let subtitle = v.measure_text(bar.subtitle, e.bar_under()) <= room
+    Fit { title, some: title || room >= e.pt(bar_size(e)) * TITLE_LEAST, subtitle }
+}
+
+/// Beside the words in a phone's bar.
+priv fn bar_air(e: Env) -> f32 { if e.host.pane { 0.0 } else { 6.0 } }
+
+priv fn bar_size(e: Env) -> f32 { if e.host.pane { e.theme.text.pane_title } else { e.theme.text.headline } }
+
+priv fn Env.bar_font(e: Env) -> ui.Font {
+    let t = e.theme.text
+    let at = e.pt(bar_size(e))
+    (if e.host.pane { e.type_at(at, t.bar_title, .Left) } else { e.heading_at(at, t.bar_title, .Left) }).tracked(t.title_tracking * 0.5)
+}
+
+priv fn Env.bar_under(e: Env) -> ui.Font { e.type_at(e.pt(e.theme.text.caption), ui.FACE_REGULAR, .Left) }
+
+/// The small title in the bar. It has what the buttons at both ends leave. Under a large one it comes up into the bar
+/// as that one goes under it.
+priv fn bar_words<Msg>(mut v: ui.View<Msg>, e: Env, bar: Bar, lead: f32, large: bool, past: bool, side: Option<Pushed>, fit: Fit) {
+    let t = e.theme.text
+    let pane = e.host.pane
+    v.col("middle", ui.Box { h: .Fixed(BAR_ROW), justify: .Center, pad: ui.Insets { left: lead, top: 0.0, right: bar_air(e), bottom: 0.0 } }) { mut v =>
+        // The row holds still while the page goes: the title goes with the page.
+        if side is .Some(p) {
+            let (l, w) = (p.level, v.width())
+            v.follow(p.at, [ui.Stop { at: l - 1.0, x: w }, ui.Stop { at: l }, ui.Stop { at: l + 1.0, x: 0.0 - w * BEHIND }])
+        }
+        // A scrap of a title says nothing: the large one does.
+        if !fit.some { return }
+        v.col("words", ui.Box {}) { mut v =>
+            let small = v.live("small", if past { 1.0 } else { 0.0 }, e.theme.motion.settle)
+            if large {
+                // Under the large title VoiceOver finds that one alone.
+                if !past { v.decorative() }
+                v.follow(small, [ui.Stop { at: 0.0, y: 10.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+            }
+            // One line high, so that a long title is set a little smaller, then cut, and not broken in two.
+            let line = t.scale * 1.3
+            v.text_box("title", bar.title, .Fill, .Fixed(e.pt(bar_size(e)) * line), v.style(ui.Style { font: e.bar_font().shrinks(t.label_least), color: .Some(e.color(.Primary)), pad: ui.Insets.zero() }))
+            v.transition(e.theme.text_motion.words)
+            v.describe_heading()
+            // Under a small title the subtitle stays in the bar.
+            if !large && bar.subtitle != "" && fit.subtitle {
+                v.text_box("subtitle", bar.subtitle, .Fill, .Fixed(e.pt(t.caption) * line), v.style(ui.Style { font: e.bar_under(), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() }))
+            }
+        }
+    }
+}
+
+/// Whether the page was just pulled far enough to refresh, and how far down it is.
+priv fn pull_down<Msg>(mut v: ui.View<Msg>, e: Env, refresh: Refresh) -> (bool, f32) {
+    if refresh is .Off { return (false, 0.0) }
+    let at = v.slide("pull", 0.0)
+    let rest: f32 = if refresh is .Busy { 56.0 } else { 0.0 }
+    let fired = false
+    if v.pan(.Down) is .Some(ev) {
+        // The page gives less the further it goes.
+        let from = if refresh is .Busy { 56.0 } else { 0.0 }
+        let dy = ui.nonneg_f32(ev.dy)
+        let x = from + 260.0 * (1.0 - 1.0 / (dy * 0.55 / 260.0 + 1.0))
+        fired = refresh is .Ready && x > 84.0 && !(at.x > 84.0)
+        if fired { v.feel(.Knock) }
+        v.slide_hold(at, x, ev.vy * 0.4)
+        if ev.kind is .End | .Cancel { v.slide_to(at, rest, e.theme.motion.reflow) }
+    } else if !at.held { v.slide_to(at, rest, e.theme.motion.reflow) }
+    // A screen reader is told that the loading began and that it is over. For a few draws each, so that a draw done
+    // twice says it still.
+    let done = v.slide("done", 0.0)
+    let begun = v.slide("begun", 0.0)
+    if refresh is .Busy {
+        if done.x <= 0.0 { v.slide_set(begun, 3.0) }
+        v.slide_set(done, 3.0)
+        if begun.x > 0.0 || done.x <= 0.0 {
+            v.announce(e.say("Refreshing"))
+            v.slide_set(begun, ui.nonneg_f32((if done.x <= 0.0 { 3.0 } else { begun.x }) - 1.0))
+            v.keep_drawing()
+        }
+    } else if done.x > 0.0 {
+        v.announce(e.say("Refreshed"))
+        v.slide_set(done, done.x - 1.0)
+        v.keep_drawing()
+    }
+    (fired, at.x)
+}
+
+/// The page fading toward the top or bottom of the screen.
+fn Env.edge(e: Env, top: bool) -> ui.Style {
+    let solid = e.of(e.theme.colors.background)
+    let far = solid.with_alpha(if top { 1.0 } else { 0.9 })
+    let near = solid.with_alpha(0.0)
+    ui.Style { gradient: .Some(ui.Gradient { from: if top { far } else { near }, to: if top { near } else { far }, vertical: true }), pad: ui.Insets.zero() }
+}
+
+/// The fade under the clock and a bar of your own, over content scrolled beneath them, from the top of the box it is put
+/// in: the page's color for `solid` points, then fading out over `fade`. `opacity` brings it in as the page leaves its top.
+pub fn scroll_edge<Msg>(mut v: ui.View<Msg>, e: Env, key: str, solid: f32, fade: f32, opacity: f32) {
+    let soft = e.edge(true)
+    let near = e.of(e.theme.colors.background).with_alpha(0.93)
+    let under_bar = v.style(ui.Style { opacity, transition: .Snap, bg: .Some(near), pad: ui.Insets.zero() })
+    let tail = v.style(ui.Style { opacity, transition: .Snap, gradient: .Some(ui.Gradient { from: near, to: near.with_alpha(0.0), vertical: true }), ..soft })
+    v.col(key, ui.Box { h: .Fixed(solid + fade) }) { mut v =>
+        v.rect("solid", ui.Box { h: .Fixed(solid), style: under_bar })
+        v.rect("fade", ui.Box { h: .Fill, style: tail })
+    }
+    v.decorative()
+}
+
+
+/// The framework's own word is said in the app's language; an app's is its own.
+priv fn back_of(e: vein.Env, words: str) -> str { if words == "Back" { e.say("Back") } else { words.clone() } }

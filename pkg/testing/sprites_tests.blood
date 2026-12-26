@@ -1,0 +1,302 @@
+/// `View.sprites`: a world larger than the screen under a camera the fingers move.
+namespace testing.sprites_tests
+
+pub enum Msg { Tapped(ui.Tap), Pressed }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    walks: bool = false
+    /// The walker is off in a corner of the world.
+    away: bool = false
+    /// A second walker whose way bends once.
+    bent: bool = false
+    /// It goes to and fro.
+    fro: bool = false
+    /// The world is a box in the middle of the screen, and not all of it.
+    boxed: bool = false
+    covered: bool = false
+    tapped: Option<ui.Tap> = .None
+    pressed: u64 = 0
+}
+
+/// Tiles 40 by 20 in a diamond grid of 60 each way, so 2400 by 1200 points, and one thing standing in the middle.
+priv fn world(walks: bool, away: bool) -> ui.World {
+    let w = ui.World { wide: 2400.0, high: 1200.0 }
+    let tile = ui.Cut { x: 0u16, y: 0u16, w: 40u16, h: 20u16, foot_x: 20i16, foot_y: 10i16 }
+    // The wrong way round, to be put right.
+    for row in 0..60u64 {
+        for col in 0..60u64 {
+            let y = 1200.0 - 10.0 - row.to_f32() * 20.0
+            w.sprites.push(ui.Sprite { cut: tile, x: col.to_f32() * 40.0 + 20.0, y, flat: true })
+        }
+    }
+    let man = ui.Cut { x: 50u16, y: 0u16, w: 10u16, h: 20u16, foot_x: 5i16, foot_y: 18i16 }
+    w.sprites.push(ui.Sprite { cut: man, x: 1200.0, y: 610.0 })
+    w.sprites.push(ui.Sprite { cut: man, x: 1200.0, y: 590.0 })
+    if walks {
+        w.cuts.push(man)
+        let up = if away { 500.0f32 } else { 0.0f32 }
+        let stand = ui.Sprite { cut: man, x: 1100.0 - up * 2.0, y: 600.0 - up }
+        w.walks.push(ui.Walk { sprite: stand, to_x: 1300.0 - up * 2.0, to_y: 600.0 - up, secs: 2.0, first: 0u32, steps: 1u32 })
+    }
+    w
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.spacer("above", .Fill, .Fixed(if s.boxed { 200.0 } else { 0.0 }))
+            v.stack("map", ui.Box { w: .Fill, h: if s.boxed { .Fixed(300.0) } else { .Fill } }) { mut v =>
+                let camera = v.zoom_by_fingers(2.0, false, 0.5, 2400.0, 1200.0)
+                let sheet = ui.Sheet { source: "asset:sheet.png", wide: 64u32, high: 32u32, px: 1.0 }
+                if v.sprites("world", ui.Box { w: .Fill, h: .Fill }, sheet, if s.bent { bent_world(s.fro) } else { world(s.walks, s.away) }, camera) is .Some(tap) {
+                    v.answer(.Tapped(tap))
+                }
+                if s.covered {
+                    let fill = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 1.0)) })
+                    v.col("bar", ui.Box { w: .Fill, h: .Fixed(100.0), style: fill }) { mut v =>
+                        v.button_box("ok", "Close", .Fixed(60.0), .Fixed(40.0), ui.StyleId.none(), .Pressed)
+                    }
+                }
+            }
+        }
+    }
+
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Tapped(at) => s.tapped = .Some(at)
+            .Pressed => s.pressed += 1
+        }
+    }
+}
+
+priv fn word(bytes: Vec<u8>, at: u64) -> u32 {
+    (bytes[at].to_u32()) | (bytes[at + 1].to_u32() << 8u32) | (bytes[at + 2].to_u32() << 16u32) | (bytes[at + 3].to_u32() << 24u32)
+}
+priv fn float(bytes: Vec<u8>, at: u64) -> f32 { f32.from_bits(word(bytes, at)) }
+
+/// Two fingers about the middle of the screen, `from` points apart and then `to`.
+priv fn pinch(mut p: testing.Phone<Msg>, mut app: App, from: f32, to: f32) {
+    p.finger_down(mut app, 201.0 - from / 2.0, 437.0)
+    p.second_down(mut app, 201.0 + from / 2.0, 437.0)
+    p.both_to(mut app, 201.0 - to / 2.0, 437.0, 201.0 + to / 2.0, 437.0)
+    p.second_lift(mut app)
+    p.lift(mut app)
+    p.rest(mut app, 1.0)
+}
+
+/// The images of the frame on screen: where each is on screen and which part of the sheet it shows.
+priv fn painted(p: testing.Phone<Msg>) -> Vec<(ui.Rect, f32)> {
+    let bytes = ui.ios.frame_bytes(p.w, false)
+    // Eight counts, then quads of 80 bytes, triangles of 64, icons of 48 and runs of 64, strokes of 64 and images of 64.
+    let at = 32 + word(bytes, 0).to_u64() * 80 + word(bytes, 4).to_u64() * 64 + word(bytes, 8).to_u64() * 48 + word(bytes, 12).to_u64() * 64 + word(bytes, 16).to_u64() * 64
+    let all: Vec<(ui.Rect, f32)> = []
+    for i in 0..word(bytes, 20).to_u64() {
+        let m = at + i * 64
+        all.push((ui.Rect { x: float(bytes, m), y: float(bytes, m + 4), w: float(bytes, m + 8), h: float(bytes, m + 12) }, float(bytes, m + 32)))
+    }
+    all
+}
+
+priv fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 1.5 }
+
+/// What each image of the frame is clipped to.
+priv fn clips(p: testing.Phone<Msg>) -> Vec<ui.Rect> {
+    let bytes = ui.ios.frame_bytes(p.w, false)
+    let at = 32 + word(bytes, 0).to_u64() * 80 + word(bytes, 4).to_u64() * 64 + word(bytes, 8).to_u64() * 48 + word(bytes, 12).to_u64() * 64 + word(bytes, 16).to_u64() * 64
+    let all: Vec<ui.Rect> = []
+    for i in 0..word(bytes, 20).to_u64() {
+        let m = at + i * 64 + 16
+        all.push(ui.Rect { x: float(bytes, m), y: float(bytes, m + 4), w: float(bytes, m + 8), h: float(bytes, m + 12) })
+    }
+    all
+}
+
+/// The middle of the walker: the only piece 10 wide but for the two men, and level with the middle.
+priv fn walker_at(all: Vec<(ui.Rect, f32)>) -> f32 {
+    let found = 0.0f32
+    for (r, _) in all { if near(r.w, 10.0) && near(r.y + 18.0, 437.0) { found = r.x + 5.0 } }
+    found
+}
+
+test "only what is in view is painted, the ground first and each back to front" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    let all = painted(p)
+    // 402 by 874 of a world at 40 by 20 a tile: some 11 by 44 tiles of the 3600, and the two men.
+    assert all.len() > 400 && all.len() < 620
+    let last = 0.0f32 - 1000.0
+    for i in 0..all.len() - 2 {
+        assert all[i].0.y >= last
+        last = all[i].0.y
+    }
+    // The men stand in the middle of the box, the farther one first, both over the ground.
+    let (far, near_one) = (all[all.len() - 2].0, all[all.len() - 1].0)
+    assert near(far.x + 5.0, 201.0) && near(near_one.x + 5.0, 201.0)
+    assert near(far.y + 18.0, 437.0 - 10.0) && near(near_one.y + 18.0, 437.0 + 10.0)
+    assert near(all[all.len() - 1].1, 50.0 / 64.0)
+}
+
+test "one finger moves a world larger than its box, at its own size too, and no draw runs" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    let before = painted(p)
+    p.finger_down(mut app, 200.0, 400.0)
+    let work = p.work()
+    p.move_by(mut app, -100.0, 0.0, 0.5)
+    assert p.work().since(work).draws() == 0u64
+    let moved = painted(p)
+    let went = moved[moved.len() - 1].0.x - before[before.len() - 1].0.x
+    assert p.check(went < -85.0 && went > -105.0, "went ${went}")
+    p.lift(mut app)
+    p.rest(mut app, 3.0)
+}
+
+test "it goes as far out as `least` and in as far as `most`" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    pinch(mut p, mut app, 360.0, 36.0)
+    let out = painted(p)
+    assert near(out[out.len() - 1].0.w, 5.0)
+    pinch(mut p, mut app, 20.0, 360.0)
+    let close = painted(p)
+    assert near(close[close.len() - 1].0.w, 20.0)
+}
+
+test "a tap says where in the world it fell, at any scale" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    p.tap_at(mut app, 221.0, 447.0)
+    let got = app.tapped ?? ui.Tap { x: 0.0, y: 0.0 }
+    assert near(got.x, 1220.0) && near(got.y, 610.0) && got.sprite is .None
+    p.rest(mut app, 1.0)
+    pinch(mut p, mut app, 100.0, 200.0)
+    app.tapped = .None
+    p.tap_at(mut app, 221.0, 457.0)
+    let zoomed = app.tapped ?? ui.Tap { x: 0.0, y: 0.0 }
+    assert near(zoomed.x, 1210.0) && near(zoomed.y, 610.0)
+    // The man in front stands 10 under the middle, and is the 3601st sprite.
+    p.rest(mut app, 1.0)
+    p.tap_at(mut app, 201.0, 447.0)
+    assert (app.tapped ?? ui.Tap { x: 0.0, y: 0.0 }).sprite is .Some(3600)
+}
+
+test "a drag is not a tap, and what lies over the world keeps its own" {
+    let p = testing.phone<Msg>()
+    let app = App { covered: true }
+    p.show(mut app)
+    p.finger_down(mut app, 200.0, 400.0)
+    p.move_by(mut app, -100.0, 0.0, 0.3)
+    p.lift(mut app)
+    p.rest(mut app, 1.0)
+    p.tap_at(mut app, 300.0, 40.0)
+    assert app.tapped is .None
+    assert p.tap(mut app, "Close")
+    assert app.pressed == 1u64 && app.tapped is .None
+}
+
+test "a world paints only inside its box" {
+    let p = testing.phone<Msg>()
+    let app = App { boxed: true }
+    p.show(mut app)
+    let all = clips(p)
+    assert all.len() > 10
+    for c in all { assert p.check(near(c.y, 200.0) && near(c.h, 300.0), "clipped to ${c.y} ${c.h}") }
+}
+
+test "walkers nobody can see ask for no frame" {
+    let p = testing.phone<Msg>()
+    let app = App { walks: true, away: true }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    assert !p.moving()
+}
+
+test "a walker goes without a draw, and a world where nothing walks asks for no frame" {
+    let p = testing.phone<Msg>()
+    let still = App {}
+    p.show(mut still)
+    p.wait(mut still, 1.0)
+    assert !p.moving()
+    let q = testing.phone<Msg>()
+    let app = App { walks: true }
+    q.show(mut app)
+    let work = q.work()
+    let start = walker_at(painted(q))
+    q.wait(mut app, 1.0)
+    let half = walker_at(painted(q))
+    assert q.work().since(work).draws() == 0u64
+    // The phone has run a few frames since it drew.
+    assert q.check(start > 100.0 && start < 108.0 && near(half - start, 100.0), "from ${start} to ${half}")
+    q.wait(mut app, 2.0)
+    assert q.check(near(walker_at(painted(q)), 301.0) && !q.moving(), "at ${walker_at(painted(q))}")
+}
+
+/// A piece `wide` across with its foot in the middle.
+priv fn narrow(wide: u16) -> ui.Cut { ui.Cut { x: 50u16, y: 0u16, w: wide, h: 20u16, foot_x: (wide / 2u16).to_i16(), foot_y: 18i16 } }
+
+/// One walker: 100 points east from left of the middle, then 100 south. Each leg has a piece for each way.
+priv fn bent_world(fro: bool) -> ui.World {
+    let w = ui.World { wide: 2400.0, high: 1200.0 }
+    for wide in [12u16, 6u16, 8u16, 4u16] { w.cuts.push(narrow(wide)) }
+    w.bends.push(ui.Bend { x: 1200.0, y: 600.0, first: 1u32, back: 3u32 })
+    let stand = ui.Sprite { cut: narrow(10u16), x: 1100.0, y: 600.0 }
+    w.walks.push(ui.Walk { sprite: stand, to_x: 1200.0, to_y: 700.0, secs: 2.0, first: 0u32, steps: 1u32, back: if fro { .Some(2u32) } else { .None }, bends: 1u32 })
+    w
+}
+
+/// The width, middle and foot of the one piece on screen.
+priv fn only(p: testing.Phone<Msg>) -> (f32, f32, f32) {
+    let (r, _) = painted(p)[0u64]
+    (r.w, r.x + r.w / 2.0, r.y + 18.0)
+}
+
+test "a walk goes round its bends at one pace, with the pieces of each leg" {
+    let p = testing.phone<Msg>()
+    let app = App { bent: true }
+    p.show(mut app)
+    let work = p.work()
+    p.wait(mut app, 0.5)
+    let (w, x, y) = only(p)
+    // The world's 1200, 600 is at 201, 437. A quarter of the way, and some frames.
+    assert p.check(near(w, 12.0) && x > 140.0 && x < 165.0 && near(y, 437.0), "first leg: ${w} at ${x} ${y}")
+    p.wait(mut app, 1.0)
+    let (w, x, y) = only(p)
+    assert p.check(near(w, 6.0) && near(x, 201.0) && y > 475.0 && y < 500.0, "second leg: ${w} at ${x} ${y}")
+    p.wait(mut app, 2.0)
+    let (w, x, y) = only(p)
+    assert p.check(near(w, 10.0) && near(x, 201.0) && near(y, 537.0) && !p.moving(), "there: ${w} at ${x} ${y}")
+    assert p.work().since(work).draws() == 0u64
+}
+
+/// Far enough along the 200 points from the bend and the ends to tell which way it goes.
+priv fn certain(along: f32) -> bool { along > 15.0 && along < 185.0 && std.f32.abs(along - 100.0) > 12.0 }
+
+test "to and fro takes the bends both ways" {
+    let p = testing.phone<Msg>()
+    let app = App { bent: true, fro: true }
+    p.show(mut app)
+    let seen: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
+    let was = 0.0f32
+    for i in 0..40u64 {
+        p.wait(mut app, 0.11)
+        let (w, x, y) = only(p)
+        // How far along the whole way it is.
+        let along = (x - 101.0) + (y - 437.0)
+        let flat = near(y, 437.0)
+        assert p.check(flat || near(x, 201.0), "off the way at ${x} ${y}")
+        // Away from the bend and the ends, where the way it goes is certain: between two looks it goes 11 points.
+        if i > 0u64 && std.f32.abs(along - was) > 8.0 && certain(along) && certain(was) {
+            let going = along > was
+            let want: u64 = if flat { if going { 12u64 } else { 8u64 } } else { if going { 6u64 } else { 4u64 } }
+            assert p.check(near(w, want.to_f32()), "${w} for ${want} at ${x} ${y}")
+            seen[if want == 12u64 { 0u64 } else if want == 6u64 { 1u64 } else if want == 8u64 { 2u64 } else { 3u64 }] += 1u64
+        }
+        was = along
+    }
+    for n in seen { assert n > 0u64 }
+}

@@ -1,0 +1,46 @@
+/// `vein do record`: the test it writes from the app's steps.
+namespace tool
+
+priv fn aim(words: str, nth: drive.wire.Nth = .Front) -> drive.wire.Aim { drive.wire.Aim { words: words.clone(), nth: nth.clone() } }
+priv fn did(a: drive.wire.Action) -> drive.wire.Recorded { .Did { action: a.clone() } }
+priv fn recorded(wide: u64, high: u64, dark: bool, steps: Vec<drive.wire.Recorded>) -> drive.wire.Answer { .Steps { wide, high, dark, steps: steps.clone() } }
+
+test "what the app wrote down becomes a test of the app's own words" {
+    let steps: Vec<drive.wire.Recorded> = [
+        did(.Tap { at: aim("Save"), times: 1u64 }), did(.Tap { at: aim("Row", .Top { n: 1u64 }), times: 1u64 }), did(.Write { text: "Ada" })
+        .Secret { field: "Password" }, did(.Swipe { at: .Some(aim("Row")), way: .Left, far: 120.0 }), did(.Open { url: "/list" }), .Check { words: "Saved" }, did(.Turn)
+    ]
+    try {
+        let out = test_of("adds one", "tasks", "    let app = tasks.App.load(saved)\n    let app = tasks.App { system: p.system }\n", recorded(402u64, 874u64, false, steps))?
+        assert out.starts_with("test \"adds one\" ")
+        assert out.contains("let p = testing.phone<tasks.Msg>()\n    let app = tasks.App { system: p.system }\n    p.replayable()\n    p.show(mut app)\n")
+        assert out.contains("    assert p.tap(mut app, \"Save\")\n")
+        assert out.contains("assert p.tap(mut app, testing.words(\"Row\").nth(1))")
+        assert out.contains("p.write(mut app, \"Ada\")")
+        assert out.contains("A secret was typed into \"Password\" here, and is not kept.")
+        assert out.contains("assert p.swipe(mut app, \"Row\", .Left)")
+        assert out.contains("p.open_address(mut app, \"/list\")")
+        assert out.contains("assert p.sees(\"Saved\")")
+        assert out.contains("    p.turn(mut app)\n")
+    } catch { Stop { .. } => assert false }
+}
+
+test "nothing the app shows is read as code" {
+    // What the app shows ends up in a source file: it has to stay a string, or a comment of one line.
+    let steps: Vec<drive.wire.Recorded> = [.Note { words: "one\nassert false" }, did(.Hold { at: aim("Row\") ; boom(\""), seconds: 0.6 }), did(.Open { url: "a:b\nassert false" })]
+    try {
+        let out = test_of("odd", "tasks", "", recorded(1200u64, 800u64, true, steps))?
+        assert out.contains("testing.phone_of<tasks.Msg>(1200, 800)\n    p.dark()\n")
+        assert out.contains("    // one assert false\n")
+        assert out.contains("assert p.hold(mut app, \"Row\\\") ; boom(\\\"\", 0.6)")
+        assert out.contains("link a:b assert false here")
+    } catch { Stop { .. } => assert false }
+    // A quote cannot close the string, and a dollar sign is not Blood's.
+    assert blood_string("a\"b") == "\"a\\\"b\""
+    // In the app's words a dollar would start code: it has to come out doubled. (In this file "$$" is one dollar.)
+    assert blood_string("$${x}") == "\"$$$${x}\""
+    try {
+        let _ = test_of("empty", "tasks", "", recorded(402u64, 874u64, false, []))?
+        assert false
+    } catch { Stop { words } => assert words.contains("Nothing was done") }
+}

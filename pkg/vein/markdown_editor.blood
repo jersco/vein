@@ -1,0 +1,130 @@
+/// A Markdown editor: a `styled_editor` with `markdown_styles`, and a row of ordinary buttons that call `markdown_edit`.
+namespace vein
+
+/// What a `markdown_editor` holds: the words, plain Markdown, and an edit it has yet to type. Keep it in your state,
+/// give it what the editor says with `take`, and read `words`.
+pub struct MarkdownDraft {
+    pub words: str
+    pub edit: Option<ui.TextEdit> = .None
+}
+
+/// What a `markdown_editor` says. Hand it to `MarkdownDraft.take`.
+pub enum MarkdownSaid {
+    /// The words as they are now.
+    Words(str),
+    /// Return, or words put over a selection: see `vein.EditorSaid`.
+    Entered(u64, u64, str),
+    /// A button or a key asks for this, with these bytes selected.
+    Do(vein.MarkdownEdit, u64, u64),
+    Undo,
+    /// A press in the preview. `take` ticks a box; opening a link or copying code is yours.
+    Pressed(vein.MarkdownEvent),
+}
+
+/// Takes what the editor said: the new words, or an edit for it to type.
+///
+/// ```blood
+/// .Note(said) => s.note.take(move said)
+/// ```
+pub fn MarkdownDraft.take(mut d: vein.MarkdownDraft, move said: vein.MarkdownSaid) {
+    match said {
+        .Words(now) => {
+            d.edit = .None
+            d.words = now.clone()
+        }
+        .Entered(from, to, under) => d.edit = markdown_entered(d.words, from, to, under)
+        .Do(what, from, to) => d.edit = .Some(markdown_edit(d.words, from, to, what))
+        .Undo => d.edit = .Some(ui.TextEdit { from: 0, to: 0, words: "", select: (0, 0), undo: true })
+        .Pressed(event) => if event is .Tick { at, done } { d.words = markdown.tick(d.words, at, done) }
+    }
+}
+
+pub struct MarkdownEditorSpec {
+    /// How many lines high the words are; 0 fills the height it is given.
+    pub lines: u64 = 0
+    /// The keyboard comes up with it.
+    pub begins: bool = false
+    /// The row of buttons under the words, which stands over a phone's keyboard.
+    pub bar: bool = true
+    /// The words plain, and on a window wide enough how they read beside them. A box ticked there is ticked in the words.
+    pub preview: bool = false
+}
+
+/// Markdown written as it is: marks fade beside the words they style. Return goes on with a list and ends it on an empty
+/// item, Tab indents, an address pasted onto words makes them a link, and Command or Ctrl with B, I and K do what the
+/// buttons do.
+///
+/// ```blood
+/// vein.markdown_editor(mut v, e, "note", "Write", s.note, { move said => .Note(move said) })
+/// // In on():  .Note(said) => s.note.take(move said)
+/// ```
+pub fn markdown_editor<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, hint: str, draft: vein.MarkdownDraft, send: |move vein.MarkdownSaid| -> Msg, spec: MarkdownEditorSpec = MarkdownEditorSpec {}) {
+    let tall: ui.Sizing = if spec.lines == 0 { .Fill } else { .Hug }
+    // Asked before the columns below, which are not rows of the card.
+    let inset = editor_inset(v, e)
+    let (rows, _) = row_place(v)
+    let behind: Option<Tone> = if rows { .Some(e.theme.colors.card) } else { .None }
+    v.col(key, ui.Box { h: tall }) { mut v =>
+        let beside = spec.preview && v.width() >= 720.0
+        v.row("page", ui.Box { h: tall, gap: e.theme.space.group }) { mut v =>
+            markdown_write(mut v, e, hint, draft, tall, inset, behind, spec, send)
+            if beside { markdown_beside(mut v, e, draft.words, tall, inset, send) }
+        }
+    }
+}
+
+/// The words and the buttons under them. A function of its own because of a compiler bug (docs/design/blood-bugs.md, "A value
+/// with a function in it"): written out in place, a build takes `send` for moved.
+priv fn markdown_write<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, hint: str, draft: vein.MarkdownDraft, tall: ui.Sizing, inset: f32, behind: Option<Tone>, spec: MarkdownEditorSpec, send: |move vein.MarkdownSaid| -> Msg) {
+    v.col("write", ui.Box { h: tall }) { mut v =>
+        let chosen = v.selected("text")
+        let last = draft.words.len()
+        let plain = spec.preview
+        styled_editor(mut v, e, "text", hint, draft.words, { words, from, to => if plain { [] } else { markdown_styles(e, words, from, to) } }, { move said =>
+            match said {
+                .Text(now) => send(.Words(now.clone()))
+                .Entered(from, to, under) => send(.Entered(from, to, under.clone()))
+                .Key(k) => {
+                    let what: MarkdownEdit = match k { .Tab => .Indent, .BackTab => .Outdent, .Bold => .Bold, .Italic => .Italic, .Link => .Link }
+                    let (from, to) = chosen ?? (last, last)
+                    send(.Do(what, from, to))
+                }
+            }
+        }, EditorSpec { lines: spec.lines, edit: draft.edit.clone(), begins: spec.begins, look: if plain { 1 } else { 0 }, inset: .Some(inset), behind })
+        if spec.bar { markdown_bar(mut v, e, draft.words.len(), inset, behind, send) }
+    }
+}
+
+/// The result, beside the words.
+priv fn markdown_beside<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, words: str, tall: ui.Sizing, inset: f32, send: |move vein.MarkdownSaid| -> Msg) {
+    v.col("read", ui.Box { h: tall }) { mut v =>
+        v.scroll("page", ui.Box { h: tall, pad: ui.Insets.xy(inset, e.theme.space.item) }) { mut v =>
+            markdown(mut v, e, "doc", words, { move x => send(.Pressed(move x)) }, MarkdownSpec { lazy: true, tick: true })
+        }
+    }
+}
+
+/// The buttons under the words. They leave the keyboard where it is.
+priv fn markdown_bar<Msg>(mut v: ui.View<Msg>, e: Env, last: u64, inset: f32, behind: Option<Tone>, send: |move vein.MarkdownSaid| -> Msg) {
+    let (from, to) = v.selected("text") ?? (last, last)
+    let side = e.theme.size.icon_button
+    // Each written out, so that `vein words` finds them.
+    let names: [str; 9] = [e.say("Bold"), e.say("Italic"), e.say("List"), e.say("Task"), e.say("Link"), e.say("Code"), e.say("Undo"), e.say("Indent"), e.say("Outdent")]
+    let symbols: [str; 9] = ["bold", "italic", "list.bullet", "checklist", "link", "chevron.left.forwardslash.chevron.right", "arrow.uturn.backward", "increase.indent", "decrease.indent"]
+    let kinds: [MarkdownEdit; 9] = [.Bold, .Italic, .List, .Task, .Link, .Code, .Bold, .Indent, .Outdent]
+    let room = v.width()
+    // More buttons than fit fade out at the end, into the card or into the field as it looks on the page.
+    let field = e.of(e.theme.colors.field)
+    let fade: Option<ui.Color> = .Some(if behind is .Some(t) { e.of(t) } else { ui.Color.over_srgb(e.of(e.theme.colors.background), field.with_alpha(1.0), field.a) })
+    // The first symbol stands under the first letter.
+    let lead = std.num.max<f32>(inset - (side - e.pt(22.0)) / 2.0, 0.0)
+    side_scroll(mut v, e, "bar", lead + side * 9.0, side, { mut v =>
+        for i in 0..9 {
+            v.stack("b$i", ui.Box.fixed(side, side)) { mut v =>
+                v.keeps_focus()
+                let said: MarkdownSaid = if i == 6 { .Undo } else { .Do(kinds[i], from, to) }
+                icon_button(mut v, e, "action", names[i], symbols[i], send(move said), IconSpec { points: .Some(e.pt(17.0)), color: .Some(e.color(.Secondary)) })
+            }
+        }
+    }, room, 0.0, lead, .None, fade)
+}

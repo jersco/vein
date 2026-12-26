@@ -1,0 +1,111 @@
+/// A list in a sheet scrolls under a finger and under a wheel, as one on a page does.
+namespace testing.sheet_scroll_tests
+
+pub enum Msg { Sheet(vein.SheetTap) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    /// How many rows the list has, and how high each is.
+    rows: u64 = 60
+    high: f32 = 44.0
+    /// A chat: the list sticks to its end and passes under a head that hangs over it.
+    chat: bool = false
+    fits: bool = false
+    both: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Sheet(_) => () } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn App.lines(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let high = s.high
+    let spec = vein.ListSpec { count: s.rows, plain: true, stays_at_end: s.chat, pin_top: if s.chat { .Some(60.0) } else { .None }, under: if s.chat { 100.0 } else { 0.0 } }
+    vein.list(mut v, e, "list", spec, { i => i }, { _x => .Sheet(.Done) }) { mut v, r =>
+        if r.part is .Row {
+            v.col("row", ui.Box { h: .Fixed(high) }) { mut v =>
+                vein.text(mut v, e, "words", "Line ${r.row}", .Body, .Primary)
+                if high > 100.0 {
+                    v.spacer("between", .Fill, .Fill)
+                    vein.text(mut v, e, "end", "End of line ${r.row}", .Body, .Primary)
+                }
+            }
+        }
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.stack("app", ui.Box { h: .Fill }) { mut v =>
+        let bar = vein.SheetBar { done: "", detent: if s.fits { .Fit } else if s.both { .Both } else { .Large }, floats: if s.chat { 84.0 } else { 0.0 }, hangs: if s.chat { 60.0 } else { 0.0 } }
+        vein.sheet(mut v, e, "sheet", true, bar, { t => .Sheet(t) }) { mut v => s.lines(mut v, e) }
+    }
+}
+
+test "a list in a sheet is scrolled to a row far down it" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.scroll_to(mut app, "Line 50")
+}
+
+test "a sheet that fits two rows is no taller than they are" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, rows: 2, fits: true }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    assert p.check(p.rect("Line 0").y > 600.0, "it starts low on the screen, not at ${p.rect("Line 0").y}")
+}
+
+test "a finger swipes a list in a sheet along" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    // A line that is still on the screen afterwards: the one the finger takes goes off it.
+    let start = p.rect("Line 15").y
+    assert p.swipe(mut app, "Line 5", .Up, 150.0)
+    p.wait(mut app, 1.0)
+    assert p.gone("Line 5") && p.check(p.rect("Line 15").y < start - 100.0, "it went up with the finger")
+}
+
+test "a chat in a sheet shows its newest line, and a finger brings the older ones back" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, chat: true }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    assert p.sees("Line 59")
+    let end = p.rect("Line 55").y
+    assert p.swipe(mut app, "Line 55", .Down, 150.0)
+    p.wait(mut app, 1.0)
+    assert p.check(!p.sees("Line 59") || p.rect("Line 55").y > end + 100.0, "the newest line went down and away")
+}
+
+test "one row taller than a sheet, a long reply, shows its end and scrolls" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, rows: 1, high: 2000.0, chat: true }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    let start = p.rect("End of line 0").y
+    assert p.check(start < 874.0, "the end shows, not at $start")
+    assert p.swipe(mut app, "End of line 0", .Down, 150.0)
+    p.wait(mut app, 1.0)
+    assert p.check(p.rect("End of line 0").y > start + 100.0, "it went down with the finger, from $start to ${p.rect("End of line 0").y}")
+}
+
+/// Where the first line of a sheet starts.
+priv fn line_x(both: bool) -> f32 {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, rows: 2, both }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    p.rect("Line 0").x
+}
+
+test "what is in a sheet of two heights stays in the middle of its card at half height" {
+    // Laid out for both heights, its margins are half the card's gap wider than a full sheet's. The card is in by the
+    // whole gap at each side, and what is in it does not move with that.
+    let apart = line_x(true) - line_x(false)
+    assert std.f32.abs(apart - 4.0) < 1.0
+}

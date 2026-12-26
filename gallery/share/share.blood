@@ -1,0 +1,60 @@
+/// What opens in the share sheet when something is shared into the Gallery: a card that shows it, keeps it for the app
+/// and closes by itself. The app hears only what was kept: see `gallery.device`.
+namespace gallery.share
+
+pub enum Msg {
+    Heard(receive.Event)
+    Save
+    /// A moment after "Saved", and the button at the top.
+    Close
+}
+
+pub struct App {
+    got: Option<receive.Shared> = .None
+    saved: bool = false
+    system: vein.System = vein.System {}
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> {
+        let r = native.Reply.read(id, bytes)
+        s.heard(mut r)
+    }
+}
+
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if receive.heard(mut r) is .Some(e) { return .Some(.Heard(e)) }
+    .None
+}
+
+pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Heard(e) => if e is .Got(x) { s.got = .Some(x.clone()) }
+        .Save => if s.got is .Some(x) {
+            let _ = receive.keep(mut cmds, x)
+            haptics.outcome(mut cmds, .Success)
+            s.saved = true
+            cmds.after(std.time.millis(900), .Close)
+        }
+        .Close => { let _ = receive.finish(mut cmds) }
+    }
+}
+
+/// The words that were shared, the link, or how many files.
+fn said(x: receive.Shared) -> str {
+    if x.link != "" { x.link.clone() } else if x.text != "" { x.text.clone() } else if x.files.len() == 1u64 { "1 file" } else { "${x.files.len()} files" }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    vein.navigation(mut v, e, "share", vein.Bar { title: "Gallery", large: false, action: "xmark", action_words: "Close" }, { _t => .Close }) { mut v =>
+        vein.section(mut v, e, "shared", "", if s.saved { "Saved. The Gallery has it when you open it." } else { "" }) { mut v =>
+            let words = if s.got is .Some(x) { said(x) } else { "Reading what was shared…" }
+            vein.row(mut v, e, "got", vein.Row { title: words })
+            if s.got is .Some(_) && !s.saved { vein.button(mut v, e, "save", "Save to Gallery", .Save, vein.ButtonSpec { style: .Prominent, size: .Large }) }
+        }
+    }
+}

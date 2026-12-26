@@ -1,0 +1,247 @@
+/// The Gallery's hardest screens under a hand: what follows a finger, what it does when let go, and how it moves.
+namespace gallery.screens_tests
+
+priv fn start() -> (testing.Phone<gallery.Msg>, gallery.App) {
+    let p = testing.phone<gallery.Msg>()
+    let app = gallery.App { system: p.system }
+    (p, app)
+}
+
+/// A screen of the Lists tab's "Gestures" section.
+priv fn opened(name: str) -> (testing.Phone<gallery.Msg>, gallery.App) {
+    let (p, app) = start()
+    assert p.tap(mut app, "Lists")
+    assert p.scroll_to(mut app, name)
+    assert p.tap(mut app, name)
+    (p, app)
+}
+
+priv fn top(p: testing.Phone<gallery.Msg>, words: str) -> f32 { p.rect(words).y }
+priv fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 1.5 }
+
+test "a sheet opens at half, comes up smoothly, and goes back when a pull is too short" {
+    let (p, app) = start()
+    assert p.tap(mut app, "Overlays")
+    p.animations()
+    assert p.tap(mut app, "Show sheet")
+    let way = p.watch(mut app, "New Task")
+    assert p.check(way.smooth(), "the sheet comes up without a jump")
+    let half = top(p, "New Task")
+    assert p.check(half > 350.0, "half of the screen")
+    assert p.touch(mut app, "New Task")
+    p.move_by(mut app, 0.0, 60.0)
+    assert p.check(top(p, "New Task") > half + 40.0, "the sheet follows the finger")
+    p.rest(mut app, 0.3)
+    p.lift(mut app)
+    assert p.check(p.watch(mut app, "New Task").smooth(), "it goes back without a jump")
+    assert p.check(near(top(p, "New Task"), half), "back at half")
+}
+
+test "a sheet grows when pulled up, comes down to half, and leaves when pulled down" {
+    let (p, app) = start()
+    assert p.tap(mut app, "Overlays")
+    assert p.tap(mut app, "Show sheet")
+    let half = top(p, "New Task")
+    assert p.drag_by(mut app, "New Task", 0.0, -330.0)
+    let whole = top(p, "New Task")
+    assert p.check(whole < half - 300.0, "the whole screen")
+    p.animations()
+    assert p.drag_by(mut app, "New Task", 0.0, 250.0)
+    assert p.settle(mut app)
+    assert p.equals(near(top(p, "New Task"), half), true, "down again, it rests at half")
+    assert p.swipe(mut app, "New Task", .Down, 300.0)
+    assert p.wait_until_gone(mut app, "New Task")
+    assert p.equals(app.last.clone(), "Cancelled sheet".clone())
+}
+
+test "a row swiped a little closes, more shows its buttons, and all the way deletes" {
+    let (p, app) = opened("Mail")
+    let row = "Notes on the engine"
+    assert p.swipe(mut app, row, .Left, 25.0)
+    assert p.gone("Delete")
+    p.animations()
+    assert p.swipe(mut app, row, .Left)
+    assert p.settle(mut app)
+    assert p.sees("Delete") && p.sees("Flag")
+    // A touch on another row only closes this one.
+    assert p.tap(mut app, "Can it think?")
+    assert p.wait_until_gone(mut app, "Delete")
+    assert p.equals(app.moves.mail.len(), 5u64)
+    assert p.settle(mut app)
+    let next = "Found a moth in the relay"
+    let below = top(p, next)
+    assert p.swipe_across(mut app, row, .Left)
+    let way = p.watch(mut app, next)
+    assert p.check(way.smooth(), "the row below comes up without a jump")
+    assert p.check(top(p, next) < below - 50.0, "it took the place")
+    assert p.equals(app.moves.mail.len(), 4u64) && p.gone(row) && p.sees("Message deleted")
+}
+
+test "a row taken away from the finger stays as it was" {
+    let (p, app) = opened("Mail")
+    assert p.touch(mut app, "Notes on the engine")
+    p.move_by(mut app, -300.0, 0.0)
+    p.lose_touch(mut app)
+    assert p.equals(app.moves.mail.len(), 5u64) && p.gone("Delete")
+}
+
+test "a held row is carried to another place, and the rows between make room" {
+    let (p, app) = opened("Order")
+    p.animations()
+    assert p.touch(mut app, "Bread")
+    p.rest(mut app, 0.6)
+    let milk = top(p, "Milk")
+    p.move_by(mut app, 0.0, 104.0, 0.5)
+    p.rest(mut app, 0.4)
+    assert p.check(top(p, "Milk") < milk - 40.0, "Milk moved up while the finger is still down")
+    p.lift(mut app)
+    assert p.check(p.watch(mut app, "Bread").smooth(), "the row drops into its place without a jump")
+    assert p.equals(std.text.join(app.moves.order.map { x => x.clone() }, " "), "Milk Coffee Bread Apples Rice Salt".clone())
+    assert p.check(top(p, "Milk") < top(p, "Coffee") && top(p, "Coffee") < top(p, "Bread"), "they are drawn in that order")
+}
+
+test "a row carried and then taken away stays where it was" {
+    let (p, app) = opened("Order")
+    assert p.touch(mut app, "Bread")
+    p.rest(mut app, 0.6)
+    p.move_by(mut app, 0.0, 104.0, 0.3)
+    p.lose_touch(mut app)
+    assert p.equals(app.moves.order[0].clone(), "Bread".clone())
+    assert p.check(top(p, "Bread") < top(p, "Milk"), "Bread is drawn first again")
+}
+
+test "a finger from the edge pulls a screen back, and lets it return when it stops short" {
+    let (p, app) = opened("Wheels")
+    let at = p.rect("Alarm").x
+    p.animations()
+    p.finger_down(mut app, 5.0, 300.0)
+    p.move_to(mut app, 125.0, 300.0, 0.3)
+    p.rest(mut app, 0.3)
+    // Less the few points it takes to tell a swipe from a tap, as on a phone.
+    assert p.check(p.rect("Alarm").x > at + 100.0 && p.rect("Alarm").x <= at + 120.0, "the screen is under the finger")
+    p.lift(mut app)
+    assert p.check(p.watch(mut app, "Alarm").smooth(), "it goes back without a jump")
+    assert p.check(near(p.rect("Alarm").x, at), "where it was")
+    assert p.equals(app.path.len(), 1u64)
+    p.finger_down(mut app, 5.0, 300.0)
+    p.move_to(mut app, 300.0, 300.0, 0.3)
+    p.rest(mut app, 0.1)
+    p.lift(mut app)
+    let way = p.watch(mut app, "Alarm")
+    assert p.check(way.smooth(), "it leaves without a jump")
+    assert p.wait_until_gone(mut app, "Alarm")
+    assert p.equals(app.path.len(), 0u64)
+}
+
+test "a menu opens next to its button, and a slide onto an item picks it" {
+    let (p, app) = start()
+    assert p.tap(mut app, "Overlays")
+    assert p.sees("Show menu")
+    let from = p.rect("Show menu")
+    assert p.tap(mut app, "Show menu")
+    let first = p.rect("Copy")
+    assert p.check(first.y >= from.y && first.y < from.y + from.h + 60.0, "right under the button")
+    assert p.tap(mut app, "Share")
+    assert p.equals(app.last.clone(), "Share".clone()) && p.gone("Copy")
+}
+
+test "holding a row opens its menu by it, and the same finger can slide onto an item" {
+    let (p, app) = opened("Mail")
+    let row = p.rect("Can it think?")
+    assert p.touch(mut app, "Can it think?")
+    p.rest(mut app, 0.6)
+    let item = p.rect("Delete")
+    assert p.check(std.f32.abs(item.y - row.y) < 260.0, "the menu is by the row")
+    p.move_to(mut app, item.x + item.w / 2.0, item.y + item.h / 2.0, 0.3)
+    p.lift(mut app)
+    assert p.equals(app.moves.mail.len(), 4u64) && p.gone("Can it think?")
+}
+
+/// An open row that is pulled and then taken away, as by a call, is still open. A shut one stays shut.
+test "a swipe the phone takes away leaves an open row open" {
+    let (p, app) = opened("Mail")
+    let row = p.rect("Notes on the engine")
+    assert p.swipe(mut app, "Notes on the engine", .Left)
+    assert p.sees("Delete")
+    // An open row says nothing of its words, so the finger goes to where they were.
+    p.finger_down(mut app, row.x + 20.0, row.y + 10.0)
+    p.move_by(mut app, 90.0, 0.0)
+    p.lose_touch(mut app)
+    assert p.sees("Delete")
+}
+
+test "a slider goes where the finger takes it, and a scroll that starts on it leaves it alone" {
+    let (p, app) = start()
+    assert p.scroll_to(mut app, "Volume")
+    assert p.drag_by(mut app, "Volume", 70.0, 0.0)
+    // Beside the thumb, so the thumb comes to the finger and goes with it.
+    assert p.check(app.volume > 0.6 && app.volume < 0.9, "where the finger ended")
+    let was = app.volume
+    assert p.drag_by(mut app, "Volume", 500.0, 0.0)
+    assert p.check(app.volume == 1.0, "and no further than its end")
+    assert p.drag_by(mut app, "Volume", -500.0, 0.0)
+    assert p.check(app.volume == 0.0 && was > 0.0, "nor before its start")
+    assert p.drag_by(mut app, "Volume", 0.0, -80.0)
+    assert p.check(app.volume == 0.0, "the page moved, the slider did not")
+}
+
+test "sliders and wheels go up and down for a screen reader and the arrow keys" {
+    let (p, app) = opened("Wheels")
+    assert p.value("hour") == "9" && p.more(mut app, "hour") && p.equals(app.moves.time, 10 * 60 + 41)
+    assert p.more(mut app, "half of the day") && p.equals(app.moves.time, 22 * 60 + 41)
+    assert p.less(mut app, "minute") && p.equals(app.moves.time, 22 * 60 + 40)
+    // Feb 29, 1996: the year after has no such day, and nothing goes past the last date.
+    assert p.scroll_to(mut app, "year")
+    assert p.sees("1996-02-29") && p.more(mut app, "year") && p.sees("1997-02-28")
+    assert p.more(mut app, "month") && p.sees("1997-03-28") && p.less(mut app, "day") && p.sees("1997-03-27")
+    let (q, other) = start()
+    assert q.scroll_to(mut other, "Volume")
+    let was = other.volume
+    assert q.more(mut other, "Volume") && q.check(other.volume > was, "one step up")
+    assert q.less(mut other, "Volume") && q.less(mut other, "Volume") && q.check(other.volume < was, "and one below where it was")
+}
+
+test "a wheel rolls with the finger and stops on a number" {
+    let (p, app) = opened("Wheels")
+    let was = app.moves.time
+    assert p.drag_by(mut app, "hour", 0.0, 68.0)
+    assert p.check(app.moves.time < was, "rolled down to an earlier hour")
+    assert p.equals(app.moves.time % 60, was % 60, "the minutes are not touched")
+    let hour = app.moves.time
+    p.animations()
+    assert p.touch(mut app, "minute")
+    p.move_by(mut app, 0.0, -90.0, 0.1)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert p.check(app.moves.time != hour, "a flick rolls on to another minute")
+}
+
+test "pages turn one at a time, however hard the swipe" {
+    let (p, app) = opened("Pages")
+    assert p.swipe(mut app, "Page 1", .Left)
+    assert p.equals(app.moves.page, 1u64)
+    assert p.swipe(mut app, "Page 2", .Left, 250.0)
+    assert p.equals(app.moves.page, 2u64)
+    p.animations()
+    assert p.swipe(mut app, "Page 3", .Right, 150.0)
+    assert p.check(p.watch(mut app, "Page 2").smooth(), "the page comes in without a jump")
+    assert p.equals(app.moves.page, 1u64)
+}
+
+test "on every phone, the sheet opens and closes, and a row can be swiped away" {
+    testing.everywhere<gallery.Msg> { mut p =>
+        let app = gallery.App { system: p.system }
+        assert p.tap(mut app, "Overlays")
+        assert p.tap(mut app, "Show sheet")
+        assert p.sees("New Task")
+        assert p.tap(mut app, "Done")
+        assert p.equals(app.last.clone(), "Done".clone())
+        assert p.tap(mut app, "Show menu")
+        assert p.tap(mut app, "Copy")
+        assert p.tap(mut app, "Lists")
+        assert p.scroll_to(mut app, "Mail")
+        assert p.tap(mut app, "Mail")
+        assert p.swipe_across(mut app, "Notes on the engine", .Left)
+        assert p.equals(app.moves.mail.len(), 4u64)
+    }
+}

@@ -1,0 +1,728 @@
+/// Uses the gallery the way a person does: finds controls by their words, and touches the screen.
+namespace gallery.gallery_tests
+
+struct Phone { app: gallery.App, w: ui.Scene<gallery.Msg>, sh: ui.Window, wide: i32 = 402, high: i32 = 874 }
+
+fn Phone.new() -> Phone {
+    let p = Phone { app: gallery.App {}, w: ui.Scene.open<gallery.Msg>(512, 402.0, 874.0), sh: ui.Window.headless(.Light) }
+    p.w.prefer(.Instant)
+    // An iPhone 17 Pro: 62 points of status bar and 34 of home indicator, light, normal text.
+    p.send(ui.ios.EV_TRAITS, 0u32, 1000, (34 << 16) | 62)
+    p
+}
+
+fn Phone.send(mut p: Phone, kind: u32, mods: u32, a: i32, b: i32) {
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: p.w.now_ns }
+    p.app.system.follow(mut p.w, ev)
+    ui.ios.route(mut p.w, mut p.app, ev)
+    p.show()
+}
+
+/// Draws until nothing is waiting, a frame at a time as the display link does.
+fn Phone.show(mut p: Phone) {
+    for _ in 0..4 {
+        let _ = p.w.step(p.app, mut p.sh, ui.OutlineText {})
+        ui.ios.route(mut p.w, mut p.app, ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0u32, a: p.wide * 16, b: p.high * 16, t_ns: p.w.now_ns + 8_000_000 })
+    }
+    for _ in 0..3 { if p.w.settle_lazy() { let _ = p.w.step(p.app, mut p.sh, ui.OutlineText {}) } }
+}
+
+fn Phone.touch(mut p: Phone, kind: u32, x: f32, y: f32) { p.send(kind, 0u32, (x * 16.0).to_i32(), (y * 16.0).to_i32()) }
+
+/// The control with these words that is on screen. Those of one point are for screen readers only.
+priv fn Phone.find(p: Phone, words: str) -> Option<ui.ios.Spoken> {
+    let last: Option<ui.ios.Spoken> = .None
+    for s in ui.ios.spoken(p.w) { if s.words == words && s.rect.w > 1.5 { last = .Some(ui.ios.Spoken { words: s.words.clone(), value: s.value.clone(), rect: s.rect, flags: s.flags }) } }
+    last
+}
+fn Phone.sees(p: Phone, words: str) -> bool { p.find(words) is .Some(_) }
+priv fn Phone.chosen(p: Phone, words: str) -> bool { p.find(words) is .Some(s) && (s.flags & ui.SELECTED) != 0u8 }
+
+priv fn Phone.off(p: Phone, words: str) -> bool { p.find(words) is .Some(s) && (s.flags & ui.DISABLED) != 0u8 }
+
+/// Taps the middle of the last control with these words, and says whether it found one on the screen.
+fn Phone.tap(mut p: Phone, words: str) -> bool {
+    let .Some(s) = p.find(words) else { return false }
+    let x = s.rect.x + s.rect.w / 2.0
+    let y = s.rect.y + s.rect.h / 2.0
+    p.touch(ui.engine.EV_DOWN, x, y)
+    p.touch(ui.engine.EV_UP, x, y)
+    true
+}
+
+/// Moves the page up by `dy` points, with the finger at 20, 400.
+fn Phone.scroll(mut p: Phone, dy: f32) { p.send(ui.engine.EV_SCROLL, (20u32 << 16) | 400u32, 0, (0.0 - dy * 16.0).to_i32()) }
+
+/// Moves the page down, and then back up, until the control with these words is well on the screen, however much stands
+/// above it.
+fn Phone.reach(mut p: Phone, words: str) -> bool {
+    for way in [1.0f32, -1.0f32] {
+        for _ in 0..120 {
+            if p.find(words) is .Some(s) && s.rect.y > 140.0 && s.rect.y < 640.0 { return true }
+            p.scroll(way * 60.0)
+        }
+    }
+    false
+}
+
+test "buttons send their message, and a disabled one does not" {
+    let p = Phone.new()
+    for b in ["Prominent", "Bordered", "Plain", "Delete", "Large"] { assert p.tap(b) }
+    assert p.app.taps == 5
+    let _ = p.tap("Disabled")
+    assert p.app.taps == 5
+}
+
+test "toggles, stepper, pickers and tint change their value" {
+    let p = Phone.new()
+    p.scroll(350.0)
+    assert p.tap("Wi-Fi") && !p.app.wifi && p.tap("Bluetooth") && p.app.bluetooth
+    for n in 2..5 { assert p.tap("Increment Guests: ${n}") }
+    // At its most, the button is still there for a screen reader, and says that it is off.
+    assert p.app.guests == 5 && p.off("Increment Guests: 5") && p.tap("Increment Guests: 5") && p.app.guests == 5
+    assert p.tap("Decrement Guests: 5") && p.app.guests == 4
+    assert p.chosen("Week") && p.tap("Month") && p.app.span == 2 && p.chosen("Month") && !p.chosen("Week")
+    assert p.tap("Purple") && p.app.style.accent == 5
+    assert p.chosen("Free") && p.tap("Pro") && p.app.plan == 1 && p.chosen("Pro")
+    assert p.tap("Size, Medium") && p.chosen("Medium") && p.tap("Large") && p.app.size == 2 && p.sees("Size, Large")
+}
+
+test "a slider follows a sideways drag and leaves a scroll alone" {
+    let p = Phone.new()
+    p.scroll(350.0)
+    let .Some(s) = p.find("Volume") else { assert false; return }
+    assert s.value == "40%"
+    let y = s.rect.y + 20.0
+    // Beside the thumb: it comes to the finger.
+    p.touch(ui.engine.EV_DOWN, 100.0, y)
+    assert p.app.volume == 0.4
+    p.pan(60.0, y, 141.0, 0.0, false, true)
+    assert p.app.volume > 0.49 && p.app.volume < 0.51
+    // On it, but not in its middle: it keeps its distance.
+    p.pan(211.0, y, 10.0, 0.0, false, true)
+    assert p.app.volume > 0.52 && p.app.volume < 0.55
+    p.pan(211.0, y, 600.0, 0.0, false, true)
+    assert p.app.volume == 1.0
+    // A finger that moves up the page lands on the slider first, and then the host cancels the press.
+    p.touch(ui.engine.EV_DOWN, 100.0, y)
+    p.touch(ui.engine.EV_BLUR, 100.0, y)
+    p.scroll(40.0)
+    assert p.app.volume == 1.0
+}
+
+test "search filters the list, and its clear button empties it" {
+    let p = Phone.new()
+    assert p.tap("Lists") && p.tap("Search fruit")
+    ui.ios.type_text(mut p.w, mut p.app, "b")
+    p.show()
+    assert p.sees("Banana") && !p.sees("Apple")
+    ui.ios.type_text(mut p.w, mut p.app, "bz")
+    p.show()
+    assert p.sees("No Results") && p.tap("Clear text") && p.app.search == "" && !p.sees("No Results")
+    // The field keeps the focus, so typing goes on.
+    ui.ios.type_text(mut p.w, mut p.app, "ap")
+    p.show()
+    assert p.sees("Apple")
+    // Return closes the keyboard, so nothing more is typed.
+    p.touch(ui.engine.EV_KEY, ui.tokens.KEY_ENTER.to_f32() / 16.0, 0.0)
+    ui.ios.type_text(mut p.w, mut p.app, "b")
+    p.show()
+    assert p.app.search == "ap"
+}
+
+test "links push a screen, and Back pops it" {
+    let p = Phone.new()
+    assert p.tap("Lists") && p.tap("Privacy, 3") && p.sees("This is the Privacy screen.")
+    assert p.tap("Add") && p.app.taps == 1 && p.tap("Go deeper") && p.sees("This is the Deeper screen.")
+    assert p.tap("Back") && p.sees("This is the Privacy screen.") && p.tap("Back") && p.sees("General")
+}
+
+test "a disclosure group folds, and the date picker changes day and month" {
+    let p = Phone.new()
+    assert p.tap("Lists")
+    assert p.reach("Previous month")
+    // The whole month has to be on the screen, so its head goes up first.
+    for _ in 0..10 { if p.y_of("Previous month") > 300.0 { p.scroll(60.0) } }
+    assert p.chosen("23") && p.tap("9") && p.app.date.day == 9 && p.chosen("9")
+    assert p.tap("Next month") && p.sees("January 2027") && !p.chosen("9") && p.tap("Previous month") && p.chosen("9")
+    assert p.reach("Advanced") && p.sees("Diagnostics") && p.tap("Advanced") && !p.sees("Diagnostics")
+}
+
+test "sheet, alert, confirmation and menu report what was chosen" {
+    let p = Phone.new()
+    assert p.tap("Overlays") && p.tap("Show sheet") && p.sees("New Task") && p.tap("Done") && p.app.last == "Done" && !p.sees("New Task")
+    assert p.tap("Show sheet") && p.tap("Dismiss") && p.app.last == "Cancelled sheet"
+    // A small sheet takes the room its content needs, at the bottom of the screen.
+    assert p.tap("Show small sheet") && p.sees("As high as its words") && p.y_of("As high as its words") > 500.0 && p.y_of("Got it") - p.y_of("As high as its words") < 160.0
+    assert p.tap("Got it") && !p.sees("As high as its words")
+    assert p.tap("Show alert") && p.sees("Delete task?") && p.tap("Delete") && p.app.last == "Delete" && !p.sees("Delete task?")
+    assert p.tap("Show confirmation") && p.tap("Save Draft") && p.app.last == "Save Draft"
+    assert p.tap("Show menu") && p.tap("Copy") && p.app.last == "Copy" && !p.sees("Share")
+    // A tap outside closes a menu without choosing.
+    assert p.tap("Show menu") && p.sees("Share")
+    p.touch(ui.engine.EV_DOWN, 380.0, 800.0)
+    p.touch(ui.engine.EV_UP, 380.0, 800.0)
+    assert !p.sees("Share") && p.app.last == "Copy" && p.app.tab == 2
+    // With a keyboard, Escape does the same.
+    assert p.tap("Show menu") && p.sees("Share")
+    p.touch(ui.engine.EV_KEY, ui.tokens.KEY_ESCAPE.to_f32() / 16.0, 0.0)
+    assert !p.sees("Share") && p.app.last == "Copy" && p.tap("Show sheet") && p.sees("New Task")
+    p.touch(ui.engine.EV_KEY, ui.tokens.KEY_ESCAPE.to_f32() / 16.0, 0.0)
+    assert p.app.last == "Cancelled sheet" && !p.sees("New Task") && p.tap("Show alert") && p.sees("Delete task?")
+    p.touch(ui.engine.EV_KEY, ui.tokens.KEY_ESCAPE.to_f32() / 16.0, 0.0)
+    assert p.app.last == "Cancel" && !p.sees("Delete task?")
+    assert p.tap("Show popover") && p.sees("Any content fits in here.")
+    p.touch(ui.engine.EV_DOWN, 380.0, 800.0)
+    p.touch(ui.engine.EV_UP, 380.0, 800.0)
+    assert !p.sees("Any content fits in here.") && p.app.popover is .None && p.app.tab == 2
+}
+
+test "a wide window keeps cards and sheets to a column in the middle" {
+    let p = Phone { app: gallery.App {}, w: ui.Scene.open<gallery.Msg>(512, 1280.0, 800.0), sh: ui.Window.headless(.Light), wide: 1280, high: 800 }
+    p.w.prefer(.Instant)
+    p.send(ui.ios.EV_TRAITS, 0u32, 1000, 0)
+    let .Some(row) = p.find("Delete") else { assert false; return }
+    assert row.rect.x > 250.0 && row.rect.x + row.rect.w < 1030.0
+    assert p.tap("Overlays") && p.tap("Show sheet")
+    let .Some(cancel) = p.find("Cancel") else { assert false; return }
+    let .Some(done) = p.find("Done") else { assert false; return }
+    assert cancel.rect.x > 360.0 && done.rect.x + done.rect.w < 920.0 && cancel.rect.y > 80.0
+    // Beside the sheet is outside it.
+    p.touch(ui.engine.EV_DOWN, 200.0, 500.0)
+    p.touch(ui.engine.EV_UP, 200.0, 500.0)
+    assert !p.sees("New Task")
+}
+
+test "the keyboard hides the tab bar" {
+    let p = Phone.new()
+    assert p.sees("Overlays")
+    p.send(ui.ios.EV_TRAITS, 2u32, 1000, 62)
+    assert !p.sees("Overlays") && p.sees("Controls")
+}
+
+test "every screen draws and keeps its controls working" {
+    let p = Phone.new()
+    assert p.tap("Style") && p.tap("Controls") && p.sees("Prominent")
+    let taps = p.app.taps
+    assert p.tap("Prominent") && p.app.taps == taps + 1
+    assert p.tap("Lists") && p.sees("Search fruit") && p.tap("Overlays")
+    assert p.tap("Show sheet") && p.sees("New Task") && p.tap("Done") && p.tap("Show alert") && p.tap("Cancel") && p.app.last == "Cancel"
+}
+
+test "the style controls change the theme" {
+    let p = Phone.new()
+    let purple = vein.Theme {}.colors.fills.purple
+    assert p.tap("Style") && p.tap("Purple") && p.app.style.theme().colors.tint == purple
+    assert p.tap("Font, Inter") && p.tap("Serif") && p.app.style.theme().text.design == .Serif && p.sees("Font, Serif")
+    p.scroll(250.0)
+    assert p.tap("Thick") && p.app.style.theme().shape.outline == 2.0
+    p.scroll(400.0)
+    assert p.tap("Quick") && p.app.style.theme().motion.travel.enter.duration < vein.Theme {}.motion.travel.enter.duration
+}
+
+test "a finger sliding along the tab bar picks the tab under it" {
+    let p = Phone.new()
+    let .Some(a) = p.find("Lists") else { assert false; return }
+    let .Some(b) = p.find("Style") else { assert false; return }
+    let y = a.rect.y + 20.0
+    p.touch(ui.engine.EV_DOWN, a.rect.x + 30.0, y)
+    assert p.app.tab == 0 && !p.app.system.held.is_none()
+    // Along one tab there is nothing to tell, so `draw` does not run.
+    p.step_pan(ui.PAN_BEGIN, ((a.rect.x + 20.0).to_u32() << 14) | y.to_u32(), a.rect.x + 30.0, y)
+    p.step_pan(ui.PAN_MOVE, 0u32, a.rect.x + 31.0, y)
+    let before = p.w.work()
+    for i in 0..10 { p.step_pan(ui.PAN_MOVE, 0u32, a.rect.x + 30.0 + i.to_f32(), y) }
+    assert p.w.work().since(before).draws() == 0
+    p.step_pan(ui.PAN_CANCEL, 0u32, a.rect.x + 40.0, y)
+    p.touch(ui.engine.EV_DOWN, a.rect.x + 30.0, y)
+    // The page changes when the finger lets go, not on the way.
+    p.pan(a.rect.x + 30.0, y, b.rect.x - a.rect.x, 0.0, false, false)
+    assert p.app.tab == 0 && p.app.system.held.is_none()
+    // The place under the finger is open by now, and the others have moved up.
+    let .Some(c) = p.find("Device") else { assert false; return }
+    p.step_pan(ui.PAN_END, 0u32, c.rect.x + c.rect.w * 0.5, y)
+    assert p.app.tab == 3 && p.app.system.held.is_none()
+    p.pan(a.rect.x + 30.0, y, 290.0, 0.0, false, true)
+    assert p.app.tab == 4
+}
+
+test "a list of a hundred thousand rows declares only what is near the screen" {
+    let p = Phone.new()
+    assert p.tap("Lists") && p.tap("100,000 rows") && p.sees("Ada Lovelace 1") && !p.sees("Ada Lovelace 61")
+    assert p.w.slab.v.decl.len() < 700
+    for _ in 0..40 { p.scroll(1200.0) }
+    // 48,000 points down, at 52 to 72 points a row.
+    let at: u64 = 0
+    for i in 600..1000u64 { if p.sees("${["Ada Lovelace", "Alan Turing", "Grace Hopper", "Barbara Liskov", "Donald Knuth", "Margaret Hamilton"][i % 6]} ${i + 1}") { at = i } }
+    assert at > 700 && at < 900 && p.w.slab.v.decl.len() < 900
+    for _ in 0..41 { p.scroll(0.0 - 1200.0) }
+    assert p.sees("Ada Lovelace 1")
+}
+
+/// A finger down at `x`, `y` that moves by `dx`, `dy` in ten steps and lifts, or stays down when `lift` is false.
+priv fn Phone.pan(mut p: Phone, x: f32, y: f32, dx: f32, dy: f32, held: bool, lift: bool) {
+    let from = ((x.to_u64() << 14) | y.to_u64()).to_u32()
+    p.touch(ui.engine.EV_DOWN, x, y)
+    let phase = if held { ui.PAN_HOLD } else { ui.PAN_BEGIN }
+    let first: f32 = if held { 0.0 } else { 0.1 }
+    p.step_pan(phase, from, x + dx * first, y + dy * first)
+    for k in 1..11 { p.step_pan(ui.PAN_MOVE, from, x + dx * k.to_f32() / 10.0, y + dy * k.to_f32() / 10.0) }
+    if lift { p.step_pan(ui.PAN_END, from, x + dx, y + dy) }
+}
+fn Phone.step_pan(mut p: Phone, phase: u32, from: u32, x: f32, y: f32) {
+    p.w.now_ns += 16_000_000
+    p.send(ui.EV_PAN, (phase << 28) | from, (x * 16.0).to_i32(), (y * 16.0).to_i32())
+}
+priv fn Phone.open(mut p: Phone, name: str) -> bool {
+    let _ = p.tap("Lists")
+    p.scroll(352.0)
+    p.tap(name)
+}
+priv fn Phone.y_of(p: Phone, words: str) -> f32 { if p.find(words) is .Some(s) { s.rect.y + s.rect.h / 2.0 } else { -1.0 } }
+
+test "a swipe shows a row's actions, a long one takes the first, and a touch elsewhere closes it" {
+    let p = Phone.new()
+    assert p.open("Mail") && p.sees("Notes on the engine") && !p.sees("Delete")
+    let y = p.y_of("Notes on the engine")
+    p.pan(300.0, y, -110.0, 0.0, false, true)
+    assert p.sees("Delete") && p.sees("Flag")
+    // Closed by a press on another row, which does nothing else.
+    p.touch(ui.engine.EV_DOWN, 200.0, y + 80.0)
+    p.touch(ui.engine.EV_UP, 200.0, y + 80.0)
+    assert !p.sees("Delete") && p.app.moves.mail.len() == 5
+    p.pan(300.0, y, -110.0, 0.0, false, true)
+    assert p.tap("Flag") && p.app.moves.mail[0].flag && !p.sees("Delete")
+    p.pan(380.0, y, -340.0, 0.0, false, true)
+    assert p.app.moves.mail.len() == 4 && !p.sees("Notes on the engine") && p.sees("Message deleted")
+    // The other way, and not far enough.
+    p.pan(100.0, y, 20.0, 0.0, false, true)
+    assert !p.sees("Unread")
+}
+
+test "holding a row opens its menu, and pulling the page down refreshes it" {
+    let p = Phone.new()
+    assert p.open("Mail")
+    p.pan(200.0, p.y_of("Can it think?"), 0.0, 0.0, true, true)
+    assert p.sees("Reply") && p.tap("Delete") && p.app.moves.mail.len() == 4
+    p.pan(200.0, 300.0, 0.0, 40.0, false, true)
+    assert !p.app.moves.loading
+    p.pan(200.0, 300.0, 0.0, 300.0, false, true)
+    assert p.app.moves.loading
+}
+
+test "a finger from the left edge goes back, and one from the middle does not" {
+    let p = Phone.new()
+    assert p.open("Wheels") && p.sees("Alarm")
+    p.pan(100.0, 200.0, 250.0, 0.0, false, true)
+    assert p.sees("Alarm")
+    p.pan(5.0, 200.0, 60.0, 0.0, false, true)
+    assert p.sees("Alarm") && p.app.path.len() == 1
+    p.pan(5.0, 200.0, 280.0, 0.0, false, true)
+    assert p.app.path.len() == 0 && !p.sees("Alarm") && p.sees("General")
+}
+
+test "pages turn one at a time and a wheel stops on a number" {
+    let p = Phone.new()
+    assert p.open("Pages") && p.sees("Page 1")
+    p.pan(300.0, p.y_of("Page 1"), -220.0, 0.0, false, false)
+    assert p.w.is_panning()
+    assert p.sees("Page 2")
+    p.step_pan(ui.PAN_END, 0u32, 80.0, 300.0)
+    assert p.app.moves.page == 1 && p.sees("Page 2") && p.tap("5 of 5 stars") && p.app.moves.stars == 5
+    assert p.tap("Lunch") && p.app.moves.chip == 2 && p.chosen("Lunch")
+    let q = Phone.new()
+    assert q.open("Wheels")
+    let .Some(s) = q.find("hour") else { assert false; return }
+    q.touch(ui.engine.EV_DOWN, s.rect.x + 20.0, s.rect.bottom() - 20.0)
+    q.touch(ui.engine.EV_UP, s.rect.x + 20.0, s.rect.bottom() - 20.0)
+    assert q.app.moves.time == 10 * 60 + 41
+    q.pan(s.rect.x + 20.0, s.rect.y + s.rect.h * 0.5, 0.0, 68.0, false, true)
+    assert q.app.moves.time < 10 * 60 && q.app.moves.time % 60 == 41
+}
+
+test "a held row takes the place it is dropped on" {
+    let p = Phone.new()
+    assert p.open("Order")
+    p.pan(200.0, p.y_of("Bread"), 0.0, 104.0, true, true)
+    assert p.app.moves.order[0] == "Milk" && p.app.moves.order[1] == "Coffee" && p.app.moves.order[2] == "Bread"
+    assert p.y_of("Milk") < p.y_of("Coffee") && p.y_of("Coffee") < p.y_of("Bread") && p.y_of("Bread") < p.y_of("Apples")
+}
+
+test "a sheet grows when pulled up and leaves when pulled down" {
+    let p = Phone.new()
+    assert p.tap("Overlays") && p.tap("Show sheet")
+    let half = p.y_of("New Task")
+    p.pan(200.0, half, 0.0, -330.0, false, true)
+    let whole = p.y_of("New Task")
+    assert p.sees("New Task") && whole < half - 200.0
+    p.pan(200.0, whole, 0.0, 700.0, false, true)
+    assert !p.sees("New Task") && p.app.last == "Cancelled sheet"
+}
+
+test "a finger on a chart reads the value under it" {
+    let p = Phone.new()
+    assert p.open("Charts") && p.sees("Share price") && p.sees("Steps")
+    let y = p.y_of("Bars") + 145.0
+    p.pan(60.0, y, 70.0, 2.0, false, false)
+    assert p.w.is_panning()
+    // Its title makes room for the value. The other "Steps" is the heading of a chart further down.
+    assert p.sees("Wed: 4,300") && p.how_many("Steps") == 1
+    p.step_pan(ui.PAN_END, 0u32, 130.0, y)
+    assert p.how_many("Steps") == 2
+}
+
+priv fn Phone.how_many(p: Phone, words: str) -> u64 {
+    let n: u64 = 0
+    for s in ui.ios.spoken(p.w) { if s.words == words { n += 1 } }
+    n
+}
+
+/// A phone that shows its animations, as one without Reduce Motion does.
+priv fn Phone.lively() -> Phone { let p = Phone.new(); p.w.prefer(.Full); p }
+
+/// One frame of a 120 Hz screen.
+fn Phone.frame(mut p: Phone) {
+    ui.ios.route(mut p.w, mut p.app, ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0u32, a: p.wide * 16, b: p.high * 16, t_ns: p.w.now_ns + 8_333_333 })
+    let _ = p.w.step(p.app, mut p.sh, ui.OutlineText {})
+    for _ in 0..3 { if p.w.settle_lazy() { let _ = p.w.step(p.app, mut p.sh, ui.OutlineText {}) } }
+}
+/// Where the last node named `key` is drawn.
+priv fn Phone.shown(p: Phone, id: ui.Id) -> Option<ui.Rect> { if p.w.slab.v.decl.find(id) is .Some(n) { .Some(p.w.slab.shown.presented[n.to_u64()]) } else { .None } }
+
+test "a switch follows a drag and flips past the middle" {
+    let p = Phone.new()
+    p.scroll(350.0)
+    let .Some(s) = p.find("Wi-Fi") else { assert false; return }
+    let (x, y) = (s.rect.x + s.rect.w - 40.0, s.rect.y + s.rect.h / 2.0)
+    p.pan(x, y, -5.0, 0.0, false, true)
+    assert p.app.wifi
+    p.pan(x, y, -30.0, 0.0, false, false)
+    assert p.app.wifi
+    p.step_pan(ui.PAN_END, 0u32, x - 30.0, y)
+    assert !p.app.wifi
+    // Over the words, it is the page's.
+    p.pan(60.0, y, 60.0, 0.0, false, true)
+    assert !p.app.wifi && !p.w.is_panning()
+}
+
+test "a segmented picker, swatches and stars are chosen by sliding" {
+    let p = Phone.new()
+    p.scroll(350.0)
+    let .Some(a) = p.find("Day") else { assert false; return }
+    let .Some(b) = p.find("Month") else { assert false; return }
+    p.pan(a.rect.x + 40.0, a.rect.y + 12.0, b.rect.x - a.rect.x, 0.0, false, true)
+    assert p.app.span == 2
+    let .Some(c) = p.find("Automatic") else { assert false; return }
+    let .Some(d) = p.find("Green") else { assert false; return }
+    p.pan(c.rect.x + 17.0, c.rect.y + 17.0, d.rect.x - c.rect.x, 0.0, false, true)
+    assert p.app.style.accent == 4
+    let q = Phone.new()
+    assert q.open("Pages")
+    let .Some(one) = q.find("1 of 5 stars") else { assert false; return }
+    q.pan(one.rect.x + 15.0, one.rect.y + 15.0, 30.0, 0.0, false, true)
+    assert q.app.moves.stars == 2
+}
+
+test "holding a stepper repeats it until its limit" {
+    let p = Phone.new()
+    p.scroll(350.0)
+    let .Some(s) = p.find("Increment Guests: 2") else { assert false; return }
+    let (x, y) = (s.rect.x + 20.0, s.rect.y + 15.0)
+    let from = ((x.to_u64() << 14) | y.to_u64()).to_u32()
+    p.touch(ui.engine.EV_DOWN, x, y)
+    p.step_pan(ui.PAN_HOLD, from, x, y)
+    assert p.app.guests == 3 && p.w.is_panning()
+    for _ in 0..20 { p.frame() }
+    assert p.app.guests == 4
+    for _ in 0..100 { p.frame() }
+    assert p.app.guests == 5
+    p.step_pan(ui.PAN_END, from, x, y)
+    for _ in 0..40 { p.frame() }
+    assert p.app.guests == 5 && !p.w.is_panning()
+}
+
+test "a finger slides over a menu, even the one that opened it by holding" {
+    let p = Phone.new()
+    assert p.tap("Overlays") && p.tap("Show menu")
+    let y = p.y_of("Copy")
+    p.pan(100.0, y, 0.0, p.y_of("Share") - y, false, true)
+    assert p.app.last == "Share" && p.app.menu is .None
+    let q = Phone.new()
+    assert q.open("Mail")
+    q.pan(200.0, q.y_of("Can it think?"), 0.0, 0.0, true, false)
+    let .Some(d) = q.find("Delete") else { assert false; return }
+    q.step_pan(ui.PAN_MOVE, 0u32, d.rect.x + 30.0, d.rect.y + 20.0)
+    assert q.app.moves.mail.len() == 5
+    // Along one line there is nothing to tell, so `draw` does not run.
+    let before = q.w.work()
+    for i in 0..20 { q.step_pan(ui.PAN_MOVE, 0u32, d.rect.x + 30.0 + i.to_f32() * 3.0, d.rect.y + 20.0) }
+    assert q.w.work().since(before).draws() == 0
+    q.step_pan(ui.PAN_END, 0u32, d.rect.x + 30.0, d.rect.y + 20.0)
+    assert q.app.moves.mail.len() == 4 && q.app.moves.held is .None
+}
+
+test "a swipe turns the month" {
+    let p = Phone.new()
+    assert p.tap("Lists")
+    assert p.reach("9")
+    let .Some(s) = p.find("9") else { assert false; return }
+    p.pan(300.0, s.rect.y + 20.0, -200.0, 0.0, false, true)
+    assert p.sees("January 2027") && !p.sees("December 2026") && p.app.month == (vein.Month { year: 2027, month: 1u8 })
+    p.pan(100.0, s.rect.y + 20.0, 60.0, 0.0, false, true)
+    assert p.sees("January 2027")
+    p.pan(100.0, s.rect.y + 20.0, 220.0, 0.0, false, true)
+    assert p.sees("December 2026") && p.chosen("23")
+}
+
+test "a menu grows out of its button and goes back, a little in every frame of a 120 Hz screen" {
+    let p = Phone.lively()
+    assert p.tap("Overlays") && p.tap("Show menu")
+    let .Some(from) = p.app.menu else { assert false; return }
+    let id = ui.Id.none()
+    let panel = p.w.slab.v.decl.id[0].child("root")
+    for n in p.w.slab.v.decl.id { if n == panel.child("menu").child("menu").child("place").child("panel") { id = n } }
+    if id.is_none() { id = p.w.slab.v.decl.id[0].child("menu").child("menu").child("place").child("panel") }
+    let .Some(first) = p.shown(id) else { assert false; return }
+    assert first.w < 200.0
+    let last = first.w
+    let moved: u64 = 0
+    for _ in 0..12 {
+        p.frame()
+        let .Some(r) = p.shown(id) else { assert false; return }
+        if r.w > last + 0.2 { moved += 1 }
+        last = r.w
+        // The corner by the button stays by it.
+        assert r.y > from.y + from.h - 40.0
+    }
+    assert moved >= 11
+    for _ in 0..120 { p.frame() }
+    let .Some(all) = p.shown(id) else { assert false; return }
+    // As wide as a menu of short words is.
+    assert all.w == 208.0
+    assert p.tap("Copy") && p.app.last == "Copy"
+    // Still there, and it lets touches through.
+    assert p.shown(id) is .Some(_) && p.tap("Show sheet") && p.app.sheet
+    for _ in 0..120 { p.frame() }
+    assert p.shown(id) is .None
+}
+
+test "the tab bar's plate moves in every frame, and stands still in the end" {
+    let p = Phone.lively()
+    // The first tab has a spinner, which never rests.
+    assert p.tap("Lists")
+    for _ in 0..120 { p.frame() }
+    assert !p.w.wants_frame()
+    let .Some(a) = p.find("Lists") else { assert false; return }
+    let .Some(b) = p.find("Overlays") else { assert false; return }
+    p.pan(a.rect.x + 30.0, a.rect.y + 20.0, b.rect.x + b.rect.w * 0.5 - a.rect.x - 30.0, 0.0, false, true)
+    assert p.app.tab == 2
+    let still: u64 = 0
+    for _ in 0..240 { p.frame(); if !p.w.wants_frame() { still += 1 } }
+    assert still > 100
+}
+
+test "a row that goes takes its place with it, and the section closes over it" {
+    let p = Phone.lively()
+    assert p.open("Mail")
+    for _ in 0..200 { p.frame() }
+    let before = p.y_of("Numbers for the launch")
+    p.pan(380.0, p.y_of("Notes on the engine"), -340.0, 0.0, false, true)
+    assert p.app.moves.mail.len() == 4
+    let mid = p.y_of("Numbers for the launch")
+    assert mid > before - 71.0
+    for _ in 0..200 { p.frame() }
+    let after = p.y_of("Numbers for the launch")
+    assert after < before - 60.0 && mid > after + 1.0
+}
+
+/// Does what the host does after each frame, and returns what it is asked to load.
+priv fn Phone.pictures(mut p: Phone) -> Vec<str> {
+    let images = [ui.engine.ImageInst { ..im } for im in p.sh.core.fb.images]
+    let _ = p.w.pictures.show(p.w.slab.v.decl, mut images, p.w.now_ns)
+    let said = [if c.source == "" { "free ${c.slot}" } else { "${c.slot} ${c.source}" } for c in p.w.pictures.calls]
+    p.w.pictures.calls.clear()
+    said
+}
+
+test "the live camera runs once, changes in place, and stops when it leaves the screen" {
+    let p = Phone.new()
+    p.app.tab = 1
+    let _ = p.app.path.push("Live camera")
+    p.send(ui.ios.EV_TRAITS, 0u32, 1000, (34 << 16) | 62)
+    assert p.pictures() == ["1 live:camera?"]
+    // Shown twice at full size, asked for once.
+    assert p.tap("Full") && p.app.lens.shape is .Full
+    assert p.pictures().len() == 0
+    assert p.tap("Turn camera")
+    assert p.pictures() == ["1 live:camera?front"]
+    // The light, the flash and the zoom go with the frame that changes them, to the camera that runs.
+    p.app.lens.lit = true
+    p.app.lens.burst = .On
+    p.app.lens.zoom = 2.5
+    assert p.tap("Turn camera")
+    assert p.pictures() == ["1 live:camera?torch,flash,zoom=250"]
+    assert p.tap("Back")
+    assert p.pictures() == ["free 1"]
+}
+
+test "a pinch zooms the camera itself, as far as the camera says it can" {
+    let p = testing.phone<gallery.Msg>()
+    let app = gallery.App {}
+    app.tab = 1
+    let _ = app.path.push("Live camera")
+    p.says(mut app, native.Life.Started)
+    assert !p.sees("Light") && !p.sees("Zoom")
+    p.says(mut app, camera.fake.opened(5.0))
+    assert p.sees("Light") && p.sees("Auto")
+    assert p.pinch(mut app, "Back camera, live", 2.0)
+    assert app.lens.zoom == 2.0
+    assert p.pinch(mut app, "Back camera, live", 4.0)
+    assert app.lens.zoom == 5.0
+    assert p.pinch(mut app, "Back camera, live", 0.1)
+    assert app.lens.zoom == 1.0
+}
+
+test "the camera goes where it is thrown" {
+    let p = Phone.new()
+    p.app.tab = 1
+    let _ = p.app.path.push("Live camera")
+    p.send(ui.ios.EV_TRAITS, 0u32, 1000, (34 << 16) | 62)
+    assert p.tap("Bubble") && p.app.lens.corner == 1
+    let s = p.find("Back camera, live") ?? return
+    let (x, y) = (s.rect.x + 60.0, s.rect.y + 60.0)
+    p.send(ui.EV_PAN, (ui.PAN_BEGIN << 28) | (x.to_u32() << 14) | y.to_u32(), ((x - 12.0) * 16.0).to_i32(), ((y + 12.0) * 16.0).to_i32())
+    p.send(ui.EV_PAN, ui.PAN_MOVE << 28, ((x - 220.0) * 16.0).to_i32(), ((y + 280.0) * 16.0).to_i32())
+    p.send(ui.EV_PAN, ui.PAN_END << 28, ((x - 220.0) * 16.0).to_i32(), ((y + 280.0) * 16.0).to_i32())
+    assert p.app.lens.corner == 2
+}
+
+fn Phone.open_list(mut p: Phone, name: str) -> bool {
+    let _ = p.tap("Lists")
+    p.scroll(3000.0)
+    p.tap(name)
+}
+/// Lets the springs come to rest.
+fn Phone.rest(mut p: Phone) { for _ in 0..90 { p.frame() } }
+
+test "list: going back from a long list, with more nodes than a scene starts with room for" {
+    let p = Phone.new()
+    assert p.open_list("Big list")
+    p.w.prefer(.Full)
+    p.rest()
+    assert p.tap("Back")
+    p.rest()
+    assert p.sees("Lists that move") && !p.sees("Row 1")
+}
+
+test "a message from a server is shown, and one that woke the app is finished" {
+    let app = gallery.App {}
+    let p = testing.phone<gallery.Msg>()
+    p.fake("push.register", push.fake.token("0a1b2c3d"))
+    p.says(mut app, push.fake.message("sale", false, 7))
+    assert app.device.push == "Got sale" && p.asked("native.done") == 1
+}
+
+test "a scheduled run does its work with nothing on screen, and says when it is done" {
+    let app = gallery.App {}
+    let p = testing.phone<gallery.Msg>()
+    p.says(mut app, background.fake.due(7))
+    assert app.device.later == "The phone ran the app" && p.asked("native.done") == 1
+}
+
+test "a download that ends with nothing on screen is noted, and says when it is done" {
+    let app = gallery.App {}
+    let p = testing.phone<gallery.Msg>()
+    p.says(mut app, transfers.fake.transferred("page", 200, "", 5))
+    assert app.device.downloaded == "Answered 200" && p.asked("native.done") == 1
+}
+
+test "crossing a fence is noted with nothing on screen" {
+    let app = gallery.App {}
+    let p = testing.phone<gallery.Msg>()
+    p.says(mut app, geofence.fake.crossed("apple-park", false, 3))
+    assert app.device.fence == "Left apple-park" && p.asked("native.done") == 1
+}
+
+test "a walk is recorded once the app may, also with nothing on screen" {
+    let app = gallery.App {}
+    let p = testing.phone<gallery.Msg>()
+    let c = ui.Cmds<gallery.Msg>.new()
+    app.device.act(.Walk(true), 0.0, mut c)
+    p.says(mut app, trip.Event.Access(.Allowed))
+    assert p.asked("trip.watch") == 1
+    p.says(mut app, trip.fake.moved(51.5, -0.1, 3))
+    assert app.device.walked == "51.5, -0.1" && p.asked("native.done") == 1
+}
+
+test "an action picked on the icon is shown" {
+    let app = gallery.App {}
+    let p = testing.phone<gallery.Msg>()
+    p.says(mut app, shortcuts.Event.Chosen("notify"))
+    assert app.device.icon == "Picked notify"
+}
+
+test "a link shared into the app is shown" {
+    let app = gallery.App {}
+    let p = testing.phone<gallery.Msg>()
+    p.says(mut app, receive.Event.Got(receive.Shared { link: "https://blood-lang.org" }))
+    assert app.device.got == "https://blood-lang.org"
+}
+
+test "the picture to look closer at, pinched" {
+    let p = testing.phone<gallery.Msg>()
+    let app = gallery.App {}
+    p.show(mut app)
+    assert p.tap(mut app, "Lists")
+    assert p.tap(mut app, "Pictures")
+    let before = p.rect("Hills to look into")
+    assert p.pinch(mut app, "Hills to look into", 2.0)
+    p.rest(mut app, 1.0)
+    // Its place keeps what is larger than it inside.
+    let after = p.rect("Hills to look into")
+    assert before.w > 300.0 && after.w == before.w
+}
+
+test "the chat page sends what is written and stops the reply" {
+    let p = Phone.new()
+    assert p.tap("Lists")
+    p.scroll(3000.0)
+    assert p.tap("Chat") && p.sees("Dictate")
+    p.app.chat.draft = "Dinner?"
+    // Changed from outside, so the app is asked to draw again.
+    p.w.invalidate()
+    p.show()
+    assert p.tap("Send") && p.sees("Dinner?") && p.sees("Looking at your week")
+    assert p.tap("Stop") && p.sees("Looked at your week")
+}
+
+test "the chat's box stands clear of the sides, where a camera or Android's buttons are on a phone on its side" {
+    let p = Phone.new()
+    assert p.tap("Lists")
+    p.scroll(3000.0)
+    assert p.tap("Chat")
+    // 62 points at the left and 48 at the right.
+    p.send(ui.ios.EV_TRAITS, (62u32 << 8) | (48u32 << 16), 1000, (34 << 16) | 62)
+    p.show()
+    let .Some(add) = p.find("Add") else { assert false
+        return }
+    let .Some(talk) = p.find("Dictate") else { assert false
+        return }
+    assert add.rect.x >= 62.0 && talk.rect.x + talk.rect.w <= 402.0 - 48.0
+}
+
+test "the state tells what the Controls page holds, and nothing of other pages" {
+    let app = gallery.App {}
+    assert app.state().contains("\"guests\":2") && app.state().contains("\"wifi\":true")
+    app.tab = 1
+    assert app.state() == ""
+}
+
+test "the video is moved by its key, and starts again where it stopped" {
+    let p = testing.phone<gallery.Msg>()
+    let app = gallery.App {}
+    app.tab = 1
+    let _ = app.path.push("Video")
+    app.screens.second = 42.0
+    p.says(mut app, native.Life.Started)
+    assert p.scroll_to(mut app, "Back 10 seconds") && p.tap(mut app, "Back 10 seconds") && p.asked("video.seek") == 1u64
+}

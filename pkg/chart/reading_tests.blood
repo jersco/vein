@@ -1,0 +1,151 @@
+/// A mouse over a chart and the arrows on it read what a finger reads, in the same words.
+namespace chart.reading_tests
+
+pub enum Msg { Closed, Other }
+
+priv struct App { system: vein.System = vein.System {}, case: u64 = 0u64, closed: u64 = 0u64 }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("app", ui.Box { pad: ui.Insets.all(16.0), gap: 8.0, h: .Fill }) { mut v =>
+            v.key(.Escape, ui.Mods {}, .Closed)
+            let read = v.slide("read", -1.0)
+            let st = v.style(ui.Style {})
+            match s.case {
+                0u64 => chart.plot_with(mut v, e, "c", chart.Plot { words: "Weight", names: ["Mon", "Tue", "Wed", "Thu"], marks: [.Line { values: [180.0, 181.0, 183.0, 182.0] }] }) { mut v, move at =>
+                    v.text("head", if at is .Some(i) { "day $i" } else { "no day" }, st)
+                },
+                1u64 => chart.pie(mut v, e, "c", chart.Pie { words: "Disk", parts: [chart.Part { words: "Photos", value: 60.0 }, chart.Part { words: "Music", value: 40.0 }] }),
+                2u64 => chart.radar(mut v, e, "c", chart.Radar { words: "Skills", axes: ["Speed", "Power", "Range"], series: [chart.Series { name: "Now", values: [4.0, 3.0, 5.0] }, chart.Series { name: "Then", values: [2.0, 5.0, 1.0] }] }),
+                3u64 => {
+                    chart.heat(mut v, e, "c", chart.Heat { words: "Visits", values: [11.0, 12.0, 13.0, 14.0], columns: ["Mon", "Tue"], rows: ["Early", "Late"], tells: .Some(read) })
+                    v.text("told", "cell ${read.x.to_i32()}", st)
+                },
+                _ => v.col("week", ui.Box { gap: 8.0 }) { mut v =>
+                    let at = chart.under_finger(mut v, [(i.to_f32() + 0.5) * v.width() / 4.0 for i in 0..4u64])
+                    chart.plot(mut v, e, "c", chart.sparkline([1.0, 3.0, 2.0, 4.0], 300.0, 40.0))
+                    v.text("head", if at is .Some(i) { "day $i" } else { "no day" }, st)
+                },
+            }
+            vein.button(mut v, e, "after", "After", .Other)
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { if msg is .Closed { s.closed += 1 } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn ready(case: u64, mouse: bool) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, case }
+    if mouse { p.mouse() }
+    p.show(mut app)
+    assert p.settle(mut app)
+    (move p, move app)
+}
+
+/// Every word that is painted, from the top.
+priv fn painted(p: testing.Phone<Msg>) -> str {
+    let out = ""
+    for t in ui.ios.letterings(p.w) { if t.points > 0.0 { out = "$out${t.words} | " } }
+    out
+}
+
+/// A place that reads the second step of each chart.
+priv fn second(p: testing.Phone<Msg>, case: u64) -> (f32, f32) {
+    let found = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let name = match case { 0u64 => "Tue", 1u64 => "Total", 2u64 => "Power", 3u64 => "12", _ => "no day" }
+    for t in ui.ios.letterings(p.w) { if t.points > 0.0 && t.words == name { found = t.rect } }
+    assert found.w > 0.0
+    let (x, y) = (found.x + found.w * 0.5, found.y + found.h * 0.5)
+    match case {
+        0u64 => (x, y - 60.0),
+        1u64 => (x - 70.0, y - 30.0),
+        4u64 => (p.wide.to_f32() * 0.375, y - 40.0),
+        _ => (x, y),
+    }
+}
+
+/// That the arrows' step is said aloud as `news`, where the chart knows the words, and a finger and a mouse say nothing.
+priv fn same(case: u64, news: str) {
+    let (finger, a) = ready(case, false)
+    let rest = painted(finger)
+    let (x, y) = second(finger, case)
+    finger.finger_down(mut a, x - 24.0, y)
+    finger.move_to(mut a, x, y)
+    assert finger.settle(mut a)
+    let read = painted(finger)
+    assert finger.check(read != rest, "a finger reads nothing: $read")
+    assert news == "" || finger.heard(news) == 0u64
+    finger.lift(mut a)
+    assert finger.settle(mut a)
+    assert finger.check(painted(finger) == rest, "the finger left and it says: ${painted(finger)}")
+
+    let (mouse, b) = ready(case, true)
+    let (x, y) = second(mouse, case)
+    mouse.hover(mut b, x, y)
+    assert mouse.settle(mut b)
+    assert mouse.check(painted(mouse) == read, "a mouse reads: ${painted(mouse)}\nand a finger: $read")
+    mouse.hover(mut b, -1.0, -1.0)
+    assert mouse.settle(mut b)
+    assert mouse.check(painted(mouse) == rest, "the mouse left and it says: ${painted(mouse)}")
+
+    let (keys, c) = ready(case, false)
+    assert keys.key(mut c, "tab")
+    assert keys.settle(mut c)
+    let _ = keys.key(mut c, "home")
+    let _ = keys.key(mut c, "right")
+    assert keys.settle(mut c)
+    assert keys.check(painted(keys) == read, "the arrows read: ${painted(keys)}\nand a finger: $read")
+    assert news == "" || keys.check(keys.heard(news) == 1u64, "heard '$news' ${keys.heard(news)} times")
+    let _ = keys.key(mut c, "end")
+    let _ = keys.key(mut c, "left")
+    let _ = keys.key(mut c, "home")
+    let _ = keys.key(mut c, "right")
+    assert keys.settle(mut c)
+    assert keys.check(painted(keys) == read, "after end, left, home and right: ${painted(keys)}")
+    // Escape lets go of a reading, and with none it goes on.
+    let _ = keys.key(mut c, "escape")
+    assert keys.settle(mut c)
+    assert keys.check(painted(keys) == rest && c.closed == 0u64, "after escape, closed ${c.closed} times: ${painted(keys)}")
+    let _ = keys.key(mut c, "escape")
+    assert keys.settle(mut c)
+    assert keys.check(c.closed == 1u64, "escape with nothing read closed ${c.closed} times")
+    // Tab on to the button lets go too.
+    let _ = keys.key(mut c, "right")
+    assert keys.key(mut c, "tab")
+    assert keys.settle(mut c)
+    assert keys.check(painted(keys) == rest, "the keyboard left and it says: ${painted(keys)}")
+}
+
+test "a plot reads the same by finger, mouse and arrows" { same(0u64, "Tue: 181") }
+
+test "a pie reads the same by finger, mouse and arrows" { same(1u64, "Music: 40, 40%") }
+
+test "a radar reads the same by finger, mouse and arrows" { same(2u64, "Power: Now 3, Then 5") }
+
+test "a heat map reads the same by finger, mouse and arrows" { same(3u64, "Early, Tue 12") }
+
+test "what under_finger reads, a mouse and the arrows read too" { same(4u64, "") }
+
+test "a mouse moving on over one step runs no draw" {
+    for case in [0u64, 3u64, 4u64] {
+        let (p, app) = ready(case, true)
+        let (x, y) = second(p, case)
+        p.hover(mut app, x, y)
+        assert p.settle(mut app)
+        let before = p.work()
+        for dx in [1.0f32, 2.0, 3.0, 2.0] { p.hover(mut app, x + dx, y) }
+        let spent = p.work().since(before)
+        assert p.check(spent.draws() == 0, "case $case: draw ran ${spent.draws()} times over one step")
+    }
+}
+
+test "a mouse off the round of a pie reads nothing" {
+    let (p, app) = ready(1u64, true)
+    let rest = painted(p)
+    let legend = p.rect("After")
+    p.hover(mut app, 30.0, legend.y - 10.0)
+    assert p.settle(mut app)
+    assert p.check(painted(p) == rest, painted(p))
+}
