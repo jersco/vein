@@ -7,7 +7,10 @@ what is missing and how to get it. `vein doctor --fix` also mends what needs no 
 and says each thing it did.
 
 Blood keeps what it has built for a platform in the project's `.vein/db`, a folder for each: about 140 MB each for a new
-app. The rest it keeps in your cache folder (`~/Library/Caches/blood` on a Mac, `~/.cache/blood` on Linux), shared by all
+app. What `vein check` and `vein test` have worked out is there too, so that the next run takes seconds: 90 to 200 MB
+each for a new app, and up to 800 MB for the tests of a large one. What `check` and `test` keep is held under 2 GB in
+each project, the one asked longest ago going first. A folder nothing was asked of for two weeks goes by itself, and
+`vein doctor` says how large they are. The rest it keeps in your cache folder (`~/Library/Caches/blood` on a Mac, `~/.cache/blood` on Linux), shared by all
 your projects and held to 10 GB (`BLOOD_CACHE_MAX_GB`). Deleting either only makes the next builds slower. A project
 made with an older Blood also has a `.blood` folder, which nothing reads now: `vein doctor --fix` removes it.
 

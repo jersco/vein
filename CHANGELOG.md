@@ -2,6 +2,16 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## Unreleased
+
+- `vein check` remembers its answer: a second or two after a changed function and at once when nothing changed, where
+  every run took as long as the first. So does the check before `vein test`. A new field in the app's state still takes
+  long. The answers are kept in `.vein/db`, 100 to 800 MB for each app and each tested package. What `check` and `test`
+  keep there is held under 2 GB in each project, the one asked longest ago going first, and a part unused for two weeks
+  goes by itself, a build's too. `vein doctor` says how large both are.
+- `vein test -k` with words that no file shows, such as a namespace, looks through every test file before it says that
+  no test has them.
+
 ## 0.4.2
 
 Softer bars whose edge you can shape, an arrangement grid you want to touch, and nothing that opens over the page ever

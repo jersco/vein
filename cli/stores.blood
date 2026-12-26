@@ -1,6 +1,49 @@
-/// Where Blood keeps what it has checked for a target: a folder each in `.vein/db`. What `check` and `test` use, Blood
-/// keeps in the user's cache, outside the project.
+/// Where Blood keeps what it has worked out, a folder for each thing it is asked: `.vein/db`.
 namespace tool
+
+/// Runs `blood args` with a store of its own for what is asked, `.vein/db/name`. In a workspace that holds `pkg/ui`,
+/// as every project of vein does, asking a store about another program makes Blood work everything out anew: with one
+/// store for all of them, the app's check forgot itself at every `vein check`, because its widgets were checked after
+/// it. In small workspaces without `ui` it does not happen, and what in `ui` does it is not known.
+///
+/// The answer it remembers is the one it last worked out from nothing: at every later ask it works out all that changed
+/// since, so the answer gets slower as the day goes on, and after a new field it stays as slow as from nothing. Blood's
+/// profile says which of the two an answer was, and a store whose answers have become slow is thrown away, so that the
+/// next ask remembers a new one.
+pub fn Project.ask_kept(p: Project, args: Vec<str>, name: str) -> Ran needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
+    let store = ".vein/db/${name.replace("/", ".")}"
+    let all: Vec<str> = [p.blood()]
+    for a in args { all.push(a.clone()) }
+    all.push("--db")
+    all.push(store.clone())
+    all.push("--self-profile-json")
+    let began = std.sys.Clock.now()
+    let r = run_blood(command(all, p.root, p.env(false)))
+    let ms = (std.sys.Clock.now() - began) / 1_000_000u64
+    // The profile is one line among what Blood says, and nobody's to read.
+    let profile: str = ""
+    let said: Vec<str> = []
+    for line in r.err.lines() { if line.starts_with("{\"profile\":") { profile = line.clone() } else { said.push(line.clone()) } }
+    r.err = std.text.join(said, "\n")
+    // A mistake is often said early, which tells nothing of how long an answer takes.
+    if r.ok { p.judge(store, ms, profile.contains("\"fresh\":1,"), profile.contains("\"stale\":1}")) }
+    r
+}
+
+/// Keeps beside a store how long an answer from nothing (`fresh`) took, and throws the store away when one worked out
+/// from an old answer (`stale`) took `ms`: more than half of that, and more than anybody would call quick.
+pub fn Project.judge(p: Project, store: str, ms: u64, fresh: bool, stale: bool) needs { std.sys.Fs } {
+    let file = p.path("$store.ms")
+    try {
+        if fresh { write(file, "$ms")? }
+        else if stale && ms > 3000u64 {
+            let first = if exists(file) { std.num.parse_u64(read_text(file)?) ?? 0u64 } else { 0u64 }
+            if ms * 2u64 > first { remove(p.path(store)); remove(file) }
+        }
+        // Blood writes nothing in a store that only says an answer again: writing this file anew says it was asked.
+        if !fresh && exists(file) { std.sys.Fs.write_atomic(file, read(file)?.view_of()) ?? () }
+    } catch { Stop { .. } => {} }
+}
 
 /// `args` of `blood build`, with a store of its own for the target. In its store Blood keeps what it has checked, and a
 /// build for another target than the last one there checks the whole program again: with `vein dev web android` at every
@@ -28,10 +71,96 @@ pub fn seed_stores(root: str, copy: str) needs { std.sys.Fs, std.sys.Process, st
 
 /// The MB of `.blood`, where Blood before 0.0.23 kept its stores, and 0 when there is none. Blood reads it no more, and
 /// says so at every `check` and `test`.
-pub fn old_store(root: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
-    if !is_dir("$root/.blood") { return 0 }
-    let said = run(["du", "-sk", "$root/.blood"]).out
-    (std.num.parse_u64(before(said, "\t")) ?? 0) / 1024 + 1
+pub fn old_store(root: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Env } { megabytes("$root/.blood") }
+
+/// Whether a store of `.vein/db` holds what `check` and `test` keep. The others are builds', one for each target.
+fn of_asking(name: str) -> bool { name == "check" || name.starts_with("check-") || name.starts_with("test-") }
+
+/// What `.vein/db` holds: the MB of check's and test's stores, and the MB of the builds'.
+pub fn stores_size(root: str) -> (u64, u64) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let asking: u64 = 0
+    let builds: u64 = 0
+    for e in list("$root/.vein/db") {
+        if !(e.kind is .Dir) { continue }
+        if of_asking(e.name) { asking += megabytes("$root/.vein/db/${e.name}") } else { builds += megabytes("$root/.vein/db/${e.name}") }
+    }
+    (asking, builds)
+}
+
+fn kilobytes(folder: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let said = run(["du", "-sk", folder.clone()]).out
+    std.num.parse_u64(before(said, "\t")) ?? 0u64
+}
+
+fn megabytes(folder: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if is_dir(folder) { kilobytes(folder) / 1024u64 + 1u64 } else { 0u64 }
+}
+
+/// When `file` was last written, and 0 when it cannot say.
+fn written_at(file: str) -> i64 needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(file)?.modified.ns } catch { std.sys.IoError { .. } => 0i64 }
+}
+
+/// When something was last asked of a store: the newest of what is in it, and of the file beside it (`judge`).
+fn used_at(store: str) -> i64 needs { std.sys.Fs } {
+    let newest = written_at("$store.ms")
+    for f in walk(store) {
+        let at = written_at("$store/$f")
+        if at > newest { newest = at }
+    }
+    newest
+}
+
+/// How long a store that nothing is asked of stays: it is 100 to 800 MB, and a computer has many checkouts.
+const UNUSED_NS: i64 = 14 * 24 * 3600 * 1_000_000_000
+
+/// Throws away the stores in `.vein/db` that nothing was asked of for two weeks. A link is left alone, whatever it
+/// leads to.
+pub fn Project.drop_unused_stores(p: Project) needs { std.sys.Fs, std.sys.Clock } {
+    let oldest = std.sys.Clock.wall().ns - UNUSED_NS
+    let db = p.path(".vein/db")
+    for e in list(db) {
+        if !(e.kind is .Dir) { continue }
+        let store = "$db/${e.name}"
+        if written_at("$store.ms") > oldest || walk(store).any({ f => written_at("$store/$f") > oldest }) { continue }
+        remove(store)
+        remove("$store.ms")
+    }
+}
+
+/// The most KB that what `check` and `test` keep may take. One large app alone needs more than 1 GB of it. The builds'
+/// stores are neither counted nor taken: without one, the next build for its target starts from nothing.
+pub const MOST_ASKING_KB: u64 = 2 * 1024 * 1024
+
+struct Kept { used: i64, kb: u64, name: str }
+
+/// Tidies `.vein/db` once an answer is said: what nothing was asked of for two weeks goes, and while check's and test's
+/// stores hold more than `most` KB, the one asked longest ago. None of `asked` goes, and none a running Blood has open.
+pub fn Project.tidy_stores(p: Project, asked: Vec<str>, most: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
+    p.drop_unused_stores()
+    let db = p.path(".vein/db")
+    let stores: Vec<Kept> = []
+    let total: u64 = 0
+    for e in list(db) {
+        if !(e.kind is .Dir) || !of_asking(e.name) { continue }
+        let kb = kilobytes("$db/${e.name}")
+        total += kb
+        stores.push(Kept { used: 0, kb, name: e.name.clone() })
+    }
+    if total <= most { return }
+    for i in 0..stores.len() { stores[i].used = used_at("$db/${stores[i].name}") }
+    // A running Blood says which store it has open where the computer lists its programs.
+    let running = run(["ps", "-Aww", "-o", "args="])
+    if !running.ok { return }
+    stores.sort_by { a, b => a.used.cmp(b.used) }
+    for s in stores {
+        if total <= most { break }
+        let said = "--db .vein/db/${s.name} "
+        if has(asked, s.name) || running.out.lines().any({ l => "$l ".contains(said) }) { continue }
+        remove("$db/${s.name}")
+        remove("$db/${s.name}.ms")
+        total -= s.kb
+    }
 }
 
 pub fn clear_old_store(root: str) needs { std.sys.Fs } fails { Stop } {
