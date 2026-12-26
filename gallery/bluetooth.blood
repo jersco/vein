@@ -1,0 +1,115 @@
+/// The Bluetooth page: the devices near the phone, and what the one you connect to offers. It needs a phone, as no
+/// simulator has a radio.
+namespace gallery
+
+pub enum RadioAct { Check, Look, Stop, Connect(str), Leave, Tap(u64), Send(u64) }
+
+pub struct Radio {
+    looking: Option<u64> = .None
+    found: Vec<ble.Device> = []
+    /// The connected device, or "".
+    device: str = ""
+    offers: Vec<ble.Characteristic> = []
+    /// The last bytes of each of `offers`.
+    values: Vec<str> = []
+    note: str = ""
+    able: str = ""
+}
+
+priv const DIGITS: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+
+pub fn Radio.act(mut s: Radio, a: RadioAct, mut c: ui.Cmds<Msg>) {
+    match a {
+        .Check => { let _ = ble.here(mut c) }
+        .Look => {
+            s.found = []
+            s.note = ""
+            s.looking = .Some(ble.scan(mut c))
+        }
+        .Stop => s.still(mut c)
+        .Connect(id) => {
+            s.still(mut c)
+            s.note = "Connecting…"
+            let _ = ble.connect(mut c, id)
+        }
+        .Leave => { let _ = ble.disconnect(mut c, s.device) }
+        .Tap(i) => {
+            let x = s.offers[i]
+            if x.watch { let _ = ble.watch(mut c, s.device, x.service, x.id) }
+            else if x.read { let _ = ble.read(mut c, s.device, x.service, x.id) }
+        }
+        .Send(i) => {
+            let x = s.offers[i]
+            let _ = ble.write(mut c, s.device, x.service, x.id, [1u8])
+        }
+    }
+}
+
+priv fn Radio.still(mut s: Radio, mut c: ui.Cmds<Msg>) {
+    if s.looking is .Some(id) { ble.unwatch(mut c, id) }
+    s.looking = .None
+}
+
+pub fn Radio.hear(mut s: Radio, e: ble.Event) {
+    match e {
+        .Here(here) => s.able = gallery.here_words(here)
+        .Access(_) => ()
+        .Found(d) => s.found.push(d.clone())
+        .Connected { id, characteristics } => {
+            s.device = id.clone()
+            s.offers = characteristics.clone()
+            s.values = []
+            for _ in characteristics { s.values.push("") }
+            s.note = "Connected. Tap a row to read it or to watch it."
+        }
+        .Disconnected(id) => if id == s.device {
+            s.device = ""
+            s.offers = []
+            s.note = "Disconnected."
+        }
+        .Value { service, characteristic, bytes, .. } => for i in 0..s.offers.len() {
+            if s.offers[i].service == service && s.offers[i].id == characteristic { s.values[i] = hex(bytes) }
+        }
+        .Written { .. } => s.note = "Sent."
+        .Failed(x) => {
+            s.looking = .None
+            gallery.sorry(mut s.note, x)
+        }
+    }
+}
+
+priv fn hex(bytes: Vec<u8>) -> str {
+    let all: Vec<str> = []
+    for b in bytes { all.push("${DIGITS[(b.to_i64() / 16).to_u64()]}${DIGITS[(b.to_i64() % 16).to_u64()]}") }
+    std.text.join(all, " ")
+}
+
+/// The first part of a UUID, which is what tells the standard's apart: "0000180d" for heart rate.
+priv fn short(uuid: str) -> str { uuid.split("-")[0].clone() }
+
+fn App.radio_screen(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let radio = s.device.radio
+    vein.section(mut v, e, "radio", "", if radio.note != "" { radio.note } else { "Needs a phone: a simulator has no Bluetooth, and an emulator finds nothing." }) { mut v =>
+        vein.button_row(mut v, e, "check", "This device has Bluetooth", radio.able, .Act(.Radio(.Check)))
+        if radio.looking is .Some(_) { vein.button_row(mut v, e, "stop", "Stop looking", "${radio.found.len()} found", .Act(.Radio(.Stop))) }
+        else { vein.button_row(mut v, e, "look", "Look for devices", "", .Act(.Radio(.Look))) }
+        if radio.device != "" { vein.button_row(mut v, e, "leave", "Disconnect", "", .Act(.Radio(.Leave))) }
+    }
+    if radio.device == "" && radio.found.len() > 0u64 {
+        vein.section(mut v, e, "found", "Devices", "") { mut v =>
+            for d in radio.found {
+                vein.button_row(mut v, e, d.id, if d.name != "" { d.name.clone() } else { short(d.id) }, "${d.signal} dBm", .Act(.Radio(.Connect(d.id.clone()))))
+            }
+        }
+    }
+    if radio.device != "" {
+        vein.section(mut v, e, "offers", "What it offers", "Writing sends one byte, 01. Only tap it on a device of your own.") { mut v =>
+            for i in 0..radio.offers.len() {
+                let x = radio.offers[i]
+                let name = "${short(x.service)} ${short(x.id)}"
+                if x.read || x.watch { vein.button_row(mut v, e, "get ${name}", "${if x.watch { "Watch" } else { "Read" }} ${name}", radio.values[i], .Act(.Radio(.Tap(i)))) }
+                if x.write { vein.button_row(mut v, e, "send ${name}", "Write 01 to ${name}", "", .Act(.Radio(.Send(i)))) }
+            }
+        }
+    }
+}

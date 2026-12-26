@@ -1,0 +1,145 @@
+/// Alert and ConfirmationDialog. The sheet is in overlays/sheet.blood.
+namespace vein
+
+/// How dark `shown` of the way to open.
+fn Env.shade(e: Env, shown: f32) -> ui.Color { let c = e.of(e.theme.colors.dim); c.with_alpha(c.a * ui.clamp01(shown)) }
+
+/// One choice in an alert, dialog or menu. The rest shows in menus only: `symbol`; `divider`, a line above it;
+/// `header`, the small title of a part of the menu that starts with this choice; and `tick`, which makes it a
+/// `Toggle`, ticked when `.Some(true)`; and `keys`, its shortcut, "cmd+d". A menu that has one does that choice when
+/// the keys are pressed, open or not, for as long as it is declared. A `disabled` one is grey and does nothing.
+@derive(Eq)
+pub struct Action { pub words: str, pub role: Role = .Normal, pub symbol: str = "", pub divider: bool = false, pub header: str = "", pub tick: Option<bool> = .None, pub keys: str = "", pub disabled: bool = false }
+
+priv fn action_ink(role: Role) -> Ink { if role is .Destructive { .Red } else { .Primary } }
+
+/// `p` is how much of the panel there is.
+priv fn panel_style<Msg>(mut v: ui.View<Msg>, e: Env, pad: ui.Insets, p: f32) -> ui.StyleId { round_style(mut v, e, pad, p, e.theme.shape.panel) }
+priv fn round_style<Msg>(mut v: ui.View<Msg>, e: Env, pad: ui.Insets, p: f32, r: f32) -> ui.StyleId {
+    let pane = e.pane(.Panel, r)
+    let base = ui.Style { overlay: true, blocks_input: true, pad, clip_children: true, opacity: ui.clamp01(p), transition: .Snap, ..pane }
+    v.style(base)
+}
+
+/// Has the theme's painter draw the panel that is open, if it has one.
+priv fn painted_panel<Msg>(mut v: ui.View<Msg>, e: Env, p: f32, r: f32) {
+    let n = e.theme.parts.panel
+    if n == 0u32 { return }
+    v.painted(e.told(n, .Panel, e.pane(.Panel, r), Doing { on: ui.clamp01(p) }))
+}
+
+/// A question in the middle of the screen. Two actions sit side by side when their words fit, Cancel on the left; more
+/// are stacked, and a stack ends with Cancel. `send` gets the index.
+/// Keep drawing it with `open: false`, so that it can leave.
+pub fn alert<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, title: str, message: str, actions: [Action], send: |u64| -> Msg) {
+    // Nothing is written in an alert, so what writing would send is never sent.
+    let unsent = send(0)
+    asking(mut v, around, key, open, title, message, actions, { i => send(i) }, FieldOptions {}, .None, { move _x => unsent.clone() })
+}
+
+/// An alert with a line to write in, such as a name for what is being kept: SwiftUI's `TextField` in an `.alert`.
+/// `write` gets the whole new text on every change. `options` set the line up as a `field` is, such as with a hint or a
+/// number keyboard.
+///
+/// ```blood
+/// vein.prompt(mut v, e, "name", s.naming, "Name it", "", s.name, [vein.Action { words: "Save" }], { x => .Name(x) }, { i => .Answer(i) })
+/// ```
+pub fn prompt<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, title: str, message: str, value: str, actions: [Action], write: |move str| -> Msg, send: |u64| -> Msg, options: FieldOptions = FieldOptions {}) {
+    asking(mut v, around, key, open, title, message, actions, { i => send(i) }, options, .Some(value.clone()), { move x => write(move x) })
+}
+
+priv fn asking<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, title: str, message: str, actions: [Action], send: |u64| -> Msg, o: FieldOptions, line: Option<str>, write: |move str| -> Msg) {
+    let e = around.tuned(.Alert)
+    // Only its buttons and Escape close it.
+    let _ = v.present(key, ui.Layer { open, kept: true, motion: e.theme.motion.alert }) { mut v, move at =>
+        for i in 0..actions.len() { if actions[i].role is .Cancel { v.key(.Escape, ui.Mods {}, send(i)) } }
+        dimmed(mut v, e, at.shown)
+        let inside = e.asking_inside(ui.Size { w: at.window.w, h: at.window.h })
+        asking_panel(mut v, e, move at) { mut v =>
+            v.col("words", ui.Box { gap: e.space(.Near) }) { mut v =>
+                let heading = e.asking_font()
+                v.text_box("title", title, .Fill, .Hug, v.style(ui.Style { font: heading, color: .Some(e.color(.Primary)) }))
+                if message != "" { v.text_box("message", message, .Fill, .Hug, v.style(ui.Style { font: e.font(.Subheadline), color: .Some(e.color(.Secondary)) })) }
+            }
+            if line is .Some(_) {
+                let value: str = line.clone() ?? ""
+                field(mut v, e, "field", o, value) { move x => write(move x) }
+                // The keyboard comes up with the question.
+                v.takes_focus()
+            }
+            let sends: Vec<Msg> = []
+            for i in 0..actions.len() { sends.push(send(i)) }
+            answers(mut v, e, actions, sends, inside)
+        }
+    }
+}
+
+/// How wide a question's panel is in `screen`.
+fn Env.asking_w(e: Env, screen: ui.Size) -> f32 { std.num.min<f32>(e.theme.size.alert_w, e.middle_room(screen).w) }
+
+/// How wide what it holds is.
+fn Env.asking_inside(e: Env, screen: ui.Size) -> f32 { e.asking_w(screen) - 2.0 * e.theme.space.part }
+
+/// The panel of a question, in the middle of the window and never past its edges: one higher than the window has room
+/// for scrolls.
+@inline
+priv fn asking_panel<Msg>(mut v: ui.View<Msg>, e: Env, move at: ui.Stands, body: |mut ui.View<Msg>| -> ()) {
+    let room = e.middle_room(ui.Size { w: at.window.w, h: at.window.h })
+    let around = ui.Insets { left: room.x, top: room.y, right: at.window.w - room.x - room.w, bottom: at.window.h - room.y - room.h }
+    v.col("place", ui.Box { h: .Fill, justify: .Center, pad: around }) { mut v =>
+        v.row("middle", ui.Box { justify: .Center }) { mut v =>
+            let st = round_style(mut v, e, ui.Insets.zero(), 1.0, e.theme.shape.sheet)
+            v.col("panel", ui.Box { w: .Fixed(e.asking_w(ui.Size { w: at.window.w, h: at.window.h })), style: st }) { mut v =>
+                settles(mut v, move at)
+                v.describe_dialog()
+                painted_panel(mut v, e, 1.0, e.theme.shape.sheet)
+                v.scroll("all", ui.Box { max_h: room.h }) { mut v =>
+                    let air = ui.Insets { left: e.theme.space.part, top: e.theme.space.part, right: e.theme.space.part, bottom: e.theme.space.group }
+                    v.col("in", ui.Box { gap: e.space(.Part), pad: air }) { mut v => body(mut v) }
+                }
+            }
+        }
+    }
+}
+
+/// The dark behind a question, which comes and goes with it.
+priv fn dimmed<Msg>(mut v: ui.View<Msg>, e: Env, shown: ui.Slide) {
+    let st = v.style(ui.Style { bg: .Some(e.shade(1.0)), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
+    v.rect("dim", ui.Box { h: .Fill, style: st })
+    v.follow_last(shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+    v.decorative()
+}
+
+/// A panel in the middle of the screen settles onto it, and fades away in its place.
+priv fn settles<Msg>(mut v: ui.View<Msg>, move at: ui.Stands) {
+    v.follow(at.shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+    v.follow(at.came, [ui.Stop { at: 0.0, scale: 0.9 }, ui.Stop { at: 1.0 }])
+}
+
+/// Where a held row's menu goes: centered on the row, below it where there is room and above it where there is not.
+priv fn over_row(e: Env, from: ui.Rect, w: f32, h: f32, screen: ui.Size) -> (f32, f32) {
+    let below = from.y + from.h + 16.0
+    let fits = below + h < screen.h - e.look.safe.bottom - 8.0
+    let at = kept_in(e.over_room(screen), from.x + (from.w - w) * 0.5, if fits { below } else { from.y - h - 16.0 }, w, h)
+    (at.x, at.y)
+}
+
+/// Dims everything but `hole`, whose corners have `radius`: a very wide border around it.
+priv fn all_but<Msg>(mut v: ui.View<Msg>, hole: ui.Rect, radius: f32, color: ui.Color) {
+    let wide: f32 = 1200.0
+    let ring = v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: wide, border: .Some(color), corners: .Rounded, radius: radius + wide, transition: .Snap, pad: ui.Insets.zero() })
+    v.col("lifted", ui.Box { h: .Hug }) { mut v =>
+        v.shift(hole.x - wide, hole.y - wide)
+        v.rect("ring", ui.Box { w: .Fixed(hole.w + 2.0 * wide), h: .Fixed(hole.h + 2.0 * wide), style: ring })
+        v.decorative()
+    }
+}
+
+/// Choices in a dialog in the middle of the screen. `from` is usually the `System.pressed` you saved when it opened, and
+/// `.None` hides it. `send` gets the index, or `.None` for a tap outside.
+pub fn confirmation_dialog<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, from: Option<ui.Rect>, title: str, actions: [Action], send: |Option<u64>| -> Msg) {
+    let e = around.tuned(.Dialog)
+    let sends: Vec<Msg> = []
+    for i in 0..actions.len() { sends.push(send(.Some(i))) }
+    asked(mut v, e, key, from is .Some(_), title, actions, sends, send(.None))
+}

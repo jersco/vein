@@ -1,0 +1,212 @@
+/// `context_menu`: what can be done with something, when it is held.
+namespace vein
+
+/// Holding a finger on what `body` draws opens a menu of `actions` beside it, and the one chosen sends its `msg`. It
+/// keeps itself open and closes itself: there is nothing to keep in your app. `vein.row` and `vein.cell` do this with
+/// their `actions` by themselves. A screen reader has `actions` by name (`View.spoken_action`). By keyboard, Shift+F10, the Menu key or Control-Return on it open the same menu, and
+/// Return does where there is nothing else to press. Opened so inside a swipe row or a list's row, the row's actions
+/// follow its own.
+///
+/// What stays bright while the menu is up is what was held. Around all that is on a card, that is the whole card (see
+/// `one_thing`).
+///
+/// ```blood
+/// vein.context_menu(mut v, e, "note", [vein.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete }]) { mut v =>
+///     vein.text(mut v, e, "words", "Hold me", .Body, .Primary)
+/// }
+/// ```
+@inline
+pub fn context_menu<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, move actions: Vec<RowAction<Msg>>, body: |mut ui.View<Msg>| -> ()) {
+    let (rows, lined) = row_place(v)
+    let open = v.slide("${key}.held", 0.0)
+    // Where the whole thing is is asked only while the menu is up: asking has the app drawn again when it moves.
+    let thing: Option<ui.Rect> = if open.x > 0.5 { thing_filled(mut v, v.scope_id().child(key)) } else { .None }
+    let place = lifted(mut v, e, rows, open.x > 0.5 && thing is .None)
+    v.stack(key, ui.Box { style: place }) { mut v =>
+        if actions.len() > 0 {
+            v.actions_stop(actions[0].msg.clone(), e.of(ring_of(e.theme.colors)), e.theme.shape.control)
+            opens_held_menu(mut v, open)
+        }
+        let inside = if rows { open_inside(mut v, lined, ui.Box {}) } else { v.open_col("body", ui.Box {}) }
+        body(mut v)
+        v.end(move inside)
+        for a in actions { v.spoken_action(a.words, a.msg.clone()) }
+    }
+    if thing is .Some(all) { held_menu(mut v, e, key, .Rect(all), e.theme.shape.card, actions) }
+    else { held_menu(mut v, e, key, .Key(key.clone()), e.theme.shape.control, actions) }
+}
+
+/// Says that the box open now is one thing to the eye: it lies on a ground of its own, or fills one, as a card does. A
+/// `context_menu` around all that is in it then keeps the whole box bright while its menu is up, not only what the menu
+/// is around. Call it first in a box with no gap. `card`, `card_link` and a board's columns say it themselves.
+///
+/// ```blood
+/// v.col("tile", ui.Box { pad: ui.Insets.all(16.0), style: ground }) { mut v =>
+///     vein.one_thing(mut v)
+///     vein.context_menu(mut v, e, "plan", [vein.RowAction { words: "Delete", msg: .Delete }]) { mut v => vein.text(mut v, e, "words", "Plan", .Body, .Primary) }
+/// }
+/// ```
+pub fn one_thing<Msg>(mut v: ui.View<Msg>) { v.spacer(ONE_THING, .Fill, .Fixed(0.0)) }
+
+const ONE_THING: str = "vein.one_thing"
+
+/// The box around that says it is one thing, when `id`, about to be drawn here, fills it up to the room the boxes
+/// between keep around it. A menu around a part of a card holds that part alone.
+priv fn thing_filled<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> Option<ui.Rect> {
+    let room = ui.Insets.zero()
+    let depth = v.open.len()
+    for k in 0..depth {
+        let at = v.open[depth - 1 - k].to_u64()
+        let pad = v.decl.pad_of(at)
+        room = ui.Insets { left: room.left + pad.left, top: room.top + pad.top, right: room.right + pad.right, bottom: room.bottom + pad.bottom }
+        if v.decl.len() > at + 1 && v.decl.id[at + 1] == v.decl.id[at].child(ONE_THING) {
+            let all = v.where_is(v.decl.id[at], ui.Rect.zero())
+            let own = v.where_is(id, ui.Rect.zero())
+            let fills = all.w > 0.0 && own.w >= all.w - room.left - room.right - 1.0 && own.h >= all.h - room.top - room.bottom - 1.0
+            return if fills { .Some(all) } else { .None }
+        }
+    }
+    .None
+}
+
+/// The style of a row, which while its menu is open stands up from the list as a key does.
+priv fn lifted<Msg>(mut v: ui.View<Msg>, e: Env, rows: bool, up: bool) -> ui.StyleId {
+    if !up { return v.style(moving(rows)) }
+    let r = e.theme.shape.control
+    let s = ui.Style { bg: .Some(e.card(v)), corners: e.corners(r), radius: r, shadow_blur: 18.0, shadow_dy: 4.0, shadow_alpha: 0.11, ..moving(rows) }
+    v.style(e.keyed(s, r, 3.0))
+}
+
+/// Opens the menu of `open` when the container around is held.
+priv fn opens_held_menu<Msg>(mut v: ui.View<Msg>, open: ui.Slide) {
+    if v.pan(.Menu) is .Some(ev) {
+        if ev.kind is .Start { v.slide_set(open, 1.0); v.feel(.Tick) }
+        // The finger went on and took the thing with it.
+        if ev.kind is .Cancel { v.slide_set(open, 0.0) }
+    }
+    // 2 is opened by key: the menu then takes the keyboard.
+    if v.actions_asked() { v.slide_set(open, 2.0) }
+}
+
+/// The menu of the container `key`, drawn after it, while it is open.
+priv fn held_menu<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, move near: ui.Near, round: f32, actions: [RowAction<Msg>]) {
+    let open = v.slide("${key}.held", 0.0)
+    // Nothing is measured for the rows that are not held. A menu no longer asked for leaves by itself.
+    if !(open.x > 0.5) { return }
+    let lines_for: Vec<Action> = [Action { words: a.words.clone(), symbol: a.symbol.clone(), role: if a.role is .Destructive { .Destructive } else { .Normal } } for a in actions]
+    let sends: Vec<Option<Msg>> = [.Some(a.msg.clone()) for a in actions]
+    // Opened by key, inside rows: their actions follow.
+    if open.x > 1.5 {
+        let more = v.offered_now()
+        for k in 0..more.len() {
+            let (words, symbol, destructive) = (more[k].0.clone(), more[k].1.clone(), more[k].2)
+            if lines_for.any({ l => l.words == words }) { continue }
+            lines_for.push(Action { words, symbol, role: if destructive { .Destructive } else { .Normal } })
+            sends.push(.Some(more[k].3.clone()))
+        }
+    }
+    held_lines(mut v, around, key, near, round, lines_for, mut sends)
+}
+
+/// A row's own menu, by key: asked for this draw, `asked`, and up where the row `row` is. A menu inside the row is
+/// asked first, and takes what the row offers in.
+fn actions_menu<Msg: std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, asked: bool, row: ui.Id, lines: Vec<Action>, move sends: Vec<Option<Msg>>) {
+    let open = v.slide("${key}.held", 0.0)
+    if asked { v.slide_set(open, 2.0) }
+    // Where the row is is asked only while the menu is up: asking has the app drawn again each time the row moves.
+    if !(v.slide("${key}.held", 0.0).x > 0.5) { return }
+    let at = v.where_is(row, ui.Rect.zero())
+    let each = move sends
+    held_lines(mut v, around, key, .Rect(at), around.theme.shape.control, lines, mut each)
+}
+
+/// The menu itself while `held_menu`'s slide says it is up, with each line's message once.
+priv fn held_lines<Msg: std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, move near: ui.Near, round: f32, lines_for: Vec<Action>, mut sends: Vec<Option<Msg>>) {
+    let open = v.slide("${key}.held", 0.0)
+    let e = around.tuned(.Menu)
+    let s = e.theme.size
+    let keyed = open.x > 1.5
+    if keyed && v.chose_by_key() { v.slide_set(open, 0.0); return }
+    let lines = lines_of(mut v, e, lines_for.view_of(), false)
+    let w = sized(mut v, e, lines_for.view_of(), mut lines)
+    let all = if lines.ends.len() > 0 { lines.ends[lines.ends.len() - 1] } else { 0.0 }
+    let screen = ui.Size { w: v.width(), h: v.height() }
+    let h = std.num.min<f32>(all + s.menu_air * 2.0, e.over_room(screen).h)
+    // A line that is tapped, or chosen with a screen reader, sends its own message. It was pressed, so once the finger is
+    // up the menu closes; any sooner and the line would be gone before the finger let go of it.
+    let pane_at = v.slide("${key}.panel.x", 0.0)
+    let pane_top = v.slide("${key}.panel.y", 0.0)
+    // The press that opened it is no tap on a line, though a menu with no room beside what was held lies over that.
+    let held_x = v.slide("${key}.opened.x", 0.0)
+    let held_y = v.slide("${key}.opened.y", 0.0)
+    if !(pane_top.x > 0.0) {
+        v.slide_set(held_x, e.pressed.x)
+        v.slide_set(held_y, e.pressed.y)
+    }
+    if pane_top.x > 0.0 && (e.pressed.x != held_x.x || e.pressed.y != held_y.x) && e.held == ui.Id.none() && (ui.Rect { x: pane_at.x, y: pane_top.x, w, h }).contains(e.pressed.x + e.pressed.w * 0.5, e.pressed.y + e.pressed.h * 0.5) {
+        v.slide_set(open, 0.0)
+        v.slide_set(pane_top, 0.0)
+        return
+    }
+    let left = v.present("${key}.menu", ui.Layer { open: true, near, holds: if keyed { .All } else { .Touch }, motion: e.theme.motion.droplet }) { mut v, move at =>
+        held_panel(mut v, e, at, round, lines_for.view_of(), mut sends, lines, open, pane_at, pane_top, w, h)
+    }
+    if left is .Some(_) { v.slide_set(open, 0.0); v.slide_set(pane_top, 0.0) }
+}
+
+/// The dimmed page around the held thing, and the menu that grows out of its edge.
+priv fn held_panel<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, at: ui.Stands, round: f32, actions: [Action], mut sends: Vec<Option<Msg>>, lines: MenuLines, open: ui.Slide, pane_at: ui.Slide, pane_top: ui.Slide, w: f32, h: f32) {
+    let near = at.from
+    let screen = ui.Size { w: at.window.w, h: at.window.h }
+    let (left, top) = over_row(e, near, w, h, screen)
+    v.slide_set(pane_at, left)
+    v.slide_set(pane_top, top)
+    let s = e.theme.size
+    let air = s.menu_air
+    let all = if lines.ends.len() > 0 { lines.ends[lines.ends.len() - 1] } else { 0.0 }
+    let scrolls = all + air * 2.0 > h + 0.5
+    v.stack("held", ui.Box { h: .Fill }) { mut v =>
+        // The rest goes a little quiet, and the held thing stays as it was.
+        v.stack("page", ui.Box { h: .Fill }) { mut v =>
+            all_but(mut v, near, std.num.min<f32>(round, near.h * 0.5), e.shade(1.0))
+            v.follow(at.shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+        }
+        // The finger that held can slide on to a line and let go there.
+        let (hot, picked): (Option<u64>, Option<u64>) = if scrolls { (.None, .None) } else { slid_down(mut v, ui.Rect { x: left, y: top + air, w, h: all }, lines.ends) }
+        if picked is .Some(i) {
+            if i < sends.len() { if pick(mut sends, i) is .Some(msg) { v.answer(move msg) } }
+            v.slide_set(open, 0.0)
+            v.slide_set(pane_top, 0.0)
+        }
+        v.col("place", ui.Box { h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let pane = ui.Style { overlay: true, blocks_input: true, clip_children: true, transition: .Snap, ..e.pane(.Panel, e.theme.shape.menu) }
+            v.stack("panel", ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets.all(air), style: v.style(pane) }) { mut v =>
+                v.describe_dialog()
+                if e.theme.parts.panel != 0u32 { v.painted(e.told(e.theme.parts.panel, .Panel, pane, Doing { on: 1.0 })) }
+                let ax = ui.clamp01((near.x + near.w * 0.5 - left) / w)
+                let up = near.y + near.h * 0.5 > top + h * 0.5
+                opens_from(mut v, at.shown, ax, if up { 1.0 } else { 0.0 }, up)
+                if open.x > 1.5 { v.arrow_keys() }
+                menu_body(mut v, e, actions, .None, lines, hot, scrolls, up, at.shown, mut sends)
+            }
+        }
+    }
+}
+
+/// Holding a finger on what `body` draws sends where it is, for something of your own that opens there. For a menu of
+/// things to do, `context_menu` keeps its own state.
+@inline
+pub fn on_hold<Msg>(mut v: ui.View<Msg>, key: str, held: |ui.Rect| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    let (rows, lined) = row_place(v)
+    let place = v.style(moving(rows))
+    v.col(key, ui.Box { style: place }) { mut v =>
+        let at: Option<ui.Rect> = .None
+        if v.pan(.Hold) is .Some(ev) { if ev.kind is .Start { at = .Some(ev.rect) } }
+        // The keys that ask for a context menu hold it too.
+        if v.actions_asked() { at = .Some(v.where_is(v.scope_id(), ui.Rect.zero())) }
+        if at is .Some(r) { let msg = held(r); v.answer(move msg) }
+        let inside = if rows { open_inside(mut v, lined, ui.Box {}) } else { v.open_col("body", ui.Box {}) }
+        body(mut v)
+        v.end(move inside)
+    }
+}

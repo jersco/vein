@@ -1,0 +1,118 @@
+/// The calendar and reminders.
+namespace calendar
+
+/// `from` and `to` are seconds since 1970.
+@derive(native.Data)
+pub struct Appointment {
+    pub title: str
+    pub from: f64
+    pub to: f64
+    pub place: str = ""
+    pub notes: str = ""
+    /// For whole days: those that `from` to `to` touch, where the person is. `agenda` gives it from the midnight its
+    /// first day starts to the midnight its last day ends.
+    pub all_day: bool = false
+    /// When the calendar rings, in minutes before `from`: `[60, 0]` rings an hour before and at the start. A whole
+    /// day starts at midnight.
+    pub alarms: Vec<i64> = []
+    /// The device gives it, and `change` and `remove` take it. All the times of a repeating appointment have one.
+    pub id: str = ""
+}
+
+/// Something to be done. `due` is seconds since 1970, and 0 is no day. The device gives `id`.
+@derive(native.Data)
+pub struct Reminder { pub title: str, pub due: f64 = 0.0, pub notes: str = "", pub done: bool = false, pub id: str = "" }
+
+/// What can be done here besides adding to the calendar, so that a button for it is shown or not.
+@derive(Copy, Eq, native.Data)
+pub struct Here {
+    /// The calendar can be read, with `agenda`.
+    pub agenda: native.Here = .NoneHere
+    /// There are reminders, for `remind` and `reminders`.
+    pub reminders: native.Here = .NoneHere
+}
+
+@derive(native.Events)
+pub enum Event {
+    Here(Here)
+    /// Whether the app may use the calendar: `.Partly` where it may only add to it.
+    Access(native.Access)
+    Added(str)
+    /// The appointment with this id is as `change` said.
+    Changed(str)
+    /// The appointment with this id is gone.
+    Removed(str)
+    Agenda(Vec<Appointment>)
+    Reminders(Vec<Reminder>)
+    /// The reminder with this id is marked done.
+    Completed(str)
+    Failed(native.Error)
+}
+
+@derive(native.Calls)
+pub enum Call {
+    Here
+    Access
+    Ask
+    Add { appointment: Appointment }
+    Agenda { from: f64, to: f64 }
+    Change { appointment: Appointment }
+    Remove { id: str }
+    Remind { reminder: Reminder }
+    Reminders
+    Complete { id: str }
+}
+
+/// Whether the calendar can be read here, and whether there are reminders.
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Here) }
+/// Whether the app may use the calendar, without asking the person. Answered with `Access`. Reminders are a leave of
+/// their own on an iPhone, which `remind` and `reminders` ask for.
+pub fn access<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Access) }
+/// Asks the person to let the app read and add to the calendar, answered with `Access`.
+pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Ask) }
+/// Adds to the calendar, answered with `Added` and its id. Asks for permission to add, not to read. The `id` given is
+/// not looked at.
+pub fn add<Msg>(mut c: ui.Cmds<Msg>, a: Appointment) -> u64 {
+    if refused(mut c, a) is .Some(id) { return id }
+    native.send(mut c, Call.Add { appointment: a.clone() })
+}
+/// What is in the calendar between two moments. Asks for permission.
+pub fn agenda<Msg>(mut c: ui.Cmds<Msg>, from: f64, to: f64) -> u64 {
+    if native.refuse_far(mut c, "calendar", from) is .Some(id) { return id }
+    if native.refuse_far(mut c, "calendar", to) is .Some(id) { return id }
+    native.send(mut c, Call.Agenda { from, to })
+}
+/// Puts `a` in place of the appointment that has its `id`, answered with `Changed`. Every field is replaced, so start
+/// from what `agenda` gave and change that. Asks for permission to read and add. A repeating appointment is not
+/// changed: it answers `Failed`, as a browser does.
+pub fn change<Msg>(mut c: ui.Cmds<Msg>, a: Appointment) -> u64 {
+    if a.id == "" { return native.refuse(mut c, "calendar", "`change` takes an appointment with its `id`, as `agenda` and `Added` give it.") }
+    if refused(mut c, a) is .Some(id) { return id }
+    native.send(mut c, Call.Change { appointment: a.clone() })
+}
+/// Takes an appointment out of the calendar, answered with `Removed`. Asks for permission to read and add. A repeating
+/// one is not removed: it answers `Failed`.
+pub fn remove<Msg>(mut c: ui.Cmds<Msg>, id: str) -> u64 {
+    if id == "" { return native.refuse(mut c, "calendar", "`remove` takes the `id` of an appointment, as `agenda` and `Added` give it.") }
+    native.send(mut c, Call.Remove { id: id.clone() })
+}
+
+/// What no calendar would take, said before a phone is asked.
+priv fn refused<Msg>(mut c: ui.Cmds<Msg>, a: Appointment) -> Option<u64> {
+    if native.refuse_far(mut c, "calendar", a.from) is .Some(id) { return .Some(id) }
+    if native.refuse_far(mut c, "calendar", a.to) is .Some(id) { return .Some(id) }
+    if a.to < a.from { return .Some(native.refuse(mut c, "calendar", "The appointment ends before it starts.")) }
+    for m in a.alarms { if m < 0i64 { return .Some(native.refuse(mut c, "calendar", "An alarm is some minutes before the start, so it cannot be below 0.")) } }
+    .None
+}
+/// Adds to the list of reminders, and answers `Added` with its id.
+pub fn remind<Msg>(mut c: ui.Cmds<Msg>, r: Reminder) -> u64 {
+    if native.refuse_far(mut c, "calendar", r.due) is .Some(id) { return id }
+    native.send(mut c, Call.Remind { reminder: r.clone() })
+}
+/// The reminders that are not done.
+pub fn reminders<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Reminders) }
+/// Marks a reminder done, answered with `Completed`.
+pub fn complete<Msg>(mut c: ui.Cmds<Msg>, id: str) -> u64 { native.send(mut c, Call.Complete { id: id.clone() }) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

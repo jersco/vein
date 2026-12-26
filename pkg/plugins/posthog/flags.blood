@@ -1,0 +1,130 @@
+/// Feature flags: asked for as PostHog's libraries ask (`/flags/?v=2`), kept for the next start and for when there is no
+/// network, and told of when they are read.
+namespace posthog
+
+/// One flag as the server last said it.
+@derive(std.Json)
+struct Known {
+    key: str
+    on: bool
+    variant: str = ""
+    /// JSON, or "".
+    payload: str = ""
+    id: i64 = 0
+    version: i64 = 0
+    reason: str = ""
+    experiment: bool = false
+}
+
+fn Known.value(k: posthog.Known) -> posthog.Flag { if k.variant != "" { .Variant(k.variant.clone()) } else if k.on { .On } else { .Off } }
+/// As "$feature/key" and "$feature_flag_response" say it: the variant, else whether it is on.
+fn Known.response(k: posthog.Known) -> str { if k.variant != "" { std.json.encode(k.variant) } else if k.on { "true" } else { "false" } }
+
+/// `link` says the anonymous id too, so that a person who just signed in gets the flags they had.
+fn Client.ask_flags<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, link: bool) {
+    if !c.state.ready || c.state.quiet || c.state.out() { return }
+    if c.state.calls.flags != 0 {
+        c.state.again = true
+        c.state.linking = c.state.linking || link
+        return
+    }
+    // The person's properties go along, as the server may not have taken in the last "$identify" yet.
+    let own: Vec<posthog.Prop> = []
+    let context = c.context(c.state.kept.version)
+    for name in ["$$app_version", "$$app_build", "$$app_namespace", "$$os_name", "$$os_version", "$$device_type", "$$lib", "$$lib_version"] {
+        for i in 0u64..context.len() { if context[i].name == name { own.push(context[i].clone()) } }
+    }
+    let body: Vec<posthog.Prop> = [
+        prop("token", c.key.clone()),
+        prop("distinct_id", c.state.kept.distinct.clone()),
+        posthog.Prop { name: "groups", json: object(c.state.kept.groups) },
+        posthog.Prop { name: "person_properties", json: object(merged(own, c.state.kept.person_props)) },
+        posthog.Prop { name: "group_properties", json: object(c.state.kept.group_props) },
+    ]
+    if link { body.push(prop("$$anon_distinct_id", c.state.kept.anonymous.clone())) }
+    if c.state.zone != "" { body.push(prop("timezone", c.state.zone.clone())) }
+    c.state.calls.flags = http.send(mut cmds, c.request("/flags/?v=2", object(body), 10.0))
+    c.state.flags_epoch = c.state.epoch
+}
+
+fn Client.flags_came<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, status: i64, body: Vec<u8>) {
+    // An answer for who the person was before is not theirs.
+    let stale = c.state.calls.flags != 0 && c.state.flags_epoch != c.state.epoch
+    c.state.calls.flags = 0
+    if !stale && status == 200 {
+        if parsed(std.text.from_utf8(body.clone()) ?? "") is .Some(said) { c.read_flags(mut cmds, said) }
+    }
+    if c.state.again {
+        c.state.again = false
+        let link = c.state.linking
+        c.state.linking = false
+        c.ask_flags(mut cmds, link)
+    }
+}
+
+fn Client.read_flags<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, said: std.json.Value) {
+    // Over the plan's limit the server answers with nothing: what was known stays.
+    if member(said, "quotaLimited") is .Some(limited) {
+        if limited is .List { items } { for i in 0u64..items.len() { if text_of(items[i]) == "feature_flags" { return } } }
+    }
+    let .Some(flags) = member(said, "flags") else { return }
+    let .Object { keys, values } = flags else { return }
+    let errors = member(said, "errorsWhileComputingFlags") is .Some(.Bool(true))
+    let all: Vec<posthog.Known> = if errors { c.state.kept.flags.clone() } else { [] }
+    for i in 0u64..keys.len() {
+        let one = values[i].clone()
+        // One the server could not work out keeps what it said before.
+        if member(one, "failed") is .Some(.Bool(true)) { continue }
+        let meta = member(one, "metadata") ?? std.json.Value.Null
+        let why = member(one, "reason") ?? std.json.Value.Null
+        let description = text_of(member(why, "description") ?? std.json.Value.Null)
+        let known = posthog.Known {
+            key: keys[i].clone(),
+            on: member(one, "enabled") is .Some(.Bool(true)),
+            variant: text_of(member(one, "variant") ?? std.json.Value.Null),
+            // PostHog writes the payload as JSON in a text.
+            payload: text_of(member(meta, "payload") ?? std.json.Value.Null),
+            id: whole_of(member(meta, "id") ?? std.json.Value.Null),
+            version: whole_of(member(meta, "version") ?? std.json.Value.Null),
+            reason: if description != "" { description } else { text_of(member(why, "code") ?? std.json.Value.Null) },
+            experiment: member(meta, "has_experiment") is .Some(.Bool(true)),
+        }
+        all.retain { k => k.key != known.key }
+        all.push(known)
+    }
+    c.state.kept.flags = all
+    c.state.kept.flags_request = text_of(member(said, "requestId") ?? std.json.Value.Null)
+    let evaluated = member(said, "evaluatedAt") ?? std.json.Value.Null
+    c.state.kept.flags_at = if evaluated is .Null { "" } else { evaluated.encode() }
+    c.state.kept.flags_errors = errors
+    c.save(mut cmds)
+}
+
+/// "$feature_flag_called", once for each answer a flag gives to one person.
+fn Client.read_flag<Msg>(mut c: posthog.Client, mut cmds: ui.Cmds<Msg>, key: str) {
+    let known = c.state.known(key)
+    let response = if known is .Some(k) { k.response() } else { "" }
+    let token = "$key $response"
+    for i in 0u64..c.state.kept.told.len() { if c.state.kept.told[i] == token { return } }
+    // An app has flags by the dozen, not by the thousand.
+    if c.state.kept.told.len() >= 500u64 { c.state.kept.told = [] }
+    c.state.kept.told.push(token)
+    let said: Vec<posthog.Prop> = [prop("$$feature_flag", key.clone())]
+    if known is .Some(k) {
+        said.push(posthog.Prop { name: "$$feature_flag_response", json: response })
+        if k.id != 0 { said.push(prop("$$feature_flag_id", k.id)) }
+        if k.version != 0 { said.push(prop("$$feature_flag_version", k.version)) }
+        if k.reason != "" { said.push(prop("$$feature_flag_reason", k.reason.clone())) }
+        said.push(prop("$$feature_flag_has_experiment", k.experiment))
+    }
+    if c.state.kept.flags_request != "" {
+        said.push(prop("$$feature_flag_request_id", c.state.kept.flags_request.clone()))
+        if c.state.kept.flags_at != "" { said.push(posthog.Prop { name: "$$feature_flag_evaluated_at", json: c.state.kept.flags_at.clone() }) }
+        let errors: Vec<str> = []
+        if c.state.kept.flags_errors { errors.push("errors_while_computing_flags") }
+        if known is .None { errors.push("flag_missing") }
+        if errors.len() > 0u64 { said.push(prop("$$feature_flag_error", std.text.join(errors, ","))) }
+    }
+    c.record(mut cmds, "$$feature_flag_called", said)
+    c.save(mut cmds)
+}

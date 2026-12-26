@@ -1,0 +1,186 @@
+/// What happens in an app, in one place, for the app to send wherever it likes: events it names, errors it meets, and
+/// the times its own code stopped. They wait in a small file of their own until the app says they arrived, so a phone
+/// without a network loses nothing. Vein sends nothing and adds no id of a person or a device.
+///
+/// ```blood
+/// report.event(mut cmds, "checkout", [report.field("items", "3")])
+/// report.error(mut cmds, "upload", error)
+/// ```
+///
+/// They come back to `update` in batches, through `report.heard`: 20 at once, 10 seconds after the first, when the
+/// app goes away, or at the next start. The app sends a batch to its server and says `report.sent`; the next one comes
+/// after that. A batch that is not said to be sent comes again, with longer and longer pauses, also after a restart.
+///
+/// At most 1,000 entries and 1,000,000 characters wait: then the oldest events go first, then errors, crashes last.
+namespace report
+
+@derive(native.Data, std.Json)
+pub enum Kind {
+    Event
+    Error
+    /// The app's Blood code stopped: an index past the end, an overflow, a division by zero, a false `assert`.
+    Crash
+}
+
+/// One thing to know about an entry. `report.field` makes one.
+@derive(native.Data, std.Json)
+pub struct Field { pub name: str, pub value: str }
+
+/// One thing that happened.
+@derive(native.Data, std.Json)
+pub struct Entry {
+    /// The event's or the error's name. For a crash the kind of stop, such as "bounds_check".
+    pub name: str
+    pub kind: report.Kind = .Event
+    /// The app's own. An error has "code" and "words" first. A crash has "words", what Blood said, and where Blood
+    /// says it also "file" and "line".
+    pub fields: Vec<report.Field> = []
+    /// A random number of its own, so that a server can drop an entry that came twice.
+    pub number: u64 = 0
+    /// Milliseconds since 1970.
+    pub at: u64 = 0
+    /// How many times it happened. The same name and fields within a second of the last time count up.
+    pub count: u64 = 1
+    /// The app's version when it happened.
+    pub version: str = ""
+    /// The phone's system, or the browser.
+    pub system: str = ""
+}
+
+@derive(native.Events)
+pub enum Event {
+    /// Up to 20 entries for the app to send, crashes first, then the oldest.
+    Batch(Vec<report.Entry>)
+    /// Whether reports are kept, from `allowed`: what `allow` was last told, `true` where it never was.
+    Allowed(bool)
+    Failed(native.Error)
+}
+
+@derive(native.Calls)
+pub enum Call {
+    @native.Calls(silent: true)
+    Add { kind: report.Kind, name: str, fields: [report.Field] }
+    @native.Calls(silent: true)
+    Sent { numbers: [u64] }
+    @native.Calls(silent: true)
+    Allow { yes: bool }
+    Allowed
+    @native.Calls(silent: true)
+    Flush
+}
+
+/// One thing to know about an event or an error: `report.field("items", "3")`.
+pub fn field(name: str, value: str) -> report.Field { report.Field { name: name.clone(), value: value.clone() } }
+
+/// Notes that something happened, such as a finished checkout. What is in the fields leaves the phone when the app
+/// sends it: put in nothing that a person typed and no name, address or password.
+pub fn event<Msg>(mut c: ui.Cmds<Msg>, name: str, fields: Vec<report.Field> = []) -> u64 {
+    native.send(mut c, Call.Add { kind: .Event, name: cut(name, 100u64), fields: bounded(fields) })
+}
+
+/// Notes an error the app met, such as the `Failed` of a request. Its words are kept too: a server's answer in them
+/// may hold what a person typed.
+pub fn error<Msg>(mut c: ui.Cmds<Msg>, name: str, error: native.Error, fields: Vec<report.Field> = []) -> u64 {
+    let all: Vec<report.Field> = [field("code", error.code), field("words", error.words)]
+    if error.their_code != "" { all.push(field("their_code", error.their_code)) }
+    for i in 0u64..fields.len() { all.push(fields[i].clone()) }
+    native.send(mut c, Call.Add { kind: .Error, name: cut(name, 100u64), fields: bounded(all) })
+}
+
+/// What an entry may hold, the same for every platform: 32 fields, 100 characters of a name, 500 of a value.
+priv fn bounded(fields: [report.Field]) -> Vec<report.Field> {
+    let out: Vec<report.Field> = []
+    for i in 0u64..fields.len() {
+        if i == 32u64 { break }
+        out.push(report.Field { name: cut(fields[i].name, 100u64), value: cut(fields[i].value, 500u64) })
+    }
+    out
+}
+
+/// At most `most` characters, cut between two of them.
+priv fn cut(s: str, most: u64) -> str {
+    let seen = 0u64
+    for i in 0u64..s.len() {
+        // Every byte but the later ones of a character starts one.
+        if s.byte(i) < 128u8 || s.byte(i) >= 192u8 {
+            if seen == most { let start: str = s[0u64..i].clone(); return start }
+            seen += 1u64
+        }
+    }
+    s.clone()
+}
+
+/// Forgets these entries, once the app's server has them. The next batch comes after this.
+pub fn sent<Msg>(mut c: ui.Cmds<Msg>, batch: [report.Entry]) -> u64 {
+    let numbers: Vec<u64> = []
+    for i in 0u64..batch.len() { numbers.push(batch[i].number) }
+    native.send(mut c, Call.Sent { numbers })
+}
+
+/// What the person answered. `false` forgets what waits and keeps nothing more, crashes neither; `true` starts again.
+/// The phone remembers the answer. An app that never says keeps reports.
+pub fn allow<Msg>(mut c: ui.Cmds<Msg>, yes: bool) -> u64 { native.send(mut c, Call.Allow { yes }) }
+
+/// Asks what the phone remembers of `allow`, answered with `Allowed`: for the switch that shows the person's answer.
+pub fn allowed<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Allowed) }
+
+/// Hands over what waits now, without the ten seconds or the pause, also a batch that was handed over and not said to
+/// be sent: for when the app knows the network is back. Not while its request for the last batch is still on the way.
+pub fn flush<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Flush) }
+
+/// Reads the phone's answers, in `App.heard`: a `Batch` of entries for the app to send.
+pub fn heard(mut r: native.Reply) -> Option<report.Event> {
+    let said: Option<report.Event> = native.heard(mut r)
+    if said is .Some(.Batch(given)) {
+        let out: Vec<report.Entry> = []
+        for i in 0u64..given.len() { out.push(read(given[i].clone())) }
+        return .Some(.Batch(out))
+    }
+    said
+}
+
+/// Names a crash by what stopped and adds its file and line, the same way for every platform, from Blood's words:
+/// "trap: bounds_check in app:app.update at app.blood:42: index 9 out of bounds for len 1".
+priv fn read(one: report.Entry) -> report.Entry {
+    if !(one.kind is .Crash) { return one.clone() }
+    let words = ""
+    for i in 0u64..one.fields.len() { if one.fields[i].name == "words" { words = one.fields[i].value.clone() } }
+    let name = one.name.clone()
+    let fields = bounded(one.fields)
+    if words.starts_with("trap: ") {
+        let rest: view str = words[6..]
+        let end = 0u64
+        while end < rest.len() && rest.byte(end) != ' ' && rest.byte(end) != ':' { end += 1u64 }
+        let said: str = rest[0..end].clone()
+        name = kind(said)
+        if std.text.find_sub_in(rest, 0u64, rest.len(), " at ") is .Some(at) {
+            let spot: view str = rest[at + 4u64..]
+            let stop = std.text.find_sub_in(spot, 0u64, spot.len(), ": ") ?? spot.len()
+            let colon = stop
+            while colon > 0u64 && spot.byte(colon - 1u64) != ':' { colon -= 1u64 }
+            if colon > 0u64 {
+                let file: str = spot[0..colon - 1u64].clone()
+                let line: str = spot[colon..stop].clone()
+                fields.push(field("file", file))
+                fields.push(field("line", line))
+            }
+        }
+    }
+    report.Entry {
+        name, kind: .Crash, fields, number: one.number, at: one.at, count: one.count,
+        version: one.version.clone(), system: one.system.clone(),
+    }
+}
+
+/// A browser is told the kind as a number, a phone as its name.
+priv fn kind(said: str) -> str {
+    match said {
+        "1" => "integer_overflow"
+        "2" => "division_by_zero"
+        "3" => "shift_out_of_bounds"
+        "4" => "bounds_check"
+        "5" => "requires_violation"
+        "9" => "assertion_failed"
+        _ => said.clone()
+    }
+}

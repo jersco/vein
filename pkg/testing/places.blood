@@ -1,0 +1,60 @@
+/// Every address of an app read back: what `vein.Address` promises.
+namespace testing
+
+/// The address of the first of `places` that does not read back as the same place, or "" when all of them do. `read` is
+/// your `place`:
+///
+/// ```blood
+/// assert testing.round_trips([Place.Recipes, Place.Recipe(5), Place.Search("a/b?")], { a => Place.place(a) }) == ""
+/// ```
+pub fn round_trips<P: vein.Address + std.Eq>(places: [P], read: |vein.At| -> P) -> str {
+    for p in places {
+        let link = p.address()
+        let back = read(vein.At.read(link.text()))
+        if !(back == p) { return link.text() }
+    }
+    ""
+}
+
+/// Opens the app at an address, as a browser does with one that was typed, pasted or reloaded, and as a link from
+/// outside does. `path` is what stands after the site: "/recipes/5".
+pub fn Phone.open_address<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, path: str) {
+    p.ready(mut app)
+    p.step("open $path")
+    p.record("open", [path.clone()])
+    let _ = p.happen(mut app, p.event(ui.EV_ADDRESS, 0u32, 0, ui.AT_LOAD), std.bytes.of_str(path).view_of())
+    p.show(mut app)
+}
+
+/// A link a phone hands over while the app runs or starts: the whole URL. Only one to the app's own `sites` or with one
+/// of its `schemes` gets in, which on a phone are "domains" and "links" in app.json.
+///
+/// ```blood
+/// p.open_link(mut app, "https://example.com/recipes/5", ["example.com"], ["myapp"])
+/// ```
+pub fn Phone.open_link<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, url: str, sites: [str], schemes: [str]) {
+    p.ready(mut app)
+    p.step("link $url")
+    if ui.path_of_link(url.clone(), sites, schemes) is .Some(path) { p.record("open", [if path.starts_with("/") { path.clone() } else { "/$path" }]) }
+    p.w.history.claim(sites, schemes)
+    let _ = p.happen(mut app, p.event(ui.EV_ADDRESS, 0u32, 0, ui.AT_LINK), std.bytes.of_str(url).view_of())
+    p.show(mut app)
+}
+
+/// The address the app stands at (`vein.addresses`), "" for an app without.
+pub fn Phone.address<Msg>(p: Phone<Msg>) -> str { p.w.address() }
+
+/// The addresses in the browser's history up to the one shown, the last of which it is.
+pub fn Phone.history<Msg>(p: Phone<Msg>) -> Vec<str> { p.w.history.pages() }
+
+/// The browser's Back button. False when it would leave the app.
+pub fn Phone.browser_back<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) -> bool {
+    p.ready(mut app)
+    let .Some(to) = p.w.history.behind() else { p.note("browser_back: Back would leave the app"); return false }
+    let (n, flags, path) = to
+    p.step("browser back")
+    p.record("browser_back")
+    let _ = p.happen(mut app, p.event(ui.EV_ADDRESS, 0u32, n.to_i32(), flags), std.bytes.of_str(path).view_of())
+    p.show(mut app)
+    true
+}

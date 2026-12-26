@@ -1,0 +1,84 @@
+/// A page that begins with a hero: it reaches under the header and to the sides, the large title stands under it, the
+/// header takes its ground once the hero is gone under it, and a pull stretches it.
+namespace testing.hero_tests
+
+pub enum Msg { Tapped(vein.BarTap) }
+
+pub struct App { system: vein.System = vein.System {}, high: f32 = 240.0 }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    vein.hero_navigation(mut v, e, "page", vein.Bar { title: "Lentil soup", back: true }, { t => Msg.Tapped(t) }, s.high,
+        { mut v, wide, high => v.text_box("photo", "A bowl of soup", .Fixed(wide), .Fixed(high), v.style(ui.Style {})) }) { mut v =>
+        for i in 0..40u64 { vein.text(mut v, e, "line.$i", "Step ${i + 1}", .Body, .Primary) }
+    }
+}
+
+priv fn shown(high: f32 = 240.0, wide: i32 = 402, tall: i32 = 874, calm: bool = false) -> (testing.Phone<Msg>, App) {
+    let app = App { high }
+    let p = testing.phone_of<Msg>(wide, tall)
+    p.safe_area(62, 34)
+    if calm { p.less_motion() }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    (p, app)
+}
+
+test "a hero starts at the top of the screen and reaches its sides, with the title under it" {
+    let (p, _app) = shown()
+    let photo = p.rect("A bowl of soup")
+    assert p.equals(photo.x, 0.0, "from the left edge")
+    assert p.equals(photo.y, 0.0, "from the top, under the header")
+    assert p.equals(photo.w, 402.0, "to the right edge")
+    assert p.check(p.rect("Lentil soup").y >= 240.0, "the title is under the hero")
+    assert p.sees("Back")
+}
+
+test "a hero scrolls away, and the title then stands in the header" {
+    let (p, app) = shown()
+    p.scroll_to(mut app, "Step 30")
+    let _ = p.settle(mut app)
+    assert p.check(p.gone("A bowl of soup") || p.rect("A bowl of soup").y < -100.0, "the hero went with the page")
+    assert p.check(p.rect("Lentil soup").y < 110.0, "the title is in the header")
+}
+
+test "a hero takes no more than 45 % of the height, as on a phone lying down" {
+    let (p, _app) = shown(240.0, 874, 402)
+    assert p.equals(p.rect("A bowl of soup").h, 402.0 * 0.45, "capped")
+}
+
+test "a pulled page stretches its hero from the top, and it goes back" {
+    let (p, app) = shown()
+    // Only a page that moves gives at its ends.
+    p.animations()
+    p.finger_down(mut app, 200.0, 300.0)
+    let title = p.rect("Lentil soup").y
+    p.move_to(mut app, 200.0, 500.0)
+    let pulled = p.rect("A bowl of soup")
+    assert p.check(p.rect("Lentil soup").y > title + 20.0, "the page came with the finger: ${p.rect("Lentil soup").y} from $title")
+    assert p.check(pulled.h > 260.0, "it grew: ${pulled.h}")
+    assert p.check(std.f32.abs(pulled.y) < 1.0, "from the top: ${pulled.y}")
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.equals(p.rect("A bowl of soup").h, 240.0, "back as it was")
+}
+
+test "with Reduce Motion a pull does not stretch it" {
+    let (p, app) = shown(240.0, 402, 874, true)
+    p.animations()
+    p.finger_down(mut app, 200.0, 300.0)
+    p.move_to(mut app, 200.0, 500.0)
+    assert p.equals(p.rect("A bowl of soup").h, 240.0, "as it was")
+}
+
+test "without a hero it is a page with a header" {
+    let (p, _app) = shown(0.0)
+    assert p.gone("A bowl of soup") || p.equals(p.rect("A bowl of soup").h, 0.0, "nothing")
+    assert p.check(p.rect("Lentil soup").y > 62.0, "the title is under the header")
+}

@@ -1,0 +1,495 @@
+/// One life for everything that comes over the screen: a sheet, an alert, a popover, a cover. `View.present` is
+/// called where the overlay belongs in the app's own code, however deep; what its body declares is drawn over the
+/// whole window. Vein does the rest: the order they were opened in, what a touch outside and the Escape key do,
+/// VoiceOver staying in the top one, the keyboard going back where it was, and the way out, which needs no `draw`.
+///
+///     let left = v.present("rename", ui.Layer { open: s.renaming }) { mut v, move at =>
+///         v.col("card", ui.Box { style: card }) { mut v =>
+///             v.follow(at.shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+///             v.follow(at.came, [ui.Stop { at: 0.0, scale: 0.9 }, ui.Stop { at: 1.0 }])
+///             v.button("done", "Done", .Renamed)
+///         }
+///     }
+///     if left is .Some(_) { v.answer(.Cancelled) }
+///
+/// Give the body's panel `blocks_input`, or a touch on it falls through to what closes the overlay.
+///
+/// Draw does not have to keep calling: an overlay whose key is no longer asked for, or whose `open` is false, goes
+/// with what it showed last, deaf to touches and keys and unknown to VoiceOver, for as long as its `shown` takes to
+/// reach 0. Views of the system's own, such as a web view, are not kept for the way out.
+namespace ui
+
+/// What an overlay hangs from. `Key` names a sibling of the call: the box declared with that key in the same
+/// container.
+pub enum Near { Window, Rect(ui.Rect), Key(str) }
+
+/// What cannot be reached while the overlay is up: nothing under it at all (a sheet, an alert, a cover), only by
+/// touch (a menu), or everything can (a toast).
+@derive(Copy, Eq)
+pub enum Holds { All, Touch, Nothing }
+
+/// How an overlay was asked to leave. Nothing is closed by this: the app that owns `open` says so next.
+/// `Outside` is a touch beside it, `Escape` the key, `Back` the system's way back where it can be told apart,
+/// `Reader` a screen reader: VoiceOver's two-finger scrub or its own Dismiss button, and `Pulled` a drag.
+@derive(Copy, Eq)
+pub enum Left { Outside, Escape, Back, Reader, Pulled }
+
+/// `kept` is left only by its own buttons: nothing outside it closes it. `motion` is how `shown` moves.
+pub struct Layer {
+    pub open: bool
+    pub near: ui.Near = ui.Near.Window
+    pub holds: ui.Holds = ui.Holds.All
+    pub kept: bool = false
+    pub motion: ui.motion.Token = ui.motion.SETTLE
+    /// Composed where it is declared and not over everything: what is declared after it stays on top, such as an app's
+    /// own notice or photo viewer over a sheet. Leaving, it is over everything.
+    pub here: bool = false
+    /// `shown` still moves for someone who asked for less motion. For a body that only fades with it then.
+    pub fades: bool = false
+}
+
+/// What the body is told: `shown` goes from 0, gone, to 1, there, and back; `came` goes there with it and stays, for
+/// what only happens on the way in. Follow them; do not read where they are. `from` is what it hangs from.
+@derive(Copy)
+pub struct Stands { pub shown: ui.Slide, pub came: ui.Slide, pub from: ui.Rect, pub window: ui.Rect }
+
+namespace ui.engine
+
+/// A number that goes to `to` when its layer does: see `View.leaves`.
+struct Out { of: ui.Id, to: f32 }
+
+struct LayerEntry {
+    id: ui.Id
+    /// Later opened lies on top.
+    order: u64 = 0u64
+    open: bool = false
+    /// The draw that declared it last.
+    wrote: u64 = 0u64
+    holds: ui.Holds = ui.Holds.All
+    kept: bool = false
+    motion: ui.motion.Token = ui.motion.SETTLE
+    anchor: ui.Id = ui.Id.none()
+    from: Option<ui.Rect> = .None
+    /// How many draws waited for the anchor to be laid out.
+    waited: u32 = 0u32
+    /// Who had the keyboard when it opened.
+    before: ui.Id = ui.Id.none()
+    /// Opened or closed since the last committed draw.
+    opened: bool = false
+    closed: bool = false
+    /// Out of sight and done with.
+    gone: bool = false
+    /// What it last drew, and the parts of a view that name nodes of it.
+    decl: ui.engine.Decl
+    fields: Vec<ui.engine.FieldBinding> = []
+    stops: Vec<ui.authority.GlyphStop> = []
+    /// The scroll views it has drawn, whose places are forgotten when it is gone.
+    held: Vec<ui.Id> = []
+    pans: Vec<ui.PanAt> = []
+    painted: Vec<ui.PaintedAt> = []
+    /// The draw that composed it where it was declared.
+    placed: u64 = 0
+    /// The group it was composed in, and how many stood before it there: what draws back behind it.
+    under: ui.Id = ui.Id.none()
+    stood_before: u64 = 0
+    here: bool = false
+    out: Vec<ui.engine.Out> = []
+    /// What the page under all of them follows.
+    behind: Option<ui.engine.FollowAt> = .None
+}
+
+/// Travels with the springs, to whichever view draws next.
+pub struct LayerBook {
+    entries: Vec<ui.engine.LayerEntry> = []
+    opened: u64 = 0u64
+    /// The entries this draw declared, as they were called.
+    written: Vec<u64> = []
+    /// The top one a touch outside, Escape or a screen reader may close: the node that hears them.
+    way_out: ui.Id = ui.Id.none()
+    remap: Vec<u32> = []
+    /// The entries, lowest first.
+    order: Vec<u64> = []
+    /// The layer whose body is being declared.
+    building: Option<u64> = .None
+}
+
+fn LayerBook.find(b: ui.engine.LayerBook, id: ui.Id) -> Option<u64> {
+    for i in 0..b.entries.len() { if b.entries[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The node of the Dismiss button of a layer.
+@budget(max_heap_allocs: 0)
+fn way_out_of(layer: ui.Id) -> ui.Id { layer.child("ui.way_out") }
+
+/// Appends what layer `i` declared as a root of its own, over all that was declared before. `leaving` strips what
+/// would answer: it is only there to be seen going.
+priv fn append_layer<Msg>(mut v: ui.View<Msg>, i: u64, leaving: bool, parent: u32) {
+    if v.springs.layers.entries[i].decl.len() == 0 { return }
+    let base = v.decl.len()
+    let keys = v.decl.keys.len()
+    let shares = v.decl.shares.len()
+    let canvases = v.decl.canvases.len()
+    // Where the layer's text goes: after what is there.
+    let moved = v.decl.bytes.len()
+    ui.engine.append_root(v.springs.layers.entries[i].decl, mut v.springs.layers.remap, mut v.decl, parent)
+    for k in 0..v.springs.layers.entries[i].painted.len() {
+        let at = v.springs.layers.entries[i].painted[k]
+        let plain = v.springs.layers.remap[at.plain.to_u64()]
+        v.painted_boxes.push(ui.PaintedAt { node: (at.node.to_u64() + base).to_u32(), rec: (at.rec.to_u64() + canvases).to_u32(), plain, what: at.what })
+    }
+    if leaving {
+        for k in base..v.decl.len() { v.decl.msg[k] = .None }
+        v.decl.keys.truncate(keys)
+        v.decl.shares.truncate(shares)
+        v.decl.inert.push(base.to_u32())
+        return
+    }
+    let stops = v.field_stops.len()
+    for k in 0..v.springs.layers.entries[i].fields.len() {
+        let f = v.springs.layers.entries[i].fields[k]
+        v.fields.push(ui.engine.FieldBinding { node: (f.node.to_u64() + base).to_u32(), first_stop: (f.first_stop.to_u64() + stops).to_u32(), value_at: (f.value_at.to_u64() + moved).to_u32(), wrong_at: (f.wrong_at.to_u64() + moved).to_u32(), ..f })
+    }
+    for s in v.springs.layers.entries[i].stops { v.field_stops.push(s) }
+    for k in 0..v.springs.layers.entries[i].pans.len() {
+        let p = v.springs.layers.entries[i].pans[k]
+        v.pans.push(ui.PanAt { node: (p.node.to_u64() + base).to_u32(), ..p })
+    }
+}
+
+/// Lays `f` on the first `count` nodes in the group at `node`.
+priv fn follow_before<Msg>(mut v: ui.View<Msg>, node: u64, count: u64, f: ui.engine.FollowAt) {
+    let end = v.decl.end[node].to_u64()
+    let at = node + 1
+    let seen: u64 = 0
+    while seen < count && at < v.decl.len() && (end <= node + 1 || at < end) {
+        v.follow_node_at(at.to_u32(), f)
+        seen += 1
+        let next = v.decl.end[at].to_u64()
+        if next <= at { break }
+        at = next
+    }
+}
+
+/// Whether layer `i` may be composed where it is declared: no overlay opened before it is still to come, which would
+/// then lie over it.
+fn in_place(book: ui.engine.LayerBook, i: u64, draw: u64) -> bool {
+    let mine = book.entries[i].order
+    for k in 0..book.entries.len() {
+        if k != i && book.entries[k].open && !(book.entries[k].holds is .Nothing) && book.entries[k].order < mine && book.entries[k].placed != draw { return false }
+    }
+    true
+}
+
+/// Composes layer `i` here, in the group that is open. What was declared before it in this group draws back behind it.
+priv fn place_layer<Msg>(mut v: ui.View<Msg>, i: u64) {
+    let parent = v.open[v.open.len() - 1]
+    let before: u64 = 0
+    let at = parent.to_u64() + 1
+    while at < v.decl.len() {
+        before += 1
+        let next = v.decl.end[at].to_u64()
+        if next <= at { break }
+        at = next
+    }
+    v.springs.layers.entries[i].under = v.decl.id[parent.to_u64()]
+    v.springs.layers.entries[i].stood_before = before
+    if v.springs.layers.entries[i].behind is .Some(f) { follow_before(mut v, parent.to_u64(), before, f) }
+    append_layer(mut v, i, false, parent)
+    v.springs.layers.entries[i].placed = v.springs.draw
+}
+
+/// The end of a draw: every layer it declared is put over the screen, and every one it did not goes on its way.
+fn compose_layers<Msg>(mut v: ui.View<Msg>) {
+    let n = v.springs.layers.entries.len()
+    if n == 0 { return }
+    let draw = v.springs.draw
+    // A probe asks who answers an input. It moves nothing and remembers nothing.
+    let probe = v.is_probe
+    let order = std.mem.replace(mut v.springs.layers.order, [])
+    order.clear()
+    for i in 0..n {
+        order.push(i)
+        let k = order.len() - 1
+        while k > 0 && v.springs.layers.entries[order[k - 1]].order > v.springs.layers.entries[order[k]].order {
+            let before = order[k - 1]
+            order[k - 1] = order[k]
+            order[k] = before
+            k -= 1
+        }
+    }
+    let way_out = ui.Id.none()
+    for i in order {
+        let id = v.springs.layers.entries[i].id
+        if v.springs.layers.entries[i].wrote == draw {
+            if v.springs.layers.entries[i].placed != draw { append_layer(mut v, i, false, ui.NO_NODE) }
+            if !(v.springs.layers.entries[i].holds is .Nothing) {
+                way_out = if v.springs.layers.entries[i].kept { ui.Id.none() } else { way_out_of(id) }
+            }
+            continue
+        }
+        if probe || v.springs.layers.entries[i].gone { continue }
+        if v.springs.layers.entries[i].open {
+            v.springs.layers.entries[i].open = false
+            v.springs.layers.entries[i].closed = true
+        }
+        let shown = v.springs.slide(id.child("shown"), 0.0)
+        v.springs.slides[shown].live = true
+        v.springs.aim_slide(shown, 0.0, v.springs.layers.entries[i].motion, v.now_ns)
+        let at = v.springs.slides[shown].read(v.now_ns)
+        let moving = v.springs.slides[shown].track.is_active(v.now_ns)
+        let going = moving
+        for k in 0..v.springs.layers.entries[i].out.len() {
+            let o = v.springs.layers.entries[i].out[k]
+            let s = v.springs.slide(o.of, o.to)
+            v.springs.slides[s].live = true
+            v.springs.aim_slide(s, o.to, v.springs.layers.entries[i].motion, v.now_ns)
+            if v.springs.slides[s].track.is_active(v.now_ns) { going = true; v.springs.slides[s].wake = true }
+        }
+        if !going && !(at.x > 0.001) {
+            v.springs.layers.entries[i].gone = true
+            continue
+        }
+        let _ = v.springs.slide(id.child("came"), 1.0)
+        // One more draw when it has gone, to take it away.
+        v.springs.slides[shown].wake = moving
+        append_layer(mut v, i, true, ui.NO_NODE)
+    }
+    for i in order {
+        if v.springs.layers.entries[i].gone || v.springs.layers.entries[i].decl.len() == 0 { continue }
+        if v.springs.layers.entries[i].placed != draw && v.springs.layers.entries[i].behind is .Some(f) {
+            // Where its number is now: the one noted is from the layer's last draw.
+            let k = v.springs.slide(f.of, f.x)
+            let now = ui.engine.FollowAt { x: v.springs.slides[k].read(v.now_ns).x, ..f }
+            // The same nodes as while it was open, so that nothing jumps as it goes.
+            let under = v.springs.layers.entries[i].under
+            let group: Option<u64> = .None
+            for n in 0..v.decl.len() { if v.decl.id[n] == under { group = .Some(n); break } }
+            if group is .Some(n) { follow_before(mut v, n, v.springs.layers.entries[i].stood_before, now) }
+            else { v.follow_root(now) }
+        }
+    }
+    v.springs.layers.order = move order
+    if !probe { v.springs.layers.way_out = way_out }
+}
+
+fn settle_focus(mut book: ui.engine.LayerBook, mut eph: ui.engine.Ephemera) {
+    let focus = eph.focus
+    let give = ui.Id.none()
+    let lowest: u64 = std.u64.MAX
+    for k in 0..book.entries.len() {
+        if book.entries[k].opened {
+            book.entries[k].opened = false
+            book.entries[k].before = focus
+        }
+        if !book.entries[k].closed { continue }
+        book.entries[k].closed = false
+        if !(focus.is_none() || book.entries[k].decl.id.any({ x => x == focus })) { continue }
+        // Of several closing at once, the one opened first knows where it all began.
+        if book.entries[k].order < lowest {
+            lowest = book.entries[k].order
+            give = book.entries[k].before
+        }
+    }
+    if !give.is_none() && give != focus { let _ = ui.focus_button(mut eph, give) }
+    // What a layer that is gone had scrolled is forgotten: opened again, it starts at its top.
+    for e in book.entries { if e.gone { for id in e.held { eph.forget_scroll(id) } } }
+    book.entries.retain { e => !e.gone }
+}
+
+/// Notes where what the layers hang from was laid out. True when one was waiting for it.
+fn look_anchors<Msg>(mut w: ui.Scene<Msg>) -> bool {
+    let again = false
+    for k in 0..w.slab.v.springs.layers.entries.len() {
+        let anchor = w.slab.v.springs.layers.entries[k].anchor
+        if anchor.is_none() { continue }
+        let .Some(node) = w.slab.v.decl.find(anchor) else { continue }
+        let i = node.to_u64()
+        if i >= w.slab.laid.target.len() || i >= w.slab.shown.presented.len() { continue }
+        // Where it is seen: scrolled, zoomed or turned. What cannot be seen at all is where it was laid out.
+        let seen = w.slab.shown.seen(i)
+        let r = if seen.w > 0.0 && seen.h > 0.0 { seen } else { w.slab.laid.target[i] }
+        let known = w.slab.v.springs.layers.entries[k].from
+        if known is .Some(was) && was.x == r.x && was.y == r.y && was.w == r.w && was.h == r.h { continue }
+        w.slab.v.springs.layers.entries[k].from = .Some(r)
+        if known is .None && w.slab.v.springs.layers.entries[k].open { again = true }
+    }
+    again
+}
+
+namespace ui
+
+/// After a draw that counts: who had the keyboard before a new layer is noted, and given back when it closes.
+fn Scene.layers_committed<Msg>(mut w: ui.Scene<Msg>) {
+    if w.slab.v.springs.layers.entries.len() > 0 { ui.engine.settle_focus(mut w.slab.v.springs.layers, mut w.eph) }
+    else if w.draft.springs.layers.entries.len() > 0 { ui.engine.settle_focus(mut w.draft.springs.layers, mut w.eph) }
+    w.keep_a_place()
+}
+
+/// Whether `id` is the node through which the top layer is left, so Escape and a screen reader's press go to it.
+pub fn Scene.layer_way_out<Msg>(w: ui.Scene<Msg>) -> ui.Id {
+    if w.slab.v.springs.layers.entries.len() > 0 { w.slab.v.springs.layers.way_out }
+    else { w.draft.springs.layers.way_out }
+}
+
+/// Puts `body` over the whole window while `l.open`, on top of the layers opened before it. The key is the
+/// overlay's own, as a box's is. Returns how the user asked to leave it, in the draw that handles that: send what
+/// your component sends for it, or close what it keeps itself. See the top of this file.
+@inline
+pub fn View.present<Msg>(mut v: ui.View<Msg>, key: str, l: ui.Layer, body: |mut ui.View<Msg>, move ui.Stands| -> ()) -> Option<ui.Left> {
+    let .Some(open) = v.open_layer(key, l) else { return .None }
+    let stands = open.stands
+    body(mut v, move stands)
+    v.close_layer(move open)
+}
+
+/// A layer that is being declared: between `View.open_layer` and `View.close_layer`.
+pub struct Presented {
+    pub stands: ui.Stands
+    root: ui.Group
+    aside: ui.LayerAside
+    entry: u64
+    outer: Option<u64>
+    /// How the user asked to leave it, in the draw that handles that: `View.close_layer` gives it too.
+    pub left: Option<ui.Left>
+}
+
+/// `View.present` in two halves, for a component whose body is too large for one closure: what is declared from here
+/// to `View.close_layer` is the overlay's. `.None` while it is not open, and then nothing is to be declared.
+pub fn View.open_layer<Msg>(mut v: ui.View<Msg>, key: str, l: ui.Layer) -> Option<ui.Presented> {
+    let id = v.scope_id().child(key)
+    let found = v.springs.layers.find(id)
+    if !l.open {
+        if found is .Some(i) { v.springs.layers.entries[i].motion = l.motion }
+        return .None
+    }
+    // A memo would skip the call, and that closes it.
+    ui.hold_memo(mut v)
+    let i = match found {
+        .Some(i) => i
+        .None => {
+            v.springs.layers.entries.push(ui.engine.LayerEntry { id, decl: ui.engine.Decl.new(32u64) })
+            v.springs.layers.entries.len() - 1
+        }
+    }
+    let probe = v.is_probe
+    if !probe && !v.springs.layers.entries[i].open {
+        v.springs.layers.entries[i].open = true
+        v.springs.layers.entries[i].opened = true
+        v.springs.layers.entries[i].closed = false
+        v.springs.layers.entries[i].gone = false
+        v.springs.layers.entries[i].waited = 0u32
+        v.springs.layers.opened += 1
+        v.springs.layers.entries[i].order = v.springs.layers.opened
+    }
+    v.springs.layers.entries[i].holds = l.holds
+    v.springs.layers.entries[i].here = l.here
+    v.springs.layers.entries[i].kept = l.kept
+    v.springs.layers.entries[i].motion = l.motion
+    // The body may place itself by the window, so a new one is a new draw.
+    v.reads_viewport = true
+    let window = ui.Rect.new(0.0, 0.0, v.vw, v.vh)
+    let from = match l.near {
+        .Window => window
+        .Rect(r) => r
+        .Key(name) => {
+            v.springs.layers.entries[i].anchor = v.scope_id().child(name)
+            match v.springs.layers.entries[i].from {
+                .Some(r) => r
+                .None => {
+                    // The first draw with it: what it hangs from has no place yet.
+                    if v.springs.layers.entries[i].waited < 2u32 {
+                        v.springs.layers.entries[i].waited += 1u32
+                        v.keep_drawing()
+                        // Asked for and still to be drawn, not gone.
+                        v.springs.layers.entries[i].decl.clear()
+                        v.springs.layers.entries[i].wrote = v.springs.draw
+                        return .None
+                    }
+                    window
+                }
+            }
+        }
+    }
+    let shown = layer_number(mut v, id.child("shown"), l.motion, l.fades)
+    let came = layer_number(mut v, id.child("came"), l.motion, l.fades)
+    let stands = ui.Stands { shown, came, from, window }
+    v.springs.layers.entries[i].out.clear()
+    v.springs.layers.entries[i].behind = .None
+    let outer = v.springs.layers.building
+    v.springs.layers.building = .Some(i)
+    let decl = std.mem.replace(mut v.springs.layers.entries[i].decl, ui.engine.decl_empty())
+    let aside = v.layer_begin(move decl)
+    let st = v.style(ui.Style { overlay: true, blocks_input: l.holds is .All, pad: ui.Insets.zero(), transition: .Snap })
+    let root = v.open_under(id, ui.Box { w: .Fill, h: .Fill, style: st })
+    let left = if !l.kept && !(l.holds is .Nothing) { way_out_node(mut v, ui.engine.way_out_of(id)) } else { Option<ui.Left>.None }
+    .Some(ui.Presented { stands, root, aside, entry: i, outer, left })
+}
+
+/// Ends what `View.open_layer` began, and returns how the user asked to leave it, as `View.present` does.
+pub fn View.close_layer<Msg>(mut v: ui.View<Msg>, move open: ui.Presented) -> Option<ui.Left> {
+    let ui.Presented { stands: _, root, aside, entry, outer, left } = move open
+    v.end(move root)
+    v.layer_end(move aside, entry)
+    v.springs.layers.building = outer
+    // One declared inside another overlay is over everything: in that one's panel it would be cut off.
+    if v.springs.layers.entries[entry].here && v.open.len() > 0 {
+        if outer is .None && ui.engine.in_place(v.springs.layers, entry, v.springs.draw) { ui.engine.place_layer(mut v, entry) }
+        else { v.springs.layers.entries[entry].under = ui.Id.none() }
+    }
+    left
+}
+
+/// Ends the layer's way out `above` points down, for a panel that stands under that: the reader's Dismiss, which is
+/// also what a tap outside lands on, is then over what is seen around the panel. Call in what `open_layer` opened.
+pub fn View.way_out_above<Msg>(mut v: ui.View<Msg>, above: f32) {
+    let .Some(i) = v.springs.layers.building else { return }
+    let id = ui.engine.way_out_of(v.springs.layers.entries[i].id)
+    for k in 0..v.decl.id.len() {
+        if v.decl.id[k] == id { v.decl.h[k] = .Fixed(ui.nonneg_f32(above)); return }
+    }
+}
+
+/// In the body of a layer: when the layer goes, `of` goes to `to` with it, on the layer's `motion`, and the layer is
+/// seen until it is there. For a number of the body's own, such as how far up a sheet is.
+pub fn View.leaves<Msg>(mut v: ui.View<Msg>, of: ui.Slide, to: f32) {
+    if v.springs.layers.building is .Some(i) { v.springs.layers.entries[i].out.push(ui.engine.Out { of: of.id, to }) }
+}
+
+/// In the body of a layer: the page under all layers goes with `of` as `View.follow` says, for as long as the layer
+/// is seen: it draws back behind a sheet, say. A `radius` in the stops rounds off what fills the window of it, and
+/// cuts what is in it to that while the radius is above 0.
+pub fn View.page_follows<Msg>(mut v: ui.View<Msg>, of: ui.Slide, stops: [ui.Stop], ax: f32 = 0.5, ay: f32 = 0.5) {
+    if !v.takes_stops("View.page_follows", stops.len()) { return }
+    let three = [stops[0]; 3]
+    for k in 0..stops.len() { three[k] = stops[k] }
+    if v.springs.layers.building is .Some(i) { v.springs.layers.entries[i].behind = .Some(ui.engine.FollowAt { node: 0u32, of: of.id, x: of.x, stops: three, count: stops.len(), ax, ay, page: true }) }
+}
+
+/// A number on its way to 1 that is 0 when new. What is open in the very first draw did not open: it is there, as a
+/// welcome screen is when the app starts.
+priv fn layer_number<Msg>(mut v: ui.View<Msg>, id: ui.Id, motion: ui.motion.Token, fades: bool) -> ui.Slide {
+    let i = v.springs.slide(id, if v.springs.draw <= 1 { 1.0 } else { 0.0 })
+    v.springs.slides[i].live = true
+    v.springs.slides[i].fades = fades
+    if !v.springs.slides[i].held { v.springs.aim_slide(i, 1.0, motion, v.now_ns) }
+    v.springs.slides[i].read(v.now_ns)
+}
+
+/// The button the size of the window under the overlay's own content: a touch outside lands on it, and a screen
+/// reader finds it as Dismiss. It sends nothing; the engine brings what happened to it here.
+priv fn way_out_node<Msg>(mut v: ui.View<Msg>, id: ui.Id) -> Option<ui.Left> {
+    // Words of no size: they are for a screen reader, and nothing that looks at the screen is to find them.
+    let unseen = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), transition: .Snap })
+    v.way_out(.Dismiss)
+    mark_tab(mut v, ui.engine.CLICKED_ONLY)
+    v.button_under(id, v.say("Dismiss"), unseen)
+    let .Some(ev) = ui.engine.take_input_event(mut v) else { return .None }
+    v.input_reply = ui.engine.INPUT_REPLY_TAKE
+    match ev.kind {
+        .Up { button: _ } => .Some(ui.Left.Outside)
+        .Activate => .Some(ui.Left.Reader)
+        .Key { key, repeat: _ } => .Some(if key is .Escape { ui.Left.Escape } else { ui.Left.Outside })
+        _ => .None
+    }
+}

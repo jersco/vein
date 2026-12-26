@@ -1,0 +1,132 @@
+/// A switch, or a box that is ticked, with nothing of Vein's look on it: what `vein.toggle` and `vein.check` are made of.
+namespace vein.bare
+
+/// What a screen reader takes a toggle for.
+@derive(Copy, Eq)
+pub enum Says {
+    /// A switch, on or off.
+    Switch
+    /// Something that is ticked or not.
+    Tick
+    /// The head of what opens under it: it is said as expanded or collapsed, `s.open` is so, and `s.at` goes along with
+    /// `vein.unfold`.
+    Opens
+}
+
+/// How a toggle moves and reads. `travel` is how far the thumb goes, in points: the track's width, less the thumb's,
+/// less the air round it. With `drawn` `draw` runs while the thumb moves and `s.value` says where it is, for what you
+/// paint yourself; without, the thumb follows a live number and `draw` does not run. The rest is as a `PressSpec`'s.
+pub struct ToggleSpec { pub travel: f32 = 20.0, pub says: Says = .Switch, pub drawn: bool = false, pub give: f32 = 0.0, pub dim: f32 = 1.0, pub lit: Option<ui.Color> = .None }
+
+/// On or off, drawn by you: a press anywhere in the box, the space and enter keys, what a screen reader says, and for
+/// a thumb you mark, a finger that drags it. `send` gets what it is to be; your app keeps `on`. `b` is the box, as a
+/// `press`'s: `b.style` is the ground that is pressed.
+///
+/// In your block `s.swipe(mut v)` says which box a finger may drag sideways, and `s.thumb(mut v)` which one moves.
+///
+/// ```blood
+/// vein.bare.toggle(mut v, e, "wifi", "Wi-Fi", ui.Box {}, s.wifi, { on => .Wifi(on) }) { mut v, move s =>
+///     v.col("track", ui.Box { w: .Fixed(52.0), h: .Fixed(32.0), pad: ui.Insets.all(2.0) }) { mut v =>
+///         s.swipe(mut v)
+///         v.col("thumb", ui.Box.fixed(28.0, 28.0)) { mut v =>
+///             s.thumb(mut v)
+///             vein.text(mut v, e, "knob", if s.on { "I" } else { "O" }, .Headline, .Primary)
+///         }
+///     }
+/// }
+/// ```
+@inline
+pub fn toggle<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, b: ui.Box, on: bool, send: |bool| -> Msg, spec: ToggleSpec = ToggleSpec {}, body: |mut ui.View<Msg>, move State| -> ()) {
+    let fade = v.style(ui.Style { opacity: if e.is_disabled() { spec.dim } else { 1.0 }, pad: ui.Insets.zero() })
+    v.stack(key, ui.Box { w: b.w, h: b.h, style: fade }) { mut v =>
+        let s = toggling(mut v, e, words, b.style, on, spec, { x => send(x) })
+        let down = s.press
+        v.col("in", ui.Box { style: ui.StyleId.none(), ..b }) { mut v =>
+            v.read_once()
+            body(mut v, s)
+        }
+        if spec.give > 0.0 { v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 1.0 - spec.give }]) }
+    }
+}
+
+/// Keeps the message of a drag, declares what is pressed, and says how it all is.
+priv fn toggling<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, ground: ui.StyleId, on: bool, spec: ToggleSpec, send: |bool| -> Msg) -> State {
+    let id = v.scope_id().child("action")
+    let off = e.is_disabled()
+    let target: f32 = if on { 1.0 } else { 0.0 }
+    // A head turns its arrow with what opens under it, and a thumb travels as a finger would take it.
+    let way = if spec.says == .Opens { e.theme.motion.reflow } else { e.theme.motion.travel }
+    let at = if spec.drawn { v.slide("at", target) } else { v.live("at", target, way) }
+    if spec.drawn && !at.held { v.slide_to(at, target, way) }
+    let held = !off && (e.held == id || at.held)
+    let down = v.live("touch.${id.bits}", if held { 1.0 } else { 0.0 }, e.theme.motion.touch)
+    // A press and a drag send the same.
+    let msg = v.hold_msg(send(!on))
+    stop_box(mut v, e, "action", words, ground, send(!on))
+    light(mut v, spec.lit, down, off)
+    if e.in_chosen_row() { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
+    match spec.says {
+        .Switch => v.describe_switch(on)
+        .Tick => v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        .Opens => v.describe_open(on)
+    }
+    State { on, open: on && spec.says == .Opens, pressed: held, lifted: at.held, focused: e.key_focus == id, disabled: off, busy: e.busy, value: at.x, pos: ui.clamp01(at.x), at, press: down, lift: down, id, msg, travel: spec.travel, spring: e.theme.motion.slide, drawn: spec.drawn }
+}
+
+/// The box this is called in is dragged sideways by a finger: the thumb goes with it, is felt as it passes the middle,
+/// and where it is let go is sent. Right to left it goes the other way round.
+///
+/// ```blood
+/// s.swipe(mut v)
+/// ```
+pub fn State.swipe<Msg>(s: State, mut v: ui.View<Msg>) {
+    if s.disabled || s.travel <= 0.0 { return }
+    let way: f32 = if v.rtl() { -1.0 } else { 1.0 }
+    if s.drawn { swipe_drawn(mut v, s, way); return }
+    match v.drag(s.at, .Sideways, way * s.travel, [0.0, 1.0], s.spring, 0.1, 0.06) {
+        .Some(.Crossed { .. }) => v.feel(.Tick)
+        .Some(.LetGo { rest }) => if (rest > 0.5) != s.on { v.answer_held(s.msg) }
+        .Some(.Began) | .None => {}
+    }
+}
+
+/// The same where `draw` runs for every move of the finger.
+priv fn swipe_drawn<Msg>(mut v: ui.View<Msg>, s: State, way: f32) {
+    let .Some(ev) = v.pan(.Sideways) else { return }
+    let speed = way * ev.vx / s.travel
+    let x = std.num.max<f32>(-0.06, std.num.min<f32>(s.at.x + way * ev.mx / s.travel, 1.06))
+    if (x > 0.5) != (s.at.x > 0.5) { v.feel(.Tick) }
+    v.slide_hold(s.at, x, speed)
+    if ev.kind is .End | .Cancel {
+        let to = if ev.kind is .Cancel { s.on } else { x + speed * 0.06 > 0.5 }
+        v.slide_to(s.at, if to { 1.0 } else { 0.0 }, s.spring)
+        if to != s.on { v.answer_held(s.msg) }
+    }
+}
+
+/// The box this is called in is the thumb: declared where it stands while off or at the least, it goes along as it is
+/// turned on or the value grows, and follows the finger. Right to left it goes the other way.
+///
+/// ```blood
+/// s.thumb(mut v)
+/// ```
+pub fn State.thumb<Msg>(s: State, mut v: ui.View<Msg>) {
+    let x = if v.rtl() { 0.0 - s.travel } else { s.travel }
+    if s.drawn { v.shift(x * (s.pos + s.past.x), 0.0); return }
+    v.follow(s.at, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x }])
+    if s.grip.id == ui.Id.none() { return }
+    for of in [s.grip, s.past] { v.follow(of, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x }]) }
+}
+
+/// The box this is called in is what is filled up to the thumb: declared at the start, half as wide as the thumb, it
+/// grows as far as the thumb goes.
+///
+/// ```blood
+/// v.col("fill", ui.Box { w: .Fixed(14.0), h: .Fixed(4.0) }) { mut v => s.fill(mut v) }
+/// ```
+pub fn State.fill<Msg>(s: State, mut v: ui.View<Msg>) {
+    let ax: f32 = if v.rtl() { 1.0 } else { 0.0 }
+    v.follow(s.at, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, wider: s.travel }], ax)
+    if s.grip.id == ui.Id.none() { return }
+    for of in [s.grip, s.past] { v.follow(of, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, wider: s.travel }], ax) }
+}

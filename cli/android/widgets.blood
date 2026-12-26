@@ -1,0 +1,179 @@
+/// Home screen widgets on Android, from the same "widgets" in app.json and the same Blood code as the iPhone's. A
+/// launcher shows only `RemoteViews`, so vein writes the layouts they are made of; pkg/widget/android fills them in.
+/// The Blood code is a library of its own, libveinwidget.so, which drawing a widget loads instead of the app's.
+namespace tool
+
+/// A kind of widget that Android can offer: it has a size for the Home Screen. Android has no lock screen widgets.
+struct HomeWidget { kind: str, name: str, about: str, sizes: Vec<str>, full: bool }
+
+fn home_widgets(a: App) -> Vec<HomeWidget> {
+    let out: Vec<HomeWidget> = []
+    for w in a.config.at("widgets").fields() {
+        let asked: Vec<str> = if w.value.has("sizes") { w.value.words("sizes") } else { ["small", "medium"] }
+        let sizes: Vec<str> = [s.clone() for s in asked if s == "small" || s == "medium" || s == "large"]
+        if sizes.len() > 0 { out.push(HomeWidget { kind: w.key.clone(), name: w.value.word("name", w.key), about: w.value.word("about", ""), sizes, full: w.value.flag("full_bleed") }) }
+    }
+    out
+}
+
+/// A kind that has `"control"` among its sizes: a button, or with `"switch": true` a switch, in Control Center and in
+/// Quick Settings. Its place in the list names its class and strings.
+struct HomeControl { kind: str, name: str, about: str, switch: bool }
+
+fn home_controls(a: App) -> Vec<HomeControl> {
+    let out: Vec<HomeControl> = []
+    for w in a.config.at("widgets").fields() {
+        if has(w.value.words("sizes"), "control") { out.push(HomeControl { kind: w.key.clone(), name: w.value.word("name", w.key), about: w.value.word("about", ""), switch: w.value.flag("switch") }) }
+    }
+    out
+}
+
+/// A text in a string resource, where quotes and a leading @ or ? mean something of their own.
+fn resource_text(s: str) -> str {
+    let t = s.replace("\\", "\\\\").replace("'", "\\'").replace("\"", "\\\"").replace("\n", "\\n")
+    attr(if t.starts_with("@") || t.starts_with("?") { "\\$t" } else { t })
+}
+
+const ANDROID_NS: str = "xmlns:android=\"http://schemas.android.com/apk/res/android\""
+
+fn layout(res: str, name: str, body: str) needs { Mac } fails { Stop } { write("$res/layout/$name.xml", body)? }
+
+fn size_of(x: str) -> str { if x == "w" { "wrap_content" } else if x == "m" { "match_parent" } else { "0dp" } }
+
+/// How a piece takes room, by one letter each way: `w` as large as what is in it, `m` as its parent, `g` what is left.
+fn room(w: str, h: str) -> str {
+    "android:layout_width=\"${size_of(w)}\" android:layout_height=\"${size_of(h)}\"${if w == "g" || h == "g" { " android:layout_weight=\"1\"" } else { "" }}"
+}
+
+fn one_view(tag: str, size: str, more: str) -> str { "<$tag $ANDROID_NS android:id=\"@+id/blood_node\" $size $more/>" }
+
+fn ground(id: str, seen: str) -> str {
+    "<ImageView android:id=\"@+id/$id\" android:layout_width=\"match_parent\" android:layout_height=\"match_parent\" android:scaleType=\"fitXY\" android:visibility=\"@integer/$seen\" android:importantForAccessibility=\"no\"/>"
+}
+
+fn widget_layouts(res: str) needs { Mac } fails { Stop } {
+    for w in ["w", "m", "g"] {
+        for h in ["w", "m", "g"] {
+            // The inside follows the box, so that alignment has something to move in.
+            let inside = "android:layout_width=\"${if w == "w" { "wrap_content" } else { "match_parent" }}\" android:layout_height=\"${if h == "w" { "wrap_content" } else { "match_parent" }}\""
+            let behind = "<ImageView android:id=\"@+id/blood_bg\" android:layout_width=\"match_parent\" android:layout_height=\"match_parent\" android:scaleType=\"fitXY\" android:visibility=\"gone\" android:importantForAccessibility=\"no\"/>"
+            for (kind, inner) in [("col", "LinearLayout android:orientation=\"vertical\""), ("row", "LinearLayout android:orientation=\"horizontal\""), ("layers", "FrameLayout")] {
+                layout(res, "blood_box_${kind}_$w$h", "<FrameLayout $ANDROID_NS android:id=\"@+id/blood_box\" ${room(w, h)}>$behind<$inner android:id=\"@+id/blood_node\" $inside/></FrameLayout>")?
+            }
+        }
+    }
+    let ww = room("w", "w")
+    layout(res, "blood_holder", one_view("LinearLayout", room("m", "m"), "android:orientation=\"vertical\""))?
+    layout(res, "blood_text", one_view("TextView", ww, "android:ellipsize=\"end\" android:includeFontPadding=\"false\""))?
+    layout(res, "blood_clock", one_view("Chronometer", ww, "android:includeFontPadding=\"false\""))?
+    layout(res, "blood_pic", one_view("ImageView", ww, "android:adjustViewBounds=\"true\""))?
+    layout(res, "blood_bar", one_view("ImageView", room("m", "w"), "android:scaleType=\"fitXY\""))?
+    layout(res, "blood_bar_row", one_view("ImageView", room("g", "w"), "android:scaleType=\"fitXY\""))?
+    layout(res, "blood_chart", one_view("ImageView", room("m", "g"), "android:scaleType=\"fitXY\""))?
+    layout(res, "blood_chart_row", one_view("ImageView", room("g", "m"), "android:scaleType=\"fitXY\""))?
+    layout(res, "blood_gap", one_view("FrameLayout", ww, ""))?
+    layout(res, "blood_line_h", one_view("FrameLayout", "android:layout_width=\"match_parent\" android:layout_height=\"1dp\"", ""))?
+    layout(res, "blood_line_v", one_view("FrameLayout", "android:layout_width=\"1dp\" android:layout_height=\"match_parent\"", ""))?
+    layout(res, "blood_space_col", one_view("FrameLayout", room("w", "g"), ""))?
+    layout(res, "blood_space_row", one_view("FrameLayout", room("g", "w"), ""))?
+    for (name, size) in [("blood_ring", ww.clone()), ("blood_ring_col", room("m", "g")), ("blood_ring_row", room("g", "m"))] {
+        layout(res, name, "<FrameLayout $ANDROID_NS $size><ImageView android:id=\"@+id/blood_bg\" android:layout_width=\"match_parent\" android:layout_height=\"match_parent\" android:scaleType=\"fitCenter\"${if name == "blood_ring" { " android:adjustViewBounds=\"true\"" } else { "" }}/><LinearLayout android:id=\"@+id/blood_node\" android:orientation=\"vertical\" android:gravity=\"center\" android:layout_gravity=\"center\" android:layout_width=\"wrap_content\" android:layout_height=\"wrap_content\"/></FrameLayout>")?
+    }
+    // Two grounds, of which the night resources show the other one: a launcher cannot be told a gradient.
+    layout(res, "blood_root", "<FrameLayout $ANDROID_NS android:id=\"@android:id/background\" android:layout_width=\"match_parent\" android:layout_height=\"match_parent\" android:background=\"@drawable/blood_widget_ground\" android:clipToOutline=\"true\">${ground("blood_bg_light", "blood_if_light")}${ground("blood_bg_dark", "blood_if_dark")}<LinearLayout android:id=\"@+id/blood_content\" android:orientation=\"vertical\" android:gravity=\"center_vertical\" android:layout_width=\"match_parent\" android:layout_height=\"match_parent\"/></FrameLayout>")?
+    for r in [0u64, 4, 8, 12, 16, 20, 24] {
+        write("$res/drawable/blood_round_$r.xml", "<shape $ANDROID_NS><solid android:color=\"#FFFFFFFF\"/><corners android:radius=\"${r}dp\"/></shape>")?
+    }
+    write("$res/drawable/blood_widget_ground.xml", "<shape $ANDROID_NS><solid android:color=\"@color/blood_widget_ground\"/><corners android:radius=\"24dp\"/></shape>")?
+    for (folder, ground, light, dark) in [("values", "#FFFFFFFF", "0", "2"), ("values-night", "#FF1C1C1E", "2", "0")] {
+        write("$res/$folder/blood_widget_ground.xml", "<resources><color name=\"blood_widget_ground\">$ground</color><integer name=\"blood_if_light\">$light</integer><integer name=\"blood_if_dark\">$dark</integer></resources>")?
+    }
+}
+
+fn cell_dp(cells: i64) -> i64 { if cells == 2 { 110 } else { 250 } }
+
+/// What the widgets put in the app's resources.
+fn widget_resources(res: str, widgets: Vec<HomeWidget>) needs { Mac } fails { Stop } {
+    widget_layouts(res)?
+    let words = ""
+    for i in 0..widgets.len() {
+        let w = widgets[i]
+        words.push("<string name=\"blood_widget_$i\">${resource_text(w.name)}</string><string name=\"blood_widget_${i}_about\">${resource_text(w.about)}</string>")
+        // In launcher cells: small is 2 by 2, medium 4 by 2, large 4 by 4.
+        let (small, medium, large) = (has(w.sizes, "small"), has(w.sizes, "medium"), has(w.sizes, "large"))
+        let cw: i64 = if small { 2 } else { 4 }
+        let ch: i64 = if small || medium { 2 } else { 4 }
+        let wider = small && (medium || large)
+        let taller = large && (small || medium)
+        let resize = if wider && taller { "horizontal|vertical" } else if wider { "horizontal" } else if taller { "vertical" } else { "none" }
+        write("$res/xml/blood_widget_$i.xml", "<appwidget-provider $ANDROID_NS android:minWidth=\"${cell_dp(cw)}dp\" android:minHeight=\"${cell_dp(ch)}dp\" android:targetCellWidth=\"$cw\" android:targetCellHeight=\"$ch\" android:resizeMode=\"$resize\" android:updatePeriodMillis=\"0\" android:initialLayout=\"@layout/blood_root\" android:description=\"@string/blood_widget_${i}_about\" android:widgetCategory=\"home_screen\"/>")?
+    }
+    write("$res/values/blood_widget_names.xml", "<resources>$words</resources>")?
+}
+
+/// The names of the tiles, and the icon the list of tiles shows before a tile was ever drawn.
+fn control_resources(res: str, controls: Vec<HomeControl>) needs { Mac } fails { Stop } {
+    if controls.len() == 0 { return }
+    let words = ""
+    for i in 0..controls.len() { words.push("<string name=\"blood_control_$i\">${resource_text(controls[i].name)}</string>") }
+    write("$res/values/blood_control_names.xml", "<resources>$words</resources>")?
+    write("$res/drawable/blood_tile.xml", "<vector $ANDROID_NS android:width=\"24dp\" android:height=\"24dp\" android:viewportWidth=\"24\" android:viewportHeight=\"24\"><path android:fillColor=\"#FFFFFFFF\" android:pathData=\"M12,2a10,10 0,1 0,0 20a10,10 0,1 0,0 -20zM12,7a5,5 0,1 1,0 10a5,5 0,1 1,0 -10z\"/></vector>")?
+}
+
+/// The Quick Settings tiles the manifest names, one for each control. A switch says that it is one.
+fn control_services(controls: Vec<HomeControl>) -> str {
+    let out = ""
+    for i in 0..controls.len() {
+        let kind = if controls[i].switch { "<meta-data android:name=\"android.service.quicksettings.TOGGLEABLE_TILE\" android:value=\"true\"/>" } else { "" }
+        out.push("<service android:name=\"blood.widget.Tile$i\" android:exported=\"true\" android:label=\"@string/blood_control_$i\" android:icon=\"@drawable/blood_tile\" android:permission=\"android.permission.BIND_QUICK_SETTINGS_TILE\"><intent-filter><action android:name=\"android.service.quicksettings.action.QS_TILE\"/></intent-filter>$kind</service>")
+    }
+    out
+}
+
+/// The receivers the manifest names, one for each kind.
+fn widget_receivers(widgets: Vec<HomeWidget>) -> str {
+    let out = ""
+    for i in 0..widgets.len() {
+        out.push("<receiver android:name=\"blood.widget.Widget$i\" android:exported=\"false\" android:label=\"@string/blood_widget_$i\"><intent-filter><action android:name=\"android.appwidget.action.APPWIDGET_UPDATE\"/></intent-filter><meta-data android:name=\"android.appwidget.provider\" android:resource=\"@xml/blood_widget_$i\"/></receiver>")
+    }
+    out
+}
+
+fn kotlin_text(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$")}\"" }
+
+/// The classes those receivers are, as Kotlin beside the framework's.
+fn Project.widget_kotlin(p: Project, a: App, widgets: Vec<HomeWidget>, controls: Vec<HomeControl>) -> Vec<str> needs { Mac } fails { Stop } {
+    let out = "// Written by vein from \"widgets\" in app.json.\npackage blood.widget\n\n"
+    for i in 0..widgets.len() {
+        let w = widgets[i]
+        let sizes = std.text.join(w.sizes.map { s => kotlin_text(s) }, ", ")
+        out.push("class Widget$i : BloodWidget(${kotlin_text(w.kind)}, listOf($sizes), ${kotlin_text(w.name)}, ${w.full})\n")
+    }
+    for i in 0..controls.len() { out.push("class Tile$i : BloodTile(${kotlin_text(controls[i].kind)}, ${kotlin_text(controls[i].name)})\n") }
+    let file = p.path("$MADE/${a.name}/Widgets.kt")
+    write(file, out)?
+    let all = kotlin_in(p, "${p.pkg}/widget/android")
+    all.push(file)
+    all
+}
+
+/// The widgets' Blood code and the way into it from Kotlin, linked into one library.
+fn Project.widget_library(p: Project, a: App, k: Kit, out: str) needs { Mac } fails { Stop } {
+    if p.pack("${a.name}.widget") is .None { fail Stop { words: "${a.path("app.json")} names widgets, but there is no package ${a.name}.widget in ${a.path("widget")}." } }
+    let link = p.work("android/cc-widget")
+    // What Blood writes to say which names a library shows would hide the ones Java looks for.
+    script(link, """
+        c='${k.clang}/clang'
+        link=; for a in "$$@"; do [ "$$a" = -shared ] && link=1; done
+        [ $$link ] || exec "$$c" "$$@"
+        for a in "$$@"; do case $$a in *.rsp.ver) f=$${a#*=}
+          sed 's/  global:/  global: Java_blood_widget_*;/' "$$f" >"$$f.new" && mv "$$f.new" "$$f" ;; esac; done
+        exec "$$c" "$$@" -fPIC '${p.path("${p.pkg}/widget/android/jni.c")}' -Wl,-z,max-page-size=16384
+
+        """)?
+    let env = p.env(false)
+    env.push(("BLOOD_CC", link))
+    let args: Vec<str> = [p.blood(), "build", "${a.name}.widget.bridge", "--emit", "cdylib", "--target", "android-arm64", "-o", out.clone()]
+    let r = run_blood(command(own_store(args), p.root, env))
+    if !r.ok { fail Stop { words: p.short(r.words()) } }
+}

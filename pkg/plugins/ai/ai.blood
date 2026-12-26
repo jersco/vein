@@ -1,0 +1,87 @@
+/// The language model that is part of the phone: Apple's on-device model on an iPhone or Mac with Apple Intelligence,
+/// and Gemini Nano through Google's ML Kit on the Android phones that have it. The web and other phones answer that they
+/// have none. On Android, Google's terms bind the app's owner and ML Kit sends Google metrics: see `here`.
+namespace ai
+
+@derive(native.Events)
+pub enum Event {
+    /// Whether this phone has a model to ask: `.NotYet` while the phone is still getting it (ask again later),
+    /// `.TurnedOff` where the person has turned Apple Intelligence off.
+    Here(native.Here)
+    /// The answer so far, again and longer each time.
+    Writing(str)
+    /// The whole answer.
+    Done(str)
+    /// The struct `fill` asked for, packed: read it with `ai.read`.
+    Filled(Vec<u8>)
+    /// The model will not answer this. The words say why, for the person.
+    Refused(str)
+    /// The question and its answer do not fit in what the model can hold. Ask with less.
+    TooLong
+    /// Asked too often, mostly by an app that is not on screen. Ask again later.
+    RateLimited
+    /// The words are for the person. What Apple or Google said instead is in the log, `vein logs`.
+    Failed(native.Error)
+}
+
+@derive(native.Calls)
+pub enum Call {
+    Here
+    @native.Calls(stays: true)
+    Write { prompt: str, instructions: str, longest: i64 }
+    @native.Calls(stays: true)
+    Fill { prompt: str, instructions: str, shape: str }
+}
+
+/// A struct the model can fill in: `@derive(native.Data, ai.Answer)`. Its fields may be numbers, flags, text, lists,
+/// options, structs that derive the same, and enums without fields. The doc comment of a field tells the model what
+/// to put there.
+@deriver(native.derive_shape)
+pub trait Answer {
+    /// What the struct looks like, for the model.
+    fn shape(probe: Option<Self>) -> str
+}
+
+/// Asks whether there is a model here, answered with `Here`. An Android phone that has not fetched its model yet starts
+/// fetching it.
+///
+/// On Android this is Google's ML Kit. Its terms (https://developers.google.com/ml-kit/genai-terms) bind the app's owner:
+/// not for an app that people under 18 are likely to use, nor for medical advice. What is written and answered is
+/// processed on the phone, but ML Kit sends Google metrics about its use, which you have to tell your users and Google
+/// Play (https://developers.google.com/ml-kit/android-data-disclosure).
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Here) }
+
+/// Has the model write. `Writing` brings the answer as it is written and `Done` the whole of it; `cancel` with the
+/// number this returns ends it early. `instructions` say how to answer, and `longest` limits it, in the model's tokens,
+/// 0 for no limit.
+pub fn write<Msg>(mut c: ui.Cmds<Msg>, prompt: str, instructions: str = "", longest: i64 = 0) -> u64 {
+    native.send(mut c, Call.Write { prompt: prompt.clone(), instructions: instructions.clone(), longest })
+}
+
+/// Ends a `write` or a `fill` early.
+pub fn cancel<Msg>(mut c: ui.Cmds<Msg>, id: u64) { native.stop(mut c, id) }
+
+/// Asks the model for a `T`, answered with `Filled`: `ai.fill<Recipe, Msg>(mut cmds, "A quick soup")`.
+pub fn fill<T: ai.Answer, Msg>(mut c: ui.Cmds<Msg>, prompt: str, instructions: str = "") -> u64 {
+    native.send(mut c, Call.Fill { prompt: prompt.clone(), instructions: instructions.clone(), shape: T.shape(.None) })
+}
+
+/// The struct a `Filled` brought: `.Filled(bytes) => s.recipe = ai.read<Recipe>(bytes)`.
+pub fn read<T: native.Data>(packed: [u8]) -> T {
+    let body: Vec<u8> = []
+    for b in packed { body.push(b) }
+    let r = native.Answer { plugin: "ai", event: "filled", body }.reply()
+    T.get(mut r)
+}
+
+/// The `Filled` a test answers with: `p.fake("ai.fill", ai.filled(Recipe { title: "Soup", minutes: 20 }))`.
+pub fn filled<T: native.Data>(value: T) -> Event { Event.Filled(T.put(value, native.Args.new()).packed()) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> {
+    // Android's model only writes text: a struct it was asked for comes back as that, to be checked here.
+    if r.plugin == "ai" && r.event == "written" {
+        let shape = r.text()
+        return .Some(written(shape, r.text()))
+    }
+    native.heard(mut r)
+}

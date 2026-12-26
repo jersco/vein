@@ -1,0 +1,421 @@
+/// Anything that opens over the page, with nothing of Vein's look on it: what `vein.sheet`, `vein.popover`, `vein.alert`
+/// and the rest of Vein's overlays are made of.
+namespace vein.bare
+
+/// How far above a row the panel is that stands by it, and how far it stands off a smaller control.
+priv const LAYER_APART: f32 = 34.0
+priv const LAYER_OFF: f32 = 17.0
+
+/// Where a layer's panel stands.
+@derive(Copy)
+pub enum Place {
+    /// In the middle of the window.
+    Middle
+    /// At the window's foot, up from below it: a sheet, a message.
+    Foot
+    /// Over the whole window.
+    Window
+    /// By what it opened from, such as the `vein.System.pressed` you kept: under it or over it, wherever there is room.
+    /// It goes where that goes as the page scrolls or the window changes.
+    By(ui.Rect)
+}
+
+/// How a layer is, beyond whether it is open.
+@derive(Copy)
+pub struct LayerSpec {
+    pub stands: vein.bare.Place = .Middle
+    /// What cannot be reached behind it: `.All` for a sheet or a question, `.Touch` for a menu, `.Nothing` for a toast.
+    pub holds: ui.Holds = .All
+    /// Only the app closes it: a touch outside does nothing, a screen reader has no Dismiss, and a pull gives a little and
+    /// lets go. Escape, Back and the reader's scrub still reach a `View.on_back` said in the block.
+    pub kept: bool = false
+    /// How `at` moves.
+    pub motion: ui.motion.Token = ui.motion.SETTLE
+    /// `at` still moves for someone who asked for less motion: for what only fades with it then.
+    pub fades: bool = false
+    /// What the app declares after it lies over it, such as a notice of its own over a sheet.
+    pub here: bool = false
+    /// For a panel at the foot: how many points of it are seen where it rests first. A pull takes it on to all of it.
+    /// 0: it has one height.
+    pub half: f32 = 0.0
+}
+
+/// What the block of a `layer` is told. It is asked only while the layer is open: what it drew last leaves by itself, so
+/// follow `at` and do not read where it is.
+@derive(Copy)
+pub struct Layer {
+    /// From 0, gone, to 1, there, and back. For a panel at the foot it is how much of it is in sight, and a finger moves it.
+    pub at: ui.Slide
+    /// Goes to 1 with `at` and stays: for what happens only on the way in.
+    pub came: ui.Slide
+    /// How far a finger has pulled one over the whole window away, from 0 to 1.
+    pub pulled: ui.Slide
+    /// A finger pulls it.
+    pub lifted: bool = false
+    /// They have just asked to leave: a touch outside, Escape, Back or a screen reader. For one whose open you keep in the
+    /// view and not in your app.
+    pub left: bool = false
+    /// In `panel`'s block: the point of the panel it comes out of, as parts of its width and height.
+    pub from_x: f32 = 0.5
+    pub from_y: f32 = 0.5
+    /// The layer's own box and its panel's: what is kept of it stands under them, however deep it is asked for.
+    id: ui.Id = ui.Id.none()
+    box: ui.Id = ui.Id.none()
+    spec: vein.bare.LayerSpec
+    /// Where the view holds the message that closes it.
+    closed: Option<u32> = .None
+    /// It was opened from a right-to-left place, and its panel is laid that way too.
+    rtl: bool = false
+    window: ui.Size
+    /// For a panel at the foot: its points in sight at 1, and the part of them where it rests first.
+    full: f32 = 0.0
+    share: f32 = 0.0
+    /// The panel is held to a height, and no higher than `room`.
+    held: bool = false
+    room: f32 = 0.0
+}
+
+/// Something that opens over the page while `open`, drawn by you: it lies on top of what opened before it, keeps the
+/// keyboard and a screen reader in it and gives them back, and a touch outside, Escape, Android's Back and a screen
+/// reader's Dismiss send `closed` (`.None` for one nothing sends), to the one on top only. Your app keeps `open`; once it
+/// is false, what was drawn last goes with `at`.
+///
+/// What your block declares lies over the whole window: what is behind the panel as you like, and the panel with
+/// `o.panel`, which puts it where `spec.stands` says, never past the window or under the keyboard.
+///
+/// ```blood
+/// vein.bare.layer(mut v, e, "filters", s.open, .Some(.Closed), vein.bare.LayerSpec { stands: .Foot }) { mut v, move o =>
+///     let ground = v.style(ui.Style { bg: .Some(white), radius: 4.0, corners: .Rounded })
+///     o.panel(mut v, e, ui.Box { style: ground }) { mut v, move p =>
+///         p.pull(mut v)
+///         p.inside(mut v, ui.Box { pad: ui.Insets.all(20.0) }) { mut v => filters(mut v, e) }
+///     }
+/// }
+/// ```
+@inline
+pub fn layer<Msg: std.Clone>(mut v: ui.View<Msg>, e: vein.Env, key: str, open: bool, move closed: Option<Msg>, spec: vein.bare.LayerSpec = vein.bare.LayerSpec {}, body: |mut ui.View<Msg>, move vein.bare.Layer| -> ()) {
+    let how = ui.Layer { open, holds: spec.holds, kept: spec.kept, motion: spec.motion, fades: spec.fades, here: spec.here }
+    // A layer is a tree of its own: the direction of where it was asked for does not reach it by itself.
+    let rtl = v.rtl()
+    let .Some(over) = v.open_layer(key, how) else { let _ = move closed; return }
+    let o = opening(mut v, e, over.stands, over.left is .Some(_), move closed, spec)
+    o.rtl = rtl
+    body(mut v, o)
+    if v.close_layer(move over) is .Some(left) { layer_left(mut v, o, left) }
+}
+
+/// Keeps the message that closes it, and says how it all is.
+priv fn opening<Msg: std.Clone>(mut v: ui.View<Msg>, e: vein.Env, stands: ui.Stands, left: bool, move closed: Option<Msg>, spec: vein.bare.LayerSpec) -> vein.bare.Layer {
+    let still = ui.Slide { id: ui.Id.none(), x: 0.0, v: 0.0, to: 0.0, held: false }
+    let o = vein.bare.Layer { at: stands.shown, came: stands.came, pulled: still, left, id: v.scope_id(), spec, window: ui.Size { w: v.width(), h: v.height() } }
+    match move closed {
+        .Some(msg) => {
+            o.closed = .Some(v.hold_msg(msg.clone()))
+            // The way out ends over a panel that stands by something: a touch on the rest of the window closes too.
+            if spec.stands is .By(_) && !spec.kept && !(spec.holds is .Nothing) {
+                v.rect("beside", ui.Box { h: .Fill, style: v.style(e.unseen()) })
+                v.on_click(move msg)
+                v.decorative()
+            }
+        }
+        .None => {}
+    }
+    if spec.stands is .Foot {
+        let rest = v.slide("rest", 1.0)
+        // One that is open as the app starts does not come up: it is there.
+        o.at = v.live("up", rest.x, spec.motion, if stands.shown.x < 1.0 { 0.0 } else { rest.x })
+        v.leaves(o.at, 0.0)
+    }
+    if spec.stands is .Window {
+        o.pulled = v.live("pulled", 0.0, spec.motion)
+        v.leaves(o.pulled, 0.0)
+    }
+    o.lifted = o.at.held || o.pulled.held
+    o
+}
+
+/// Sends what closes it.
+priv fn layer_left<Msg>(mut v: ui.View<Msg>, o: vein.bare.Layer, left: ui.Left) {
+    // The whole window has no outside: a touch beside one on its way does not send it back.
+    if o.spec.stands is .Window && left is .Outside { return }
+    if o.closed is .Some(at) { v.answer_held(at) }
+}
+
+/// For a panel at the foot that you place yourself: says that `full` points of it are in sight at 1, and that it can rest
+/// with `half` of them too. What it gives has `at` going from where it was seen to where it rests, also when the window
+/// or `full` changes under it, and knows how far `pull` takes it. `panel` does this by itself.
+///
+/// ```blood
+/// let p = o.rises(mut v, 480.0)
+/// v.follow(p.at, [ui.Stop { at: 0.0, y: 480.0 }, ui.Stop { at: 1.0 }])
+/// ```
+pub fn Layer.rises<Msg>(o: vein.bare.Layer, mut v: ui.View<Msg>, full: f32, half: f32 = 0.0) -> vein.bare.Layer {
+    let s = o
+    if !(full > 0.0) || !(o.spec.stands is .Foot) { return s }
+    let share = if half > 0.0 { half / full } else { 0.0 }
+    v.open_as(o.id)
+    let was_full = v.slide("full", 0.0)
+    let was_window = v.slide("window", o.window.h)
+    let grown = v.slide("grown", 0.0)
+    let rest = if share > 0.0 && !(grown.x > 0.5) { share } else { 1.0 }
+    let up = v.live("up", rest, o.spec.motion)
+    // The window gets shorter under a keyboard, another altogether when the phone is turned, and what is in a panel
+    // grows: what is seen of it stays where it is, and goes to its rest from there.
+    if was_full.x > 0.0 {
+        if was_full.x != full || was_window.x != o.window.h { v.slide_set(up, std.num.max<f32>(up.x * was_full.x + o.window.h - was_window.x, 0.0) / full) }
+    } else if !(o.came.x < 1.0) {
+        v.slide_set(up, rest)
+    }
+    v.slide_set(was_full, full)
+    v.slide_set(was_window, o.window.h)
+    v.slide_set(v.slide("rest", 1.0), rest)
+    s.at = v.live("up", rest, o.spec.motion)
+    v.close_as()
+    s.full = full
+    s.share = share
+    s.lifted = s.at.held
+    s
+}
+
+/// The box this is called in pulls it away: a finger takes a panel at the foot down, and one over the whole window by
+/// `pulled`. Let go below `away` of the way, it sends what closes it. A list in the box takes the finger in turns with it:
+/// it scrolls to its top and then the panel comes, without lifting. `per` is how many points of the finger are all of the
+/// way, the panel's height without it. A `kept` one gives a little and lets go.
+///
+/// ```blood
+/// p.pull(mut v)
+/// ```
+pub fn Layer.pull<Msg>(o: vein.bare.Layer, mut v: ui.View<Msg>, per: f32 = 0.0, away: f32 = 0.5) {
+    if o.spec.stands is .Window {
+        if v.drag(o.pulled, .Down, o.window.h, [0.0, 1.0], o.spec.motion) is .Some(.LetGo { rest }) {
+            if rest == 1.0 && !o.spec.kept { if o.closed is .Some(at) { v.answer_held(at) } }
+        }
+        return
+    }
+    if !(o.spec.stands is .Foot) || !(o.full > 0.0) { return }
+    v.open_as(o.id)
+    let grown = v.slide("grown", 0.0)
+    let tall = o.share > 0.0 && grown.x > 0.5
+    let rest = if o.share > 0.0 && !tall { o.share } else { 1.0 }
+    let way: ui.Pan = if o.share > 0.0 && !tall { .Vertical } else { .Down }
+    let rests: Vec<f32> = if o.spec.kept { [rest] } else if o.share > 0.0 { [0.0, o.share, 1.0] } else { [2.0 * away - 1.0, 1.0] }
+    let points = if per > 0.0 { per } else { o.full }
+    if v.drag(o.at, way, 0.0 - points, rests, o.spec.motion, if o.spec.kept { 0.2 } else { 0.4 }, 0.2, false, true, true) is .Some(.LetGo { rest: to }) {
+        let low = if o.share > 0.0 { o.share } else { 1.0 }
+        if to < low - 0.001 { if o.closed is .Some(at) { v.answer_held(at) } }
+        else if o.share > 0.0 { v.slide_set(grown, if to > 0.999 { 1.0 } else { 0.0 }) }
+    }
+    v.close_as()
+}
+
+/// Where the panel goes, and the boxes that put it there.
+priv struct Placing { place: ui.Box, row: ui.Box, panel: ui.Box, layer: vein.bare.Layer }
+
+priv fn narrow_to(of: ui.Sizing, most: f32) -> ui.Sizing {
+    match of {
+        .Fixed(pt) => .Fixed(std.num.min<f32>(pt, most))
+        _ => of
+    }
+}
+
+/// The panel, where `spec.stands` says: a box `b.w` wide and `b.h` high, or as high as what is in it, never past the
+/// window, the system's bars or the keyboard, and a dialog to a screen reader unless the layer holds nothing. `b.style` is
+/// its ground: make it in the layer's block. Your block draws what is in it, and is told where it comes out of, in
+/// `from_x` and `from_y`. A panel at the foot goes up and down with `at` by itself.
+///
+/// What may be higher than the window goes in `p.inside`, which then scrolls.
+///
+/// ```blood
+/// o.panel(mut v, e, ui.Box { w: .Fixed(280.0), style: ground }) { mut v, move p =>
+///     v.follow(p.at, [ui.Stop { at: 0.0, opacity: 0.0, scale: 0.9 }, ui.Stop { at: 1.0 }])
+///     p.inside(mut v, ui.Box { pad: ui.Insets.all(16.0) }) { mut v => words(mut v, e) }
+/// }
+/// ```
+@inline
+pub fn Layer.panel<Msg>(o: vein.bare.Layer, mut v: ui.View<Msg>, e: vein.Env, b: ui.Box, body: |mut ui.View<Msg>, move vein.bare.Layer| -> ()) {
+    let p = placing(mut v, e, o, b)
+    v.col("place", p.place) { mut v =>
+        v.row("middle", p.row) { mut v =>
+            v.stack("panel", p.panel) { mut v =>
+                let s = on_panel(mut v, p.layer)
+                body(mut v, s)
+            }
+        }
+    }
+}
+
+priv fn placing<Msg>(mut v: ui.View<Msg>, e: vein.Env, o: vein.bare.Layer, b: ui.Box) -> Placing {
+    let s = o
+    let screen = o.window
+    s.box = v.scope_id().child("place").child("middle").child("panel")
+    let look = v.lookup_style(b.style)
+    let ground = v.style(ui.Style { overlay: true, blocks_input: true, clip_children: true, transition: .Snap, direction: if o.rtl { .RightToLeft } else { look.direction }, ..look })
+    let panel = ui.Box { style: ground, ..b }
+    let place = ui.Box { h: .Fill }
+    let row = ui.Box { justify: .Center }
+    match o.spec.stands {
+        .Middle => {
+            let room = e.middle_room(screen)
+            s.room = room.h
+            panel.w = narrow_to(b.w, room.w)
+            panel.h = narrow_to(b.h, room.h)
+            place = ui.Box { h: .Fill, justify: .Center, pad: ui.Insets { left: room.x, top: room.y, right: screen.w - room.x - room.w, bottom: screen.h - room.y - room.h } }
+        }
+        .By(from) => {
+            v.open_as(o.id)
+            let near = v.anchored("from", from)
+            v.close_as()
+            let safe = e.look.safe
+            let room = e.over_room(screen)
+            let w = match b.w {
+                .Fixed(pt) => std.num.min<f32>(pt, room.w)
+                _ => room.w
+            }
+            let fixed: Option<f32> = match b.h {
+                .Fixed(pt) => .Some(pt)
+                _ => .None
+            }
+            // A height that is not known yet cannot say whether the panel fits, so it takes the side with more room.
+            let under = fixed is .Some(_) || screen.h - safe.bottom - near.y - near.h >= near.y - safe.top
+            // How high what is in it turned out. One higher than the room on its side is held to the window, over what it
+            // came from if it has to be, and what is in it scrolls.
+            let wants = fixed ?? natural_h(mut v, s.box)
+            let beside = if under { room.y + room.h - near.y - near.h - LAYER_OFF } else { near.y - LAYER_OFF - room.y }
+            let held = fixed is .Some(_) || wants > beside
+            let high = if held { std.num.min<f32>(wants, room.h) } else { 0.0 }
+            let (x, top) = pointing(e, near, w, high, screen, under)
+            // Above, a panel of unknown height hangs from its bottom edge, which is where `top` then is.
+            let hung = !held && !under
+            panel.w = .Fixed(w)
+            panel.h = if held { .Fixed(high) } else { .Hug }
+            place = if hung { ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: screen.h - top } } } else { ui.Box { h: .Hug, pad: ui.Insets { left: x, top, right: 0.0, bottom: 0.0 } } }
+            row = ui.Box {}
+            // A screen reader's Dismiss stays above the panel.
+            v.way_out_above(if hung { safe.top + 44.0 } else { top - 4.0 })
+            s.held = held
+            s.room = room.h
+            s.from_x = ui.clamp01((near.x + near.w * 0.5 - x) / w)
+            s.from_y = if under { 0.0 } else { 1.0 }
+        }
+        .Foot => {
+            let room = ui.nonneg_f32(screen.h - e.look.safe.top - 8.0)
+            s.room = room
+            panel.w = narrow_to(b.w, screen.w)
+            panel.h = narrow_to(b.h, room)
+            let guess = match panel.h {
+                .Fixed(pt) => pt
+                _ => screen.h * 0.5
+            }
+            let high = v.room_at(s.box, ui.Size { w: 0.0, h: guess }).h
+            if b.w is .Fill { v.way_out_above(screen.h - if s.spec.half > 0.0 { std.num.min<f32>(s.spec.half, high) } else { high }) }
+            place = ui.Box { h: .Fill, justify: .End }
+            s = s.rises(mut v, high, s.spec.half)
+            s.from_y = 1.0
+        }
+        .Window => {
+            s.room = screen.h
+            panel.w = .Fill
+            panel.h = .Fill
+            row = ui.Box { h: .Fill }
+        }
+    }
+    Placing { place, row, panel, layer: s }
+}
+
+/// How high what is in the panel `of` wants to be: what `inside` holds, or without it the panel itself.
+priv fn natural_h<Msg>(mut v: ui.View<Msg>, of: ui.Id) -> f32 {
+    let none = ui.Size { w: 0.0, h: 0.0 }
+    let fit = v.room_at(of.child("inside").child("fit"), none).h
+    if fit > 0.0 { fit } else { v.room_at(of, none).h }
+}
+
+priv fn on_panel<Msg>(mut v: ui.View<Msg>, o: vein.bare.Layer) -> vein.bare.Layer {
+    if !(o.spec.holds is .Nothing) { v.describe_dialog() }
+    if o.spec.stands is .Foot { v.follow(o.at, [ui.Stop { at: 0.0, y: o.full }, ui.Stop { at: 1.0 }]) }
+    o
+}
+
+/// Where a panel `w` by `h` goes that belongs to `from`: its left and top edge. It is centred above the control when there
+/// is room, or below with `under`.
+priv fn pointing(e: vein.Env, from: ui.Rect, w: f32, h: f32, screen: ui.Size, under: bool) -> (f32, f32) {
+    let mid = from.x + from.w * 0.5
+    let left = vein.kept_in(e.over_room(screen), mid - w * 0.5, 0.0, w, h).x
+    // A row is much higher than the words in it.
+    let row = from.h > 44.0
+    let over = from.y - h - (if row { LAYER_APART } else { LAYER_OFF })
+    let below = from.y + from.h + (if row { 1.0 } else { LAYER_OFF })
+    let has_over = over >= e.look.safe.top - 6.0
+    let has_under = below + h < screen.h - e.look.safe.bottom - 8.0
+    let y = if has_under && (under || !has_over) { below } else if has_over { over } else { std.num.max<f32>(over, e.look.safe.top + 4.0) }
+    (left, vein.kept_in(e.over_room(screen), left, y, w, h).y)
+}
+
+/// In `panel`'s block, what is in the panel: it scrolls when the window has less room than it wants. `b` is the box around
+/// it, such as its padding and the gap between its parts.
+///
+/// ```blood
+/// p.inside(mut v, ui.Box { gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v => words(mut v, e) }
+/// ```
+@inline
+pub fn Layer.inside<Msg>(o: vein.bare.Layer, mut v: ui.View<Msg>, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
+    v.open_as(o.box)
+    v.scroll("inside", ui.Box { h: if o.held { ui.Sizing.Fill } else { ui.Sizing.Hug }, max_h: o.room }) { mut v =>
+        v.col("fit", b) { mut v => body(mut v) }
+    }
+    v.close_as()
+}
+
+/// The field declared last takes the keyboard as the layer opens.
+///
+/// ```blood
+/// o.focus(mut v)
+/// ```
+pub fn Layer.focus<Msg>(_o: vein.bare.Layer, mut v: ui.View<Msg>) { v.takes_focus() }
+
+/// Says `words`, just written, to a screen reader as they come up, for a layer that holds nothing: nothing else tells
+/// whoever cannot see it that it is there. `kind` is what it is besides, such as "warning", and an `urgent` one cuts in.
+///
+/// ```blood
+/// o.tells(mut v, "Saved", "", false)
+/// ```
+pub fn Layer.tells<Msg>(_o: vein.bare.Layer, mut v: ui.View<Msg>, words: str, kind: str, urgent: bool) {
+    v.announce(if kind == "" { words.clone() } else { "$words, $kind" }, urgent)
+    if kind != "" { v.describe(0u8, kind) }
+}
+
+/// What a held finger, or the keys that ask for a context menu, did to a box: what opens a layer from it.
+@derive(Copy)
+pub enum Held {
+    No
+    /// A finger has rested on it, and where it is.
+    Began(ui.Rect)
+    /// The finger is still down.
+    On
+    /// The finger is up.
+    Let
+    /// The finger went on and took the thing with it.
+    Taken
+    /// Asked for by the Menu key, Shift+F10 or Control-Return, and where it is.
+    Keys(ui.Rect)
+}
+
+/// What a held finger did to the box this is called in, to open something from it. With `slides` the finger may go on
+/// into what opens and let go there, as into a menu. Without `keys` the keys that ask for a context menu are left to
+/// whatever else answers them.
+///
+/// ```blood
+/// if vein.bare.held(mut v) is .Began(at) { v.answer(.Peek(at)) }
+/// ```
+pub fn held<Msg>(mut v: ui.View<Msg>, slides: bool = false, keys: bool = true) -> vein.bare.Held {
+    let out: vein.bare.Held = .No
+    if v.pan(if slides { .Menu } else { .Hold }) is .Some(ev) {
+        out = match ev.kind {
+            .Start => .Began(ev.rect)
+            .End => .Let
+            .Cancel => .Taken
+            _ => .On
+        }
+    }
+    if keys && v.actions_asked() { out = .Keys(v.where_is(v.scope_id(), ui.Rect.zero())) }
+    out
+}

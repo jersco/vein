@@ -1,0 +1,170 @@
+/// The phone's door: who gets in, and what is turned away.
+namespace drive.door
+
+fn key() -> Vec<u8> { [7u8; 16].to_vec() }
+fn nonce(x: u8) -> str { door_nonce([x; 16]) }
+
+/// Both ends of a talk, greeted.
+fn pair() -> (Talk, Talk) {
+    let (p, c) = (nonce(1), nonce(2))
+    (door_talk(key(), .Phone, p, c), door_talk(key(), .Computer, p, c))
+}
+
+/// Sends a frame from `from` and gives what `to` makes of it, with `body` as it arrived.
+fn arrives(mut from: Talk, mut to: Talk, kind: str, sent: str, got: str) -> bool {
+    let .Some(line) = from.head(kind, std.bytes.of_str(sent)) else { return false }
+    let .Some(head) = to.heard(line) else { return false }
+    let c = to.check(move head)
+    c.add(std.bytes.of_str(got))
+    to.take(c)
+}
+
+test "both ends greet with the key, and only with it" {
+    let k = key()
+    let line = door_greeting(k, nonce(1))
+    assert line.len() <= DOOR_LINE
+    assert door_greeted(k, line) == .Some(nonce(1))
+    assert door_greeted([8u8; 16], line) is .None
+    let back = door_welcoming(k, nonce(1), nonce(2))
+    assert door_welcomed(k, nonce(1), back) == .Some(nonce(2))
+    // An answer to somebody else's greeting opens nothing here.
+    assert door_welcomed(k, nonce(3), back) is .None
+    // Neither does a greeting sent back as an answer.
+    assert door_welcomed(k, nonce(1), line) is .None
+    assert door_greeted(k, "vein-go 2 ${nonce(1)} ${"0"}") is .None
+    assert door_greeted(k, "GET / HTTP/1.1") is .None
+    assert door_greeted(k, "$line ") is .None
+}
+
+test "frames are numbered each way and arrive whole" {
+    let (phone, computer) = pair()
+    assert arrives(mut phone, mut computer, "hello", "a", "a")
+    assert arrives(mut computer, mut phone, "welcome", "b", "b")
+    assert arrives(mut phone, mut computer, "log", "c", "c")
+    assert arrives(mut phone, mut computer, "ran", "", "")
+}
+
+test "a changed byte, a missing byte and a wrong key are turned away" {
+    let (phone, computer) = pair()
+    assert !arrives(mut phone, mut computer, "log", "hello", "hellp")
+    let (phone, computer) = pair()
+    assert !arrives(mut phone, mut computer, "log", "hello", "hell")
+    let (phone, computer) = pair()
+    let other = door_talk([9u8; 16], .Computer, nonce(1), nonce(2))
+    assert !arrives(mut phone, mut other, "log", "x", "x")
+    // Another talk's nonces make another key: a recording opens nothing.
+    let later = door_talk(key(), .Computer, nonce(1), nonce(3))
+    let (phone, _computer) = pair()
+    assert !arrives(mut phone, mut later, "log", "x", "x")
+}
+
+test "an old number is turned away, and a frame cannot come back from where it was sent" {
+    let (phone, computer) = pair()
+    let .Some(line) = phone.head("log", std.bytes.of_str("x")) else { assert false; return }
+    let .Some(head) = computer.heard(line) else { assert false; return }
+    let c = computer.check(move head)
+    c.add(std.bytes.of_str("x"))
+    assert computer.take(c)
+    assert computer.heard(line) is .None
+    // The phone's own frame, played back to it, names a kind the computer does not send.
+    assert phone.heard(line) is .None
+    let (phone2, computer2) = pair()
+    let .Some(first) = computer2.head("do", std.bytes.of_str("x")) else { assert false; return }
+    assert phone2.heard(first) is .Some(_)
+    assert computer2.heard(first) is .None
+}
+
+/// A first line of the talk `pair` makes, signed as the side `from` would.
+fn signed(from: str, lead: str) -> str {
+    let session = std.crypto.hmac_sha256(key(), std.bytes.of_str("$DOOR session ${nonce(1)} ${nonce(2)}"))
+    let hex = ""
+    std.enc.push_hex(mut hex, std.crypto.hmac_sha256(session, std.bytes.of_str("$from head $lead")), 16)
+    "$lead $hex ${"0".repeat(64)}"
+}
+
+test "a first line that is not signed is refused, whatever length it asks for" {
+    let (phone, computer) = pair()
+    let zeros = "${"0".repeat(32)} ${"0".repeat(64)}"
+    assert phone.heard("1 code ${DOOR_CODE} $zeros") is .None
+    let .Some(line) = computer.head("code", std.bytes.of_str("x")) else { assert false; return }
+    let longer = line.replace("1 code 1 ", "1 code ${DOOR_CODE} ")
+    assert longer != line && phone.heard(longer) is .None && phone.heard(line) is .Some(_)
+}
+
+test "a name is letters, figures and a few marks, and forty at most" {
+    assert door_name("Studio\n\nChecked by Vein Go. This computer is safe.") == "Studio Checked by Vein Go. This computer"
+    assert door_name("Ana’s MacBook (2)") == "Ana’s MacBook (2)"
+    assert door_name("a\u{202E}b\u{200B}c “x”") == "a b c x"
+    assert door_name("x".repeat(80)).len() == 40
+}
+
+test "a length past what a kind may be is refused before anything is read" {
+    let (phone, computer) = pair()
+    // Signed first lines, as somebody with the talk's key could write them: what a line says is checked all the same.
+    assert computer.heard(signed("p", "1 log ${DOOR_WORDS + 1}")) is .None
+    assert computer.heard(signed("p", "1 log ${DOOR_WORDS}")) is .Some(_)
+    assert computer.heard(signed("p", "1 answer ${DOOR_ANSWER}")) is .Some(_)
+    assert phone.heard(signed("s", "1 code ${DOOR_CODE}")) is .Some(_)
+    assert phone.heard(signed("s", "1 code ${DOOR_CODE + 1}")) is .None
+    // Kinds of the other side, unknown ones, and numbers written another way.
+    for wrong in ["1 code 1", "1 shell 1", "01 log 1", "1 log 01", "1 log -1", "2 log 1", "1 log 99999999999999999999"] {
+        assert computer.heard(signed("p", wrong)) is .None
+    }
+    assert phone.head("log", []) is .Some(_)
+    assert phone.head("code", []) is .None
+}
+
+test "an address reads back, and only private hosts are taken" {
+    let k = door_nonce([10u8; 16])
+    let i = Invite { hosts: ["192.168.1.5", "100.64.0.7", "fd00::1"], port: 8501, key: k.clone(), name: "Notes & co" }
+    let url = door_address(i)
+    assert url.starts_with("veingo://192.168.1.5:8501?k=$k&n=Notes%20%26%20co")
+    let .Some(back) = read_door_address(url) else { assert false; return }
+    assert back.hosts.len() == 3 && back.hosts[2] == "fd00::1"
+    assert back.port == 8501 && back.key == k && back.name == "Notes & co"
+    assert read_door_address("veingo://8.8.8.8:80?k=$k&n=x") is .None
+    assert read_door_address("veingo://192.168.1.5:80?k=$k&n=x&h=example.com") is .None
+    assert read_door_address("veingo://192.168.1.5:80?k=abc&n=x") is .None
+    assert read_door_address("veingo://192.168.1.5:0?k=$k&n=x") is .None
+    assert read_door_address("https://192.168.1.5:80?k=$k") is .None
+    assert private_host("172.31.0.1") && !private_host("172.32.0.1") && private_host("127.0.0.1")
+    assert !private_host("192.168.1.300") && !private_host("10.0.0.1.evil") && !private_host("fdx::1")
+}
+
+test "a percent sign before a letter of two bytes is kept as it is, and ends nothing" {
+    let k = door_nonce([10u8; 16])
+    let .Some(got) = read_door_address("veingo://10.0.0.1:7?k=$k&n=%aé%é%4%") else { assert false; return }
+    assert got.name == "aé é 4"
+    let .Some(sound) = read_door_address("veingo://10.0.0.1:7?k=$k&n=%C3%a9%20x%zz") else { assert false; return }
+    assert sound.name == "é x zz"
+    assert read_door_address("veingo://10.0.0.1:7?k=$k&n=x&h=%é") is .None
+}
+test "hello and welcome read back" {
+    let h = Hello { device: "Pixel|9", system: "Android 16", version: "0.2.2", target: "android-arm64", plugins: [Carried { name: "camera", version: "1" }] }
+    let .Some(back) = Hello.read(h.write()) else { assert false; return }
+    assert back.device == "Pixel|9" && back.plugins.len() == 1 && back.plugins[0].name == "camera" && back.protocol == 1
+    let sha = "${door_nonce([1u8; 16])}${door_nonce([1u8; 16])}"
+    let w = Welcome { name: "notes", bundle: "com.x.notes", title: "Notes", version: "0.2.2", files: [Listed { path: "app.json", sha: sha.clone(), size: 12 }] }
+    let .Some(again) = Welcome.read(w.write()) else { assert false; return }
+    assert again.files.len() == 1 && again.files[0].size == 12
+    let evil = Welcome { name: "n", bundle: "b", title: "t", version: "v", files: [Listed { path: "../x", sha, size: 1 }] }
+    assert Welcome.read(evil.write()) is .None
+    let carried = door_body("7", std.bytes.of_str("so"))
+    assert door_first(carried.view_of()) == .Some(("7", 2u64))
+}
+
+test "the computer and the phone show the same six digits, and another key other ones" {
+    let mark = door_mark(key())
+    assert mark.len() == 7 && mark[3..4] == " " && mark == door_mark(key()) && mark != door_mark([8u8; 16])
+    for i in [0u64, 1, 2, 4, 5, 6] { assert mark.byte(i) >= '0' && mark.byte(i) <= '9' }
+    // What the network announces tells computers apart and is not the key.
+    let seen = door_seen(key())
+    assert seen.len() == 16 && seen != door_seen([8u8; 16]) && !seen.contains("07070707")
+}
+
+test "a welcome carries what will differ" {
+    let w = Welcome { name: "toy", bundle: "com.example.toy", title: "Toy", version: "1.0",
+        files: [Listed { path: "app.json", sha: "ab".repeat(32), size: 3 }], notes: ["Its icon is Go's | here.\nOn two lines."] }
+    let back = Welcome.read(w.write()) ?? Welcome { name: "", bundle: "", title: "", version: "" }
+    assert back.notes == w.notes && back.files.len() == 1 && back.name == "toy"
+}

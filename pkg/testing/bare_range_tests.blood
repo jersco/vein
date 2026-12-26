@@ -1,0 +1,190 @@
+/// `vein.bare.range` and `vein.bare.stepper` drawn with plain boxes and words, and `vein.slider_with`: a thumb of one's
+/// own on Vein's slider.
+namespace testing.bare_range_tests
+
+pub enum Msg { Volume(f32), Level(f32), Time(f32), Own(f32), Guests(i64) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    volume: f32 = 0.0
+    level: f32 = 0.0
+    time: f32 = 0.0
+    own: f32 = 0.0
+    guests: i64 = 1
+    off: bool = false
+    mirrored: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Volume(x) => s.volume = x
+            .Level(x) => s.level = x
+            .Time(x) => s.time = x
+            .Own(x) => s.own = x
+            .Guests(n) => s.guests = n
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// A thumb that says `words`, at the start of the box it is in.
+priv fn knob<Msg>(mut v: ui.View<Msg>, e: vein.Env, s: vein.bare.State, words: str) {
+    v.col("knob", ui.Box { w: .Fixed(28.0), h: .Fill, justify: .Center }) { mut v =>
+        s.thumb(mut v)
+        vein.text(mut v, e, "w", words, .Body, .Primary)
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {}).disabled(s.off)
+    let way = v.style(ui.Style { direction: if s.mirrored { .RightToLeft } else { .LeftToRight } })
+    let wide = ui.Box { w: .Fixed(228.0), h: .Fixed(44.0) }
+    v.col("page", ui.Box { h: .Fill, gap: 24.0, style: way }) { mut v =>
+        vein.bare.range(mut v, e, "volume", "Volume", wide, s.volume, { x => .Volume(x) }) { mut v, move state =>
+            knob(mut v, e, state, "V")
+            if state.lifted { vein.text(mut v, e, "held", "Held", .Body, .Primary) }
+        }
+        let steps = vein.bare.RangeSpec { range: vein.Range { min: 0.0, max: 10.0, step: 1.0 }, drawn: true, said: "${s.level.to_u64()} of 10" }
+        vein.bare.range(mut v, e, "level", "Level", wide, s.level, { x => .Level(x) }, steps) { mut v, move state =>
+            knob(mut v, e, state, "L")
+        }
+        vein.bare.range(mut v, e, "time", "Time", wide, s.time, { x => .Time(x) }, vein.bare.RangeSpec { keeps_direction: true }) { mut v, move state =>
+            knob(mut v, e, state, "T")
+        }
+        vein.slider_with(mut v, e, "own", "Own", s.own, { x => .Own(x) }, [.Thumb]) { mut v, move state =>
+            vein.text(mut v, e, "mine", if state.part is .Thumb { "Mine" } else { "Wrong" }, .Caption, .Primary)
+        }
+        vein.bare.stepper(mut v, e, "guests", "Guests", ui.Box { w: .Fixed(96.0) }, s.guests, { n => .Guests(n) }, vein.StepSpec { min: 1, max: 30 }) { mut v, move steps =>
+            v.row("steps", ui.Box { gap: 8.0 }) { mut v =>
+                steps.less(mut v, e, ui.Box.fixed(44.0, 44.0)) { mut v, move state => vein.text(mut v, e, "s", if state.disabled { "x" } else { "−" }, .Body, .Primary) }
+                steps.more(mut v, e, ui.Box.fixed(44.0, 44.0)) { mut v, move state => vein.text(mut v, e, "s", if state.pressed { "!" } else { "+" }, .Body, .Primary) }
+            }
+        }
+    }
+}
+
+fn ready() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+/// Where `words` are drawn, also where they are part of something that is read as one.
+fn drawn_at(p: testing.Phone<Msg>, words: str) -> f32 {
+    for t in ui.ios.letterings(p.w) { if t.words == words { return t.rect.x } }
+    assert false
+    0.0
+}
+
+/// Drags the finger from `x` on the line of `on` by `by` points.
+fn pull(mut p: testing.Phone<Msg>, mut app: App, on: str, x: f32, by: f32) {
+    let at = p.rect(on)
+    let y = at.y + at.h * 0.5
+    p.finger_down(mut app, at.x + x, y)
+    p.move_to(mut app, at.x + x + by, y, 0.4)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+}
+
+/// The thumb keeps where the finger took it, so a drag ends short by what it took to count as one.
+fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.06 }
+
+test "a finger takes the thumb along, comes down beside it, and the value goes with it" {
+    let (p, app) = ready()
+    let start = drawn_at(p, "V")
+    // The thumb is 28 wide on 228, so it goes 200.
+    pull(mut p, mut app, "Volume", 14.0, 100.0)
+    assert p.check(near(app.volume, 0.5), "volume ${app.volume}")
+    assert p.check(std.f32.abs(drawn_at(p, "V") - start - app.volume * 200.0) < 2.0, "the thumb went ${drawn_at(p, "V") - start}")
+    assert p.equals(p.value("Volume"), "${(app.volume * 100.0 + 0.5).to_u64()}%", "read as")
+    // Down beside the thumb and on to 174, where the value then is: the thumb comes to the finger.
+    pull(mut p, mut app, "Volume", 160.0, 14.0)
+    assert p.check(near(app.volume, 0.8), "a drag from beside it: ${app.volume}")
+}
+
+test "the keyboard and a screen reader step it" {
+    let (p, app) = ready()
+    assert p.more(mut app, "Volume")
+    assert p.check(near(app.volume, 0.01), "more: ${app.volume}")
+    assert p.less(mut app, "Volume")
+    assert p.check(near(app.volume, 0.0), "less: ${app.volume}")
+    assert p.more(mut app, "Level")
+    assert p.more(mut app, "Level")
+    assert p.equals(app.level, 2.0f32, "steps")
+    assert p.equals(p.value("Level"), "2 of 10", "said its own way")
+    assert p.key(mut app, "tab")
+    assert p.key(mut app, "right")
+    assert p.check(app.volume > 0.005, "the right arrow: ${app.volume}")
+}
+
+test "with steps the finger goes from step to step, drawn while it moves" {
+    let (p, app) = ready()
+    let start = drawn_at(p, "L")
+    pull(mut p, mut app, "Level", 14.0, 68.0)
+    assert p.equals(app.level, 3.0f32, "level")
+    assert p.check(std.f32.abs(drawn_at(p, "L") - start - 60.0) < 2.0, "the thumb went ${drawn_at(p, "L") - start}")
+}
+
+test "disabled it takes no finger and no key" {
+    let (p, app) = ready()
+    app.off = true
+    p.show(mut app)
+    assert p.disabled("Volume")
+    pull(mut p, mut app, "Volume", 14.0, 100.0)
+    assert p.equals(app.volume, 0.0f32, "volume")
+    assert p.disabled("Increment Guests")
+}
+
+test "right to left it grows to the left, unless it keeps its direction" {
+    let (p, app) = ready()
+    let kept = drawn_at(p, "T")
+    app.mirrored = true
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    let line = p.rect("Volume")
+    let start = drawn_at(p, "V")
+    assert p.check(start > line.x + line.w - 40.0, "the thumb starts on the right: ${start - line.x}")
+    pull(mut p, mut app, "Volume", 214.0, -100.0)
+    assert p.check(near(app.volume, 0.5), "volume ${app.volume}")
+    assert p.check(std.f32.abs(start - drawn_at(p, "V") - app.volume * 200.0) < 2.0, "the thumb went ${drawn_at(p, "V") - start}")
+    let time = p.rect("Time")
+    assert p.check(drawn_at(p, "T") - time.x < 2.0, "the time line stays on the left: ${drawn_at(p, "T") - time.x}, was ${kept}")
+    pull(mut p, mut app, "Time", 14.0, 100.0)
+    assert p.check(near(app.time, 0.5), "time ${app.time}")
+}
+
+test "with less motion the thumb is there at once" {
+    let (p, app) = ready()
+    p.less_motion()
+    let _ = p.settle(mut app)
+    let start = drawn_at(p, "L")
+    assert p.more(mut app, "Level")
+    p.frame(mut app)
+    assert p.check(std.f32.abs(drawn_at(p, "L") - start - 20.0) < 2.0, "the thumb went ${drawn_at(p, "L") - start}")
+}
+
+test "a thumb of one's own stands on Vein's slider and follows the finger" {
+    let (p, app) = ready()
+    let start = drawn_at(p, "Mine")
+    pull(mut p, mut app, "Own", 14.0, 120.0)
+    assert p.check(app.own > 0.2, "own ${app.own}")
+    assert p.check(drawn_at(p, "Mine") > start + 100.0, "the thumb went ${drawn_at(p, "Mine") - start}")
+}
+
+test "a step is pressed, held to go on, and stops at the end" {
+    let (p, app) = ready()
+    assert p.disabled("Decrement Guests")
+    assert p.tap(mut app, "Increment Guests")
+    assert p.equals(app.guests, 2i64, "guests")
+    assert p.tap(mut app, "Decrement Guests")
+    assert p.equals(app.guests, 1i64, "guests")
+    assert p.hold(mut app, "Increment Guests", 1.0)
+    assert p.check(app.guests > 6, "held: ${app.guests}")
+    assert p.hold(mut app, "Increment Guests", 4.0)
+    assert p.equals(app.guests, 30i64, "at the end")
+    assert p.disabled("Increment Guests")
+}

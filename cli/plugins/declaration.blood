@@ -1,0 +1,127 @@
+/// What the plugins of an app declare, as `vein` reads it from what their derivers say. The declaration is the pair of
+/// enums in a plugin's Blood file; `native.Calls`, `native.Views`, `native.Events` and `native.Data` put it in words.
+namespace tool
+
+/// A named value. `type_` is "flag", "int", "num", "text", "bytes", "error", "[T]", "T?" or the path of a struct or
+/// enum, such as "location.Place".
+pub struct Given { name: str, type_: str, doc: str }
+
+/// A variant of a declaring enum: one call, view or event, or one case of an enum that travels.
+pub struct Variant { name: str, wire: str, doc: str, positional: bool, silent: bool, stays: bool, newest: bool, fields: Vec<Given> }
+
+/// A struct or enum that travels. A struct has `fields`, an enum has `cases`.
+pub struct Travels { path: str, doc: str, fields: Vec<Given>, cases: Vec<Variant> }
+
+/// A declaring enum: "calls", "views" or "events".
+pub struct Listing { kind: str, path: str, doc: str, cases: Vec<Variant> }
+
+/// Everything declared by one plugin.
+pub struct Declared {
+    name: str
+    folder: str
+    calls: Vec<Listing> = []
+    views: Vec<Listing> = []
+    events: Vec<Listing> = []
+}
+
+/// What an app's build writes its typed files from.
+pub struct Typed { plugins: Vec<Declared> = [], types: Vec<Travels> = [] }
+
+fn slots(d: Data) -> Vec<Given> { d.items().map { f => Given { name: f.word("name", ""), type_: f.word("type", ""), doc: f.word("doc", "") } } }
+
+fn cases(d: Data) -> Vec<Variant> {
+    d.items().map { v => Variant {
+        name: v.word("name", ""), wire: v.word("wire", ""), doc: v.word("doc", ""), positional: v.flag("positional"),
+        silent: v.flag("silent"), stays: v.flag("stays"), newest: v.flag("newest"), fields: slots(v.at("fields")),
+    } }
+}
+
+/// One line of the describing program into `all`.
+pub fn Typed.take(mut all: Typed, said: Data) {
+    let path = said.word("path", "")
+    let plugin = plugin_part(path)
+    let listing = Listing { kind: said.word("kind", ""), path: path.clone(), doc: said.word("doc", ""), cases: cases(said.at("variants")) }
+    for i in 0..all.plugins.len() {
+        if all.plugins[i].name != plugin { continue }
+        match listing.kind {
+            "calls" => all.plugins[i].calls.push(listing.clone())
+            "views" => all.plugins[i].views.push(listing.clone())
+            _ => all.plugins[i].events.push(listing.clone())
+        }
+    }
+    for t in said.at("types").items() {
+        let at = t.word("path", "")
+        if all.types.any({ x => x.path == at }) { continue }
+        all.types.push(Travels { path: at, doc: t.word("doc", ""), fields: slots(t.at("fields")), cases: cases(t.at("variants")) })
+    }
+}
+
+/// "torch.Call" -> "torch".
+pub fn plugin_part(path: str) -> str {
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) != '.' { end -= 1 }
+    if end == 0 { return path.clone() }
+    let out: str = path[0..end - 1]
+    out
+}
+
+/// What a struct or enum is called in Swift, Kotlin and JavaScript: "location.Place" -> "LocationPlace".
+pub fn host_name(path: str) -> str {
+    let out = ""
+    for part in path.split(".") { out.push(pascal(part)) }
+    out
+}
+
+pub fn is_list(t: str) -> bool { t.len() > 1 && t.starts_with("[") && t.ends_with("]") }
+pub fn is_optional(t: str) -> bool { t.len() > 1 && t.ends_with("?") }
+/// The `T` of `[T]` or `T?`.
+pub fn inner(t: str) -> str {
+    let out: str = if is_optional(t) { t[0..t.len() - 1].clone() } else if is_list(t) { t[1..t.len() - 1].clone() } else { t.clone() }
+    out
+}
+
+pub fn Typed.travels(all: Typed, path: str) -> Option<Travels> {
+    for t in all.types { if t.path == path { return .Some(t.clone()) } }
+    .None
+}
+
+/// Whether every case of an enum is without values: such a one is a plain enum in each language.
+pub fn plain_enum(t: Travels) -> bool { t.cases.len() > 0 && !t.cases.any({ c => c.fields.len() > 0 }) }
+
+/// The variant that gets what could not be done.
+pub fn is_failed(c: Variant) -> bool { c.name == "Failed" && c.positional && c.fields.len() == 1 && c.fields[0].type_ == "error" }
+
+priv fn Typed.reach(all: Typed, name: str, mut seen: Vec<str>) {
+    if is_list(name) || is_optional(name) { all.reach(inner(name), mut seen); return }
+    if has(seen, name) { return }
+    if all.travels(name) is .Some(t) {
+        seen.push(name.clone())
+        for f in t.fields { all.reach(f.type_, mut seen) }
+        for c in t.cases { for f in c.fields { all.reach(f.type_, mut seen) } }
+    }
+}
+
+/// The structs and enums a host reads, because a call or a view brings them.
+pub fn Typed.taken(all: Typed) -> Vec<str> {
+    let seen: Vec<str> = []
+    for d in all.plugins {
+        for l in d.calls { for c in l.cases { for f in c.fields { all.reach(f.type_, mut seen) } } }
+        for l in d.views { for c in l.cases { for f in c.fields { all.reach(f.type_, mut seen) } } }
+    }
+    seen
+}
+
+/// Those a host writes, because an event carries them.
+pub fn Typed.given(all: Typed) -> Vec<str> {
+    let seen: Vec<str> = []
+    for d in all.plugins { for l in d.events { for c in l.cases { if !is_failed(c) { for f in c.fields { all.reach(f.type_, mut seen) } } } } }
+    seen
+}
+
+/// Doc comments, as each language writes them.
+pub fn doc_lines(words: str, indent: str) -> str {
+    if words == "" { return "" }
+    let out = ""
+    for line in words.split("\n") { out.push("$indent/// $line\n") }
+    out
+}

@@ -1,0 +1,367 @@
+/// `vein.bare.layer` drawn with plain boxes: a sheet, a card that stands by a button, a question and a page over the
+/// whole window.
+namespace testing.bare_layer_tests
+
+pub enum Msg { Open(u64), Close(u64), Refused, Peek(ui.Rect), Name(str) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    sheet: bool = false
+    card: bool = false
+    ask: bool = false
+    wall: bool = false
+    note: bool = false
+    from: ui.Rect = ui.Rect.zero()
+    /// How far down the page its buttons are, and whether the one the card opened from is gone.
+    down: f32 = 0.0
+    gone: bool = false
+    refused: u64 = 0
+    named: str = ""
+    mirrored: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Open(which) => {
+                if which == 0u64 { s.sheet = true }
+                else if which == 1u64 { s.card = true; s.from = s.system.pressed }
+                else if which == 2u64 { s.ask = true }
+                else if which == 3u64 { s.wall = true }
+                else { s.note = true }
+            }
+            .Close(which) => {
+                if which == 0u64 { s.sheet = false }
+                else if which == 1u64 { s.card = false }
+                else if which == 2u64 { s.ask = false }
+                else if which == 3u64 { s.wall = false }
+                else { s.note = false }
+            }
+            .Refused => s.refused += 1u64
+            .Peek(at) => { s.card = true; s.from = at }
+            .Name(n) => s.named = n.clone()
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    let way = v.style(ui.Style { direction: if s.mirrored { .RightToLeft } else { .LeftToRight }, pad: ui.Insets.zero() })
+    v.col("page", ui.Box { h: .Fill, pad: ui.Insets { left: 16.0, top: e.look.safe.top, right: 16.0, bottom: e.look.safe.bottom }, gap: 8.0, style: way }) { mut v =>
+        v.col("down", ui.Box { h: .Fixed(s.down) }) { mut _v => }
+        vein.button(mut v, e, "filters", "Filters", .Open(0u64))
+        v.row("peeks", ui.Box { gap: 8.0 }) { mut v =>
+            if !s.gone { vein.button(mut v, e, "peek", "Peek", .Open(1u64)) }
+        }
+        vein.button(mut v, e, "wall", "Wall", .Open(3u64))
+        vein.button(mut v, e, "ask", "Ask", .Open(2u64))
+        vein.button(mut v, e, "save", "Save", .Open(4u64))
+        v.col("photo", ui.Box { h: .Fixed(44.0) }) { mut v =>
+            vein.text(mut v, e, "words", "Photo", .Body, .Primary)
+            if vein.bare.held(mut v) is .Began(at) { v.answer(.Peek(at)) }
+        }
+        s.layers(mut v, e)
+    }
+}
+
+priv fn white<Msg>(mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)), pad: ui.Insets.zero() }) }
+
+priv fn shade<Msg>(mut v: ui.View<Msg>, o: vein.bare.Layer) {
+    let dim = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000u32, 0.4)), pad: ui.Insets.zero() })
+    v.rect("shade", ui.Box { h: .Fill, style: dim })
+    v.follow(o.at, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+}
+
+pub fn App.layers(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    vein.bare.layer(mut v, e, "filters", s.sheet, .Some(.Close(0u64)), vein.bare.LayerSpec { stands: .Foot }) { mut v, move o =>
+        shade(mut v, o)
+        let ground = white(mut v)
+        o.panel(mut v, e, ui.Box { style: ground }) { mut v, move p =>
+            p.pull(mut v)
+            vein.text(mut v, e, "grip", "Grip", .Body, .Primary)
+            p.inside(mut v, ui.Box { gap: 8.0, pad: ui.Insets { left: 16.0, top: 32.0, right: 16.0, bottom: 16.0 } }) { mut v =>
+                vein.button(mut v, e, "sort", "Sort", .Open(1u64))
+                for i in 0..30u64 { v.row_ix(i, ui.Box { h: .Fixed(44.0) }) { mut v => vein.text(mut v, e, "w", "Row $i", .Body, .Primary) } }
+            }
+        }
+    }
+    vein.bare.layer(mut v, e, "card", s.card, .Some(.Close(1u64)), vein.bare.LayerSpec { stands: .By(s.from) }) { mut v, move o =>
+        let ground = white(mut v)
+        o.panel(mut v, e, ui.Box { w: .Fixed(200.0), style: ground }) { mut v, move p =>
+            v.follow(p.at, [ui.Stop { at: 0.0, opacity: 0.0, scale: 0.9 }, ui.Stop { at: 1.0 }])
+            p.inside(mut v, ui.Box { gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                v.row("two", ui.Box { gap: 8.0 }) { mut v =>
+                    vein.text(mut v, e, "left", "First", .Body, .Primary)
+                    vein.text(mut v, e, "right", "Second", .Body, .Primary)
+                }
+                vein.button(mut v, e, "name", "By name", .Close(1u64))
+                vein.button(mut v, e, "size", "By size", .Close(1u64))
+            }
+        }
+    }
+    vein.bare.layer(mut v, e, "ask", s.ask, .Some(.Close(2u64)), vein.bare.LayerSpec { kept: true }) { mut v, move o =>
+        v.on_back(.Refused)
+        shade(mut v, o)
+        let ground = white(mut v)
+        o.panel(mut v, e, ui.Box { w: .Fixed(280.0), style: ground }) { mut v, move p =>
+            p.inside(mut v, ui.Box { gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                vein.text(mut v, e, "words", "Delete it?", .Headline, .Primary)
+                vein.bare.field(mut v, e, "why", ui.Box {}, vein.bare.FieldSpec {}) { mut v, move f =>
+                    f.input(mut v, e, "Why", "", s.named, ui.FieldSpec { h: .Fixed(44.0) }) { move x => .Name(move x) }
+                }
+                p.focus(mut v)
+                vein.button(mut v, e, "keep", "Keep", .Close(2u64))
+            }
+        }
+    }
+    vein.bare.layer(mut v, e, "wall", s.wall, .Some(.Close(3u64)), vein.bare.LayerSpec { stands: .Window }) { mut v, move o =>
+        let ground = white(mut v)
+        o.panel(mut v, e, ui.Box { style: ground }) { mut v, move p =>
+            v.follow(p.pulled, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, y: 800.0 }])
+            v.col("stage", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
+                p.pull(mut v)
+                vein.text(mut v, e, "words", "Over all", .Title, .Primary)
+                vein.button(mut v, e, "done", "Done", .Close(3u64))
+            }
+        }
+    }
+    vein.bare.layer(mut v, e, "note", s.note, .Some(.Close(4u64)), vein.bare.LayerSpec { stands: .Foot, holds: .Nothing }) { mut v, move o =>
+        let ground = white(mut v)
+        o.panel(mut v, e, ui.Box { style: ground }) { mut v, move p =>
+            p.inside(mut v, ui.Box { pad: ui.Insets.all(16.0) }) { mut v =>
+                vein.text(mut v, e, "words", "Kept for later", .Body, .Primary)
+                p.tells(mut v, "Kept for later", "", false)
+            }
+        }
+    }
+}
+
+priv fn shown(wide: i32 = 393, high: i32 = 852) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone_of<Msg>(wide, high)
+    let app = App { system: p.system }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+/// The words of what has the keyboard, "" for nothing.
+priv fn focused(p: testing.Phone<Msg>) -> str {
+    for s in ui.ios.spoken(p.w) { if s.id == p.w.eph.focus { return s.words.clone() } }
+    ""
+}
+
+priv fn inside_window(p: testing.Phone<Msg>, words: str, wide: f32, high: f32) -> bool {
+    let r = p.rect(words)
+    p.check(r.x >= -0.5 && r.y >= -0.5 && r.x + r.w <= wide + 0.5 && r.y + r.h <= high + 0.5, "$words at ${r.x.to_i32()}, ${r.y.to_i32()}, ${r.w.to_i32()} by ${r.h.to_i32()} in ${wide.to_i32()} by ${high.to_i32()}")
+}
+
+test "a touch or a click outside, Escape, Back and a reader's Dismiss close the one on top, one at a time" {
+    for way in 0..5u64 {
+        let (p, app) = shown()
+        if way == 4u64 { p.mouse() }
+        assert p.tap(mut app, "Filters")
+        assert p.settle(mut app)
+        assert p.tap(mut app, "Sort")
+        assert p.settle(mut app)
+        assert p.check(app.sheet && app.card && p.sees("By name"), "way $way: not both open")
+        for left in 0..2u64 {
+            if way == 0u64 || way == 4u64 { p.tap_at(mut app, 8.0, 20.0) }
+            else if way == 1u64 { assert p.key(mut app, "esc") }
+            else if way == 2u64 { assert p.back(mut app) }
+            else { assert p.activate(mut app, "Dismiss") }
+            assert p.settle(mut app)
+            if left == 0u64 { assert p.check(app.sheet && !app.card && !p.sees("By name"), "way $way: card ${app.card}, sheet ${app.sheet}") }
+            else { assert p.check(!app.sheet && !p.sees("Grip"), "way $way: the sheet stayed") }
+        }
+    }
+}
+
+test "the keyboard stays in the one on top, and goes back one step as each closes" {
+    let (p, app) = shown()
+    assert p.key(mut app, "tab")
+    assert p.equals(focused(p), "Filters")
+    assert p.key(mut app, "enter")
+    assert p.settle(mut app)
+    for _ in 0..6u64 {
+        assert p.key(mut app, "tab")
+        assert p.equals(focused(p), "Sort", "tab leaves the sheet")
+    }
+    assert p.key(mut app, "enter")
+    assert p.settle(mut app)
+    assert app.card
+    for _ in 0..4u64 {
+        assert p.key(mut app, "tab")
+        let words = focused(p)
+        assert p.check(words == "By name" || words == "By size", "tab leaves the card: $words")
+    }
+    assert p.key(mut app, "esc")
+    assert p.settle(mut app)
+    assert p.check(app.sheet && !app.card, "Escape closed more than the card")
+    assert p.equals(focused(p), "Sort", "back in the sheet")
+    assert p.key(mut app, "esc")
+    assert p.settle(mut app)
+    assert p.equals(focused(p), "Filters", "back on the page")
+}
+
+test "a screen reader hears only the one on top" {
+    let (p, app) = shown()
+    p.screen_reader()
+    assert p.activate(mut app, "Filters")
+    assert p.settle(mut app)
+    let page = false
+    for n in ui.ios.spoken(p.w) { if n.words == "Ask" { page = true } }
+    assert p.check(!page && p.sees("Sort"), "the page behind the sheet is read")
+}
+
+test "a kept layer closes by nothing but the app, which hears Escape and Back" {
+    let (p, app) = shown()
+    assert p.tap(mut app, "Ask")
+    assert p.settle(mut app)
+    assert p.check(p.typing(), "o.focus gave the field no keyboard")
+    p.tap_at(mut app, 8.0, 20.0)
+    assert p.settle(mut app)
+    assert p.check(app.ask && app.refused == 0u64, "a touch outside")
+    assert p.key(mut app, "esc")
+    assert p.settle(mut app)
+    assert p.check(app.ask && app.refused == 1u64, "Escape: ${app.refused}")
+    assert p.back(mut app)
+    assert p.settle(mut app)
+    assert p.check(app.ask && app.refused == 2u64, "Back: ${app.refused}")
+    assert p.check(!p.sees("Dismiss"), "a reader is offered a way out")
+    assert p.tap(mut app, "Keep")
+    assert p.settle(mut app)
+    assert !app.ask && !p.sees("Delete it?")
+}
+
+test "what stands by a button follows it as the page and the window change, and stays when it is gone" {
+    let (p, app) = shown()
+    assert p.tap(mut app, "Peek")
+    assert p.settle(mut app)
+    let first = p.rect("First")
+    let near = app.from
+    assert p.check(first.y > near.y + near.h, "not under its button")
+    app.down = 120.0
+    p.show(mut app)
+    assert p.settle(mut app)
+    let moved = p.rect("First")
+    assert p.check(moved.y - first.y > 119.0 && moved.y - first.y < 121.0, "moved ${(moved.y - first.y).to_i32()} of 120")
+    p.resize(mut app, 320, 480)
+    assert p.settle(mut app)
+    assert inside_window(p, "First", 320.0, 480.0)
+    assert inside_window(p, "By size", 320.0, 480.0)
+    app.gone = true
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.check(p.sees("First"), "gone with its button")
+    assert inside_window(p, "First", 320.0, 480.0)
+}
+
+test "a pull begins when what is inside is at its top, without lifting the finger" {
+    let (p, app) = shown()
+    assert p.tap(mut app, "Filters")
+    assert p.settle(mut app)
+    let top = p.rect("Grip").y
+    let row = p.rect("Row 0").y - top
+    p.scroll(mut app, 120.0)
+    assert p.settle(mut app)
+    assert p.check(p.rect("Row 0").y - top < row - 100.0, "the list did not scroll")
+    p.finger_down(mut app, 200.0, 400.0)
+    p.move_to(mut app, 200.0, 660.0, 0.6)
+    let pulled = p.rect("Grip").y - top
+    let back = p.rect("Row 0").y - p.rect("Grip").y
+    assert p.check(pulled > 80.0, "the panel did not come: $pulled")
+    assert p.check(back > row - 1.0 && back < row + 1.0, "the list is not at its top: $back of $row")
+    p.move_to(mut app, 200.0, 850.0, 0.1)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert p.check(!app.sheet, "let go low and it stayed")
+}
+
+test "a page over the whole window is pulled away, and a touch on it leaves it" {
+    let (p, app) = shown()
+    assert p.tap(mut app, "Wall")
+    assert p.settle(mut app)
+    p.tap_at(mut app, 20.0, 80.0)
+    assert p.settle(mut app)
+    assert app.wall
+    p.finger_down(mut app, 200.0, 200.0)
+    p.move_to(mut app, 200.0, 760.0, 0.2)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert p.check(!app.wall && !p.sees("Over all"), "pulled and still there")
+}
+
+test "a held finger opens by the box, and a message that holds nothing is told and leaves the page be" {
+    let (p, app) = shown()
+    assert p.hold(mut app, "Photo")
+    assert p.settle(mut app)
+    assert p.check(app.card && p.sees("First"), "holding opened nothing")
+    let r = p.rect("Photo")
+    assert p.check(app.from.y == r.y, "not where the box is")
+    assert p.key(mut app, "esc")
+    assert p.settle(mut app)
+    assert p.tap(mut app, "Save")
+    assert p.settle(mut app)
+    assert p.check(p.heard("Kept for later") == 1u64, "not told")
+    assert p.tap(mut app, "Ask")
+    assert p.settle(mut app)
+    assert p.check(app.ask && app.note, "the page could not be used under it")
+}
+
+test "right to left it is laid from the right, and still stands by its button" {
+    let (p, app) = shown()
+    app.mirrored = true
+    p.show(mut app)
+    assert p.settle(mut app)
+    let button = p.rect("Peek")
+    assert p.tap(mut app, "Peek")
+    assert p.settle(mut app)
+    let first = p.rect("First")
+    let second = p.rect("Second")
+    assert p.check(first.x > second.x, "not mirrored: ${first.x.to_i32()} and ${second.x.to_i32()}")
+    assert p.check(first.x + first.w > button.x && second.x < button.x + button.w, "not by its button")
+    assert inside_window(p, "First", 393.0, 852.0)
+    assert inside_window(p, "Second", 393.0, 852.0)
+}
+
+test "with large text, a keyboard and the phone turned while it is open, everything stays in the window" {
+    let words = ["Grip", "Peek", "Delete it?", "Done"]
+    let opens = ["Filters", "Peek", "Ask", "Wall"]
+    for which in 0..4u64 {
+        let p = testing.phone_of<Msg>(844, 390)
+        p.safe_area(0u32, 21u32)
+        p.text_size(2.0)
+        let app = App { system: p.system }
+        p.show(mut app)
+        assert p.scroll_to(mut app, opens[which].clone())
+        assert p.tap(mut app, opens[which].clone())
+        p.keyboard(mut app, true)
+        assert p.settle(mut app)
+        for x in p.problems(mut app) {
+            assert p.check(x.kind != "off the window", "lying: ${x.words}, ${x.why}")
+        }
+        p.keyboard(mut app, false)
+        p.turn(mut app)
+        assert p.settle(mut app)
+        if which != 1u64 { assert p.check(p.sees(words[which].clone()), "gone after turning: ${words[which]}") }
+        for x in p.problems(mut app) {
+            assert p.check(x.kind != "off the window", "standing: ${x.words}, ${x.why}")
+        }
+    }
+}
+
+test "for someone who asked for less motion it is there at once" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    p.less_motion()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.tap(mut app, "Filters")
+    p.frame(mut app)
+    let at_once = p.rect("Grip").y
+    assert p.settle(mut app)
+    assert p.check(at_once == p.rect("Grip").y, "it came up: ${at_once.to_i32()} then ${p.rect("Grip").y.to_i32()}")
+}

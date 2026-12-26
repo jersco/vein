@@ -1,0 +1,36 @@
+namespace calendar.calendar_tests
+
+test "a reminder is sent by its words and its day" {
+    let c = ui.Cmds<bool>.new()
+    let _ = calendar.remind(mut c, calendar.Reminder { title: "Water the basil", due: 1000.0 })
+    assert c.calls.len() == 1 && c.calls[0].name == "calendar.remind"
+    assert c.calls[0].args == native.Args.new().text("Water the basil").num(1000.0).text("").flag(false).text("").packed()
+}
+
+test "a reminder is completed by its id, and leave is asked for in the words every plugin uses" {
+    let c = ui.Cmds<bool>.new()
+    let _ = calendar.complete(mut c, "r1")
+    let _ = calendar.ask(mut c)
+    assert c.calls[0].name == "calendar.complete" && c.calls[1].name == "calendar.ask"
+    let .Some(.Completed(id)) = calendar.heard(mut native.reply(calendar.Event.Completed("r1"))) else { assert false; return }
+    assert id == "r1"
+}
+
+test "an appointment is changed and removed by its id, and what no calendar takes is not sent to one" {
+    let c = ui.Cmds<bool>.new()
+    let a = calendar.Appointment { title: "Dentist", from: 1000.0, to: 4600.0, alarms: [60i64, 0i64], id: "7" }
+    let _ = calendar.change(mut c, a.clone())
+    let _ = calendar.remove(mut c, "7")
+    assert c.calls.len() == 2 && c.calls[0].name == "calendar.change" && c.calls[1].name == "calendar.remove"
+    let same = ui.Cmds<bool>.new()
+    let _ = native.send(mut same, calendar.Call.Change { appointment: a.clone() })
+    assert c.calls[0].args == same.calls[0].args
+    let _ = calendar.change(mut c, calendar.Appointment { title: "Dentist", from: 1000.0, to: 4600.0 })
+    let _ = calendar.remove(mut c, "")
+    let _ = calendar.add(mut c, calendar.Appointment { title: "Backwards", from: 4600.0, to: 1000.0 })
+    let _ = calendar.add(mut c, calendar.Appointment { title: "Late", from: 1000.0, to: 4600.0, alarms: [-5i64] })
+    let _ = calendar.add(mut c, calendar.Appointment { title: "Milliseconds", from: 1_798_800_000_000.0, to: 1_798_803_600_000.0 })
+    let _ = calendar.remind(mut c, calendar.Reminder { title: "Milliseconds", due: 1_798_800_000_000.0 })
+    assert c.calls.len() == 8
+    for at in 2u64..8u64 { assert c.calls[at].name == "native.refuse" }
+}
