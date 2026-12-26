@@ -1,0 +1,88 @@
+namespace vein.strike_tests
+
+@derive(Eq)
+pub enum Msg { None }
+
+pub struct App { system: vein.System, done: bool = false }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { pad: ui.Insets.all(16.0) }) { mut v =>
+            vein.text(mut v, e, "t", "Water the basil", .Body, .Primary)
+            vein.strike(mut v, e, "struck", s.done)
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn start(done: bool) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, done }
+    p.animations()
+    p.show(mut app)
+    assert p.settle(mut app)
+    (p, app)
+}
+
+priv fn mark(mut p: testing.Phone<Msg>, mut app: App, done: bool) -> bool {
+    app.done = done
+    p.show(mut app)
+    p.wait(mut app, 0.06)
+    let moved = p.moving()
+    assert p.settle(mut app)
+    moved
+}
+
+test "a row is struck as it is done, once, without draw running for it, and takes no room" {
+    let (p, app) = start(false)
+    let words = p.rect("Water the basil")
+    p.roll(mut app)
+    assert p.check(mark(mut p, mut app, true), "the pulse runs")
+    let film = p.cut()
+    assert film.quiet(1) && film.stayed("Water the basil")
+    assert p.rect("Water the basil") == words
+    assert p.check(!mark(mut p, mut app, false), "unticking shows nothing")
+    assert p.check(mark(mut p, mut app, true), "done again, it is struck again")
+}
+
+test "what was done before it was shown stays still, and with less motion there is no pulse" {
+    let (p, app) = start(true)
+    assert p.check(!p.moving(), "nothing runs for what was already done")
+    assert p.check(!mark(mut p, mut app, false), "unticking shows nothing")
+    p.less_motion()
+    assert p.check(!mark(mut p, mut app, true), "there is no pulse")
+}
+
+@derive(Eq)
+pub enum Tick { Set(bool) }
+
+struct Listed { system: vein.System, done: bool = false }
+
+impl ui.App<Tick> for Listed {
+    fn draw(s: Self, mut v: ui.View<Tick>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { pad: ui.Insets.all(16.0) }) { mut v =>
+            vein.check(mut v, e, "basil", "Water the basil", s.done, { on => .Set(on) })
+            vein.strike(mut v, e, "struck", s.done, from: .Trailing)
+        }
+    }
+    fn on(mut s: Self, msg: Tick, mut _cmds: ui.Cmds<Tick>) { match msg { .Set(on) => s.done = on } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Tick>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "what lies over the row when it is struck takes no touch" {
+    let p = testing.phone<Tick>()
+    let app = Listed { system: p.system }
+    p.animations()
+    p.show(mut app)
+    assert p.tap(mut app, "Water the basil")
+    assert p.check(app.done, "ticked")
+    assert p.tap(mut app, "Water the basil")
+    assert p.check(!app.done, "and unticked, during the pulse")
+    assert p.tap(mut app, "Water the basil")
+    assert p.settle(mut app)
+    assert p.tap(mut app, "Water the basil")
+    assert p.check(!app.done, "and after it")
+}

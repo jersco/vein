@@ -12,6 +12,7 @@ pub struct App {
     hidden: bool = false
     typed: str = ""
     due: f64 = 0.0
+    size: f32 = 34.0
 }
 
 impl ui.App<Msg> for App {
@@ -31,7 +32,7 @@ impl ui.App<Msg> for App {
 pub fn App.screen(s: App, mut v: ui.View<Msg>) {
     let e = s.system.env(vein.Theme {})
     v.col("page", ui.Box { h: .Fill, align: .Start }) { mut v =>
-        let big = v.style(ui.Style { font: e.type_at(34.0, ui.FACE_SEMIBOLD, .Left), pad: ui.Insets.zero() })
+        let big = v.style(ui.Style { font: e.type_at(s.size, ui.FACE_SEMIBOLD, .Left), pad: ui.Insets.zero() })
         v.text_box("count", s.words, .Hug, .Hug, big)
         v.transition(.Number)
         vein.button(mut v, e, "step", "Step", .Step)
@@ -74,6 +75,37 @@ priv fn runs(p: testing.Phone<Msg>) -> u64 {
 priv fn rolling(p: testing.Phone<Msg>) -> bool {
     for l in p.w.slab.v.decl.letters { if l.dy > 0.5 || l.dy < -0.5 { return true } }
     false
+}
+
+/// Rolls a number set in `size` points: how far a digit went, and how strong two digits of one place were at once.
+priv fn rolled(size: f32) -> (f32, f32) {
+    let (p, app) = start()
+    app.size = size
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.tap(mut app, "Step")
+    let farthest: f32 = 0.0
+    let both: f32 = 0.0
+    for _ in 0..40 {
+        p.frame(mut app)
+        let letters = p.w.slab.v.decl.letters.clone()
+        for a in letters {
+            farthest = std.num.max<f32>(farthest, std.f32.abs(a.dy))
+            // Two digits of one place, one on its way out and one on its way in.
+            for b in letters {
+                if a.node == b.node && a.off != b.off && std.f32.abs(a.x - b.x) < 1.0 { both = std.num.max<f32>(both, std.num.min<f32>(a.a, b.a)) }
+            }
+        }
+    }
+    (farthest, both)
+}
+
+test "a number of any size rolls within its own line, and the old digits are faint before the new are strong" {
+    for size in [15.0f32, 34.0, 80.0] {
+        let (farthest, both) = rolled(size)
+        assert farthest > size * 0.15 && farthest <= std.num.min<f32>(size * 0.26, 18.5)
+        assert both > 0.0 && both < 0.35
+    }
 }
 
 test "a number rolls without drawing again, and rests as it would have been drawn" {

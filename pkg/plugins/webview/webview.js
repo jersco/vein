@@ -40,7 +40,7 @@ async function asked(page, script, late, end) {
                 const said = await view.evaluate(over ? late : script)
                 if (typeof said === 'string') {
                     // A page that has taken over the script's own tools may answer anything.
-                    if (said.length > 4_000_000) throw new Failure('failed', "The page's answer is too large.")
+                    if (said.length > 50_000_000) throw new Failure('failed', "The page's answer is too large.")
                     return said
                 }
                 if (over) throw new Failure('failed', 'The page gave no answer.')

@@ -35,6 +35,7 @@ internal class Asked(val id: Long, val x: Float, val y: Float, val w: Float, val
         CardCode -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
         21 -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
         22 -> words or InputType.TYPE_TEXT_VARIATION_URI
+        24 -> InputType.TYPE_CLASS_DATETIME
         else -> words
     }
 

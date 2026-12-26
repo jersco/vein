@@ -87,10 +87,12 @@ class WebviewPlugin : Plugin(), WebviewCalls, WebviewViews {
             val over = SystemClock.elapsedRealtime() >= end
             val view = page()
             if (view != null && view.answerable()) {
-                val said = view.evaluate(if (over) late else script, within = maxOf(end - SystemClock.elapsedRealtime(), 0L) + 2000)
+                val json = view.evaluate(if (over) late else script, within = maxOf(end - SystemClock.elapsedRealtime(), 0L) + 2000)
+                // The text comes written as JSON.
+                val said = json?.let { aside { try { JSONTokener(it).nextValue() as? String } catch (_: JSONException) { null } } }
                 if (said != null) {
                     // A page that has taken over the script's own tools may answer anything.
-                    if (said.length > 4_000_000) throw Failure("failed", "The page's answer is too large.")
+                    if (said.length > 50_000_000) throw Failure("failed", "The page's answer is too large.")
                     return said
                 }
                 if (over) throw Failure("failed", "The page gave no answer. On Android, a script written wrong or one that never stops looks like this.")
@@ -105,17 +107,36 @@ class WebviewPlugin : Plugin(), WebviewCalls, WebviewViews {
         var cut = false
         val all = ArrayList<kotlin.collections.List<WebviewElement>>()
         for (step in steps) {
-            val said = asked(page, "($script)($step, false)", "($script)($step, true)", end)
-            val o = try { JSONObject(said) } catch (_: JSONException) { throw Failure("failed", "The page's answer could not be read.") }
-            if (o.has("error")) throw Failure("failed", o.optString("error"))
-            url = o.optString("url")
-            title = o.optString("title")
-            cut = cut || o.optBoolean("cut")
-            val found = o.optJSONArray("found")
-            all.add((0 until (found?.length() ?: 0)).mapNotNull { found?.optJSONObject(it) }.map(::element))
+            // A long answer comes a million letters at a time: whole, it would hold the screen's thread while it crosses.
+            val pieces = StringBuilder()
+            while (true) {
+                val from = pieces.length
+                val said = asked(page, "($script)($step, false, $from)", "($script)($step, true, $from)", end)
+                // It is taken apart off the screen's thread too.
+                val (o, found) = aside {
+                    val o = try { JSONObject(said) } catch (_: JSONException) { throw Failure("failed", "The page's answer could not be read.") }
+                    val found = o.optJSONArray("found")
+                    o to (0 until (found?.length() ?: 0)).mapNotNull { found?.optJSONObject(it) }.map(::element)
+                }
+                if (o.has("error")) throw Failure("failed", o.optString("error"))
+                val last = found.firstOrNull()
+                if (o.optBoolean("more")) {
+                    // Whatever a page makes of this, it ends: pieces are whole and there are no more than eight.
+                    if (last == null || last.words.length < 1_000_000 || from >= 8_000_000) throw Failure("failed", "The page's answer could not be read.")
+                    pieces.append(last.words)
+                    continue
+                }
+                url = o.optString("url")
+                title = o.optString("title")
+                cut = cut || o.optBoolean("cut")
+                all.add(if (from == 0 || last == null) found else listOf(aside { joined(pieces.append(last.words).toString(), last) }))
+                break
+            }
         }
         return WebviewEvent.Found(WebviewFound(url, title, all, cut))
     }
+
+    private fun joined(words: String, e: WebviewElement) = WebviewElement(words, e.value, e.attributes, e.x, e.y, e.width, e.height, e.seen)
 
     private fun element(o: JSONObject): WebviewElement {
         val a = o.optJSONArray("attributes")
@@ -247,7 +268,7 @@ class PageView(private val web: WebviewPlugin, private val unseen: Boolean = fal
         return true
     }
 
-    /** The text the page's script answers with, or null when it answers none. It runs beside the page's own scripts. */
+    /** What the page's script answers with, written as JSON, or null when nothing comes. It runs beside the page's own scripts. */
     suspend fun evaluate(script: String, within: Long): String? = suspendCoroutine { c ->
         var done = false
         // A view that is gone may never call back, and a script that never gives way is never answered.
@@ -259,7 +280,7 @@ class PageView(private val web: WebviewPlugin, private val unseen: Boolean = fal
             if (done) return@evaluateJavascript
             done = true
             web.later.removeCallbacks(give)
-            c.resume(try { JSONTokener(json).nextValue() as? String } catch (_: JSONException) { null })
+            c.resume(json)
         }
     }
 

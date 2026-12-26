@@ -2,11 +2,56 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## 0.4.1
+
+Pages that begin with a photo or a map, a meter for goals, rows and cards that have a menu and can still be dragged, and
+many small faults that building two real apps brought up. Nothing to change in your app.
+
+- A row or a card with a `context_menu` can be picked up too: holding opens the menu, and a finger that goes on 10
+  points closes it and takes the thing along. This holds for `vein.reorder`, a list with `reorder: .Hold`, `board.grid`
+  and `board.columns`. On those, a line of the menu is tapped, not slid onto. The mouse's right button lifts nothing.
+- `ui.Content.Amount`, for a field that takes an amount such as "1 1/2": the iPhone shows numbers and punctuation,
+  Android its date keys.
+- The arrows over an iPhone number pad show only where a field comes before or after. A field on its own had two that
+  did nothing.
+- `barcodes` reads pictures in the iOS simulator, where it found nothing.
+- `View.zoom_by_fingers` takes `at`, the point of a larger thing that it opens on: a map at home, a plan at one room.
+- Two quick taps on a button, a sheet or a bar that lies over something pinched (`vein.zoomable`, the viewer, a map)
+  no longer also zoom what is under it.
+- A sheet, menu or dialog that is opened again starts at its top. What it had been scrolled to was kept after it closed, so one that pushes pages came up in the middle of the page it was left on.
+- `vein.hero_navigation`: a page that begins with a photo or a map, reaching under the header, whose buttons stand on
+  it. The large title is under it, the header takes its ground once it has scrolled away, and a pull stretches it.
+- `View.scroll_pull`: how far a scroll view is pulled past its top, as a number that `View.follow` can follow, so that
+  what shows behind a pulled page moves without `draw` running.
+- `webview`: what a `.Run` script returns comes whole, up to 8 million letters, where it was cut at 200,000: a script
+  can hand over a file in pieces of megabytes. A longer answer fails the call and says how long it was. The phones take
+  an answer apart off the screen's thread, and Android brings a long one over in pieces.
+- A chart's `.Dots` gave a step of 0 no dot but counted the 0 in its scale, so a line with one day missing lay flat
+  along the top. Such a step now leaves the scale alone.
+- `chart.Scale { snug: true }` ends a line's scale just past its values, with the round numbers between, where the
+  round numbers around them could leave half the chart empty. A goal past its ends is named in a corner.
+- A number that changes rolls within its own line, at every size: a digit travels a quarter of its size and 18 points at
+  most, and the old one fades before the new is strong. Digits ran over each other and over what stood above them.
+- The cards of a `board.grid` stand at their size when the page first shows. With animations on they grew into place
+  from a guess, so a tall card unrolled as the app opened.
+- `Shape { tab_joined: true }`: the tab bar and what stands before and after it are one piece, on one ground, so that
+  an `action_button` beside the bar is a key of it.
+- `vein.meter`: how much there is against a goal, as a scale of fine strokes with a needle and a mark at the goal. It
+  sweeps out when it appears and travels to a new value without running `draw`.
+- In a row lined up by `.Baseline`, a `first_that_fits` or a `fit_rows` stands on its first line of words, as any other
+  box does. Before, it hung from its top.
+- `vein check` says when `app.json` has `live_activities` or `widgets` and the app has no widget package, which only
+  the iPhone build said, and for Live Activities not in words. `vein add widget` leaves such an app's `app.json` as it is.
+- `vein.arrive`: what is new comes up into its place, once, in the order you number. `vein.strike`: a row takes a faint
+  wash of the accent with a bright front edge as it is done, setting out from the side its box is on. Neither runs
+  `draw`, and with Reduce Motion both are left out.
+
 ## 0.4.0
 
 A screen of your own in the share sheet, Health kept in step, web pages driven from Blood, maps larger than the screen,
 smaller videos, and actions by name for screen readers. Vein is on Blood 0.0.23, which `./vein` fetches by itself; the
 middle number goes up because of what it asks to change in your app.
+
 
 ### To change in your app
 

@@ -116,7 +116,8 @@ iOS 27 simulator, not on a phone. The Lock Screen and the Action button were not
 
 ## Live Activities
 
-Put `"live_activities": true` in `app.json`. There is nothing to write in the widget folder: the app sends the trees.
+Put `"live_activities": true` in `app.json`. The app sends the trees, but the iPhone draws them in the widgets' program,
+so the app needs its widget package all the same: `vein add widget` makes one, and `vein check` says when it is missing.
 
 ```blood
 let lock = widget.View.new()

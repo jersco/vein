@@ -1985,7 +1985,8 @@ later. After a tap that loads another page, `.Wait` for something only the new o
 
 An element has its `words` (as a person reads them; of a script, all of it), the `value` of a field, its `attributes`
 (`e.attribute("href")`, a whole address), where it stands (`x`, `y`, `width`, `height`) and whether it can be `seen`. An answer
-holds 200 elements and about half a million letters for a step, and `cut` says that something was left out. A password's
+holds 200 elements and about half a million letters for a step, the words of one element at most 200,000, and `cut`
+says that something was left out somewhere in the answer, but not where. A password's
 value is never read.
 
 `Failed` says why: `"missing"` for no such page, or one that did not load in time, `"denied"` where `Rules` refuse it,
@@ -1995,9 +1996,10 @@ not one, say).
 **Your own JavaScript.** `.Run { script }` is for what the steps cannot do, or what you already have in JavaScript, such
 as a reader your browser extension runs too. Where a step does the job, use the step: it is typed, and it needs no code in
 the page's language. `script` is the body of an `async` function, so it may `await`. Its element's `words` are the text it
-returns, or anything else as JSON, cut at 200,000 letters like a page's words (`cut`). One that throws, or has not
-answered when the call's time is up, fails the call; so give it time of its own after the steps before it. A page that is
-left while it waits starts it again on the new one.
+returns, or anything else as JSON. That comes whole, up to 8 million letters, so a script may fetch a file as the signed-in
+page and hand it over in pieces of megabytes; a longer one fails the call, which says how long it was. One that throws,
+or has not answered when the call's time is up, fails the call; so give it time of its own after the steps before it. A
+page that is left while it waits starts it again on the new one.
 
 It also waits for what no `.Wait` can say, such as this: a page's recipe, or what is there 2 seconds after all of it came,
 or after 30 seconds, whichever is first:

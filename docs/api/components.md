@@ -7,6 +7,7 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Accordion](#accordion): `Fold`, `accordion`
 - [Address](#address): `addresses`, `Link`, `Link.text`, `link`, `Link.on`, `Link.query`, `At`, `At.read`, `At.is`, `At.under`, `At.word`, `At.number`, `At.query`, `At.link`, `At.from_url`
 - [Alert](#alert): `Action`, `alert`, `prompt`, `confirmation_dialog`
+- [Arrive](#arrive): `Arrival`, `arrive`
 - [Bottom accessory](#bottom-accessory): `bottom_accessory`
 - [Button](#button): `ButtonStyle`, `ControlSize`, `Role`, `ButtonSpec`, `button`, `buttons`, `button_row`, `pressable`, `IconSpec`, `icon_button`, `bar_group`, `bar_item`, `bar_chip`, `ActionSpec`, `action_button`
 - [Callout](#callout): `CalloutKind`, `CalloutSpec`, `callout`
@@ -31,7 +32,7 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Env](#env): `System`, `System.follow`, `Env`, `System.env`, `Env.say`, `Env.fill`, `Env.count`, `Env.in_language`, `System.say`, `System.fill`, `Env.with`, `Env.in_bar`, `Env.disabled`, `Env.loading`, `Env.is_disabled`, `Env.tuned`, `Env.ringed`, `Env.unseen`, `TextStyle`, `Ink`, `Env.pt`, `Env.over_media`, `Env.face`, `Env.type_at`, `Env.type_of`, `Env.font_in`, `Env.font`, `Env.of`, `Env.lifted`, `Env.card`, `Env.color`, `Env.accent`, `Env.fill_ink`, `Env.on_fill`, `Env.words_in`, `Env.corners`, `Env.outlined`, `Env.keyed`, `Pane`, `Env.pane`, `pane`, `centered`, `shape`
 - [Find](#find): `Flash`, `flash_step`, `find_field`, `Find`, `Find.jump`, `Find.flash`, `found`
 - [Flow](#flow): `StepEvent`, `Steps`, `steps`
-- [Header](#header): `Bar`, `Refresh`, `BarTap`, `navigation`, `screen`, `scroll_edge`
+- [Header](#header): `Bar`, `Refresh`, `BarTap`, `navigation`, `hero_navigation`, `screen`, `scroll_edge`
 - [Hold button](#hold-button): `HoldSpec`, `hold_button`
 - [Hooks](#hooks): `live`, `drive`, `release`, `Anim`, `animate`, `clock`, `waited`, `Ease`, `Key`, `keyframes`, `after`, `Pose`, `fade`, `rise`, `fall`, `from_left`, `from_right`, `pop`, `Appear`, `appear`, `swap`
 - [Icons](#icons): `Icon`, `Icon.name`
@@ -46,6 +47,7 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Markdown styles](#markdown-styles): `markdown_styles`
 - [Masonry](#masonry): `Masonry`, `MasonryEvent`, `masonry`, `masonry_sized`
 - [Menu](#menu): `MenuPlace`, `MenuSpec`, `menu`, `Picked`, `Picked.run`, `command_menu`
+- [Meter](#meter): `MeterSpec`, `meter`
 - [Metrics](#metrics): `Shape`, `Mouse`, `Sizes`
 - [Motion](#motion): `glide`, `unfold`
 - [Navigation](#navigation): `Path`, `Path.push`, `Path.pop`, `Path.clear`, `Path.at`, `Path.len`, `navigation_stack`
@@ -79,6 +81,7 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Springs](#springs): `spring`, `springs`, `instant_spring`, `snap_spring`, `settle_spring`, `reflow_spring`, `glide_spring`, `morph_spring`, `pop_spring`, `Motion`, `Motion.paced`
 - [State tile](#state-tile): `TileState`, `TileEvent`, `StateTile`, `state_tile`
 - [Stepper](#stepper): `StepSpec`, `stepper`
+- [Strike](#strike): `StrikeSpec`, `strike`
 - [Styled editor](#styled-editor): `EditorKey`, `EditorSaid`, `EditorSpec`, `styled_editor`
 - [Swipe](#swipe): `SwipeSide`, `RowAction`, `Face`, `delete_action`, `SwipeSpec`, `SwipeStage`, `swipe_row`, `Pages`, `pager`, `carousel`, `Paged`, `page_pan`, `page_dots`, `scroll_row`
 - [Tab bar](#tab-bar): `Tab`, `Env.above_tabs`, `Env.over_tabs`, `tab_view`
@@ -319,6 +322,47 @@ Choices in a dialog in the middle of the screen. `from` is usually the `System.p
 
 ```blood
 pub fn confirmation_dialog<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, from: Option<ui.Rect>, title: str, actions: [Action], send: |Option<u64>| -> Msg)
+```
+
+## Arrive
+
+### Arrival
+
+How an `arrive` comes.
+
+```blood
+pub struct Arrival {
+    /// What arrives at one moment is numbered from 0, and comes one after another. From the sixth on they come together.
+    pub order: u64 = 0
+    /// Held back, as under a launch screen, until this is false.
+    pub waits: bool = false
+    /// False for what was here already, which stays still.
+    pub new: bool = true
+    /// How much of it shows as it sets off, from 0 to 1. For what takes the place of something else, such as the page of
+    /// a tab, some of it, so that nothing blinks.
+    pub shows: f32 = 0.0
+    /// How far below its place it sets off, in points.
+    pub rise: f32 = 12.0
+}
+```
+
+### vein.arrive
+
+Say it inside a box: the box comes up into its place, showing as it comes, when it is new to the screen. It can be
+touched and read from the first frame. Nothing of it runs `draw`, and with Reduce Motion it is simply there.
+
+```blood
+v.col_ix(food.id, ui.Box {}) { mut v =>
+    vein.arrive(mut v, e, vein.Arrival { new: food.id == s.just_added })
+    food_row(mut v, e, food)
+}
+```
+
+A row of a long list that draws only what is on screen is new again each time it is scrolled back to: there, `new`
+is true of what was just added and nothing else.
+
+```blood
+pub fn arrive<Msg>(mut v: ui.View<Msg>, e: Env, spec: Arrival = Arrival {})
 ```
 
 ## Bottom accessory
@@ -2231,6 +2275,24 @@ and `text.headline` for the small one. Change them for bars alone with `Theme.on
 pub fn navigation<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send: |BarTap| -> Msg, body: |mut ui.View<Msg>| -> ())
 ```
 
+### vein.hero_navigation
+
+`navigation` whose page begins with a hero, such as a dish's photo or a place's map: `high` points of `hero`, as wide
+as the page, reaching under the header, with the header's buttons on it. The large title stands under it, and the
+header takes its own ground once the hero has gone under it. It is at most 45 % of the window's height, so that a
+phone lying down keeps its page, and `hero` is given the width and height it has. Pulled down, it grows from its top, except
+with Reduce Motion. Where the header is a window's, on a `split_view`'s page with a mouse, it stands under it. With
+`high` 0 this is `navigation`, and the page does not move when one becomes the other.
+
+```blood
+vein.hero_navigation(mut v, e, "dish", vein.Bar { title: s.name.clone(), back: true }, { _t => .Back }, 260.0,
+    { mut v, wide, high => vein.picture(mut v, e, "photo", s.photo.clone(), "", wide, high, vein.PictureSpec { radius: .Some(0.0) }) }) { mut v => .. }
+```
+
+```blood
+pub fn hero_navigation<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send: |BarTap| -> Msg, high: f32, hero: |mut ui.View<Msg>, f32, f32| -> (), body: |mut ui.View<Msg>| -> ())
+```
+
 ### vein.screen
 
 `navigation` for a bar with nothing to tap.
@@ -3540,6 +3602,43 @@ what was picked, or nothing for a tap outside: close the menu and `run` it.
 pub fn command_menu<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, from: Option<ui.Rect>, commands: [Command<Msg>], send: |move Picked<Msg>| -> Msg)
 ```
 
+## Meter
+
+### MeterSpec
+
+How a `meter` reads.
+
+```blood
+pub struct MeterSpec {
+    /// What is aimed at or kept under, counted as the value is. It is marked on the scale. 0 marks none.
+    pub goal: f32 = 0.0
+    /// What the far end stands for. 0 is a little past the goal, or the value once that is further.
+    pub top: f32 = 0.0
+    /// The strokes up to the value.
+    pub ink: Ink = .Primary
+    /// The needle at the value.
+    pub needle: Ink = .Tint
+    /// How high the needle is, in points. 0 is the theme's pulse line with its needle.
+    pub high: f32 = 0.0
+    /// What a screen reader says. Empty, the meter says nothing, as beside a number that says it.
+    pub words: str = ""
+}
+```
+
+### vein.meter
+
+A scale as wide as the box it is in, lit up to `value`, with a needle there and a mark at the goal. It sweeps out
+from nothing when it appears and travels to each new value, on `theme.motion.grow`. Nothing of that runs `draw`,
+and with Reduce Motion it is simply there.
+
+```blood
+vein.meter(mut v, e, "kcal", 1285.0, vein.MeterSpec { goal: 2545.0, words: "1,285 of 2,545 calories" })
+```
+
+```blood
+pub fn meter<Msg>(mut v: ui.View<Msg>, around: Env, key: str, value: f32, spec: MeterSpec)
+```
+
 ## Metrics
 
 ### Shape
@@ -3561,6 +3660,9 @@ pub struct Shape {
     pub outline: f32 = 1.0
     /// The icon of the chosen tab is filled, where it has a filled drawing.
     pub tab_fill: bool = false
+    /// The tab bar and what stands before and after it are one piece: one ground holds them all, so that an
+    /// `action_button` beside the bar is a key of it rather than a second thing over the page.
+    pub tab_joined: bool = false
     /// Between rows.
     pub line: f32 = 1.0
     /// Under cards.
@@ -5628,6 +5730,40 @@ vein.stepper(mut v, e, "guests", "Guests", s.guests, { n => .Guests(n) }, vein.S
 
 ```blood
 pub fn stepper<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: i64, send: |i64| -> Msg, spec: StepSpec = StepSpec {})
+```
+
+## Strike
+
+### StrikeSpec
+
+How a row is struck: where its box is, and how tall it is.
+
+```blood
+pub struct StrikeSpec {
+    /// The side the row's box is on, which the wash sets out from, so that what was pressed is seen to cause it.
+    pub from: vein.Side = .Leading
+    /// The row's height, which the wash covers.
+    pub tall: f32 = 44.0
+}
+```
+
+### vein.strike
+
+The row takes a faint wash of the accent with a bright line at its foot, once, as `done` becomes true: a set, a
+task, something off a shopping list. Say it after the row, in the same column, done or not, under a key of its own.
+It takes no height of its own, a row that was done before it was first shown stays still, and unticking shows
+nothing. Nothing of it runs `draw`, and with Reduce Motion it is left out. A knock under the finger is the app's to
+give (`haptics`).
+
+```blood
+vein.check(mut v, e, "basil", "Water the basil", s.watered, { on => .Watered(on) })
+vein.strike(mut v, e, "struck", s.watered)
+// Where the box stands at the end of its row:
+vein.strike(mut v, e, "struck", set.done, from: .Trailing)
+```
+
+```blood
+pub fn strike<Msg>(mut v: ui.View<Msg>, e: Env, key: str, done: bool, spec: StrikeSpec = StrikeSpec {})
 ```
 
 ## Styled editor

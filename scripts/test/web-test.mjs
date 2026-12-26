@@ -131,6 +131,26 @@ assert.deepEqual(marked, ['banana', ''], 'the page finds and unfinds, asked by t
 shown.gone()
 rmSync(folder, { recursive: true })
 
+// A `.Run` script's answer comes whole up to 8 million letters, past what the rest of an answer may hold, and a longer
+// one is an error that says how long it was.
+const reads = String(file('pkg/plugins/webview/script.blood')).match(/const SCRIPT: str = r#"([^]*?)"#/)[1]
+const reading = new Function('window', 'document', 'location', `return ${reads}`)({}, { readyState: 'complete', title: '' }, { href: '' })
+for (const n of [8_000_000, 8_000_001]) {
+    const step = { act: 'run', name: `${n}`, body: async () => 'x'.repeat(n) }
+    assert.equal(reading(step, false), null)
+    await wait(0)
+    const said = JSON.parse(reading(step, false))
+    if (n === 8_000_000) assert.deepEqual([said.found[0].words.length, said.cut], [n, false])
+    else assert.equal(said.error, 'A script answered 8000001 letters, and 8000000 is the most.')
+}
+// A host may take it a million letters at a time, and a page left in between joins nothing to it.
+const long = { act: 'run', name: 'pieces', body: async () => 'a'.repeat(1_000_000) + 'bb' }
+reading(long, false, 0)
+await wait(0)
+const [first, rest] = [0, 1_000_000].map((from) => JSON.parse(reading(long, false, from)))
+assert.deepEqual([first.found[0].words.length, first.more, rest.found[0].words, rest.more], [1_000_000, true, 'bb', undefined])
+assert.equal(JSON.parse(reading({ ...long, name: 'gone' }, false, 1_000_000)).error, 'The page was left before the whole answer was read.')
+
 // After a search an iPhone and a Mac run this in the page. The selection, whose handles would stay, is let go only where
 // our own mark is there in its place.
 const showFound = String(file('pkg/plugins/webview/Webview.swift')).match(/let showFound = """\n([^]*?)\n"""/)[1]
@@ -349,4 +369,4 @@ function view(content = 0) {
     assert.ok(Math.abs(times[0] - (now - 5)) < 0.01, 'its own time is taken')
     assert.ok(Math.abs(times[1] - now) < 1000, `not one decades ahead: ${times[1]}`)
 }
-console.log('ok: codes are read from drawn pictures, a reader that fails is tried again, the import map comes first, an opened link reaches the app, words are found in a page given as HTML, a plugin is told once that the page has gone, a payment is never told as cancelled while it may be taken, and a form leaves nothing behind in the page')
+console.log('ok: codes are read from drawn pictures, a reader that fails is tried again, the import map comes first, an opened link reaches the app, words are found in a page given as HTML, a plugin is told once that the page has gone, a payment is never told as cancelled while it may be taken, a form leaves nothing behind in the page, and a script\'s long answer comes whole or says how long it was')

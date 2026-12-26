@@ -119,6 +119,9 @@ priv const QUICK_NS: u64 = 150_000_000
 const LASTS: f32 = 0.42
 priv const APART: f32 = 0.03
 priv const BEHIND_WORDS: f32 = 0.07
+/// The farthest a letter travels up or down, and how far a digit goes in its own size: it rolls within its own line.
+priv const LIFT_MOST: f32 = 18.0
+priv const ROLL_SHARE: f32 = 0.25
 
 priv struct LetterWay { pool: Vec<u8>, letters: Vec<ui.engine.MovingLetter>, width: f32, ends: f32 }
 
@@ -279,7 +282,7 @@ priv fn View.change<Msg>(mut v: ui.View<Msg>, k: u64, how: ui.TextChange, text: 
     let width = v.measure_bytes(text, font)
     let base = pool.len()
     for x in text { pool.push(x) }
-    let lift = size * 0.55
+    let lift = std.num.min<f32>(size * if how == ui.TextChange.Number { ROLL_SHARE } else { 0.55 }, LIFT_MOST)
     let used: Vec<bool> = Vec.with_capacity(stands.len())
     for _ in 0..stands.len() { used.push(false) }
     let last: f32 = 0.0
@@ -331,7 +334,7 @@ priv fn View.change<Msg>(mut v: ui.View<Msg>, k: u64, how: ui.TextChange, text: 
                 // It leaves as its place is taken.
                 let delay: f32 = if i < bp.mark && i >= bp.whole && bp.mark - i <= ap.mark - ap.whole { delays[ap.mark - (bp.mark - i)] } else { 0.0 }
                 let to_y = if digit(old[i].cp) { s.y - up * lift } else { s.y }
-                letters.push(ui.engine.MovingLetter { at: s.at.to_u32(), len: s.len.to_u32(), x: s.x, from_x: s.x, y: to_y, from_y: s.y, a: 0.0, from_a: s.a, w: s.w, delay, old: true, leaves: true })
+                letters.push(ui.engine.MovingLetter { at: s.at.to_u32(), len: s.len.to_u32(), x: s.x, from_x: s.x, y: to_y, from_y: s.y, a: 0.0, from_a: s.a, w: s.w, delay, old: true, leaves: true, fades_early: true })
             }
         }
     } else {
@@ -343,7 +346,7 @@ priv fn View.change<Msg>(mut v: ui.View<Msg>, k: u64, how: ui.TextChange, text: 
         // The new words start a moment later, so that the two are not both strong on top of each other.
         letters.push(ui.engine.MovingLetter { at: base.to_u32(), len: text.len().to_u32(), x: 0.0, from_x: dx, from_y: dy, from_a: 0.0, w: width, delay: BEHIND_WORDS })
         for s in stands {
-            letters.push(ui.engine.MovingLetter { at: s.at.to_u32(), len: s.len.to_u32(), x: s.x - dx, from_x: s.x, y: s.y - dy, from_y: s.y, a: 0.0, from_a: s.a, w: s.w, old: true, leaves: true })
+            letters.push(ui.engine.MovingLetter { at: s.at.to_u32(), len: s.len.to_u32(), x: s.x - dx, from_x: s.x, y: s.y - dy, from_y: s.y, a: 0.0, from_a: s.a, w: s.w, old: true, leaves: true, fades_early: how == ui.TextChange.Number })
         }
     }
     // What was still on its way out is gone at once when the changes come fast.
@@ -374,6 +377,9 @@ struct MovingLetter {
     delay: f32 = 0.0
     old: bool = false
     leaves: bool = false
+    /// Of a number: on its way out it fades sooner than the new one comes in. Two on top of each other are read as
+    /// neither.
+    fades_early: bool = false
     /// The line of a wrapped text it is on, and how wide that line is: for `View.fade_in` and `View.letters`.
     line: u32 = 0
     line_w: f32 = 0.0
@@ -495,7 +501,8 @@ priv fn place_one(mut decl: ui.engine.Decl, shown: ui.engine.Shown, node: u64, m
     let first = decl.letters.len()
     for l in m.letters {
         let p = ui.letter_ease(t - l.delay)
-        let a = l.from_a + (l.a - l.from_a) * p
+        let going = l.fades_early && l.y != l.from_y
+        let a = if going { l.from_a * ui.nonneg_f32(1.0 - p * 2.5) } else { l.from_a + (l.a - l.from_a) * p }
         if !(a > 0.004) { continue }
         decl.letters.push(LetterAt { node: node.to_u32(), off: (base + l.at.to_u64()).to_u32(), len: l.len,
             x: left + l.from_x + (l.x - l.from_x) * p, dy: l.from_y + (l.y - l.from_y) * p, a, w: l.w })

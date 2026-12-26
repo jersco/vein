@@ -142,7 +142,8 @@ pub struct CardAt {
 ### board.grid
 
 Cards in columns that a person can put in their own order and take away. Heights come from what is on the cards.
-Holding a card lifts it, also when not `arranging`; a card with a `context_menu` of its own keeps its menu then.
+Holding a card lifts it, also when not `arranging`. On a card with a `context_menu` of its own the hold shows the
+menu, and a finger that goes on lifts the card.
 Your app keeps the order, `grid.cards`, and whether it is being arranged.
 
 ```blood

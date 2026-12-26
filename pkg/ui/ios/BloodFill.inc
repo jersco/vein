@@ -25,7 +25,7 @@
 // The order of `ui.Content`.
 enum { HoldsText, HoldsName, HoldsGivenName, HoldsFamilyName, HoldsEmail, HoldsUsername, HoldsPassword, HoldsNewPassword,
     HoldsCode, HoldsPhone, HoldsStreet, HoldsStreet2, HoldsCity, HoldsRegion, HoldsPostalCode, HoldsCountry, HoldsCardName,
-    HoldsCardNumber, HoldsCardExpiry, HoldsCardCode, HoldsNumber, HoldsDecimal, HoldsUrl, HoldsSearch };
+    HoldsCardNumber, HoldsCardExpiry, HoldsCardCode, HoldsNumber, HoldsDecimal, HoldsUrl, HoldsSearch, HoldsAmount };
 
 // The keys, what the system fills in, capitals, spelling help and the word on Return. `account` is whether the form
 // has a password, beside which the address is what the account goes by.
@@ -60,6 +60,7 @@ static void blood_field_set(BloodField *f, uint16_t keys, BOOL account) {
     case HoldsCardCode: content = UITextContentTypeCreditCardSecurityCode; kind = UIKeyboardTypeNumberPad; secret = YES; break;
     case HoldsNumber: kind = UIKeyboardTypeNumberPad; break;
     case HoldsDecimal: kind = UIKeyboardTypeDecimalPad; break;
+    case HoldsAmount: kind = UIKeyboardTypeNumbersAndPunctuation; break;
     case HoldsUrl: content = UITextContentTypeURL; kind = UIKeyboardTypeURL; break;
     default: break;
     }
@@ -142,6 +143,15 @@ static void blood_field_set(BloodField *f, uint16_t keys, BOOL account) {
         f.accessibilityLabel = a.label;
         // One that is not on screen keeps a size, so that it is still filled.
         f.frame = CGRectIsEmpty(a.frame) ? CGRectMake(0, 0, 100, 20) : a.frame;
+    }
+    // The arrows lead to a neighbor. A field alone has none to lead to, and shows none.
+    for (BloodAsked *a in asked) {
+        NSArray<UIBarButtonItem *> *items = ((UIToolbar *)_fields[@(a.node)].inputAccessoryView).items;
+        if (!items) continue;
+        BOOL before = [self beside:a.node by:-1] != 0, after = [self beside:a.node by:1] != 0;
+        items[0].enabled = before;
+        items[1].enabled = after;
+        if (@available(iOS 16.0, *)) items[0].hidden = items[1].hidden = !before && !after;
     }
     return _fields[@(focus)];
 }

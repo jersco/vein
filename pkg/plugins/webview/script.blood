@@ -1,10 +1,11 @@
 /// What runs in a page for `perform` and `read`. It is here, once, and each host is handed it with the call.
 namespace webview
 
-/// A function of one step, as `Step.asking` writes it, and of whether the time is up. It answers with text: the JSON of
+/// A function of one step, as `Step.asking` writes it, of whether the time is up and, from a host that takes a long
+/// answer in pieces, of how many letters it has had. It answers with text: the JSON of
 /// what it found, or of what was wrong with the step; or with null for "not yet, ask again", which it never does once
 /// the time is up. It uses nothing but the page's own `window`.
-priv const SCRIPT: str = r#"((step, late) => {
+priv const SCRIPT: str = r#"((step, late, from) => {
 if (document.readyState === 'loading' && !late) return null
 try {
     let room = 500000, cut = false
@@ -29,13 +30,13 @@ try {
         })
         return { words, value: take(value, 10000), attributes, x: r.x, y: r.y, width: r.width, height: r.height, seen: seen(el) }
     }
-    const answer = (found) => {
+    const answer = (found, more) => {
         const list = []
         for (const el of found) {
             if (list.length === 200 || room <= 0) { cut = true; break }
             list.push(el.nodeType ? describe(el) : el)
         }
-        return JSON.stringify({ url: location.href, title: take(document.title, 1000), found: list, cut })
+        return JSON.stringify({ url: location.href, title: take(document.title, 1000), found: list, cut, more })
     }
     const label = (el) => [el.textContent.trim(), el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.getAttribute('alt'), el.getAttribute('title'), el.type === 'submit' || el.type === 'button' ? el.value : ''].filter(Boolean).join(' ')
     const find = () => {
@@ -143,15 +144,28 @@ try {
             const runs = window.__veinRuns ??= {}
             let run = runs[step.name]
             if (!run) {
+                // Pieces of one answer are never joined to another's.
+                if (from) throw new Error('The page was left before the whole answer was read.')
                 run = runs[step.name] = {}
                 Promise.resolve().then(step.body)
                     .then((v) => { run.words = typeof v === 'string' ? v : JSON.stringify(v) ?? '' })
                     .catch((e) => { run.error = String(e?.message ?? e) })
             }
             if (run.words === undefined && run.error === undefined && !late) return null
-            delete runs[step.name]
-            if (run.words === undefined) throw new Error(run.error ?? 'The script did not answer in time.')
-            return answer([{ words: take(run.words, 200000), value: '', attributes: [], x: 0, y: 0, width: 0, height: 0, seen: false }])
+            if (run.words === undefined) {
+                delete runs[step.name]
+                throw new Error(run.error ?? 'The script did not answer in time.')
+            }
+            // A script's answer is the app's own, often a file: it comes whole or not at all, outside the page's budget.
+            const n = run.words.length
+            if (n > 8000000) {
+                delete runs[step.name]
+                throw new Error(`A script answered ${n} letters, and 8000000 is the most.`)
+            }
+            const words = from === undefined ? run.words : run.words.slice(from, from + 1000000)
+            const more = from !== undefined && from + words.length < n
+            if (!more) delete runs[step.name]
+            return answer([{ words, value: '', attributes: [], x: 0, y: 0, width: 0, height: 0, seen: false }], more || undefined)
         }
     }
 } catch (e) {

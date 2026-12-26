@@ -15,6 +15,10 @@ pub struct App {
     /// The world is a box in the middle of the screen, and not all of it.
     boxed: bool = false
     covered: bool = false
+    /// A bar lies over the camera, and is not in it.
+    under: bool = false
+    /// The point the camera opens on.
+    opens: Option<(f32, f32)> = .None
     tapped: Option<ui.Tap> = .None
     pressed: u64 = 0
 }
@@ -42,23 +46,29 @@ priv fn world(walks: bool, away: bool) -> ui.World {
     w
 }
 
+/// A dark bar with a button in it, across the top of what it is declared in.
+priv fn bar(mut v: ui.View<Msg>) {
+    let fill = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 1.0)) })
+    v.col("bar", ui.Box { w: .Fill, h: .Fixed(100.0), style: fill }) { mut v =>
+        v.button_box("ok", "Close", .Fixed(60.0), .Fixed(40.0), ui.StyleId.none(), .Pressed)
+    }
+}
+
 impl ui.App<Msg> for App {
     fn draw(s: Self, mut v: ui.View<Msg>) {
-        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            v.spacer("above", .Fill, .Fixed(if s.boxed { 200.0 } else { 0.0 }))
-            v.stack("map", ui.Box { w: .Fill, h: if s.boxed { .Fixed(300.0) } else { .Fill } }) { mut v =>
-                let camera = v.zoom_by_fingers(2.0, false, 0.5, 2400.0, 1200.0)
-                let sheet = ui.Sheet { source: "asset:sheet.png", wide: 64u32, high: 32u32, px: 1.0 }
-                if v.sprites("world", ui.Box { w: .Fill, h: .Fill }, sheet, if s.bent { bent_world(s.fro) } else { world(s.walks, s.away) }, camera) is .Some(tap) {
-                    v.answer(.Tapped(tap))
-                }
-                if s.covered {
-                    let fill = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 1.0)) })
-                    v.col("bar", ui.Box { w: .Fill, h: .Fixed(100.0), style: fill }) { mut v =>
-                        v.button_box("ok", "Close", .Fixed(60.0), .Fixed(40.0), ui.StyleId.none(), .Pressed)
+        v.stack("all", ui.Box.fill()) { mut v =>
+            v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.spacer("above", .Fill, .Fixed(if s.boxed { 200.0 } else { 0.0 }))
+                v.stack("map", ui.Box { w: .Fill, h: if s.boxed { .Fixed(300.0) } else { .Fill } }) { mut v =>
+                    let camera = v.zoom_by_fingers(2.0, false, 0.5, 2400.0, 1200.0, s.opens)
+                    let sheet = ui.Sheet { source: "asset:sheet.png", wide: 64u32, high: 32u32, px: 1.0 }
+                    if v.sprites("world", ui.Box { w: .Fill, h: .Fill }, sheet, if s.bent { bent_world(s.fro) } else { world(s.walks, s.away) }, camera) is .Some(tap) {
+                        v.answer(.Tapped(tap))
                     }
+                    if s.covered { bar(mut v) }
                 }
             }
+            if s.under { bar(mut v) }
         }
     }
 
@@ -197,6 +207,29 @@ test "a drag is not a tap, and what lies over the world keeps its own" {
     assert app.tapped is .None
     assert p.tap(mut app, "Close")
     assert app.pressed == 1u64 && app.tapped is .None
+}
+
+test "two quick taps on what lies over a camera do not zoom it" {
+    let p = testing.phone<Msg>()
+    let app = App { under: true }
+    p.show(mut app)
+    assert p.tap(mut app, "Close") && p.tap(mut app, "Close")
+    p.rest(mut app, 1.0)
+    p.tap_at(mut app, 221.0, 447.0)
+    let got = app.tapped ?? ui.Tap { x: 0.0, y: 0.0 }
+    assert app.pressed == 2u64 && near(got.x, 1220.0) && near(got.y, 610.0)
+}
+
+test "a camera opens at a point of what it shows, held within the edges" {
+    for (opens, x, y) in [((1500.0f32, 600.0f32), 1500.0f32, 600.0f32), ((0.0, 0.0), 201.0, 437.0), ((2400.0, 1200.0), 2199.0, 763.0)] {
+        let p = testing.phone<Msg>()
+        let app = App { opens: .Some(opens) }
+        p.show(mut app)
+        p.wait(mut app, 1.0)
+        p.tap_at(mut app, 201.0, 437.0)
+        let got = app.tapped ?? ui.Tap { x: 0.0, y: 0.0 }
+        assert p.check(near(got.x, x) && near(got.y, y), "the middle of the screen is ${got.x} ${got.y}")
+    }
 }
 
 test "a world paints only inside its box" {

@@ -41,7 +41,7 @@ final class WebviewPlugin: Plugin, WebviewCalls, WebviewViews {
                 do {
                     if let said = try await view.evaluate(over ? late : script, within: max(end - .now, .zero) + .seconds(2)) {
                         // A page that has taken over the script's own tools may answer anything.
-                        guard said.utf16.count <= 4_000_000 else { throw Failure(.failed, "The page's answer is too large.") }
+                        guard said.utf16.count <= 50_000_000 else { throw Failure(.failed, "The page's answer is too large.") }
                         return said
                     }
                     if over { throw Failure(.failed, "The page gave no answer.") }
@@ -63,19 +63,30 @@ final class WebviewPlugin: Plugin, WebviewCalls, WebviewViews {
         var all = WebviewFound(url: "", title: "", steps: [], cut: false)
         for step in steps {
             let said = try await asked(page, "(\(script))(\(step), false)", late: "(\(script))(\(step), true)", until: end)
-            guard let o = try? JSONSerialization.jsonObject(with: Data(said.utf8)) as? [String: Any] else { throw Failure(.failed, "The page's answer could not be read.") }
-            if let error = o["error"] as? String { throw Failure(.failed, error) }
-            all.url = o["url"] as? String ?? ""
-            all.title = o["title"] as? String ?? ""
-            all.cut = all.cut || o["cut"] as? Bool == true
-            all.steps.append((o["found"] as? [[String: Any]] ?? []).map(element))
+            // An answer may be millions of letters: it is taken apart off the screen's thread.
+            guard let one = await Task.detached(operation: { taken(said) }).value else { throw Failure(.failed, "The page's answer could not be read.") }
+            if let error = one.error { throw Failure(.failed, error) }
+            all.url = one.url
+            all.title = one.title
+            all.cut = all.cut || one.cut
+            all.steps.append(one.found)
         }
         return .found(all)
     }
 }
 
+/// What the script said of one step.
+private struct Said: Sendable { var error: String?, url: String, title: String, cut: Bool, found: [WebviewElement] }
+
+private func taken(_ said: String) -> Said? {
+    guard let o = try? JSONSerialization.jsonObject(with: Data(said.utf8)) as? [String: Any] else { return nil }
+    let found = (o["found"] as? [[String: Any]] ?? []).map(element)
+    return Said(error: o["error"] as? String, url: o["url"] as? String ?? "", title: o["title"] as? String ?? "", cut: o["cut"] as? Bool == true, found: found)
+}
+
 private func element(_ o: [String: Any]) -> WebviewElement {
-    func text(_ key: String) -> String { o[key] as? String ?? "" }
+    // Made Swift's own here: a string still Foundation's is copied into the answer a letter at a time, on the screen's thread.
+    func text(_ key: String) -> String { var s = o[key] as? String ?? ""; s.makeContiguousUTF8(); return s }
     func number(_ key: String) -> Double { (o[key] as? NSNumber)?.doubleValue ?? 0 }
     let attributes = (o["attributes"] as? [[String: String]] ?? []).map { WebviewAttribute(name: $0["name"] ?? "", value: $0["value"] ?? "") }
     return WebviewElement(words: text("words"), value: text("value"), attributes: attributes, x: number("x"), y: number("y"), width: number("width"), height: number("height"), seen: o["seen"] as? Bool == true)

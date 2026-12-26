@@ -6,7 +6,7 @@ pub enum Msg {
     Wifi(bool), Bluetooth(bool), Volume(f32), Guests(i64), Span(u64), Size(u64), Plan(u64), Name(str), Search(str)
     Advanced, Date(vein.DateTap), Tapped
     Sheet, SheetTap(vein.SheetTap), Tip(bool), Alert, AlertTap(u64)
-    Accent(u64), Corners(f32), Density(f32), Font(u64), ShowFonts, Lines(u64), Pace(u64), Wall(u64)
+    Accent(u64), Corners(f32), Density(f32), Font(u64), ShowFonts, Lines(u64), Pace(u64), Joined(bool), Wall(u64)
     Act(Act), Heard(Heard), Media(Media), Move(Move), Lens(LensTap), Lists(ListsMsg), Turning(TurningTap), Words(WordsTap), Fit(FitTap), Tint(bool)
     ShowSizes, ShowMenu, ShowPopover, ClosePopover, Cover(bool), PickMenu(Option<u64>), ShowCommands, PickCommand(vein.Picked<Msg>), Confirm, PickConfirm(Option<u64>)
     ShowSettings, Settings(SettingsMsg), Spot(ui.Tap), MapNight(bool)
@@ -87,7 +87,7 @@ pub struct App {
 
 /// What the Style tab changes. The theme itself is made in `draw`, so an edit to this file shows at once.
 @derive(Copy)
-pub struct Style { accent: u64 = 0, corners: f32 = 12.0, density: f32 = 1.0, font: u64 = 0, lines: u64 = 1, pace: u64 = 1 }
+pub struct Style { accent: u64 = 0, corners: f32 = 12.0, density: f32 = 1.0, font: u64 = 0, lines: u64 = 1, pace: u64 = 1, joined: bool = false }
 
 priv const LINES: [str; 3] = ["No outlines", "Thin", "Thick"]
 priv const PACES: [str; 3] = ["Slow", "Usual", "Quick"]
@@ -134,6 +134,7 @@ pub fn Style.theme(s: Style) -> vein.Theme {
     t.shape.switch_track *= k
     t.shape.switch_knob *= k
     t.shape.badge *= k
+    t.shape.tab_joined = s.joined
     t.shape.outline = match s.lines { 0 => 0.0, 2 => 2.0, _ => t.shape.outline }
     t.space.density = s.density
     t.text.design = font_at(s.font)
@@ -210,6 +211,7 @@ priv fn App.controls(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             vein.progress_view(mut v, e, "bar", "", s.volume)
             vein.progress_view(mut v, e, "loading", e.say("Loading"), 0.3)
             vein.progress_parts(mut v, e, "steps", e.say("In steps"), s.volume, 9)
+            vein.cell(mut v, e, "spent", vein.Cell {}) { mut v => vein.meter(mut v, e, "meter", s.volume * 120.0, vein.MeterSpec { goal: 80.0, words: e.fill("{spent} spent of {budget}", [("spent", "${(s.volume * 120.0 + 0.5).to_u64()}"), ("budget", "80")]) }) }
             vein.toggle(mut v, e, "under", e.say("Something under way"), s.under) { on => .Under(on) }
             vein.cell(mut v, e, "round", vein.Cell {}) { mut v =>
                 vein.activity(mut v, e, "wait")
@@ -380,6 +382,7 @@ priv fn App.styles(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             vein.row(mut v, e, "density_is", vein.Row { title: "Row height", value: "${(k.density * 100.0 + 0.5).to_u64()}%" })
             // Below 0.85 a row is lower than a finger needs.
             vein.slider(mut v, e, "density", "Row height", k.density, { x => .Density(x) }, vein.Range { min: 0.85, max: 1.4 })
+            vein.toggle(mut v, e, "joined", "Tab bar in one piece", k.joined) { on => .Joined(on) }
         }
         vein.section(mut v, e, "motion", "Motion", "Every spring, paced together. Try the switch above.") { mut v =>
             vein.picker(mut v, e, "pace", PACES, k.pace) { i => .Pace(i) }
@@ -425,6 +428,8 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
     ]
     v.stack("root", ui.Box.fill()) { mut v =>
         vein.tab_view(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }) { mut v =>
+            // Joined, the bar and the key beside it are one piece.
+            if s.style.joined { vein.trailing(mut v) { mut v => vein.action_button(mut v, e, "add", "Add", "plus", .Tip(true)) } }
             let over = e
             vein.bottom_accessory(mut v, e.above_tabs(), "under", s.under, { mut v => s.under_way(mut v, over) }) { mut v, move inner =>
                 match s.tab {
@@ -533,6 +538,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ShowFonts => s.fonts = .Some(s.system.pressed)
         .Lines(i) => s.style.lines = i
         .Pace(i) => s.style.pace = i
+        .Joined(on) => s.style.joined = on
         .Plan(i) => s.plan = i
         .Name(x) => s.name = x.clone()
         .Search(x) => s.search = x.clone()

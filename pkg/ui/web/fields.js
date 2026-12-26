@@ -13,7 +13,7 @@ const holds = [
     ['address-line1', 'text', 'words'], ['address-line2', 'text', 'words'], ['address-level2', 'text', 'words'], ['address-level1', 'text', 'words'],
     ['postal-code', 'text', 'characters'], ['country-name', 'text', 'words'],
     ['cc-name', 'text', 'words'], ['cc-number', 'numeric', 'none'], ['cc-exp', 'text', 'none'], ['cc-csc', 'numeric', 'none'],
-    ['off', 'numeric', 'none'], ['off', 'decimal', 'none'], ['url', 'url', 'none'], ['off', 'search', 'none', true],
+    ['off', 'numeric', 'none'], ['off', 'decimal', 'none'], ['url', 'url', 'none'], ['off', 'search', 'none', true], ['off', 'text', 'none'],
 ]
 // The words on the Return key, in the order the node gives them.
 const returns = ['done', 'next', 'go', 'send', 'search']

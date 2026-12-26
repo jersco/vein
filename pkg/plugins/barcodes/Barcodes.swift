@@ -22,6 +22,10 @@ final class BarcodesPlugin: Plugin, BarcodesCalls {
             throw Failure(.failed, "That picture can't be read.")
         }
         let request = VNDetectBarcodesRequest()
+        #if targetEnvironment(simulator)
+        // A simulator has no neural engine, which the newer readings need: they find nothing there.
+        request.revision = VNDetectBarcodesRequestRevision1
+        #endif
         // The kinds the live camera looks for. A UPC-A is found as the EAN-13 it is, with a 0 in front.
         request.symbologies = [.qr, .ean13, .ean8, .upce, .code39, .code128, .pdf417, .aztec, .dataMatrix]
         try VNImageRequestHandler(cgImage: picture).perform([request])

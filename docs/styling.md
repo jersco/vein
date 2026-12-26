@@ -397,7 +397,7 @@ for a ripple of your own. Without it `r.pressed` is 0 or 1 and a press never run
 | `alert`, `confirmation_dialog`, `popover` | `size.alert_w`, `shape.panel` | `panel`, `panel_fill`, `dim` | `alert`, `point`, `appear` | `parts.panel` |
 | `menu` and its like | `size.menu_*`, `shape.menu`, `shadows.panel` | `panel`, `panel_fill`, `line` | `droplet`, `follow` | `parts.panel` |
 | `navigation`, `screen` | `size.nav_bar`, `size.bar_symbol`, `shape.control` | `background`, `primary` | `settle` | `Bar`'s slots |
-| `tab_view` | `size.tab_*`, `shape.bar`, `shape.tab_fill`, `shadows.float` | `tab_bar`, `tab_plate`, `tab_rest`, `tab_chosen`, `tab_mark` | `slide`, `press` | `parts.tab_bar`, `parts.tab_highlight` |
+| `tab_view` | `size.tab_*`, `shape.bar`, `shape.tab_fill`, `shape.tab_joined`, `shadows.float` | `tab_bar`, `tab_plate`, `tab_rest`, `tab_chosen`, `tab_mark` | `slide`, `press` | `parts.tab_bar`, `parts.tab_highlight` |
 | `row` and `cell` that open or lead on | — | `primary`, `tertiary` | `reflow` | a `cell` of your own |
 | `list`, `section`, `row` | `rows`, `space.row`, `shape.card` | `card`, `pressed`, `line` | `reflow` | your own rows |
 | `board.grid` | `size.card_*`, `space.group`, `shape.card`, `shape.badge`, `shadows.float` | `card`, `tertiary` (marks), `tint` (the card in the hand, its place), `plate` | `lift`, `tick` | — |

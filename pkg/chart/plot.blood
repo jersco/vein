@@ -18,7 +18,8 @@ pub enum Mark {
     Line { values: Vec<f32>, ink: vein.Ink = .Primary, fill: bool = false, end: bool = false, faint: bool = false, dots_at: Vec<u64> = [], smooth: Option<f32> = .None, name: str = "", aside: bool = false, shape: chart.LineShape = .Smooth },
     /// The stretch between two values at each step, shaded: a likely range.
     Band { low: Vec<f32>, high: Vec<f32>, ink: vein.Ink = .Primary },
-    /// A small dot at each value: what a line was drawn from. Left out where more than 62 are in view.
+    /// A small dot at each value: what a line was drawn from. A step of 0 has none and leaves the scale alone. Left out
+    /// where more than 62 are in view.
     Dots { values: Vec<f32>, ink: vein.Ink = .Secondary },
     /// A solid bar for each step, standing on 0, under it for a value below. A step of 0 has none. Several marks of
     /// bars stand side by side, or on each other with `Chart.stacked`, told apart by their shade unless given inks.
@@ -48,6 +49,10 @@ pub struct Scale {
     pub range: Option<(f32, f32)> = .None
     /// The least a line's scale spans, so that small steps don't read as cliffs.
     pub least: f32 = 0.0
+    /// A line's scale ends just past its values, with the round numbers between, so that it has the whole height to show
+    /// how it moves. Without it the scale ends at round numbers, which can leave much of the chart empty. A rule with
+    /// words that is past such an end is named in a corner, and does not widen the scale.
+    pub snug: bool = false
     /// Written after each number.
     pub suffix: str = ""
 }
@@ -320,18 +325,18 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
             match m {
                 .Line { values, aside, .. } => { for i in 0..values.len() { if seen_at(xs, i, see_from, see_to) { if aside { aside_seen.push(values[i]) } else { seen.push(values[i]) } } } }
                 .Band { low, high, .. } => { for i in 0..low.len() { if seen_at(xs, i, see_from, see_to) { seen.push(low[i]) } }; for i in 0..high.len() { if seen_at(xs, i, see_from, see_to) { seen.push(high[i]) } } }
-                .Dots { values, .. } => { for i in 0..values.len() { if seen_at(xs, i, see_from, see_to) { seen.push(values[i]) } } }
+                .Dots { values, .. } => { for i in 0..values.len() { if values[i] != 0.0 && seen_at(xs, i, see_from, see_to) { seen.push(values[i]) } } }
                 _ => mark_reach(m, xs, see_from, see_to, mut seen)
             }
         }
         bar_reach(c.marks, c.stacked, xs, see_from, see_to, mut seen)
         let (low, high): (f32, f32) = if seen.len() > 0 { (seen[0], seen[0]) } else { (rule, rule) }
         for x in seen { low = std.num.min<f32>(low, x); high = std.num.max<f32>(high, x) }
-        // A goal with words joins the scale when it is near.
-        let reach = std.num.max<f32>(high - low, c.scale.least) * 0.6
+        // A goal with words joins the scale when it is near. A snug scale is not widened for one.
+        let reach = if c.scale.snug { snug_scale(low, high, c.scale.least).1 - high } else { std.num.max<f32>(high - low, c.scale.least) * 0.6 }
         let off_scale = ruled && !has_bars && rule_words != "" && seen.len() > 0 && (rule < low - reach || rule > high + reach)
         let on_scale = ruled && !off_scale
-        if on_scale && !has_bars { low = std.num.min<f32>(low, rule); high = std.num.max<f32>(high, rule) }
+        if on_scale && !has_bars && !(c.scale.snug && rule_words != "") { low = std.num.min<f32>(low, rule); high = std.num.max<f32>(high, rule) }
         let (bottom, top, step): (f32, f32, f32) = if c.scale.range is .Some(r) {
             (r.0, std.num.max<f32>(r.1, r.0 + 0.001), step_of(r.1 - r.0, 3.0))
         } else if has_bars && for x in seen { if x < 0.0 { break true } } else { false } {
@@ -344,7 +349,7 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
             let least = std.num.max<f32>(c.scale.least, std.num.max<f32>(std.f32.abs(high) * 0.02, 0.001))
             if high - low < least { ((low + high - least) * 0.5, (low + high + least) * 0.5, 0.0) } else { (low - (high - low) * 0.2, high + (high - low) * 0.05, 0.0) }
         } else {
-            line_scale(low, high, c.scale.least)
+            if c.scale.snug { snug_scale(low, high, c.scale.least) } else { line_scale(low, high, c.scale.least) }
         }
         let ticks: Vec<f32> = []
         if c.axes {

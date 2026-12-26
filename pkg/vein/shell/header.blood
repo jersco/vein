@@ -39,8 +39,28 @@ pub enum BarTap { Back, Action, Refresh }
 /// and `text.headline` for the small one. Change them for bars alone with `Theme.only` or `Env.with` for `.NavBar`.
 @inline
 pub fn navigation<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send: |BarTap| -> Msg, body: |mut ui.View<Msg>| -> ()) {
-    bar_page(mut v, around, key, bar, { t => .Some(send(t)) }, { mut v => body(mut v) })
+    bar_page(mut v, around, key, bar, { t => .Some(send(t)) }, 0.0, { _v, _wide, _high => }, { mut v => body(mut v) })
 }
+
+/// `navigation` whose page begins with a hero, such as a dish's photo or a place's map: `high` points of `hero`, as wide
+/// as the page, reaching under the header, with the header's buttons on it. The large title stands under it, and the
+/// header takes its own ground once the hero has gone under it. It is at most 45 % of the window's height, so that a
+/// phone lying down keeps its page, and `hero` is given the width and height it has. Pulled down, it grows from its top, except
+/// with Reduce Motion. Where the header is a window's, on a `split_view`'s page with a mouse, it stands under it. With
+/// `high` 0 this is `navigation`, and the page does not move when one becomes the other.
+///
+/// ```blood
+/// vein.hero_navigation(mut v, e, "dish", vein.Bar { title: s.name.clone(), back: true }, { _t => .Back }, 260.0,
+///     { mut v, wide, high => vein.picture(mut v, e, "photo", s.photo.clone(), "", wide, high, vein.PictureSpec { radius: .Some(0.0) }) }) { mut v => .. }
+/// ```
+@inline
+pub fn hero_navigation<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send: |BarTap| -> Msg, high: f32, hero: |mut ui.View<Msg>, f32, f32| -> (), body: |mut ui.View<Msg>| -> ()) {
+    let most = std.num.min<f32>(high, v.height() * HERO_MOST)
+    bar_page(mut v, around, key, bar, { t => .Some(send(t)) }, most, { mut v, wide, tall => hero(mut v, wide, tall) }, { mut v => body(mut v) })
+}
+
+/// The most of a window's height that a hero takes.
+priv const HERO_MOST: f32 = 0.45
 
 /// `navigation` for a bar with nothing to tap.
 ///
@@ -49,14 +69,14 @@ pub fn navigation<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, sen
 /// ```
 @inline
 pub fn screen<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, body: |mut ui.View<Msg>| -> ()) {
-    bar_page(mut v, around, key, bar, { _t => .None }, { mut v => body(mut v) })
+    bar_page(mut v, around, key, bar, { _t => .None }, 0.0, { _v, _wide, _high => }, { mut v => body(mut v) })
 }
 
 /// The row of buttons, which a finger's bar has at its top.
 priv const BAR_ROW: f32 = 44.0
 
 @inline
-priv fn bar_page<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send: |BarTap| -> Option<Msg>, body: |mut ui.View<Msg>| -> ()) {
+priv fn bar_page<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send: |BarTap| -> Option<Msg>, high: f32, hero: |mut ui.View<Msg>, f32, f32| -> (), body: |mut ui.View<Msg>| -> ()) {
     let e = around.tuned(.NavBar)
     let bar_h = e.theme.size.nav_bar
     let pane = e.host.pane
@@ -74,8 +94,10 @@ priv fn bar_page<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send
     let start = std.num.max<f32>(std.num.max<f32>(e.margin(room) + e.look.safe.left, spare) - ground, e.host.lead)
     let end = std.num.max<f32>(e.margin(room) + e.look.safe.right, spare) - ground
     let fit = bar_fit(mut v, e, key, bar, room - start - end)
-    // What the bar has no room for stands large under it.
-    let large = !fit.title || (bar.large && bar.scrolls && !pane)
+    // What the bar has no room for stands large under it. Under a hero the title always does.
+    let large = !fit.title || high > 0.0 || (bar.large && bar.scrolls && !pane)
+    // A hero reaches under a phone's bar, which then has no ground of its own until the hero is gone under it.
+    let beneath = high > 0.0 && bar.scrolls && !pane
     // On its way in or out the page has the corners of the screen, and the buttons over it fade in their place.
     stand_alone(mut v, e)
     let side = pushed(v)
@@ -89,12 +111,20 @@ priv fn bar_page<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send
     v.stack(key, ui.Box { h: .Fill }) { mut v =>
         let pulled = false
         let past = false
+        let gone = !beneath
         v.stack("paper", ui.Box { h: .Fill, style: paper }) { mut v =>
             let (fired, pull) = pull_down(mut v, e, bar.refresh)
             pulled = fired
             v.col("lie", ui.Box { h: .Fill }) { mut v =>
-                past = !large || (bar.scrolls && v.scrolled("page", 36.0))
-                let page_open = open_page(mut v, e, bar, under, large, pull)
+                // The large title leaves the page this far down.
+                let title_at = if beneath { std.num.max<f32>(high - under, 0.0) + 36.0 } else { high + 36.0 }
+                past = !large || (bar.scrolls && v.scrolled("page", title_at))
+                if beneath { gone = v.scrolled("page", std.num.max<f32>(high - under, 1.0)) }
+                // Both are asked from outside the page, before it is open.
+                let room = hero_room(mut v, e)
+                let pulled_past = v.scroll_pull("page")
+                let page_open = open_page(mut v, e, bar, under, large, pull, high)
+                if high > 0.0 && bar.scrolls { hero_top(mut v, e, bar, under, pull, high, room, pulled_past, { mut v, wide, tall => hero(mut v, wide, tall) }) }
                 body(mut v)
                 v.end(move page_open)
                 // A foot said in the body stands under what scrolls, with the edges of the page.
@@ -104,7 +134,20 @@ priv fn bar_page<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send
             }
             // What scrolls goes under the bar and is gone there: nothing shows through between the buttons.
             let solid = v.style(ui.Style { bg: .Some(page), corners: .Sharp, pad: ui.Insets.zero() })
+            if beneath {
+                // The clock stays readable on whatever the hero shows: a light or a dark picture.
+                let over = v.style(ui.Style { gradient: .Some(ui.Gradient { from: page.with_alpha(0.85), to: page.with_alpha(0.55), vertical: true }), corners: .Sharp, pad: ui.Insets.zero() })
+                let out = v.style(ui.Style { gradient: .Some(ui.Gradient { from: page.with_alpha(0.55), to: page.with_alpha(0.0), vertical: true }), corners: .Sharp, pad: ui.Insets.zero() })
+                v.col("veil", ui.Box { h: .Fixed(top + 20.0) }) { mut v =>
+                    v.rect("over", ui.Box { h: .Fixed(std.num.max<f32>(top - 12.0, 0.0)), style: over })
+                    v.rect("out", ui.Box { h: .Fill, style: out })
+                }
+            }
             v.col("cover", ui.Box { h: .Fixed(top + bar_h) }) { mut v =>
+                if beneath {
+                    let ground = v.live("ground", if gone { 1.0 } else { 0.0 }, e.theme.motion.settle)
+                    v.follow(ground, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+                }
                 v.rect("solid", ui.Box { h: .Fill, style: solid })
                 if pane {
                     let line = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.outline)), corners: .Sharp, pad: ui.Insets.zero() })
@@ -158,7 +201,7 @@ priv fn bar_page<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send
 
 /// Opens what lies under the bar: a `form` with the large title at its top, or the plain room of a page that scrolls
 /// itself. Close it with `View.end`.
-priv fn open_page<Msg>(mut v: ui.View<Msg>, e: Env, bar: Bar, under: f32, large: bool, pull: f32) -> ui.Group {
+priv fn open_page<Msg>(mut v: ui.View<Msg>, e: Env, bar: Bar, under: f32, large: bool, pull: f32, high: f32) -> ui.Group {
     if !bar.scrolls {
         let st = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background)), pad: ui.Insets { left: 0.0, top: under, right: 0.0, bottom: 0.0 } })
         let g = v.open_col("page", ui.Box { h: .Fill, style: st })
@@ -170,8 +213,34 @@ priv fn open_page<Msg>(mut v: ui.View<Msg>, e: Env, bar: Bar, under: f32, large:
     }
     let page = form_box(mut v, e, "page")
     let g = v.open_scroll("page", page)
-    page_head(mut v, e, bar, under, large, pull)
+    // A page with a hero has its title under that: see `hero_top`.
+    if high <= 0.0 { page_head(mut v, e, bar, under, large, pull) }
     g
+}
+
+/// How far a hero reaches out past the page's left margin, and how wide it is then: to the window's sides where the
+/// page has no wider margins than a phone's. Asked before the page is opened.
+priv fn hero_room<Msg>(mut v: ui.View<Msg>, e: Env) -> (f32, f32) {
+    let wide = v.room_in("page", ui.Size { w: v.width(), h: v.height() }).w
+    let margin = e.margin(wide)
+    let spare = (wide - e.theme.space.widest) / 2.0
+    let out: f32 = if spare > margin + e.look.safe.left || e.host.pane { 0.0 } else { margin + e.look.safe.left }
+    (out, if out > 0.0 { wide } else { wide - 2.0 * std.num.max<f32>(margin, spare) - e.look.safe.left - e.look.safe.right })
+}
+
+/// The top of a page that begins with a hero: the hero, and the large title under it.
+priv fn hero_top<Msg>(mut v: ui.View<Msg>, e: Env, bar: Bar, under: f32, pull: f32, high: f32, room: (f32, f32), pulled: ui.Slide, hero: |mut ui.View<Msg>, f32, f32| -> ()) {
+    let (out, width) = room
+    if pull != 0.0 { v.shift(0.0, pull) }
+    // Under a window's header it takes the room of the page's cards instead.
+    if e.host.pane { v.spacer(UNDER_BAR, .Fill, .Fixed(std.num.max<f32>(under + 8.0 - e.space(.Item), 0.0))) }
+    v.col("hero", ui.Box { w: .Fixed(width), h: .Fixed(high) }) { mut v =>
+        v.shift(0.0 - out, 0.0)
+        // Pulled down, it stays at the top of the window and grows to fill what the pull opened.
+        if !e.look.calm && !e.host.pane { v.follow(pulled, [ui.Stop { at: 0.0 }, ui.Stop { at: high, y: 0.0 - high, scale: 2.0 }], 0.5, 0.0) }
+        hero(mut v, width, high)
+    }
+    head_words(mut v, e, bar)
 }
 
 /// The large title, at the top of what scrolls under the bar.

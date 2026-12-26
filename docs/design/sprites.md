@@ -24,7 +24,8 @@ v.stack("map", ui.Box.fill()) { mut v =>
   that bends names its `bends` in `World.bends`, each with the cuts for the leg that begins there, so a person walks
   round a lake facing where they go. Finding the way is the app's work.
 - **The camera** is `View.zoom_by_fingers` of the container: `least` under 1 zooms out, `wide` and `high` give the
-  world's size, and one finger then moves it at every scale, as far as its edges, with a throw.
+  world's size, and one finger then moves it at every scale, as far as its edges, with a throw. `at` names a point of
+  the world to open on; nearer an edge than half a screen, it opens as close to it as the edges allow.
 - **A tap** gives the point of the world and the frontmost sprite or walk there. What lies over the world, a button or a
   sheet with a background, keeps its own taps.
 - **`light`** multiplies everything that does not glow: dusk and night without a second set of pictures. A glowing

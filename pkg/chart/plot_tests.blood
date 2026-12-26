@@ -171,13 +171,36 @@ test "bars grow in and then nothing runs" {
     assert p.check(p.work().since(before).draws() == 0, "draw still runs")
 }
 
-priv struct Ends { system: vein.System = vein.System {}, goal: f32 = 175.0, values: Vec<f32> = [180.0, 181.0, 182.0] }
+test "a step without a dot leaves the scale alone" {
+    let p = testing.phone<Msg>()
+    let app = Ends { system: p.system, goal: 181.0, dots: [180.5, 0.0, 181.5] }
+    assert p.wait_for(mut app, "31") && p.settle(mut app)
+    assert p.check(painted(p, "182").w > 0.0, "the 0 pulled the line's scale down")
+}
+
+test "a snug scale ends just past the values, not at the round numbers around them" {
+    let p = testing.phone<Msg>()
+    let app = Ends { system: p.system, values: [180.5, 181.0, 182.0] }
+    assert p.wait_for(mut app, "31") && p.settle(mut app)
+    assert p.check(written(p, "180") && !written(p, "180.5"), "a plain scale stands on whole numbers")
+    let r = testing.phone<Msg>()
+    let snug = Ends { system: r.system, values: [180.5, 181.0, 182.0], snug: true }
+    assert r.wait_for(mut snug, "31") && r.settle(mut snug)
+    assert r.check(written(r, "180.5") && !written(r, "180"), "the scale still reaches the round number under the line")
+    // A goal that a plain scale would be widened for is named in a corner.
+    let q = testing.phone<Msg>()
+    let goal = Ends { system: q.system, values: [170.0, 176.0, 182.0], snug: true, goal: 165.0 }
+    assert q.wait_for(mut goal, "31") && q.settle(mut goal)
+    assert q.check(painted(q, "↓ Goal").w > 0.0 && !written(q, "165"), "the goal widened the scale")
+}
+
+priv struct Ends { system: vein.System = vein.System {}, snug: bool = false, goal: f32 = 175.0, values: Vec<f32> = [180.0, 181.0, 182.0], dots: Vec<f32> = [] }
 
 impl ui.App<Msg> for Ends {
     fn draw(s: Self, mut v: ui.View<Msg>) {
         let e = s.system.env(vein.Theme {})
         v.col("app", ui.Box { pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
-            chart.plot(mut v, e, "c", chart.Plot { names: ["First of May", "First of June", "First of July"], marks: [.Line { values: [x for x in s.values], end: true }, .Rule { value: s.goal, words: "Goal" }] })
+            chart.plot(mut v, e, "c", chart.Plot { scale: chart.Scale { snug: s.snug }, names: ["First of May", "First of June", "First of July"], marks: [.Dots { values: [x for x in s.dots] }, .Line { values: [x for x in s.values], end: true }, .Rule { value: s.goal, words: "Goal" }] })
             chart.plot(mut v, e, "steps", chart.Plot { marks: [.Bars { values: [12500.0, 7500.0, 9000.0] }, .Rule { value: 9666.0 }] })
             chart.gauge(mut v, e, "gauge", chart.Gauge { words: "kg", shown: "31", value: 0.6 })
             chart.pie(mut v, e, "ring", chart.Pie { parts: [chart.Part { words: "Photos", value: 3.0, ink: .Yellow }], middle: "73 GB", size: 130.0 })
@@ -185,6 +208,11 @@ impl ui.App<Msg> for Ends {
     }
     fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { () }
     fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn written(p: testing.Phone<Msg>, words: str) -> bool {
+    for n in ui.ios.letterings(p.w) { if n.words == words { return true } }
+    false
 }
 
 /// Where `words` are painted.

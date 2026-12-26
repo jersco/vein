@@ -193,6 +193,10 @@ pub fn held_note(mut v: ui.View<Meal>, e: vein.Env, id: u64, words: str) {
 }
 ```
 
+On something that can be picked up (a row of `vein.reorder` or of a `list` with `reorder: .Hold`, a card of
+`board.grid` or `board.columns`), holding opens the menu, and a finger that goes on 10 points closes it and takes the
+thing along. So a line there is tapped: sliding from the hold onto a line works only where nothing lifts.
+
 For something of your own that opens at a held place, `vein.on_hold` sends you where it is.
 
 ## Toasts that undo
@@ -209,7 +213,8 @@ pub fn meal_gone(mut v: ui.View<Meal>, e: vein.Env, gone: bool) {
 
 ## Reordering and edit mode
 
-`reorder: .Hold` lifts a row that is held. `.Handle` puts a handle at its end. The page scrolls when a dragged row is
+`reorder: .Hold` lifts a row that is held, also one with a [menu where it is held](#a-menu-where-it-is-held).
+`.Handle` puts a handle at its end. The page scrolls when a dragged row is
 near the top or bottom. `editing: true` shows circles to choose rows with, and handles when rows can be reordered;
 swiping is off meanwhile. You keep what is chosen, and say so in `RowSpec.selected`.
 

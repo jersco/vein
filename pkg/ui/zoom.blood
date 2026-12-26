@@ -8,7 +8,9 @@ namespace ui
 pub struct Zoom { pub scale: ui.Slide, pub x: ui.Slide, pub y: ui.Slide, pub turn: ui.Slide }
 
 @derive(Copy)
-struct Zoomed { scale: ui.Id, x: ui.Id, y: ui.Id, turn: ui.Id, most: f32, turns: bool, least: f32 = 1.0, wide: f32 = 0.0, high: f32 = 0.0 }
+struct Zoomed { scale: ui.Id, x: ui.Id, y: ui.Id, turn: ui.Id, most: f32, turns: bool, least: f32 = 1.0, wide: f32 = 0.0, high: f32 = 0.0
+    /// How far the middle starts from where it rests, until the first layout has held it within the edges.
+    start: Option<(f32, f32)> = .None }
 
 /// What the fingers have hold of, and where its numbers were when they took it.
 @derive(Copy)
@@ -27,14 +29,18 @@ priv const CLOSER: f32 = 2.5
 /// Lets the innermost open container be pinched up to `most` times as large, and turned if `turns`. It stays put:
 /// what is inside follows the numbers. For something larger than the container, such as the world of `View.sprites`,
 /// give its size at scale 1 as `wide` and `high`, and `least` under 1 to see more of it: one finger then moves it at
-/// every scale, as far as its edges.
-pub fn View.zoom_by_fingers<Msg>(mut v: ui.View<Msg>, most: f32, turns: bool = false, least: f32 = 1.0, wide: f32 = 0.0, high: f32 = 0.0) -> ui.Zoom {
-    let z = ui.Zoom { scale: v.kept_live("zoom", 1.0), x: v.kept_live("zoom.x", 0.0), y: v.kept_live("zoom.y", 0.0), turn: v.kept_live("zoom.turn", 0.0) }
+/// every scale, as far as its edges. With them `at` is a point of it that starts in the middle, or as near to the
+/// middle as the edges allow: a map opened at home, a plan at one room.
+pub fn View.zoom_by_fingers<Msg>(mut v: ui.View<Msg>, most: f32, turns: bool = false, least: f32 = 1.0, wide: f32 = 0.0, high: f32 = 0.0, at: Option<(f32, f32)> = .None) -> ui.Zoom {
+    let new = v.springs.slide_near(v.scope_id().child("zoom.x"), v.springs.near) is .None
+    let start: Option<(f32, f32)> = if new && at is .Some((ax, ay)) && wide > 0.0 && high > 0.0 { .Some((wide / 2.0 - ax, high / 2.0 - ay)) } else { .None }
+    let (sx, sy) = start ?? (0.0f32, 0.0f32)
+    let z = ui.Zoom { scale: v.kept_live("zoom", 1.0), x: v.kept_live("zoom.x", sx), y: v.kept_live("zoom.y", sy), turn: v.kept_live("zoom.turn", 0.0) }
     if v.open.len() > 0 {
         let node = v.open[v.open.len() - 1]
         let id = v.decl.id[node.to_u64()]
         let of = ui.Zoomed { scale: z.scale.id, x: z.x.id, y: z.y.id, turn: z.turn.id, most: std.num.max<f32>(most, 1.0), turns
-            least: std.num.max<f32>(std.num.min<f32>(least, 1.0), 0.01), wide, high }
+            least: std.num.max<f32>(std.num.min<f32>(least, 1.0), 0.01), wide, high, start }
         v.pans.push(ui.PanAt { id, node, how: .Pinch, zoom: .Some(of) })
         v.pans.push(ui.PanAt { id, node, how: .Any, zoom: .Some(of) })
     }
@@ -92,6 +98,27 @@ fn Scene.has_room<Msg>(w: ui.Scene<Msg>, of: ui.Zoomed, i: u64) -> bool {
     reach(scale, rect.w, of.wide) > over || reach(scale, rect.h, of.high) > over
 }
 
+/// Once a frame is laid out, holds within its edges what scrolls and what is zoomed and starts somewhere.
+fn Scene.hold_within<Msg>(mut w: ui.Scene<Msg>) {
+    if w.eph.fit_scrolls(w.slab.v.decl, w.slab.laid, w.now_ns) { w.scroll_moved = true }
+    for k in 0..w.slab.v.pans.len() {
+        let .Some(of) = w.slab.v.pans[k].zoom else { continue }
+        let .Some((x, y)) = of.start else { continue }
+        let i = w.slab.v.pans[k].node.to_u64()
+        if i >= w.slab.laid.target.len() { continue }
+        let rect = w.slab.laid.target[i]
+        w.put_slide(of.x, within(x, reach(1.0, rect.w, of.wide)))
+        w.put_slide(of.y, within(y, reach(1.0, rect.h, of.high)))
+        w.slab.v.pans[k].zoom = .Some(ui.Zoomed { start: .None, ..of })
+    }
+}
+
+/// Puts it there, still.
+priv fn Scene.put_slide<Msg>(mut w: ui.Scene<Msg>, of: ui.Id, to: f32) {
+    w.hold_slide(of, to, 0.0)
+    w.free_slide(of, to, ui.motion.SETTLE)
+}
+
 priv fn Scene.send_slide<Msg>(mut w: ui.Scene<Msg>, of: ui.Id, to: f32, token: ui.motion.Token) {
     if w.slide_at(of) is .Some(at) { w.hold_slide(of, at, 0.0); w.free_slide(of, to, token) }
 }
@@ -147,6 +174,16 @@ fn zoom_event<Msg>(mut w: ui.Scene<Msg>, from: ui.Zooming, pinches: bool, from_x
     w.repaint()
 }
 
+/// Whether something painted over node `i`, and not inside it, has the point: a button, a sheet, a bar.
+fn Scene.covered<Msg>(w: ui.Scene<Msg>, i: u64, x: f32, y: f32) -> bool {
+    let past = w.slab.v.decl.end[i].to_u64()
+    for hit in w.slab.out.hits { if hit.node.to_u64() >= past && hit.at.contains(x, y) { return true } }
+    for j in past..w.slab.shown.id.len() {
+        if w.slab.shown.style[j].bg is .Some(c) && c.a > 0.0 && w.slab.shown.alpha[j] > 0.0 && w.slab.shown.holds(j, x, y) { return true }
+    }
+    false
+}
+
 /// A finger came down on something zoomable, or a tap left it. Coming down stops its glide, and a second tap soon
 /// after the first zooms in where it is, or out again. Gives what a world under a single tap is to be told.
 pub fn zoom_tap<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> Option<ui.PanRequest> {
@@ -156,7 +193,7 @@ pub fn zoom_tap<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> Option<ui
         let p = w.slab.v.pans[n - 1 - k]
         let .Some(of) = p.zoom else { continue }
         let i = p.node.to_u64()
-        if i >= w.slab.v.decl.len() || !w.slab.shown.holds(i, x, y) { continue }
+        if i >= w.slab.v.decl.len() || !w.slab.shown.holds(i, x, y) || w.covered(i, x, y) { continue }
         let rect = w.slab.shown.presented[i]
         let now = w.zooming(of)
         if ev.kind == ui.engine.EV_DOWN {

@@ -7011,8 +7011,8 @@ pub enum Step {
     Unmark
     /// Runs `script`, the body of an `async` JavaScript function, for what the other steps cannot do, and answers with
     /// one element whose words are what it `return`s: a text as it is, anything else as JSON. It may `await`. A script
-    /// that throws, or has not answered when the time of the call is up, fails the call. Never build it out of what a
-    /// page or a person wrote.
+    /// that throws, has not answered when the time of the call is up, or answers more than 8 million letters fails the
+    /// call. Never build it out of what a page or a person wrote.
     Run { script: str }
 }
 ```
@@ -7065,7 +7065,8 @@ pub struct Found {
     pub title: str = ""
     /// One list for each step, in the order they were asked.
     pub steps: Vec<Vec<Element>> = []
-    /// Something was left out to keep the answer small: a list holds 200 elements and about half a million letters.
+    /// Something was left out to keep the answer small: a list holds 200 elements and about half a million letters,
+    /// and the words of one element 200,000. What a `.Run` script returns is never cut.
     pub cut: bool = false
 }
 ```

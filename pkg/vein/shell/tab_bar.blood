@@ -14,12 +14,15 @@ pub struct Tab {
 /// clear of a bar of the system's own.
 priv fn Env.tab_foot(e: Env) -> f32 { std.num.max<f32>(e.theme.size.tab_bottom, e.look.safe.bottom - if e.look.system_bar { 0.0 } else { 12.0 }) }
 
+/// How high the whole bar stands: joined, its ground reaches round the places by `tab_air`.
+priv fn Env.tab_high(e: Env) -> f32 { e.theme.size.tab_h + if e.theme.shape.tab_joined { e.theme.size.tab_air * 2.0 } else { 0.0 } }
+
 /// The same `Env` with room left at the bottom for a tab bar. Give it to the screens inside a `tab_view`. Room that
 /// is already larger stays, such as what `bottom_accessory` leaves.
 pub fn Env.above_tabs(e: Env) -> Env {
     // The keyboard covers the tab bar.
     if e.look.keyboard { return e }
-    e.with_foot(std.num.max<f32>(e.look.safe.bottom, e.tab_foot() + e.theme.size.tab_h))
+    e.with_foot(std.num.max<f32>(e.look.safe.bottom, e.tab_foot() + e.tab_high()))
 }
 
 /// The same `Env` for a page that wants the whole screen, such as a chat, though it is pushed inside a tab: the tab
@@ -85,7 +88,7 @@ pub fn tab_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, tabs: [Tab], ch
         let foot = e.tab_foot()
         // The page fades out behind the bar and is gone below it, so that the two never run into each other.
         let page = e.of(e.theme.colors.background)
-        let bar_h = e.theme.size.tab_h
+        let bar_h = e.tab_high()
         let tail = v.style(ui.Style { gradient: .Some(ui.Gradient { from: page.with_alpha(0.0), to: page, vertical: true }), pad: ui.Insets.zero() })
         let solid = v.style(ui.Style { bg: .Some(page), corners: .Sharp, pad: ui.Insets.zero() })
         let far = foot + bar_h * 1.7 + 24.0
@@ -101,7 +104,14 @@ pub fn tab_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, tabs: [Tab], ch
             sink(mut v, by, far)
             // In a wide window the bar is no longer than its names ask for, and stands with its buttons in the middle.
             let most = if v.width() > SPREAD { tabs_width(mut v, e, tabs) } else { 0.0 }
-            v.row("line", ui.Box { h: .Fixed(e.theme.size.tab_h), gap: e.theme.size.tab_gap, align: .Center, justify: .Center }) { mut v =>
+            // Joined, this row is the bar: its ground holds what stands before and after the places too.
+            let joined = e.theme.shape.tab_joined
+            let air = if joined { e.theme.size.tab_air } else { 0.0 }
+            let base = if joined { bar_ground_of(mut v, e) } else { ui.Style { pad: ui.Insets.zero() } }
+            let st = v.style(base)
+            let longest = if joined && most > 0.0 { most + air * 2.0 + e.theme.size.tab_h * 2.0 } else { 0.0 }
+            v.row("line", ui.Box { h: .Fixed(e.tab_high()), max_w: longest, gap: if joined { air } else { e.theme.size.tab_gap }, align: .Center, justify: .Center, pad: ui.Insets.all(air), style: st }) { mut v =>
+                if joined { v.painted(e.told(e.theme.parts.tab_bar, .TabBar, base, Doing {})) }
                 v.place_part(.Leading)
                 tab_bar(mut v, e, tabs, chosen, most) { i => send(i) }
                 v.place_part(.Trailing)
@@ -185,25 +195,33 @@ fn tab_at(x: f32, room: TabRoom, lit: u64, count: u64) -> u64 {
 /// Farther than a finger goes.
 priv const ALL: f32 = 100000.0
 
+/// What the bar stands on: a floating pane in the bar's color, with its shadow.
+priv fn bar_ground_of<Msg>(mut v: ui.View<Msg>, e: Env) -> ui.Style {
+    let r = e.theme.shape.bar
+    let under = e.theme.shadows.float
+    let pane = e.pane(.Bar, r)
+    ui.Style { overlay: true, blocks_input: true, bg: .Some(e.picked(e.theme.colors.tab_bar, pane.bg ?? e.of(e.theme.colors.panel))), shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha, ..pane }
+}
+
 /// Only the painter runs while the bar moves: `draw` says where things go, and they follow live numbers.
 priv fn tab_bar<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab], chosen: u64, most: f32, send: |u64| -> Msg) {
     let s = e.theme.size
     let c = e.theme.colors
     let m = e.theme.motion
-    let (high, air) = (s.tab_h, s.tab_air)
+    // Joined, the ground round the whole row is the bar's, and the air round the places is that ground's.
+    let joined = e.theme.shape.tab_joined
+    let (high, air) = (s.tab_h, if joined { 0.0 } else { s.tab_air })
     let need = tab_need(mut v, e, tabs)
     let least = tab_need(mut v, e, tabs, name_font(e).least())
     let count = tabs.len()
     v.col("slot", ui.Box { w: .Fill, h: .Fixed(high), max_w: most, align: .Center }) { mut v =>
         let room = tab_room(v.room(ui.Size { w: v.width() - s.tab_side * 2.0, h: high }).w, air, std.num.max<f32>(count.to_f32(), 1.0), need, least)
         let font = name_font(e).sized_by(names_fit(mut v, e, tabs, room.full))
-        let r = e.theme.shape.bar
-        let under = e.theme.shadows.float
-        let pane = e.pane(.Bar, r)
-        let base = ui.Style { overlay: true, blocks_input: true, bg: .Some(e.picked(c.tab_bar, pane.bg ?? e.of(c.panel))), shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha, ..pane }
+        let r = if joined { inside(e.theme.shape.bar, s.tab_air) } else { e.theme.shape.bar }
+        let base = if joined { ui.Style { overlay: true, pad: ui.Insets.zero() } } else { bar_ground_of(mut v, e) }
         let w = v.style(base)
         v.stack("bar", ui.Box { w: .Fixed(room.all), h: .Fixed(high), pad: ui.Insets.all(air), style: w }) { mut v =>
-            v.painted(e.told(e.theme.parts.tab_bar, .TabBar, base, Doing {}))
+            if !joined { v.painted(e.told(e.theme.parts.tab_bar, .TabBar, base, Doing {})) }
             v.stack("places", ui.Box { h: .Fill }) { mut v =>
                 // A finger that slides along the bar opens what it is over, and chooses where it lets go.
                 let over = v.slide("over", -1.0)

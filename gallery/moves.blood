@@ -1,11 +1,11 @@
 /// The components that follow a finger, and charts.
 namespace gallery
 
-priv const MOVES: [(str, str); 6] = [("Mail", "envelope"), ("Rows", "list.bullet.rectangle"), ("Pages", "rectangle.on.rectangle"), ("Order", "arrow.up.arrow.down"), ("Wheels", "clock"), ("Charts", "chart.xyaxis.line")]
+priv const MOVES: [(str, str); 7] = [("Mail", "envelope"), ("Rows", "list.bullet.rectangle"), ("Pages", "rectangle.on.rectangle"), ("Order", "arrow.up.arrow.down"), ("Wheels", "clock"), ("Charts", "chart.xyaxis.line"), ("Hero", "photo")]
 
 pub enum Move {
     Load, Loaded, Read(u64), Flag(u64), Drop(u64), Meal(str), Remove(u64), Undo, Kept, Held(u64, ui.Rect), Picked(Option<u64>)
-    Page(u64), Chip(u64), Stars(u64), Reorder(u64, u64), Time(i64), Length(i64), Born(std.time.Date), Hush
+    Page(u64), Chip(u64), Stars(u64), Reorder(u64, u64), Time(i64), Length(i64), Born(std.time.Date), Hush, AddLine, Tick(u64, bool)
 }
 
 pub struct Mail { id: u64, from: str, about: str, unread: bool = true, flag: bool = false }
@@ -36,9 +36,13 @@ pub struct Moves {
     /// What the Rows page last did, and the meal it took away.
     did: str = ""
     removed: Option<u64> = .None
+    /// The shopping list of the Rows page: how many lines it has, and which are ticked.
+    lines: u64 = 2
+    ticked: Vec<u64> = []
 }
 
 priv const MAIL_MENU: [(str, str); 3] = [("Reply", "arrowshape.turn.up.left"), ("Flag", "flag"), ("Delete", "trash")]
+priv const SHOPPING: [str; 6] = ["Bread", "Milk", "Coffee", "Apples", "Rice", "Salt"]
 priv const CHIPS: [str; 7] = ["All", "Coffee", "Lunch", "Bakeries", "Late night", "Parks", "Museums"]
 
 
@@ -74,6 +78,8 @@ fn Moves.on(mut m: Moves, x: Move, _pressed: ui.Rect, mut cmds: ui.Cmds<Msg>) {
         .Born(d) => m.born = std.time.days_from_civil(d)
         .Length(t) => m.length = t
         .Hush => m.toasting = false
+        .AddLine => if m.lines < SHOPPING.len() { m.lines += 1 }
+        .Tick(at, on) => if on { m.ticked.push(at) } else { m.ticked.retain { k => k != at } }
         .Meal(what) => m.did = what.clone()
         .Remove(id) => m.removed = .Some(id)
         .Undo => m.removed = .None
@@ -101,6 +107,7 @@ fn App.move_screen(s: App, mut v: ui.View<Msg>, e: vein.Env, title: str) -> bool
     let known = false
     for (name, _icon) in MOVES { if name == title { known = true } }
     if !known { return false }
+    if title == "Hero" { hero_page(mut v, e); return true }
     let mail = title == "Mail"
     let bar = vein.Bar { title: title.clone(), large: mail, back: true, refresh: if !mail { .Off } else if s.moves.loading { .Busy } else { .Ready } }
     vein.navigation(mut v, e, title, bar, { t => match t { .Refresh => .Move(.Load), .Back => .Back, .Action => .None } }) { mut v =>
@@ -114,6 +121,17 @@ fn App.move_screen(s: App, mut v: ui.View<Msg>, e: vein.Env, title: str) -> bool
         }
     }
     true
+}
+
+/// `vein.hero_navigation`: a page that begins with a picture, which a pull stretches.
+fn hero_page(mut v: ui.View<Msg>, e: vein.Env) {
+    vein.hero_navigation(mut v, e, "Hero", vein.Bar { title: "Hero", back: true }, { _t => .Back }, 260.0,
+        { mut v, wide, high => vein.picture(mut v, e.with { t => t.shape.line = 0.0 }, "photo", "asset:hills.jpg", "Hills under a low sun", wide, high, vein.PictureSpec { radius: .Some(0.0) }) }) { mut v =>
+        vein.section(mut v, e, "walk", "The walk", "Pull the page down, then scroll it.") { mut v =>
+            let stops = [("Gate", "0 km"), ("Ford", "2.4 km"), ("Ridge", "5.1 km"), ("Tarn", "7.8 km"), ("Farm", "10 km"), ("Mill", "12 km"), ("Gate again", "14 km")]
+            for (name, far) in stops { vein.row(mut v, e, name, vein.Row { title: name.clone(), value: far.clone() }) }
+        }
+    }
 }
 
 /// `vein.row_with`, `vein.cell` and a toast that can be undone.
@@ -148,6 +166,17 @@ fn App.rows(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             }
             vein.image(mut v, inside, "more", "chevron.right", 14.0, .Tertiary)
         }
+    }
+    vein.section(mut v, e, "list", "Arrive and strike", "A new line comes into its place, and a ticked one is struck.") { mut v =>
+        for i in 0..s.moves.lines {
+            let done = s.moves.ticked.contains(i)
+            v.col_ix(i, ui.Box {}) { mut v =>
+                vein.arrive(mut v, inside, vein.Arrival { new: i >= 2 })
+                vein.check(mut v, inside, "line", SHOPPING[i], done, { on => .Move(.Tick(i, on)) })
+                vein.strike(mut v, inside, "struck", done)
+            }
+        }
+        vein.button(mut v, e, "more", "Add a line", .Move(.AddLine), vein.ButtonSpec { disabled: s.moves.lines == SHOPPING.len() })
     }
     vein.toast(mut v, e, "removed", gone != 0, "Meal deleted", "trash", .Move(.Kept), .Some(vein.ToastSpec { action: .Some(vein.ToastAction { words: "Undo", msg: .Move(.Undo) }) }))
 }
@@ -198,12 +227,14 @@ fn App.pages(s: App, mut v: ui.View<Msg>, e: vein.Env) {
 }
 
 fn App.order(s: App, mut v: ui.View<Msg>, e: vein.Env) {
-    vein.section(mut v, e, "order", "Shopping", "Hold a row, then drag it.") { mut v =>
+    vein.section(mut v, e, "order", "Shopping", "Hold a row for its menu, or move on to drag it.") { mut v =>
         vein.reorder(mut v, e, "rows", s.moves.order.len(), { from, to => .Move(.Reorder(from, to)) }) { mut v, i =>
-            vein.cell(mut v, e, "row", vein.Cell {}) { mut v =>
-                vein.span(mut v, e, "words", s.moves.order[i], .Body, .Primary)
-                vein.spacer(mut v)
-                vein.image(mut v, e, "grip", "line.3.horizontal", 16.0, .Tertiary)
+            vein.context_menu(mut v, e, "menu", [vein.RowAction { words: "Copy", symbol: "doc.on.doc", msg: .Move(.Meal("Copied ${s.moves.order[i]}")) }]) { mut v =>
+                vein.cell(mut v, e, "row", vein.Cell {}) { mut v =>
+                    vein.span(mut v, e, "words", s.moves.order[i], .Body, .Primary)
+                    vein.spacer(mut v)
+                    vein.image(mut v, e, "grip", "line.3.horizontal", 16.0, .Tertiary)
+                }
             }
         }
     }

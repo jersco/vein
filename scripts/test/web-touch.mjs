@@ -199,18 +199,22 @@ const checks = []
         ['the page under it stays', await page.evaluate(() => window.moved.length === 0)])
     await context.close()
 }
-// Holding a row of a list that is put in order.
+// Holding a row of a list that is put in order. It has a menu too, which the finger that goes on leaves behind.
 {
     const { context, page, finger, forget } = await open()
     // Pressed as a screen reader does, by name: where a row stands changes with every row above it.
     for (const name of ['Lists', 'Order']) { await page.getByRole('button', { name, exact: true }).dispatchEvent('click'); await page.waitForTimeout(1500) }
     const there = await page.getByRole('button', { name: 'Move down' }).count() > 0
     await forget()
+    // The menu's line: a row's own offer of "Copy" to a screen reader is only as high as its words.
+    const lines = () => page.evaluate(() => [...window.now.values()].filter((n) => n.label === 'Copy' && n.h > 30).length)
     await finger.down(200, 160)
     await page.waitForTimeout(800)
+    const menu = await lines()
     const knocked = await page.evaluate(() => window.knocks)
     for (let y = 168; y <= 272; y += 8) await finger.move(200, y)
-    await page.waitForTimeout(300)
+    await page.waitForTimeout(600)
+    const left = await lines()
     // What went furthest from where it was: the row under the finger.
     const carried = await page.evaluate(() => Math.max(0, ...[...window.now].map(([id, n]) => Math.abs(n.y - (window.then.get(id)?.y ?? n.y)))))
     await finger.up()
@@ -218,6 +222,8 @@ const checks = []
     checks.push(
         ['the page of rows to put in order opens', there],
         ['a finger held still is a long press', knocked > 0],
+        ['the row\'s menu opens under it', menu === 1],
+        ['and closes as the finger goes on', left === 0],
         [`the row it holds is carried along (${carried.toFixed(0)} points)`, carried > 60])
     await context.close()
 }

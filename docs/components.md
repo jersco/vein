@@ -18,9 +18,10 @@ library. To see them, run the Gallery.
 | Tables | `table`, `table_with`, `status` ([below](#tables)) |
 | Showing | `text`, `span`, `reading` (a number that matters: large, rolling to a new value), `label`, `description_list`, `stat` and `tiles`, `badge`, `image` ([icons](fonts-and-icons.md#icons)), `picture`, `avatar`, `callout`, `content_unavailable`, `linked_text` (a sentence with links in it) |
 | Charts | `chart`, `pie`, `heat`, `radar`, `funnel` ([below](#charts)), `ring_chart` |
-| Waiting | `progress_view`, `progress_parts` (steps that can be counted), `activity`, `gauge`, `skeleton`, `placeholder` |
+| Waiting | `progress_view`, `progress_parts` (steps that can be counted), `activity`, `gauge`, `meter`, `skeleton`, `placeholder` |
 | Over the tabs | `bottom_accessory`: a bar of your own, for what is playing or under way ([below](#a-bar-of-your-own-over-the-tabs)) |
 | Looks | `pane`, `shape` |
+| Movements | `arrive` (what is new comes into its place) and `strike` (a row answers as it is done) ([below](#arrive-and-strike)) |
 
 `maps.map`, `video.view`, `webview.page` and `camera.preview` go in a screen the same way. `camera.live` is drawn by Blood, so it can also be animated. See [device.md](device.md).
 
@@ -141,10 +142,16 @@ vein.screen(mut v, e, "today", vein.Bar { title: "Today", subtitle: "Friday" }) 
 - `screen` is a page with only a title, and `navigation` adds
   what `Bar` does by itself: `back`, `action`, and `refresh` for a page that is pulled down.
 - `large: false` keeps the title small, and `scrolls: false` gives the body the room under the bar, for a map or a chat.
+- `hero_navigation` begins the page with a hero, such as a dish's photo, a product's pictures or a place's map: as wide
+  as the page, reaching under the header, with the header's buttons on it and the large title under it. The header takes
+  its own ground once the hero has scrolled under it. A pull stretches it (not with Reduce Motion), and it takes at most
+  45 % of the window's height. The Gallery's **Lists** tab has one, "Hero".
+- `View.scroll_pull` is how far a page is pulled past its top, for a `View.follow` of your own.
 
 `tab_view` floats the tabs over the page. The chosen one opens to show its name; where all the names fit, all show. A
 finger can also slide along the bar. A `vein.leading` or `vein.trailing` said in its body stands beside the bar, such as the one
-thing the app is for:
+thing the app is for. With `shape: vein.Shape { tab_joined: true }` in the theme they stand on one ground with the bar,
+as keys of it:
 
 ```blood
 let tabs = [vein.Tab { words: "Today", symbol: "sun.max" }, vein.Tab { words: "Beds", symbol: "leaf", badge: "2" }]
@@ -605,8 +612,8 @@ pub fn moved(mut order: Vec<u64>, mut half: bool, x: board.Event) {
 - With `bare`, your body draws the whole card, ground and padding, `at.w` wide and as tall as it likes: for photos and
   coloured cards. Round it with `e.theme.shape.card`, which the shadow and the edge of a lifted card follow; the marks
   and lines stand half the gap between cards outside it.
-- Holding a card lifts it, also when the page is not `arranging`. A card with a `context_menu` of its own keeps that
-  menu instead: put "Arrange" in it.
+- Holding a card lifts it, also when the page is not `arranging`. On a card with a `context_menu` of its own the hold
+  shows the menu, and a finger that goes on takes the card along ([lists](lists.md#a-menu-where-it-is-held)).
 - `label` is what VoiceOver calls the card. It offers "Move up" and "Move down" on every card, and says which place
   that is.
 
@@ -1423,6 +1430,13 @@ A reading on a dial is a gauge:
 chart.gauge(mut v, e, "water", chart.Gauge { words: "water", shown: "72%", value: 0.72 })
 ```
 
+How much there is against a goal or a limit is a meter: a scale of fine strokes as wide as its box, with a needle at
+the value and a mark at the goal. It sweeps out when it appears and travels to each new value without running `draw`:
+
+```blood
+vein.meter(mut v, e, "kcal", 1285.0, vein.MeterSpec { goal: 2545.0, words: "1,285 of 2,545 calories" })
+```
+
 A few things set against each other on several counts are a radar: a shape for each `chart.Series` over `axes` from the
 middle. A finger reads one axis. What is left at each stage of a way is a funnel, each stage with its number and what
 part of the first it is:
@@ -1579,6 +1593,35 @@ An alert's two buttons are laid out as [buttons side by side](#buttons-side-by-s
 left, or at the bottom when they are stacked. More than two are always stacked. Its title is in the headings
 design, or in `Type.alert_design`: `vein.Type { headings: .Serif, alert_design: .Some(.System) }`.
 
+## Arrive and strike
+
+Two movements answer something the person did. Both run without `draw`, and with Reduce Motion both are left out.
+
+`vein.arrive` brings what is new up into its place, once: a line just added, a page just chosen. Say it inside the box
+that arrives. `vein.strike` gives a row a faint wash of the accent, with a bright line as its front edge, as it is done: a
+set, a task, something off a shopping list. Say it after the row, in the same column, done or not, under a key of its
+own. It sets out from the leading side; where the row's box stands at the end, say so, and what was pressed is seen
+to cause it: `vein.strike(mut v, e, "struck", set.done, from: .Trailing)`. The wash covers a row 44 points tall; give
+the height of a taller one as `tall:`.
+
+```blood
+for item in s.list {
+    v.col_ix(item.id, ui.Box {}) { mut v =>
+        vein.arrive(mut v, e, vein.Arrival { new: item.id == s.just_added })
+        vein.check(mut v, e, "item", item.name.clone(), item.done, { on => .Done(item.id, on) })
+        vein.strike(mut v, e, "struck", item.done)
+    }
+}
+```
+
+- What `arrive` is said of can be touched and read from the first frame. What comes at one moment is numbered with
+  `order`, and comes one after another. `waits` holds it back, as under a launch screen. What takes the place of
+  something else, such as the page of a tab, starts with some of it showing (`shows: 0.35`), so that nothing blinks.
+- A box is new when it was not on the screen in the draw before. A row of a long list that draws only what is on screen
+  is new again each time it is scrolled back to: there, `new` is true of what was just added and nothing else.
+- `strike` takes no height, and what it lays over the row takes no touch. A row that was done before it was first shown stays still, and unticking shows nothing.
+- A knock under the finger is yours to give, with the `haptics` plugin.
+
 ## Buttons side by side
 
 Put buttons that belong together in `vein.buttons`. They sit side by side, and when their words do not fit like that,
@@ -1691,7 +1734,8 @@ if v.sprites("world", ui.Box.fill(), sheet, s.world, camera, light) is .Some(tap
 ```
 
 `light` tints everything that does not glow, for dusk and night. A tap says where in the world it was and what stands
-there. A walker that has to go round something takes them as `World.bends`. A screen reader hears nothing of it, so
+there. The camera's `at` opens it on a point of the world. A walker that has to go round something takes them as
+`World.bends`. A screen reader hears nothing of it, so
 say what matters in words beside it. [sprites.md](design/sprites.md) has
 the parts and what they cost; the Gallery's map is `gallery/sprites.blood`.
 
