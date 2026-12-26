@@ -10,13 +10,12 @@ import { fileURLToPath } from 'node:url'
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..')
 const tools = join(root, '.toolchain')
 const blood = join(tools, readdirSync(tools).filter((n) => n.startsWith('blood-')).sort().pop(), 'blood')
-const env = { ...process.env, BLOOD_CACHE_DIR: join(tools, 'cache') }
 const asked = process.argv.slice(2)
 // Every app of the workspace: a member with an `app.blood` of its own.
 const members = readFileSync(join(root, 'workspace.blood'), 'utf8').match(/members: \[([^\]]*)\]/)[1]
 const apps = [...members.matchAll(/"([^"]+)"/g)].map((m) => m[1]).filter((m) => existsSync(join(root, m, 'app.blood')))
 const folders = asked.length ? asked : apps
-const quiet = (command, args, cwd) => execFileSync(command, args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28 })
+const quiet = (command, args, cwd) => execFileSync(command, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28 })
 
 let failed = 0
 for (const folder of folders) {

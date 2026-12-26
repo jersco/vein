@@ -422,6 +422,11 @@ git remote add origin https://github.com/you/vein-confetti && git push -u origin
 
 The workflow in `.github/` checks and tests every push.
 
+A plugin others add from git cannot list `ui`, `vein`, `native` or another of Vein's packages in its `deps`, and
+`vein add` refuses one that does. Without that, Blood finds their functions by full name but not their methods after a
+dot: write `ui.View.row(mut v, …)` for `v.row(…)` and `native.Reply.text(mut r)` for `r.text()`. Tests may use the
+dot, with those packages under `test_deps`.
+
 ## 5. Use it
 
 In any app:
@@ -483,7 +488,7 @@ pub enum Event {
 pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }
 
 /// The moving picture, `size` points large.
-pub fn picture<Msg>(mut v: ui.View<Msg>, key: str, size: f32) { v.picture(key, ui.Size { w: size, h: size }, "live:pulse", .Fill) }
+pub fn picture<Msg>(mut v: ui.View<Msg>, key: str, size: f32) { ui.View.picture(mut v, key, ui.Size { w: size, h: size }, "live:pulse", .Fill) }
 ```
 
 A permission that asks the person says why, in the words they read. Android's is asked for with `ask`.
@@ -988,7 +993,8 @@ its part in `plugin.json`, as Vein's own do:
 | `"app_group": true` | its Swift reads `BloodShared`, what the app and its widgets both see in their App Group | widgets |
 | `"lingers": true` | the system goes on with what it began after the app is gone: Vein Go calls its `end()` also as it starts | background, geofence, search, shortcuts, transfers, trip |
 | `"actions": "Confetti.pick"` | app.json's `"actions"` become Siri's and Shortcuts', each calling this Swift function with its id | shortcuts |
-| `"share_page": "Extension.swift"` | with `"receives"` in app.json, this file is the app's page in the iPhone's share sheet | receive |
+| `"share_page": ["Page.swift"]` | with `"receives"` in app.json and no [share screen](device.md#the-share-screen), these files are the app's page in the iPhone's share sheet | receive |
+| `"share_screen": true` | the plugin works in an app's share screen. `{"entitlements": {...}}` in place of `true` is what it needs there | receive, secure |
 | `"web_worker": "worker.js"` | this is part of the web app's service worker, and runs while no page is open | notify, push, receive |
 | `"background_recording": "ConfettiService"` | app.json may say `"background_recording"`: this Android service of the plugin's Kotlin keeps a recording going while the app is away, as [Device](device.md#while-the-app-is-away) describes | recorder |
 | `"android": { "application_attributes": { "largeHeap": "true" } }` | `<application>` in the app's manifest carries `android:largeHeap="true"`. Two packages that give one attribute different values stop the build, and the ones vein writes itself cannot be named | library |

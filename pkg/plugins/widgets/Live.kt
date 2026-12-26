@@ -1,9 +1,11 @@
 package blood
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -54,9 +56,28 @@ internal object Live {
 
     fun allowed(c: Context) = manager(c).areNotificationsEnabled()
 
-    fun show(c: Context, name: String, lock: ByteArray, compactLeading: ByteArray, compactTrailing: ByteArray, minimal: ByteArray, expanded: List<ByteArray>) {
+    /** The eight trees as `widgets.show_activity` packs them, each with its length before it. */
+    private fun places(drawing: ByteArray): List<ByteArray> {
+        val all = ArrayList<ByteArray>(8)
+        var at = 0
+        repeat(8) {
+            var size = 0
+            if (at + 4 <= drawing.size) for (i in 0 until 4) size = size or ((drawing[at + i].toInt() and 255) shl (i * 8))
+            at += 4
+            all.add(if (at + size <= drawing.size) drawing.copyOfRange(at, at + size) else ByteArray(0))
+            at += size
+        }
+        return all
+    }
+
+    /** Whether the person still has it: an activity they swiped away does not come back. */
+    fun shown(c: Context, name: String) = manager(c).activeNotifications.any { it.tag == tag(name) && it.id == ID }
+
+    fun show(c: Context, name: String, drawing: ByteArray) {
+        val (lock, compactLeading, compactTrailing, minimal) = places(drawing)
+        val (leading, trailing, center, bottom) = places(drawing).drop(4)
         val card = Seen(lock)
-        val wide = Seen(*expanded.toTypedArray())
+        val wide = Seen(center, leading, trailing, bottom)
         val chip = Seen(compactTrailing)
         val mark = Seen(compactLeading, minimal)
         val words = card.words.ifEmpty { wide.words }
@@ -90,6 +111,7 @@ internal object Live {
 
     /** As `finish_activity` says: gone now, gone after `seconds`, or left until the person swipes it away. */
     fun end(c: Context, name: String, seconds: Double) {
+        LiveLater.plan(c, name, 0.0, ByteArray(0))
         if (seconds == 0.0) return manager(c).cancel(tag(name), ID)
         val shown = manager(c).activeNotifications.firstOrNull { it.tag == tag(name) && it.id == ID } ?: return
         val made = Notification.Builder.recoverBuilder(c, shown.notification).setOngoing(false).setUsesChronometer(false).setShowWhen(false)
@@ -102,5 +124,26 @@ internal object Live {
         val intent = if (url == "") Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER) else Intent(Intent.ACTION_VIEW, Uri.parse(url))
         intent.setClassName(c, "blood.BloodActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return PendingIntent.getActivity(c, url.hashCode(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+}
+
+/**
+ * A Live Activity's later drawing, shown at its moment by an alarm, so with the app closed too. The alarm is not exact,
+ * which needs no permission: Android may be some minutes late. A restart takes the notification and the alarm with it.
+ */
+class LiveLater : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) {
+        val name = i.data?.schemeSpecificPart ?: return
+        if (Live.shown(c, name)) Live.show(c, name, i.getByteArrayExtra("blood.drawing") ?: return)
+    }
+
+    companion object {
+        /** Plans `drawing` for the moment `at`, in place of what was planned for `name`. Empty plans nothing. */
+        fun plan(c: Context, name: String, at: Double, drawing: ByteArray) {
+            val intent = Intent(c, LiveLater::class.java).setData(Uri.fromParts("live", name, null)).putExtra("blood.drawing", drawing)
+            val alarm = PendingIntent.getBroadcast(c, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val alarms = c.getSystemService(AlarmManager::class.java)
+            if (drawing.isEmpty()) alarms.cancel(alarm) else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, (at * 1000).toLong(), alarm)
+        }
     }
 }

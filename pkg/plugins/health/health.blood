@@ -1,4 +1,4 @@
-/// Apple Health: read, write and follow steps, heart rate, sleep and more.
+/// Apple Health: read, write and watch steps, heart rate, sleep and more, and keep what the app has in step with it.
 ///
 /// iOS never says whether reading was allowed. A kind the person kept to themselves just has no values.
 namespace health
@@ -68,6 +68,14 @@ pub enum Event {
     /// New values came in for a kind you watch.
     Changed(Kind)
     Saved(Kind)
+    /// `sync` is done: how many of its entries were written and how many taken out (a changed one is both), and which of
+    /// its kinds the app may not write.
+    Synced { written: i64, removed: i64, refused: Vec<Kind> }
+    /// The kinds of `writable` that the app may write.
+    Writable(Vec<Kind>)
+    /// After `wake_on`: values came in from elsewhere, or were removed. When the app is not on screen, `update` runs
+    /// without drawing: say `native.done(cmds, job)` when you have finished. Until then the phone tells it again.
+    News { kinds: Vec<Kind>, job: u64 }
     /// How far back you may read what `shared` asked about. `sleep` and `workouts` are `None` too when you did not ask.
     Shared { kinds: Vec<Reach>, sleep: Option<f64>, workouts: Option<f64> }
     Failed(native.Error)
@@ -90,8 +98,14 @@ pub enum Call {
     Sleep { days: i64 }
     /// Workouts of the last `days` days, newest first.
     Workouts { days: i64 }
-    /// Saves a value measured now.
-    Save { kind: Kind, value: f64 }
+    /// Saves a value, measured at `at` or now.
+    Save { kind: Kind, value: f64, at: Option<f64> }
+    /// What `sync` makes of its records. Answered with `Synced`.
+    Sync { from: f64, until: f64, named: [Kind], scope: [Kind], items: [Item] }
+    @native.Calls(silent: true)
+    WakeOn { kinds: [Kind] }
+    /// Answered with `Writable`.
+    Writable { kinds: [Kind] }
     /// Sends `Changed` when Health gets new values, until `unwatch`.
     @native.Calls(stays: true)
     Watch { kind: Kind }
@@ -115,8 +129,12 @@ pub fn latest<Msg>(mut c: ui.Cmds<Msg>, k: Kind) -> u64 { native.send(mut c, Cal
 pub fn sleep<Msg>(mut c: ui.Cmds<Msg>, days: i64) -> u64 { native.send(mut c, Call.Sleep { days }) }
 /// Workouts of the last `days` days, newest first.
 pub fn workouts<Msg>(mut c: ui.Cmds<Msg>, days: i64) -> u64 { native.send(mut c, Call.Workouts { days }) }
-/// Saves a value measured now.
-pub fn save<Msg>(mut c: ui.Cmds<Msg>, k: Kind, value: f64) -> u64 { native.send(mut c, Call.Save { kind: k, value }) }
+/// Saves one value, measured now or at `at` (seconds since 1970). A meal, or anything that may change or be removed
+/// later, goes in with `sync`.
+pub fn save<Msg>(mut c: ui.Cmds<Msg>, k: Kind, value: f64, at: Option<f64> = .None) -> u64 {
+    if at is .Some(t) { if native.refuse_far(mut c, "health", t) is .Some(id) { return id } }
+    native.send(mut c, Call.Save { kind: k, value, at })
+}
 /// Sends `Changed` when Health gets new values, until `unwatch`.
 pub fn watch<Msg>(mut c: ui.Cmds<Msg>, k: Kind) -> u64 { native.send(mut c, Call.Watch { kind: k }) }
 

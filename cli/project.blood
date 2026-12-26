@@ -5,13 +5,14 @@
 ///       package.blood    the Blood package and the plugins it uses
 ///       app.blood        your code
 ///       widget/          home screen widgets, if there are any
+///       share/           a screen for the share sheet, if there is one
 ///       assets/          files that go into the app
 ///       .vein/           the framework, put there by `vein`. Not yours to edit, and not for git
 namespace tool
 
-pub const VERSION: str = "0.3.1"
+pub const VERSION: str = "0.4.0"
 /// The compiler that goes with it.
-pub const BLOOD: str = "0.0.22"
+pub const BLOOD: str = "0.0.23"
 /// What a phone, a Mac and a browser say when Blood has stopped, and what the button there says. Each build writes
 /// them where its host reads them.
 pub const STOPPED: str = "Something went wrong."
@@ -48,6 +49,8 @@ pub struct Project {
     keep_compiler: bool = false
     /// Set by `vein dev`: the copy of the project the compiler runs in, "" for the project itself (`shadow.blood`).
     build_in: str = ""
+    /// Set by `vein dev --share`: the share screen is run in the app's place, and given these words.
+    sharing: Option<str> = .None
 }
 
 /// Files the tool writes for Xcode.
@@ -236,7 +239,7 @@ pub fn Project.look(mut p: Project) needs { Mac } fails { Stop } {
         }
     }
     // Those of apps and widgets that are gone would not compile.
-    for f in list(p.path(BRIDGES)) { if p.pack(f.name.replace(".driven", "")) is .None { remove(p.path("$BRIDGES/${f.name}")) } }
+    for f in list(p.path(BRIDGES)) { if p.pack(f.name.replace(".driven", "").replace(".whole", ".share")) is .None { remove(p.path("$BRIDGES/${f.name}")) } }
     for a in p.apps { p.bridge(a)? }
     p.write_words()?
     p.drop_old_copy()
@@ -259,16 +262,8 @@ fn Project.add_fakes(mut p: Project) needs { std.sys.Fs } {
 
 /// The name and the packages it uses, from the text of a package.blood.
 pub fn read_pack(blood: str, folder: str) -> Pack {
-    let text = uncommented(blood)
-    let name = (next_quoted(text, "name:", 0) ?? ("", 0)).0
-    let deps: Vec<str> = []
-    let at = text.find("Dep {") ?? text.len()
-    while at < text.len() {
-        let .Some(found) = next_quoted(text, "name:", at) else { break }
-        deps.push(found.0.clone())
-        at = text.find_from("Dep {", found.1) ?? text.len()
-    }
-    Pack { name, folder: folder.clone(), deps }
+    let name = (next_quoted(uncommented(blood), "name:", 0) ?? ("", 0)).0
+    Pack { name, folder: folder.clone(), deps: [w.name.clone() for w in wishes(blood)] }
 }
 
 pub fn uncommented(blood: str) -> str {
@@ -315,7 +310,7 @@ pub fn Project.used(p: Project, name: str) -> Vec<Pack> {
 /// what lies in its folder: every .swift and .kt file, and `<name>.js`.
 pub fn Project.plugins(p: Project, name: str) -> Vec<Plugin> needs { std.sys.Fs } fails { Stop } {
     let found: Vec<Plugin> = []
-    let app = p.apps.filter { a => a.name == name }
+    let app = p.apps.filter { a => a.name == name || "${a.name}.share" == name }
     let used = p.used(name)
     for k in used {
         let info = p.plugin_info(k.name, k.folder)?

@@ -35,7 +35,9 @@ internal object Saved {
     private var hurried = 0
     private val due = Runnable { flush() }
 
-    private fun file(c: Context) = File(c.filesDir, "state")
+    /** The share screen keeps its own, in its own process. */
+    var name = "state"
+    private fun file(c: Context) = File(c.filesDir, name)
 
     /** What was last saved. What is being written is waited for. */
     fun read(c: Context): ByteArray? {
@@ -80,7 +82,7 @@ internal object Saved {
     private fun write(c: Context, data: ByteArray) {
         writer.execute {
             try {
-                val new = File(c.filesDir, "state.new")
+                val new = File(c.filesDir, "$name.new")
                 // In one step, so a kill leaves the old one. On the disk first, so that a dead battery does too.
                 FileOutputStream(new).use { it.write(data); it.fd.sync() }
                 if (!new.renameTo(file(c))) Log.w("Blood", "Cannot save: cannot put ${new.name} in place.")

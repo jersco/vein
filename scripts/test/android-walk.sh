@@ -277,10 +277,13 @@ if has outside; then
     adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "shared%swords" -n $P/blood.BloodActivity >/dev/null 2>&1; sleep 3; did "words shared to it"
     adb shell am start -W -a android.intent.action.VIEW -d "https://example.com/x" -n $P/blood.BloodActivity >/dev/null 2>&1; sleep 2; did "a web link sent to it"
     for i in 0 1 2; do adb shell am broadcast -a android.appwidget.action.APPWIDGET_UPDATE -n "$P/blood.widget.Widget$i" --eia appWidgetIds $((i + 1)) >/dev/null 2>&1; sleep 2; did "widget $i asked to draw"; done
-    for i in 0 1; do
+    # A tile for each control of gallery/app.json, in its order: the second opens the app on the Camera page.
+    for i in 0 1 2; do
         adb shell cmd statusbar add-tile "$P/blood.widget.Tile$i" >/dev/null 2>&1; sleep 1
         adb shell cmd statusbar expand-settings >/dev/null 2>&1; sleep 2
         adb shell cmd statusbar click-tile "$P/blood.widget.Tile$i" >/dev/null 2>&1; sleep 2; did "tile $i added and pressed"
+        # By the page's title, and by the list of pages being gone: its own button stands under a tall picture.
+        if [ $i = 1 ] && ! { says 'content-desc="Camera"' && ! adb shell cat /sdcard/walk.xml | grep "Photo library" >/dev/null; }; then echo "The tile that opens the app did not open its Camera page."; unread=1; adb exec-out screencap -p > "$out/tile.png"; fi
         adb shell cmd statusbar collapse >/dev/null 2>&1; adb shell cmd statusbar remove-tile "$P/blood.widget.Tile$i" >/dev/null 2>&1
     done
     start; did "after the tiles"; lived "shares, widgets, tiles, memory, looks"

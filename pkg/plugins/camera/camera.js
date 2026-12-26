@@ -1,38 +1,5 @@
 import { Failure, choose } from 'blood'
-
-// The iPhone's kinds of code, by the names `BarcodeDetector` has for them.
-const KINDS = ['qr_code', 'ean_13', 'ean_8', 'code_128', 'code_39', 'upc_e', 'pdf417', 'aztec', 'data_matrix']
-
-/** Ours, in a worker of its own, so that looking for a code holds up nothing the app draws. Fetched only here. */
-async function ourReader() {
-    // A new worker each time: a load that failed is not remembered in it.
-    const worker = new Worker(new URL('./web/codes.js', import.meta.url), { type: 'module' })
-    const heard = () => new Promise((got, lost) => { worker.onmessage = (e) => got(e.data); worker.onerror = lost })
-    try { if ((await heard()).failed) throw new Error('The reader did not start.') }
-    catch (e) { worker.terminate(); throw e }
-    const canvas = document.createElement('canvas'), g = canvas.getContext('2d', { willReadFrequently: true })
-    const read = async (video) => {
-        // No larger than it takes to read a code, which keeps a look quick on a slow phone.
-        const small = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight))
-        canvas.width = Math.round(video.videoWidth * small)
-        canvas.height = Math.round(video.videoHeight * small)
-        g.drawImage(video, 0, 0, canvas.width, canvas.height)
-        const { data, width, height } = g.getImageData(0, 0, canvas.width, canvas.height), answer = heard()
-        worker.postMessage({ data, width, height }, [data.buffer])
-        return (await answer).code
-    }
-    read.close = () => worker.terminate()
-    return read
-}
-
-/** Reads the code in a video's picture: the browser's own reader, or else ours. */
-async function codeReader() {
-    const own = await globalThis.BarcodeDetector?.getSupportedFormats().catch(() => []) ?? []
-    const formats = KINDS.filter((k) => own.includes(k))
-    if (!formats.length) return ourReader()
-    const reader = new BarcodeDetector({ formats })
-    return async (video) => (await reader.detect(video))[0]?.rawValue
-}
+import { codeReader } from '../zxing/web/reader.js'
 
 /** When the network is back, or in half a minute, for a server that only stumbled. */
 const later = () => new Promise((again) => { const go = () => { clearTimeout(timer); removeEventListener('online', go); again() }, timer = setTimeout(go, 30_000); addEventListener('online', go) })
@@ -92,11 +59,11 @@ const lens = (m, say) => {
             }
         }
         while (wanted()) {
-            const found = video.readyState >= 2 ? await read(video).catch(() => null) : null
-            if (found && found !== last && turn === scan) { last = found; say({ code: found }) }
+            const found = video.readyState >= 2 ? await read.first(video).catch(() => null) : null
+            if (found && found.text !== last && turn === scan) { last = found.text; say({ code: found }) }
             await new Promise((done) => setTimeout(done, 200))
         }
-        read.close?.()
+        read.close()
     }
     const it = {
         video, mirrored: false,

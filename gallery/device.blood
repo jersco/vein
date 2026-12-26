@@ -2,9 +2,9 @@
 namespace gallery
 
 pub enum Act {
-    AskHealth, AddSteps, Locate, LastPlace, FindPlace, Follow(bool), Walk(bool), Notify, Weekly, Protect, FaceOnly, Keep, Vault, Fetch, Socket, Query, WriteFile, PickFile, PickPhoto, Share, Copy, Paste
+    Locate, LastPlace, FindPlace, Follow(bool), Walk(bool), Notify, Weekly, Protect, FaceOnly, Keep, Vault, Fetch, Socket, Query, WriteFile, PickFile, PickPhoto, Share, Copy, Paste
     Speak, Listen, Browse, Products, Tilt, Feel, Review, AskMail, Workout, EndWorkout, Push, Later, Download, Fence, Icon, Index, Think
-    Media(MediaAct), Account(AccountAct), Trust(TrustAct), People(PeopleAct), Shelf(ShelfAct), Radio(RadioAct), Tags(TagAct), Report(ReportAct)
+    Media(MediaAct), Account(AccountAct), Trust(TrustAct), People(PeopleAct), Shelf(ShelfAct), Radio(RadioAct), Tags(TagAct), Report(ReportAct), Health(HealthAct), Video(VideoAct)
 }
 
 /// Everything a plugin can answer, as one message each.
@@ -13,12 +13,12 @@ pub enum Heard {
     Http(http.Event), Sqlite(sqlite.Event), Files(files.Event), Photos(photos.Event), Share(share.Event), Clipboard(clipboard.Event)
     Sound(sound.Event), Dictation(dictation.Event), Web(web.Event), Contacts(contacts.Event), Calendar(calendar.Event), Store(store.Event), Widgets(widgets.Event), Motion(u64, motion.Event)
     Push(push.Event), Background(background.Event), Transfers(transfers.Event), Geofence(geofence.Event), Trip(trip.Event), Shortcuts(shortcuts.Event), Search(search.Event), Ai(ai.Event), Receive(receive.Event), Ble(ble.Event), Nfc(nfc.Event)
-    Media(MediaHeard), Account(AccountHeard), Trust(TrustHeard), Report(report.Event)
+    Media(MediaHeard), Account(AccountHeard), Trust(TrustHeard), Report(report.Event), Video(compress.Event)
 }
 
 pub struct Device {
     model: str = "", power: str = "", network: str = ""
-    steps: str = "", week: Vec<health.Value> = [], health: str = ""
+    body: HealthRows = HealthRows {}
     place: str = "", following: Option<u64> = .None, walking: bool = false, walked: str = ""
     note: str = "", weekly: str = "", face: str = "", secret: str = "", vault: str = "", fetched: str = "", socket: str = "", rows: str = "", added: str = "", file: str = "", picked: str = "", photo: str = "", shared: str = "", pasted: str = ""
     spoken: str = "", ears: Option<u64> = .None, said: str = "", web: str = "", store: str = "", tilt: str = "", water: str = "", workout: str = "", push: str = "", later: str = "", fence: str = "", icon: str = "", indexed: str = "", thought: str = "", got: str = "", found: str = "", mail: str = "", downloaded: str = ""
@@ -30,6 +30,7 @@ pub struct Device {
     trust: TrustRows = TrustRows {}
     records: ReportRows = ReportRows {}
     people: PeopleRows = PeopleRows {}
+    films: VideoRows = VideoRows {}
 }
 
 /// Turns an answer into a message.
@@ -61,6 +62,7 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
     if sound.heard(mut r) is .Some(e) { return .Some(.Heard(.Sound(e))) }
     if dictation.heard(mut r) is .Some(e) { return .Some(.Heard(.Dictation(e))) }
     if web.heard(mut r) is .Some(e) { return .Some(.Heard(.Web(e))) }
+    if webview.heard(mut r) is .Some(e) { return .Some(.Media(.Answer(r.id, e))) }
     if contacts.heard(mut r) is .Some(e) { return .Some(.Heard(.Contacts(e))) }
     if calendar.heard(mut r) is .Some(e) { return .Some(.Heard(.Calendar(e))) }
     if store.heard(mut r) is .Some(e) { return .Some(.Heard(.Store(e))) }
@@ -73,14 +75,14 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
     if account_heard(mut r) is .Some(e) { return .Some(.Heard(.Account(e))) }
     if trust_heard(mut r) is .Some(e) { return .Some(.Heard(.Trust(e))) }
     if report.heard(mut r) is .Some(e) { return .Some(.Heard(.Report(e))) }
+    if compress.heard(mut r) is .Some(e) { return .Some(.Heard(.Video(e))) }
     .None
 }
 
 /// Starts something. Its answer arrives in `Device.hear`.
 pub fn Device.act(mut d: Device, a: Act, now: f64, mut c: ui.Cmds<Msg>) {
     match a {
-        .AskHealth => { let _ = health.ask(mut c, [.Steps, .HeartRate], [.Steps], false) }
-        .AddSteps => { let _ = health.save(mut c, .Steps, 500.0) }
+        .Health(a) => d.body.act(a, now, mut c)
         .Locate => { let _ = location.once(mut c) }
         .LastPlace => { let _ = location.last(mut c) }
         .FindPlace => { let _ = location.find(mut c, "Tower of London") }
@@ -154,6 +156,7 @@ pub fn Device.act(mut d: Device, a: Act, now: f64, mut c: ui.Cmds<Msg>) {
         .Trust(a) => d.trust.act(a, mut c)
         .Report(a) => d.records.act(a, mut c)
         .People(a) => d.people.act(a, d.photo, mut c)
+        .Video(a) => d.films.act(a, mut c)
     }
 }
 
@@ -168,7 +171,7 @@ pub fn access_words(a: native.Access) -> str {
 
 /// Shows why something did not happen. A cancel is the person's own doing, so the words that were there stay.
 pub fn sorry(mut into: str, e: native.Error) { if !e.cancelled() { into = e.words.clone() } }
-priv fn whole(x: f64) -> str { "${(x + 0.5).to_i64()}" }
+fn whole(x: f64) -> str { "${(x + 0.5).to_i64()}" }
 /// "1 row", "2 rows": a count and its word, for the words that take an "s".
 pub fn counted(n: u64, word: str) -> str { "$n $word${if n == 1 { "" } else { "s" }}" }
 /// Four decimals, about ten meters.
@@ -208,6 +211,7 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
                 trust_start(mut c)
                 people_start(mut c)
                 report_start(mut c)
+                video_start(mut c)
             }
             .Opened(link) => d.web = link.clone()
         }
@@ -227,19 +231,7 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
             .Failed(e) => sorry(mut d.web, e)
         }
         .Cellular(e) => d.more.celled(e)
-        .Health(e) => match e {
-            .Asked => { d.health = ""; let _ = health.today(mut c, .Steps); let _ = health.daily(mut c, .Steps, 7); let _ = health.watch(mut c, .Steps) }
-            // Saving reads again, and what was said of the saving stays.
-            .Today { value, .. } => d.steps = whole(value)
-            .Daily { days, .. } => {
-                d.week = days.clone()
-                widgets.publish(mut c, "steps", std.text.join([whole(x.value) for x in days], ","))
-            }
-            .Changed(_) => { let _ = health.today(mut c, .Steps); let _ = health.daily(mut c, .Steps, 7) }
-            .Saved(_) => d.health = "Saved to Health"
-            .Failed(e) => sorry(mut d.health, e)
-            _ => ()
-        }
+        .Health(e) => d.body.hear(e, mut c)
         .Location(e) => match e {
             .At(p) => d.place = "${degrees(p.lat)}, ${degrees(p.lon)}"
             .Found(spots) => d.found = if spots.len() == 0 { "Not found" } else { "${degrees(spots[0].lat)}, ${degrees(spots[0].lon)}" }
@@ -336,7 +328,7 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
             .Failed(e) => sorry(mut d.file, e)
             _ => ()
         }
-        .Photos(e) => if !d.more.pictured(e) { match e { .Picked(all) => if all.len() > 0 { d.photo = all[0].path.clone() }, .Failed(e) => sorry(mut d.photo, e), .Saved(_) => () } }
+        .Photos(e) => if !d.films.pictured(e, mut c) && !d.more.pictured(e) { match e { .Picked(all) => if all.len() > 0 { d.photo = all[0].path.clone() }, .Failed(e) => sorry(mut d.photo, e), .Saved(_) => () } }
         .Share(e) => match e { .Done { sent, .. } => d.shared = if sent { "Shared" } else { "Not shared" }, .Failed(e) => sorry(mut d.shared, e) }
         .Clipboard(e) => match e { .Text(x) => d.pasted = x.clone(), .Picture(path) => d.people.picture = path.clone(), .Failed(e) => sorry(mut d.pasted, e) }
         .Sound(e) => match e { .Finished => d.spoken = "Done", .Voices(all) => d.more.listed(all), .Failed(e) => sorry(mut d.spoken, e), _ => () }
@@ -374,18 +366,21 @@ pub fn Device.hear(mut d: Device, h: Heard, mut c: ui.Cmds<Msg>) {
             .Here(_) => ()
             .Filled(_) => ()
         }
-        .Receive(e) => match e { .Got(x) => d.got = if x.link != "" { x.link.clone() } else if x.text != "" { x.text.clone() } else { gallery.counted(x.files.len(), "file") }, .Failed(e) => sorry(mut d.got, e) }
+        .Receive(e) => match e { .Got(x) => d.got = if x.data != "" { x.data.clone() } else if x.link != "" { x.link.clone() } else if x.text != "" { x.text.clone() } else { gallery.counted(x.files.len(), "file") }, .Failed(e) => sorry(mut d.got, e) }
         .Account(e) => d.account.hear(e)
         .Trust(e) => d.trust.hear(e)
         .Report(e) => d.records.hear(e, mut c)
         .Ble(e) => d.radio.hear(e)
         .Nfc(e) => d.tags.hear(e)
+        .Video(e) => d.films.hear(e)
     }
 }
 
 /// The Live Activity: a clock that runs by itself, on the Lock Screen and around the camera.
 priv fn workout(start: f64) -> widgets.Activity {
     let red: widget.Ink = .Rgb(0xff5a52u32)
+    // A minute to warm up: the bar fills by itself, and then it says so, with the app closed too.
+    let warm = start + 60.0
     let a = widgets.Activity {}
     a.lock.background(.Rgb(0x2a1214u32), .Rgb(0x140a0bu32))
     a.lock.opens("bloodgallery://workout")
@@ -393,8 +388,8 @@ priv fn workout(start: f64) -> widgets.Activity {
         v.symbol("figure.run", 30.0, red)
         v.column(widget.Stack { gap: 2.0 }) { mut v =>
             v.text("Outdoor Run", widget.Font { size: 15.0, weight: .Semibold, ink: .White })
-            v.text("Started in the Gallery", widget.Font { size: 13.0, ink: .Rgb(0xb9a5a6u32) })
-            v.bar(0.4, 5.0, red)
+            v.text("Warming up", widget.Font { size: 13.0, ink: .Rgb(0xb9a5a6u32) })
+            v.bar_between(start, warm, 5.0, red)
         }
         v.spacer()
         v.clock(start, widget.Font { size: 28.0, weight: .Bold, design: .Rounded, ink: red })
@@ -405,6 +400,25 @@ priv fn workout(start: f64) -> widgets.Activity {
     a.leading.symbol("figure.run", 28.0, red)
     a.center.text("Outdoor Run", widget.Font { size: 16.0, weight: .Semibold, ink: .White })
     a.trailing.clock(start, widget.Font { size: 20.0, weight: .Bold, ink: red })
+    let warmed = widgets.Later { at: warm }
+    warmed.lock.background(.Rgb(0x2a1214u32), .Rgb(0x140a0bu32))
+    warmed.lock.opens("bloodgallery://workout")
+    warmed.lock.row(widget.Stack { gap: 12.0, align: .Center, fill: true }) { mut v =>
+        v.symbol("figure.run", 30.0, red)
+        v.column(widget.Stack { gap: 2.0 }) { mut v =>
+            v.text("Outdoor Run", widget.Font { size: 15.0, weight: .Semibold, ink: .White })
+            v.text("Warmed up", widget.Font { size: 13.0, ink: red })
+        }
+        v.spacer()
+        v.clock(start, widget.Font { size: 28.0, weight: .Bold, design: .Rounded, ink: red })
+    }
+    warmed.compact_leading.symbol("figure.run", 15.0, red)
+    warmed.compact_trailing.clock(start, widget.Font { size: 14.0, weight: .Semibold, ink: red })
+    warmed.minimal.symbol("figure.run", 13.0, red)
+    warmed.leading.symbol("figure.run", 28.0, red)
+    warmed.center.text("Warmed up", widget.Font { size: 16.0, weight: .Semibold, ink: .White })
+    warmed.trailing.clock(start, widget.Font { size: 20.0, weight: .Bold, ink: red })
+    a.later = .Some(warmed)
     a
 }
 
@@ -421,11 +435,7 @@ pub fn App.phone_page(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             vein.row(mut v, e, "power", vein.Row { title: "Battery", value: d.power.clone() })
             vein.row(mut v, e, "network", vein.Row { title: "Network", value: d.network.clone() })
         }
-        vein.section(mut v, e, "health", "Health", "") { mut v =>
-            vein.row(mut v, e, "steps", vein.Row { title: "Steps today", value: if d.steps == "" { "–" } else { d.steps.clone() } })
-            ask(mut v, e, "Allow Health", "", .AskHealth)
-            ask(mut v, e, "Add 500 steps", d.health, .AddSteps)
-        }
+        s.health_rows(mut v, e)
         vein.section(mut v, e, "home", "Home Screen", "Add the Steps and Water widgets from the Home Screen. Their code is Blood too, in gallery/widget.") { mut v =>
             vein.row(mut v, e, "water", vein.Row { title: "Glasses of water", value: d.water.clone() })
             ask(mut v, e, "Start a Live Activity", d.workout, .Workout)
@@ -440,7 +450,7 @@ pub fn App.phone_page(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             vein.toggle(mut v, e, "walk", "Record a walk, also with the app away", d.walking) { on => .Act(.Walk(on)) }
             if d.walked != "" { vein.row(mut v, e, "walked", vein.Row { title: "Last seen", value: d.walked.clone() }) }
         }
-        vein.section(mut v, e, "reach", "Notifications and sharing", "To share into the Gallery, give gallery/app.json \"receives\": [\"text\", \"link\", \"image\"].") { mut v =>
+        vein.section(mut v, e, "reach", "Notifications and sharing", "Share a link into the Gallery from another app: it opens the screen in gallery/share/.") { mut v =>
             ask(mut v, e, "Notify me", d.note, .Notify)
             ask(mut v, e, "Every Monday at 9", d.weekly, .Weekly)
             ask(mut v, e, "Register for push", d.push, .Push)
@@ -480,6 +490,7 @@ pub fn App.phone_page(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             ask(mut v, e, "Is there an app for mail?", d.mail, .AskMail)
         }
         s.media_rows(mut v, e)
+        s.video_rows(mut v, e)
         s.account_rows(mut v, e)
         s.trust_rows(mut v, e)
         s.report_rows(mut v, e)

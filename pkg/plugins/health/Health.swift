@@ -1,7 +1,13 @@
 import HealthKit
 
 final class HealthPlugin: Plugin, HealthCalls {
-    private let store = HKHealthStore()
+    let store = HKHealthStore()
+    /// What `sync` and `wakeOn` have running, one behind the other (HealthSync.swift, HealthNews.swift).
+    var syncing: Task<HealthEvent, Error>?
+    var looking: Task<Void, Never>?
+    var observing: HKObserverQuery?
+    /// The newest place read in each followed kind's changes, kept once the app has handled them.
+    var seen: [HealthKind: HKQueryAnchor] = [:]
 
     /// What Health calls each of `health.Kind`, with the unit its `unit` names. A kind without a line here does not compile.
     private nonisolated static func about(_ kind: HealthKind) -> (HKQuantityTypeIdentifier, HKUnit) {
@@ -60,7 +66,7 @@ final class HealthPlugin: Plugin, HealthCalls {
         case .swimmingDistance: (.distanceSwimming, .meter())
         }
     }
-    private struct Kind {
+    struct Kind {
         let name: HealthKind
         var type: HKQuantityType { HKQuantityType(HealthPlugin.about(name).0) }
         var unit: HKUnit { HealthPlugin.about(name).1 }
@@ -71,6 +77,11 @@ final class HealthPlugin: Plugin, HealthCalls {
         func amount(_ s: HKStatistics?) -> Double { ((adds ? s?.sumQuantity() : s?.averageQuantity())?.doubleValue(for: unit) ?? 0) * scale }
     }
 
+    // What woke a closed app has to be asked for again before it has finished starting.
+    override func setup() { observe() }
+    // Vein Go: the system would go on waking it for a project that is closed.
+    override func end() { stopWaking() }
+
     /// Whether the app was signed to use Health. A build on a developer's phone carries the profile it was signed with, and
     /// `vein` leaves Health out when no profile has it. An app from the store carries none, and was checked by Apple.
     private static let allowed: Bool = {
@@ -79,7 +90,7 @@ final class HealthPlugin: Plugin, HealthCalls {
     }()
 
     /// Runs what needs Health, and says what HealthKit's refusals mean.
-    private func health<T>(_ body: () async throws -> T) async throws -> T {
+    func health<T>(_ body: () async throws -> T) async throws -> T {
         guard HKHealthStore.isHealthDataAvailable() else { throw Failure(.unavailable, "This device has no Health.") }
         do { return try await body() } catch let error as HKError {
             switch error.code {
@@ -97,7 +108,8 @@ final class HealthPlugin: Plugin, HealthCalls {
     func ask(read: [HealthKind], write: [HealthKind], sleep: Bool, workouts: Bool) async throws -> HealthEvent {
         try await health {
             var types = Set<HKObjectType>(read.map { Kind($0).type })
-            let written = Set<HKSampleType>(write.map { Kind($0).type })
+            // Apple's exercise minutes are Apple's to write: asking to write them ends the app.
+            let written = Set<HKSampleType>(write.filter { $0 != .exerciseMinutes }.map { Kind($0).type })
             if sleep { types.insert(HKCategoryType(.sleepAnalysis)) }
             if workouts { types.insert(HKObjectType.workoutType()) }
             // Without the permission in its signature the question never comes up.
@@ -195,10 +207,10 @@ final class HealthPlugin: Plugin, HealthCalls {
         }
     }
 
-    func save(kind name: HealthKind, value: Double) async throws -> HealthEvent {
+    func save(kind name: HealthKind, value: Double, at: Double?) async throws -> HealthEvent {
         try await health {
-            let kind = Kind(name), now = Date.now
-            try await store.save(HKQuantitySample(type: kind.type, quantity: HKQuantity(unit: kind.unit, doubleValue: value / kind.scale), start: now, end: now))
+            let kind = Kind(name), when = at.map { Date(timeIntervalSince1970: $0) } ?? .now
+            try await store.save(HKQuantitySample(type: kind.type, quantity: HKQuantity(unit: kind.unit, doubleValue: value / kind.scale), start: when, end: when))
             return .saved(name)
         }
     }

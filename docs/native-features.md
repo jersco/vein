@@ -30,6 +30,7 @@ details of the Mac and the web. The calls side by side are in [Coming from Expo]
 | `imagepicker` | `photos.pick`, of pictures, videos or both; `camera.take`, `take_video` for the camera app | ◐ | ◐ | ◐ | ◐ | Filming was not tried on an iPhone, whose simulator has no camera. `photos.cropper` is a crop screen |
 | `camera` | `camera`, with `record` and `finish` for video, and flash, light and zoom | ◐ | ◐ | ◐ | ◐ | QR and bar codes are read on iPhone, Mac, Android (with the `barcodes` package, which is ML Kit) and in every browser. Recording, flash, light and zoom were not tried on an iPhone or a Mac |
 | `media-library` | `library`: albums, pictures newest first, `copy`, `save` into an album, `delete`, `favorite`, `add_to`; `photos.save` adds one without looking | ◐ | ◐ | ◐ | ◐ | A browser only saves. Neither reading nor changing was tried on a Mac |
+| A video compressor (`react-native-compressor`) | `compress`: an MP4 of at most so many bytes | ◐ | ◐ | ◐ | ◐ | Tried with test videos on a simulator, an emulator and in Chrome, not on a real phone or a Mac. A browser needs WebCodecs, and reads MP4 and MOV |
 | `video-thumbnails` | `photos.frame` | ✓ | ✓ | ✓ | ✓ | |
 | `live-photo` | `livephoto` | ✓ | | ◐ | ✓ | A browser shows one but cannot pick it |
 | A document scanner (part of `camera`) | `scanner` | ✓ | ✓ | – | – | Android needs Google Play services |
@@ -110,7 +111,7 @@ Turning what someone says into words is `dictation` in Vein, which Expo's SDK do
 | `tracking-transparency` | `tracking` | ✓ | | | ◐ | Android has no such question, and its advertising id takes Google's ads library, which Vein does not bring |
 | `age-range` | | – | – | | | Later: new, and few apps must |
 | `updates`, `manifests` | | – | – | ✓ | – | Later: new code without the store. The web is new on every visit |
-| `widgets` | `widgets`, and [widgets.md](widgets.md) | ✓ | ◐ | | – | Android: Home Screen only. A Live Activity is a notification there. Widgets, it and Quick Settings tiles ran on an Android 15 emulator. The iPhone's Control Center controls were only built |
+| `widgets` | `widgets`, and [widgets.md](widgets.md) | ✓ | ◐ | | – | Android: Home Screen only. A Live Activity is a notification there. Widgets, it and Quick Settings tiles ran on an Android 15 emulator. The iPhone's controls ran in Control Center on an iOS 27 simulator |
 | `app-intents` | `shortcuts`, with `"actions"` in app.json | ✓ | | | ◐ | Spotlight is `search`, below. Android has no Siri, but gets the quick actions on the icon |
 | `maps`, `map-view` | `maps` | ✓ | ◐ | ✓ | ✓ | Android draws OpenStreetMap's tiles: no key, no satellite pictures without a tile service of yours |
 | `stripe` | `stripe`, and [stripe.md](stripe.md) | ✓ | ✓ | ✓ | ◐ | Stripe's own payment sheet; `store` sells digital goods. No real payment has been tried. On a Mac it builds and has not been run |

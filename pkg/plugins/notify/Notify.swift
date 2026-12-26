@@ -22,6 +22,10 @@ final class NotifyPlugin: Plugin, NotifyCalls, UNUserNotificationCenterDelegate 
         return try await access()
     }
 
+    // A calendar trigger rings at its moment, and there is nothing to allow.
+    func exact() async throws -> NotifyEvent { .exact(.allowed) }
+    func askExact() async throws -> NotifyEvent { .exact(.allowed) }
+
     func after(note: NotifyNote, seconds: Double) async throws -> NotifyEvent {
         try await add(note, UNTimeIntervalNotificationTrigger(timeInterval: max(0.1, seconds), repeats: false))
     }

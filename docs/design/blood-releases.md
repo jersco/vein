@@ -42,3 +42,17 @@ browsers do, so that a colour looks the same as beside it. Keep ours.
 
 Try each case in [blood-bugs.md](blood-bugs.md) with both compilers; the old one shows that your case is right. Fixed:
 remove the workaround if the code gets simpler, and the entry. The `--opt 1` in `cli/page.blood` is one.
+
+## What came up
+**0.0.23**
+- A generic message counts as borrowed until it is bounded `std.Storable`: 20 functions.
+- A store inside the checkout is refused: `vein`, `cli/` and the scripts lost their `BLOOD_CACHE_DIR`.
+- A dot-call on another package's type needs that package in `deps:` or `test_deps:`: 72 `package.blood` files.
+  `cli/project.blood` picks an app's plugins from `deps:`, so it must not read `test_deps:`.
+- Their `ui` now claims Backspace in an empty field (on macOS Up and Down too), which broke the command palette: ours
+  does not. The compiler cannot see such a change; the tests did.
+- Fetched packages moved out of the project, and a `package.lock` that holds more than `package.blood` asks for is
+  refused: `vein add` from git failed both ways. vein asks `blood pkg info` where they are and links `.vein/pkgs` there.
+- A package from git that lists one of vein's in `deps` is refused (it may name only its own repository's), and
+  without that its code finds no method of theirs: a published plugin calls them by full name.
+- The runtime has one more variable, which `reload-state.mjs` named for `BloodState.c`.

@@ -16,7 +16,7 @@ socket.on('data', (d) => {
     for (let at; (at = text.indexOf('\n')) >= 0;) { waiting.shift()?.(text.slice(0, at)); text = text.slice(at + 1) }
 })
 socket.on('error', (e) => { console.log(`✗ no door to the app: ${e.message}`); process.exit(1) })
-socket.on('close', () => { if (waiting.length) { console.log('✗ the app closed the door: is it running from `vein dev android`?'); process.exit(1) } })
+socket.on('close', () => { console.log('✗ the app closed the door: is it running from `vein dev android`?'); process.exit(1) })
 const line = () => new Promise((done) => waiting.push(done))
 const ask = (kind, body = '') => { const answer = line(); socket.write(`0 ${kind} ${Buffer.byteLength(body)}\n${body}`); return answer }
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms))

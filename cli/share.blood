@@ -1,0 +1,202 @@
+/// The share screen: an app's folder `share/`, a small app of its own that opens in the system's share sheet.
+///
+/// On an iPhone, iPad and Mac it is a program of its own inside the app, with its own Blood code. Android and the web
+/// have one program for the app, so there its code is compiled in beside the app's, under other names.
+namespace tool
+
+/// The share screen of `a` as an app of its own, the package `<app>.share` in its folder share/, or none. It has the
+/// app's name, colors and settings.
+pub fn Project.share_screen(p: Project, a: App) -> Option<App> {
+    if p.pack("${a.name}.share") is .None { return .None }
+    .Some(App { name: "${a.name}.share", folder: a.path("share"), config: a.config.clone() })
+}
+
+/// The package Android and the web compile: the app, and in it the share screen if there is one.
+pub fn Project.whole_entry(p: Project, a: App) -> str {
+    if p.share_screen(a) is .None || p.sharing is .Some(_) { p.entry(a) } else { "${a.name}.whole.${if p.drive { "driven" } else { "bridge" }}" }
+}
+
+/// Where a browser opens the app: with `--share`, at its share screen with the words in the address.
+pub fn Project.shared_page(p: Project, address: str) -> str {
+    let .Some(words) = p.sharing else { return address.clone() }
+    let hex = ""
+    std.enc.push_hex(mut hex, std.bytes.of_str(words), words.len())
+    let out = "$address?vein-share="
+    for k in 0..words.len() { out.push("%${hex[2 * k..2 * k + 2]}") }
+    out
+}
+
+/// Stops a share screen that cannot work, saying what to change.
+pub fn Project.check_share(p: Project, a: App) needs { std.sys.Fs } fails { Stop } {
+    let folder = a.path("share")
+    for k in p.packs {
+        if k.folder == folder && k.name != "${a.name}.share" { fail Stop { words: "${folder}/package.blood is the share screen of ${a.name}, so its name is \"${a.name}.share\", not \"${k.name}\"." } }
+    }
+    let .Some(s) = p.share_screen(a) else { return }
+    let file = "$folder/package.blood"
+    if receives(a.config)?.len() == 0 {
+        fail Stop { words: "$folder is a share screen, but ${a.path("app.json")} does not say what people can share into the app, such as \"receives\": [\"link\"]." }
+    }
+    if p.used(s.name).any({ k => k.name == a.name }) {
+        fail Stop { words: "$file has ${a.name} in its deps, which would put the whole app into the share sheet. Put what both need in a package of its own." }
+    }
+    let ours = p.plugins(a.name)?
+    let theirs = p.plugins(s.name)?
+    for m in theirs {
+        if !ours.any({ o => o.name == m.name }) { fail Stop { words: "$file has ${m.name}, which the app does not use: add it to the app too (vein add ${m.name})." } }
+        if !m.in_share() {
+            fail Stop { words: "${m.name} cannot be in a share screen, which the system runs without the app. Take it out of $file. What needs it can wait until the app is opened: see receive.keep." }
+        }
+    }
+    if !theirs.any({ m => m.info.has("share_page") }) { fail Stop { words: "$file has nothing that receives what is shared: add Dep { name: \"receive\" } to its deps." } }
+}
+
+/// Whether a plugin says it can be in a share screen: `"share_screen"` in its plugin.json.
+pub fn Plugin.in_share(m: Plugin) -> bool { !(m.info.at("share_screen") is .Null) }
+
+/// The extension's Info.plist: it starts `class`, and the share sheet offers it for what app.json's "receives" says.
+fn share_plist(kinds: Vec<str>, group: str, class: str) -> Data {
+    let rule = dict()
+    for k in kinds {
+        if k == "text" { rule.set("NSExtensionActivationSupportsText", .Flag(true)) }
+        if k == "link" { rule.set("NSExtensionActivationSupportsWebURLWithMaxCount", .Number("1")) }
+        if k == "image" { rule.set("NSExtensionActivationSupportsImageWithMaxCount", .Number("20")) }
+        if k == "video" { rule.set("NSExtensionActivationSupportsMovieWithMaxCount", .Number("5")) }
+        if k == "file" { rule.set("NSExtensionActivationSupportsFileWithMaxCount", .Number("20")) }
+    }
+    make([("NSExtension", make([("NSExtensionPointIdentifier", text("com.apple.share-services")), ("NSExtensionPrincipalClass", text(class)),
+        ("NSExtensionAttributes", make([("NSExtensionActivationRule", rule)]))])), ("BloodAppGroup", text(group))])
+}
+
+/// What the Xcode project has of the program in the share sheet: what compiles it, what it is made of and its settings.
+struct ShareSide { phases: Vec<str>, parts: Vec<str>, own: Vec<(str, Data)>, packages: Vec<str> = [] }
+
+/// The share screen as a program: the app's host, without the app around it, and the share screen's own Blood.
+fn Project.share_side(p: Project, a: App, s: App, side: str, mut x: Xcode) -> ShareSide needs { Mac } fails { Stop } {
+    let c = a.config.clone()
+    let made = "$MADE/${s.name}"
+    let used = p.plugins(s.name)?
+    let group = "group.${a.bundle()}"
+    let plist = share_plist(receives(c)?, group, "BloodShareScreen")
+    plist.set("VeinVersion", text(VERSION))
+    plist.set("BloodStoppedWords", text(STOPPED))
+    plist.set("BloodStartAgain", text(START_AGAIN))
+    // What `secure` saves under: the app's name, not this program's.
+    plist.set("BloodAppBundle", text("${a.bundle()}$$(VEIN_COPY)"))
+    plist.set("CADisableMinimumFrameDurationOnPhone", .Flag(true))
+    let entitlements = make([("com.apple.security.application-groups", texts([group.clone()]))])
+    let frameworks: Vec<str> = []
+    for m in used {
+        plist.join(filled_entries(m.info.at("plist"), a.bundle(), c))
+        entitlements.join(filled_entries(m.info.at("share_screen").at("entitlements"), a.bundle(), c))
+        for f in m.info.words("frameworks") { if f.starts_with("-") { frameworks.push(f.clone()) } else { frameworks.push("-framework"); frameworks.push(f.clone()) } }
+    }
+    let (families, faces) = p.face_table(a)?
+    if families.items().len() > 0 { plist.set("BloodFamilies", families); plist.set("BloodFaces", faces) }
+    let theirs = keys_in(used, "config").filter { k => c.has(k) }
+    if theirs.len() > 0 { plist.set("BloodConfig", .Dict(theirs.map { k => Field { key: k.clone(), value: c.at(k) } })) }
+    let spoken = p.languages(a)
+    if spoken.len() > 0 { plist.set("CFBundleLocalizations", texts(spoken)) }
+    let mine = c.at("plist")
+    // An extension has no life in the background.
+    mine.drop("UIBackgroundModes")
+    plist.join(mine)
+    write(p.path("$made/symbols.json"), std.bytes.of_str(p.symbols(s, "apple")?).view_of())?
+    write(p.path("$made/Info.plist"), plist.plist())?
+    write(p.path("$made/Share.entitlements"), entitlements.plist())?
+    let says: Vec<Data> = [parse(read_text(p.path("${p.pkg}/native/ios/privacy.json"))?, "privacy.json")?]
+    for m in used { says.push(m.info.at("privacy")) }
+    says.push(c.at("privacy"))
+    write(p.path("$made/PrivacyInfo.xcprivacy"), privacy_manifest(says).plist())?
+    if !p.adding {
+        let t = p.declared(s)?
+        p.all_answered(s, t, "swift")?
+        p.write_typed(s, t)?
+    }
+    p.write_starts(made, used, "share/package.blood")?
+
+    let sources: Vec<str> = []
+    for i in 0..HOST.len() { sources.push("${p.pkg}/${HOST[i]}") }
+    sources.push("${p.pkg}/native/ios/Share.swift")
+    sources.push("$made/Starts.swift")
+    sources.push("$made/Plugins.swift")
+    for m in used { for f in m.info.words("swift") { sources.push(join(m.folder, f)) } }
+    let parts: Vec<str> = []
+    for f in sources { parts.push(x.file(f)) }
+    let resources: Vec<str> = [x.file("$made/symbols.json"), x.file("$made/PrivacyInfo.xcprivacy")]
+    if p.launch(a)? is .Some(l) {
+        // Only the ground's colour: the share sheet shows no launch screen.
+        let catalog = p.path("$made/Assets.xcassets")
+        remove(catalog)
+        write("$catalog/Contents.json", "{\"info\":{\"author\":\"xcode\",\"version\":1}}")?
+        let _ = p.apple_launch(a, Launch { light: l.light.clone(), dark: l.dark.clone(), picture: false, night: false }, catalog)?
+        resources.push(x.file("$made/Assets.xcassets"))
+    }
+    let asked: Vec<Package> = []
+    for m in used { for one in packages_of(m) { asked.push(one.clone()) } }
+    let (linked, packages) = x.packages_for(side, merged_packages(asked)?)
+    let compile = x.blood(side, p)
+    let code = x.all_built(side, parts)
+    let phases: Vec<str> = [compile, x.phase(side, "PBXSourcesBuildPhase", code, .Null)]
+    let files = x.all_built(side, resources)
+    phases.push(x.phase(side, "PBXResourcesBuildPhase", files, .Null))
+    if linked.len() > 0 { phases.push(x.phase(side, "PBXFrameworksBuildPhase", linked, .Null)) }
+    let derived = setting("DERIVED_FILE_DIR")
+    let source = setting("SRCROOT")
+    let links: Vec<str> = ["$derived/libBloodApp.a"]
+    for i in 0..FRAMEWORKS.len() { links.push("-framework"); links.push(FRAMEWORKS[i].clone()) }
+    for f in frameworks { links.push(f.clone()) }
+    let own: Vec<(str, Data)> = [
+        ("BLOOD_PACKAGE", text(s.entry())), ("INFOPLIST_FILE", text("$made/Info.plist")), ("CODE_SIGN_ENTITLEMENTS", text("$made/Share.entitlements")),
+        ("SWIFT_OBJC_BRIDGING_HEADER", text("${p.pkg}/native/ios/BloodHost.h")), ("PRODUCT_MODULE_NAME", text("BloodShare")),
+        ("HEADER_SEARCH_PATHS", texts([derived.clone(), "$source/${p.pkg}/ui", "$source/${p.pkg}/ui/ios", "$source/${p.pkg}/ui/mac"])),
+        ("GCC_PREPROCESSOR_DEFINITIONS", texts(["BLOOD_SHARE=1", setting("inherited")])), ("OTHER_LDFLAGS", texts(links))]
+    ShareSide { phases, parts, own, packages }
+}
+
+/// Puts the app's program in the share sheet into the project: its share screen, or the standard page of a package that
+/// has one.
+fn Project.add_share(p: Project, a: App, name: str, common: Data, debug: Data, release: Data, mut x: Xcode, mut targets: Vec<str>, mut products: Vec<str>, mut groups: Vec<str>, mut phases: Vec<str>, mut after: Vec<str>) needs { Mac } fails { Stop } {
+    let c = a.config.clone()
+    let kinds = receives(c)?
+    let side = "${name}Share"
+    let group = "group.${a.bundle()}"
+    let from = p.plugins(a.name)?.filter { m => m.info.has("share_page") }
+    let screen = p.share_screen(a)
+    if screen is .None && (kinds.len() == 0 || from.len() == 0) { return }
+    let debug = debug.clone()
+    let release = release.clone()
+    let made: ShareSide = if screen is .Some(s) {
+        debug.set("SWIFT_ACTIVE_COMPILATION_CONDITIONS", text("DEBUG BLOOD_SHARE"))
+        release.set("SWIFT_ACTIVE_COMPILATION_CONDITIONS", text("BLOOD_SHARE"))
+        p.share_side(a, s, side, mut x)?
+    } else {
+        // The standard page, which keeps what was shared until the app is next opened.
+        write(p.path("$MADE/${a.name}/Share.plist"), share_plist(kinds, group, "BloodShare").plist())?
+        write(p.path("$MADE/${a.name}/Share.entitlements"), make([("com.apple.security.application-groups", texts([group.clone()]))]).plist())?
+        let pages = from[0].info.words("share_page")
+        let parts: Vec<str> = []
+        let code = ""
+        for f in pages {
+            parts.push(x.file(join(from[0].folder, f)))
+            code.push(read_text(p.path(join(from[0].folder, f)))?)
+        }
+        let ids = x.all_built(side, parts)
+        let phases_: Vec<str> = [x.phase(side, "PBXSourcesBuildPhase", ids, .Null)]
+        if privacy_uses(code).len() > 0 {
+            write(p.path("$MADE/${a.name}/share/PrivacyInfo.xcprivacy"), privacy_manifest([from[0].info.at("privacy"), c.at("privacy")]).plist())?
+            let manifest = x.all_built(side, [x.file("$MADE/${a.name}/share/PrivacyInfo.xcprivacy")])
+            phases_.push(x.phase(side, "PBXResourcesBuildPhase", manifest, .Null))
+        }
+        ShareSide { phases: phases_, parts, own: [("INFOPLIST_FILE", text("$MADE/${a.name}/Share.plist")), ("CODE_SIGN_ENTITLEMENTS", text("$MADE/${a.name}/Share.entitlements"))] }
+    }
+    let settings = common.clone()
+    let inherited = setting("inherited")
+    settings.merge(make([("PRODUCT_BUNDLE_IDENTIFIER", text("${a.bundle()}$$(VEIN_COPY).share")), ("PRODUCT_NAME", text(side)), ("SKIP_INSTALL", text("YES")),
+        ("APPLICATION_EXTENSION_API_ONLY", text("YES")), ("LD_RUNPATH_SEARCH_PATHS", texts([inherited.clone(), "@executable_path/Frameworks", "@executable_path/../../Frameworks"]))]))
+    settings.merge(.Dict(made.own.map { f => Field { key: f.0.clone(), value: f.1.clone() } }))
+    let configs = x.configs(side, settings, debug, release)
+    x.carried(name, side, if screen is .Some(_) { "share screen" } else { "share page" }, made.phases, configs, mut targets, mut products, mut phases, mut after)
+    if made.packages.len() > 0 { x.put(x.named.lookup(side) ?? "", "packageProductDependencies", texts(made.packages)) }
+    groups.push(x.group(side, made.parts))
+}

@@ -271,8 +271,7 @@ pub struct Kitchen { tab: u64, cooking: bool, dish: str, ready: f64, step: u64 }
 
 pub fn screen(mut v: ui.View<Cooking>, e: vein.Env, s: Kitchen) {
     vein.tab_view(mut v, e, "tabs", [vein.Tab { words: "Cook", symbol: "flame" }], s.tab, { i => .Tab(i) }) { mut v =>
-        let inside = e
-        vein.bottom_accessory(mut v, e.above_tabs(), "cooking", s.cooking, { mut v => under_way(mut v, inside, "Simmering", s.dish.clone(), "", .Some(.Down(s.ready)), s.step, 6, .OpenRecipe) }) { mut v, move e => page(mut v, e, s) }
+        vein.bottom_accessory(mut v, e.above_tabs(), "cooking", s.cooking, { mut v => under_way(mut v, e, "Simmering", s.dish.clone(), "", .Some(.Down(s.ready)), s.step, 6, .OpenRecipe) }) { mut v, move e => page(mut v, e, s) }
     }
 }
 
@@ -1022,11 +1021,10 @@ buttons stand there.
 pub enum Talking { Draft(str), Send, Plus, Talk, Done, Cancel, Stop, Steps, Unmention }
 
 pub fn chat_foot(mut v: ui.View<Talking>, e: vein.Env, draft: str, answering: bool, recording: bool, loud: f32) {
-    let inside = e
     chat.working(mut v, e, "tools", "Looking at your week", answering, .Some(.Steps))
     let now: chat.Composing<Talking> = if recording { .Recording { heard: loud, done: .Done, cancel: .Cancel } } else if answering { .Answering { stop: .Stop } } else { .Writing }
     chat.composer(mut v, e, "box", chat.Composer { words: draft.clone(), hint: "Reply", send: .Send, now, plus: .Some(.Plus), talk: .Some(.Talk) }, { move words => .Draft(move words) }) { mut v =>
-        vein.chip(mut v, inside, "about", "About Porridge", true, .Unmention)
+        vein.chip(mut v, e, "about", "About Porridge", true, .Unmention)
     }
 }
 ```
@@ -1239,10 +1237,8 @@ A component is a function: it takes the view, the `Env`, what it shows, and a `b
 ```blood
 /// A row of a section that is one button, with whatever the caller draws in it.
 fn open_row<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
-    // The row is given `e`, so what presses inside it gets a copy of its own.
-    let inside = e
     vein.cell(mut v, e, key, vein.Cell {}) { mut v =>
-        vein.pressable(mut v, inside, "open", words, ui.Box {}, msg.clone()) { mut v, _down => body(mut v) }
+        vein.pressable(mut v, e, "open", words, ui.Box {}, msg.clone()) { mut v, _down => body(mut v) }
     }
 }
 
@@ -1250,16 +1246,12 @@ fn open_row<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key
 open_row(mut v, e, "trip", "Open the trip", .Open(trip.id)) { mut v => vein.text(mut v, e, "name", trip.name, .Body, .Primary) }
 ```
 
-Three rules make it compile. [blood-bugs.md](design/blood-bugs.md) says what goes wrong without them.
+Two rules make it compile. [blood-bugs.md](design/blood-bugs.md) says what goes wrong without them.
 
-1. **What you give a part, do not give again to a part inside it.** If the outer part gets `e` or `key`, an inner
-   part that takes a block gets a copy (`let inside = e`, `key.clone()`) or a key of its own (`"open"`). One copy for
-   each level: a group of rows of pressables needs `e`, `second` and `third`. Parts without a block, such as
-   `vein.text`, can have `e` again.
-2. **A block copies what it keeps.** A block may run more than once, so write `msg.clone()` inside it, and give your
+1. **A block copies what it keeps.** A block may run more than once, so write `msg.clone()` inside it, and give your
    function `<Msg: std.Clone>`.
-3. **Call `body` in one place.** A component that needs one of two boxes around `body` opens the box in a function of
-   its own that returns the `ui.Group`, calls `body`, and closes it with `v.end`.
+2. **A generic `Msg` is bound `std.Clone + std.Storable`**, as every app's is: without `Storable` the compiler counts
+   what a callback returns as borrowed, and `vein.alert`, the pickers and `vein.markdown` ask for it.
 
 `pkg/testing/component_tests.blood` builds this example, and a group around it, three parts deep.
 
@@ -1624,16 +1616,23 @@ first appears, as a sheet with one thing to type does. `v.adjusts(less, more)` m
 VoiceOver and the arrow keys take up and down, as a slider's is.
 
 A screen reader has no swipe, drag or hold of its own to give you. `v.spoken_action` offers the same thing by name, with
-nothing drawn. The Tab key does not stop at it, as there would be nothing to see, so give somebody with only a
-keyboard a way of their own: a press, a shortcut (`v.key`), or a part above that opens its actions by key.
-Declare it first in the stack it is about:
+nothing drawn: an action of the box it is declared in. VoiceOver says "Actions available" on what is in that box and
+offers it in the rotor, TalkBack in its menu. No browser lets a screen reader have such actions, so on the web it is a
+button that follows the thing and is described by it. `vein.swipe_row`, a list's rows, `vein.cell`, `vein.context_menu`,
+`board` and a toast that stays declare their own.
+
+The Tab key does not stop at it, as there would be nothing to see, so give somebody with only a keyboard a way of their
+own: a press, a shortcut (`v.key`), or a part above that opens its actions by key.
 
 ```blood
 v.stack("photo", ui.Box {}) { mut v =>
     v.spoken_action("Like", .Like)
+    v.text_box("words", "A photo", .Fill, .Hug, ui.StyleId.none())
     if v.pan(.Hold) is .Some(ev) && ev.kind is .Start { v.answer(.Like) }
 }
 ```
+
+In a test, `p.act(mut app, "A photo", "Like")` does what a screen reader does there.
 
 `pkg/ui/gesture.blood` explains the rest, and `pkg/vein/lists/swipe.blood` is built with it.
 
@@ -1678,6 +1677,23 @@ vein.zoomable(mut v, e, "plan", vein.Zoomable { h: 300.0, turns: true }) { mut v
     vein.picture(mut v, e, "picture", "asset:plan.jpg", "The floor plan", v.width(), 300.0, vein.PictureSpec {})
 }
 ```
+
+### A map larger than the screen
+
+A game's map, a board or a seating plan is thousands of small pictures: too many to lay out as boxes. `View.sprites`
+takes them all at once, from one picture that holds every piece, and paints those in view in one go. The fingers move
+and zoom it, and what walks on it moves, without `draw` running.
+
+```blood
+let camera = v.zoom_by_fingers(3.0, false, 0.4, s.world.wide, s.world.high)
+let sheet = ui.Sheet { source: "asset:tiles.png", wide: 268u32, high: 66u32, px: 0.5 }
+if v.sprites("world", ui.Box.fill(), sheet, s.world, camera, light) is .Some(tap) { v.answer(.Tapped(tap)) }
+```
+
+`light` tints everything that does not glow, for dusk and night. A tap says where in the world it was and what stands
+there. A walker that has to go round something takes them as `World.bends`. A screen reader hears nothing of it, so
+say what matters in words beside it. [sprites.md](design/sprites.md) has
+the parts and what they cost; the Gallery's map is `gallery/sprites.blood`.
 
 ### Without drawing the screen again
 
@@ -1799,7 +1815,7 @@ pub fn sorting<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, 
                                 v.answer(lit(to))
                             }
                         }
-                        // A screen reader is offered every other box by name.
+                        // A screen reader is offered every other box as an action of this one.
                         for i in 0..boxes.len() { if i != b { v.spoken_action("Move ${things[n]} to ${boxes[i]}", moved(n, i)) } }
                         v.col("above", ui.Box { w: .Hug, style: v.style(ui.Style { overlay: x.x != 0.0 || y.x != 0.0 }) }) { mut v =>
                             vein.chip(mut v, e, "chip", things[n], false, moved(n, (b + 1) % boxes.len()))

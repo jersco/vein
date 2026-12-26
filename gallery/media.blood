@@ -63,9 +63,10 @@ pub struct Screens {
     shots: i64 = 0
     photo: str = ""
     note: str = ""
+    read: PageReading = PageReading {}
 }
 
-pub enum Media { Map(maps.Event), Satellite(bool), Home, Page(webview.Event), Play, Rewind, Fast(bool), Video(video.Event), Camera(camera.Event), Shoot, Note(str) }
+pub enum Media { Map(maps.Event), Satellite(bool), Home, Page(webview.Event), Play, Rewind, Fast(bool), Video(video.Event), Camera(camera.Event), Shoot, Note(str), Read(PageReadTap), Answer(u64, webview.Event) }
 
 priv fn big_ben() -> maps.Region { maps.Region { lat: 51.5007, lon: 0.0 - 0.1246, meters: 3000.0 } }
 priv const SIGHTS: [str; 3] = ["Big Ben", "London Eye", "Buckingham Palace"]
@@ -84,9 +85,11 @@ fn Screens.on(mut s: Screens, m: Media, mut cmds: ui.Cmds<Msg>) {
         .Rewind => video.seek(mut cmds, "video", s.second - 10.0)
         .Fast(on) => s.fast = on
         .Video(e) => match e { .Ready(n) => s.clip = gallery.counted(n.to_u64(), "second"), .Time(t) => s.second = t, .Ended => s.playing = false, .Failed(x) => gallery.sorry(mut s.clip, x) }
-        .Camera(e) => match e { .Code(x) => s.seen = x.clone(), .Photo { path, .. } => s.photo = path.clone(), .Failed(x) => gallery.sorry(mut s.seen, x), _ => () }
+        .Camera(e) => match e { .Code(x) => s.seen = x.text.clone(), .Photo { path, .. } => s.photo = path.clone(), .Failed(x) => gallery.sorry(mut s.seen, x), _ => () }
         .Shoot => s.shots += 1
         .Note(x) => s.note = x.clone()
+        .Read(t) => s.read.tap(t, mut cmds)
+        .Answer(id, e) => s.read.heard(id, e)
     }
 }
 
@@ -130,6 +133,7 @@ fn App.native_screen(s: App, mut v: ui.View<Msg>, e: vein.Env, title: str) -> bo
             vein.button(mut v, e, "page", "As a page", .Visit("https://developer.mozilla.org", .Page))
             vein.toggle(mut v, e, "edit", "Address can be changed", s.browser.edit_address) { on => .EditAddress(on) }
         }
+        m.read.draw(mut v, e)
     } else if title == "Video" {
         video.view(mut v, "video", "https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_16x9/bipbop_16x9_variant.m3u8", video.Spec { playing: m.playing, muted: true, speed: if m.fast { 1.5 } else { 1.0 }, from: m.second }, .Fill, .Fixed(210.0), r) { x => .Some(.Media(.Video(x))) }
         vein.section(mut v, e, "about", "", "") { mut v =>

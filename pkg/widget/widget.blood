@@ -57,6 +57,8 @@ pub struct View {
     priv controls: u64 = 0
     priv control_at: u64 = 0
     priv control_end: u64 = 0
+    /// How many bytes `opens` wrote.
+    priv opening: u64 = 0
 }
 
 pub fn View.new() -> View { View {} }
@@ -83,6 +85,7 @@ priv const OP_OPENS: u8 = 15u8
 priv const OP_REFRESH: u8 = 16u8
 priv const OP_IMAGE: u8 = 17u8
 priv const OP_CONTROL: u8 = 18u8
+priv const OP_BAR_BETWEEN: u8 = 19u8
 
 priv fn View.num(mut v: View, x: f64) { v.w.push_u64_le(x.to_bits()) }
 priv fn View.int(mut v: View, x: i64) { v.w.push_u64_le(x.to_u64()) }
@@ -140,6 +143,11 @@ pub fn View.ring(mut v: View, value: f64, width: f64, ink: Ink, body: |mut View|
     v.w.push(6u8); v.num(value); v.num(width); v.ink(ink); body(mut v); v.w.push(0u8)
 }
 pub fn View.bar(mut v: View, value: f64, height: f64, ink: Ink) { v.w.push(OP_BAR); v.num(value); v.num(height); v.ink(ink) }
+/// A bar that fills by itself, empty at the moment `from` and full at `to`. Android moves it only when the widget or the
+/// notification is drawn again, and is right each time it is.
+pub fn View.bar_between(mut v: View, from: f64, to: f64, height: f64, ink: Ink) {
+    v.w.push(OP_BAR_BETWEEN); v.num(from); v.num(to); v.num(height); v.ink(ink)
+}
 /// Counts to or from a moment by itself, second by second.
 pub fn View.clock(mut v: View, moment: f64, f: Font) { v.w.push(OP_CLOCK); v.num(moment); v.font(f) }
 /// A small bar chart. The last bar is in full color.
@@ -155,8 +163,16 @@ pub fn View.spacer(mut v: View) { v.w.push(OP_SPACER) }
 pub fn View.line(mut v: View) { v.w.push(OP_LINE) }
 
 /// What a control shows, and all it can show: a symbol, and words beside the name that app.json gives it, which screen
-/// readers say too. A touch runs `tap` with `action`. Leave `on` out for a button. Give it for a switch, a kind that
-/// has `"switch": true` in app.json.
+/// readers say too. A touch runs `tap` with `action`, or, with `opens` beside it, opens the app at that address and runs
+/// no `tap`. Leave `on` out for a button. Give it for a switch, a kind that has `"switch": true` in app.json.
+///
+/// ```blood
+/// if c.size == .Control {
+///     v.control("", "camera.fill", "Snap a meal")
+///     v.opens("meals://add/camera")
+///     return
+/// }
+/// ```
 pub fn View.control(mut v: View, action: str, symbol: str, words: str, on: Option<bool> = .None) {
     v.controls += 1
     v.control_at = v.w.len()
@@ -173,10 +189,11 @@ pub fn View.control_fault(v: View, size: Size, switch: bool) -> str {
     if size != .Control { return if v.controls == 0 { "" } else { "v.control is for the .Control size only, and ${size_name(size)} calls it" } }
     if v.controls == 0 { return "the .Control size calls no v.control" }
     if v.controls > 1 { return "the .Control size calls v.control ${v.controls} times: a control is one button or one switch" }
-    if v.control_at != 0 || v.control_end != v.w.len() { return "the .Control size draws more than v.control, and a control can show nothing else" }
-    let on = v.w[v.w.len() - 1]
+    if v.control_end - v.control_at + v.opening != v.w.len() { return "the .Control size draws more than v.control, and a control can show nothing else" }
+    let on = v.w[v.control_end - 1]
     if switch && on == 0u8 { return "app.json says this control is a switch, so v.control needs on:" }
     if !switch && on != 0u8 { return "v.control is given on:, so app.json needs \"switch\": true for this kind" }
+    if switch && v.opening > 0 { return "a switch cannot open the app: leave v.opens out, or make the control a button" }
     ""
 }
 priv fn size_name(s: Size) -> str {
@@ -185,8 +202,14 @@ priv fn size_name(s: Size) -> str {
 
 /// The widget's own background, from top to bottom.
 pub fn View.background(mut v: View, top: Ink, bottom: Ink) { v.w.push(OP_BACKGROUND); v.ink(top); v.ink(bottom) }
-/// The link the whole widget opens the app with.
-pub fn View.opens(mut v: View, url: str) { v.w.push(OP_OPENS); v.words(url) }
+/// The link the whole widget opens the app with, or a `control`: the app's own scheme, such as "meals://add", or a link
+/// to your site that opens the app.
+pub fn View.opens(mut v: View, url: str) {
+    let at = v.w.len()
+    v.w.push(OP_OPENS)
+    v.words(url)
+    v.opening += v.w.len() - at
+}
 /// Draws again after this many minutes. iOS allows about 40 to 70 times a day.
 pub fn View.refresh_after(mut v: View, minutes: f64) { v.w.push(OP_REFRESH); v.num(minutes) }
 
@@ -199,4 +222,63 @@ pub fn context(kind: [u8], size: u32, now: f64, preview: bool, data: [u8]) -> Co
 pub fn give(bytes: [u8], mut out: [u8]) -> u64 {
     if bytes.len() <= out.len() { for i in 0..bytes.len() { out[i] = bytes[i] } }
     bytes.len()
+}
+
+/// What a packed tree reads at the moment `now`: its words, how long its clocks show and how full its bars and rings
+/// are, joined with " · ". For tests, which have no phone to draw it.
+pub fn read(packed: [u8], now: f64) -> str {
+    let r = Reader { b: packed.to_vec() }
+    let said: Vec<str> = []
+    while r.at < r.b.len() {
+        match r.byte() {
+            0u8 | 12u8 | 13u8 => {}
+            1u8 | 2u8 | 3u8 => r.skip(8 + 1 + 1 + 8 + INK + 8)
+            4u8 => { said.push(r.words()); r.skip(FONT) }
+            5u8 => { let _ = r.words(); r.skip(8 + INK) }
+            6u8 => { said.push(percent(r.num())); r.skip(8 + INK) }
+            7u8 => { said.push(percent(r.num())); r.skip(8 + INK) }
+            8u8 => { said.push(running(std.f64.abs(now - r.num()))); r.skip(FONT) }
+            9u8 => { let n = r.int(); r.skip(8 * n + INK) }
+            10u8 | 11u8 | 15u8 => { let _ = r.words() }
+            14u8 => r.skip(2 * INK)
+            16u8 => r.skip(8)
+            17u8 => { let _ = r.words(); r.skip(8) }
+            18u8 => { let _ = r.words(); let _ = r.words(); said.push(r.words()); r.skip(1) }
+            19u8 => {
+                let from = r.num()
+                let to = r.num()
+                said.push(percent(if to > from { (now - from) / (to - from) } else if now >= to { 1.0 } else { 0.0 }))
+                r.skip(8 + INK)
+            }
+            // Packed by a newer version.
+            _ => break
+        }
+    }
+    std.text.join(said, " · ")
+}
+priv const INK: u64 = 9
+priv const FONT: u64 = 8 + 1 + 1 + INK + 8
+priv fn percent(x: f64) -> str { "${(std.num.min<f64>(std.num.max<f64>(x, 0.0), 1.0) * 100.0).to_i64()}%" }
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+/// "5:26:00" or "4:09", as a running clock shows it.
+priv fn running(seconds: f64) -> str {
+    let s = seconds.to_i64()
+    if s >= 3600 { "${s / 3600}:${two(s / 60 % 60)}:${two(s % 60)}" } else { "${s / 60}:${two(s % 60)}" }
+}
+priv struct Reader { b: Vec<u8>, at: u64 = 0 }
+priv fn Reader.skip(mut r: Reader, n: u64) { r.at += n }
+priv fn Reader.byte(mut r: Reader) -> u8 { if r.at >= r.b.len() { return 0u8 }; let x = r.b[r.at]; r.at += 1; x }
+priv fn Reader.word(mut r: Reader) -> u64 {
+    let x = 0u64
+    for i in 0..8u64 { x |= r.byte().to_u64() << (8u64 * i) }
+    x
+}
+priv fn Reader.num(mut r: Reader) -> f64 { std.f64.from_bits(r.word()) }
+priv fn Reader.int(mut r: Reader) -> u64 { std.num.min<u64>(r.word(), r.b.len()) }
+priv fn Reader.words(mut r: Reader) -> str {
+    let n = r.int()
+    let from = std.num.min<u64>(r.at, r.b.len())
+    let to = std.num.min<u64>(from + n, r.b.len())
+    r.at = to
+    std.text.from_utf8_slice(r.b[from..to]) ?? ""
 }

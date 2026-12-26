@@ -8,10 +8,16 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -24,19 +30,98 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import java.io.ByteArrayInputStream
 import java.lang.ref.WeakReference
 import java.util.UUID
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
+import org.json.JSONException
+import org.json.JSONObject
+import org.json.JSONTokener
 
 class WebviewPlugin : Plugin(), WebviewCalls, WebviewViews {
     /** The pages on screen, by the name the app tells them things by. */
     internal val pages = HashMap<String, WeakReference<PageView>>()
     /** How many private pages there are: cookies are refused while there is one. */
-    internal var hidden = 0
+    internal var privates = 0
+    internal val later = Handler(Looper.getMainLooper())
+    /** What reads a page, as Blood sends it ahead of each call that needs it. */
+    private var reader = ""
 
     override fun page(): WebviewPageView = PageView(this)
 
     override suspend fun tell(page: String, what: WebviewDo) { pages[page]?.get()?.told(what) }
+
+    override suspend fun script(text: String) { reader = text }
+
+    override suspend fun perform(page: String, steps: kotlin.collections.List<String>, seconds: Double): WebviewEvent =
+        answers({ pages[page]?.get() }, reader, steps, after(seconds))
+
+    override suspend fun read(url: String, steps: kotlin.collections.List<String>, rules: WebviewRules, refused: kotlin.collections.List<String>, seconds: Double): WebviewEvent {
+        val end = after(seconds)
+        val script = reader
+        // Under the app, where nothing of it is seen or touched, and at a phone's size: a page that is in no window draws no
+        // frames, and some wait for one.
+        val screen = activity.findViewById<ViewGroup>(android.R.id.content)
+        val view = PageView(this, unseen = true)
+        view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        view.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        screen.addView(view, 0, FrameLayout.LayoutParams((390 * view.scale).toInt(), (844 * view.scale).toInt()))
+        try {
+            // Nobody is there to be asked for the camera or the place.
+            view.update("", url, WebviewRules(rules.hosts, rules.private, false, false, false), refused)
+            return answers({ view }, script, steps, end)
+        } finally {
+            screen.removeView(view)
+            view.gone()
+        }
+    }
+
+    private fun after(seconds: Double) = SystemClock.elapsedRealtime() + (seconds * 1000).toLong()
+
+    /** What the page answers to `script`, once it is there, may be asked, and has an answer. Asked again a tenth of a
+     * second on until the time is up, which also carries a step over a page that was left for another. */
+    private suspend fun asked(page: () -> PageView?, script: String, late: String, end: Long): String {
+        while (true) {
+            val over = SystemClock.elapsedRealtime() >= end
+            val view = page()
+            if (view != null && view.answerable()) {
+                val said = view.evaluate(if (over) late else script, within = maxOf(end - SystemClock.elapsedRealtime(), 0L) + 2000)
+                if (said != null) {
+                    // A page that has taken over the script's own tools may answer anything.
+                    if (said.length > 4_000_000) throw Failure("failed", "The page's answer is too large.")
+                    return said
+                }
+                if (over) throw Failure("failed", "The page gave no answer. On Android, a script written wrong or one that never stops looks like this.")
+            } else if (over) throw Failure("missing", if (view == null) "There is no such page." else "The page did not load in time.")
+            suspendCoroutine<Unit> { c -> later.postDelayed({ c.resume(Unit) }, 100) }
+        }
+    }
+
+    private suspend fun answers(page: () -> PageView?, script: String, steps: kotlin.collections.List<String>, end: Long): WebviewEvent {
+        var url = ""
+        var title = ""
+        var cut = false
+        val all = ArrayList<kotlin.collections.List<WebviewElement>>()
+        for (step in steps) {
+            val said = asked(page, "($script)($step, false)", "($script)($step, true)", end)
+            val o = try { JSONObject(said) } catch (_: JSONException) { throw Failure("failed", "The page's answer could not be read.") }
+            if (o.has("error")) throw Failure("failed", o.optString("error"))
+            url = o.optString("url")
+            title = o.optString("title")
+            cut = cut || o.optBoolean("cut")
+            val found = o.optJSONArray("found")
+            all.add((0 until (found?.length() ?: 0)).mapNotNull { found?.optJSONObject(it) }.map(::element))
+        }
+        return WebviewEvent.Found(WebviewFound(url, title, all, cut))
+    }
+
+    private fun element(o: JSONObject): WebviewElement {
+        val a = o.optJSONArray("attributes")
+        val attributes = (0 until (a?.length() ?: 0)).mapNotNull { a?.optJSONObject(it) }.map { WebviewAttribute(it.optString("name"), it.optString("value")) }
+        return WebviewElement(o.optString("words"), o.optString("value"), attributes, o.optDouble("x", 0.0), o.optDouble("y", 0.0), o.optDouble("width", 0.0), o.optDouble("height", 0.0), o.optBoolean("seen"))
+    }
 
     /** What the person's own browser is called. */
     internal val browser: String by lazy {
@@ -61,8 +146,10 @@ private fun verdict(url: Uri, hosts: kotlin.collections.List<String>, refused: k
 }
 
 @SuppressLint("ViewConstructor", "SetJavaScriptEnabled")
-class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
+class PageView(private val web: WebviewPlugin, private val unseen: Boolean = false) : WebviewPageView(web) {
     private var page: WebView? = null
+    /** Why there will be no page, of one that is not seen. */
+    private var lost: Failure? = null
     private var name = ""
     @Volatile private var refused: kotlin.collections.List<String> = emptyList()
     private var source = ""
@@ -124,9 +211,9 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
             loadWithOverviewMode = true
             if (rules.private) cacheMode = WebSettings.LOAD_NO_CACHE
         }
-        if (rules.private && web.hidden++ == 0) CookieManager.getInstance().setAcceptCookie(false)
+        if (rules.private && web.privates++ == 0) CookieManager.getInstance().setAcceptCookie(false)
         page.addJavascriptInterface(object {
-            @JavascriptInterface fun post(token: String, words: String) { if (token == word) post { say(WebviewEvent.Said(words)) } }
+            @JavascriptInterface fun post(token: String, words: String) { if (token == word) post { tellApp(WebviewEvent.Said(words)) } }
         }, "__blood")
         page.webViewClient = client
         page.webChromeClient = chrome
@@ -152,6 +239,32 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
         }
     }
 
+    /** Whether there is a page to ask now. It throws where there never will be, or where `rules` let nothing be run. */
+    fun answerable(): Boolean {
+        if (broken) throw lost ?: Failure("failed", "The page could not be loaded.")
+        if (committed == "" && !had) { lost?.let { throw it }; return false }
+        if (!own() && verdict(Uri.parse(committed), rules.hosts, refused) != Verdict.Here) throw Failure("denied", "The rules do not let this page be shown.")
+        return true
+    }
+
+    /** The text the page's script answers with, or null when it answers none. It runs beside the page's own scripts. */
+    suspend fun evaluate(script: String, within: Long): String? = suspendCoroutine { c ->
+        var done = false
+        // A view that is gone may never call back, and a script that never gives way is never answered.
+        val give = Runnable { if (!done) { done = true; c.resume(null) } }
+        web.later.postDelayed(give, within)
+        val page = page
+        if (page == null) { web.later.removeCallbacks(give); done = true; c.resume(null) }
+        else page.evaluateJavascript(script) { json ->
+            if (done) return@evaluateJavascript
+            done = true
+            web.later.removeCallbacks(give)
+            c.resume(try { JSONTokener(json).nextValue() as? String } catch (_: JSONException) { null })
+        }
+    }
+
+    private fun tellApp(event: WebviewEvent) { if (!unseen) say(event) }
+
     fun told(what: WebviewDo) {
         val page = page ?: return
         when (what) {
@@ -170,11 +283,21 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
     }
 
     private fun leave(at: Uri) {
+        if (unseen) {
+            if (committed == "") lost = Failure("denied", "The rules do not let this page be shown.")
+            return
+        }
         try { plugin.activity.startActivity(Intent(Intent.ACTION_VIEW, at)) } catch (_: Exception) { return }
         say(WebviewEvent.Left(at.toString()))
     }
 
-    private fun broke(cause: WebviewCause, words: String, url: String) = say(WebviewEvent.Broke(WebviewTrouble(cause, words, url)))
+    private fun broke(cause: WebviewCause, words: String, url: String) {
+        if (unseen && committed == "") {
+            val code = when (cause) { WebviewCause.Offline -> "unavailable"; WebviewCause.Refused -> "denied"; WebviewCause.NotFound -> "missing"; else -> "failed" }
+            lost = Failure(code, words.ifEmpty { "The page could not be loaded." })
+        }
+        tellApp(WebviewEvent.Broke(WebviewTrouble(cause, words, url)))
+    }
 
     private fun tellState() {
         val page = page ?: return
@@ -185,7 +308,7 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
         val now = listOf(at.url, at.title, at.progress, at.loading, at.back, at.forward, at.secure, at.slow).joinToString("\u0000")
         if (now == last) return
         last = now
-        say(WebviewEvent.Changed(at))
+        tellApp(WebviewEvent.Changed(at))
     }
 
     /** Told only when the direction turns, after enough of a scroll that it is meant. */
@@ -201,7 +324,7 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
         if (down == tucked) return
         tucked = down
         anchor = y
-        say(WebviewEvent.Scrolled(down))
+        tellApp(WebviewEvent.Scrolled(down))
     }
 
     private val client = object : WebViewClient() {
@@ -252,7 +375,7 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
             // Android's page about the failure is not one of the app's.
             if (broken) return
             val next = if (own()) "about:blank" else url
-            if (Uri.parse(next).host != Uri.parse(committed).host) { anchor = 0; if (tucked) { tucked = false; say(WebviewEvent.Scrolled(false)) } }
+            if (Uri.parse(next).host != Uri.parse(committed).host) { anchor = 0; if (tucked) { tucked = false; tellApp(WebviewEvent.Scrolled(false)) } }
             committed = next
             tellState()
         }
@@ -331,6 +454,13 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
     }
 
     private val chrome = object : WebChromeClient() {
+        // A page nobody sees puts up no dialog. One that is seen keeps Android's own.
+        override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult): Boolean = dismissed(result)
+        override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult): Boolean = dismissed(result)
+        override fun onJsBeforeUnload(view: WebView, url: String, message: String, result: JsResult): Boolean = dismissed(result)
+        override fun onJsPrompt(view: WebView, url: String, message: String, defaultValue: String?, result: JsPromptResult): Boolean = dismissed(result)
+        private fun dismissed(result: JsResult): Boolean { if (unseen) result.cancel(); return unseen }
+
         override fun onProgressChanged(view: WebView, progress: Int) = tellState()
         override fun onReceivedTitle(view: WebView, title: String) = tellState()
 
@@ -382,7 +512,7 @@ class PageView(private val web: WebviewPlugin) : WebviewPageView(web) {
         returning = false
         title = ""
         come = false
-        if (rules.private && --web.hidden == 0) CookieManager.getInstance().setAcceptCookie(true)
+        if (rules.private && --web.privates == 0) CookieManager.getInstance().setAcceptCookie(true)
         removeView(old)
         old.destroy()
     }

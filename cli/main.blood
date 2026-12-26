@@ -93,6 +93,8 @@ priv fn help_of(command: str) -> str {
               --new-key          forgets every phone that has used this project, and makes a new code
               --exact            compile just what is written: without it a changed word or number is on the screen
                                  before the compile is done
+              --share TEXT       runs the share screen, the app's folder share/, in its place, as if TEXT had just been
+                                 shared to it
 
             Keys: i a w m p open the simulator, Android, the web, the Mac and the phone, or start the app again where it
             is open; I A P let you choose which one. e shows the code Vein Go scans, r builds again, R starts the app
@@ -125,7 +127,7 @@ priv fn help_of(command: str) -> str {
             Runs the tests in files that end in _tests.blood. The `testing` package has a phone without a screen for them:
             tests tap, type and read what is there, in milliseconds.
 
-              -k WORDS           only the tests with these words in their name
+              -k WORDS           only the tests with these words in their name; say it again for more
               --watch            run again after every change: only what the change can affect (with --on too)
               --report           write .vein/report/index.html, with the steps of failed tests as pictures
               --junit FILE       also write the results as JUnit XML, for CI
@@ -355,6 +357,7 @@ priv fn help_of(command: str) -> str {
 pub struct Asked { words: Vec<str>, flags: Vec<str>, values: Vec<(str, str)> }
 
 pub fn Asked.value(q: Asked, name: str) -> str { for v in q.values { if v.0 == name { return v.1.clone() } }; "" }
+pub fn Asked.all(q: Asked, name: str) -> Vec<str> { [v.1.clone() for v in q.values if v.0 == name] }
 pub fn Asked.flag(q: Asked, name: str) -> bool { has(q.flags, name) }
 
 /// Takes the first of `choices` out of the words. "" when there is none.
@@ -378,6 +381,8 @@ pub fn ask(args: Vec<str>, flags: Vec<str>, values: Vec<str>) -> Asked fails { S
         let name = before(x, "=")
         if has(flags, x) { q.flags.push(x) }
         else if has(values, name) {
+            // Only `-k` of `vein test` can be said more than once.
+            if name != "-k" && q.value(name) != "" { fail Stop { words: "$name is here twice, and only one can count.", code: 2 } }
             if x.contains("=") { q.values.push((name.clone(), x[name.len() + 1..].clone())); continue }
             if i == args.len() { fail Stop { words: "What should $x be?", code: 2 } }
             q.values.push((x, args[i].clone()))
@@ -510,7 +515,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
         },
         "dev" => {
             // Mistakes in the words are better told before anything starts.
-            let _ = ask(args, ["--register", "--lan", "--quiet", "--exact", "--new-key"], ["--device"])?
+            let _ = ask(args, ["--register", "--lan", "--quiet", "--exact", "--new-key"], ["--device", "--share"])?
             return open_project()?.watched("dev-work", args)?
         },
         "go" => return go_command(args)?,
@@ -523,13 +528,18 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             p.serve_go(a, put_go(place, q.value("--device"), q.flag("--register"))?, q.flag("--new-key"))?
         },
         "dev-work" => {
-            let q = ask(args, ["--register", "--lan", "--quiet", "--exact", "--new-key"], ["--device"])?
+            let q = ask(args, ["--register", "--lan", "--quiet", "--exact", "--new-key"], ["--device", "--share"])?
             let places = q.places()
             let p = open_project()?
             p.locked_or_stop()?
             p.drive = true
             let a = p.app_or_place(q.app()?)?
             if q.value("--device") != "" && places.filter({ x => x != "web" }).len() > 1 { fail Stop { words: "--device goes with one place. Add the others with their keys, or run `vein dev` for them again.", code: 2 } }
+            let shared = q.value("--share")
+            if shared != "" {
+                if p.share_screen(a) is .None { fail Stop { words: "${a.name} has no share screen, a folder share/ in it: see docs/device.md.", code: 2 } }
+                p.sharing = .Some(shared)
+            }
             p.dev(a, places, q.value("--device"), q.flag("--register"), q.flag("--lan"), q.flag("--quiet"), q.flag("--exact"), q.flag("--new-key"))?
         },
         "build" => {
@@ -600,7 +610,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             }
             if folders.len() == 0 { fail Stop { words: "There are no tests yet. Put some in app_tests.blood: vein help test" } }
             let (part, parts) = part_from(if q.value("--part") == "" { "1/1" } else { q.value("--part") })?
-            let how = Wanted { only: q.value("-k"), slow: q.flag("--slow"), pictures: q.flag("--pictures") || q.flag("--update"), update: q.flag("--update"), report: q.flag("--report"), junit: q.value("--junit"), on: q.value("--on"), device: q.value("--device"), retry: count_of(q.value("--retry"), "--retry", 0)?, repeat: count_of(q.value("--repeat"), "--repeat", 1)?, part, parts }
+            let how = Wanted { only: q.all("-k"), slow: q.flag("--slow"), pictures: q.flag("--pictures") || q.flag("--update"), update: q.flag("--update"), report: q.flag("--report"), junit: q.value("--junit"), on: q.value("--on"), device: q.value("--device"), retry: count_of(q.value("--retry"), "--retry", 0)?, repeat: count_of(q.value("--repeat"), "--repeat", 1)?, part, parts }
             if (how.retry > 0u64 || how.repeat > 1u64) && how.on == "" { fail Stop { words: "--retry and --repeat go with --on: without a screen a test does the same every time.", code: 2 } }
             if how.retry > 0u64 && how.repeat > 1u64 { fail Stop { words: "Take --repeat to count how often a test fails, or --retry to let it pass another time, not both.", code: 2 } }
             // A test that names a call nobody has can pass for nothing: never answered, never counted.
@@ -630,8 +640,8 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             }
             for a in p.apps {
                 if name != "" && a.name != name { continue }
-                for what in [a.entry(), "${a.name}.widget.bridge"] {
-                    if what != a.entry() && p.pack("${a.name}.widget") is .None { continue }
+                for what in [a.entry(), "${a.name}.widget.bridge", "${a.name}.share.bridge"] {
+                    if what != a.entry() && p.pack(what.replace(".bridge", "")) is .None { continue }
                     let r = run_blood(command([p.blood(), "check", what.clone()], p.root, p.env(false)))
                     if !r.ok { fine = false; say("${red("✗")} ${a.title()}\n${p.short(r.words())}"); say_moved(r.words()) } else if what == a.entry() { say("${green("✓")} ${a.title()}") }
                 }
@@ -647,6 +657,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
                 p.write_typed(a, t)?
                 for w in p.unanswered(a, t, ["swift", "kotlin", "js"])? { if !has(wrong, w) { wrong.push(w.clone()) } }
                 let folders: Vec<str> = [a.folder.clone()]
+                if p.share_screen(a) is .Some(s) { folders.push(s.folder.clone()) }
                 for d in t.plugins { folders.push(d.folder.clone()) }
                 for w in p.wrong_fakes(a, t, folders)? { if !has(wrong, w) { wrong.push(w.clone()) } }
             }

@@ -6,7 +6,7 @@ namespace tool
 /// What `vein test` was asked to do.
 pub struct Wanted {
     /// Only tests with these words in their name.
-    only: str = ""
+    only: Vec<str> = []
     slow: bool = false
     pictures: bool = false
     update: bool = false
@@ -271,7 +271,7 @@ fn Suite.take_report(mut suite: Suite, r: Ran, how: Wanted, mut frames: Vec<str>
         if failed { wrong = true }
         suite.cases.push(Case { name: plain_name(full), ms: times.lookup(full) ?? 0u64, failed, unchanged: t.flag("cached"), detail, does })
     }
-    if (ran == 0u64 && (how.only == "" || !r.ok)) || (!r.ok && !wrong) { suite.problem = no_report(r) }
+    if (ran == 0u64 && (how.only.len() == 0 || !r.ok)) || (!r.ok && !wrong) { suite.problem = no_report(r) }
 }
 
 /// The names in what `blood test FILES --list` says: the tests that reach something in those files. `.None` when it
@@ -307,11 +307,17 @@ fn Project.wanted_files(p: Project, folder: str, how: Wanted) -> Vec<str> needs 
 }
 
 /// Runs the tests in `files` of one package. `.None` when `-k` matches none of them.
-fn Project.run_suite(p: Project, folder: str, files: Vec<str>, how: Wanted) -> Option<(Suite, str)> needs { Mac } fails { Stop } {
+pub fn Project.run_suite(p: Project, folder: str, files: Vec<str>, how: Wanted) -> Option<(Suite, str)> needs { Mac } fails { Stop } {
     let named = if folder.starts_with("$BRIDGES/") { "${name_of(folder)}: its controls" } else { folder.clone() }
     let suite = Suite { name: if folder == "" { name_of(p.root) } else { named }, folder: folder.clone() }
     let began = std.sys.Clock.now()
     p.write_words()?
+    // Code that does not check is not tested: `blood test` takes far longer than the check to say what is wrong, and the
+    // longer the more tests reach it, without a word meanwhile. What the check works out, the tests find done.
+    let looked: Vec<str> = [p.blood(), "check"]
+    for x in files { looked.push(x.clone()) }
+    let c = run_blood(command(looked, p.root, p.env(false)))
+    if !c.ok { suite.problem = c.words(); return .Some((suite, "")) }
     let frames: Vec<str> = []
     let counted: Vec<TestFile> = []
     for x in files { counted.push(p.test_file(folder, x)?) }
@@ -325,18 +331,11 @@ fn Project.run_suite(p: Project, folder: str, files: Vec<str>, how: Wanted) -> O
         from += n
         args.push("--slowest")
         args.push("100000")
-        if how.only != "" { args.push("-k"); args.push(how.only.clone()) }
+        for k in how.only { args.push("-k"); args.push(k.clone()) }
         // The frames of pictures are in what a test prints, which is otherwise only kept for a failed one.
         if how.pictures || how.on != "" { args.push("--show-output") }
         let r = run_blood(command(args, p.root, p.env(false)))
-        // Every test says a mistake in the code again. The check says each once.
-        if r.out.contains("\"refusals\":[{") {
-            let looked: Vec<str> = [p.blood(), "check"]
-            for x in files { looked.push(x.clone()) }
-            let c = run_command(command(looked, p.root, p.env(false)))
-            if !c.ok { suite.problem = c.words(); return .Some((suite, "")) }
-        }
-        if how.only == "" || !r.words().contains("no matching tests") { suite.take_report(r, how, mut frames) }
+        if how.only.len() == 0 || !r.words().contains("no matching tests") { suite.take_report(r, how, mut frames) }
         if suite.problem != "" { break }
     }
     suite.ms = (std.sys.Clock.now() - began) / 1_000_000u64
@@ -378,7 +377,8 @@ fn Project.test_owing(p: Project, folders: Vec<str>, how: Wanted, mut owed: Vec<
     if how.on != "" && !has(["web", "sim", "mac", "android"], how.on) { fail Stop { words: "vein test --on takes web, sim, mac or android so far, not \"${how.on}\".", code: 2 } }
     let fine = true
     let whole = true
-    let reached: Option<Vec<str>> = if how.changed is .Some(files) { p.reaching(files) } else { .None }
+    let reached: Option<Vec<str>> = .None
+    let asked = false
     let suites: Vec<Suite> = []
     let all: Vec<TestFile> = []
     for f in folders {
@@ -396,6 +396,8 @@ fn Project.test_owing(p: Project, folders: Vec<str>, how: Wanted, mut owed: Vec<
         p.say_suite(suite, how)
         if suite.problem != "" { whole = false }
         if how.on != "" && suite.problem == "" {
+            // Asked only now that the code is known to check: on refused code Blood takes as long to list as to test.
+            if !asked && how.changed is .Some(files) { reached = p.reaching(files); asked = true }
             p.on_target(mut suite, how, reached.clone(), owed.clone())?
             let kept = owed.filter { x => !x.starts_with("$f|") }
             for c in suite.cases { if c.failed && c.name.ends_with(" (${how.on})") { kept.push("$f|${c.name[0..c.name.len() - how.on.len() - 3u64]}") } }
@@ -408,11 +410,11 @@ fn Project.test_owing(p: Project, folders: Vec<str>, how: Wanted, mut owed: Vec<
         let ok = suite.problem == "" && !suite.cases.any({ c => c.failed })
         if !ok { fine = false }
         // A test that failed may have stopped before its pictures.
-        if how.pictures && suite.problem == "" && !p.pictures(f, suite.name, frames, how.update && ok, how.only == "" && ok)? { fine = false }
+        if how.pictures && suite.problem == "" && !p.pictures(f, suite.name, frames, how.update && ok, how.only.len() == 0 && ok)? { fine = false }
         suites.push(suite)
     }
     // Words that fit no test must not look like tests that passed either.
-    if how.only != "" && suites.len() == 0 { say("${red("✗")} No test has \"${how.only}\" in its name."); fine = false }
+    if how.only.len() > 0 && suites.len() == 0 { say("${red("✗")} No test has \"${std.text.join(how.only, "\" or \"")}\" in its name."); fine = false }
     if how.junit != "" { write(p.given(how.junit), junit(suites))? }
     if how.report {
         let at = p.report(suites, how.part, how.parts)?

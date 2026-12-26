@@ -6,7 +6,7 @@ namespace tool
 /// Where copies of folders outside the project are.
 pub const COPIES: str = ".vein/plugins"
 /// Where `blood pkg` puts what it fetched, one folder per checksum.
-const FETCHED: str = ".blood/pkgs"
+const FETCHED: str = ".vein/pkgs"
 
 // package.blood
 
@@ -53,6 +53,8 @@ fn closes(code: str, open: u64) -> Option<u64> {
 /// Where the list after `deps:` starts and ends, without its brackets.
 fn deps_of(code: str) -> Option<(u64, u64)> {
     let at = found_at(code, "deps:", 0) ?? return .None
+    // `test_deps` is only for the package's tests: an app does not take what is there.
+    while at > 0 && code.byte(at - 1) == '_' { at = found_at(code, "deps:", at + 1) ?? return .None }
     let open = found_at(code, "[", at) ?? return .None
     let close = closes(code, open) ?? return .None
     .Some((open + 1, close))
@@ -170,6 +172,13 @@ pub fn Project.fetch(p: Project, locked: Vec<Locked>) needs { Mac } fails { Stop
         let names = std.text.join(missing.map { l => "${l.name} at ${short_commit(l.commit)} from ${l.url}" }, "\n  ")
         fail Stop { words: "This build needs, as package.lock says:\n  $names\nand it is not on this computer and could not be fetched.\n${p.short(r.words())}" }
     }
+    // Blood keeps what it fetched outside the project, all in one folder, and says where. A link of ours leads there,
+    // so that a plugin's files have a path in the project.
+    let info = p.pkg(from, ["info", missing[0].name.clone(), "--json"])
+    let at = (parse(info.out, "") ?? .Null).word("cache_path", "")
+    if at == "" { fail Stop { words: "Blood did not say where it keeps ${missing[0].name}.\n${p.short(info.words())}" } }
+    make_dir(p.path(".vein"))?
+    let _ = or_stop(run(["ln", "-sfn", folder_of(at), p.path(FETCHED)]))?
 }
 
 fn short_commit(commit: str) -> str { if commit.len() > 10 { commit[0..10].clone() } else { commit.clone() } }
@@ -288,7 +297,7 @@ pub fn refused(name: str, url: str, words: str) -> str {
     if words.contains("manifest missing:") { return "There is no plugin at $url: it has no package.blood at its top. Is the address right?" }
     if words.contains("missing transitive lock entry ") {
         let listed = before(words[(found_at(words, "entry ", 0) ?? 0) + 6..].clone(), " ")
-        return "$name lists $listed in its package.blood, and a published plugin cannot list vein's own packages: Blood finds them by name anyway. Its author has to take $listed out of \"deps\"."
+        return "$name lists $listed in its package.blood, and a published plugin cannot list vein's own packages. Its author has to take $listed out of \"deps\" and call its methods by full name, as docs/plugins.md says under \"Share it\"."
     }
     if words.contains("refusing to export symbolic link") { return "$url has a link in it, which could lead anywhere. Blood does not fetch it." }
     "Could not add $url:\n$words"
@@ -411,12 +420,16 @@ pub fn Project.add_git(mut p: Project, a: App, url: str, pin: str) needs { Mac }
     if !r.ok { p.restore(back)?; fail Stop { words: refused(name, url, p.short(r.words())) } }
     let asked: Vec<str> = []
     try {
-        // Only now is the name known for certain; what was there before is what counts.
+        // Only now is the name known for certain; what was there before is what counts. package.lock goes back with
+        // package.blood: Blood refuses a lock that holds more than package.blood asks for.
         let after = read_text(p.path(a.path("package.blood")))?
+        let lock = read_text(p.path("package.lock"))?
         write(p.path(a.path("package.blood")), back.files[0].1 ?? "")?
+        if back.files[1].1 is .Some(had_lock) { write(p.path("package.lock"), had_lock)? } else { remove(p.path("package.lock")) }
         p.look()?
         p.free_name(a, name, url)?
         write(p.path(a.path("package.blood")), after)?
+        write(p.path("package.lock"), lock)?
         p.look()?
         asked = p.take(a)?
         let new = p.locked().map { l => l.name.clone() }.filter { n => !has(had, n) || n == name }.map { n => n.clone() }

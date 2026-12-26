@@ -56,6 +56,9 @@ export default {
     here: () => ({ here: globalThis.Notification ? 'yes' : 'noneHere' }),
     access,
     async ask() { await globalThis.Notification?.requestPermission(); return access() },
+    // A browser's note comes on time while the app is open, and there is nothing to allow.
+    exact: () => ({ exact: 'allowed' }),
+    askExact: () => ({ exact: 'allowed' }),
     after({ note, seconds }) { return add(this, { ...note, time: Date.now() + seconds * 1000 }) },
     at({ note, time }) { return add(this, { ...note, time: time * 1000 }) },
     daily(n) { return this.weekly(n) },

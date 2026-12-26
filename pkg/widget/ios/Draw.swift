@@ -11,6 +11,7 @@ struct BloodTree {
         case column(Stack, [Node]), row(Stack, [Node]), layers(Stack, [Node])
         case text(String, Font), clock(Date, Font), symbol(String, CGFloat, Ink), image(String, CGFloat)
         case ring(Double, CGFloat, Ink, [Node]), bar(Double, CGFloat, Ink), chart([Double], Ink)
+        case barBetween(Date, Date, CGFloat, Ink)
         case button(String, [Node]), link(URL?, [Node]), spacer, line
         /// All a control shows. `on` is nil for a button.
         case control(String, String, String, Bool?)
@@ -79,6 +80,7 @@ struct BloodTree {
             case 18:
                 let action = words(), symbol = words(), shown = words(), on = byte()
                 all.append(.control(action, symbol, shown, on == 0 ? nil : on == 2))
+            case 19: all.append(.barBetween(Date(timeIntervalSince1970: num()), Date(timeIntervalSince1970: num()), num(), solid()))
             default: return all // Packed by a newer version.
             }
         }
@@ -133,6 +135,10 @@ private struct BloodNode: View {
                 }
             }
             .frame(height: height)
+        case .barBetween(let from, let to, let height, let ink):
+            // The system fills it by itself. Its own bar is 4 points high.
+            ProgressView(timerInterval: from...max(to, from.addingTimeInterval(1)), countsDown: false) { EmptyView() } currentValueLabel: { EmptyView() }
+                .progressViewStyle(.linear).tint(of(ink)).scaleEffect(x: 1, y: height / 4).frame(height: height).widgetAccentable()
         case .chart(let values, let ink):
             let top = max(values.max() ?? 1, 0.001)
             GeometryReader { box in

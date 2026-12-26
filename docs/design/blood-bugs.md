@@ -1,6 +1,6 @@
 # Compiler problems we work around
 
-Last tried on Blood 0.0.22, where all of these are still there. To be reported upstream.
+Last tried on Blood 0.0.23, where all of these are still there. To be reported upstream.
 
 ## A value with a function in it is lost after a loop
 
@@ -43,34 +43,6 @@ So nothing an app passes around holds a function: not `vein.Env`, `ui.View` or `
 (`vein.Parts`) and keeps what differs for a kind as data (`Theme.only`). `gallery/style_tests.blood` has a test that uses
 an `Env` after such a loop.
 
-## A body passed on by a function that is not `@inline`
-
-`[access] unsupported construct: malformed`, only when a test or a build is compiled and not in `vein check`. It names the
-function that draws the page, not the one at fault: a function without `@inline` that takes a `body` and calls it in two
-places, one of them inside another `body`. A `section` in what it is given is enough.
-
-Call `body` in one place. Where two kinds of box can be around it, open the box in a function of its own that returns the
-`ui.Group`, call `body`, and close it with `v.end` (`open_page` in `pkg/vein/shell/header.blood`).
-
-## A part's argument used again by a part inside its block
-
-`[access] rejected call_aliases: this call's arguments alias one another`, at the outer call. It happens when a
-function hands a value to a part that takes a block, and that block hands the same value to another part that takes a
-block:
-
-```blood
-fn open_row(mut v: ui.View<Msg>, e: vein.Env, body: |mut ui.View<Msg>| -> ()) {
-    vein.cell(mut v, e, "row", vein.Cell {}) { mut v =>
-        vein.pressable(mut v, e, "open", "Open", ui.Box {}, .Open) { mut v, _down => body(mut v) }  // `e` again
-    }
-}
-```
-
-Give the inner part a second name, `let inside = e` above the row and `inside` here. `Env` is copied, so it costs
-nothing. The same for a key or words: `key.clone()`, or a literal. `@inline` does not change it. It is why
-`vein` once seemed closed to components of an app's own; [components.md](../components.md#a-component-of-your-own) has the
-way to write one.
-
 ## A block cannot give away what it captured
 
 `[check] rejected loop_move_capture: cannot move an outer local inside a loop block`, or, where the callee says `move`,
@@ -98,35 +70,34 @@ priv fn mark() -> u64 { 1 }           priv fn mark() -> u64 { 2 }
 
 Name private things for their file's subject: `toast_mark`, `row_mark`.
 
-## A copy of a generic message counts as borrowed
+## A generic message counts as borrowed
 
-A clone of a generic value read out of a slice or a struct, handed straight to the view, is still counted as borrowed
-from where it was read. A block called afterwards is then refused, with an error about something else.
+`[access] rejected view_escapes: borrowed view`, naming a local that only a callback holds, in a function that is
+generic over the message and hands the view what a callback returns:
 
 ```blood
-priv fn first<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, msgs: [Msg]) { if msgs.len() > 0 { v.answer(msgs[0].clone()) } }
-
-@inline
-pub fn wrap<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
-    let mine: Vec<Msg> = []
-    first(mut v, mine.view_of())
-    body(mut v)
+struct Bag<M> { held: Vec<M> }
+fn Bag.keep<M>(mut b: Bag<M>, move m: M) { b.held.push(m) }
+fn asking<M: std.Clone>(mut b: Bag<M>, write: |move str| -> M) { b.keep(write("y")) }
+fn alert<M: std.Clone>(mut b: Bag<M>, send: |u64| -> M) {
+    let unsent = send(0u64)
+    asking(mut b, { move _x => unsent.clone() })
 }
 ```
 
-`[access] rejected cannot_mutate_immutable_borrow: cannot mutate read parameter v`, at `body(mut v)`, or
-`view_escapes: borrowed view`.
-
-Way round: take the copy out of a list of its own.
-
-```blood
-priv fn copied<Msg: std.Clone + std.Storable>(msg: Msg) -> Option<Msg> {
-    let one: Vec<Option<Msg>> = [.Some(msg.clone())]
-    std.mem.take(mut one[0])
-}
-```
+An unbounded `M` may hold a borrow, so what a callback returns may too. Bound it: `M: std.Clone + std.Storable`. Every
+`Msg` of an app is already both, so the bound costs a caller nothing; a generic function of one's own that calls one of
+these needs it too.
 
 ## Unoptimised WebAssembly stops as it loads
 
-`memory access out of bounds`, in a browser, from a dev build for `wasm32-unknown-unknown` without `--opt`. A test, a
-release build and a native build are fine. `cli/page.blood` compiles the page with `--opt 1`.
+`memory access out of bounds`, in a browser, from a dev build for `wasm32-unknown-unknown` without `--opt` (0.0.22).
+On 0.0.23 a small app's page loads, and the Gallery's crashes the browser's tab instead. A test, a release build and a
+native build are fine. `cli/page.blood` compiles the page with `--opt 1`, with which the Gallery's loads.
+
+## `blood test` takes far longer than the check to say that code is wrong
+
+When a definition is refused and many tests reach it through functions that call each other, `blood test` says nothing
+for minutes (`vein test` once ran 40 minutes on four type errors), and `blood check` lists them in seconds. 200 such
+functions and 200 tests: 19 s against 1 s without the mistake, on 0.0.22 and 0.0.23. `blood test --list` is as slow.
+`cli/testing.blood` runs the check first, and asks for the list after it.

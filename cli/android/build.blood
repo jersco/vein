@@ -277,7 +277,7 @@ pub fn android_start(bundle: str, args: Vec<str>) -> Vec<Vec<str>> {
         for k in 0..token.len() { if !std.text.is_ascii_alnum(token.byte(k)) { plain = false } }
         if plain { steps.push(["shell", "run-as", bundle.clone(), "sh", "-c", "'mkdir -p files && printf %s $token > files/vein.token'"]) }
     }
-    steps.push(["shell", "am", "start", "-n", "$bundle/blood.BloodActivity"])
+    steps.push(android_opening(bundle, args))
     steps
 }
 
@@ -316,7 +316,7 @@ fn Project.android_linker(p: Project, k: Kit, lib: str) -> str needs { Mac } fai
 /// The app's Blood code, as a library that the running app can also load while it is open.
 pub fn Project.android_code(p: Project, a: App, k: Kit, out: str, dev: bool, fast: bool) -> std.sys.Command needs { Mac } fails { Stop } {
     let lib = p.work("android/${a.name}/lib/arm64-v8a")
-    let args: Vec<str> = [p.blood(), "build", p.entry(a), "--emit", "cdylib", "--target", "android-arm64", "-o", out.clone()]
+    let args: Vec<str> = [p.blood(), "build", p.whole_entry(a), "--emit", "cdylib", "--target", "android-arm64", "-o", out.clone()]
     // A release build strips `dbg()`: all that `vein dev` compiles is a dev build, optimized when there is time.
     if dev || fast { args.push("--dev") }
     if dev && !fast { args.push("--opt"); args.push("2") }
@@ -448,7 +448,8 @@ fn Project.manifest(p: Project, a: App, mods: Vec<Plugin>, libs: Vec<(str, str)>
         if a.web_base() != "/" { hosts.push("<data android:pathPrefix=\"${attr(a.web_base())}\"/>") }
         links.push("<intent-filter android:autoVerify=\"true\"><action android:name=\"android.intent.action.VIEW\"/><category android:name=\"android.intent.category.DEFAULT\"/><category android:name=\"android.intent.category.BROWSABLE\"/><data android:scheme=\"https\"/>$hosts</intent-filter>")
     }
-    links.push(share_filters(receives(a.config)?))
+    let (filters, sheet) = android_share(receives(a.config)?, p.share_screen(a) is .Some(_))
+    links.push(filters)
     // A plugin whose view can go on in a small window over other apps says so: the screen has to allow it.
     let small = if mods.any({ m => m.info.at("android").flag("small_window") }) { " android:supportsPictureInPicture=\"true\"" } else { "" }
     let bundle = a.bundle()
@@ -460,7 +461,7 @@ fn Project.manifest(p: Project, a: App, mods: Vec<Plugin>, libs: Vec<(str, str)>
     out.push("  <uses-feature android:glEsVersion=\"0x00030000\" android:required=\"true\"/>\n")
     out.push("  <application android:label=\"${attr(a.title())}\" android:icon=\"@mipmap/icon\" android:theme=\"@style/Blood\" android:hasCode=\"true\" android:extractNativeLibs=\"true\" android:enableOnBackInvokedCallback=\"true\" android:supportsRtl=\"true\"${application_attributes(mods)?}${if dev { " android:debuggable=\"true\" android:usesCleartextTraffic=\"true\"" } else { "" }}${if p.languages(a).len() > 0 { " android:localeConfig=\"@xml/locales_config\"" } else { "" }}>\n")
     out.push("    <activity android:name=\"blood.BloodActivity\" android:exported=\"true\" android:launchMode=\"singleTask\"$small android:windowSoftInputMode=\"adjustResize\" android:configChanges=\"orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|fontScale|density|locale|layoutDirection|colorMode\">\n      <intent-filter><action android:name=\"android.intent.action.MAIN\"/><category android:name=\"android.intent.category.LAUNCHER\"/></intent-filter>$links\n    </activity>\n")
-    out.push("    <provider android:name=\"blood.Shared\" android:authorities=\"${attr(bundle)}.shared\" android:exported=\"false\" android:grantUriPermissions=\"true\"/>\n    $inside\n  </application>\n")
+    out.push("$sheet    <provider android:name=\"blood.Shared\" android:authorities=\"${attr(bundle)}.shared\" android:exported=\"false\" android:grantUriPermissions=\"true\"/>\n    $inside\n  </application>\n")
     if queries != "" { out.push("  <queries>$queries</queries>\n") }
     out.push("</manifest>\n")
     out

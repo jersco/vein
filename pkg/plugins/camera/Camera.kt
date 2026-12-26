@@ -163,13 +163,13 @@ internal class Lens(private val plugin: Plugin, private val tell: (CameraEvent) 
     private var unread = "To read codes on Android, add a package that reads them, such as `barcodes`, to package.blood."
     /**
      * What reads codes, from a package that provides "codes". It gets a frame as the camera made it, how far to turn it
-     * clockwise to stand upright, and what to call once, on any thread, with what a code says or with null. Until then
+     * clockwise to stand upright, and what to call once, on any thread, with the code read or with null. Until then
      * the frame is the reader's: it is closed after, and no other frame is given. A reader that is `Closeable` is closed
      * with the camera. One that cannot work here throws a `Failure` when it is made, which the app is told.
      */
     @Suppress("UNCHECKED_CAST")
     private val provider = lazy {
-        try { plugin.provided("codes") as? ((Image, Int, (String?) -> Unit) -> Unit) } catch (e: Failure) { unread = e.message.orEmpty(); null }
+        try { plugin.provided("codes") as? ((Image, Int, (NativeBarcode?) -> Unit) -> Unit) } catch (e: Failure) { unread = e.message.orEmpty(); null }
     }
     private val reader by provider
     private fun start() {
@@ -240,7 +240,7 @@ internal class Lens(private val plugin: Plugin, private val tell: (CameraEvent) 
         catch (e: IllegalStateException) { problem("unavailable", "The camera stopped.") }
     }
 
-    private fun frames(read: (Image, Int, (String?) -> Unit) -> Unit): Surface {
+    private fun frames(read: (Image, Int, (NativeBarcode?) -> Unit) -> Unit): Surface {
         grey?.let { return it.from.surface }
         // Three, so that the newest can be taken while one is still being read.
         val to = Frames(ImageReader.newInstance(frame.width, frame.height, ImageFormat.YUV_420_888, 3))
@@ -251,9 +251,9 @@ internal class Lens(private val plugin: Plugin, private val tell: (CameraEvent) 
             val now = SystemClock.elapsedRealtime()
             if (!codes || now - last < 100) return@setOnImageAvailableListener to.done(image)
             last = now
-            val answer = { text: String? ->
+            val answer = { read: NativeBarcode? ->
                 to.done(image)
-                if (text != null) main.post { if (open && codes && text != told) { told = text; tell(CameraEvent.Code(text)) } }
+                if (read != null) main.post { if (open && codes && read.text != told) { told = read.text; tell(CameraEvent.Code(read)) } }
                 Unit
             }
             try { read(image, upright(), answer) } catch (e: Exception) { Log.w("Blood", "The code reader failed.", e); to.done(image) }

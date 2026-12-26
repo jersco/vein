@@ -6,10 +6,10 @@ for the web, as Apple's in Xcode 26 cannot, `vein` gets Zig (about 55 MB) the fi
 what is missing and how to get it. `vein doctor --fix` also mends what needs no password, no licence and no large download,
 and says each thing it did.
 
-Blood keeps what it has built in the project's `.blood`, in a folder for each platform: about 140 MB each for a new app.
-Deleting `.blood` only makes the next builds slower. A project from vein 0.2.9 or earlier also has there the one store
-that all platforms shared, `.blood/store-main`, which no build reads any more: `vein doctor` says how large it is, and
-`vein doctor --fix` removes it.
+Blood keeps what it has built for a platform in the project's `.vein/db`, a folder for each: about 140 MB each for a new
+app. The rest it keeps in your cache folder (`~/Library/Caches/blood` on a Mac, `~/.cache/blood` on Linux), shared by all
+your projects and held to 10 GB (`BLOOD_CACHE_MAX_GB`). Deleting either only makes the next builds slower. A project
+made with an older Blood also has a `.blood` folder, which nothing reads now: `vein doctor --fix` removes it.
 
 ```sh
 curl -fsSL https://github.com/jersco/vein/releases/latest/download/install.sh | sh

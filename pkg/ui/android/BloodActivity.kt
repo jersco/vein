@@ -5,7 +5,9 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.window.BackEvent
 import android.window.OnBackAnimationCallback
@@ -15,7 +17,9 @@ import org.json.JSONObject
 import java.io.File
 
 /** The one screen of an app. The app moves between its own pages. */
-class BloodActivity : Activity() {
+open class BloodActivity : Activity() {
+    /** The app's share screen, a card over another app: see [BloodShareActivity]. */
+    protected open val card: Boolean get() = false
     internal lateinit var view: BloodView
     private var dev: Dev? = null
 
@@ -23,23 +27,33 @@ class BloodActivity : Activity() {
         super.onCreate(saved)
         Start.mark("activity")
         val config = JSONObject(assets.open("app.json").use { String(it.readBytes()) })
-        edges()
+        if (!card) edges()
         Host.letters = Letters(this, config)
         Start.mark("fonts")
         view = BloodView(this, config)
         setContentView(view)
-        val hold = config.optDouble("launch_hold", 0.0)
+        if (card) lay()
+        val hold = if (card) 0.0 else config.optDouble("launch_hold", 0.0)
         // An app that Android rebuilds has no launch screen to keep.
         if (hold > 0 && saved == null) Splash.hold(view, hold)
         view.wayChanged = ::back
         // Not when Android brings back an app it had closed: that intent's link was shown long ago.
-        val link = intent?.data?.takeIf { saved == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 }
+        val link = intent?.data?.takeIf { !card && saved == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 }
         view.native.opened = link?.takeIf { it.scheme != "vein-search" }?.toString()
         view.start(File(applicationInfo.nativeLibraryDir, "libblood.so").path, view.saved())
         link?.let { view.link(it.toString()) }
-        if (config.optBoolean("dev")) dev = Dev(view).apply { start() }
+        if (!card && config.optBoolean("dev")) dev = Dev(view).apply { start() }
         val unread = Host.letters.unread
         if (unread.isNotEmpty()) view.post { dev?.say("Cannot read the font file ${unread.joinToString()}. Its text is drawn in the system's font.") }
+    }
+    /** A card at the bottom of the screen, over the app that shares. A touch outside it closes it. */
+    private fun lay() {
+        window.setGravity(Gravity.BOTTOM)
+        window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.62).toInt())
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        setFinishOnTouchOutside(true)
+        // The card reaches the bottom edge, under the system's bar. What is in it stays above that, as in the app.
+        if (Build.VERSION.SDK_INT >= 30) window.attributes = window.attributes.apply { fitInsetsTypes = fitInsetsTypes and WindowInsets.Type.navigationBars().inv() }
     }
     @Suppress("DEPRECATION")
     private fun edges() {

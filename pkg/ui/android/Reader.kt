@@ -25,6 +25,9 @@ internal class Reader(private val host: BloodView) : View(host.activity) {
     private val byId = HashMap<Int, Long>()
     // A scroll that moved nothing, by area and way: offered again only once something there has moved.
     private val spent = HashMap<Pair<Int, Int>, Int>()
+    // The ids under which TalkBack offers a node's actions, from res/values/offers.xml.
+    @SuppressLint("DiscouragedApi")
+    private val offers = (0..15).map { resources.getIdentifier("blood_offer_$it", "id", context.packageName) }
     private var focused = -1
         set(value) { field = value; mark() }
     private var hovered = -1
@@ -138,6 +141,7 @@ internal class Reader(private val host: BloodView) : View(host.activity) {
             else if (n.role in 7..9 && out.isEnabled) { out.isClickable = true; out.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK) }
             // TalkBack says "collapsed" or "expanded" from which of the two it is offered.
             if (n.opens != 0 && out.isEnabled) out.addAction(if (n.opens == 2) AccessibilityNodeInfo.AccessibilityAction.ACTION_COLLAPSE else AccessibilityNodeInfo.AccessibilityAction.ACTION_EXPAND)
+            if (out.isEnabled) for ((i, a) in n.offers.take(offers.size).withIndex()) out.addAction(AccessibilityNodeInfo.AccessibilityAction(offers[i], a.label))
             out.isFocusable = true
             out.isAccessibilityFocused = focused == id
             out.addAction(if (focused == id) AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_ACCESSIBILITY_FOCUS else AccessibilityNodeInfo.AccessibilityAction.ACTION_ACCESSIBILITY_FOCUS)
@@ -190,6 +194,7 @@ internal class Reader(private val host: BloodView) : View(host.activity) {
                 }, 250)
                 return true
             }
+            n.offers.getOrNull(offers.indexOf(action))?.let { host.act(it, 1); say(id, AccessibilityEvent.TYPE_VIEW_CLICKED); return true }
             when (action) {
                 AccessibilityNodeInfo.ACTION_CLICK, AccessibilityNodeInfo.ACTION_EXPAND, AccessibilityNodeInfo.ACTION_COLLAPSE -> { host.act(n, if (n.role == 8) 2 else 1); say(id, AccessibilityEvent.TYPE_VIEW_CLICKED) }
                 AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS -> { focused = id; say(id, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED) }

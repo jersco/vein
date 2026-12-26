@@ -18,7 +18,7 @@ internal object Headless {
     fun open(c: Context): Boolean {
         if (handle != 0L) return true
         val app = c.applicationContext
-        val code = Host.fetch(File(app.applicationInfo.nativeLibraryDir, "libblood.so").path)
+        val code = Host.fetch(File(app.applicationInfo.nativeLibraryDir, "libblood.so").path, false)
         if (code == 0L) { Log.e("Blood", "The app did not load: ${Host.trouble()}"); return false }
         Host.use(code)
         // Sizes of text can be asked for though nothing is drawn.

@@ -58,7 +58,9 @@ static void bench_event(double took, double waited, uint32_t kind, double chip, 
     bench->_surface = surface;
     bench->_plan = parts;
     [bench clear];
+#if !BLOOD_SHARE // A measuring build compiles the share screen too, which may not ask for this. Nothing measures it.
     UIApplication.sharedApplication.idleTimerDisabled = YES;
+#endif
     __weak BloodBench *me = bench;
     ui_metal_watch_frames(surface.renderer, ^(double seconds) {
         dispatch_async(dispatch_get_main_queue(), ^{ BloodBench *b = me; if (b) [b->_gpu addObject:@(seconds * 1000)]; });

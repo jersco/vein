@@ -23,7 +23,7 @@ const Editor = 0xFFFFFFFF
 const keys = { Escape: 27, Tab: 9, Enter: 13, ' ': 32, Backspace: 127, ArrowUp: 0xF700, ArrowDown: 0xF701, ArrowLeft: 0xF702, ArrowRight: 0xF703, Delete: 0xF728, Home: 0xF729, End: 0xF72B, PageUp: 0xF72C, PageDown: 0xF72D, ContextMenu: 0xF70D }
 // F1 to F12, numbered as on a Mac. The Menu key is sent as Shift+F10, which asks for the same.
 for (let n = 1; n <= 12; n += 1) keys['F' + n] = 0xF703 + n
-const roles = { 3: 'list', 4: 'listitem', 5: 'heading', 7: 'button', 8: 'textbox', 9: 'switch', 10: 'dialog', 12: 'radio', 13: 'checkbox' }
+const roles = { 3: 'list', 4: 'listitem', 5: 'heading', 7: 'button', 8: 'textbox', 9: 'switch', 10: 'dialog', 12: 'radio', 13: 'checkbox', 14: 'button' }
 const modifiers = ['Meta', 'Shift', 'Alt', 'Control']
 const codeOf = (e) => keys[e.key] ?? (e.key.length === 1 ? e.key.toLowerCase().charCodeAt(0) : 0)
 // `HostEvent.mods`: command, shift, option and, on Apple's keyboards, control.
@@ -49,7 +49,8 @@ export class BloodView {
         this.whole = whole
         this.config = config
         // Read while the app's code is still on its way.
-        this.store = new Saved(config.bundle, () => {
+        // The share screen keeps its own, or it would write over the app's.
+        this.store = new Saved(config.sharing ? `${config.bundle}.share` : config.bundle, () => {
             if (this.broken || !this.handle) return null
             try { return this.saved() } catch (error) { this.fail(error); return null }
         })
@@ -168,7 +169,9 @@ export class BloodView {
         this.touch.focus({ preventScroll: true })
     }
     adopt(code) {
-        this.code = code
+        // The share screen is in the same program as the app, under names of its own.
+        const theirs = this.config.sharing ? Object.entries(code).filter(([name]) => name.startsWith('blood_share_')) : []
+        this.code = theirs.length ? { ...code, ...Object.fromEntries(theirs.map(([name, f]) => [name.replace('blood_share_', 'blood_ios_'), f])) } : code
         this.memory = code.memory
         code.__wasm_call_ctors?.()
     }
@@ -553,8 +556,8 @@ export class BloodView {
 
     /** The hand over what can be pressed, as on any page. */
     pointer(p) {
-        const over = this.nodes.findLast((n) => p.x >= n.x && p.x < n.x + n.w && p.y >= n.y && p.y < n.y + n.h)
-        const cursor = !over || over.flags & 8 ? '' : over.role === 8 ? 'text' : over.role === 7 || over.role === 9 || over.role >= 12 ? 'pointer' : ''
+        const over = this.nodes.findLast((n) => n.role !== 14 && p.x >= n.x && p.x < n.x + n.w && p.y >= n.y && p.y < n.y + n.h)
+        const cursor = !over || over.flags & 8 ? '' : over.role === 8 ? 'text' : over.role === 7 || over.role === 9 || over.role === 12 || over.role === 13 ? 'pointer' : ''
         if (cursor !== this.cursor) this.touch.style.cursor = this.cursor = cursor
     }
 
@@ -639,7 +642,7 @@ export class BloodView {
         const view = new DataView(this.memory.buffer), text = (p, n) => n ? this.decoder.decode(new Uint8Array(this.memory.buffer, bytes + p, n)) : ''
         const read = (i) => {
             const p = at + i * 64, u = (o) => view.getUint32(p + o, true), f = (o) => view.getFloat32(p + o, true)
-            return { id: view.getBigUint64(p, true), x: f(16), y: f(20), w: f(24), h: f(28), label: text(u(32), u(36)), value: text(u(40), u(44)), role: view.getUint8(p + 56), flags: view.getUint8(p + 57), keys: view.getUint16(p + 58, true), opens: view.getUint16(p + 58, true) & 3, turn: view.getUint16(p + 58, true) >> 8, way: u(60) }
+            return { id: view.getBigUint64(p, true), parent: view.getBigUint64(p + 8, true), x: f(16), y: f(20), w: f(24), h: f(28), label: text(u(32), u(36)), value: text(u(40), u(44)), role: view.getUint8(p + 56), flags: view.getUint8(p + 57), keys: view.getUint16(p + 58, true), opens: view.getUint16(p + 58, true) & 3, turn: view.getUint16(p + 58, true) >> 8, way: u(60) }
         }
         // After the tree come the inputs: the focused field's and its form's.
         if (count && view.getUint32(at + 60, true) === Editor) {
@@ -656,6 +659,8 @@ export class BloodView {
         const seen = new Set()
         let last = null
         for (const n of this.nodes) {
+            // What can be done with a thing is told after it, again for each thing that offers it: one button each.
+            if (n.role === 14 && seen.has(n.id)) continue
             seen.add(n.id)
             let e = this.shown.get(n.id)
             if (!e) {
@@ -674,12 +679,17 @@ export class BloodView {
             }
             if ((last ? last.nextSibling : this.tree.firstChild) !== e) this.tree.insertBefore(e, last ? last.nextSibling : this.tree.firstChild)
             last = e
+            // No screen reader has actions of an element: a button after it, which it describes, says of what.
+            const action = n.role === 14
+            e.id = `blood-${n.id}`
+            if (action) e.setAttribute('aria-describedby', `blood-${n.parent}`)
+            else e.removeAttribute('aria-describedby')
             const key = JSON.stringify([n.x, n.y, n.w, n.h, n.label, n.value, n.role, n.flags, n.opens])
             if (e.key === key) continue
             e.key = key
             e.style.transform = `translate(${n.x}px,${n.y}px)`
-            e.style.width = `${n.w}px`
-            e.style.height = `${n.h}px`
+            e.style.width = `${action ? 1 : n.w}px`
+            e.style.height = `${action ? 1 : n.h}px`
             const set = (name, v) => v === null || v === undefined ? e.removeAttribute(name) : e.setAttribute(name, v), adjusts = n.flags & 64, role = adjusts ? 'slider' : roles[n.role]
             set('role', role ?? null)
             // Only a slider's value has a place of its own, and a field holds what was typed. Any other comes after the name.
@@ -691,7 +701,7 @@ export class BloodView {
             set('aria-valuetext', adjusts && n.value ? n.value : null)
             set('aria-level', role === 'heading' ? '2' : null)
             set('aria-valuenow', adjusts ? parseFloat(n.value) || 0 : null)
-            set('aria-checked', n.role === 9 || n.role >= 12 ? String(!!(n.flags & 1)) : null)
+            set('aria-checked', n.role === 9 || n.role === 12 || n.role === 13 ? String(!!(n.flags & 1)) : null)
             set('aria-pressed', n.role === 7 && n.flags & 16 ? String(!!(n.flags & 4)) : null)
             set('aria-disabled', n.flags & 8 ? 'true' : null)
             set('aria-expanded', n.opens ? String(n.opens === 2) : null)

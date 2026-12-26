@@ -5,7 +5,7 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 
 | Plugin | What it does |
 |---|---|
-| `health` | Reads and saves 52 kinds of data, such as steps, heart rate, weight and what food holds. Sleep, workouts, daily totals, live updates |
+| `health` | Reads and saves 52 kinds of data, such as steps, heart rate, weight and what food holds. Keeps what your app has in step, such as meals. Sleep, workouts, daily totals, live updates, news while the app is closed |
 | `widgets` | Widgets and Live Activities, see [widgets.md](widgets.md) |
 | `notify` | [Notifications](#notifications) after a time, at a time, or again and again, with buttons. Badges |
 | `push` | Messages from your server, through Apple, Google and the browser |
@@ -15,6 +15,7 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `geofence` | Says when the phone enters or leaves a place, also while the app is closed |
 | `trip` | Where the phone goes while the app is away |
 | `photos` | [Choose pictures and videos](#sending-a-picture), crop, turn and resize them, take a still from a video, add one to the person's photos |
+| `compress` | [A smaller video](#a-smaller-video) to send: an MP4 of at most so many bytes |
 | `camera` | [The phone's camera app](#sending-a-picture), or a [live camera](#the-camera-and-other-pictures-that-move) you can animate, with QR and bar codes (on Android with `barcodes`) |
 | `library` | [The phone's photos](#the-photo-library): albums, the newest first, saving into them |
 | `screen` | How bright it is, which way it turns, keeping it out of screenshots, the system's bars |
@@ -22,7 +23,7 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `printing` | Prints a page or a file, and makes PDFs |
 | `maps`, `video` | A [map](platforms.md#maps) and a video player inside a screen |
 | `web` | Sign-in through the browser, and pages in [the system's browser](#a-page-in-the-systems-browser) |
-| `webview` | [Web pages inside the app](#a-browser-and-pages-in-a-screen): in a screen, or a browser of the app's own |
+| `webview` | [Web pages inside the app](#a-browser-and-pages-in-a-screen): in a screen, a browser of the app's own, and Blood that reads and drives them |
 | `http` | Requests and web sockets |
 | `report` | [Events, errors and crashes](#events-errors-and-crashes), kept until your app has sent them |
 | `posthog` | [PostHog](posthog.md): events, people, feature flags, errors and crashes |
@@ -37,7 +38,7 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `livephoto` | Pick a Live Photo and show it move |
 | `scanner` | Paper scanned into flat, straight pictures |
 | `ocr` | [The words in a picture](#reading-the-words-in-a-picture), with where each stands |
-| `barcodes` | QR and bar codes in the live camera on [Android](#the-camera-and-other-pictures-that-move), read by Google's ML Kit: add it beside `camera` |
+| `barcodes` | [QR and bar codes in a picture](#reading-the-codes-in-a-picture), and in the live camera on [Android](#the-camera-and-other-pictures-that-move): add it beside `camera` |
 | `player` | Music and podcasts that play on when the app is left, with lock screen controls |
 | `dictation` | Turns what someone says into words while they say it, with how loud it is |
 | `motion` | Tilt, the accelerometer, gyroscope, compass field, barometer and light sensor, steps |
@@ -809,6 +810,31 @@ is unpacked when the app is installed. An app without `ocr` carries none of it.
 
 In a test, `ocr.fake.read(["Milk 2 l", "Eggs"])` is a page with those lines.
 
+## Reading the codes in a picture
+
+`barcodes.read` reads the QR and bar codes in a picture that is a file: a photo, a screenshot of a QR code, a scanned
+ticket, or an `asset:` one. An iPhone or a Mac reads it with Vision, Android with the ML Kit reader that the `barcodes`
+package brings, and a browser with its own reader or with ZXing, fetched as for the camera. The picture is sent nowhere.
+
+```blood
+pub enum Msg { Read(str), Codes(barcodes.Event) }
+
+// in `heard`: barcodes.heard(mut r).map { e => .Codes(e) }
+// in `on`:
+.Read(path) => { let _ = barcodes.read(mut cmds, path) }
+.Codes(.Codes(found)) => for c in found { s.seen.push(c.text.clone()) }
+.Codes(.Failed(e)) => s.problem = e.words.clone()
+```
+
+`.Codes` brings every code in the picture as a `native.Barcode`, the same type the live camera gives, in no set order;
+the list is empty where there is none. A file that is not there fails with `missing`, one that is no picture with
+`failed`.
+
+The kinds, for the camera and for a picture, are `.Qr`, `.Ean13`, `.Ean8`, `.UpcE`, `.Code39`, `.Code128`, `.Pdf417`,
+`.Aztec` and `.DataMatrix`; other kinds are not read. A UPC-A, the 12 digits under most American bar codes, comes as
+`.Ean13` with a 0 in front, on iPhone, Android and the web. A browser with a reader of its own (Chrome on a Mac or on
+Android) reads the kinds that reader has; Safari, Firefox and the others read all of them with ZXing.
+
 ## Live Photos
 
 `livephoto.pick` lets the person choose one Live Photo and answers with its two files, the picture and the moment of
@@ -834,6 +860,50 @@ pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
 // In `view`, once there is one:
 // livephoto.photo(mut v, "moment", s.still, s.video, .Fill, .Fixed(240.0), 12.0)
 ```
+
+## A smaller video
+
+A phone's videos are too large to send: a minute is often over 100 MB. `compress.video` makes an MP4 of at most as many
+bytes as you say, with `vein add compress`:
+
+```blood
+pub enum Msg { Choose, Picked(photos.Event), Small(compress.Event), Stop }
+pub struct App { making: u64 = 0, done: f64 = 0.0, small: str = "", told: str = "" }
+
+pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Choose => { let _ = photos.pick(mut cmds, 1, .Videos) }
+        .Picked(e) => if e is .Picked(all) && all.len() > 0 {
+            s.making = compress.video(mut cmds, all[0].path.clone(), 16_000_000, 180.0)
+        }
+        .Small(e) => match e {
+            .Progress(value) => s.done = value
+            .Made(video) => { s.making = 0; s.small = video.path.clone() }
+            .TooLong => { s.making = 0; s.told = "Too long: trim it first." }
+            .Failed(why) => { s.making = 0; s.told = why.words.clone() }
+            .Here(_) => ()
+        }
+        .Stop => { compress.cancel(mut cmds, s.making); s.making = 0 }
+    }
+}
+```
+
+The last number is how many seconds of its start to keep; leave it out to keep all. The video is tried at 960 points on
+its longest side, then 640, then 480, each with as many bits as the bytes allow, so `Progress` may start over. `TooLong`
+says that even the smallest is larger than asked; `Failed` with `failed` that the file is no video that can be read. So
+an app says "trim it" to the one and "choose another" to the other.
+
+The new video stays upright, keeps its sound, and an HDR one is made an ordinary one, so that it is not grey where HDR
+cannot be shown. Nothing of where, when or on what it was filmed goes into it.
+
+On Android this is Google's Media3, which the app carries only with `compress`; its libraries ask for
+`ACCESS_NETWORK_STATE` and `WAKE_LOCK`, which the person is not asked about. A browser needs WebCodecs, reads only MP4
+and MOV, and keeps only AAC sound; `compress.here` says whether it can, and another file answers `Failed` with
+`unavailable`.
+
+In a test, `p.says(mut app, compress.fake.made(900_000))` says the video was made, this many bytes long;
+`compress.fake.progress(0.5)` how far it is; `compress.fake.too_long()` that it does not fit; and
+`compress.fake.failed()` that it is no video.
 
 ## Video
 
@@ -1039,6 +1109,8 @@ What differs from an iPhone:
 - `RestingEnergy` and `ExerciseMinutes` can be read, not saved. Exercise minutes are the length of the workouts.
 - `HeartRateVariability` is Android's measure (RMSSD), not Apple's (SDNN): do not compare the two.
 - `watch` looks for something newer every half minute while the app is on screen, and at once after your own `save`.
+- What Health Connect has no kind for, and what it works out itself, `sync` skips and names in `refused`, as it does
+  what the person said no to.
 - Android shows an app only what was written from 30 days before it was first allowed, unless you name
   `android.permission.health.READ_HEALTH_DATA_HISTORY` and the person agrees.
 
@@ -1047,7 +1119,67 @@ the 30 days above. `health.shared(mut cmds, [.Steps, .Weight])` answers with how
 means all of it. Say so where you show history, so that nobody takes a short chart for everything they have.
 
 In a test, answer with the plugin's own events, such as `p.fake("health.here", health.Event.Here(.Yes))` and
-`p.fake("health.today", health.Event.Today { kind: .Steps, value: 8000.0 })`.
+`p.fake("health.today", health.Event.Today { kind: .Steps, value: 8000.0 })`. The `health.fake` package writes those that
+take more: `health.fake.daily(.Steps, [4000.0, 8000.0])`, `health.fake.synced(3, 0)` and
+`health.fake.news([.Weight])`.
+
+### Keeping what your app has in Health
+
+Your app has meals, weigh-ins and glasses of water, and the person edits and deletes them. `health.sync` makes Health
+match: say between which two times you know everything, and hand over what you have there.
+
+```blood
+let entries: Vec<health.Record> = [health.Record { id: meal.id.clone(), at: meal.at, name: meal.name.clone(), values: [
+    health.Amount { kind: .Calories, value: meal.kcal },
+    health.Amount { kind: .Protein, value: meal.protein },
+] }]
+let _ = health.sync(mut cmds, from, until, [.Calories, .Protein, .Weight], entries)
+```
+
+What is new is written, what changed is replaced, what is not among them is removed, and what is right is left alone, so
+call it after each change and at every start. `id` is your app's own and stays with the entry through every change. Times
+are in seconds, and nothing in the future. The answer is `Synced`: how many entries were written and removed, and which
+kinds the person does not let you write.
+
+- A record's values of food (energy, protein, caffeine and the others a meal holds) become one food entry with its name.
+  Every other value, such as weight or water, is an entry of its own.
+- Only the kinds you name and those in your records are looked at. Name the kinds that may have nothing left:
+  `health.sync(mut cmds, from, until, [.Weight])` removes your weigh-ins of that stretch. Any kind of food names all of
+  your food.
+- Only what your app wrote is touched, including what `save` wrote. Other apps' data is never changed or removed.
+- A kind the person refused is skipped. What was written of it before stays until it may be written again.
+  `health.writable` says which kinds you may write now; an iPhone tells this for writing, though never for reading.
+
+Each entry carries the system's own identifier for keeping one copy (`HKMetadataKeySyncIdentifier`, or Health Connect's
+client record id). On Android, writing food takes `android.permission.health.WRITE_NUTRITION`, which covers every kind
+of food at once.
+
+### News while the app is closed
+
+`health.wake_on(mut cmds, [.Weight, .Steps])` has `update` hear `.News { kinds, job }` when another app or a device has
+written or removed something of those kinds, also while your app is closed. Ask at every start; an empty list ends it.
+The app runs with nothing on screen, [as for a message from a server](#messages-from-a-server): read what you need, then
+call `native.done(mut cmds, job)`. What you did not finish with in time is told again.
+
+```blood
+.Health(.News { job, .. }) => { s.job = job; let _ = health.daily(mut cmds, .Weight, 7) }
+.Health(.Daily { days, .. }) => { s.weights = days; if s.job > 0 { native.done(mut cmds, s.job); s.job = 0 } }
+```
+
+An iPhone needs the right to be woken, named in `app.json`:
+
+```json
+"entitlements": { "com.apple.developer.healthkit.background-delivery": true }
+```
+
+Health decides when: at once for some kinds, at most once an hour for others such as steps, and not while the phone is
+locked. On Android, name the permission to read in the background beside the ones for what you read. Health Connect tells
+no one of a change, so the app is woken to look every quarter of an hour at the soonest, and looks when it comes to the
+screen. Name `android.permission.RECEIVE_BOOT_COMPLETED` too if that should go on after a restart of the phone.
+
+```json
+"android": { "permissions": ["android.permission.health.READ_WEIGHT", "android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND", "android.permission.RECEIVE_BOOT_COMPLETED"] }
+```
 
 ## Quick actions and Siri
 
@@ -1240,15 +1372,66 @@ into your own folder. What is shared comes from another app, so treat it as some
   and Windows. Safari and Firefox have no such thing. Sharing opens the app, and `Got` comes as it opens. It works in a
   built app, not under `vein dev`, which has no service worker.
 
-The Gallery has the row but no `"receives"` in its app.json, so that trying it takes no identifier from your team: add
-`"receives": ["text", "link", "image"]` to `gallery/app.json` to turn it on.
-
 In a test, share with `p.says(mut app, receive.Event.Got(receive.Shared { link: "https://blood-lang.org" }))`.
 
-Seen on an iOS 27.2 simulator: a link from Safari's share sheet, and a photo from Photos with the Gallery closed. On an
-Android 15 emulator, where `adb` sent `ACTION_SEND`: a link through the share sheet, and words and a picture straight to
-the Gallery. In Chromium 161 only the service worker was tried, handed what a share posts; no installed web app has been
-chosen in a system's share sheet. A real iPhone and the Mac were not tried.
+Seen with the Gallery, which has a share screen: on an iOS 27.2 simulator a link from Safari's share sheet and a photo
+from Photos, and on an Android 15 emulator a link and a picture that `adb` sent through the system's picker, each shown,
+saved and then in the app. In headless Chromium the built app's service worker was handed what a share posts, and the
+screen saved it. No installed web app has been chosen in a system's share sheet. A real iPhone, a real Android phone and
+the Mac were not tried.
+
+### The share screen
+
+With a folder `share/`, what opens in the share sheet is a screen written in Blood, in the app's look: a card that shows
+what is being saved, says so and closes. It is a small app of its own, as a widget is, in the package `<app>.share`. The
+app.json still says what it `receives`.
+
+```blood
+// share/package.blood: what it uses, which is as little as it can
+Package {
+    name: "notes.share"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "vein", allow_ffi: true }
+        Dep { name: "native", allow_ffi: true }
+        Dep { name: "receive", allow_ffi: true }
+    ]
+}
+```
+
+`share/share.blood` is written like app.blood, with `pub struct App`, `pub enum Msg`, `ui.App` and `App.heard`. It
+hears `Got` as it opens. Two calls are its own:
+
+- `receive.keep(cmds, shared)` leaves this for the app, which hears it as `Got` when it is next opened or in front.
+  Put what the screen worked out, such as the id your server gave, in `data`.
+- `receive.finish(cmds)` closes the screen, back to the app that shared.
+
+The app hears only what was kept. [gallery/share/share.blood](../gallery/share/share.blood) is a whole one.
+
+**What it can use.** The app's name, icon and app.json, and none of the app's Blood: what both need, such as the theme,
+goes in a package that both depend on. The plugins it names must be ones the app has, and ones that can live in a share
+screen: `receive`, `http`, `secure`, `files`, `haptics` and `clipboard`, and any other whose plugin.json says
+`share_screen`. `vein check` and `vein build` name the one that cannot.
+
+`secure` reads what the app kept there: the person who is signed in to the app is signed in here. `files` is the
+screen's own folder, and the app does not see it, so hand files on with `keep`.
+
+**Trying it.** `vein dev --share https://blood-lang.org` runs the screen in the app's place with that shared to it, and
+`vein do` sees it as it sees the app. There `keep` and `finish` only say in the logs what they would do. In a test it is
+an app like any other: `testing` starts it, and `p.says` shares to it.
+
+**What it is on each.**
+
+- **iPhone and iPad.** A program of its own inside the app, with the same engine and drawing. iOS gives it about
+  120 MB, and the Gallery's card took about 30 MB on a simulator. The first frame came about 50 ms after the card's
+  window, 300 ms the first time after an install; what comes before is the system starting the program. It reads the
+  app's fonts and pictures, and needs the same identifier and app group as the small page.
+- **Mac.** The same program, in what `vein dev mac` builds and signs. The app that `vein build mac` makes has none, as
+  it has no widgets: both need a profile from your team, which that build does without.
+- **Android.** A card over the app that shared, in a process of its own. It is the same program as the app, so the APK
+  hardly grows.
+- **The web.** The installed app's share target opens the page as this screen. A browser lets a page close only a window
+  that a script opened, so where it will not, `finish` goes on to the app.
 
 ## Proving the app to your server
 
@@ -1438,9 +1621,29 @@ Times are in seconds, moments in seconds since 1970. A moment thousands of years
 `.Month { day, hour, minute }`. They go on until `notify.cancel`, also after the phone restarts and the app is updated,
 and at the same time of day when the clocks change. A time that summer time skips comes an hour later that once.
 **A month without that day brings the note on the 1st of the next**, so one for the 31st comes on 1 March for February:
-keep to days 1 to 28 to have it every month on its day. An iPhone holds 64 notes to come, the soonest first. Android may
-bring one some minutes late where the person has not allowed exact times, and more than that while the phone sleeps.
-A browser brings them only while the app is open in a tab, and shows what came due when it opens next.
+keep to days 1 to 28 to have it every month on its day. An iPhone holds 64 notes to come, the soonest first. A browser
+brings them only while the app is open in a tab, and shows what came due when it opens next.
+
+### On time on Android
+
+**Android may bring a note late**, by minutes and by more while the phone sleeps, unless the app may use exact alarms.
+`vein` asks for no such permission by itself. An app that needs its notes on time names one of two in `app.json`:
+
+- `"android": { "permissions": ["USE_EXACT_ALARM"] }` is given when the app is installed. Google Play takes it only
+  from apps whose main thing is an alarm, a timer or a calendar, and reviews that.
+- `"android": { "permissions": ["SCHEDULE_EXACT_ALARM"] }` is for every other app with a moment to keep. The person
+  gives it, on a page of Android's settings, and it is off for a new install since Android 14.
+
+With the second, `notify.exact` says whether notes come on time and `notify.ask_exact` opens that page. Both answer
+`Exact`: `.Allowed`, `.SettingsOnly` while the person has not allowed it, or `.Partly` where the app names neither. Notes
+that wait become exact as soon as it is allowed. An iPhone and a browser answer `.Allowed`.
+
+```blood
+// in `update`
+.Planned => { let _ = notify.exact(mut cmds) }
+.AllowOnTime => { let _ = notify.ask_exact(mut cmds) }
+.Notify(e) => if e is .Exact(may) { s.may_be_late = may is .SettingsOnly }
+```
 
 `Tapped` says which note and which button (`""` for the note itself), and its `data`. `Arrived` says that one came while
 the app was open, with its title, words and `data`; it is shown anyway.
@@ -1735,6 +1938,125 @@ own address can be searched.
 nothing. A phone can end a page's process to have its memory back; the page is then loaded again, without its history, and
 if it ends again at once the screen hears `Broke`.
 
+**Blood against the page.** `webview.perform` reads and drives a page that is on screen, and `webview.read` one that nobody
+sees: no JavaScript in your app. Each takes a list of steps and answers once, with a list for each step. A recipe app
+that reads what the open page publishes about its recipe, or else its text, and marks an ingredient in it:
+
+```blood
+/// What the app asks. A function of its own, so that a test asks the same.
+fn recipe() -> Vec<webview.Step> { [.Find { css: "script[type='application/ld+json']" }, .Text] }
+
+// in `update`
+.Read => s.reading = webview.perform(mut cmds, s.browser.name(), recipe())
+.Shared(link) => s.reading = webview.read(mut cmds, link, recipe())     // loaded, asked and let go
+.Show(line) => { let _ = webview.perform(mut cmds, s.browser.name(), [.Unmark, .Mark { words: line }, .Scroll { words: line }]) }
+.Webview(.Found(page)) => {
+    let published = page.words(0)                   // the JSON, "" for a page that publishes none
+    let text = page.words(1)                        // what a person reads, without menus and footers
+    s.recipe = parsed(published, text)
+}
+.Webview(.Failed(why)) => s.problem = why.words.clone()
+
+// and in `native`, so that the answers arrive
+webview.heard(mut r).map { move e => .Webview(e) }
+```
+
+The number `perform` and `read` give back is in `r.id` when the answer arrives, for an app with several under way. A page is
+named by the key of its `webview.page`, or `browser.name()`.
+
+| Step | Does | Answers |
+| --- | --- | --- |
+| `.Find { css, words }` | looks, now | every element meant, seen or not |
+| `.Wait { css, words }` | waits until there is one | every element meant |
+| `.Text` | reads the main text | one element with it |
+| `.Click { css, words }` | taps the first that can be seen | that one |
+| `.Type { css, words, text }` | puts `text` in a field | the field |
+| `.Choose { css, words, option }` | chooses in a list, by value or words | the list |
+| `.Scroll { css, words }` | brings one to the middle | that one |
+| `.Mark { css, words }` | paints the words, until `.Unmark` | what was painted |
+| `.Run { script }` | runs your JavaScript, which may `await` | one element, its `words` what it returned |
+
+`css` is a CSS selector. `words` picks, of what `css` finds (of everything when it is ""), the innermost elements that
+hold the most of these words, at least six in ten, the shortest first: a whole line need not be written as the page has
+it, and a button can be named by what it says, a field by its label or placeholder. A step that acts **waits** until what
+it is for is there and can be seen; after `seconds` (10, or 20 for `read`) it answers with nothing and the next step
+runs. `.Find` and `.Text` do not wait: a page's markup is all they are sure of, so `.Wait` first for what a script adds
+later. After a tap that loads another page, `.Wait` for something only the new one has.
+
+An element has its `words` (as a person reads them; of a script, all of it), the `value` of a field, its `attributes`
+(`e.attribute("href")`, a whole address), where it stands (`x`, `y`, `width`, `height`) and whether it can be `seen`. An answer
+holds 200 elements and about half a million letters for a step, and `cut` says that something was left out. A password's
+value is never read.
+
+`Failed` says why: `"missing"` for no such page, or one that did not load in time, `"denied"` where `Rules` refuse it,
+`"unavailable"` for another site's page on the web or no network for `read`, `"failed"` otherwise (a selector that is
+not one, say).
+
+**Your own JavaScript.** `.Run { script }` is for what the steps cannot do, or what you already have in JavaScript, such
+as a reader your browser extension runs too. Where a step does the job, use the step: it is typed, and it needs no code in
+the page's language. `script` is the body of an `async` function, so it may `await`. Its element's `words` are the text it
+returns, or anything else as JSON, cut at 200,000 letters like a page's words (`cut`). One that throws, or has not
+answered when the call's time is up, fails the call; so give it time of its own after the steps before it. A page that is
+left while it waits starts it again on the new one.
+
+It also waits for what no `.Wait` can say, such as this: a page's recipe, or what is there 2 seconds after all of it came,
+or after 30 seconds, whichever is first:
+
+```js
+let whole                                       // when all of the page was in
+for (;;) {
+    const data = [...document.querySelectorAll('script[type="application/ld+json"]')].find((s) => s.textContent.includes('Recipe'))
+    if (data) return data.textContent
+    if (document.readyState === 'complete') whole ??= performance.now()
+    if (performance.now() - whole >= 2000 || performance.now() >= 30000) return ''     // counted from when the page began
+    await new Promise((done) => setTimeout(done, 200))
+}
+```
+
+```blood
+// The script is a constant of the app's, and the call's time is longer than its own.
+.Shared(link) => s.reading = webview.read(mut cmds, link, [.Run { script: WHEN_THERE }], seconds: 40.0)
+```
+
+It runs where the steps do: on an iPhone, iPad and Mac in a world of your app's own, which shares the page's elements but
+none of its variables; on Android and the web beside the page's own scripts. Never make `script` out of what a page or a
+person wrote. A script that never gives way, in a loop with no `await`, fails the call on a phone, and the page it ran in
+may answer nothing after it; on Android, whose web views share what runs their pages, the app's others may not either.
+On the web nothing can stop it. Android has no words for one written wrong, and says only that there was no answer.
+
+**A page not shown.** `webview.read(cmds, url, steps, rules)` loads an address, or HTML that starts with "<", does the
+steps and lets it go. `rules` hold as on screen: a link they refuse is not followed, and nothing is run in a page they
+refuse. It opens no other app, asks for no camera or place, plays nothing and shows no dialog. Unless `rules.private`,
+it has the cookies your pages on screen have. The app must be on screen itself.
+
+**A page is a stranger, and can fake all of it.** It decides what its elements say, which of them look seen, and its
+title. It can show one thing and hold another, and change between two questions. On Android and the web it can also
+change what the functions that read it answer, since they run beside its scripts. So check an answer as you would what
+someone typed; never act on it with money or a secret without the person. It cannot call your app by this road: it only
+answers what you asked.
+
+**What differs.** A page's content security policy stops no step, and none of a `.Run` script's own code. On Android
+and the web a script that calls `eval` fails where the policy refuses it. A web app whose own policy refuses
+`'unsafe-eval'` hears "unavailable". On the web, a `.Run` script on a page of your app's own address is made on the
+app's side: `[] instanceof Array` is false there, so ask `Array.isArray`, and a name the page lacks is the app's. iOS
+17.0 and 17.1 paint no mark. Android's page dialogs, such as an `alert` a tap brings up, wait for the person on a page
+that is on screen.
+
+**In a test**, `webview.fake` is a page you write down, which answers your steps with no browser:
+
+```blood
+// in package.blood: Dep { name: "webview.fake", allow_ffi: true }
+let soup = webview.fake.page("https://example.com/soup", "Soup", [
+    webview.fake.element("script[type='application/ld+json']", "{\"name\": \"Soup\"}"),
+    webview.fake.element("li.ingredient", "2 cups flour"),
+])
+p.fake("webview.perform", soup.found(recipe()))
+press(mut p, mut app, "Read")
+assert p.asked("webview.perform", "ld+json") == 1
+```
+
+`p.fake("webview.perform", webview.Event.Failed(…))` plays a refusal.
+
 **On the web** a browser lets an app neither read nor follow another site's page, and many sites refuse to be framed, so
 `webview.Browser` opens those in a new tab. Pages of the app's own address are shown in it, with history, titles and the
 rules.
@@ -1996,8 +2318,9 @@ v.stack("me", ui.Box { w: .Fixed(160.0), h: .Fixed(160.0), style: round }) { mut
 }
 ```
 
-With `codes: true` in `camera.Live` it reads QR and bar codes, of the kinds `camera.Spec` lists. What one says arrives
-as `.Code`, once until another is seen. iPhone and Mac read them themselves.
+With `codes: true` in `camera.Live` it reads QR and bar codes. One arrives as `.Code(c)`, once until another is seen:
+`c.text` is what it says and `c.kind` which [kind](#reading-the-codes-in-a-picture) it is. iPhone and Mac read them
+themselves.
 
 > **On Android `barcodes` is Google's ML Kit, and its terms bind you, the app's owner** ([ML Kit
 > terms](https://developers.google.com/ml-kit/terms)). The camera's frames are read on the phone: neither they nor what
@@ -2028,8 +2351,9 @@ picture. `gallery/lens.blood` throws one around.
 
 In a browser that reads no codes by itself (Safari, Firefox, Chrome on Windows and Linux), `codes` makes the app fetch a
 reader from its own server the first time, about 400 KB compressed (ZXing, `web/zxing/LICENSE.txt`), and keep it for
-when there is no network, until your next build, which fetches it again. It says the same kinds of code as the iPhone,
-each once.
+when there is no network, until your next build, which fetches it again. It reads all the
+[kinds](#reading-the-codes-in-a-picture), each code once; a browser with a reader of its own reads those that reader
+has.
 
 Your own plugin can make such a picture, from a video decoder or a filter, say:
 

@@ -2,7 +2,84 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
-## Unreleased
+## 0.4.0
+
+A screen of your own in the share sheet, Health kept in step, web pages driven from Blood, maps larger than the screen,
+smaller videos, and actions by name for screen readers. Vein is on Blood 0.0.23, which `./vein` fetches by itself; the
+middle number goes up because of what it asks to change in your app.
+
+### To change in your app
+
+- `.blood` is read by nothing now. Blood keeps its results in your user cache (at most 10 GB, `BLOOD_CACHE_MAX_GB`)
+  and refuses `BLOOD_CACHE_DIR` inside the project. `vein doctor --fix` removes the old folder.
+- A package of your own names every package it calls with a dot, such as `v.text` or `cmds.after`: in `deps`, or in
+  `test_deps` when only its tests do. The compiler says "no method" where one is missing.
+- A plugin or component that others add from git cannot list `ui`, `vein` or `native` in `deps` (`vein add` refuses
+  it): call their methods by full name, `ui.View.row(mut v, …)` for `v.row(…)`.
+- A generic function of your own that calls `vein.alert`, `prompt`, a picker, `wheel`, `markdown`, `markdown_editor`
+  or `styled_editor` bounds its message: `<Msg: std.Clone + std.Storable>`.
+- While a field has the keyboard, a key it types, moves or deletes with no longer also runs a `View.key` shortcut.
+  Up, Down and a delete in an empty field still do.
+- `ui.copied(msg)` is gone: write `msg.clone()`.
+- `v.spoken_action(words, msg, 8.0)` is `v.spoken_action(words, msg)`. A box of your own that only held one is best
+  removed, so that the action is of the part around it. A test that pressed "Delete Milk" says
+  `p.act(mut app, "Milk", "Delete")`.
+- A code from the camera is a `native.Barcode { text, kind }`: `.Code(words)` becomes `.Code(c)`, and the words are
+  `c.text`.
+- A `match` over `webview.Event` or `notify.Event` without `_` has new cases: `.Found` and
+  `.Failed`, and `.Exact`.
+
+### New and fixed
+
+- `health` keeps what your app has in step with Apple Health and Health Connect: `health.sync(cmds, from, until, kinds,
+  records)` writes what is new, replaces what changed, removes what is gone and leaves other apps' data alone. A meal is
+  one food entry with all it holds.
+- `health.wake_on(cmds, kinds)` wakes your app, also while it is closed, when other apps or devices write those kinds.
+- `health.writable(cmds, kinds)` says which kinds you may write now, and `save` takes the time of the value
+  as its last argument.
+- On an iPhone, asking to write `ExerciseMinutes` no longer stops the app.
+- `health.fake` answers for Health in a test.
+- Named actions for a screen reader. `v.spoken_action(words, msg)` is an action of the box it is declared in, not a
+  hidden button a point large: VoiceOver offers it in the rotor, TalkBack in its menu, and on the web it is a button
+  described by the thing. Swipe rows, list rows, cells, held menus, trees, boards and toasts bring their own.
+- A control can open the app: beside `v.control`, say where with `v.opens`, the word a widget's link has. In Control
+  Center, on the Lock Screen and the Action button of an iPhone (from iOS 18.2), and in Android's Quick Settings.
+- `vein add compress`: a smaller video to send. `compress.video(c, path, max_bytes, max_seconds)` makes an MP4 of at
+  most so many bytes, upright, with its sound, with `Progress`, `cancel`, and `TooLong` apart from a file that is no
+  video. On iPhone, Mac, Android and the web.
+- `vein test` checks the files before it tests them, so a mistake is said in seconds. It could take many minutes,
+  with nothing shown, when many tests reached the code.
+- `vein test` takes several `-k`, and runs the tests with any of the names. Only the first counted. Any other option
+  given twice is refused.
+- A chosen `chip` has a pale ground and a line of the tint. In dark it was one grey beside another, and hard to tell
+  from the rest. `chip_chosen` in a theme's colors gives the ground another color.
+- `ui.Style` has `scale` and `rotation`, which turn or size a box with all in it, and a scroll can end with a spring
+  (`ui.Overscroll.Stretch`).
+- On Android a long path or link wraps after its punctuation.
+- Two fonts that differed only in tracking, leading or a few other things could share a kept drawing.
+- `notify.exact` says whether a note comes at its moment, and `notify.ask_exact` opens Android's page where the person
+  allows exact alarms, for an app that names `SCHEDULE_EXACT_ALARM` in `app.json`. Notes that wait become exact once
+  they do. `notify.Event` has a new answer, `Exact`.
+- `View.sprites` shows thousands of small pictures from one sheet in a world larger than the screen: a game's map, a
+  board. They are not laid out; a frame paints those in view in one go, and walkers move without `draw` running.
+  `View.zoom_by_fingers` takes `least`, `wide` and `high` for a world like that. A walker's way may bend
+  (`Walk.bend`, `Walk.bends`, `World.bends`). See docs/design/sprites.md.
+- A folder `share/` in an app is a screen of its own in the system's share sheet, written in Blood: it shows what was
+  shared, `receive.keep` leaves it for the app and `receive.finish` closes it. `vein dev --share TEXT` runs it. Without
+  the folder an app is as before. See docs/device.md.
+- `webview`: Blood reads and drives a web page. `webview.perform(cmds, page, steps)` finds elements by selector or words,
+  reads the main text, taps, types, chooses, scrolls, marks and waits, several in one trip, answered with `.Found`.
+  `webview.read` does the same with a page nobody sees, a `.Run` step runs JavaScript of your own among the others and
+  waits for its promise, and `webview.fake` is a page a test writes down.
+- `barcodes.read` reads the QR and bar codes in a picture that is a file: a photo, a screenshot, a scanned ticket. It
+  answers with a list, empty where there is none, on iPhone, Android and the web.
+- A code now says what kind it is: the camera and `barcodes.read` give a `native.Barcode { text, kind }`. In your app:
+  `.Code(words)` becomes `.Code(c)`, and the words are `c.text`.
+- `v.bar_between(from, to, height, ink)` in `widget` draws a bar that fills by itself from one moment to another, in a
+  widget and in a Live Activity. Android moves it only when it draws again.
+- `widgets.Activity.later` is what an activity shows from a moment on, with the app closed too, such as "Time is up".
+- An activity over iOS's 4 KB is refused with its size instead of not appearing.
+- `p.activity(name)` in a test reads what a Live Activity shows at that moment.
 
 ## 0.3.1
 

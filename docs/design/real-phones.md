@@ -21,10 +21,17 @@ for another evening. What simulators, emulators and browsers showed is in
 
 3. **Phone**, **Battery** and **Network** → filled, the battery with a percentage. Turn Wi-Fi off and on → **Network**
    follows.
-4. **Allow Health**, **Add 500 steps** → **Steps today** goes up. Android needs Health Connect.
+4. **Allow Health**, turn on **Let the Gallery write**, **Add 500 steps** → **Steps today** goes up. Android needs
+   Health Connect. **Keep a test meal** → Health shows "Gallery test meal" with 420 kcal and protein; **Make the meal
+   bigger** → still one meal; **Remove the test meal** → gone. Turn on **Wake me for new steps and weights**, go to the
+   Home Screen, add a weight in Health, come back → a **News** row says so. Only a real phone shows when Health wakes an
+   app that is not running, and that a locked iPhone reads nothing until it is unlocked. Delete the 500
+   steps in Health afterwards.
 5. Add the Water widget to the Home Screen, swipe the app away, press the widget's button → it counts, and **Glasses of
    water** shows the number when the app is opened. **Start a Live Activity** → a clock on the lock screen; Android shows
-   a notification (no Live Update has been seen on Android 16). **End it** takes it away.
+   a notification (no Live Update has been seen on Android 16). Swipe the app away and lock the phone at once: on the
+   iPhone the red bar fills by itself, and after the minute "Warming up" is "Warmed up". On Android the words change
+   within some minutes. Neither has been seen yet. **End it** takes it away.
 6. iPhone: hold down in Control Center › **Add a Control** › the Gallery's Water; on Android add the tile in Quick
    Settings. Press it with the app swiped away → it counts. The iPhone's controls have only been built.
 7. **Where am I?** and **Where was I last?** → where you are. **Find the Tower of London** → about 51.508,
@@ -68,7 +75,7 @@ for another evening. What simulators, emulators and browsers showed is in
 ## The Lists tab
 
 29. **Live camera**: allow, switch to the front, light, zoom, **Record a video**, stop → a live picture the right way up,
-    and "The video is made". **Camera**: hold it to a QR code and a bar code → what they say; **Take photo**.
+    and "The video is made". **Camera**: hold it to a QR code, a bar code and a UPC-E (the short code of a drink can) → what they say, the UPC-E as 8 digits; **Take photo**.
 30. **Photo library**: **Show my pictures**, allow some, then all → only those, then every one. Tap the video you just
     took, **Mark as a favorite**, **Keep a copy in an album**, **Delete it** → the phone asks before it deletes, and
     Photos agrees with what the app says. Android 10 has no favorites.
@@ -288,5 +295,8 @@ given. Swipe right to go on.
      "New Task"; Escape → it is on "Show sheet" again, and the keys still work.
 102. Android, an app with a note due in ten minutes and exact alarms not allowed: allow them through `notify.ask_exact`,
      close the app and turn the screen off → the note that was already waiting comes on its minute, not later.
+103. Device › Media: **Read the sample's code** → what it says and "QR" or its kind. Choose a photo of a packet, a ticket
+     or a screenshot of a QR code, then **Read the photo's codes** → every code in it with its kind; a photo without one
+     says "No code". Once with the photo taken sideways.
 
 Write down what each step really did, with the phone and its system version, and fix what differs from the docs.

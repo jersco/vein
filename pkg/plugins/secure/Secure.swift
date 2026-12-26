@@ -96,7 +96,7 @@ final class SecurePlugin: Plugin, SecureCalls {
     }
     private func locked(_ key: String) -> NSMutableDictionary {
         let found = NSMutableDictionary(dictionary: item(key))
-        found[kSecAttrService] = (Bundle.main.bundleIdentifier ?? "blood") + ".locked"
+        found[kSecAttrService] = BloodFiles.appBundle + ".locked"
         return found
     }
     /// Whether a locked value is under `key`, found without asking anybody.
@@ -130,7 +130,7 @@ final class SecurePlugin: Plugin, SecureCalls {
     }()
     #endif
     private func item(_ key: String) -> CFDictionary {
-        [kSecClass: kSecClassGenericPassword, kSecAttrService: Bundle.main.bundleIdentifier ?? "blood", kSecAttrAccount: scope + key] as CFDictionary
+        [kSecClass: kSecClassGenericPassword, kSecAttrService: BloodFiles.appBundle, kSecAttrAccount: scope + key] as CFDictionary
     }
     private func check(_ status: OSStatus) throws {
         if status != errSecSuccess { throw Failure(.failed, SecCopyErrorMessageString(status, nil) as String? ?? "Keychain error \(status)") }
@@ -147,7 +147,7 @@ private enum OlderKeychain {
     private typealias Free = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> OSStatus
     private typealias Delete = @convention(c) (CFTypeRef) -> OSStatus
 
-    private static let service = Bundle.main.bundleIdentifier ?? "blood"
+    private static let service = BloodFiles.appBundle
     private static func call<F>(_ name: String, _ type: F.Type) throws -> F {
         guard let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), name) else { throw Failure(.unavailable, "This Mac cannot keep secrets for this app.") }
         return unsafeBitCast(f, to: type)

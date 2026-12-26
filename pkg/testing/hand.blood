@@ -449,7 +449,40 @@ pub fn Phone.activate<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.
     true
 }
 
-priv fn leaving(way: u8) -> testing.By { testing.By { kind: .Some(.Button), way, spoken: true } }
+/// Does what a screen reader offers on `on` by this name, as VoiceOver's rotor and TalkBack's menu do: an action of a
+/// swipe row, a list's row, a held menu or `View.spoken_action`. False when `on` is not on the screen or offers none
+/// by that name.
+///
+/// ```blood
+/// assert p.act(mut app, "Milk", "Delete")
+/// ```
+pub fn Phone.act<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T, name: str) -> bool {
+    let by = T.by(on)
+    by.spoken = true
+    let .Some(f) = p.locate(mut app, "act", by) else { return false }
+    // As a phone is told: see `ui.ios.visible`.
+    let told: Vec<ui.engine.A11yNode> = []
+    ui.ios.visible(p.w, mut told)
+    let offered: Vec<str> = []
+    let all = p.find_all(testing.By { spoken: true })
+    for n in told {
+        if n.parent != f.id.bits || n.role != ui.engine.Role.Action.raw() { continue }
+        for x in all {
+            if x.id.bits != n.id { continue }
+            if x.words == name {
+                p.step("$name of \"${f.words}\"", f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
+                p.record("activate", [x.words.clone(), p.after(x)])
+                p.send(mut app, ui.engine.EV_A11Y_ACTION, ui.engine.A11Y_ACT_PRESS, half(x.id.bits), half(x.id.bits >> 32u64))
+                return true
+            }
+            offered.push(x.words.clone())
+        }
+    }
+    p.note("act: \"${f.words}\" offers ${if offered.len() == 0 { "no actions" } else { std.text.join(offered, ", ") }}, not \"$name\"")
+    false
+}
+
+priv fn leaving(way: u8) -> testing.By { testing.By { way, spoken: true } }
 
 /// Goes back, as Android's gesture and the swipe from the left edge do: closes what lies on top, or leaves the screen.
 pub fn Phone.back<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) -> bool {

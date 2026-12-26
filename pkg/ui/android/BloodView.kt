@@ -67,6 +67,8 @@ private const val Enter = 13
 internal class At(val x: Float, val y: Float)
 /** What a screen reader hears about one place on screen. */
 internal class Node(val id: Long, val within: Long, val x: Float, val y: Float, val w: Float, val h: Float, val label: String, val value: String, val role: Int, val flags: Int, val opens: Int, val way: Int, val password: Boolean, val turn: Int) {
+    /** What can be done with it by name (`View.spoken_action`): nodes of their own, which TalkBack offers in its menu. */
+    val offers = ArrayList<Node>()
     fun has(p: At) = p.x >= x && p.x < x + w && p.y >= y && p.y < y + h
     /** How far a control reaches past what is seen, each way across and down: Android asks 48 points of one, and most
      *  are drawn 44. Not what is a point large, which only a swipe finds, nor what an edge has cut short. */
@@ -167,7 +169,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         handle = Headless.app()
         val unseen = handle != 0L
         if (!unseen) {
-            val code = Host.fetch(path)
+            val code = Host.fetch(path, activity is BloodShareActivity)
             if (code == 0L) { fail("The app did not load: ${Host.trouble()}"); return }
             Start.mark("code")
             Host.use(code)
@@ -615,7 +617,10 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     // MARK: The way back
 
     /** What Android's back gesture means here (`View.way_out`): what closes something on top, or a page's way back. Null leaves the app. */
-    fun way(): Node? = nodes.lastOrNull { it.role == 7 && it.way == 1 } ?: nodes.lastOrNull { it.role == 7 && it.way == 2 && it.flags and 8 == 0 }
+    fun way(): Node? {
+        val all = nodes.flatMap { listOf(it) + it.offers }.filter { it.role == 7 || it.role == 14 }
+        return all.lastOrNull { it.way == 1 } ?: all.lastOrNull { it.way == 2 && it.flags and 8 == 0 }
+    }
     var wayChanged: () -> Unit = {}
     /** Whether the way back is a step of the app's own now (`View.on_back`), before anything is closed or left. */
     fun takesBack() = asked and (HasBack or HasList) != 0
@@ -772,7 +777,13 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         nodes.rewind(); text.rewind()
         if (nodes == lastNodes && text == lastText) return
         lastNodes = copy(nodes); lastText = copy(text)
-        this.nodes = List(count) { read(it) }
+        val told = ArrayList<Node>(count)
+        for (i in 0 until count) {
+            val n = read(i)
+            // An action follows what offers it.
+            if (n.role == 14 /* UI_A11Y_ROLE_ACTION */) told.lastOrNull()?.takeIf { it.id == n.within }?.offers?.add(n) else told.add(n)
+        }
+        this.nodes = told
         reader.changed()
         later.removeCallbacks(tellWay)
         later.post(tellWay)

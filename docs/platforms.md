@@ -157,7 +157,8 @@ sheets, menus and alerts.
 
 - With a Developer ID certificate on your Mac, the app is signed with it. Add `--notarize PROFILE` so that other Macs
   open it without a warning. Without a certificate it is signed for your Mac only.
-- Widgets are left out: sharing data with them needs a profile from Apple. Add it in Xcode if you sell on the App Store.
+- Widgets and what the app has in the share sheet are left out: sharing data with them needs a profile from Apple. Add
+  them in Xcode if you sell on the App Store.
 - Files, the database and saved state are in `~/Library/Application Support/<bundle identifier>`, not in your Documents.
 - Secrets go to the login keychain. A build from `vein dev` keeps them in a plain file and says so in its log,
   because the keychain would ask for your password after every build.
@@ -208,6 +209,7 @@ The first web build looks for a WebAssembly linker (`wasm-ld`, Zig or Rust's). W
 | Plugin | Mac | Web |
 |---|---|---|
 | `http`, `files`, `sqlite`, `clipboard`, `share`, `photos`, `sound`, `recorder`, `dictation`, `video`, `web`, `maps`, `location` | Yes | Yes. A page embeds only if its site allows it |
+| `compress` | Yes | MP4 and MOV with AAC sound, where there is WebCodecs. Else `unavailable` |
 | `camera` | Yes. The camera app's `take` and `take_video` were not tried | Yes. `take` and `take_video` ask for a file, which a phone's browser fills from its camera |
 | `secure` | Keychain | Encrypted with a key that the browser does not give out |
 | `screen` | Only hearing when the screen is recorded | Only holding it one way, in full screen or an installed app |

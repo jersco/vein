@@ -143,22 +143,21 @@ pub fn note_row(mut v: ui.View<NoteMsg>, e: vein.Env, id: u64, words: str) {
 
 `vein.row` is the row most lists are made of: a picture, a title with a line under it and a value at the end, any of
 which can be left out ([all of it](components.md#rows)). You give it what to show and the messages to send. `tap` is
-for the row and `actions` are swiped to, or chosen with a screen reader, which hears the row as one button with those
-words. A test finds it by some of them: `testing.containing("Porridge")`. `row_with` adds a button of its own at the
+for the row and `actions` are swiped to, or done by a screen reader, which hears the row as one button with those
+words and offers each action by name (`p.act(mut app, "Porridge", "Delete")`). A test finds it by some of them: `testing.containing("Porridge")`. `row_with` adds a button of its own at the
 end.
 
 ```blood
 pub enum Meal { Open(u64), Again(u64), Delete(u64), Undo, Kept }
 
 pub fn meal_row(mut v: ui.View<Meal>, e: vein.Env, id: u64, name: str, at: str) {
-    let inside = e
     vein.row_with(mut v, e, "meal.${id}", vein.Row {
         title: name.clone(), picture: .Symbol("fork.knife")
         detail: [.Words(at.clone()), .Mark("P", e.theme.colors.tint, "14 g"), .Words("320 g")], value: "410 kcal"
         tap: .Some(.Open(id)), ends: .Button
         actions: [vein.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(id) }]
     }) { mut v =>
-        vein.icon_button(mut v, inside, "again", "Log again", "plus", .Again(id))
+        vein.icon_button(mut v, e, "again", "Log again", "plus", .Again(id))
     }
 }
 ```
@@ -172,11 +171,10 @@ For content of your own, `vein.cell` makes the whole row one button. It reads th
 
 ```blood
 pub fn weight_row(mut v: ui.View<Meal>, e: vein.Env, kilos: str) {
-    let inside = e
     vein.cell(mut v, e, "weight", vein.Cell { tap: .Some(.Open(0)), hint: "Opens the trend" }) { mut v =>
-        vein.span(mut v, inside, "name", "Weight", .Body, .Primary)
+        vein.span(mut v, e, "name", "Weight", .Body, .Primary)
         vein.spacer(mut v)
-        vein.span(mut v, inside, "value", kilos, .Body, .Secondary)
+        vein.span(mut v, e, "value", kilos, .Body, .Secondary)
     }
 }
 ```
@@ -189,9 +187,8 @@ the line chosen sends its `msg`.
 
 ```blood
 pub fn held_note(mut v: ui.View<Meal>, e: vein.Env, id: u64, words: str) {
-    let inside = e
     vein.context_menu(mut v, e, "note.${id}", [vein.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(id) }]) { mut v =>
-        vein.text(mut v, inside, "words", words.clone(), .Body, .Primary)
+        vein.text(mut v, e, "words", words.clone(), .Body, .Primary)
     }
 }
 ```

@@ -100,13 +100,12 @@ pub fn toast<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, ke
     let at = v.slide(key, 0.0)
     // Someone using a screen reader puts away a toast with an action themselves: it does not leave under them.
     let waits: f32 = if held { 0.0 } else if seconds > 0.0 { seconds } else if action is .Some(_) { 8.0 } else { 0.0 }
-    if toast_due(mut v, key, open && !at.held, words, waits) { if ui.copied(closed) is .Some(msg) { v.answer(move msg) } }
+    if toast_due(mut v, key, open && !at.held, words, waits) { v.answer(closed.clone()) }
     if !open && !(at.x > 0.004) && !at.held { v.slide_to(at, 0.0, e.theme.motion.toast); let _ = move closed; return }
-    let inside = e
     // Over the window, so that it rises from the foot of the screen wherever the app calls it. It takes no touches but its
     // own, and no screen reader is kept in it.
     let _ = v.present(key, ui.Layer { open: true, holds: .Nothing, kept: true }) { mut v, move _at =>
-        if ui.copied(closed) is .Some(msg) { snackbar(mut v, inside, key, open, at, words, symbol, role, action, held, move msg) }
+        snackbar(mut v, e, key, open, at, words, symbol, role, action, held, closed.clone())
     }
     let _ = move closed
 }
@@ -140,8 +139,9 @@ priv fn snackbar<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key
     let under = e.look.safe.bottom + 12.0
     let layer = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()), transition: .Snap, snap_children: true, pad: ui.Insets.zero() })
     v.col(key, ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: margin + e.look.safe.left, top: 0.0, right: margin + e.look.safe.right, bottom: under }, style: layer }) { mut v =>
-        // A screen reader has no push down to put it away with.
-        if held && open { if ui.copied(closed) is .Some(msg) { v.way_out(.Dismiss); v.spoken_action(e.say("Dismiss"), move msg) } }
+        // A screen reader has no push down to put it away with. Taken before the row's gesture keeps `closed`.
+        let dismiss: Option<Msg> = .None
+        if held && open { dismiss = .Some(closed.clone()) }
         v.row("line", ui.Box { h: .Fixed(tall), justify: .Center }) { mut v =>
             v.shift(0.0, (1.0 - at.x) * (tall + under))
             if v.pan(.Vertical) is .Some(ev) {
@@ -170,10 +170,12 @@ priv fn snackbar<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key
                 v.text_box("words", words, .Fill, .Hug, v.style(ui.Style { font, color: .Some(ink), pad: ui.Insets.zero() }))
                 let kind = if role is .Warning { e.say("warning") } else if role is .Destructive { e.say("error") } else { "" }
                 if kind != "" { v.describe(0u8, kind) }
-                if action is .Some(a) { if ui.copied(a.msg) is .Some(msg) { button(mut v, e, "action", a.words, move msg, ButtonSpec { style: .Plain }) } }
+                if action is .Some(a) { button(mut v, e, "action", a.words, a.msg.clone(), ButtonSpec { style: .Plain }) }
                 // Nothing else tells whoever cannot see it that it came up.
                 if open { v.announce(if kind == "" { words.clone() } else { "$words, $kind" }, role is .Destructive) }
             }
         }
+        // After the row: before it, its point would lie under the toast, which counts as covered.
+        if dismiss is .Some(msg) { v.way_out(.Dismiss); v.spoken_action(e.say("Dismiss"), move msg) }
     }
 }

@@ -29,7 +29,7 @@ internal object Host {
     init { System.loadLibrary("veinhost") }
 
     /** Loads a library with the app's code, on any thread. 0 when that fails, and `trouble` says why. */
-    @JvmStatic external fun fetch(path: String): Long
+    @JvmStatic external fun fetch(path: String, screen: Boolean): Long
     @JvmStatic external fun trouble(): String
     /** Runs the code from `fetch` from now on. */
     @JvmStatic external fun use(code: Long)

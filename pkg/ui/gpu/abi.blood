@@ -58,6 +58,13 @@ priv const SRGB_U8_TO_LINEAR: [f32; 256] = [
     0.9386859, 0.9473066, 0.9559735, 0.9646863, 0.9734455, 0.9822506, 0.9911022, 1.0,
 ]
 
+/// `c` as what an image's pixels are multiplied by: in light that adds up, scaled by its opacity.
+@budget(max_heap_allocs: 0)
+fn tint_of(c: ui.Color) -> simd<f16, 4> {
+    let a = clamp01(c.a)
+    std.simd.f16x4.from_array([(SRGB_U8_TO_LINEAR[channel_u8(c.r).to_u64()] * a).to_f16(), (SRGB_U8_TO_LINEAR[channel_u8(c.g).to_u64()] * a).to_f16(), (SRGB_U8_TO_LINEAR[channel_u8(c.b).to_u64()] * a).to_f16(), a.to_f16()])
+}
+
 /// A color's channel as a byte.
 @inline(always)
 @budget(max_heap_allocs: 0)
@@ -217,7 +224,11 @@ pub fn text_run_is_wrapped(align: u8, size_pt: f32, rect_h: f32) -> bool {
 }
 /// Bit 3 in `TextRun.align`: when set (always paired with `RUN_CLIP_INDEX`), `clip` lane 0 holds
 /// the bit-cast `u32` clip slot (`0..fb_cn`, or `NO_CLIP` when unclipped) and lane 1 holds the
-/// bit-cast `u32` draw band (`0..=255`). Matches `UI_RUN_BANDED` in `ui_clips.h`.
+/// bit-cast `u32` draw band in the low byte and, in the high bits, a style word for Android's shaper, which
+/// our fonts leave at 0 (their letter spacing is in the top byte of `byte_len`). Lane 2 is the
+/// horizontal/uniform presentation scale (zero means identity); lane 3 is the total vertical
+/// presentation scale (zero inherits lane 2).
+/// Matches `UI_RUN_BANDED` in `ui_clips.h`.
 pub const RUN_BANDED: u8 = 8u8
 /// Bit 6 in `TextRun.align` and `IconRun.kind`: lane 0 of `clip` carries a bit-cast `u32` slot in
 /// `FrameBuffers.clips[0..fb_cn]` (supporting per-corner rounded clipping; for `TextRun` with
@@ -944,6 +955,34 @@ priv fn size_pt_to_milli(size_pt: f32) -> u16 {
         if q < 1.0 { 1u16 } else if q >= 65535.0 { 65535u16 } else { q.to_u16() }
     }
 }
+
+/// Vertically centers a single-line field's run rect inside `tr` and clamps its height to
+/// `2.0 * min(size_pt, decoded_pt) * sy`, where `sy` is the effective vertical presentation
+/// scale matching `ui_run_scale_y`. Keeps backends strictly below `RUN_WRAP_HEIGHT_RATIO`
+/// after `size_milli` 1/16 pt rounding and `ui_natural_run_xy` unscaling without `RUN_TRIM_CAP`.
+@inline(always)
+@budget(max_heap_allocs: 0)
+priv fn single_line_field_text_band(tr: ui.Rect, size_pt: f32, zoom: f32, zoom_y: f32) -> ui.Rect {
+    if !(size_pt > 0.0) || !std.f32.is_finite(size_pt) || !std.f32.is_finite(tr.h) { return tr }
+    let sx = if zoom > 0.0 && std.f32.is_finite(zoom) { zoom } else { 1.0 }
+    let sy = if zoom_y > 0.0 && std.f32.is_finite(zoom_y) { zoom_y } else { sx }
+    let decoded_pt = size_pt_to_milli(size_pt).to_f32() / 16.0
+    let max_h = std.num.min<f32>(size_pt, decoded_pt) * 2.0 * sy
+    if !(max_h > 0.0) || !std.f32.is_finite(max_h) || tr.h <= max_h { return tr }
+    ui.Rect { y: tr.y + (tr.h - max_h) * 0.5, h: max_h, ..tr }
+}
+
+namespace ui
+
+/// Same-package `namespace ui` forwarder so `layout_lint.blood` shares the private helper
+/// without adding a public `ui.engine` export.
+@inline(always)
+@budget(max_heap_allocs: 0)
+priv fn single_line_field_text_band(tr: ui.Rect, size_pt: f32, zoom: f32, zoom_y: f32) -> ui.Rect {
+    ui.engine.single_line_field_text_band(tr, size_pt, zoom, zoom_y)
+}
+
+namespace ui.engine
 
 @budget(max_heap_allocs: 0)
 pub fn text_run(rect: ui.Rect, clip: ui.Rect, byte_off: u32, byte_len: u32, size_pt: f32, face: u8, align: u8, r: u8, g: u8, b: u8, a: u8) -> ui.engine.TextRun {

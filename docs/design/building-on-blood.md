@@ -5,9 +5,16 @@ way. Measured against Blood v0.0.22.
 
 ## Where our copy differs
 
-In the files that still follow theirs (the ones [`pkg/ui/BASE`](../../pkg/ui/BASE) does not mark as ours), by lines of
-`diff`, both sides counted: about 4,700 are code we took out, 1,400 are code we added and 1,700 are code we changed. What
-we took out conflicts with nothing that needs a person, but no dependency can leave it out.
+In the files that still follow theirs (the ones [`pkg/ui/BASE`](../../pkg/ui/BASE) does not mark as ours), `diff` with
+their 0.0.23 counts about 5,800 lines we took out, 1,900 we added and 8,300 changed (both sides). What we took out
+conflicts with nothing that needs a person, but no dependency can leave it out.
+
+From 0.0.23 we took the springing scroll end (`Overscroll.Stretch`), `Style.scale`, `rotation` and their anchor, the
+breaks after the punctuation of a path or a link on Android, Escape leaving the focus unseen there, a focused field
+taking the keys it types before `View.key`, and the Insert key. All but the last two are asked for, so nothing draws
+differently until a component does. We did not take their `platform_field` (it needs their Android editor, which we do
+not have), their Vulkan turning of cards and encoded sRGB (our painter does both another way), their 64-bit list sums,
+or their letter spacing, line height and tabular digits: ours came first and `Font` keeps them.
 
 ### One rule we keep different, on purpose
 
@@ -62,7 +69,7 @@ out, would come back as weight in every build unless they can be left out.
 
 ## What we have that they might want
 
-Nothing has been sent. From our history, and missing from v0.0.22 by reading:
+Nothing has been sent. From our history, and missing from v0.0.23 by reading:
 
 - Text that only moved is not set again on the Mac (`mac/glyph_memo.inc`). Setting text in a scrolling screen of 1,570
   glyphs went from 102 to 25 µs a frame on an M-series Mac, measured on our copy before this merge.
@@ -109,9 +116,9 @@ cache and the C compiler), so `vein` looks in `ps` for the one that was given th
 
 ### One store for each target
 
-Blood keeps what it has checked in the store (`.blood`), and a build for another target than the last one there does
+Blood keeps what it has checked in a store, and a build for another target than the last one there does
 not use it: the check starts over, even with no line changed. `--store-branch` does not keep them apart, `--db` does, so
-every `vein` build with a `--target` has a folder of its own there (`own_store`, `cli/stores.blood`). One changed line,
+every `vein` build with a `--target` has a store of its own, in `.vein/db` (`own_store`, `cli/stores.blood`). One changed line,
 the two targets built in turn (a GitHub machine, EPYC 9V45, Blood 0.0.22):
 
 | | one store | a store each |
@@ -121,9 +128,8 @@ the two targets built in turn (a GitHub machine, EPYC 9V45, Blood 0.0.22):
 
 Fast, `--opt 2`, release builds and `blood check` in between cost nothing, so the target alone names the folder.
 
-The old shared store is now read only by `blood check` and `blood test`. `blood cache prune` cannot free it: it goes by
-age and size, and takes from the cache all projects share too. So `vein doctor --fix` removes it, and `vein dev` no
-longer copies it into its copy of the project.
+From Blood 0.0.23 the store of `check` and `test` is in the user's cache (`<cache>/v1/ws/<key>`, a key for each
+checkout), and `.blood` is read by nothing. The cache must lie outside the project: `vein` no longer names one of its own.
 
 ### One changed line of an app, taken apart
 
@@ -175,23 +181,6 @@ pub fn main() {
 
 The message: "[access] rejected block_expand: probe.part takes a block and reaches itself; a recursive block-taking
 function cannot be expanded".
-
-## A closure that captures, in a loop
-
-A function that makes a closure capturing something inside a loop and calls a closure it was given after that loop is
-refused with `UseUninit`, at the line of the call, though the loop is at fault. Move what the loop does with its closure
-into a function of its own, as `placed` in `board.columns` is.
-
-```blood
-namespace probe
-
-fn call(f: |u64| -> u64) -> u64 { f(0u64) }
-
-fn refused(send: |u64| -> u64) -> u64 {
-    for c in 0..1u64 { let _ = call({ i => i + c }) }  // captures c
-    send(1u64)  // UseUninit: reading from an uninitialized or already-moved slot
-}
-```
 
 ## Where a browser stopped
 

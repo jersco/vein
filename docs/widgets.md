@@ -37,6 +37,10 @@ has two.
 `pkg/widget/widget.blood` lists everything a widget can draw: stacks, text, symbols, rings, bars, charts, pictures,
 running clocks, buttons and links.
 
+`v.clock(moment, …)` counts by itself, and so does a bar made with `v.bar_between(from, to, 6.0, .Tint)`: empty at
+`from`, full at `to`, for a timer, a delivery or a parking meter. On Android the bar does not move by itself: it is as
+full as it should be each time the widget or the notification is drawn, so `v.refresh_after` moves it in a widget.
+
 ## Data
 
 A widget has one string, `c.data`. Its format is up to you.
@@ -50,8 +54,9 @@ A widget has one string, `c.data`. Its format is up to you.
 
 ## Controls
 
-A kind with `control` among its sizes is also a button or a switch outside the app: in Control Center from iOS 18 on,
-and in Android's Quick Settings. A touch runs your `tap`, without opening the app.
+A kind with `control` among its sizes is also a button or a switch outside the app: in Control Center, on the Lock Screen
+and on the Action button from iOS 18 on, and in Android's Quick Settings. A touch runs your `tap` without opening the
+app; a button can open the app instead.
 
 ```json
 "widgets": {
@@ -75,13 +80,27 @@ pub fn draw(mut v: widget.View, c: widget.Context) {
 says both. With nothing after them it is a button, which is never lit. A kind with `"switch": true` gives a fourth
 argument, whether it is on. After a touch `tap` returns the new data and the control is drawn from it.
 
+A button that opens the app says where with `v.opens`, the word a widget's link has:
+
+```blood
+pub fn draw(mut v: widget.View, c: widget.Context) {
+    v.control("", "camera.fill", "Snap a meal")
+    v.opens("meals://add/camera")
+}
+```
+
+A touch opens the app at that address, also from the Lock Screen once the phone is unlocked, and runs no `tap`. The app
+hears it as any link (`vein.addresses`, or `native.Life.Opened`). A switch cannot open the app. On an iPhone this needs
+iOS 18.2: on 18.0 and 18.1 a touch of such a control does nothing.
+
 A control can show nothing else. `vein test` checks every control of `app.json`, and names the kind that draws more,
 draws nothing, or does not match its `"switch"`.
 
 The person adds it: on an iPhone by holding down in Control Center and choosing Add a Control, on Android by editing
-Quick Settings. A kind with `control` alone makes no Home Screen widget. Before iOS 18 and on a Mac there are none. A
-button and a switch have been tapped on an Android 15 emulator with the app stopped. The iPhone's controls were only
-built, not run on a phone or a simulator.
+Quick Settings. A kind with `control` alone makes no Home Screen widget. Before iOS 18 and on a Mac there are none.
+
+A button, a switch and a button that opens the app have been tried on an Android 15 emulator and in Control Center on an
+iOS 27 simulator, not on a phone. The Lock Screen and the Action button were not tried.
 
 ## On Android
 
@@ -109,6 +128,27 @@ let _ = widgets.show_activity(mut cmds, "run", widgets.Activity { lock })
 Call it again to change what shows, and `widgets.finish_activity` to take it away. `workout` in `gallery/device.blood` fills
 in the Dynamic Island as well.
 
+### From a moment on
+
+What was sent stays as it was drawn, however long the app is closed. `later` is one drawing for one moment after that,
+with the same places:
+
+```blood
+let over = widgets.Later { at: end }
+over.lock.text("Time is up", widget.Font {})
+activity.later = .Some(over)
+```
+
+The iPhone takes the moment as the activity's stale date and draws `later` once it is stale. Android changes the
+notification with an alarm that needs no permission and may be some minutes late; a notification the person swiped away
+stays away. Every place of `later` is drawn anew, so a place you leave out is empty from then on. Showing the activity
+again replaces both drawings. Neither has been seen on an iPhone or an Android phone yet.
+
+iOS takes 4 KB for an activity, both drawings together. A larger one is refused, and `widgets.Event.Failed` says its size.
+
+In a test, `p.activity("run")` is what the Lock Screen reads at that moment: words, clocks and how full the bars are.
+`p.away(mut app, 3600.0)` passes the time with the app closed.
+
 A server can change one while the app is closed. Set `pushed: true`, add the `push` plugin, and keep the token that
 `widgets.Event.ActivityToken { name, token }` brings. The server posts to APNs for the topic
 `<bundle>.push-type.liveactivity`, with `apns-push-type: liveactivity`:
@@ -118,7 +158,8 @@ A server can change one while the app is closed. Set `pushed: true`, add the `pu
 ```
 
 What goes in `content-state` is `widgets.content_state(activity)` for the same trees you would show, so a Blood server can
-make it, or the app can make the states ahead and send them up. `"event": "end"` takes the activity away. To start one by
+make it, or the app can make the states ahead and send them up. With a `later` drawing the push also needs
+`"stale-date"` at its moment. `"event": "end"` takes the activity away. To start one by
 push (iOS 17.2), ask `widgets.start_tokens` and add `"attributes-type": "BloodActivity"`,
 `"attributes": { "name": "run" }` and an `alert`.
 
@@ -130,7 +171,7 @@ chip in the status bar. Android draws those itself, so it does not show your vie
 | In the notification | Comes from |
 |---|---|
 | Title, then the line under it | The first words of `lock`, then its other words |
-| Progress | The first `bar` or `ring` of `lock` |
+| Progress | The first `bar`, `bar_between` or `ring` of `lock`, as full as it was when drawn |
 | A running clock | The first `clock` of `lock` |
 | Small icon | The symbol in `compact_leading` or `minimal` |
 | Words in the chip | The first words of `compact_trailing`. Without them a clock shows there |

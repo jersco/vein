@@ -181,7 +181,7 @@ internal class Dev(private val view: BloodView) {
         file.writeBytes(bytes)
         file.setReadOnly()
         // Not on the main thread: loading takes a while, and the app goes on moving meanwhile.
-        val code = Host.fetch(file.path)
+        val code = Host.fetch(file.path, false)
         file.delete()
         if (code == 0L) return main { say(Host.trouble()); Host.trouble() }
         return main { say(null); number = n; view.swap(code) }

@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { codeReader, lean } from '../../pkg/plugins/camera/web/codes.js'
+import { allCodes, codeReader, lean } from '../../pkg/plugins/zxing/web/codes.js'
 import { Native, Reader } from '../../pkg/ui/web/native.js'
 
 const file = (path) => readFileSync(new URL(`../../${path}`, import.meta.url))
@@ -32,21 +32,27 @@ function drawn(bars, degrees) {
 }
 
 async function looks(read, picture, most) {
-    for (let i = 1; i <= most; i++) if (await read(picture) === '4006381333931') return i
+    for (let i = 1; i <= most; i++) if ((await read(picture))?.text === '4006381333931') return i
     return 0
 }
 
-const wasm = { wasmBinary: file('pkg/plugins/camera/web/zxing/reader/zxing_reader.wasm') }, bars = ean13('4006381333931')
+const wasm = { wasmBinary: file('pkg/plugins/zxing/web/zxing/reader/zxing_reader.wasm') }, bars = ean13('4006381333931')
 assert.equal(await looks(await codeReader(wasm), drawn(bars, 0), 2), 1, 'a level code is read at once')
 assert.ok(await looks(await codeReader(wasm), drawn(bars, 63), 80), 'a leaning code is read after a few looks')
 assert.equal(await (await codeReader(wasm))(drawn('', 0)), null, 'an empty picture has no code')
+const whole = [{ text: '4006381333931', kind: 'ean13' }]
+assert.deepEqual(await allCodes(drawn(bars, 0), wasm), whole, 'a still picture gives every code in it, with its kind')
+assert.deepEqual(await allCodes(drawn(bars, 63), wasm), whole, 'also one that leans')
+assert.deepEqual(await allCodes(drawn('', 0), wasm), [], 'and none where there is none')
+// The bars of a UPC-A are those of an EAN-13 that begins with 0, and every platform says it as that.
+assert.deepEqual(await allCodes(drawn(ean13('0036000291452'), 0), wasm), [{ text: '0036000291452', kind: 'ean13' }], 'a UPC-A has a 0 in front')
 const turned = lean({ data: new Uint8ClampedArray(8 * 4 * 4), width: 8, height: 4 }, 45)
 assert.deepEqual([turned.width, turned.height, turned.data.length], [4, 4, 64], 'the middle square is what is turned')
 
 // The camera where the browser has no reader of its own and ours does not load, with everything around it made up here.
 const folder = mkdtempSync(join(tmpdir(), 'vein-camera-'))
 writeFileSync(join(folder, 'blood.mjs'), 'export class Failure { constructor(code, words) { this.code = code; this.words = words } }\nexport const choose = async () => []')
-writeFileSync(join(folder, 'camera.mjs'), String(file('pkg/plugins/camera/camera.js')).replace("from 'blood'", "from './blood.mjs'"))
+writeFileSync(join(folder, 'camera.mjs'), String(file('pkg/plugins/camera/camera.js')).replace("from 'blood'", "from './blood.mjs'").replace("from '../zxing/web/reader.js'", `from '${new URL('../../pkg/plugins/zxing/web/reader.js', import.meta.url)}'`))
 
 /** How many of the readers to come fail to load. */
 let failing = 0
@@ -57,7 +63,7 @@ globalThis.Worker = class {
         const fails = failing > 0 && failing--
         setTimeout(() => this.onmessage({ data: fails ? { failed: true } : {} }), 20)
     }
-    postMessage() { setTimeout(() => this.onmessage({ data: { code: '4006381333931' } }), 1) }
+    postMessage() { setTimeout(() => this.onmessage({ data: { code: { text: '4006381333931', kind: 'ean13' } } }), 1) }
     terminate() { this.ended = true }
 }
 const page_ = new EventTarget()
@@ -76,7 +82,7 @@ function opened(fails) {
     failing = fails
     workers.length = 0
     // What it says it can do as it opens is not what these are about, and is looked at once, below.
-    const said = [], can = [], view = camera.views.preview({ say: (x) => x.opened ? can.push(x.opened) : said.push(x.code ?? x.failed.words) })
+    const said = [], can = [], view = camera.views.preview({ say: (x) => x.opened ? can.push(x.opened) : said.push(x.code?.text ?? x.failed.words) })
     const codes = (on) => view.update({ front: false, torch: false, codes: on, shots: 0 })
     codes(true)
     return { said, can, view, codes, again: () => page_.dispatchEvent(new Event('online')) }

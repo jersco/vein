@@ -9,14 +9,21 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import org.json.JSONArray
 import org.json.JSONObject
 
 class NotifyPlugin : Plugin(), NotifyCalls {
     private val manager by lazy { context.getSystemService(NotificationManager::class.java) }
 
-    override fun setup() { Notes.shown = { note -> if (native.screen?.suspended == false) emit(arrived(note)) } }
+    override fun setup() {
+        Notes.shown = { note -> if (native.screen?.suspended == false) emit(arrived(note)) }
+        // Taking back the leave for exact alarms drops the ones that wait, with the app.
+        Notes.again(context)
+    }
 
     override suspend fun here(): NotifyEvent = NotifyEvent.Here(NativeHere.Yes)
     override suspend fun access(): NotifyEvent = NotifyEvent.Access(when {
@@ -28,6 +35,17 @@ class NotifyPlugin : Plugin(), NotifyCalls {
     override suspend fun ask(): NotifyEvent {
         if (Build.VERSION.SDK_INT >= 33) allow(Manifest.permission.POST_NOTIFICATIONS)
         return access()
+    }
+    private fun onTime(): NativeAccess = when {
+        Notes.exact(context) -> NativeAccess.Allowed
+        // The one of the two the person gives. An app that names neither has nothing for them to allow.
+        Manifest.permission.SCHEDULE_EXACT_ALARM in (context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS).requestedPermissions ?: emptyArray()) -> NativeAccess.SettingsOnly
+        else -> NativeAccess.Partly
+    }
+    override suspend fun exact(): NotifyEvent = NotifyEvent.Exact(onTime())
+    override suspend fun askExact(): NotifyEvent {
+        if (Build.VERSION.SDK_INT >= 31 && onTime() == NativeAccess.SettingsOnly) visit(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.fromParts("package", context.packageName, null)))
+        return exact()
     }
     override suspend fun after(note: NotifyNote, seconds: Double) = add(written(note).put("at", System.currentTimeMillis() + (maxOf(0.1, seconds) * 1000).toLong()))
     override suspend fun at(note: NotifyNote, time: Double) = add(written(note).put("at", (time * 1000).toLong()))
@@ -81,7 +99,7 @@ internal object Notes {
     /** Buttons a notification from a server names by `category`. */
     private fun categories(c: Context) = c.getSharedPreferences("blood.categories", Context.MODE_PRIVATE)
     fun category(c: Context, id: String, buttons: JSONArray) { categories(c).edit().putString(id, buttons.toString()).apply() }
-    private fun alarm(c: Context, id: String) = PendingIntent.getBroadcast(c, id.hashCode(), Intent(c, NoteAlarm::class.java).setData(android.net.Uri.fromParts("note", id, null)), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    private fun alarm(c: Context, id: String) = PendingIntent.getBroadcast(c, id.hashCode(), Intent(c, NoteAlarm::class.java).setData(Uri.fromParts("note", id, null)), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
     fun plan(c: Context, note: JSONObject) {
         val id = note.getString("id")
@@ -91,9 +109,10 @@ internal object Notes {
             else if (note.has("hour")) nextNote(now, note.getInt("hour"), note.getInt("minute"), note.optInt("weekday"), note.optInt("day"))
             else note.getLong("at")
         val alarms = c.getSystemService(AlarmManager::class.java)
-        // To the second where the person allows it. Otherwise Android may take some minutes.
-        if (Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()) alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarm(c, id)) else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarm(c, id))
+        // To the second where the app may. Otherwise Android may take some minutes.
+        if (exact(c)) alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarm(c, id)) else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarm(c, id))
     }
+    fun exact(c: Context) = Build.VERSION.SDK_INT < 31 || c.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
     fun drop(c: Context, id: String) { kept(c).edit().remove(id).apply(); c.getSystemService(AlarmManager::class.java).cancel(alarm(c, id)) }
     fun again(c: Context) { for (note in kept(c).all.values) plan(c, JSONObject(note as String)) }
     fun ring(c: Context, id: String) {
@@ -121,7 +140,8 @@ internal object Notes {
         manager.notify(id, 0, made.build())
     }
 }
-/** The time of a planned notification has come, or the phone restarted. */
+/** The time of a planned notification has come, or what was planned has to be planned again: the phone restarted, or
+ * the person just allowed exact alarms. */
 class NoteAlarm : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) { if (i.data?.scheme == "note") Notes.ring(c, i.data!!.schemeSpecificPart) else Notes.again(c) }
 }

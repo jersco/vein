@@ -24,7 +24,15 @@ pub struct Kept {
 }
 
 /// A window of no size yet: the host's first event says how large it is.
-pub fn Surface.new<Msg>(capacity: u64, theme: ui.tokens.Theme) -> Surface<Msg> { Surface<Msg> { window: ui.Scene.open<Msg>(capacity, 1.0, 1.0), shell: ui.Window.headless(theme) } }
+pub fn Surface.new<Msg>(capacity: u64, theme: ui.tokens.Theme) -> Surface<Msg> {
+    let window = ui.Scene.open<Msg>(capacity, 1.0, 1.0)
+    // Android, as theirs does: Escape leaves the focus of a pressed control unseen.
+    window.escape_keeps_pointer_focus = android()
+    Surface<Msg> { window: move window, shell: ui.Window.headless(theme) }
+}
+
+/// Android is built for Linux, and the iPhone for macOS.
+priv fn android() -> bool { std.os.target_os() == 0u8 }
 
 /// The system input session moved its caret or selection: `a` and `b` are the UTF-16 ends.
 pub const EV_SELECT: u32 = 256u32
@@ -259,7 +267,9 @@ pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, e
     if ev.kind == ui.engine.EV_TICK { ui.pan_tick(mut w, mut app, ev.t_ns); ui.list_tick(mut w, mut app); ui.watch_tick(mut w, mut app); ui.hover_tick(mut w, mut app) }
     // A picture's next try: the frame asks for it.
     if ev.kind == ui.engine.EV_TICK && w.pictures.due_ns != 0 && w.now_ns >= w.pictures.due_ns { w.pictures.due_ns = 0; w.repaint() }
-    if ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP { ui.zoom_tap(mut w, ev) }
+    if ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP {
+        if ui.zoom_tap(mut w, ev) is .Some(r) { ui.world_tapped(mut w, mut app, r) }
+    }
     // A press beside an open swipe row only closes it.
     if ev.kind == ui.engine.EV_DOWN && w.press_away(ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0) { return }
     // EV_BLUR decodes to Input.Cancel below; clearing grip early would suppress DragKind.Cancel.
@@ -363,9 +373,11 @@ priv fn scroller<Msg>(w: ui.Scene<Msg>, parent: ui.Id) -> ui.Id {
 /// clipped presentation coordinates, including on paint-only scroll frames.
 pub fn visible<Msg>(w: ui.Scene<Msg>, mut nodes: Vec<ui.engine.A11yNode>) {
     nodes.clear()
+    let acts = Offers.of(w)
     // In the order they are read, which is the tree's.
     for k in 0..w.a11y.curr.nodes.len() {
         let sem = w.a11y.curr.nodes[k]
+        if sem.role is .Action { continue }
         let .Some(at) = w.slab.v.decl.find(sem.id) else { continue }
         let i = at.to_u64()
         if sem.label_len > 0 && w.slab.shown.alpha[i] > 0.0 {
@@ -375,14 +387,71 @@ pub fn visible<Msg>(w: ui.Scene<Msg>, mut nodes: Vec<ui.engine.A11yNode>) {
                 // 4 in `extra`: a password that is drawn as dots, which Android says of its nodes as of its own fields.
                 let dots = sem.role is .TextField && ui.engine.current_field(w, sem.id) is .Some(f) && f.holds.hidden() && !w.slab.v.field_state(sem.id).shown
                 nodes.push(ui.engine.A11yNode { parent: scroller(w, sem.parent).bits, x: r.x, y: r.y, w: r.w, h: r.h, extra: wire.extra | (if dots { 4u16 } else { 0u16 }), ..wire })
+                if acts.first.len() > 0 { offer(w, mut acts, k, r, mut nodes) }
             }
         }
+    }
+    // One whose part has nothing to stand on is a button, or nobody could reach it.
+    for n in 0..acts.all.len() {
+        if acts.offered[n] { continue }
+        let act = w.a11y.curr.nodes[acts.all[n]]
+        let .Some(at) = w.slab.v.decl.find(act.id) else { continue }
+        let r = w.slab.shown.presented[at.to_u64()]
+        nodes.push(ui.engine.A11yNode { parent: scroller(w, act.parent).bits, x: r.x, y: r.y, w: r.w, h: r.h, role: ui.engine.Role.Button.raw(), ..act.to_abi(act.label_at, act.value_at) })
+    }
+}
+
+/// What can be done by name (`View.spoken_action`) in the tree: `all` of them, and as lists those of each node, from
+/// `first[node]` on by `next`. Those of the whole screen are under the last `first`. Empty where there are none.
+priv struct Offers { all: Vec<u64>, offered: Vec<bool>, first: Vec<u64>, next: Vec<u64> }
+
+const NO_ACT: u64 = 18446744073709551615u64
+
+priv fn Offers.of<Msg>(w: ui.Scene<Msg>) -> Offers {
+    let out = Offers { all: [], offered: [], first: [], next: [] }
+    let n = w.a11y.curr.nodes.len()
+    for k in 0..n { if w.a11y.curr.nodes[k].role is .Action { out.all.push(k) } }
+    if out.all.len() == 0 { return out }
+    for _ in 0..n + 1 { out.first.push(NO_ACT) }
+    for _ in out.all { out.offered.push(false); out.next.push(NO_ACT) }
+    // From the last, so that each list is in the order they were declared.
+    for j in 0..out.all.len() {
+        let a = out.all.len() - 1 - j
+        let owner = w.a11y.curr.find(w.a11y.curr.nodes[out.all[a]].parent) ?? n
+        out.next[a] = out.first[owner]
+        out.first[owner] = a
+    }
+    out
+}
+
+/// Tells after node `k`, seen at `r`, what can be done with it: what is its own, and what is of a part it is in.
+priv fn offer<Msg>(w: ui.Scene<Msg>, mut acts: Offers, k: u64, r: ui.Rect, mut nodes: Vec<ui.engine.A11yNode>) {
+    let id = w.a11y.curr.nodes[k].id
+    let names: Vec<u64> = []
+    let at = k
+    loop {
+        let a = acts.first[at]
+        while a != NO_ACT {
+            let act = w.a11y.curr.nodes[acts.all[a]]
+            acts.offered[a] = true
+            // Said once, where a part and what it is in both have it.
+            if !names.contains(act.label) {
+                names.push(act.label)
+                // Right after what offers it, with that as its parent.
+                nodes.push(ui.engine.A11yNode { parent: id.bits, x: r.x, y: r.y, w: r.w, h: r.h, ..act.to_abi(act.label_at, act.value_at) })
+            }
+            a = acts.next[a]
+        }
+        if at == w.a11y.curr.nodes.len() { break }
+        // And up: after the outermost node comes the whole screen.
+        at = w.a11y.curr.find(w.a11y.curr.nodes[at].parent) ?? w.a11y.curr.nodes.len()
     }
 }
 
 /// One step of the engine, with the text measured by the window `handle`.
 pub fn step<A: ui.App<Msg>, Msg>(mut w: ui.Scene<Msg>, app: A, mut shell: ui.Window, handle: u64) -> ui.engine.FrameKind needs { ui.WindowHost } {
-    w.step_host_text(app, mut shell, ui.engine.HostText { handle })
+    // Android breaks a path or a link after its punctuation; CoreText does that by itself.
+    w.step_host_text(app, mut shell, ui.engine.HostText { handle, path_breaks: android() })
 }
 
 /// Gives the window `handle` what the last steps made: the drawing, what a screen reader hears, the field being typed in.

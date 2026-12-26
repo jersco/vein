@@ -229,20 +229,23 @@ JAVA(void, hear)(JNIEnv *, jclass) {
     std::thread(read_stderr, in).detach();
 }
 
-/// Loads a library with the app's code, on any thread. 0 when that fails, and `trouble` says why.
+/// Loads a library with the app's code, on any thread. 0 when that fails, and `trouble` says why. `screen`: its share
+/// screen, which is in the same library under names of its own.
 std::string trouble;
-JAVA(jlong, fetch)(JNIEnv *e, jclass, jstring path) {
+JAVA(jlong, fetch)(JNIEnv *e, jclass, jstring path, jboolean screen) {
     const char *p = e->GetStringUTFChars(path, nullptr);
     // It is never unloaded: text and tables in the running app may still point into it.
     void *lib = dlopen(p, RTLD_NOW | RTLD_LOCAL);
     e->ReleaseStringUTFChars(path, p);
     if (!lib) { trouble = dlerror(); return 0; }
     auto c = new Code{};
-    c->open = (decltype(c->open))dlsym(lib, "blood_ios_open");
-    c->close = (decltype(c->close))dlsym(lib, "blood_ios_close");
-    c->event = (decltype(c->event))dlsym(lib, "blood_ios_event");
-    c->snapshot = (decltype(c->snapshot))dlsym(lib, "blood_ios_snapshot");
-    c->adopt = (decltype(c->adopt))dlsym(lib, "blood_ios_adopt");
+    const std::string at = screen ? "blood_share_" : "blood_ios_";
+    const auto find = [&](const char *name) { return dlsym(lib, (at + name).c_str()); };
+    c->open = (decltype(c->open))find("open");
+    c->close = (decltype(c->close))find("close");
+    c->event = (decltype(c->event))find("event");
+    c->snapshot = (decltype(c->snapshot))find("snapshot");
+    c->adopt = (decltype(c->adopt))find("adopt");
     c->trap = (decltype(c->trap))dlsym(lib, "blood_last_trap_code");
     c->trapWords = (decltype(c->trapWords))dlsym(lib, "blood_last_trap_msg");
     c->state = (decltype(c->state))dlsym(lib, "blood_hot_state");

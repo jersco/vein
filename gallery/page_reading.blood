@@ -1,0 +1,69 @@
+/// "Blood reads the page", on the Browser screen: `webview.perform` on a page in the screen, and `webview.read` on one that is
+/// never shown.
+namespace gallery
+
+pub enum PageReadTap { Headings, Show(str), Unseen }
+
+pub struct PageReading {
+    /// The calls whose answers are the headings of the page here, and of the article far away.
+    here: u64 = 0
+    away: u64 = 0
+    headings: Vec<str> = []
+    far: Vec<str> = []
+    said: str = ""
+}
+
+priv const SALAD: str = r#"<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body { font: 16px/1.5 system-ui; margin: 16px } h1 { font-size: 22px } h2 { font-size: 18px; margin-top: 56px }</style>
+<h1>Blood orange salad</h1>
+<p>Sharp, salty and ready in ten minutes. It is also very red.</p>
+<h2>What you need</h2>
+<ul><li>3 blood oranges</li><li>1 small red onion</li><li>100 g feta</li><li>A handful of mint</li></ul>
+<h2>How to make it</h2>
+<ol><li>Peel the oranges and cut them into wheels.</li><li>Slice the onion as thin as you can.</li><li>Crumble the feta over both and scatter the mint.</li></ol>
+<h2>What to drink with it</h2>
+<p>Cold water with a slice of the orange you did not use.</p>"#
+
+/// The headings of a page, which are what it is about.
+priv fn headings(css: str) -> Vec<webview.Step> { [.Find { css: css.clone() }] }
+
+fn PageReading.tap(mut s: PageReading, t: PageReadTap, mut cmds: ui.Cmds<Msg>) {
+    match t {
+        .Headings => s.here = webview.perform(mut cmds, "read", headings("h1, h2"))
+        .Show(line) => { let _ = webview.perform(mut cmds, "read", [.Unmark, .Mark { css: "h1, h2", words: line.clone() }, .Scroll { css: "h1, h2", words: line.clone() }]) }
+        .Unseen => {
+            s.said = "Reading…"
+            s.away = webview.read(mut cmds, "https://en.m.wikipedia.org/wiki/Blood", headings("h2"))
+        }
+    }
+}
+
+fn PageReading.heard(mut s: PageReading, id: u64, e: webview.Event) {
+    if id != s.here && id != s.away { return }
+    match e {
+        .Found(f) => {
+            let lines: Vec<str> = [x.words.clone() for x in f.step(0)]
+            if id == s.here { s.headings = lines }
+            else {
+                s.said = "${f.title}: ${gallery.counted(lines.len(), "part")}"
+                s.far = lines
+            }
+        }
+        .Failed(why) => s.said = why.words.clone()
+        _ => {}
+    }
+}
+
+fn PageReading.draw(s: PageReading, mut v: ui.View<Msg>, e: vein.Env) {
+    webview.page(mut v, "read", SALAD, .Fill, .Fixed(240.0), e.theme.shape.card) { _x => .None }
+    vein.section(mut v, e, "reading", "Blood reads the page", "Tap a heading to mark it and go to it.") { mut v =>
+        vein.button(mut v, e, "headings", "Read its headings", .Media(.Read(.Headings)))
+        for i in 0..s.headings.len() {
+            vein.row(mut v, e, "heading $i", vein.Row { title: s.headings[i].clone(), tap: .Some(.Media(.Read(.Show(s.headings[i].clone())))) })
+        }
+    }
+    vein.section(mut v, e, "unseen", "A page nobody sees", s.said) { mut v =>
+        vein.button(mut v, e, "unseen", "List an article's parts", .Media(.Read(.Unseen)))
+        for i in 0..s.far.len() { vein.row(mut v, e, "part $i", vein.Row { title: s.far[i].clone() }) }
+    }
+}

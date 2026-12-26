@@ -123,6 +123,8 @@ interface PluginEvent {
 interface PluginList {
     /** Those that have `"early"` in their plugin.json: made when the app starts, not at the first call. */
     val early: List<String>
+    /** Those of `early` that the app's share screen starts too. */
+    val earlyInShare: List<String> get() = emptyList()
     fun make(name: String): Plugin?
     fun bind(p: Plugin)
     fun provided(what: String): Any? = null
@@ -276,7 +278,7 @@ class Native internal constructor(internal val context: Context) {
         }
         pictures.stop()
         views.place(Reads(ByteArray(0)))
-        for (name in Made.early) plugin(name)
+        for (name in if (view.activity is BloodShareActivity) Made.earlyInShare else Made.early) plugin(name)
         deliver(0, "@app", "started", null) {}
         opened?.let { opened = null; open(it) }
         view.activity.intent?.let(::intent)

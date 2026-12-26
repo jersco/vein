@@ -71,9 +71,11 @@ struct BloodWidgetView: View {
 #if !targetEnvironment(macCatalyst)
 /// What a kind's control shows now: its `widget.View.control`, asked for in size 6, `.Control`.
 struct BloodControl {
-    var action = "", symbol = "questionmark", words = "", on = false
+    var action = "", symbol = "questionmark", words = "", on = false, opens: URL?
     init(_ kind: String, preview: Bool) {
-        for case .control(let action, let symbol, let words, let on) in BloodCode.draw(kind, size: 6, now: .now, preview: preview, data: BloodShared.data(kind)).nodes {
+        let tree = BloodCode.draw(kind, size: 6, now: .now, preview: preview, data: BloodShared.data(kind))
+        opens = tree.opens
+        for case .control(let action, let symbol, let words, let on) in tree.nodes {
             self.action = action
             // `apple|android|web`: Apple's comes first.
             self.symbol = symbol.split(separator: "|").first.map(String.init) ?? self.symbol
@@ -126,14 +128,38 @@ struct BloodTap: AppIntent {
 }
 
 #if !targetEnvironment(macCatalyst)
+/// A touch on a control that is a button: `tap`, or with `v.opens` the app at that address.
+@available(iOS 18.0, *)
+struct BloodPress: AppIntent {
+    static let title: LocalizedStringResource = "Press", isDiscoverable = false
+    @Parameter(title: "Widget") var kind: String
+    @Parameter(title: "Action") var action: String
+    init() {}
+    init(kind: String, action: String) { self.kind = kind; self.action = action }
+    // The result's type must not say what may follow: iOS then opens the app at every press, also one that opens
+    // nothing. Only iOS 18.2 has such a result for opening, so before it a control with `v.opens` does nothing.
+    func perform() async throws -> some IntentResult {
+        if let address = BloodControl(kind, preview: false).opens {
+            if #available(iOS 18.2, *) { return .result(opensIntent: BloodOpen(address)) }
+        } else {
+            _ = try await BloodTap(kind: kind, action: action).perform()
+        }
+        return .result()
+    }
+}
+
 struct BloodLiveActivity: Widget {
+    private func tree(_ context: ActivityViewContext<BloodActivity>, _ name: String) -> BloodTree {
+        let parts = context.isStale ? context.state.later?.parts ?? context.state.parts : context.state.parts
+        return BloodTree(parts[name] ?? Data())
+    }
     private func part(_ context: ActivityViewContext<BloodActivity>, _ name: String) -> some View {
-        let tree = BloodTree(context.state.parts[name] ?? Data())
+        let tree = tree(context, name)
         return HStack { BloodNodes(nodes: tree.nodes, kind: context.attributes.name) }
     }
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: BloodActivity.self) { context in
-            let tree = BloodTree(context.state.parts["lock"] ?? Data())
+            let tree = tree(context, "lock")
             part(context, "lock").padding(16).background { if tree.background != nil { BloodBackground(inks: tree.background) } }.widgetURL(tree.opens)
         } dynamicIsland: { context in
             DynamicIsland {

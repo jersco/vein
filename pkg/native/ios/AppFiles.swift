@@ -44,6 +44,8 @@ enum BloodFiles {
     /// Where a project's `tmp:` paths are.
     static func temporary(of project: String) -> URL { temporary.appending(path: "projects/\(project)", directoryHint: .isDirectory) }
     #endif
+    /// The app's bundle id, also in its share screen, which is a program of its own inside the app.
+    static let appBundle = Bundle.main.object(forInfoDictionaryKey: "BloodAppBundle") as? String ?? Bundle.main.bundleIdentifier ?? "blood"
     static func url(_ path: String) -> URL {
         #if BLOOD_GUEST
         if let guest {
@@ -53,7 +55,7 @@ enum BloodFiles {
         }
         #endif
         if path.hasPrefix("tmp:") { return temporary.appending(path: path.dropFirst(4)) }
-        if path.hasPrefix("asset:") { return (Bundle.main.resourceURL ?? URL(filePath: "/")).appending(path: "assets").appending(path: path.dropFirst(6)) }
+        if path.hasPrefix("asset:") { return BloodResources().appending(path: "assets").appending(path: path.dropFirst(6)) }
         return documents.appending(path: path)
     }
     /// For what the app keeps and nobody opens, such as its database.

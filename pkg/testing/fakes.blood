@@ -99,6 +99,30 @@ pub fn Phone.asked<Msg>(p: Phone<Msg>, name: str, holding: str = "") -> u64 {
     n
 }
 
+/// What the Live Activity `name` reads on the Lock Screen at this moment of the test, or "" when none shows: its words,
+/// clocks and bars, as `widget.read` gives them. From the moment of its `later` drawing it reads that one, as the phone
+/// does, with the app closed too: `p.away(mut app, 3600.0)`.
+pub fn Phone.activity<Msg>(p: Phone<Msg>, name: str) -> str {
+    let k = p.calls.len()
+    while k > 0 {
+        k -= 1
+        let call = p.calls[k].name.clone()
+        if call != "widgets.show" && call != "widgets.finish_activity" { continue }
+        let said = native.call_values(p.calls[k].args)
+        if said.text() != name { continue }
+        if call == "widgets.finish_activity" { return "" }
+        let drawing = said.data()
+        let at = said.num()
+        let later = said.data()
+        let shown = if later.len() > 0 && p.time() >= at { later } else { drawing }
+        // The Lock Screen's tree comes first, with its length before it.
+        if shown.len() < 4 { return "" }
+        let size = std.bytes.load_u32_le(shown.view_of(), 0).to_u64()
+        return widget.read(shown[4..std.num.min<u64>(4 + size, shown.len())], p.time())
+    }
+    ""
+}
+
 fn Phone.next_answer<Msg>(p: Phone<Msg>) -> Option<u64> {
     let best: Option<u64> = .None
     for c in p.calls { if c.due is .Some(t) && (best is .None || t < (best ?? 0)) { best = .Some(t) } }

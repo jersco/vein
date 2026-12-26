@@ -1,36 +1,95 @@
-/// `View.spoken_action` by itself: each is found by its words and sends its own message, two of the same words too,
-/// and in a stack it takes no room from what it is about.
+/// `View.spoken_action`: actions of the part it is declared in, offered on what is in it, each sending its own message,
+/// two of the same words too, and taking no room from what they are about.
 namespace testing.spoken_tests
 
 @derive(Eq)
-pub enum Msg { Like, Keep, Again }
+pub enum Msg { Like, Keep, Again, Whole, Close }
 
 pub struct App {
     got: Vec<Msg> = []
+    /// What is shown: 0 a photo with words, 1 a part with nothing to stand on, 2 words on a button.
+    what: u64 = 0
 }
 
 impl ui.App<Msg> for App {
     fn draw(s: Self, mut v: ui.View<Msg>) {
-        v.col("page", ui.Box { pad: ui.Insets.all(16.0) }) { mut v =>
-            v.stack("photo", ui.Box { h: .Fixed(80.0) }) { mut v =>
-                v.spoken_action("Like", .Like)
-                v.spoken_action("Keep", .Keep)
-                v.spoken_action("Keep", .Again, 8.0)
-                v.text_box("words", "A photo", .Fill, .Hug, ui.StyleId.none())
+        v.col("page", ui.Box { pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+            match s.what {
+                0 => v.stack("photo", ui.Box { h: .Fixed(80.0) }) { mut v =>
+                    v.spoken_action("Like", .Like)
+                    v.spoken_action("Keep", .Keep)
+                    v.spoken_action("Keep", .Again)
+                    v.col("lines", ui.Box {}) { mut v =>
+                        v.stack("top", ui.Box {}) { mut v =>
+                            v.spoken_action("Close", .Close)
+                            v.text_box("words", "A photo", .Fill, .Hug, ui.StyleId.none())
+                        }
+                        v.text_box("by", "by Ada", .Fill, .Hug, ui.StyleId.none())
+                    }
+                },
+                1 => v.stack("bare", ui.Box { h: .Fixed(80.0) }) { mut v => v.spoken_action("Like", .Like) },
+                _ => {
+                    v.col("card", ui.Box { h: .Fixed(60.0) }) { mut v =>
+                        v.button_box("open", "Milk", .Fill, .Fixed(44.0), ui.StyleId.none(), .Whole)
+                        v.col("over", ui.Box {}) { mut v =>
+                            v.read_once()
+                            v.text_box("name", "Milk", .Fill, .Hug, ui.StyleId.none())
+                            v.spoken_action("Like", .Like)
+                        }
+                    }
+                    v.text_box("below", "Below", .Fill, .Hug, ui.StyleId.none())
+                }
             }
         }
     }
     fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.got.push(msg.clone()) }
 }
 
-test "spoken: each action is found by its words, and takes no room" {
+priv fn shown(what: u64) -> (testing.Phone<Msg>, App) {
     let p = testing.phone<Msg>()
-    let app = App {}
+    let app = App { what }
     p.show(mut app)
     assert p.settle(mut app)
+    (p, app)
+}
+
+/// What a phone is told: each thing's words, with what it offers after it in brackets.
+priv fn told(p: testing.Phone<Msg>) -> str {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    ui.ios.visible(p.w, mut nodes)
+    let all = p.find_all(testing.By { spoken: true })
+    let out: Vec<str> = []
+    for n in nodes {
+        for x in all {
+            if x.id.bits != n.id { continue }
+            out.push(if n.role == ui.engine.Role.Action.raw() { "[${x.words}]" } else if n.role == ui.engine.Role.Button.raw() { "button ${x.words}" } else { x.words.clone() })
+        }
+    }
+    std.text.join(out, " ")
+}
+
+test "spoken: actions are of the part they are declared in, offered on each thing in it, and take no room" {
+    let (p, app) = shown(0u64)
     assert p.check(p.rect("A photo").y == 16.0, "nothing pushed it down")
-    // As a screen reader presses them: by name, wherever a finger would land.
-    assert p.activate(mut app, "Like") && p.activate(mut app, "Keep")
-    assert p.check(app.got.len() == 2 && app.got[0] == .Like, "each sends its own")
+    // The two of one name are said once, and the inner part's own first.
+    assert p.check(told(p) == "A photo [Close] [Like] [Keep] by Ada [Like] [Keep]", told(p))
+    assert p.act(mut app, "A photo", "Like") && p.act(mut app, "by Ada", "Keep") && p.act(mut app, "A photo", "Close")
+    assert p.check(app.got.len() == 3 && app.got[0] == .Like && app.got[1] == .Keep && app.got[2] == .Close, "each sends its own")
+    assert !p.act(mut app, "by Ada", "Close")
+    // By its words alone too, wherever a finger would land.
+    assert p.activate(mut app, "Like")
     assert p.accessible(mut app)
+}
+
+test "spoken: a part with nothing to stand on keeps its action as a button" {
+    let (p, app) = shown(1u64)
+    assert p.check(told(p) == "button Like", told(p))
+    assert p.activate(mut app, "Like") && app.got.len() == 1
+}
+
+test "spoken: what is declared in words that stand on a button is the button's" {
+    let (p, app) = shown(2u64)
+    assert p.check(told(p) == "button Milk [Like] Below", told(p))
+    assert p.act(mut app, "Milk", "Like")
+    assert p.check(app.got.len() == 1 && app.got[0] == .Like, "it sends")
 }

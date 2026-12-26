@@ -45,40 +45,54 @@ class HealthPlugin : Plugin(), HealthCalls {
     override suspend fun latest(kind: HealthKind): HealthEvent { need(); return aside { Health34.latest(this, kind) } }
     override suspend fun sleep(days: Long): HealthEvent { need(); return aside { Health34.sleep(this, days) } }
     override suspend fun workouts(days: Long): HealthEvent { need(); return aside { Health34.workouts(this, days) } }
-    override suspend fun save(kind: HealthKind, value: Double): HealthEvent { need(); return aside { Health34.save(this, kind, value) } }
+    override suspend fun save(kind: HealthKind, value: Double, at: Double?): HealthEvent { need(); return aside { Health34.save(this, kind, value, at) } }
+    override suspend fun sync(from: Double, until: Double, named: List<HealthKind>, scope: List<HealthKind>, items: List<HealthItem>): HealthEvent { need(); return aside { HealthSync.sync(this, from, until, named, scope, items) } }
+    override suspend fun writable(kinds: List<HealthKind>): HealthEvent { need(); return HealthEvent.Writable(kinds.filter { HealthSync.may(this, it) }) }
+    override suspend fun wakeOn(kinds: List<HealthKind>) { need(); aside { HealthNews.wakeOn(this, kinds) } }
     override suspend fun watch(kind: HealthKind, answers: Answers<HealthEvent>) { need(); Health34.watch(this, kind, answers) }
     /** The Health permissions that app.json names. */
     internal fun named(): Set<String> = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
         .requestedPermissions?.filter { it.startsWith(HEALTH) }?.toSet() ?: emptySet()
-    override fun active(on: Boolean) { if (Build.VERSION.SDK_INT >= 34) Health34.active(this, on) }
+    override fun active(on: Boolean) {
+        if (Build.VERSION.SDK_INT < 34) return
+        Health34.active(this, on)
+        if (on) HealthNews.look(this) {}
+    }
+    // Vein Go: the job would go on waking it for a project that is closed.
+    override fun end() { if (Build.VERSION.SDK_INT >= 34) HealthNews.stop(context) }
 }
 
-private const val HEALTH = "android.permission.health."
+internal const val HEALTH = "android.permission.health."
 
 @android.annotation.SuppressLint("NewApi")
-private object Health34 {
+internal object Health34 {
     /** One of `health.Kind`: what Android calls it, and how to read and write one in Blood's unit. */
-    private class Sort(
+    class Sort(
         val permission: String,
         val record: Class<out Record>,
         /** For what adds up over a day. The others are averaged. */
         val total: AggregationType<*>?,
         val values: (Record) -> List<Pair<Instant, Double>>,
-        val make: ((Double, Instant) -> Record)?,
+        /** A record of its own that holds one value. */
+        val make: ((Double, Instant, Metadata) -> Record)?,
+        /** For what food holds: puts the value into a food record. */
+        val into: (NutritionRecord.Builder.(Double) -> Unit)? = null,
     )
 
-    private inline fun <reified R : Record> sort(permission: String, total: AggregationType<*>?, noinline values: (R) -> List<Pair<Instant, Double>>, noinline make: ((Double, Instant) -> Record)?) =
+    private inline fun <reified R : Record> sort(permission: String, total: AggregationType<*>?, noinline values: (R) -> List<Pair<Instant, Double>>, noinline make: ((Double, Instant, Metadata) -> Record)?) =
         Sort(permission, R::class.java, total, { values(it as R) }, make)
 
-    private fun meta() = Metadata.Builder().build()
-    private fun before(at: Instant) = at.minusSeconds(1)
+    /** What takes a while has to have some length. */
+    fun after(at: Instant): Instant = at.plusMillis(1)
+
+    private fun nutrition(total: AggregationType<*>, values: (NutritionRecord) -> List<Pair<Instant, Double>>, into: NutritionRecord.Builder.(Double) -> Unit) =
+        Sort("NUTRITION", NutritionRecord::class.java, total, { values(it as NutritionRecord) },
+            { v, at, m -> NutritionRecord.Builder(m, at, after(at)).apply { into(v) }.build() }, into)
 
     /** Grams to Blood's unit: 1 for g, 1000 for mg, 1000000 for mcg. */
     private fun food(total: AggregationType<Mass>, per: Double, read: (NutritionRecord) -> Mass?, write: NutritionRecord.Builder.(Mass) -> Unit) =
-        sort<NutritionRecord>("NUTRITION", total,
-            // What a meal says nothing about comes back as a number too small to be any amount, not as missing.
-            { r -> read(r)?.takeIf { it.inGrams > UNSET }?.let { listOf(r.startTime to it.inGrams * per) } ?: emptyList() },
-            { v, at -> NutritionRecord.Builder(meta(), before(at), at).apply { write(Mass.fromGrams(v / per)) }.build() })
+        // What a meal says nothing about comes back as a number too small to be any amount, not as missing.
+        nutrition(total, { r -> read(r)?.takeIf { it.inGrams > UNSET }?.let { listOf(r.startTime to it.inGrams * per) } ?: emptyList() }) { v -> write(Mass.fromGrams(v / per)) }
 
     private const val UNSET = 1e-12
     private const val MG = 1000.0
@@ -88,31 +102,31 @@ private object Health34 {
     /** What Android calls each of `health.Kind`. A kind without a line here does not compile. Android keeps one distance,
      *  so cycling and swimming have none of their own. */
     private val sorts = HashMap<HealthKind, Sort?>()
-    private fun sortFor(kind: HealthKind): Sort? = sorts.getOrPut(kind) { about(kind) }
+    fun sortFor(kind: HealthKind): Sort? = sorts.getOrPut(kind) { about(kind) }
     private fun about(kind: HealthKind): Sort? = when (kind) {
-        HealthKind.Steps -> sort<StepsRecord>("STEPS", StepsRecord.STEPS_COUNT_TOTAL, { listOf(it.startTime to it.count.toDouble()) }, { v, at -> StepsRecord.Builder(meta(), before(at), at, v.toLong()).build() })
-        HealthKind.Distance -> sort<DistanceRecord>("DISTANCE", DistanceRecord.DISTANCE_TOTAL, { listOf(it.startTime to it.distance.inMeters) }, { v, at -> DistanceRecord.Builder(meta(), before(at), at, Length.fromMeters(v)).build() })
-        HealthKind.Flights -> sort<FloorsClimbedRecord>("FLOORS_CLIMBED", FloorsClimbedRecord.FLOORS_CLIMBED_TOTAL, { listOf(it.startTime to it.floors) }, { v, at -> FloorsClimbedRecord.Builder(meta(), before(at), at, v).build() })
-        HealthKind.ActiveEnergy -> sort<ActiveCaloriesBurnedRecord>("ACTIVE_CALORIES_BURNED", ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL, { listOf(it.startTime to it.energy.inCalories / 1000) }, { v, at -> ActiveCaloriesBurnedRecord.Builder(meta(), before(at), at, Energy.fromCalories(v * 1000)).build() })
+        HealthKind.Steps -> sort<StepsRecord>("STEPS", StepsRecord.STEPS_COUNT_TOTAL, { listOf(it.startTime to it.count.toDouble()) }, { v, at, m -> StepsRecord.Builder(m, at, after(at), v.toLong()).build() })
+        HealthKind.Distance -> sort<DistanceRecord>("DISTANCE", DistanceRecord.DISTANCE_TOTAL, { listOf(it.startTime to it.distance.inMeters) }, { v, at, m -> DistanceRecord.Builder(m, at, after(at), Length.fromMeters(v)).build() })
+        HealthKind.Flights -> sort<FloorsClimbedRecord>("FLOORS_CLIMBED", FloorsClimbedRecord.FLOORS_CLIMBED_TOTAL, { listOf(it.startTime to it.floors) }, { v, at, m -> FloorsClimbedRecord.Builder(m, at, after(at), v).build() })
+        HealthKind.ActiveEnergy -> sort<ActiveCaloriesBurnedRecord>("ACTIVE_CALORIES_BURNED", ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL, { listOf(it.startTime to it.energy.inCalories / 1000) }, { v, at, m -> ActiveCaloriesBurnedRecord.Builder(m, at, after(at), Energy.fromCalories(v * 1000)).build() })
         // Android keeps the rate the body burns at, and works out the energy itself, so there is no energy to write.
         HealthKind.RestingEnergy -> sort<BasalMetabolicRateRecord>("BASAL_METABOLIC_RATE", BasalMetabolicRateRecord.BASAL_CALORIES_TOTAL, { listOf(it.time to it.basalMetabolicRate.inWatts * 86_400 / 4184) }, null)
         HealthKind.ExerciseMinutes -> sort<ExerciseSessionRecord>("EXERCISE", ExerciseSessionRecord.EXERCISE_DURATION_TOTAL, { listOf(it.startTime to (it.endTime.epochSecond - it.startTime.epochSecond) / 60.0) }, null)
-        HealthKind.HeartRate -> sort<HeartRateRecord>("HEART_RATE", null, { r -> r.samples.map { it.time to it.beatsPerMinute.toDouble() } }, { v, at -> HeartRateRecord.Builder(meta(), before(at), at, listOf(HeartRateRecord.HeartRateSample(v.toLong(), before(at)))).build() })
-        HealthKind.RestingHeartRate -> sort<RestingHeartRateRecord>("RESTING_HEART_RATE", null, { listOf(it.time to it.beatsPerMinute.toDouble()) }, { v, at -> RestingHeartRateRecord.Builder(meta(), at, v.toLong()).build() })
-        HealthKind.HeartRateVariability -> sort<HeartRateVariabilityRmssdRecord>("HEART_RATE_VARIABILITY", null, { listOf(it.time to it.heartRateVariabilityMillis) }, { v, at -> HeartRateVariabilityRmssdRecord.Builder(meta(), at, v).build() })
-        HealthKind.BloodOxygen -> sort<OxygenSaturationRecord>("OXYGEN_SATURATION", null, { listOf(it.time to it.percentage.value) }, { v, at -> OxygenSaturationRecord.Builder(meta(), at, Percentage.fromValue(v)).build() })
-        HealthKind.BreathingRate -> sort<RespiratoryRateRecord>("RESPIRATORY_RATE", null, { listOf(it.time to it.rate) }, { v, at -> RespiratoryRateRecord.Builder(meta(), at, v).build() })
-        HealthKind.Weight -> sort<WeightRecord>("WEIGHT", null, { listOf(it.time to it.weight.inGrams / 1000) }, { v, at -> WeightRecord.Builder(meta(), at, Mass.fromGrams(v * 1000)).build() })
-        HealthKind.Height -> sort<HeightRecord>("HEIGHT", null, { listOf(it.time to it.height.inMeters) }, { v, at -> HeightRecord.Builder(meta(), at, Length.fromMeters(v)).build() })
-        HealthKind.BodyFat -> sort<BodyFatRecord>("BODY_FAT", null, { listOf(it.time to it.percentage.value) }, { v, at -> BodyFatRecord.Builder(meta(), at, Percentage.fromValue(v)).build() })
-        HealthKind.BodyTemperature -> sort<BodyTemperatureRecord>("BODY_TEMPERATURE", null, { listOf(it.time to it.temperature.inCelsius) }, { v, at -> BodyTemperatureRecord.Builder(meta(), at, BodyTemperatureMeasurementLocation.MEASUREMENT_LOCATION_UNKNOWN, Temperature.fromCelsius(v)).build() })
-        HealthKind.BloodGlucose -> sort<BloodGlucoseRecord>("BLOOD_GLUCOSE", null, { listOf(it.time to it.level.inMillimolesPerLiter * MGDL) }, { v, at ->
-            BloodGlucoseRecord.Builder(meta(), at, BloodGlucoseRecord.SpecimenSource.SPECIMEN_SOURCE_UNKNOWN, BloodGlucose.fromMillimolesPerLiter(v / MGDL), BloodGlucoseRecord.RelationToMealType.RELATION_TO_MEAL_UNKNOWN, MealType.MEAL_TYPE_UNKNOWN).build() })
-        HealthKind.Water -> sort<HydrationRecord>("HYDRATION", HydrationRecord.VOLUME_TOTAL, { listOf(it.startTime to it.volume.inLiters * 1000) }, { v, at -> HydrationRecord.Builder(meta(), before(at), at, Volume.fromLiters(v / 1000)).build() })
+        HealthKind.HeartRate -> sort<HeartRateRecord>("HEART_RATE", null, { r -> r.samples.map { it.time to it.beatsPerMinute.toDouble() } }, { v, at, m -> HeartRateRecord.Builder(m, at, after(at), listOf(HeartRateRecord.HeartRateSample(v.toLong(), at))).build() })
+        HealthKind.RestingHeartRate -> sort<RestingHeartRateRecord>("RESTING_HEART_RATE", null, { listOf(it.time to it.beatsPerMinute.toDouble()) }, { v, at, m -> RestingHeartRateRecord.Builder(m, at, v.toLong()).build() })
+        HealthKind.HeartRateVariability -> sort<HeartRateVariabilityRmssdRecord>("HEART_RATE_VARIABILITY", null, { listOf(it.time to it.heartRateVariabilityMillis) }, { v, at, m -> HeartRateVariabilityRmssdRecord.Builder(m, at, v).build() })
+        HealthKind.BloodOxygen -> sort<OxygenSaturationRecord>("OXYGEN_SATURATION", null, { listOf(it.time to it.percentage.value) }, { v, at, m -> OxygenSaturationRecord.Builder(m, at, Percentage.fromValue(v)).build() })
+        HealthKind.BreathingRate -> sort<RespiratoryRateRecord>("RESPIRATORY_RATE", null, { listOf(it.time to it.rate) }, { v, at, m -> RespiratoryRateRecord.Builder(m, at, v).build() })
+        HealthKind.Weight -> sort<WeightRecord>("WEIGHT", null, { listOf(it.time to it.weight.inGrams / 1000) }, { v, at, m -> WeightRecord.Builder(m, at, Mass.fromGrams(v * 1000)).build() })
+        HealthKind.Height -> sort<HeightRecord>("HEIGHT", null, { listOf(it.time to it.height.inMeters) }, { v, at, m -> HeightRecord.Builder(m, at, Length.fromMeters(v)).build() })
+        HealthKind.BodyFat -> sort<BodyFatRecord>("BODY_FAT", null, { listOf(it.time to it.percentage.value) }, { v, at, m -> BodyFatRecord.Builder(m, at, Percentage.fromValue(v)).build() })
+        HealthKind.BodyTemperature -> sort<BodyTemperatureRecord>("BODY_TEMPERATURE", null, { listOf(it.time to it.temperature.inCelsius) }, { v, at, m -> BodyTemperatureRecord.Builder(m, at, BodyTemperatureMeasurementLocation.MEASUREMENT_LOCATION_UNKNOWN, Temperature.fromCelsius(v)).build() })
+        HealthKind.BloodGlucose -> sort<BloodGlucoseRecord>("BLOOD_GLUCOSE", null, { listOf(it.time to it.level.inMillimolesPerLiter * MGDL) }, { v, at, m ->
+            BloodGlucoseRecord.Builder(m, at, BloodGlucoseRecord.SpecimenSource.SPECIMEN_SOURCE_UNKNOWN, BloodGlucose.fromMillimolesPerLiter(v / MGDL), BloodGlucoseRecord.RelationToMealType.RELATION_TO_MEAL_UNKNOWN, MealType.MEAL_TYPE_UNKNOWN).build() })
+        HealthKind.Water -> sort<HydrationRecord>("HYDRATION", HydrationRecord.VOLUME_TOTAL, { listOf(it.startTime to it.volume.inLiters * 1000) }, { v, at, m -> HydrationRecord.Builder(m, at, after(at), Volume.fromLiters(v / 1000)).build() })
         HealthKind.Caffeine -> food(NutritionRecord.CAFFEINE_TOTAL, MG, { it.caffeine }, { setCaffeine(it) })
-        HealthKind.Calories -> sort<NutritionRecord>("NUTRITION", NutritionRecord.ENERGY_TOTAL,
+        HealthKind.Calories -> nutrition(NutritionRecord.ENERGY_TOTAL,
             { r -> r.energy?.takeIf { it.inCalories > UNSET }?.let { listOf(r.startTime to it.inCalories / 1000) } ?: emptyList() },
-            { v, at -> NutritionRecord.Builder(meta(), before(at), at).setEnergy(Energy.fromCalories(v * 1000)).build() })
+            { setEnergy(Energy.fromCalories(it * 1000)) })
         HealthKind.Protein -> food(NutritionRecord.PROTEIN_TOTAL, 1.0, { it.protein }, { setProtein(it) })
         HealthKind.Carbs -> food(NutritionRecord.TOTAL_CARBOHYDRATE_TOTAL, 1.0, { it.totalCarbohydrate }, { setTotalCarbohydrate(it) })
         HealthKind.Fat -> food(NutritionRecord.TOTAL_FAT_TOTAL, 1.0, { it.totalFat }, { setTotalFat(it) })
@@ -170,10 +184,10 @@ private object Health34 {
     private var shown = true
     private var ticking: Runnable? = null
 
-    private fun manager(m: Plugin) = m.context.getSystemService(HealthConnectManager::class.java) ?: throw Failure("unavailable", "This device has no Health.")
+    fun manager(m: Plugin) = m.context.getSystemService(HealthConnectManager::class.java) ?: throw Failure("unavailable", "This device has no Health.")
 
     /** Waits for one of Health Connect's answers, on a thread of its own. */
-    private fun <T : Any> answer(ask: (Executor, OutcomeReceiver<T, HealthConnectException>) -> Unit): T {
+    fun <T : Any> answer(ask: (Executor, OutcomeReceiver<T, HealthConnectException>) -> Unit): T {
         val got = CompletableFuture<T>()
         ask(Executor { it.run() }, object : OutcomeReceiver<T, HealthConnectException> {
             override fun onResult(result: T) { got.complete(result) }
@@ -191,11 +205,13 @@ private object Health34 {
     private fun since(from: Instant) = TimeInstantRangeFilter.Builder().setStartTime(from).setEndTime(Instant.now().plusSeconds(1)).build()
     private fun back(days: Int) = Instant.now().minusSeconds(days * 86_400L)
 
-    private fun <R : Record> read(m: Plugin, type: Class<R>, from: Instant, newest: Boolean = true, most: Int = 20_000): List<R> {
+    fun <R : Record> read(m: Plugin, type: Class<R>, from: Instant, newest: Boolean = true, most: Int = 20_000, to: Instant? = null, own: Boolean = false): List<R> {
         val all = ArrayList<R>()
+        val range = if (to == null) since(from) else TimeInstantRangeFilter.Builder().setStartTime(from).setEndTime(to).build()
         var page = -1L
         while (all.size < most) {
-            val ask = ReadRecordsRequestUsingFilters.Builder(type).setTimeRangeFilter(since(from)).setPageSize(minOf(1000, most - all.size))
+            val ask = ReadRecordsRequestUsingFilters.Builder(type).setTimeRangeFilter(range).setPageSize(minOf(1000, most - all.size))
+            if (own) ask.addDataOrigins(DataOrigin.Builder().setPackageName(m.context.packageName).build())
             // A page token carries the order with it.
             if (page == -1L) ask.setAscending(!newest) else ask.setPageToken(page)
             val got = answer<android.health.connect.ReadRecordsResponse<R>> { on, then -> manager(m).readRecords(ask.build(), on, then) }
@@ -294,12 +310,13 @@ private object Health34 {
         })
     }
 
-    fun save(m: HealthPlugin, of: HealthKind, value: Double): HealthEvent {
+    fun save(m: HealthPlugin, of: HealthKind, value: Double, at: Double?): HealthEvent {
         val kind = sortOf(of)
         val make = kind.make ?: throw Failure("unavailable", "Android works this one out itself: it cannot be written.")
         val wanted = "${HEALTH}WRITE_${kind.permission}"
         if (wanted !in m.named()) throw Failure("denied", "Put \"$wanted\" under android.permissions in app.json.")
-        answer<android.health.connect.InsertRecordsResponse> { on, then -> manager(m).insertRecords(listOf(make(value, Instant.now())), on, then) }
+        val when_ = at?.let { Instant.ofEpochMilli((it * 1000).toLong()) } ?: Instant.now()
+        answer<android.health.connect.InsertRecordsResponse> { on, then -> manager(m).insertRecords(listOf(make(value, when_, Metadata.Builder().build())), on, then) }
         // Health Connect sends no word of it, and who watches should not wait for the next look.
         android.os.Handler(android.os.Looper.getMainLooper()).post { for (w in watching.toList()) if (w.kind == of) look(m, w) }
         return HealthEvent.Saved(of)
@@ -335,7 +352,8 @@ private object Health34 {
             listOfNotNull("${HEALTH}READ_SLEEP".takeIf { sleep }, "${HEALTH}READ_EXERCISE".takeIf { workouts })
         reads.firstOrNull { it !in named }?.let { throw Failure("failed", "Put \"$it\" under android.permissions in app.json.") }
         val writes = write.mapNotNull { sortFor(it)?.let { kind -> "${HEALTH}WRITE_${kind.permission}" } }.filter { it in named }
-        val history = listOfNotNull(HISTORY.takeIf { it in named && reads.isNotEmpty() })
+        // Older than a month, and while the app is not on screen: only where app.json names them.
+        val history = listOf(HISTORY, HealthNews.BACKGROUND).filter { it in named && reads.isNotEmpty() }
         // As on an iPhone, the answer does not say what was allowed.
         m.allow(*(reads + writes + history).distinct().toTypedArray())
         firstAllowed(m)

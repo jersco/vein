@@ -9,6 +9,7 @@ What each plugin offers. Every one also has `heard`, which turns a reply into it
 - [application](#application): `About`, `Locale`, `Event`, `Clock`, `Shift`, `Clock.ahead`, `Clock.day`, `Clock.minute`, `Clock.at`, `about`, `locale`, `watch_clock`, `unwatch`, `now`, `open`, `can_open`, `open_settings`, `hide_keyboard`, `drag_hides_keyboard`, `stay_awake`, `locale`, `about`
 - [attest](#attest): `Event`, `here`, `new_key`, `prove`, `sign`, `check`
 - [background](#background): `Schedule`, `Event`, `here`, `schedule`, `unschedule`, `hold`, `finish`, `due`
+- [barcodes](#barcodes): `Event`, `read`
 - [betterauth](#betterauth): `Auth.heard`, `Auth.take`, `User`, `Factor`, `Event`, `Step`, `Auth`, `client`, `Auth.user`, `Auth.loading`, `Auth.start`, `Auth.refresh`, `Auth.sign_up`, `Auth.sign_in`, `Auth.sign_out`, `Auth.social`, `Auth.id_token`, `Auth.magic_link`, `Auth.send_email_otp`, `Auth.email_otp`, `Auth.request_password_reset`, `Auth.reset_password`, `Auth.verify_two_factor`, `Auth.send_two_factor_otp`, `Auth.passkey_options`, `Auth.passkey`, `Auth.fetch`, `Auth.post`, `Auth.send_to_server`, `user`, `signed_in`, `session`, `ended`, `two_factor`, `error`, `done`, `signed_out`, `kept`
 - [biometrics](#biometrics): `Prompt`, `Event`, `confirm`, `confirm_with`, `here`, `kind`
 - [ble](#ble): `Device`, `Characteristic`, `Event`, `here`, `access`, `ask`, `scan`, `connect`, `disconnect`, `read`, `write`, `watch`, `uuid`, `unwatch`
@@ -17,13 +18,14 @@ What each plugin offers. Every one also has `heard`, which turns a reply into it
 - [cellular](#cellular): `About`, `Event`, `about`, `about`
 - [clipboard](#clipboard): `Event`, `copy`, `paste`, `copy_picture`, `paste_picture`
 - [compose](#compose): `Mail`, `Message`, `Here`, `Outcome`, `Event`, `here`, `mail`, `message`
+- [compress](#compress): `Video`, `Size`, `Event`, `video`, `cancel`, `here`, `progress`, `made`, `too_long`, `failed`
 - [contacts](#contacts): `Phone`, `Email`, `Contact`, `Event`, `here`, `access`, `ask`, `pick`, `all`
 - [device](#device): `About`, `Event`, `about`, `network_address`, `watch_battery`, `watch_network`, `unwatch`, `about`, `network_address`
 - [dictation](#dictation): `Event`, `here`, `access`, `ask`, `listen`, `finish`, `cancel`, `level`, `words`, `ended`
 - [files](#files): `Entry`, `Info`, `Picked`, `Event`, `read`, `read_text`, `write_text`, `write`, `remove`, `list`, `info`, `copy`, `rename`, `pick`
 - [geofence](#geofence): `crossed`, `Fence`, `Event`, `here`, `access`, `ask`, `add`, `remove`, `list`
 - [haptics](#haptics): `Weight`, `Outcome`, `Event`, `tap`, `tick`, `outcome`, `here`
-- [health](#health): `Kind`, `Kind.unit`, `Value`, `Sleep`, `Entry`, `Workout`, `Reach`, `Event`, `here`, `ask`, `today`, `daily`, `entries`, `latest`, `sleep`, `workouts`, `save`, `watch`, `shared`, `unwatch`
+- [health](#health): `daily`, `synced`, `news`, `Kind`, `Kind.unit`, `Value`, `Sleep`, `Entry`, `Workout`, `Reach`, `Event`, `here`, `ask`, `today`, `daily`, `entries`, `latest`, `sleep`, `workouts`, `save`, `watch`, `shared`, `unwatch`, `Record`, `Amount`, `Item`, `sync`, `wake_on`, `writable`
 - [http](#http): `got`, `offline`, `Header`, `Request`, `Response`, `Response.ok`, `Response.text`, `Response.header`, `Event`, `send`, `get`, `post_json`, `cancel`, `finish`, `socket`, `socket_with`, `write`, `Asked`, `asked`
 - [library](#library): `saved`, `Item`, `Album`, `Event`, `save`, `here`, `access`, `ask`, `choose`, `albums`, `page`, `copy`, `delete`, `favorite`, `add_to`, `picture`
 - [livephoto](#livephoto): `here`, `picked`, `Event`, `View`, `here`, `pick`, `photo`
@@ -31,7 +33,7 @@ What each plugin offers. Every one also has `heard`, which turns a reply into it
 - [maps](#maps): `Region`, `Pin`, `Style`, `Spec`, `Event`, `View`, `map`, `said`
 - [motion](#motion): `here`, `reading`, `attitude`, `Sensor`, `Here`, `Event`, `watch`, `watch_attitude`, `watch_steps`, `sense`, `steps_between`, `here`, `access`, `ask`, `unwatch`
 - [nfc](#nfc): `Kind`, `Record`, `Tag`, `Event`, `here`, `read`, `write`, `cancel`, `text`, `link`, `data`
-- [notify](#notify): `access`, `Note`, `Importance`, `Channel`, `Button`, `Every`, `Event`, `here`, `access`, `ask`, `after`, `daily`, `at`, `every`, `cancel`, `cancel_all`, `waiting`, `badge`, `category`, `channel`
+- [notify](#notify): `access`, `exact`, `Note`, `Importance`, `Channel`, `Button`, `Every`, `Event`, `here`, `access`, `ask`, `after`, `daily`, `at`, `every`, `cancel`, `cancel_all`, `waiting`, `badge`, `category`, `channel`, `exact`, `ask_exact`
 - [ocr](#ocr): `here`, `read`, `Point`, `Corners`, `Word`, `Line`, `Page`, `Event`, `here`, `read`
 - [passkeys](#passkeys): `made`, `signed_in`, `Event`, `here`, `create`, `sign_in`
 - [photos](#photos): `Shape`, `Cropper`, `CropTap`, `Cropper.open`, `Cropper.cut`, `Cropper.failed`, `Cropper.area`, `Cropper.change`, `Cropper.follow`, `cropper`, `picked`, `Photo`, `Media`, `Event`, `pick`, `save`, `jpeg`, `frame`, `Crop`, `Edit`, `edit`
@@ -39,7 +41,7 @@ What each plugin offers. Every one also has `heard`, which turns a reply into it
 - [posthog](#posthog): `ready`, `flags`, `Host`, `Profiles`, `Prop`, `prop`, `Flag`, `Flag.on`, `Flag.variant`, `Client`, `Client.start`, `Client.capture`, `Client.screen`, `Client.exception`, `Client.identify`, `Client.alias`, `Client.group`, `Client.register`, `Client.unregister`, `Client.reset`, `Client.flag`, `Client.peek`, `Client.payload`, `Client.reload_flags`, `Client.flush`, `Client.opt_out`, `Client.opt_in`, `Client.opted_out`, `Client.distinct_id`, `Event`, `Client.heard`, `Client.take`, `State`, `Msg`, `App`, `App.heard`, `App.screen`, `App.update`
 - [printing](#printing): `Paper`, `Paper.letter`, `Event`, `page`, `file`, `pdf`, `pdf_of_pictures`
 - [push](#push): `token`, `message`, `Event`, `here`, `register`, `unregister`
-- [receive](#receive): `Shared`, `Event`
+- [receive](#receive): `Shared`, `Event`, `keep`, `finish`
 - [recorder](#recorder): `Event`, `start`, `pause`, `resume`, `finish`, `cancel`, `here`, `access`, `ask`
 - [report](#report): `batch`, `Kind`, `Field`, `Entry`, `Event`, `field`, `event`, `error`, `sent`, `allow`, `allowed`, `flush`
 - [revenuecat](#revenuecat): `offerings`, `customer_info`, `purchased`, `person`, `failed`, `Configuration`, `Period`, `Period.words`, `Product`, `Package`, `Offering`, `Offering.package`, `Offering.monthly`, `Offering.annual`, `Offerings`, `Offerings.offering`, `Entitlement`, `CustomerInfo`, `CustomerInfo.entitlement`, `CustomerInfo.has`, `Event`, `Attribute`, `configure`, `offerings`, `purchase`, `restore`, `customer_info`, `log_in`, `log_out`, `set_attributes`, `manage_subscriptions`
@@ -60,8 +62,8 @@ What each plugin offers. Every one also has `heard`, which turns a reply into it
 - [trip](#trip): `moved`, `Watch`, `Event`, `here`, `access`, `ask`, `watch`, `unwatch`
 - [video](#video): `Spec`, `Event`, `View`, `seek`, `view`, `said`
 - [web](#web): `Event`, `open`, `sign_in`, `prepare`, `finish`, `return_address`
-- [webview](#webview): `Shown`, `Browser`, `BrowserTap`, `Browser.open`, `address`, `Browser.address_now`, `Browser.name`, `Browser.follow`, `browser`, `Cause`, `Trouble`, `Page`, `Rules`, `Verdict`, `judge`, `scheme_of`, `host_of`, `host_name`, `Do`, `Event`, `View`, `tell`, `page`
-- [widgets](#widgets): `Event`, `publish`, `load`, `share_picture`, `Activity`, `show_activity`, `start_tokens`, `content_state`, `finish_activity`
+- [webview](#webview): `Shown`, `Browser`, `BrowserTap`, `Browser.open`, `address`, `Browser.address_now`, `Browser.name`, `Browser.follow`, `browser`, `Written`, `Answer`, `Document`, `page`, `element`, `Document.answering`, `Document.found`, `Step`, `Attribute`, `Element`, `Element.attribute`, `Found`, `Found.step`, `Found.words`, `perform`, `read`, `Cause`, `Trouble`, `Page`, `Rules`, `Verdict`, `judge`, `scheme_of`, `host_of`, `host_name`, `Do`, `Event`, `View`, `tell`, `page`
+- [widgets](#widgets): `Event`, `publish`, `load`, `share_picture`, `Activity`, `Later`, `show_activity`, `start_tokens`, `content_state`, `finish_activity`
 
 ## ai
 
@@ -620,6 +622,34 @@ The time `background.schedule` asked for has come, for `Phone.says`.
 
 ```blood
 pub fn due(job: u64 = 1) -> background.Event
+```
+
+## barcodes
+
+### Event
+
+```blood
+pub enum Event {
+    /// Every code in the picture, in no set order. Empty where there is none.
+    Codes(Vec<native.Barcode>)
+    /// `missing`: there is no such file. `failed`: the file is no picture that can be read. `unavailable`: this device
+    /// cannot read codes.
+    Failed(native.Error)
+}
+```
+
+### barcodes.read
+
+Reads the codes in the picture at `path`: one that `photos`, `camera`, `files` or `scanner` gave, or an `asset:`.
+The answer arrives in `heard`, with the number this returns.
+
+```blood
+.Read(path) => { let _ = barcodes.read(mut cmds, path) }
+.Heard(.Codes(found)) => for c in found { s.seen.push(c.text.clone()) }
+```
+
+```blood
+pub fn read<Msg>(mut c: ui.Cmds<Msg>, path: str) -> u64
 ```
 
 ## betterauth
@@ -1361,8 +1391,8 @@ pub struct Spec {
     pub front: bool = false
     /// The light that stays on, to film or to read codes in the dark. A camera without one stays dark.
     pub torch: bool = false
-    /// Looks for QR and bar codes: QR, EAN-8 and EAN-13 (a UPC-A is read as the EAN-13 with a 0 in front), UPC-E,
-    /// Code 39, Code 128, PDF417, Aztec and Data Matrix. Android needs the `barcodes` package beside `camera`.
+    /// Looks for QR and bar codes, of the kinds of `native.BarcodeKind` (a UPC-A is read as the EAN-13 with a 0 in
+    /// front). Android needs the `barcodes` package beside `camera`.
     pub codes: bool = false
     /// Add 1 to take a photo.
     pub shots: i64 = 0
@@ -1380,8 +1410,8 @@ pub enum Event {
     /// The camera on screen opened, or turned to its other side: `zoom` goes up to `most_zoom` times, and it has a
     /// `flash` for photos and a light for `torch`, or does not.
     Opened { most_zoom: f64, flash: bool, torch: bool }
-    /// What a code says. The same code is told once until another is seen.
-    Code(str)
+    /// A code that was read. The same code is told once until another is seen.
+    Code(native.Barcode)
     /// A photo, from `shoot` or `take`: a path for `files`, `vein.picture` and `photos`, and its size in pixels, the way
     /// up it is shown.
     Photo { path: str, width: i64, height: i64 }
@@ -1708,6 +1738,124 @@ The same for a text message.
 
 ```blood
 pub fn message<Msg>(mut c: ui.Cmds<Msg>, m: Message) -> u64
+```
+
+## compress
+
+### Video
+
+The video that was made.
+
+```blood
+pub struct Video {
+    /// An MP4 in "tmp:", as `files` names it.
+    pub path: str
+    /// Its size in bytes, at most what was asked.
+    pub size: i64
+    /// As it is shown, the way up it was filmed.
+    pub width: i64
+    pub height: i64
+    /// How many seconds it runs.
+    pub length: f64
+}
+```
+
+### Size
+
+One size the video is tried at. `video` has three, from large to small; only `compress.Call` takes others.
+
+```blood
+pub struct Size {
+    /// The longest side in pixels. A smaller video is not made larger.
+    pub side: i64
+    /// The most bits a second of picture, and the fewest at which this size still looks right.
+    pub most: i64
+    pub least: i64
+    /// Bits a second of sound.
+    pub sound: i64
+}
+```
+
+### Event
+
+What the phone says.
+
+```blood
+pub enum Event {
+    /// How far the try under way is, 0 to 1. When a smaller size is tried it starts over.
+    @native.Events(newest: true)
+    Progress(f64)
+    /// The video is made.
+    Made(Video)
+    /// Even the smallest size is more than the bytes asked: the video is too long. Ask for fewer seconds or more bytes.
+    TooLong
+    /// Whether this device can make one, from `here`.
+    Here(native.Here)
+    /// "missing": no such file. "failed": not a video that can be read, or the phone had no room for the new one.
+    /// "unavailable": this browser cannot do it.
+    Failed(native.Error)
+}
+```
+
+### compress.video
+
+Makes an MP4 of the video at `path` that has at most `max_bytes`, and returns the number `cancel` takes. With
+`max_seconds` above 0 only that much of its start is kept. It is tried at 960 points, then 640, then 480, each with as
+many bits as the bytes allow: `Progress` comes, then `Made`, `TooLong` or `Failed`.
+
+The picture stays upright, the sound stays, and an HDR video is made into an ordinary one, so that it is not grey
+where HDR cannot be shown. Nothing of where, when or on what it was filmed goes into the new file.
+
+```blood
+pub fn video<Msg>(mut c: ui.Cmds<Msg>, path: str, max_bytes: i64, max_seconds: f64 = 0.0) -> u64
+```
+
+### compress.cancel
+
+Stops the video that number is making and throws away what there is. Nothing more comes from it.
+
+```blood
+pub fn cancel<Msg>(mut c: ui.Cmds<Msg>, id: u64)
+```
+
+### compress.here
+
+Whether this device can make a video smaller: `Here(native.Here)`. A phone can, and a browser with WebCodecs.
+
+```blood
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+### compress.progress
+
+How far it is, 0 to 1.
+
+```blood
+pub fn progress(value: f64) -> compress.Event
+```
+
+### compress.made
+
+The video was made, this many bytes long and `length` seconds, in "tmp:compress/small.mp4".
+
+```blood
+pub fn made(size: i64, length: f64 = 10.0) -> compress.Event
+```
+
+### compress.too_long
+
+The video did not fit even at the smallest size.
+
+```blood
+pub fn too_long() -> compress.Event
+```
+
+### compress.failed
+
+It did not work out: "failed" for what is no video, "missing" for no such file, "unavailable" in a browser without.
+
+```blood
+pub fn failed(code: str = "failed", words: str = "That is not a video that can be read.") -> compress.Event
 ```
 
 ## contacts
@@ -2254,6 +2402,30 @@ pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64
 
 ## health
 
+### health.daily
+
+One value a day, oldest first and the last of them today's: what `health.daily` answers. `today` is when today began.
+
+```blood
+pub fn daily(kind: health.Kind, values: [f64], today: f64 = 1_700_000_000.0) -> health.Event
+```
+
+### health.synced
+
+`health.sync` kept it: how many entries it wrote and removed, and the kinds the person does not let the app write.
+
+```blood
+pub fn synced(written: i64 = 0, removed: i64 = 0, refused: Vec<health.Kind> = []) -> health.Event
+```
+
+### health.news
+
+Others wrote or removed values of these kinds, which `health.wake_on` tells: `p.says(mut app, health.fake.news([.Weight]))`.
+
+```blood
+pub fn news(kinds: [health.Kind]) -> health.Event
+```
+
 ### Kind
 
 ```blood
@@ -2340,6 +2512,14 @@ pub enum Event {
     /// New values came in for a kind you watch.
     Changed(Kind)
     Saved(Kind)
+    /// `sync` is done: how many of its entries were written and how many taken out (a changed one is both), and which of
+    /// its kinds the app may not write.
+    Synced { written: i64, removed: i64, refused: Vec<Kind> }
+    /// The kinds of `writable` that the app may write.
+    Writable(Vec<Kind>)
+    /// After `wake_on`: values came in from elsewhere, or were removed. When the app is not on screen, `update` runs
+    /// without drawing: say `native.done(cmds, job)` when you have finished. Until then the phone tells it again.
+    News { kinds: Vec<Kind>, job: u64 }
     /// How far back you may read what `shared` asked about. `sleep` and `workouts` are `None` too when you did not ask.
     Shared { kinds: Vec<Reach>, sleep: Option<f64>, workouts: Option<f64> }
     Failed(native.Error)
@@ -2412,10 +2592,11 @@ pub fn workouts<Msg>(mut c: ui.Cmds<Msg>, days: i64) -> u64
 
 ### health.save
 
-Saves a value measured now.
+Saves one value, measured now or at `at` (seconds since 1970). A meal, or anything that may change or be removed
+later, goes in with `sync`.
 
 ```blood
-pub fn save<Msg>(mut c: ui.Cmds<Msg>, k: Kind, value: f64) -> u64
+pub fn save<Msg>(mut c: ui.Cmds<Msg>, k: Kind, value: f64, at: Option<f64> = .None) -> u64
 ```
 
 ### health.watch
@@ -2442,6 +2623,65 @@ Ends a `watch`.
 
 ```blood
 pub fn unwatch<Msg>(mut c: ui.Cmds<Msg>, id: u64)
+```
+
+### Record
+
+Something the app has, to be kept in Health: a meal with what it holds, a weigh-in, a drink of water. `id` is the
+app's own and stays with it through every change, `at` is in seconds since 1970 and not in the future, and `name` is
+what a meal is called. Values are in the unit of their kind.
+
+```blood
+pub struct Record { pub id: str, pub at: f64, pub values: Vec<health.Amount>, pub name: str = "" }
+```
+
+### Amount
+
+One value of a `Record`.
+
+```blood
+pub struct Amount { pub kind: Kind, pub value: f64 }
+```
+
+### Item
+
+What `sync` hands the phone, made from a `Record`: one sample, or for a meal's values one food entry. `mark` changes
+with anything in it, and is how the phone knows what it already holds.
+
+```blood
+pub struct Item { pub id: str, pub at: f64, pub name: str, pub food: bool, pub mark: u32, pub values: Vec<health.Amount> }
+```
+
+### health.sync
+
+Makes what Health holds of this app's own, from `from` until `until` (seconds since 1970), match `records`: what
+changed is replaced, what is not among them is removed, what is new is written and what is right is left alone.
+Other apps' data is never touched. Only the kinds in `kinds` and in the records are looked at, so name in `kinds`
+what may now have nothing left: an empty `records` with `[.Weight]` removes the app's weigh-ins of that stretch. A
+meal is one entry, so any kind of food names all of the app's food. A record outside the stretch is left out, and of
+two with one `id` the later counts. Answered with `Synced`. Kinds the person does not let the app write are skipped
+and named there.
+
+```blood
+pub fn sync<Msg>(mut c: ui.Cmds<Msg>, from: f64, until: f64, kinds: [Kind], records: Vec<Record> = []) -> u64
+```
+
+### health.wake_on
+
+From here on, new values of these kinds that other apps and devices write wake the app, also while it is closed:
+`update` hears `News` without drawing. It is kept, and asking again changes nothing, so ask at every start. An empty
+list ends it.
+
+```blood
+pub fn wake_on<Msg>(mut c: ui.Cmds<Msg>, kinds: [Kind]) -> u64
+```
+
+### health.writable
+
+Which of these the app may write now, as the person last answered, answered with `Writable`.
+
+```blood
+pub fn writable<Msg>(mut c: ui.Cmds<Msg>, kinds: [Kind]) -> u64
 ```
 
 ## http
@@ -3380,6 +3620,15 @@ person who said no.
 pub fn access(may: native.Access = .Allowed) -> notify.Event
 ```
 
+### notify.exact
+
+Whether notes come at their moment: what `notify.exact` and `notify.ask_exact` answer. `notify.fake.exact(.SettingsOnly)`
+is an Android phone where the person has not allowed it.
+
+```blood
+pub fn exact(may: native.Access = .Allowed) -> notify.Event
+```
+
 ### Note
 
 ```blood
@@ -3454,6 +3703,9 @@ pub enum Event {
     Scheduled(str)
     /// The ids still to come.
     Waiting(Vec<str>)
+    /// From `exact` and `ask_exact`: whether notes come at their moment. `SettingsOnly` says they may come late until the
+    /// person allows it, and `Partly` that they may and there is nothing to allow.
+    Exact(native.Access)
     Failed(native.Error)
 }
 ```
@@ -3565,6 +3817,23 @@ Makes or renames an Android channel. Elsewhere it does nothing.
 
 ```blood
 pub fn channel<Msg>(mut c: ui.Cmds<Msg>, ch: Channel)
+```
+
+### notify.exact
+
+Whether a note comes at its moment, answered with `Exact`. An iPhone's does; Android's may come late: see
+"On time on Android" in docs/device.md.
+
+```blood
+pub fn exact<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+### notify.ask_exact
+
+Opens the page where the person allows that, where they can, and answers `Exact` once they are back.
+
+```blood
+pub fn ask_exact<Msg>(mut c: ui.Cmds<Msg>) -> u64
 ```
 
 ## ocr
@@ -4604,6 +4873,8 @@ pub struct Shared {
     pub link: str = ""
     /// Copies of the files, as paths for `files`. They are temporary: move what you keep.
     pub files: Vec<str> = []
+    /// What the share screen left with it for the app, in any form you like, or "".
+    pub data: str = ""
 }
 ```
 
@@ -4614,6 +4885,28 @@ pub enum Event {
     Got(Shared)
     Failed(native.Error)
 }
+```
+
+### receive.keep
+
+Only in the share screen: leaves this for the app, which hears it as `Got` when it is next opened or in front. A
+later `keep` takes the place of the earlier one, and one of an empty `Shared {}` takes it back. The person can
+close the screen at any moment, so keep early what must not be lost.
+
+```blood
+receive.keep(mut cmds, receive.Shared { ..got, data: "imported" })
+```
+
+```blood
+pub fn keep<Msg>(mut c: ui.Cmds<Msg>, shared: Shared) -> u64
+```
+
+### receive.finish
+
+Only in the share screen: closes it, back to the app that shared.
+
+```blood
+pub fn finish<Msg>(mut c: ui.Cmds<Msg>) -> u64
 ```
 
 ## recorder
@@ -6627,6 +6920,197 @@ webview.browser(mut v, e, s.browser) { move t => .Browser(t) }
 pub fn browser<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: vein.Env, b: Browser, send: |move BrowserTap| -> Msg)
 ```
 
+### Written
+
+An element a test writes down.
+
+```blood
+pub struct Written { pub tag: str, pub element: webview.Element }
+```
+
+### Answer
+
+What a test says a script answers, for every `.Run` whose script holds `holding`.
+
+```blood
+pub struct Answer { pub holding: str, pub words: str }
+```
+
+### Document
+
+A page a test writes down.
+
+```blood
+pub struct Document { pub url: str, pub title: str, pub elements: Vec<Written>, pub answers: Vec<Answer> = [] }
+```
+
+### webview.page
+
+The page at `url` with these elements, in the order they stand in.
+
+```blood
+pub fn page(url: str, title: str, elements: [Written]) -> Document
+```
+
+### webview.element
+
+An element as its selector writes it, "a.more[href=https://example.com/]", with these words in it. It can be seen,
+unless it is a script or has the attribute `hidden`.
+
+```blood
+pub fn element(selector: str, words: str) -> Written
+```
+
+### webview.Document.answering
+
+The page, on which a `.Run` step whose script holds `holding` answers `words`, what its script would `return`. A script
+that throws is faked as the whole answer: `p.fake("webview.perform", webview.Event.Failed(...))`.
+
+```blood
+pub fn Document.answering(d: Document, holding: str, words: str) -> Document
+```
+
+### webview.Document.found
+
+What `webview.perform` or `read` with these steps would hear from the page.
+
+```blood
+pub fn Document.found(d: Document, steps: [webview.Step]) -> webview.Event
+```
+
+### Step
+
+One thing to ask of a page, or to do on it. Where a step takes `css` and `words`, they say which elements are meant:
+those the CSS selector finds (every element when it is ""), and with `words` only the innermost of them that hold the
+most of these words, at least six in ten, the shortest first. The words of an element are its text, or its label,
+placeholder or hint.
+
+A step that acts waits until what it is for is there and can be seen. When the time of the whole call is up it answers
+with nothing, and the steps after it still run.
+
+```blood
+pub enum Step {
+    /// Every element meant, seen or not, as it is now.
+    Find { css: str = "", words: str = "" }
+    /// The page's main text, without its menus, header, footer and fields, as one element.
+    Text
+    /// Waits until an element meant is there, seen or not, and answers with all of them.
+    Wait { css: str = "", words: str = "" }
+    /// Taps the first one. After a tap that loads another page, `Wait` for something only the new one has.
+    Click { css: str = "", words: str = "" }
+    /// Puts `text` in the first field meant, or the field of a label meant.
+    Type { css: str = "", words: str = "", text: str }
+    /// Chooses the option of a list with this value or these words.
+    Choose { css: str = "", words: str = "", option: str }
+    /// Scrolls the first one into the middle of the page.
+    Scroll { css: str = "", words: str = "" }
+    /// Paints the words of every element meant, as with a marker pen. Marks add up until `Unmark`. Before iOS 17.2
+    /// nothing is painted.
+    Mark { css: str = "", words: str = "" }
+    /// Takes every mark off.
+    Unmark
+    /// Runs `script`, the body of an `async` JavaScript function, for what the other steps cannot do, and answers with
+    /// one element whose words are what it `return`s: a text as it is, anything else as JSON. It may `await`. A script
+    /// that throws, or has not answered when the time of the call is up, fails the call. Never build it out of what a
+    /// page or a person wrote.
+    Run { script: str }
+}
+```
+
+### Attribute
+
+An attribute of an element. `href` and `src` come as whole addresses.
+
+```blood
+pub struct Attribute { pub name: str = "", pub value: str = "" }
+```
+
+### Element
+
+One element of a page. Everything in it is a stranger's word.
+
+```blood
+pub struct Element {
+    /// Its text as a person reads it. Of a script or a hidden element, all the text in it.
+    pub words: str = ""
+    /// What is in a field: what was typed, the chosen option's value, "on" for a ticked box. "" for a password.
+    pub value: str = ""
+    pub attributes: Vec<Attribute> = []
+    /// Where it stands, in the page's points from the top left of what is seen of it.
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+    /// It has a size and is not hidden: a person could scroll to it and see it.
+    pub seen: bool = false
+}
+```
+
+### webview.Element.attribute
+
+The value of the attribute `name`, or "".
+
+```blood
+pub fn Element.attribute(e: Element, name: str) -> str
+```
+
+### Found
+
+What a page answered to the steps of `perform` or `read`.
+
+```blood
+pub struct Found {
+    /// The address and title of the page that answered last.
+    pub url: str = ""
+    pub title: str = ""
+    /// One list for each step, in the order they were asked.
+    pub steps: Vec<Vec<Element>> = []
+    /// Something was left out to keep the answer small: a list holds 200 elements and about half a million letters.
+    pub cut: bool = false
+}
+```
+
+### webview.Found.step
+
+What the step `i` found, or nothing when there is no such step.
+
+```blood
+pub fn Found.step(f: Found, i: u64) -> Vec<Element>
+```
+
+### webview.Found.words
+
+The words of the first element the step `i` found, or "".
+
+```blood
+pub fn Found.words(f: Found, i: u64) -> str
+```
+
+### webview.perform
+
+Asks the page named `page`, a `webview.page`'s key or `Browser.name()`, and does the steps on it, in order. Answered
+with `Found`, or with `Failed`: "missing" for no such page, "denied" where `Rules` refuse it, "unavailable" for
+another site's page on the web. A step runs as soon as the page's markup is in: `.Wait` first for what a script puts
+there later.
+
+```blood
+pub fn perform<Msg>(mut c: ui.Cmds<Msg>, page: str, steps: [Step], seconds: f64 = 10.0) -> u64
+```
+
+### webview.read
+
+Loads `url` in a page nobody sees, does the steps on it, lets it go and answers as `perform` does. `rules` hold for it as
+for a page on screen, and a link it may not follow is not followed and opens nothing. Given HTML instead of an
+address, it reads that. `seconds` is for loading and steps together.
+
+```blood
+.Shared(link) => s.reading = webview.read(mut cmds, link, [.Find { css: "script[type='application/ld+json']" }, .Text])
+```
+
+```blood
+pub fn read<Msg>(mut c: ui.Cmds<Msg>, url: str, steps: [Step], rules: Rules = Rules {}, seconds: f64 = 20.0) -> u64
+```
+
 ### Cause
 
 Why a page could not be shown.
@@ -6770,6 +7254,11 @@ pub enum Event {
     Left(str)
     /// It cannot be shown inside another page, so it opens in a tab of its own. Only on the web.
     Elsewhere(str)
+    /// The answer to `perform` and `read`.
+    Found(Found)
+    /// A page could not be asked: "missing" for no such page, or one that did not load in time, "denied" where `Rules`
+    /// refuse it, "unavailable" where the platform lets no app read it, "failed" otherwise.
+    Failed(native.Error)
 }
 ```
 
@@ -6861,6 +7350,27 @@ pub struct Activity {
     pub bottom: widget.View = widget.View.new()
     /// Lets a server change it by push, and sends `ActivityToken`. The app needs the `push` plugin.
     pub pushed: bool = false
+    /// What it shows from a moment on, by itself, such as "Goal reached" in place of "Fasting for".
+    pub later: Option<widgets.Later> = .None
+}
+```
+
+### Later
+
+The drawing a Live Activity changes to at the moment `at`, whether the app is open or not. The places are `Activity`'s
+own, and every one is drawn anew: a place left out is empty from then on. Android changes within some minutes of it.
+
+```blood
+pub struct Later {
+    pub at: f64
+    pub lock: widget.View = widget.View.new()
+    pub compact_leading: widget.View = widget.View.new()
+    pub compact_trailing: widget.View = widget.View.new()
+    pub minimal: widget.View = widget.View.new()
+    pub leading: widget.View = widget.View.new()
+    pub trailing: widget.View = widget.View.new()
+    pub center: widget.View = widget.View.new()
+    pub bottom: widget.View = widget.View.new()
 }
 ```
 
@@ -6885,6 +7395,7 @@ pub fn start_tokens<Msg>(mut c: ui.Cmds<Msg>) -> u64
 ### widgets.content_state
 
 What a server puts under "content-state" in a push that changes or starts an activity: the same trees, as text.
+With a `later` drawing, the push also needs `"stale-date"` at its moment.
 
 ```blood
 pub fn content_state(a: Activity) -> str

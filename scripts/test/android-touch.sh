@@ -8,6 +8,8 @@ port=${1:-8717}
 tool=${ADB:-${ANDROID_HOME:+$ANDROID_HOME/platform-tools/adb}}
 tool=${tool:-adb}
 command -v "$tool" >/dev/null || { echo "There is no adb: set ANDROID_HOME, or ADB."; exit 1; }
+# A Gallery that still runs from before has the same door, and would be replaced under the finger.
+"$tool" shell am force-stop com.example.bloodgallery >/dev/null 2>&1 || true
 log=$(mktemp)
 # In a group of its own, so that all it started ends with it.
 set -m

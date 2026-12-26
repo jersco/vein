@@ -157,10 +157,11 @@ priv fn swift_travels(t: Travels) -> str {
         out.push("struct $name {\n")
         for f in t.fields { out.push("${doc_lines(f.doc, "    ")}    var ${swift_word(f.name)}: ${swift_type(f.type_)}\n") }
         out.push("\n    func write(into w: inout PacketWriter) {\n")
-        for f in t.fields { out.push("        ${swift_put(f.type_, swift_word(f.name), "w", 0)}\n") }
+        for f in t.fields { out.push("        ${swift_put(f.type_, "self.${swift_word(f.name)}", "w", 0)}\n") }
         out.push("    }\n}\nextension $name {\n    init(_ r: PacketReader) {\n")
-        for f in t.fields { out.push("        let ${swift_word(f.name)}: ${swift_type(f.type_)} = ${swift_take(f.type_)}\n") }
-        out.push("        self.init(${std.text.join(t.fields.map { f => "${swift_word(f.name)}: ${swift_word(f.name)}" }, ", ")})\n    }\n}\n")
+        // In names of their own: a field may be called `r`.
+        for i in 0..t.fields.len() { out.push("        let field$i: ${swift_type(t.fields[i].type_)} = ${swift_take(t.fields[i].type_)}\n") }
+        out.push("        self.init(${std.text.join(["${swift_word(t.fields[i].name)}: field$i" for i in 0..t.fields.len()], ", ")})\n    }\n}\n")
         return out
     }
     if plain_enum(t) {
@@ -334,7 +335,7 @@ priv fn kotlin_params(c: Variant) -> str {
 
 priv fn kotlin_writes(c: Variant, w: str) -> str {
     let all: Vec<str> = []
-    for i in 0..c.fields.len() { all.push(kotlin_put(c.fields[i].type_, if c.positional { label(c, i) } else { kotlin_word(c.fields[i].name) }, w, 0)) }
+    for i in 0..c.fields.len() { all.push(kotlin_put(c.fields[i].type_, "this.${if c.positional { label(c, i) } else { kotlin_word(c.fields[i].name) }}", w, 0)) }
     std.text.join(all, "; ")
 }
 
@@ -369,7 +370,7 @@ priv fn kotlin_travels(t: Travels, taken: bool, given: bool) -> str {
         out.push("class $name($params)")
         if given {
             out.push(" {\n    fun write(w: Writes) {\n")
-            for f in t.fields { out.push("        ${kotlin_put(f.type_, kotlin_word(f.name), "w", 0)}\n") }
+            for f in t.fields { out.push("        ${kotlin_put(f.type_, "this.${kotlin_word(f.name)}", "w", 0)}\n") }
             out.push("    }\n}")
         }
         out.push("\n")
@@ -474,7 +475,7 @@ priv fn kotlin_views(d: Declared, l: Listing) -> str {
 
 /// `plugins` are the name and the class of every plugin of the app that has Kotlin, whether or not it declares
 /// anything: the app is told them, so no class is looked up by name. `provides` are what they give one another.
-pub fn made_kotlin(t: Typed, plugins: Vec<(str, str)>, early: Vec<str>, provides: Vec<(str, str)>) -> str {
+pub fn made_kotlin(t: Typed, plugins: Vec<(str, str)>, early: Vec<(str, bool)>, provides: Vec<(str, str)>) -> str {
     let out = "// Written by vein from what the plugins declare. Not yours to edit.\npackage blood\n"
     let taken = t.taken()
     let given = t.given()
@@ -494,7 +495,10 @@ pub fn made_kotlin(t: Typed, plugins: Vec<(str, str)>, early: Vec<str>, provides
     let made = ""
     for x in plugins { made.push("        ${quoted(x.0)} -> ${x.1}()\n") }
     out.push("\n/** The app's plugins: how each is made and connected to the calls it declares. */\nobject Made : PluginList {\n")
-    out.push("    override val early = listOf<String>(${std.text.join(early.map { n => quoted(n) }, ", ")})\n")
+    out.push("    override val early = listOf<String>(${std.text.join(early.map { n => quoted(n.0) }, ", ")})\n")
+    // The share screen runs without the app, in a process of its own: what is not made for that stays out of it.
+    let shared = early.filter { n => n.1 }
+    if shared.len() > 0 { out.push("    override val earlyInShare = listOf<String>(${std.text.join(shared.map { n => quoted(n.0) }, ", ")})\n") }
     out.push("    override fun make(name: String): Plugin? = when (name) {\n$made        else -> null\n    }\n")
     out.push("    override fun bind(p: Plugin) {\n        when (p) {\n$bind        }\n    }\n")
     let absent = ""

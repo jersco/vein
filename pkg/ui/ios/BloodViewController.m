@@ -27,6 +27,13 @@ enum { Away = 272 };
 // `ui.EV_ADDRESS`, and `ui.AT_LINK` for what kind it is.
 enum { Address = 267, AtLink = 4 };
 
+#if BLOOD_SHARE
+// The share screen is an extension, which has no UIApplication and is on screen for as long as it runs.
+#define BLOOD_APP_STATE UIApplicationStateActive
+#else
+#define BLOOD_APP_STATE UIApplication.sharedApplication.applicationState
+#endif
+
 // The code built into the app, until a reload replaces it.
 static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, blood_ios_snapshot, blood_ios_adopt,
 #if BLOOD_RELOAD
@@ -102,47 +109,7 @@ static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, bloo
 #include "BloodStopped.inc"
 #include "BloodSaved.inc"
 
-@interface BloodElement : UIAccessibilityElement
-@property(nonatomic) uint64_t node;
-@property(nonatomic) BOOL field;
-@property(nonatomic) BOOL onTop; // read ahead of what it covers
-@property(nonatomic) BOOL pressable; // a button, a switch or a field
-@property(nonatomic) uint32_t way; // `View.way_out`: 1 closes what lies on top, 2 leaves a page
-@end
-
-// `field`: what the system's own text field is to VoiceOver.
-static UIAccessibilityTraits a11yTraitsForNode(const UiA11yNode *node, UIAccessibilityTraits field) {
-    UIAccessibilityTraits traits = UIAccessibilityTraitStaticText;
-    if (node->flags & UI_A11Y_FLAG_ADJUSTABLE) traits = UIAccessibilityTraitAdjustable;
-    else if (node->role == UI_A11Y_ROLE_TEXT_FIELD) traits = field;
-    else if (node->role == UI_A11Y_ROLE_BUTTON || node->role == UI_A11Y_ROLE_SWITCH || node->role >= UI_A11Y_ROLE_RADIO) {
-        traits = UIAccessibilityTraitButton;
-        if (node->role == UI_A11Y_ROLE_SWITCH || node->role == UI_A11Y_ROLE_CHECKBOX) {
-            if (@available(iOS 17.0, *)) {
-                traits |= UIAccessibilityTraitToggleButton;
-            }
-        }
-    }
-    if (node->role == UI_A11Y_ROLE_HEADING) traits |= UIAccessibilityTraitHeader;
-    if (node->flags & UI_A11Y_FLAG_DISABLED) traits |= UIAccessibilityTraitNotEnabled;
-    if (node->flags & (UI_A11Y_FLAG_SELECTED | UI_A11Y_FLAG_CHECKED)) traits |= UIAccessibilityTraitSelected;
-    return traits;
-}
-
-@implementation BloodElement
-- (BOOL)act:(uint32_t)what {
-    if (self.accessibilityTraits & UIAccessibilityTraitNotEnabled) return NO;
-    BloodSurface *surface = self.accessibilityContainer;
-    if (surface.elements[@(_node)] != self) return NO;
-    return [surface send:UI_EV_A11Y_ACTION mods:what a:(int32_t)_node b:(int32_t)(_node >> 32) text:nil];
-}
-- (BOOL)accessibilityActivate {
-    if (_field) return [self act:UI_A11Y_ACT_FOCUS];
-    return self.accessibilityTraits & UIAccessibilityTraitButton ? [self act:UI_A11Y_ACT_PRESS] : NO;
-}
-- (void)accessibilityIncrement { [self act:UI_A11Y_ACT_MORE]; }
-- (void)accessibilityDecrement { [self act:UI_A11Y_ACT_LESS]; }
-@end
+#include "BloodElement.inc"
 
 // Active synchronous borrows keyed by Blood handle (main thread only).
 // Never interpret a Blood integer as a native pointer.
@@ -241,17 +208,34 @@ uint64_t blood_ui_a11y_update(uint64_t h, const UiA11yNode *nodes, uint64_t coun
         return 1;
     }
     NSArray *prevOrdered = s.accessibilityElements;
-    BOOL layoutChanged = (prevOrdered == nil && count > 0) || (prevOrdered.count != count);
+    BOOL layoutChanged = prevOrdered == nil && count > 0;
     NSMutableArray *ordered = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
     NSMutableDictionary *next = [NSMutableDictionary dictionaryWithCapacity:(NSUInteger)count];
     BloodElement *to = nil;
+    // What the element last made can do by name: its actions follow it.
+    BloodElement *last = nil;
+    NSMutableArray<UIAccessibilityCustomAction *> *offers = nil;
     for (uint64_t i = 0; i < count; i++) {
         const UiA11yNode *node = &nodes[i];
+        if (node->role == UI_A11Y_ROLE_ACTION) {
+            if (node->parent != last.node) continue;
+            uint64_t acts = node->id;
+            __weak BloodElement *on = last;
+            [offers addObject:[[UIAccessibilityCustomAction alloc] initWithName:span(p, n, node->label_at, node->label_len) ?: @""
+                actionHandler:^BOOL(UIAccessibilityCustomAction *action) { return [on press:acts]; }]];
+            last.accessibilityCustomActions = offers;
+            if (node->way) { last.outWay = node->way; last.outNode = acts; }
+            continue;
+        }
         NSNumber *key = @(node->id);
         BloodElement *existing = (BloodElement *)s.elements[key];
         BloodElement *e = existing ?: [[BloodElement alloc] initWithAccessibilityContainer:s];
         CGRect frame = CGRectMake(node->x, node->y, node->w, node->h);
-        if (!layoutChanged && (!existing || prevOrdered[(NSUInteger)i] != e ||
+        e.accessibilityCustomActions = nil;
+        e.outWay = 0;
+        last = e;
+        offers = [NSMutableArray array];
+        if (!layoutChanged && (!existing || ordered.count >= prevOrdered.count || prevOrdered[ordered.count] != e ||
             !CGRectEqualToRect(e.accessibilityFrameInContainerSpace, frame))) {
             layoutChanged = YES;
         }
@@ -276,6 +260,7 @@ uint64_t blood_ui_a11y_update(uint64_t h, const UiA11yNode *nodes, uint64_t coun
         unsigned turn = node->extra >> 8;
         if (turn && turn != s.turn) { s.turn = turn; to = e; }
     }
+    layoutChanged = layoutChanged || prevOrdered.count != ordered.count;
     s.elements = next;
     s.accessibilityElements = ordered;
     if (layoutChanged || to) {
@@ -394,7 +379,7 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
     if (requests & Snapshot) {
         changedSaved(handle, s.snapshotURL ?: BloodStateURL(), drop);
         // An app woken with nothing on screen is stopped again when it has answered.
-        if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) finishSaved();
+        if (BLOOD_APP_STATE != UIApplicationStateActive) finishSaved();
         // It may have stopped while it was asked for what to keep.
         if (stopped()) return 1;
     }
@@ -417,6 +402,15 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 + (void)removeMonitor:(id)monitor;
 @end
 #endif
+
+// What the refresh timer calls in the view's place: it keeps what it calls. An extension takes a closed card's window
+// down without telling the views in it, and its process stays for the next share, so each card's view, with the app and
+// all it draws with, would stay too. `dealloc` stops the timer.
+@interface BloodTicks : NSObject { @public __weak id view; }
+@end
+@implementation BloodTicks
+- (id)forwardingTargetForSelector:(SEL)selector { return view; }
+@end
 
 @implementation BloodSurface {
     NSMutableDictionary<NSNumber *, NSNumber *> *_live; // the size of each moving picture, as Blood knows it
@@ -444,9 +438,11 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 - (BOOL)accessibilityPerformEscape {
     if (_asked & HasBack) return [self send:Key mods:0 a:UI_KEY_BACK b:0 text:nil];
     for (uint32_t way = 1; way <= 2; way++)
-        for (BloodElement *e in self.accessibilityElements.reverseObjectEnumerator)
+        for (BloodElement *e in self.accessibilityElements.reverseObjectEnumerator) {
             if (e.pressable && e.way == way
                 && !(e.accessibilityTraits & UIAccessibilityTraitNotEnabled)) return [e accessibilityActivate];
+            if (e.outWay == way) return [e press:e.outNode];
+        }
     return NO;
 }
 // Whether something to press is there, by what a screen reader is told.
@@ -509,7 +505,9 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     [_link invalidate];
     _link = nil;
     if (!self.window) { [self suspend:nil]; return; }
-    _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
+    BloodTicks *ticks = [BloodTicks new];
+    ticks->view = self;
+    _link = [CADisplayLink displayLinkWithTarget:ticks selector:@selector(tick:)];
     _link.paused = YES;
     // As often as the screen can: 120 times a second on ProMotion. It only runs while something moves.
     float most = (float)self.window.screen.maximumFramesPerSecond;
@@ -533,6 +531,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     [mac_workspace() removeObserver:self forKeyPath:@"voiceOverEnabled"];
     [(Class<BloodEvents>)NSClassFromString(@"NSEvent") removeMonitor:_modifiers];
 #endif
+    [_link invalidate];
     [_due invalidate];
     if (_handle && !_screen) { flushSaved(); code.close(_handle); }
     if (_renderer) ui_metal_destroy(_renderer);
@@ -620,7 +619,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     _finger = _other = nil;
     if (!_handle) {
         // Started in the background, the app is not drawn until someone looks at it.
-        if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) return;
+        if (BLOOD_APP_STATE == UIApplicationStateBackground) return;
         start_mark("window");
         if (unseen) {
             _handle = unseen;
@@ -681,7 +680,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     }
     NSMutableOrderedSet<NSString *> *unread = [NSMutableOrderedSet new];
     for (NSDictionary *face in [NSBundle.mainBundle objectForInfoDictionaryKey:@"BloodFaces"]) {
-        NSURL *url = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:face[@"file"]];
+        NSURL *url = [BloodResources() URLByAppendingPathComponent:face[@"file"]];
         NSArray *found = CFBridgingRelease(CTFontManagerCreateFontDescriptorsFromURL((__bridge CFURLRef)url));
         UIFontDescriptor *font = found.firstObject;
         if (!font) { [unread addObject:face[@"file"]]; continue; }

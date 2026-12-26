@@ -8,7 +8,7 @@ namespace ui
 pub struct Zoom { pub scale: ui.Slide, pub x: ui.Slide, pub y: ui.Slide, pub turn: ui.Slide }
 
 @derive(Copy)
-struct Zoomed { scale: ui.Id, x: ui.Id, y: ui.Id, turn: ui.Id, most: f32, turns: bool }
+struct Zoomed { scale: ui.Id, x: ui.Id, y: ui.Id, turn: ui.Id, most: f32, turns: bool, least: f32 = 1.0, wide: f32 = 0.0, high: f32 = 0.0 }
 
 /// What the fingers have hold of, and where its numbers were when they took it.
 @derive(Copy)
@@ -25,13 +25,16 @@ priv const SLOP: f32 = 10.0
 priv const CLOSER: f32 = 2.5
 
 /// Lets the innermost open container be pinched up to `most` times as large, and turned if `turns`. It stays put:
-/// what is inside follows the numbers.
-pub fn View.zoom_by_fingers<Msg>(mut v: ui.View<Msg>, most: f32, turns: bool = false) -> ui.Zoom {
+/// what is inside follows the numbers. For something larger than the container, such as the world of `View.sprites`,
+/// give its size at scale 1 as `wide` and `high`, and `least` under 1 to see more of it: one finger then moves it at
+/// every scale, as far as its edges.
+pub fn View.zoom_by_fingers<Msg>(mut v: ui.View<Msg>, most: f32, turns: bool = false, least: f32 = 1.0, wide: f32 = 0.0, high: f32 = 0.0) -> ui.Zoom {
     let z = ui.Zoom { scale: v.kept_live("zoom", 1.0), x: v.kept_live("zoom.x", 0.0), y: v.kept_live("zoom.y", 0.0), turn: v.kept_live("zoom.turn", 0.0) }
     if v.open.len() > 0 {
         let node = v.open[v.open.len() - 1]
         let id = v.decl.id[node.to_u64()]
-        let of = ui.Zoomed { scale: z.scale.id, x: z.x.id, y: z.y.id, turn: z.turn.id, most: std.num.max<f32>(most, 1.0), turns }
+        let of = ui.Zoomed { scale: z.scale.id, x: z.x.id, y: z.y.id, turn: z.turn.id, most: std.num.max<f32>(most, 1.0), turns
+            least: std.num.max<f32>(std.num.min<f32>(least, 1.0), 0.01), wide, high }
         v.pans.push(ui.PanAt { id, node, how: .Pinch, zoom: .Some(of) })
         v.pans.push(ui.PanAt { id, node, how: .Any, zoom: .Some(of) })
     }
@@ -65,8 +68,11 @@ pub fn View.slide_fling<Msg>(mut v: ui.View<Msg>, s: ui.Slide, x: f32, speed: f3
 
 priv fn within(x: f32, far: f32) -> f32 { std.num.max<f32>(0.0 - far, std.num.min<f32>(x, far)) }
 
-/// How far the middle may move each way when it is `scale` times as large in a place `size` wide or high.
-priv fn reach(scale: f32, size: f32) -> f32 { std.num.max<f32>(scale - 1.0, 0.0) * size / 2.0 }
+/// How far the middle may move each way when it is `scale` times as large in a place `size` wide or high. What is
+/// zoomed is as large as the place, or `whole`.
+fn reach(scale: f32, size: f32, whole: f32) -> f32 {
+    std.num.max<f32>(scale * (if whole > 0.0 { whole } else { size }) - size, 0.0) / 2.0
+}
 
 /// `x` dragged by `d`, giving like a list past the reach `far`.
 priv fn dragged(x: f32, d: f32, far: f32, size: f32) -> f32 {
@@ -77,6 +83,15 @@ fn Scene.zooming<Msg>(w: ui.Scene<Msg>, of: ui.Zoomed) -> ui.Zooming {
     ui.Zooming { of, scale: w.slide_at(of.scale) ?? 1.0, x: w.slide_at(of.x) ?? 0.0, y: w.slide_at(of.y) ?? 0.0, turn: w.slide_at(of.turn) ?? 0.0 }
 }
 
+/// Whether there is more of it than node `i` shows, so that one finger moves it and does not scroll what it is in.
+fn Scene.has_room<Msg>(w: ui.Scene<Msg>, of: ui.Zoomed, i: u64) -> bool {
+    if i >= w.slab.shown.presented.len() { return false }
+    let rect = w.slab.shown.presented[i]
+    let scale = w.slide_at(of.scale) ?? 1.0
+    let over = if of.wide > 0.0 { 1.0 } else { 0.01 * std.num.max<f32>(rect.w, rect.h) / 2.0 }
+    reach(scale, rect.w, of.wide) > over || reach(scale, rect.h, of.high) > over
+}
+
 priv fn Scene.send_slide<Msg>(mut w: ui.Scene<Msg>, of: ui.Id, to: f32, token: ui.motion.Token) {
     if w.slide_at(of) is .Some(at) { w.hold_slide(of, at, 0.0); w.free_slide(of, to, token) }
 }
@@ -85,8 +100,8 @@ priv fn Scene.send_slide<Msg>(mut w: ui.Scene<Msg>, of: ui.Id, to: f32, token: u
 priv fn Scene.zoom_to<Msg>(mut w: ui.Scene<Msg>, now: ui.Zooming, scale: f32, px: f32, py: f32, rect: ui.Rect) {
     let k = scale / std.num.max<f32>(now.scale, 0.01)
     w.send_slide(now.of.scale, scale, ui.motion.SETTLE)
-    w.send_slide(now.of.x, within(px - (px - now.x) * k, reach(scale, rect.w)), ui.motion.SETTLE)
-    w.send_slide(now.of.y, within(py - (py - now.y) * k, reach(scale, rect.h)), ui.motion.SETTLE)
+    w.send_slide(now.of.x, within(px - (px - now.x) * k, reach(scale, rect.w, now.of.wide)), ui.motion.SETTLE)
+    w.send_slide(now.of.y, within(py - (py - now.y) * k, reach(scale, rect.h, now.of.high)), ui.motion.SETTLE)
     // Out again, it stands as it did.
     let turn = if scale <= 1.0 { std.f32.floor(now.turn / 360.0 + 0.5) * 360.0 } else { now.turn }
     w.send_slide(now.of.turn, turn, ui.motion.SETTLE)
@@ -98,7 +113,7 @@ fn zoom_event<Msg>(mut w: ui.Scene<Msg>, from: ui.Zooming, pinches: bool, from_x
     let (cx, cy) = (e.rect.x + e.rect.w / 2.0, e.rect.y + e.rect.h / 2.0)
     if pinches {
         let raw = from.scale * e.scale
-        let scale = if raw < 1.0 { 1.0 - (1.0 - raw) * 0.4 } else if raw > of.most { of.most + (raw - of.most) * 0.25 } else { raw }
+        let scale = if raw < of.least { of.least - (of.least - raw) * 0.4 } else if raw > of.most { of.most + (raw - of.most) * 0.25 } else { raw }
         let turned = if of.turns { e.turn } else { 0.0 }
         // What was under the middle of the fingers stays under it.
         let k = scale / std.num.max<f32>(from.scale, 0.01)
@@ -109,11 +124,11 @@ fn zoom_event<Msg>(mut w: ui.Scene<Msg>, from: ui.Zooming, pinches: bool, from_x
         w.hold_slide(of.y, e.y - cy - (ax * s + ay * c), 0.0)
         w.hold_slide(of.turn, from.turn + turned, 0.0)
         if phase != ui.PAN_MOVE {
-            let to = std.num.max<f32>(1.0, std.num.min<f32>(scale, of.most))
+            let to = std.num.max<f32>(of.least, std.num.min<f32>(scale, of.most))
             w.zoom_to(w.zooming(of), to, e.x - cx, e.y - cy, e.rect)
         }
     } else {
-        let (far_x, far_y) = (reach(from.scale, e.rect.w), reach(from.scale, e.rect.h))
+        let (far_x, far_y) = (reach(from.scale, e.rect.w, of.wide), reach(from.scale, e.rect.h, of.high))
         let (x, y) = (dragged(from.x, e.dx, far_x, e.rect.w), dragged(from.y, e.dy, far_y, e.rect.h))
         w.hold_slide(of.x, x, e.vx)
         w.hold_slide(of.y, y, e.vy)
@@ -133,8 +148,8 @@ fn zoom_event<Msg>(mut w: ui.Scene<Msg>, from: ui.Zooming, pinches: bool, from_x
 }
 
 /// A finger came down on something zoomable, or a tap left it. Coming down stops its glide, and a second tap soon
-/// after the first zooms in where it is, or out again.
-pub fn zoom_tap<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) {
+/// after the first zooms in where it is, or out again. Gives what a world under a single tap is to be told.
+pub fn zoom_tap<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> Option<ui.PanRequest> {
     let (x, y) = (ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
     let n = w.slab.v.pans.len()
     for k in 0..n {
@@ -147,7 +162,7 @@ pub fn zoom_tap<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) {
         if ev.kind == ui.engine.EV_DOWN {
             w.eph.touched_x = x
             w.eph.touched_y = y
-            let (far_x, far_y) = (reach(now.scale, rect.w), reach(now.scale, rect.h))
+            let (far_x, far_y) = (reach(now.scale, rect.w, of.wide), reach(now.scale, rect.h, of.high))
             w.send_slide(of.x, within(now.x, far_x), ui.motion.SETTLE)
             w.send_slide(of.y, within(now.y, far_y), ui.motion.SETTLE)
         } else if std.f32.abs(x - w.eph.touched_x) > SLOP || std.f32.abs(y - w.eph.touched_y) > SLOP {
@@ -161,7 +176,9 @@ pub fn zoom_tap<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) {
             w.eph.tapped_ns = ev.t_ns
             w.eph.tapped_x = x
             w.eph.tapped_y = y
+            return w.tapped_world(x, y)
         }
-        return
+        return .None
     }
+    .None
 }

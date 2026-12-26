@@ -1,6 +1,6 @@
 # Next to Flutter and Expo
 
-An honest list, written December 2026. Vein is a young framework on a pre-alpha language (Blood 0.0.22).
+An honest list, written December 2026. Vein is a young framework on a pre-alpha language (Blood 0.0.23).
 
 ## Ahead
 

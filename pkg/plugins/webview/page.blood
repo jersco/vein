@@ -1,0 +1,153 @@
+/// Reading a page and doing things on it, from Blood: find what a selector or some words mean, read the main text, tap,
+/// type, choose, scroll, mark and wait. Several of those go in one trip, and each has its own list in the answer.
+///
+/// ```blood
+/// .Recipe => { let _ = webview.perform(mut cmds, s.browser.name(), [.Find { css: "script[type='application/ld+json']" }, .Text]) }
+/// .Webview(.Found(page)) => s.recipe = page.words(0)
+/// ```
+///
+/// **A page is a stranger.** Everything in an answer is what the page says of itself: it can put any words anywhere,
+/// show what is not what it sends, and on Android and the web also change what the reading functions say. Check an answer
+/// as you would what someone typed. It can never call into the app by this road.
+namespace webview
+
+/// One thing to ask of a page, or to do on it. Where a step takes `css` and `words`, they say which elements are meant:
+/// those the CSS selector finds (every element when it is ""), and with `words` only the innermost of them that hold the
+/// most of these words, at least six in ten, the shortest first. The words of an element are its text, or its label,
+/// placeholder or hint.
+///
+/// A step that acts waits until what it is for is there and can be seen. When the time of the whole call is up it answers
+/// with nothing, and the steps after it still run.
+@derive(Eq)
+pub enum Step {
+    /// Every element meant, seen or not, as it is now.
+    Find { css: str = "", words: str = "" }
+    /// The page's main text, without its menus, header, footer and fields, as one element.
+    Text
+    /// Waits until an element meant is there, seen or not, and answers with all of them.
+    Wait { css: str = "", words: str = "" }
+    /// Taps the first one. After a tap that loads another page, `Wait` for something only the new one has.
+    Click { css: str = "", words: str = "" }
+    /// Puts `text` in the first field meant, or the field of a label meant.
+    Type { css: str = "", words: str = "", text: str }
+    /// Chooses the option of a list with this value or these words.
+    Choose { css: str = "", words: str = "", option: str }
+    /// Scrolls the first one into the middle of the page.
+    Scroll { css: str = "", words: str = "" }
+    /// Paints the words of every element meant, as with a marker pen. Marks add up until `Unmark`. Before iOS 17.2
+    /// nothing is painted.
+    Mark { css: str = "", words: str = "" }
+    /// Takes every mark off.
+    Unmark
+    /// Runs `script`, the body of an `async` JavaScript function, for what the other steps cannot do, and answers with
+    /// one element whose words are what it `return`s: a text as it is, anything else as JSON. It may `await`. A script
+    /// that throws, or has not answered when the time of the call is up, fails the call. Never build it out of what a
+    /// page or a person wrote.
+    Run { script: str }
+}
+
+/// An attribute of an element. `href` and `src` come as whole addresses.
+@derive(Eq, native.Data)
+pub struct Attribute { pub name: str = "", pub value: str = "" }
+
+/// One element of a page. Everything in it is a stranger's word.
+@derive(Eq, native.Data)
+pub struct Element {
+    /// Its text as a person reads it. Of a script or a hidden element, all the text in it.
+    pub words: str = ""
+    /// What is in a field: what was typed, the chosen option's value, "on" for a ticked box. "" for a password.
+    pub value: str = ""
+    pub attributes: Vec<Attribute> = []
+    /// Where it stands, in the page's points from the top left of what is seen of it.
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+    /// It has a size and is not hidden: a person could scroll to it and see it.
+    pub seen: bool = false
+}
+
+/// The value of the attribute `name`, or "".
+pub fn Element.attribute(e: Element, name: str) -> str {
+    for a in e.attributes { if a.name == name { return a.value.clone() } }
+    ""
+}
+
+/// What a page answered to the steps of `perform` or `read`.
+@derive(Eq, native.Data)
+pub struct Found {
+    /// The address and title of the page that answered last.
+    pub url: str = ""
+    pub title: str = ""
+    /// One list for each step, in the order they were asked.
+    pub steps: Vec<Vec<Element>> = []
+    /// Something was left out to keep the answer small: a list holds 200 elements and about half a million letters.
+    pub cut: bool = false
+}
+
+/// What the step `i` found, or nothing when there is no such step.
+pub fn Found.step(f: Found, i: u64) -> Vec<Element> {
+    if i < f.steps.len() { f.steps[i].clone() } else { [] }
+}
+
+/// The words of the first element the step `i` found, or "".
+pub fn Found.words(f: Found, i: u64) -> str {
+    if i < f.steps.len() && f.steps[i].len() > 0 { f.steps[i][0].words.clone() } else { "" }
+}
+
+/// A step as the script in the page reads it.
+@derive(std.Json)
+struct Asking { act: str, css: str = "", words: str = "", text: str = "" }
+
+/// The step as the hosts hand it to the script, which is as an expression: JSON, but for a script of `.Run`, written out
+/// as the function it is, so that no `eval` is needed and no content policy of a page has a say. `name` is this step's
+/// alone, by which the script is found again while it is waited for.
+priv fn Step.asking(s: Step, name: str) -> str {
+    std.json.encode(match s {
+        .Run { script } => return "{\"act\":\"run\",\"name\":\"$name\",\"body\":async () => {\n$script\n}}"
+        .Find { css, words } => Asking { act: "find", css: css.clone(), words: words.clone() }
+        .Text => Asking { act: "text" }
+        .Wait { css, words } => Asking { act: "wait", css: css.clone(), words: words.clone() }
+        .Click { css, words } => Asking { act: "click", css: css.clone(), words: words.clone() }
+        .Type { css, words, text } => Asking { act: "type", css: css.clone(), words: words.clone(), text: text.clone() }
+        .Choose { css, words, option } => Asking { act: "choose", css: css.clone(), words: words.clone(), text: option.clone() }
+        .Scroll { css, words } => Asking { act: "scroll", css: css.clone(), words: words.clone() }
+        .Mark { css, words } => Asking { act: "mark", css: css.clone(), words: words.clone() }
+        .Unmark => Asking { act: "unmark" }
+    })
+}
+
+/// Sends the script that the next call's steps are run by. Its number is this call's alone, and names its steps.
+priv fn script<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Script { text: SCRIPT }) }
+
+priv fn asked(steps: [Step], call: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..steps.len() { out.push(steps[i].asking("${call}.${i}")) }
+    out
+}
+
+/// No call holds the app longer than two minutes.
+priv fn limit(seconds: f64) -> f64 { std.num.clamp<f64>(seconds, 0.0, 120.0) }
+
+/// Asks the page named `page`, a `webview.page`'s key or `Browser.name()`, and does the steps on it, in order. Answered
+/// with `Found`, or with `Failed`: "missing" for no such page, "denied" where `Rules` refuse it, "unavailable" for
+/// another site's page on the web. A step runs as soon as the page's markup is in: `.Wait` first for what a script puts
+/// there later.
+pub fn perform<Msg>(mut c: ui.Cmds<Msg>, page: str, steps: [Step], seconds: f64 = 10.0) -> u64 {
+    let call = script(mut c)
+    native.send(mut c, Call.Perform { page: page.clone(), steps: asked(steps, call), seconds: limit(seconds) })
+}
+
+/// Loads `url` in a page nobody sees, does the steps on it, lets it go and answers as `perform` does. `rules` hold for it as
+/// for a page on screen, and a link it may not follow is not followed and opens nothing. Given HTML instead of an
+/// address, it reads that. `seconds` is for loading and steps together.
+///
+/// ```blood
+/// .Shared(link) => s.reading = webview.read(mut cmds, link, [.Find { css: "script[type='application/ld+json']" }, .Text])
+/// ```
+pub fn read<Msg>(mut c: ui.Cmds<Msg>, url: str, steps: [Step], rules: Rules = Rules {}, seconds: f64 = 20.0) -> u64 {
+    let call = script(mut c)
+    native.send(mut c, Call.Read { url: url.clone(), steps: asked(steps, call), rules: plain(rules), refused: native.never_opened_schemes(), seconds: limit(seconds) })
+}
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

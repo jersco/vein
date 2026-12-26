@@ -29,7 +29,7 @@ if (slower > 1 && !real) console.log(`${kind} cannot be slowed down: it runs at 
 
 /** Runs in the page before anything of Vein's does: writes down how what is on screen moves from frame to frame. */
 const watch = () => {
-    let memory = null, at = 0, before = new Map()
+    let memory = null, at = 0, refresh = false, before = new Map()
     window.moved = []
     window.values = {}
     window.frames = window.knocks = 0
@@ -55,7 +55,7 @@ const watch = () => {
         window.now = now
         by.sort((a, b) => a - b)
         const middle = by[by.length >> 1] ?? 0
-        if (Math.abs(middle) > 0.05) window.moved.push({ at, by: middle })
+        if (Math.abs(middle) > 0.05) window.moved.push({ at, by: middle, refresh })
     }
     for (const name of ['instantiate', 'instantiateStreaming']) {
         const real = WebAssembly[name]
@@ -70,6 +70,7 @@ const watch = () => {
             const exports = new Proxy({}, { get: (_, key) => key === 'blood_ios_event'
                 ? (...a) => {
                     at = Number(a[5]) / 1e6
+                    refresh = Number(a[1]) === 1
                     const answer = inside[key](...a)
                     if (Number(answer & 128n)) window.knocks++
                     return answer
@@ -159,7 +160,9 @@ const checks = []
     const rests = await rest(page)
     const [dragged, flung] = await page.evaluate(() => [window.letGo, window.moved.slice(window.letGo)])
     // How far the steps of the fling are from their average, by the time given to Blood. A missed refresh counts as two.
-    const steps = flung.slice(1).map((e, i) => e.at - flung[i].at).filter((d) => d > 0)
+    // From refresh to refresh: the finger that lets go has a time of its own, somewhere between two of them.
+    const drawn = flung.filter((e) => e.refresh)
+    const steps = drawn.slice(1).map((e, i) => e.at - drawn[i].at).filter((d) => d > 0)
     const one = [...steps].sort((a, b) => a - b)[steps.length >> 1] ?? 0
     const uneven = Math.max(0, ...steps.map((d) => Math.abs(d / one - Math.max(1, Math.round(d / one))) * one))
     // Slower than 30 frames a second, the refreshes themselves are uneven: that says nothing about Vein.
@@ -170,7 +173,9 @@ const checks = []
         const gaps = at.slice(1).map((t, i) => t - at[i]).sort((a, b) => a - b)
         return Math.max(0, ...gaps.map((gap) => Math.abs(gap - gaps[gaps.length >> 1])))
     }, [flung[0]?.at ?? 0, flung.at(-1)?.at ?? 0])
-    const even = one > 0 && (one > 34 || slower > 1 || own >= 1.5 || uneven < 1.5)
+    // What Vein adds to the browser's own unevenness is judged: Safari's clock counts whole milliseconds, which alone
+    // makes a step one longer or shorter.
+    const even = one > 0 && (one > 34 || slower > 1 || own >= 1.5 || uneven - own < 1.5)
     checks.push(
         [`a flick follows the finger (${dragged} steps)`, dragged >= 3],
         [`it goes on when the finger lets go (${flung.length} steps)`, flung.length >= 5],

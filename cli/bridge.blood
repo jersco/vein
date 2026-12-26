@@ -8,7 +8,10 @@ pub fn App.entry(a: App) -> str { "${a.name}.bridge" }
 
 /// The package this command compiles. The one with `drive` in it stands beside the one for people, so that a build never
 /// takes what another command, such as `vein dev`, has just written.
-pub fn Project.entry(p: Project, a: App) -> str { if p.drive { "${a.name}.driven" } else { a.entry() } }
+pub fn Project.entry(p: Project, a: App) -> str {
+    let name = if p.sharing is .Some(_) && !a.name.ends_with(".share") { "${a.name}.share" } else { a.name.clone() }
+    if p.drive { "$name.driven" } else { "$name.bridge" }
+}
 
 /// What an event does, in a build for people.
 const PLAIN: str = "            asked = APP.bridge.pass(mut it, mut surface, ev, text, motion, now, zone, handle)"
@@ -75,8 +78,9 @@ pub fn bridge_deps(app: str, drive: bool) -> Vec<str> {
 /// What hands the phone's answers to an app of this code: `App.heard`, or else the `reply` its tests answer to.
 pub fn heard_by(code: str) -> str { if code.contains("fn App.heard(") { "it.heard(mut r)" } else { "it.reply(r.id, _bytes)" } }
 
-/// Brings an app's bridge up to date. `App.save` with `App.load`, and `App.heard`, are used when the app has them.
-pub fn Project.bridge(p: Project, a: App) needs { Mac } fails { Stop } {
+/// The code between `a` and the system, in the namespace `home`. `host` is the app it belongs to, which is `a` itself but
+/// for a share screen. `App.save` with `App.load`, and `App.heard`, are used when `a` has them.
+fn Project.bridge_text(p: Project, template: str, a: App, host: App, drive: bool, home: str) -> str needs { Mac } fails { Stop } {
     let code = ""
     for f in code_in(p.path(a.folder)) { if !f.ends_with("_tests.blood") { code.push(uncommented(read_text(p.path(a.path(f)))?)) } }
     let saves = code.contains("fn App.save(")
@@ -101,19 +105,41 @@ pub fn Project.bridge(p: Project, a: App) needs { Mac } fails { Stop } {
         ("NAMED", if msgs.len() == 0 { "_m" } else { "m" })
         ("NAME_OF", msg_named(msgs))
     ]
+    let text = template.replace("words_of(\"APP\")", "words_of(\"${host.name}\")")
+    for w in words { text = text.replace(w.0, w.1) }
+    // Before the words that what these put in has in turn.
+    for w in driven_words(drive) { text = text.replace(w.0, w.1) }
+    text = text.replace("APP.bridge", home)
+    for w in rest { text = text.replace(w.0, w.1) }
+    text
+}
+
+fn Project.write_bridge(p: Project, folder: str, name: str, deps: Vec<str>, symbols: str, files: Vec<(str, str)>) needs { Mac } fails { Stop } {
+    for f in files { write(p.path("$BRIDGES/$folder/${f.0}"), f.1)? }
+    write(p.path("$BRIDGES/$folder/package.blood"), pack_text(name, deps, "\"blood_ui_*\", $symbols, \"blood_native_*\""))?
+}
+
+/// Brings an app's bridge up to date, and its share screen's.
+pub fn Project.bridge(p: Project, a: App) needs { Mac } fails { Stop } {
     let template = read_text(p.path("${p.pkg}/native/bridge/app.txt"))?
+    let share = p.share_screen(a)
     // Both are written by every command.
     for drive in [false, true] {
-        let text = template.clone()
-        for w in words { text = text.replace(w.0, w.1) }
-        // Before the words that what these put in has in turn.
-        for w in driven_words(drive) { text = text.replace(w.0, w.1) }
-        // A namespace of its own: the workspace holds both.
-        if drive { text = text.replace("APP.bridge", "APP.driven") }
-        for w in rest { text = text.replace(w.0, w.1) }
-        let folder = if drive { "$BRIDGES/${a.name}.driven" } else { "$BRIDGES/${a.name}" }
-        write(p.path("$folder/bridge.blood"), text)?
-        write(p.path("$folder/package.blood"), pack_text(if drive { "${a.name}.driven" } else { a.entry() }, bridge_deps(a.name, drive), "\"blood_ui_*\", \"blood_ios_*\", \"blood_native_*\""))?
+        let kind = if drive { "driven" } else { "bridge" }
+        let folder = if drive { "${a.name}.driven" } else { a.name.clone() }
+        let text = p.bridge_text(template, a, a, drive, "${a.name}.$kind")?
+        p.write_bridge(folder, if drive { folder.clone() } else { a.entry() }, bridge_deps(a.name, drive), "\"blood_ios_*\"", [("bridge.blood", text)])?
+        let .Some(s) = share else { continue }
+        let own = p.bridge_text(template, s, a, drive, "${s.name}.$kind")?
+        p.write_bridge(if drive { "${s.name}.driven" } else { s.name.clone() }, if drive { "${s.name}.driven" } else { s.entry() }, bridge_deps(s.name, drive), "\"blood_ios_*\"", [("bridge.blood", own)])?
+        // Android and the web hold both in one program. The names are their own, so that the workspace holds them too.
+        let whole = "${a.name}.whole${if drive { ".driven" } else { "" }}"
+        let app = p.bridge_text(template, a, a, drive, "${a.name}.whole.$kind")?
+        let within = p.bridge_text(template, s, a, false, "${a.name}.whole.share_$kind")?.replace("@export(\"blood_ios_", "@export(\"blood_share_")
+        let deps = bridge_deps(a.name, drive)
+        deps.push(s.name.clone())
+        // Blood exports only what is under the package's own name: under any other one the program comes out empty.
+        p.write_bridge(whole, "${a.name}.whole.$kind", deps, "\"blood_ios_*\", \"blood_share_*\"", [("bridge.blood", app), ("share.blood", within)])?
     }
     if p.pack("${a.name}.widget") is .None { return }
     let widget = read_text(p.path("${p.pkg}/widget/bridge.txt"))?.replace("APP", a.name)

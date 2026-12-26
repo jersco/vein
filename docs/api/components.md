@@ -295,7 +295,7 @@ are stacked, and a stack ends with Cancel. `send` gets the index.
 Keep drawing it with `open: false`, so that it can leave.
 
 ```blood
-pub fn alert<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, title: str, message: str, actions: [Action], send: |u64| -> Msg)
+pub fn alert<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, title: str, message: str, actions: [Action], send: |u64| -> Msg)
 ```
 
 ### vein.prompt
@@ -309,7 +309,7 @@ vein.prompt(mut v, e, "name", s.naming, "Name it", "", s.name, [vein.Action { wo
 ```
 
 ```blood
-pub fn prompt<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, title: str, message: str, value: str, actions: [Action], write: |move str| -> Msg, send: |u64| -> Msg, options: FieldOptions = FieldOptions {})
+pub fn prompt<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, title: str, message: str, value: str, actions: [Action], write: |move str| -> Msg, send: |u64| -> Msg, options: FieldOptions = FieldOptions {})
 ```
 
 ### vein.confirmation_dialog
@@ -333,8 +333,7 @@ tap or a held finger does. Give the pages in `body` the `Env` it hands you: they
 
 ```blood
 vein.tab_view(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }) { mut v =>
-    let inside = e
-    vein.bottom_accessory(mut v, e.above_tabs(), "song", s.playing, { mut v => vein.button(mut v, inside, "pause", s.song.clone(), .Pause, vein.ButtonSpec { style: .Plain }) }) { mut v, move e => s.page(mut v, e) }
+    vein.bottom_accessory(mut v, e.above_tabs(), "song", s.playing, { mut v => vein.button(mut v, e, "pause", s.song.clone(), .Pause, vein.ButtonSpec { style: .Plain }) }) { mut v, move e => s.page(mut v, e) }
 }
 ```
 
@@ -1046,7 +1045,7 @@ pub struct Colors {
     // What follows is for looks that give a part a color of its own. `.None` leaves it as the colors above have it.
     /// The words of a bordered button. `.None` is the tint.
     pub on_fill: Option<Tone> = .Some(Tone { light: 0x161616u32, dark: 0xfafafau32 })
-    /// What is behind the chosen chip, segment or tab, and the words or icon on it.
+    /// What is behind the chosen segment, tab or row, and the words or icon on it.
     pub chosen: Option<Tone> = .Some(Tone { light: 0xe8e8e8u32, dark: 0x363636u32 })
     pub on_chosen: Option<Tone> = .Some(Tone { light: 0x161616u32, dark: 0xfafafau32 })
     /// The icon of the chosen tab: the one spot of color in the bar. `.None` is `tab_chosen`'s.
@@ -1054,6 +1053,8 @@ pub struct Colors {
     /// The words of the chosen tab, and the others. `.None` is the color of the icon.
     pub tab_chosen: Option<Tone> = .Some(Tone { light: 0x161616u32, dark: 0xfafafau32 })
     pub tab_rest: Option<Tone> = .Some(Tone { light: 0x5c5c5cu32, dark: 0xaeaeaeu32 })
+    /// What is behind the chosen chip. `.None` is a pale tint. A line of the tint goes round it either way.
+    pub chip_chosen: Option<Tone> = .None
     /// The outline of a chip that is not chosen, which then has no fill.
     pub chip_edge: Option<Tone> = .None
     /// The line round or under a text field, and the same while it is typed in (`.None` is the focus ring's color).
@@ -1189,14 +1190,13 @@ pub fn combobox<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env,
 
 Holding a finger on what `body` draws opens a menu of `actions` beside it, and the one chosen sends its `msg`. It
 keeps itself open and closes itself: there is nothing to keep in your app. `vein.row` and `vein.cell` do this with
-their `actions` by themselves. By keyboard, Shift+F10, the Menu key or Control-Return on it open the same menu, and
+their `actions` by themselves. A screen reader has `actions` by name (`View.spoken_action`). By keyboard, Shift+F10, the Menu key or Control-Return on it open the same menu, and
 Return does where there is nothing else to press. Opened so inside a swipe row or a list's row, the row's actions
 follow its own.
 
 ```blood
-let inside = e
 vein.context_menu(mut v, e, "note", [vein.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete }]) { mut v =>
-    vein.text(mut v, inside, "words", "Hold me", .Body, .Primary)
+    vein.text(mut v, e, "words", "Hold me", .Body, .Primary)
 }
 ```
 
@@ -3266,7 +3266,7 @@ vein.markdown(mut v, e, "reply", s.reply, { move x => .Text(x) })
 ```
 
 ```blood
-pub fn markdown<Msg>(mut v: ui.View<Msg>, e: Env, key: str, text: str, send: |move MarkdownEvent| -> Msg, spec: MarkdownSpec = MarkdownSpec {})
+pub fn markdown<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, text: str, send: |move MarkdownEvent| -> Msg, spec: MarkdownSpec = MarkdownSpec {})
 ```
 
 ### vein.markdown_of
@@ -3278,7 +3278,7 @@ v.scroll("page", ui.Box { h: .Fill }) { mut v => vein.markdown_of(mut v, e, "doc
 ```
 
 ```blood
-pub fn markdown_of<Msg>(mut v: ui.View<Msg>, e: Env, key: str, d: markdown.Document, send: |move MarkdownEvent| -> Msg, spec: MarkdownSpec = MarkdownSpec {})
+pub fn markdown_of<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, d: markdown.Document, send: |move MarkdownEvent| -> Msg, spec: MarkdownSpec = MarkdownSpec {})
 ```
 
 ### vein.markdown_with
@@ -3294,7 +3294,7 @@ vein.markdown_with(mut v, e, "doc", s.doc, { move x => .Text(x) }, vein.Markdown
 ```
 
 ```blood
-pub fn markdown_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, d: markdown.Document, send: |move MarkdownEvent| -> Msg, spec: MarkdownSpec, own: |mut ui.View<Msg>, move markdown.Block| -> bool)
+pub fn markdown_with<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, d: markdown.Document, send: |move MarkdownEvent| -> Msg, spec: MarkdownSpec, own: |mut ui.View<Msg>, move markdown.Block| -> bool)
 ```
 
 ## Markdown edit
@@ -3393,7 +3393,7 @@ vein.markdown_editor(mut v, e, "note", "Write", s.note, { move said => .Note(mov
 ```
 
 ```blood
-pub fn markdown_editor<Msg>(mut v: ui.View<Msg>, e: Env, key: str, hint: str, draft: vein.MarkdownDraft, send: |move vein.MarkdownSaid| -> Msg, spec: MarkdownEditorSpec = MarkdownEditorSpec {})
+pub fn markdown_editor<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, hint: str, draft: vein.MarkdownDraft, send: |move vein.MarkdownSaid| -> Msg, spec: MarkdownEditorSpec = MarkdownEditorSpec {})
 ```
 
 ## Markdown styles
@@ -5688,7 +5688,7 @@ vein.styled_editor(mut v, e, "note", "Write", s.text, { words, from, to => vein.
 ```
 
 ```blood
-pub fn styled_editor<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, style: |str, u64, u64| -> Vec<ui.TextRun>, send: |move EditorSaid| -> Msg, spec: EditorSpec = EditorSpec {})
+pub fn styled_editor<Msg: std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, style: |str, u64, u64| -> Vec<ui.TextRun>, send: |move EditorSaid| -> Msg, spec: EditorSpec = EditorSpec {})
 ```
 
 ## Swipe
@@ -7213,7 +7213,7 @@ turns (`theme.pulse`); a wheel of names has none. Several go side by side in a
 `row`. `words` is what VoiceOver calls it.
 
 ```blood
-pub fn wheel<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, count: u64, chosen: u64, text: |u64| -> str, send: |u64| -> Msg)
+pub fn wheel<Msg: std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, words: str, count: u64, chosen: u64, text: |u64| -> str, send: |u64| -> Msg)
 ```
 
 ### vein.time_picker
@@ -7221,7 +7221,7 @@ pub fn wheel<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, count:
 `DatePicker` for a time of day. `minutes` counts from midnight. `whole_day` shows 24 hours instead of AM and PM.
 
 ```blood
-pub fn time_picker<Msg>(mut v: ui.View<Msg>, e: Env, key: str, minutes: i64, whole_day: bool, send: |i64| -> Msg)
+pub fn time_picker<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, minutes: i64, whole_day: bool, send: |i64| -> Msg)
 ```
 
 ### vein.date_wheel
@@ -7230,7 +7230,7 @@ pub fn time_picker<Msg>(mut v: ui.View<Msg>, e: Env, key: str, minutes: i64, who
 the phone writes them. A turn past an end, or to a day the month does not have, goes to the nearest there is.
 
 ```blood
-pub fn date_wheel<Msg>(mut v: ui.View<Msg>, e: Env, key: str, chosen: std.time.Date, first: std.time.Date, last: std.time.Date, send: |std.time.Date| -> Msg)
+pub fn date_wheel<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, chosen: std.time.Date, first: std.time.Date, last: std.time.Date, send: |std.time.Date| -> Msg)
 ```
 
 ### vein.duration_picker
@@ -7238,7 +7238,7 @@ pub fn date_wheel<Msg>(mut v: ui.View<Msg>, e: Env, key: str, chosen: std.time.D
 A length of time up to a day, in minutes.
 
 ```blood
-pub fn duration_picker<Msg>(mut v: ui.View<Msg>, e: Env, key: str, minutes: i64, send: |i64| -> Msg)
+pub fn duration_picker<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, minutes: i64, send: |i64| -> Msg)
 ```
 
 ## Wrap

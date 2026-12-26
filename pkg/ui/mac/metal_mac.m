@@ -3836,6 +3836,16 @@ static bool shape_runs_to_glyphs(
         }
         CTFontRef font = cur_font;
         uint32_t g_start = *out_glyph_count;
+        float grow = ui_run_scale(tr);
+        float grow_y = ui_run_scale_y(tr, grow);
+        TextRun natural;
+        if (grow != 1.0f || grow_y != 1.0f) {
+            natural = ui_natural_run_xy(tr, grow, grow_y);
+            tr = &natural;
+            loose = 1.0f;
+            shift_px[0] /= grow;
+            shift_px[1] /= grow_y;
+        }
         if (__builtin_expect(m->trace.enabled, 0)) {
             if (want_overlay) m->trace.cur.ov_runs++; else m->trace.cur.base_runs++;
         }
@@ -3956,6 +3966,15 @@ static bool shape_runs_to_glyphs(
         uint32_t g_end = *out_glyph_count;
         if (g_end > g_start) {
             GlyphInst *g_items = (GlyphInst *)out_glyphs->items;
+            if (grow != 1.0f || grow_y != 1.0f) {
+                tr = &runs[i];
+                for (uint32_t j = g_start; j < g_end; j++) {
+                    g_items[j].pos[0] *= grow;
+                    g_items[j].pos[1] *= grow_y;
+                    g_items[j].size[0] *= (_Float16)grow;
+                    g_items[j].size[1] *= (_Float16)grow_y;
+                }
+            }
             if (zoom != 1.0f) {
                 for (uint32_t gi = g_start; gi < g_end; gi++) {
                     g_items[gi].pos[0] = g_items[gi].pos[0] * zoom + zoom_px[0];

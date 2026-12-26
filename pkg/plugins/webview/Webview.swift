@@ -3,10 +3,82 @@ import WebKit
 final class WebviewPlugin: Plugin, WebviewCalls, WebviewViews {
     /// The pages on screen, by the name the app tells them things by.
     fileprivate var pages: [String: Held] = [:]
+    /// What reads a page, as Blood sends it ahead of each call that needs it.
+    private var reader = ""
 
     func page() -> any WebviewPageView { PageView(of: self) }
 
     func tell(page: String, what: WebviewDo) async throws { pages[page]?.view?.told(what) }
+
+    func script(text: String) async throws { reader = text }
+
+    func perform(page: String, steps: [String], seconds: Double) async throws -> WebviewEvent {
+        try await answers({ self.pages[page]?.view }, reader, steps, until: .now + .seconds(seconds))
+    }
+
+    func read(url: String, steps: [String], rules: WebviewRules, refused: [String], seconds: Double) async throws -> WebviewEvent {
+        let end = ContinuousClock.now + .seconds(seconds), script = reader
+        guard let window = screen?.view.window else { throw Failure(.unavailable, "The app is not on screen.") }
+        // Under the app, where nothing of it is seen or touched, and at a phone's size: WebKit holds back a page that is
+        // in no window.
+        let view = PageView(of: self, unseen: true)
+        view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        view.isUserInteractionEnabled = false
+        view.accessibilityElementsHidden = true
+        window.insertSubview(view, at: 0)
+        defer { view.end() }
+        // Nobody is there to be asked for the camera or the place.
+        view.update(name: "", url: url, rules: WebviewRules(hosts: rules.hosts, private: rules.private, camera: false, location: false, swipes: false), refused: refused)
+        return try await answers({ view }, script, steps, until: end)
+    }
+
+    /// What the page answers to `script`, once it is there, may be asked, and has an answer. Asked again a tenth of a
+    /// second on until the time is up, which also carries a step over a page that was left for another.
+    private func asked(_ page: () -> PageView?, _ script: String, late: String, until end: ContinuousClock.Instant) async throws -> String {
+        while true {
+            let over = ContinuousClock.now >= end
+            if let view = page(), try view.answerable() {
+                do {
+                    if let said = try await view.evaluate(over ? late : script, within: max(end - .now, .zero) + .seconds(2)) {
+                        // A page that has taken over the script's own tools may answer anything.
+                        guard said.utf16.count <= 4_000_000 else { throw Failure(.failed, "The page's answer is too large.") }
+                        return said
+                    }
+                    if over { throw Failure(.failed, "The page gave no answer.") }
+                } catch let error as Failure {
+                    throw error
+                } catch {
+                    // The script catches its own faults, so what WebKit throws is that its text cannot be read.
+                    let thrown = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String
+                    if thrown != nil || over { throw Failure(.failed, thrown ?? error.localizedDescription) }
+                }
+            } else if over {
+                throw Failure(.missing, page() == nil ? "There is no such page." : "The page did not load in time.")
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    private func answers(_ page: () -> PageView?, _ script: String, _ steps: [String], until end: ContinuousClock.Instant) async throws -> WebviewEvent {
+        var all = WebviewFound(url: "", title: "", steps: [], cut: false)
+        for step in steps {
+            let said = try await asked(page, "(\(script))(\(step), false)", late: "(\(script))(\(step), true)", until: end)
+            guard let o = try? JSONSerialization.jsonObject(with: Data(said.utf8)) as? [String: Any] else { throw Failure(.failed, "The page's answer could not be read.") }
+            if let error = o["error"] as? String { throw Failure(.failed, error) }
+            all.url = o["url"] as? String ?? ""
+            all.title = o["title"] as? String ?? ""
+            all.cut = all.cut || o["cut"] as? Bool == true
+            all.steps.append((o["found"] as? [[String: Any]] ?? []).map(element))
+        }
+        return .found(all)
+    }
+}
+
+private func element(_ o: [String: Any]) -> WebviewElement {
+    func text(_ key: String) -> String { o[key] as? String ?? "" }
+    func number(_ key: String) -> Double { (o[key] as? NSNumber)?.doubleValue ?? 0 }
+    let attributes = (o["attributes"] as? [[String: String]] ?? []).map { WebviewAttribute(name: $0["name"] ?? "", value: $0["value"] ?? "") }
+    return WebviewElement(words: text("words"), value: text("value"), attributes: attributes, x: number("x"), y: number("y"), width: number("width"), height: number("height"), seen: o["seen"] as? Bool == true)
 }
 
 private struct Held { weak var view: PageView? }
@@ -61,7 +133,7 @@ private final class Relay: NSObject, WKScriptMessageHandler {
     func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
         // Only the page itself is heard, not what it has in frames.
         guard message.frameInfo.isMainFrame else { return }
-        view?.say(WebviewEvent.said(message.body as? String ?? String(describing: message.body)))
+        view?.tellApp(.said(message.body as? String ?? String(describing: message.body)))
     }
 }
 
@@ -80,9 +152,14 @@ private final class PageView: NativeView, WebviewPageView, WKNavigationDelegate,
     private var waiting: Task<Void, Never>?
     private var tucked = false
     private var anchor: CGFloat = 0
+    /// A page of `webview.read`: nobody sees it, so it tells the app nothing and opens nothing.
+    private let unseen: Bool
+    /// Why there will be no page, of one that is not seen.
+    private var lost: Failure?
 
-    init(of owner: WebviewPlugin) {
+    init(of owner: WebviewPlugin, unseen: Bool = false) {
         self.owner = owner
+        self.unseen = unseen
         super.init(frame: .zero)
         backgroundColor = .systemBackground
     }
@@ -107,6 +184,7 @@ private final class PageView: NativeView, WebviewPageView, WKNavigationDelegate,
     private func make() -> WKWebView {
         let config = WKWebViewConfiguration()
         if rules.private { config.websiteDataStore = .nonPersistent() }
+        if unseen { config.mediaTypesRequiringUserActionForPlayback = .all }
         #if BLOOD_GUEST
         // Cookies and storage of a project's own, which "Forget" removes.
         if !rules.private, let project = BloodFiles.guest?.lastPathComponent, #available(iOS 17.0, *) {
@@ -150,6 +228,46 @@ private final class PageView: NativeView, WebviewPageView, WKNavigationDelegate,
         }
     }
 
+    /// Whether there is a page to ask now. It throws where there never will be, or where `rules` let nothing be run.
+    func answerable() throws -> Bool {
+        guard let at = committed else {
+            if let lost { throw lost }
+            return false
+        }
+        if at.scheme != "about" && verdict(at, rules.hosts, refused) != .here { throw Failure(.denied, "The rules do not let this page be shown.") }
+        return true
+    }
+
+    /// In a world of the app's own: the page sees nothing of it and can change nothing it says of the page's elements.
+    /// `__`, as for `find` below.
+    func evaluate(_ script: String, within: Duration) async throws -> String? {
+        guard let web else { return nil }
+        return try await withCheckedThrowingContinuation { done in
+            var waiting: CheckedContinuation<String?, Error>? = done
+            // A script that never gives way is never answered.
+            let give = Task { @MainActor in
+                try await Task.sleep(for: within)
+                waiting?.resume(returning: nil)
+                waiting = nil
+            }
+            web.__evaluateJavaScript(script, inFrame: nil, in: .defaultClient) { value, error in
+                give.cancel()
+                if let error { waiting?.resume(throwing: error) } else { waiting?.resume(returning: value as? String) }
+                waiting = nil
+            }
+        }
+    }
+
+    /// Lets go of a page that is not seen.
+    func end() {
+        waiting?.cancel()
+        watching = []
+        web?.stopLoading()
+        removeFromSuperview()
+    }
+
+    fileprivate func tellApp(_ event: WebviewEvent) { if !unseen { say(event) } }
+
     func told(_ what: WebviewDo) {
         guard let web else { return }
         switch what {
@@ -172,12 +290,20 @@ private final class PageView: NativeView, WebviewPageView, WKNavigationDelegate,
     }
 
     private func leave(_ url: URL) {
+        if unseen {
+            if committed == nil { lost = Failure(.denied, "The rules do not let this page be shown.") }
+            return
+        }
         UIApplication.shared.open(url)
         say(WebviewEvent.left(url.absoluteString))
     }
 
     private func broke(_ cause: WebviewCause, _ words: String, _ url: String) {
-        say(WebviewEvent.broke(WebviewTrouble(cause: cause, words: words, url: url)))
+        if unseen && committed == nil {
+            let code: Failure.Code = switch cause { case .offline: .unavailable; case .refused: .denied; case .notFound: .missing; default: .failed }
+            lost = Failure(code, words.isEmpty ? "The page could not be loaded." : words)
+        }
+        tellApp(.broke(WebviewTrouble(cause: cause, words: words, url: url)))
     }
 
     private func tellState() {
@@ -190,7 +316,7 @@ private final class PageView: NativeView, WebviewPageView, WKNavigationDelegate,
         if let last, last.url == now.url, last.title == now.title, last.progress == now.progress, last.loading == now.loading,
            last.back == now.back, last.forward == now.forward, last.secure == now.secure, last.slow == now.slow { return }
         last = now
-        say(WebviewEvent.changed(now))
+        tellApp(.changed(now))
     }
 
     /// Told only when the direction turns, after enough of a scroll that it is meant.
@@ -206,7 +332,7 @@ private final class PageView: NativeView, WebviewPageView, WKNavigationDelegate,
         guard down != tucked else { return }
         tucked = down
         anchor = y
-        say(WebviewEvent.scrolled(down))
+        tellApp(.scrolled(down))
     }
 
     func webView(_ web: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
@@ -258,7 +384,7 @@ private final class PageView: NativeView, WebviewPageView, WKNavigationDelegate,
         committed = web.url
         web.alpha = 1
         anchor = 0
-        if tucked { tucked = false; say(WebviewEvent.scrolled(false)) }
+        if tucked { tucked = false; tellApp(.scrolled(false)) }
         tellState()
     }
     func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) { waiting?.cancel(); tellState() }

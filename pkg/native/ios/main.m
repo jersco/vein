@@ -5,6 +5,19 @@
 NSURL *BloodLaunchURL;
 UIApplicationShortcutItem *BloodLaunchShortcut;
 
+NSURL *BloodResources(void) {
+#if BLOOD_SHARE
+    // X.app/PlugIns/XShare.appex, and on a Mac the same with Contents in between, which NSBundle knows.
+    NSURL *app = NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
+#if TARGET_OS_MACCATALYST
+    app = app.URLByDeletingLastPathComponent;
+#endif
+    return [NSBundle bundleWithURL:app].resourceURL;
+#else
+    return NSBundle.mainBundle.resourceURL;
+#endif
+}
+
 NSURL *BloodStateURL(void) {
     NSURL *dir = [NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask
                                              appropriateForURL:nil create:YES error:nil];
@@ -16,6 +29,10 @@ NSURL *BloodStateURL(void) {
     return [dir URLByAppendingPathComponent:@"state.txt"];
 }
 
+#if BLOOD_SHARE
+// The share screen is an extension: the system starts it, it has no window of its own and no menu bar.
+void blood_menu_set(NSArray<NSArray *> *lines) {}
+#else
 // A hit in the phone's search (`search`) carries the address of a place of the app, and no page: it goes to
 // `vein.addresses` under a scheme of its own, which no other app is told of.
 static NSURL *searchHit(NSUserActivity *activity) {
@@ -67,7 +84,7 @@ static void BloodFirstSize(UIWindowScene *pane) {
 #if TARGET_OS_MACCATALYST
     BloodFirstSize(pane);
 #endif
-    BloodLaunchURL = options.URLContexts.anyObject.URL ?: options.userActivities.anyObject.webpageURL;
+    BloodLaunchURL = options.URLContexts.anyObject.URL ?: options.userActivities.anyObject.webpageURL ?: BloodLaunchURL;
     BloodLaunchShortcut = options.shortcutItem;
     [self page:BloodLaunchURL ?: searchHit(options.userActivities.anyObject)];
 }
@@ -200,6 +217,13 @@ static void BloodSayLeaving(void) {
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
     BloodSayLeaving();
     blood_native_launched();
+    // A control's address (pkg/widget/ios/Open.swift), which runs in this process and may come before the scene does.
+    [NSNotificationCenter.defaultCenter addObserverForName:@"BloodOpenAddress" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if ([scene.delegate isKindOfClass:SceneDelegate.class]) { [(SceneDelegate *)scene.delegate opened:note.object]; return; }
+        }
+        BloodLaunchURL = note.object;
+    }];
     return YES;
 }
 @end
@@ -207,3 +231,4 @@ static void BloodSayLeaving(void) {
 int main(int argc, char **argv) {
     @autoreleasepool { return UIApplicationMain(argc, argv, nil, @"AppDelegate"); }
 }
+#endif

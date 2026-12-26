@@ -15,8 +15,15 @@ fn family(size: str) -> str {
     else if size == "rectangular" { "accessoryRectangular" } else if size == "inline" { "accessoryInline" } else { "systemSmall" }
 }
 
+/// Which plugins the host makes as the program starts, from the deps in `source`.
+fn Project.write_starts(p: Project, made: str, used: Vec<Plugin>, source: str) needs { Mac } fails { Stop } {
+    let names: Vec<str> = []
+    for flag in ["early", "launch", "lingers"] { names.push(std.text.join(used.filter { m => m.info.flag(flag) }.map { m => quoted(m.name) }, ", ")) }
+    write(p.path("$made/Starts.swift"), "// Written by vein from the deps in $source.\nlet bloodEarlyPlugins: [String] = [${names[0]}]\nlet bloodLaunchPlugins: [String] = [${names[1]}]\nlet bloodLingeringPlugins: [String] = [${names[2]}]\n")?
+}
+
 /// The things a project file lists, by their id, in the order they were added.
-struct Xcode { objects: Map<str, Data>, grouped: Set<str>, packages: Vec<str> = [] }
+struct Xcode { objects: Map<str, Data>, grouped: Set<str>, packages: Vec<str> = [], named: Map<str, str> = Map.new() }
 
 fn make(move fields: Vec<(str, Data)>) -> Data {
     let out: Vec<Field> = []
@@ -239,10 +246,7 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
         p.all_answered(a, t, "swift")?
         p.write_typed(a, t)?
     }
-    let early = std.text.join(used.filter { m => m.info.flag("early") }.map { m => quoted(m.name) }, ", ")
-    let launch = std.text.join(used.filter { m => m.info.flag("launch") }.map { m => quoted(m.name) }, ", ")
-    let lingers = std.text.join(used.filter { m => m.info.flag("lingers") }.map { m => quoted(m.name) }, ", ")
-    write(p.path("$made/Starts.swift"), "// Written by vein from the deps in package.blood.\nlet bloodEarlyPlugins: [String] = [$early]\nlet bloodLaunchPlugins: [String] = [$launch]\nlet bloodLingeringPlugins: [String] = [$lingers]\n")?
+    p.write_starts(made, used, "package.blood")?
 
     // The app
     let common = make([
@@ -289,6 +293,8 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
     // What the app and its widgets both see is in a file of the widgets'. A plugin with "app_group" reads it, widgets or not.
     let shared = extends || used.any({ m => m.info.flag("app_group") })
     if shared { sources.push("${p.pkg}/widget/ios/Shared.swift") }
+    // What a control that opens the app runs here.
+    if extends { sources.push("${p.pkg}/widget/ios/Open.swift") }
     // Why the app uses what Apple asks about: the host's reasons, each plugin's and app.json's.
     let host_says = parse(read_text(p.path("${p.pkg}/native/ios/privacy.json"))?, "privacy.json")?
     let widget_says = parse(read_text(p.path("${p.pkg}/widget/ios/privacy.json"))?, "privacy.json")?
@@ -337,7 +343,7 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
         write(p.path("$made/Widgets.plist"), make([("NSExtension", make([("NSExtensionPointIdentifier", text("com.apple.widgetkit-extension"))])), ("BloodAppGroup", text(share))]).plist())?
         write(p.path("$made/Widgets.entitlements"), make([("com.apple.security.application-groups", texts([share.clone()]))]).plist())?
         let parts: Vec<str> = []
-        for f in ["${p.pkg}/widget/ios/Shared.swift", "${p.pkg}/widget/ios/Draw.swift", "${p.pkg}/widget/ios/Widget.swift", "$made/Widgets.swift"] { parts.push(x.file(f)) }
+        for f in ["${p.pkg}/widget/ios/Shared.swift", "${p.pkg}/widget/ios/Open.swift", "${p.pkg}/widget/ios/Draw.swift", "${p.pkg}/widget/ios/Widget.swift", "$made/Widgets.swift"] { parts.push(x.file(f)) }
         let own = common.clone()
         own.merge(make([
             ("BLOOD_PACKAGE", text("${a.name}.widget.bridge")), ("PRODUCT_BUNDLE_IDENTIFIER", text("${a.bundle()}$$(VEIN_COPY).widgets")), ("PRODUCT_NAME", text(side)), ("INFOPLIST_FILE", text("$made/Widgets.plist")),
@@ -355,31 +361,7 @@ fn Project.add_app(p: Project, a: App, host: Data, mut x: Xcode, mut targets: Ve
         groups.push(x.group(side, parts))
     }
 
-    // The app's page in the share sheet
-    let from = used.filter { m => m.info.has("share_page") }
-    if kinds.len() > 0 && from.len() > 0 {
-        let page = join(from[0].folder, from[0].info.word("share_page", ""))
-        let side = "${name}Share"
-        write(p.path("$made/Share.plist"), share_plist(kinds, share).plist())?
-        write(p.path("$made/Share.entitlements"), make([("com.apple.security.application-groups", texts([share.clone()]))]).plist())?
-        let parts: Vec<str> = [x.file(page.clone())]
-        let own = common.clone()
-        own.merge(make([
-            ("PRODUCT_BUNDLE_IDENTIFIER", text("${a.bundle()}$$(VEIN_COPY).share")), ("PRODUCT_NAME", text(side)), ("INFOPLIST_FILE", text("$made/Share.plist")),
-            ("CODE_SIGN_ENTITLEMENTS", text("$made/Share.entitlements")), ("SKIP_INSTALL", text("YES")), ("APPLICATION_EXTENSION_API_ONLY", text("YES")),
-            ("LD_RUNPATH_SEARCH_PATHS", texts([inherited.clone(), "@executable_path/Frameworks", "@executable_path/../../Frameworks"]))]))
-        let ids = x.all_built(side, parts)
-        let swift = x.phase(side, "PBXSourcesBuildPhase", ids, .Null)
-        let carried: Vec<str> = [swift]
-        if privacy_uses(read_text(p.path(page))?).len() > 0 {
-            write(p.path("$made/share/PrivacyInfo.xcprivacy"), privacy_manifest([from[0].info.at("privacy"), mine.clone()]).plist())?
-            let manifest = x.all_built(side, [x.file("$made/share/PrivacyInfo.xcprivacy")])
-            carried.push(x.phase(side, "PBXResourcesBuildPhase", manifest, .Null))
-        }
-        let configs = x.configs(side, own, debug, release)
-        x.carried(name, side, "share page", carried, configs, mut targets, mut products, mut phases, mut after)
-        groups.push(x.group(side, parts))
-    }
+    p.add_share(a, name, common, debug, release, mut x, mut targets, mut products, mut groups, mut phases, mut after)?
 
     let hot = debug.clone()
     for k in practice {
@@ -471,7 +453,7 @@ fn widget_code(widgets: Data, live: bool) -> str {
         let about = w.value.word("about", "")
         let shows = "Label(shows.words, systemImage: shows.symbol)"
         let body = if w.value.flag("switch") { "ControlWidgetToggle($name, isOn: shows.on, action: BloodSwitch(kind: $kind, action: shows.action)) { _ in $shows }" }
-            else { "ControlWidgetButton($name, action: BloodTap(kind: $kind, action: shows.action)) { _ in $shows }" }
+            else { "ControlWidgetButton($name, action: BloodPress(kind: $kind, action: shows.action)) { _ in $shows }" }
         out.push("#if !targetEnvironment(macCatalyst)\n@available(iOS 18.0, *)\nstruct Control$n: ControlWidget {\n    var body: some ControlWidgetConfiguration {\n")
         out.push("        StaticControlConfiguration(kind: ${quoted("${w.key}.control")}, provider: BloodControlProvider(kind: $kind)) { shows in\n            $body\n        }\n")
         out.push("        .displayName($name)${if about == "" { "" } else { ".description(${quoted(about)})" }}\n    }\n}\n#endif\n")

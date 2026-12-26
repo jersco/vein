@@ -70,6 +70,8 @@ The tests of a large app run in groups of files, so that one run does not take a
 A second run only repeats the tests that the change since the last one can affect; the others are counted as
 "unchanged". A test that failed always runs again.
 
+Code with a mistake is not tested: the files are checked first, and what is wrong is said at once.
+
 The output of a failed test starts with a `step:` line for each thing the test did. When one of the phone's own checks
 fails (`p.tap` found nothing, `p.sees`, `p.equals`, `p.accessible`), the report also shows the screen before each of
 the last six actions, with a mark where the finger went, and the screen at the failure. A plain `assert` or a crash has
@@ -181,7 +183,9 @@ test "a hand can do more than tap" {
 `tap`, `double_tap`, `hold`, `swipe(mut app, on, .Left)`, `swipe_across` (the full width), `fling`, `drag(from, to)`,
 `hold_and_drag(from, to)` (to move a row), `drag_by`, `scroll`, `scroll_to`, `write`, `enter`, `key("cmd+n")`,
 `more` and `less` (a slider or a wheel by one, as with VoiceOver or the arrow keys: `p.more(mut app, "hour")`),
-`activate` (what VoiceOver's double tap does) and `back` (Android's gesture, and the swipe from the left edge).
+`activate` (what VoiceOver's double tap does), `act(mut app, "Milk", "Delete")` (what its rotor and TalkBack's menu offer
+on a thing: the actions of a swipe row, a list's row, a held menu and `v.spoken_action`) and `back` (Android's gesture,
+and the swipe from the left edge).
 
 `write` replaces all of a field's words. To type where the caret is, `insert(mut app, "@")`; `caret(mut app, 4)` puts it
 after four bytes of the words, as a tap between two letters does.

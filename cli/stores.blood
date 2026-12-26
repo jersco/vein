@@ -1,9 +1,6 @@
-/// Where Blood keeps what it has built, `.blood`. Each target has a folder of its own there; `store-main` is what `check`
-/// and `test` use, and what every build used before.
+/// Where Blood keeps what it has checked for a target: a folder each in `.vein/db`. What `check` and `test` use, Blood
+/// keeps in the user's cache, outside the project.
 namespace tool
-
-/// A file in `.blood` that says `store-main` there holds nothing a build left.
-const CLEARED: str = "vein-stores"
 
 /// `args` of `blood build`, with a store of its own for the target. In its store Blood keeps what it has checked, and a
 /// build for another target than the last one there checks the whole program again: with `vein dev web android` at every
@@ -15,38 +12,28 @@ pub fn own_store(args: Vec<str>) -> Vec<str> {
         if all.len() > 0 && all[all.len() - 1] == "--target" { target = a.clone() }
         all.push(a.clone())
     }
-    if target != "" { all.push("--db"); all.push(".blood/$target") }
+    if target != "" { all.push("--db"); all.push(".vein/db/$target") }
     all
 }
 
-/// Gives a new copy of the project what Blood remembers of it, which spares the first build, all but `store-main`, which
-/// no build reads. A copy made before loses its own. The copy shares the files' blocks where the disk can.
+/// Gives a new copy of the project what Blood remembers of it, which spares the first build. The copy shares the files'
+/// blocks where the disk can.
 pub fn seed_stores(root: str, copy: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Stop } {
-    if !exists("$copy/.blood") {
+    if is_dir("$root/.vein/db") && !exists("$copy/.vein/db") {
         let how = if std.os.target() is .MacOs { "-Rc" } else { "-R" }
-        for f in list("$root/.blood") {
-            if f.name == "store-main" { continue }
-            make_dir("$copy/.blood")?
-            let _ = run(["cp", how.clone(), "$root/.blood/${f.name}", "$copy/.blood/${f.name}"])
-        }
+        make_dir("$copy/.vein")?
+        let _ = run(["cp", how, "$root/.vein/db", "$copy/.vein/db"])
     }
-    remove("$copy/.blood/store-main")
 }
 
-/// The MB of `store-main` in a project where builds may have left things, 0 when there is none or it was cleared.
+/// The MB of `.blood`, where Blood before 0.0.23 kept its stores, and 0 when there is none. Blood reads it no more, and
+/// says so at every `check` and `test`.
 pub fn old_store(root: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
-    if !is_dir("$root/.blood/store-main") || exists("$root/.blood/$CLEARED") { return 0 }
-    let said = run(["du", "-sk", "$root/.blood/store-main"]).out
-    (std.num.parse_u64(before(said, "\t")) ?? 0) / 1024
-}
-
-/// Notes that no build has left anything in `store-main`: in a new project, or once it is removed.
-pub fn note_stores(root: str) needs { std.sys.Fs } fails { Stop } {
-    make_dir("$root/.blood")?
-    write("$root/.blood/$CLEARED", std.bytes.of_str("Builds keep their data in a folder per target, beside this file.\n"))?
+    if !is_dir("$root/.blood") { return 0 }
+    let said = run(["du", "-sk", "$root/.blood"]).out
+    (std.num.parse_u64(before(said, "\t")) ?? 0) / 1024 + 1
 }
 
 pub fn clear_old_store(root: str) needs { std.sys.Fs } fails { Stop } {
-    remove("$root/.blood/store-main")
-    note_stores(root)?
+    remove("$root/.blood")
 }

@@ -28,16 +28,16 @@ final class WidgetsPlugin: Plugin, WidgetsCalls {
     }
 
     #if targetEnvironment(macCatalyst)
-    func show(name: String, lock: Data, compactLeading: Data, compactTrailing: Data, minimal: Data, leading: Data, trailing: Data, center: Data, bottom: Data, pushed: Bool) async throws -> WidgetsEvent {
+    func show(name: String, drawing: Data, laterAt: Double, later: Data, pushed: Bool) async throws -> WidgetsEvent {
         throw Failure(.unavailable, "A Mac has no Live Activities.")
     }
     func startTokens() async throws { throw Failure(.unavailable, "A Mac has no Live Activities.") }
     func finishActivity(name: String, seconds: Double) async throws {}
     #else
-    func show(name: String, lock: Data, compactLeading: Data, compactTrailing: Data, minimal: Data, leading: Data, trailing: Data, center: Data, bottom: Data, pushed: Bool) async throws -> WidgetsEvent {
-        let places = ["lock": lock, "compact_leading": compactLeading, "compact_trailing": compactTrailing, "minimal": minimal,
-                      "leading": leading, "trailing": trailing, "center": center, "bottom": bottom]
-        let content = ActivityContent(state: BloodActivity.ContentState(parts: places.filter { !$0.value.isEmpty }), staleDate: nil)
+    func show(name: String, drawing: Data, laterAt: Double, later: Data, pushed: Bool) async throws -> WidgetsEvent {
+        let after = later.isEmpty ? nil : BloodActivity.Later(at: laterAt, parts: Self.parts(later))
+        // Stale from the moment on, which is when the extension draws the later one, with the app closed too.
+        let content = ActivityContent(state: BloodActivity.ContentState(parts: Self.parts(drawing), later: after), staleDate: after.map { Date(timeIntervalSince1970: $0.at) })
         if let running = WidgetsPlugin.running(name) {
             await running.update(content)
             return .started(name)
@@ -58,6 +58,20 @@ final class WidgetsPlugin: Plugin, WidgetsCalls {
     }
     func finishActivity(name: String, seconds: Double) async throws {
         await WidgetsPlugin.running(name)?.end(nil, dismissalPolicy: seconds < 0 ? .default : seconds == 0 ? .immediate : .after(.now + seconds))
+    }
+
+    /// The eight trees as `widgets.show_activity` packs them, each with its length before it. Empty ones are left out.
+    private static func parts(_ data: Data) -> [String: Data] {
+        var all: [String: Data] = [:]
+        var at = data.startIndex
+        for place in ["lock", "compact_leading", "compact_trailing", "minimal", "leading", "trailing", "center", "bottom"] {
+            guard at + 4 <= data.endIndex else { break }
+            let size = (0..<4).reduce(0) { $0 | Int(data[at + $1]) << ($1 * 8) }
+            at += 4
+            if size > 0 { all[place] = data.subdata(in: at..<min(at + size, data.endIndex)) }
+            at += size
+        }
+        return all
     }
 
     private var told: Set<String> = []

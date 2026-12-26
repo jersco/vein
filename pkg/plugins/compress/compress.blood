@@ -1,0 +1,85 @@
+/// A smaller video, to send: an MP4 of at most so many bytes, made from a video file.
+///
+/// ```blood
+/// .Pick => { let _ = photos.pick(mut cmds, 1, .Videos) }
+/// .Photos(.Picked(videos)) => s.making = compress.video(mut cmds, videos[0].path.clone(), 16_000_000, 180.0)
+/// .Compress(.Progress(value)) => s.progress = value
+/// .Compress(.Made(small)) => s.video = .Some(small.clone())
+/// .Compress(.TooLong) => s.problem = "This video is too long to send. Trim it and try again."
+/// .Compress(.Failed(why)) => s.problem = why.words.clone()
+/// .Stop => compress.cancel(mut cmds, s.making)
+/// ```
+namespace compress
+
+/// The video that was made.
+@derive(native.Data)
+pub struct Video {
+    /// An MP4 in "tmp:", as `files` names it.
+    pub path: str
+    /// Its size in bytes, at most what was asked.
+    pub size: i64
+    /// As it is shown, the way up it was filmed.
+    pub width: i64
+    pub height: i64
+    /// How many seconds it runs.
+    pub length: f64
+}
+
+/// One size the video is tried at. `video` has three, from large to small; only `compress.Call` takes others.
+@derive(native.Data)
+pub struct Size {
+    /// The longest side in pixels. A smaller video is not made larger.
+    pub side: i64
+    /// The most bits a second of picture, and the fewest at which this size still looks right.
+    pub most: i64
+    pub least: i64
+    /// Bits a second of sound.
+    pub sound: i64
+}
+
+/// What the phone says.
+@derive(native.Events)
+pub enum Event {
+    /// How far the try under way is, 0 to 1. When a smaller size is tried it starts over.
+    @native.Events(newest: true)
+    Progress(f64)
+    /// The video is made.
+    Made(Video)
+    /// Even the smallest size is more than the bytes asked: the video is too long. Ask for fewer seconds or more bytes.
+    TooLong
+    /// Whether this device can make one, from `here`.
+    Here(native.Here)
+    /// "missing": no such file. "failed": not a video that can be read, or the phone had no room for the new one.
+    /// "unavailable": this browser cannot do it.
+    Failed(native.Error)
+}
+
+/// What an app can ask for. The functions below ask in their own words.
+@derive(native.Calls)
+pub enum Call {
+    @native.Calls(stays: true)
+    Video { path: str, bytes: i64, seconds: f64, sizes: Vec<Size> }
+    Here
+}
+
+/// Makes an MP4 of the video at `path` that has at most `max_bytes`, and returns the number `cancel` takes. With
+/// `max_seconds` above 0 only that much of its start is kept. It is tried at 960 points, then 640, then 480, each with as
+/// many bits as the bytes allow: `Progress` comes, then `Made`, `TooLong` or `Failed`.
+///
+/// The picture stays upright, the sound stays, and an HDR video is made into an ordinary one, so that it is not grey
+/// where HDR cannot be shown. Nothing of where, when or on what it was filmed goes into the new file.
+pub fn video<Msg>(mut c: ui.Cmds<Msg>, path: str, max_bytes: i64, max_seconds: f64 = 0.0) -> u64 {
+    native.send(mut c, Call.Video { path: path.clone(), bytes: max_bytes, seconds: max_seconds, sizes: [
+        Size { side: 960, most: 2_200_000, least: 700_000, sound: 128_000 },
+        Size { side: 640, most: 1_100_000, least: 300_000, sound: 96_000 },
+        Size { side: 480, most: 500_000, least: 90_000, sound: 64_000 },
+    ] })
+}
+
+/// Stops the video that number is making and throws away what there is. Nothing more comes from it.
+pub fn cancel<Msg>(mut c: ui.Cmds<Msg>, id: u64) { native.stop(mut c, id) }
+
+/// Whether this device can make a video smaller: `Here(native.Here)`. A phone can, and a browser with WebCodecs.
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Here) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

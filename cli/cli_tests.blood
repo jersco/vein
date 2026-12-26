@@ -14,6 +14,10 @@ test "a plugin goes into package.blood and out again" {
     assert deps(tool.without_dep(most, "ui") ?? "") == "vein health camera"
     assert deps(tool.without_dep(tool.without_dep(PACK, "ui") ?? "", "vein") ?? "") == ""
     assert tool.without_dep(PACK, "health") is .None && tool.with_dep("Package { name: \"x\" }", "ui") is .None
+    // What only a package's tests use is not what an app of it takes, wherever it stands.
+    let tried = "Package {\n    name: \"x\"\n    test_deps: [Dep { name: \"testing\" }]\n    deps: [Dep { name: \"ui\" }]\n}\n"
+    assert deps(tried) == "ui" && deps(tool.with_dep(tried, "vein") ?? "") == "ui vein"
+    assert deps("Package { name: \"x\", test_deps: [Dep { name: \"testing\" }] }") == ""
 }
 
 test "a starter gets another name, and its fields keep theirs" {
@@ -33,6 +37,9 @@ test "what someone types is read, and mistakes are said" {
     let q = tool.ask(["notes", "--device", "My Phone", "--json=a=b", "--register"], ["--register"], ["--device", "--json"])?
     assert q.words.len() == 1 && q.words[0] == "notes" && q.value("--device") == "My Phone" && q.value("--json") == "a=b" && q.flag("--register") && !q.flag("--lan")
     assert (try tool.ask(["--nope"], [], [])).ok() is .None && (try tool.ask(["--device"], [], ["--device"])).ok() is .None
+    // Two names of tests are both run; of anything else, only one could count.
+    assert tool.ask(["-k", "one", "-k=two"], [], ["-k"])?.all("-k") == ["one", "two"]
+    assert (try tool.ask(["--device", "a", "--device=b"], [], ["--device"])).ok() is .None
 }
 
 test "app.json becomes what Apple reads" {
@@ -133,9 +140,10 @@ test "the launch screen is held for whole seconds, ten at most" {
 }
 
 test "an app that receives is in the manifest's share target, with the files it takes" {
-    assert tool.share_target(["text", "link"]).json() == "{\"action\":\"./share-target\",\"method\":\"POST\",\"enctype\":\"multipart/form-data\",\"params\":{\"text\":\"text\",\"url\":\"url\"}}"
-    assert tool.share_target(["image", "video"]).json().contains("\"accept\":[\"image/*\",\"video/*\"]")
-    assert tool.share_target(["image", "file"]).json().contains("\"accept\":[\"*/*\"]")
+    assert tool.share_target(["text", "link"], true).json().contains("\"action\":\"./share-target?screen\"")
+    assert tool.share_target(["text", "link"], false).json() == "{\"action\":\"./share-target\",\"method\":\"POST\",\"enctype\":\"multipart/form-data\",\"params\":{\"text\":\"text\",\"url\":\"url\"}}"
+    assert tool.share_target(["image", "video"], false).json().contains("\"accept\":[\"image/*\",\"video/*\"]")
+    assert tool.share_target(["image", "file"], false).json().contains("\"accept\":[\"*/*\"]")
 }
 
 test "what a plugin keeps for later is not fetched as the service worker is installed" {
@@ -252,17 +260,37 @@ test "tests that never ran do not look like tests that passed" {
     assert tool.no_report(tool.Ran { ok: false, out: refused, err: "" }).starts_with("disk full")
 }
 
+test "code the check refuses is not tested: the tests would take far longer to say the same" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live } {
+        let at = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/vein-refused-${std.sys.Process.pid()}"
+        let _ = tool.run(["mkdir", "-p", "$at/.toolchain/blood-${tool.BLOOD}", "$at/pack"])
+        // A Blood that notes what it is asked, and refuses the check.
+        let blood = tool.compiler(at.clone())
+        assert try {
+            tool.write(blood.clone(), "#!/bin/sh\necho \"$@\" >>asked\necho 'no such name'\nexit 1\n")?
+            tool.write("$at/pack/a_tests.blood", "test \"a\" { }\n")?
+            let _ = tool.run(["chmod", "+x", blood.clone()])
+            let p = tool.Project { home: at.clone(), root: at.clone(), pkg: ".vein/pkg", apps: [], packs: [] }
+            let ran = p.run_suite("pack", ["pack/a_tests.blood"], tool.Wanted {})?
+            assert ran is .Some(said) && said.0.problem.contains("no such name") && said.0.cases.len() == 0
+            assert tool.run(["cat", "$at/asked"]).out == "check pack/a_tests.blood\n"
+            true
+        } catch { tool.Stop { .. } => false }
+        tool.remove(at)
+    }
+}
+
 test "Blood is asked again when another one was in its way" {
-    let lost = "{\"choices\":[],\"refusals\":[{\"name\":\"request\",\"why\":\".blood/store-main/k2-test.lock: No such file or directory (ENOENT, errno 2)\"}]}"
+    let lost = "{\"choices\":[],\"refusals\":[{\"name\":\"request\",\"why\":\"/home/a/.cache/blood/v1/ws/k/f36/k2-test.lock: No such file or directory (ENOENT, errno 2)\"}]}"
     // In the store of a target, too.
-    assert tool.Ran { ok: false, out: lost.replace(".blood/", ".blood/android-arm64/"), err: "" }.superseded()
+    assert tool.Ran { ok: false, out: lost.replace("/home/a/.cache/blood/v1/ws/k/f36/", ".vein/db/android-arm64/"), err: "" }.superseded()
     assert tool.Ran { ok: false, out: lost, err: "" }.superseded()
     assert tool.Ran { ok: false, out: "", err: "superseded by a newer owner" }.superseded()
     assert !tool.Ran { ok: false, out: "", err: "app.blood: No such file or directory" }.superseded()
 }
 
 test "a build for a target keeps what Blood remembers in that target's own folder" {
-    assert tool.own_store(["app.ui", "--target", "android-arm64", "-o", "x.so"]) == ["app.ui", "--target", "android-arm64", "-o", "x.so", "--db", ".blood/android-arm64"]
+    assert tool.own_store(["app.ui", "--target", "android-arm64", "-o", "x.so"]) == ["app.ui", "--target", "android-arm64", "-o", "x.so", "--db", ".vein/db/android-arm64"]
     // A build for the machine itself has the usual one, as `blood check` and `blood test` do.
     assert tool.own_store(["app.ui", "-o", "x"]) == ["app.ui", "-o", "x"]
 }
@@ -372,7 +400,7 @@ test "a simulator is an iPhone by what it is, whatever it is called" {
 }
 
 test "Android starts the plugins that are early, and no list of names of its own" {
-    assert tool.made_kotlin(tool.Typed {}, [], ["shared", "taps"], []).contains("override val early = listOf<String>(\"shared\", \"taps\")\n")
+    assert tool.made_kotlin(tool.Typed {}, [], [("shared", false), ("taps", false)], []).contains("override val early = listOf<String>(\"shared\", \"taps\")\n")
     assert tool.made_kotlin(tool.Typed {}, [], [], []).contains("override val early = listOf<String>()\n")
 }
 
@@ -382,10 +410,22 @@ test "a plugin with \"early\" is made as the app starts, on Android and the web"
         tool.Plugin { name: "taps".clone(), folder: "b".clone(), info: tool.parse("{\"js\": \"b.js\", \"kotlin\": \"B.kt\"}", "it")? },
         tool.Plugin { name: "page".clone(), folder: "c".clone(), info: tool.parse("{\"js\": \"c.js\", \"early\": true}", "it")? },
     ]
-    assert tool.early_kotlin(plugins.clone()) == ["shared"]
+    assert tool.early_kotlin(plugins.clone()) == [("shared", false)]
     let script = tool.plugin_script(plugins)
     assert script.contains("\"shared\": Object.assign(bound(m0, declared[\"shared\"]), { early: true })")
     assert script.contains("\"taps\": bound(m1, declared[\"taps\"]),")
+}
+
+test "a field may be called as the reader or the writer of the made code is" {
+    let size = tool.Travels { path: "torch.Size", doc: "", cases: [], fields: [tool.Given { name: "w", type_: "num", doc: "" }, tool.Given { name: "r", type_: "num", doc: "" }] }
+    let each = tool.Given { name: "0", type_: "torch.Size", doc: "" }
+    let grew = tool.Variant { name: "Grew", wire: "grew", doc: "", positional: true, silent: false, stays: false, newest: false, fields: [each] }
+    let events = tool.Listing { kind: "events", path: "torch.Event", doc: "", cases: [grew] }
+    let t = tool.Typed { plugins: [tool.Declared { name: "torch", folder: "torch", events: [events] }], types: [size] }
+    let swift = tool.made_swift(t, [])
+    assert swift.contains("w.num(self.w)") && swift.contains("w.num(self.r)") && swift.contains("self.init(w: field0, r: field1)")
+    let kotlin = tool.made_kotlin(t, [], [], [])
+    assert kotlin.contains("w.num(this.w)") && kotlin.contains("w.num(this.r)")
 }
 
 test "an event of which only the newest counts says so to all three hosts" {

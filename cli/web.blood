@@ -24,8 +24,8 @@ pub fn Project.scripts(p: Project, a: App) -> Vec<(str, str)> needs { Mac } fail
     for f in list(p.web("")) { if kind_of(f.name) == ".js" && f.name != "sw.js" { files.push(("ui/${f.name}", p.web(f.name))) } }
     for m in p.plugins(a.name)? {
         let js = m.info.word("js", "")
-        if js == "" { continue }
-        files.push((served(m, js), p.path(join(m.folder, js))))
+        // One without a script of its own still has its files: another plugin's script reads them.
+        if js != "" { files.push((served(m, js), p.path(join(m.folder, js)))) }
         for f in web_files(m.info) { files.push((served(m, f), p.path(join(m.folder, f)))) }
     }
     let t = p.declared(a)?
@@ -47,7 +47,8 @@ pub fn plugin_script(used: Vec<Plugin>) -> str {
     for i in 0..used.len() {
         let made = "bound(m$i, declared[${quoted(used[i].name)}])"
         // One with "early" is made when the app starts, not at its first call.
-        names.push("${quoted(used[i].name)}: ${if used[i].info.flag("early") { "Object.assign($made, { early: true })" } else { made }}")
+        let early = if used[i].in_share() { "{ early: true, share: true }" } else { "{ early: true }" }
+        names.push("${quoted(used[i].name)}: ${if used[i].info.flag("early") { "Object.assign($made, $early)" } else { made }}")
     }
     out.push("export const plugins = { ${std.text.join(names, ", ")} }\n")
     out.push("for (const name in absent) plugins[name] = bound(absent[name], declared[name])\n")
@@ -180,7 +181,7 @@ pub fn Project.page(p: Project, a: App, out: str, code: str, dev: bool) needs { 
     let manifest = make([("id", text(a.bundle())), ("name", text(a.title())), ("short_name", text(a.title())), ("start_url", text("./")), ("scope", text("./")), ("display", text("standalone")), ("background_color", text("#ffffff")), ("icons", picture.0.clone())])
     // Puts an installed app in the share sheet, where the browser has such a thing. The service worker takes what comes.
     let kinds = receives(a.config)?
-    if kinds.len() > 0 && !dev { manifest.set("share_target", share_target(kinds)) }
+    if kinds.len() > 0 && !dev { manifest.set("share_target", share_target(kinds, p.share_screen(a) is .Some(_))) }
     manifest.merge(a.config.at("manifest"))
     write("$out/app.webmanifest", manifest.pretty())?
 }
@@ -199,7 +200,7 @@ pub fn Project.build_web(p: Project, a: App, into: str = "") needs { Mac } fails
     say("Building ${a.title()} for the web...")
     let out = if into == "" { p.build("web/${a.name}") } else { into.clone() }
     let wasm = p.path(".vein/${a.name}.wasm")
-    let r = p.compile([p.entry(a), "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "-o", wasm.clone()], p.web_env("bin"), true)?
+    let r = p.compile([p.whole_entry(a), "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "-o", wasm.clone()], p.web_env("bin"), true)?
     if !r.ok { fail Stop { words: p.short(r.words()) } }
     let parts: Vec<(str, Vec<u8>)> = []
     for f in p.scripts(a)? { if f.0 != "ui/dev.js" { parts.push((f.0.clone(), read(f.1)?)) } }

@@ -386,7 +386,7 @@ for a ripple of your own. Without it `r.pressed` is 0 or 1 and a press never run
 | `text_field`, `field`, `text_editor` | `size.field_h`, `size.field_pad`, `shape.inner` | `field`, `field_edge`, `field_focus`, `danger` | — | `parts.field` (`text_field` only) |
 | `search_field` | `size.search_h`, `shape.control` | `field`, `secondary` | `mark` | `parts.field` |
 | `progress_view`, `activity`, `gauge` | `pulse`, `size.activity`, `size.gauge` | `tint`, `tick`, a gauge's words `primary` and `secondary` | `reflow` | `parts.progress_track`, `parts.progress_fill` |
-| `chip` | `size.chip_*`, `shape.control`, `state.chip_shrink` | `fill`, `tint`, `on_tint` | `settle`, `touch` | `parts.chip` |
+| `chip` | `size.chip_*`, `shape.control`, `state.chip_shrink` | `fill`, `tint`, `chip_chosen`, `on_chosen` | `settle`, `touch` | `parts.chip` |
 | `badge` | `size.badge`, `size.badge_text` | `danger`, `white` | — | `parts.badge` |
 | `reading` | `size.reading`, `size.reading_unit` (or its own `size`) | `primary` or its `ink`, `secondary` | `reflow` | — |
 | `rating`, `skeleton` | `size.star`, `shape.skeleton` | `yellow`, `fill` | — | — |

@@ -271,3 +271,42 @@ test "only an address of the web can be opened outside" {
     p.settle(mut app)
     assert p.sees("Done") && p.asked("webview.tell") == 0
 }
+
+/// The page the Gallery reads, as a test writes it down.
+priv fn salad() -> webview.fake.Document {
+    webview.fake.page("about:blank", "", [
+        webview.fake.element("h1", "Blood orange salad"),
+        webview.fake.element("h2", "What you need"),
+        webview.fake.element("h2", "How to make it"),
+    ])
+}
+
+test "Blood reads the page's headings, and marks and scrolls to the one that is tapped" {
+    let p = testing.phone<gallery.Msg>()
+    let app = gallery.App { system: p.system, tab: 1 }
+    let _ = app.path.push("Browser")
+    p.fake("webview.perform", salad().found([.Find { css: "h1, h2" }]), "find")
+    p.show(mut app)
+    assert p.tap(mut app, "Read its headings")
+    p.settle(mut app)
+    assert p.sees("Blood orange salad") && p.sees("How to make it")
+    assert p.tap(mut app, "How to make it")
+    p.settle(mut app)
+    assert p.asked("webview.perform", "How to make it") == 1 && p.asked("webview.perform", "mark") == 1 && p.asked("webview.perform", "scroll") == 1
+}
+
+test "a page nobody sees is read, and a refusal is said in words" {
+    let p = testing.phone<gallery.Msg>()
+    let app = gallery.App { system: p.system, tab: 1 }
+    let _ = app.path.push("Browser")
+    let article = webview.fake.page("https://en.m.wikipedia.org/wiki/Blood", "Blood", [webview.fake.element("h2", "Functions"), webview.fake.element("h2", "History")])
+    p.fake("webview.read", article.found([.Find { css: "h2" }]))
+    p.show(mut app)
+    assert p.scroll_to(mut app, "List an article's parts") && p.tap(mut app, "List an article's parts")
+    p.settle(mut app)
+    assert p.sees("Blood: 2 parts") && p.sees("History")
+    p.fake("webview.read", webview.Event.Failed(native.Error { code: "unavailable", words: "A browser lets no app read a page of another site." }))
+    assert p.scroll_to(mut app, "List an article's parts") && p.tap(mut app, "List an article's parts")
+    p.settle(mut app)
+    assert p.sees("A browser lets no app read a page of another site.")
+}

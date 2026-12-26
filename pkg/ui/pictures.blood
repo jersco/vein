@@ -181,6 +181,7 @@ pub fn PictureBook.show(mut b: ui.engine.PictureBook, decl: ui.engine.Decl, mut 
     let short = false
     // A test's picture of the screen is a still, so it asks for all of them.
     let flying = !b.unfitted && within_moment(b.flew, now_ns)
+    let sheet: (u32, f32, f32) = (0u32, 0.0, 0.0)
     for im in mut images {
         if (im.image & ui.IMAGE_EXTERNAL) != 0u32 || im.image == 0u32 { continue }
         if (im.image & ui.PICTURE) == 0u32 {
@@ -190,11 +191,17 @@ pub fn PictureBook.show(mut b: ui.engine.PictureBook, decl: ui.engine.Decl, mut 
         }
         let asked = im.image
         let r = im.rect.to_array()
+        // A piece of a sheet of `View.sprites`: the sheet is loaded whole, at the size it has.
+        let cut = (asked >> 28u32) & 3u32 == 3u32
         im.image = 0u32
         let name = asked & 0xFFFFFFFu32
         let at: Option<u64> = .None
         for i in 0..b.items.len() { if b.items[i].name == name { at = .Some(i) } }
-        let size = std.num.max<f32>(r[2], r[3])
+        if cut && !(sheet.0 == asked) {
+            for w in decl.worlds { if (w.source.hash() & 0xFFFFFFFu64).to_u32() == name { sheet = (asked, w.sheet_w, w.sheet_h) } }
+        }
+        let (wide_pt, high_pt) = if cut { (sheet.1, sheet.2) } else { (r[2], r[3]) }
+        let size = std.num.max<f32>(wide_pt, high_pt)
         if at is .None {
             let .Some(source) = source_of(decl, asked) else { continue }
             let live = live_name(source)
@@ -202,7 +209,7 @@ pub fn PictureBook.show(mut b: ui.engine.PictureBook, decl: ui.engine.Decl, mut 
             let same: Option<u64> = .None
             if live != "" { for i in 0..b.items.len() { if b.items[i].seen < b.frame && live_name(b.items[i].source) == live { same = .Some(i) } } }
             if same is .Some(i) {
-                b.calls.push(ui.engine.PictureCall { slot: b.items[i].slot, source: source.clone(), w: r[2], h: r[3] })
+                b.calls.push(ui.engine.PictureCall { slot: b.items[i].slot, source: source.clone(), w: wide_pt, h: high_pt })
                 b.items[i].name = name
                 b.items[i].source = source
                 at = .Some(i)
@@ -214,7 +221,7 @@ pub fn PictureBook.show(mut b: ui.engine.PictureBook, decl: ui.engine.Decl, mut 
             if slot == 0u32 { short = true; continue }
             // The camera is not a thing to wait with.
             let wait = flying && live_name(source) == ""
-            if wait { again = true } else { b.calls.push(ui.engine.PictureCall { slot, source: source.clone(), w: r[2], h: r[3] }) }
+            if wait { again = true } else { b.calls.push(ui.engine.PictureCall { slot, source: source.clone(), w: wide_pt, h: high_pt }) }
             let state: ui.engine.Loading = if wait { .Held } else { .Asked }
             b.items.push(ui.engine.Picture { name, source, state, slot, want: size, seen: b.frame, since: now_ns })
             continue
@@ -228,7 +235,7 @@ pub fn PictureBook.show(mut b: ui.engine.PictureBook, decl: ui.engine.Decl, mut 
             if flying && now_ns.saturating_sub(since) < MOMENT_NS { again = true; continue }
             b.items[i].state = .Asked
             b.items[i].want = size
-            b.calls.push(ui.engine.PictureCall { slot, source: b.items[i].source.clone(), w: r[2], h: r[3] })
+            b.calls.push(ui.engine.PictureCall { slot, source: b.items[i].source.clone(), w: wide_pt, h: high_pt })
             continue
         }
         // One that failed gets another try each time it comes back on screen, and by the clock if it was not reached.
@@ -239,7 +246,7 @@ pub fn PictureBook.show(mut b: ui.engine.PictureBook, decl: ui.engine.Decl, mut 
             b.items[i].want = size
             b.items[i].again_at = 0
             if state is .Failed { b.items[i].state = .Asked }
-            b.calls.push(ui.engine.PictureCall { slot, source: b.items[i].source.clone(), w: r[2], h: r[3] })
+            b.calls.push(ui.engine.PictureCall { slot, source: b.items[i].source.clone(), w: wide_pt, h: high_pt })
         }
         let at_ns = b.items[i].again_at
         if at_ns != 0 && (b.due_ns == 0 || at_ns < b.due_ns) { b.due_ns = at_ns }
@@ -249,7 +256,8 @@ pub fn PictureBook.show(mut b: ui.engine.PictureBook, decl: ui.engine.Decl, mut 
         let box = r[2] / r[3]
         let fit = (asked >> 28u32) & 3u32
         if b.unfitted { im.image = slot | fit << 28u32; continue }
-        if fit == 0u32 {
+        if fit == 3u32 {
+        } else if fit == 0u32 {
             let (x, y): (f32, f32) = if wide > box { ((1.0 - box / wide) * 0.5, 0.0) } else { (0.0, (1.0 - wide / box) * 0.5) }
             im.uv = std.simd.f32x4.from_array([x, y, 1.0 - x, 1.0 - y])
         } else if fit == 1u32 {
@@ -296,6 +304,7 @@ priv fn within_moment(then: Option<u64>, now: u64) -> bool {
 }
 
 priv fn source_of(decl: ui.engine.Decl, image: u32) -> Option<str> {
+    for w in decl.worlds { if ui.SHEET | (w.source.hash() & 0xFFFFFFFu64).to_u32() == image { return .Some(w.source.clone()) } }
     for im in decl.images {
         if im.image.raw != image { continue }
         let i = im.node.to_u64()

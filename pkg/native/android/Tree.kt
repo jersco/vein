@@ -73,6 +73,13 @@ internal class Tree(private val bytes: ByteArray) {
                 16 -> refresh = num()
                 17 -> all.add(Node.Picture(words(), small()))
                 18 -> all.add(Node.Control(words(), words(), words(), byte().let { if (it == 0) null else it == 2 }))
+                // A bar between two moments is as full as it is when it is drawn: Android moves it at the next drawing.
+                19 -> {
+                    val from = num(); val to = num()
+                    val now = System.currentTimeMillis() / 1000.0
+                    val full = if (to > from) ((now - from) / (to - from)).coerceIn(0.0, 1.0) else if (now >= to) 1.0 else 0.0
+                    all.add(Node.Bar(full.toFloat(), small(), solid()))
+                }
                 else -> return all // Packed by a newer version.
             }
         }

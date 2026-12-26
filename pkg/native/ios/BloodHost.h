@@ -11,6 +11,9 @@ extern UIApplicationShortcutItem *_Nullable BloodLaunchShortcut;
 // Where the app's state is written down.
 NSURL *_Nonnull BloodStateURL(void);
 
+// The folder of the app's resources, such as its `assets`. A share screen is a program inside the app and reads the app's.
+NSURL *_Nonnull BloodResources(void);
+
 // What the system tells an app goes to these. A plugin that wants to hear of something adds the method in an extension,
 // so an app without the plugin does not answer to it.
 @interface AppDelegate : UIResponder <UIApplicationDelegate>

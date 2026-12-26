@@ -23,10 +23,9 @@ pub enum Call {
     Load { kind: str }
     @native.Calls(silent: true)
     SharePicture { name: str, path: str }
-    Show {
-        name: str, lock: Vec<u8>, compact_leading: Vec<u8>, compact_trailing: Vec<u8>, minimal: Vec<u8>
-        leading: Vec<u8>, trailing: Vec<u8>, center: Vec<u8>, bottom: Vec<u8>, pushed: bool
-    }
+    /// `drawing` is the eight trees of `Activity` in its order, each with its length before it. `later` is the same for
+    /// the moment `later_at`, and empty without one.
+    Show { name: str, drawing: Vec<u8>, later_at: f64, later: Vec<u8>, pushed: bool }
     @native.Calls(silent: true)
     StartTokens
     @native.Calls(silent: true)
@@ -55,30 +54,71 @@ pub struct Activity {
     pub bottom: widget.View = widget.View.new()
     /// Lets a server change it by push, and sends `ActivityToken`. The app needs the `push` plugin.
     pub pushed: bool = false
+    /// What it shows from a moment on, by itself, such as "Goal reached" in place of "Fasting for".
+    pub later: Option<widgets.Later> = .None
+}
+/// The drawing a Live Activity changes to at the moment `at`, whether the app is open or not. The places are `Activity`'s
+/// own, and every one is drawn anew: a place left out is empty from then on. Android changes within some minutes of it.
+pub struct Later {
+    pub at: f64
+    pub lock: widget.View = widget.View.new()
+    pub compact_leading: widget.View = widget.View.new()
+    pub compact_trailing: widget.View = widget.View.new()
+    pub minimal: widget.View = widget.View.new()
+    pub leading: widget.View = widget.View.new()
+    pub trailing: widget.View = widget.View.new()
+    pub center: widget.View = widget.View.new()
+    pub bottom: widget.View = widget.View.new()
+}
+/// The places by name, in the order they travel.
+priv fn Activity.parts(a: Activity) -> [(str, Vec<u8>); 8] {
+    [
+        ("lock", a.lock.packed()), ("compact_leading", a.compact_leading.packed()), ("compact_trailing", a.compact_trailing.packed()), ("minimal", a.minimal.packed())
+        ("leading", a.leading.packed()), ("trailing", a.trailing.packed()), ("center", a.center.packed()), ("bottom", a.bottom.packed())
+    ]
+}
+priv fn Later.parts(a: Later) -> [(str, Vec<u8>); 8] {
+    [
+        ("lock", a.lock.packed()), ("compact_leading", a.compact_leading.packed()), ("compact_trailing", a.compact_trailing.packed()), ("minimal", a.minimal.packed())
+        ("leading", a.leading.packed()), ("trailing", a.trailing.packed()), ("center", a.center.packed()), ("bottom", a.bottom.packed())
+    ]
+}
+priv fn travel(parts: [(str, Vec<u8>); 8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in parts {
+        out.push_u32_le(p.1.len().to_u32())
+        for b in p.1 { out.push(b) }
+    }
+    out
 }
 /// Shows the activity `name`, or changes the one that is showing: a Live Activity on an iPhone, on Android a notification
 /// that stays, with what the trees say. A Mac and the web have neither.
 pub fn show_activity<Msg>(mut c: ui.Cmds<Msg>, name: str, a: Activity) -> u64 {
-    native.send(mut c, Call.Show {
-        name: name.clone(), lock: a.lock.packed(), compact_leading: a.compact_leading.packed(), compact_trailing: a.compact_trailing.packed(), minimal: a.minimal.packed()
-        leading: a.leading.packed(), trailing: a.trailing.packed(), center: a.center.packed(), bottom: a.bottom.packed(), pushed: a.pushed
-    })
+    // iOS takes 4 KB for an activity, its name and both drawings, and drops a larger one without a word to the person.
+    let size = name.len() + content_state(a).len()
+    if size > LARGEST {
+        return native.refuse(mut c, "widgets", "The Live Activity $name is $size bytes and iOS takes $LARGEST: draw less in it${if a.later is .Some(_) { " or in its later drawing" } else { "" }}.")
+    }
+    let (later_at, later): (f64, Vec<u8>) = if a.later is .Some(l) { (l.at, travel(l.parts())) } else { (0.0, []) }
+    native.send(mut c, Call.Show { name: name.clone(), drawing: travel(a.parts()), later_at, later, pushed: a.pushed })
 }
+priv const LARGEST: u64 = 4096
 /// Sends `ActivityToken` with the name "" for starting activities by push, on iOS 17.2 and later, and the token of each
 /// one that a server starts.
 pub fn start_tokens<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.StartTokens) }
 /// What a server puts under "content-state" in a push that changes or starts an activity: the same trees, as text.
+/// With a `later` drawing, the push also needs `"stale-date"` at its moment.
 pub fn content_state(a: Activity) -> str {
-    let parts = [
-        ("lock", a.lock.packed()), ("compact_leading", a.compact_leading.packed()), ("compact_trailing", a.compact_trailing.packed()), ("minimal", a.minimal.packed())
-        ("leading", a.leading.packed()), ("trailing", a.trailing.packed()), ("center", a.center.packed()), ("bottom", a.bottom.packed())
-    ]
+    let later = if a.later is .Some(l) { ",\"later\":{\"at\":${l.at},\"parts\":{${written(l.parts())}}}" } else { "" }
+    "{\"parts\":{${written(a.parts())}}$later}"
+}
+priv fn written(parts: [(str, Vec<u8>); 8]) -> str {
     let out = ""
     for p in parts {
         if p.1.len() == 0 { continue }
         out.push("${if out == "" { "" } else { "," }}\"${p.0}\":\"${base64(p.1)}\"")
     }
-    "{\"parts\":{$out}}"
+    out
 }
 const DIGITS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 priv fn base64(b: [u8]) -> str {

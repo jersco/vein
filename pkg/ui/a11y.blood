@@ -865,10 +865,13 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
     // The last button's words, among those given out, and where the box that stands on it ends in `decl`.
     let button_words: (u32, u32) = (0u32, 0u32)
     let button_id = ui.Id.none()
+    let button_at = ui.Rect.zero()
     let on_button_until: u64 = 0
     // A way out said of a box, waiting for the button in it.
     let way_next: u8 = 0u8
     let way_until: u64 = 0
+    // Where the box of a `View.spoken_action` ends: the button in it is the action of what that box is in.
+    let named_until: u64 = 0
     for i in 0..decl.len() {
         while early.len() > 0u64 && early[early.len() - 1u64].until <= i { end_early(mut early, mut done, a.curr.nodes.len()) }
         let k = decl.kind[i]
@@ -877,6 +880,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
         let is_dialog = false
         let is_heading = false
         let is_button = false
+        let is_named = false
         let is_draggable = false
         let is_input_handler = false
         let field_label = Option<(u32, u32)>.None
@@ -897,6 +901,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                 is_dialog = is_dialog || mk.is_dialog
                 is_heading = is_heading || mk.is_heading
                 is_button = is_button || mk.is_button
+                is_named = is_named || mk.named
                 if mk.way != 0u8 { way_next = mk.way; way_until = decl.end[i].to_u64() }
                 if mk.on_button { on_button_until = decl.end[i].to_u64() }
                 if mk.reads_first { early.push(A11yEarly { from: a.curr.nodes.len(), to: 0u64, until: decl.end[i].to_u64() }) }
@@ -1016,6 +1021,8 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
             .Some(v) => .Some(v),
             .None => if !(k is ui.engine.Kind.Scroll) && decl.has_routes && is_input_handler && (k is ui.engine.Kind.Spacer | ui.engine.Kind.Icon) { .Some(ui.engine.Role.Group) } else { .None }
         }
+        if is_named { named_until = decl.end[i].to_u64(); role = .None }
+        let is_action = i < named_until && k is ui.engine.Kind.Button
         if i < on_button_until && !is_interactive && k is ui.engine.Kind.Text && holds_words(a.curr.bytes, button_words, decl.bytes, (decl.text_at[i], decl.text_len[i])) {
             role = .None
             ui.engine.keep_drawn(mut a.curr, decl, i, button_id, area)
@@ -1039,14 +1046,16 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
             let raw_llen = if k is ui.engine.Kind.Text || k is ui.engine.Kind.Button { decl.text_len[i] } else { 0u32 }
             let (label_at, label_len) = field_label ?? (decl.text_at[i], raw_llen)
             let (lat, llen) = if label_len != 0u32 { put_text(mut a.curr, decl.bytes, label_at, label_len) } else { (0u32, 0u32) }
-            let final_role = if field_label is .Some(_) { ui.engine.Role.TextField } else if is_switch { ui.engine.Role.Switch } else if choice == 1u8 { ui.engine.Role.Radio } else if choice == 2u8 { ui.engine.Role.Checkbox } else if is_dialog { ui.engine.Role.Dialog } else if is_heading { ui.engine.Role.Heading } else if is_button { ui.engine.Role.Button } else { value }
-            if final_role is .Button | .Radio | .Checkbox { button_words = (lat, llen); button_id = decl.id[i] }
+            let final_role = if field_label is .Some(_) { ui.engine.Role.TextField } else if is_switch { ui.engine.Role.Switch } else if choice == 1u8 { ui.engine.Role.Radio } else if choice == 2u8 { ui.engine.Role.Checkbox } else if is_dialog { ui.engine.Role.Dialog } else if is_heading { ui.engine.Role.Heading } else if is_button { ui.engine.Role.Button } else if is_action { ui.engine.Role.Action } else { value }
+            if final_role is .Button | .Radio | .Checkbox { button_words = (lat, llen); button_id = decl.id[i]; button_at = r }
+            // What is declared in a box that stands on a button (`View.read_once`) is done with that button.
+            if final_role is .Action && i < on_button_until { sem_parent = button_id; o = button_at }
             let (vstart, vcopied) = if vlen == 0u32 { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, vat, vlen) }
             let (pos, of): (u64, u64) = if seat is ui.engine.Seat.Row { pos, of } { (pos, of) } else if place is .Some((at, n)) { (at.to_u64(), n.to_u64()) } else { (0, 0) }
             let id = decl.id[i]
             if id == voice { saw_voice = true }
             let way: u8 = 0u8
-            if final_role is .Button && i < way_until { way = way_next; way_until = 0 }
+            if final_role is .Button | .Action && i < way_until { way = way_next; way_until = 0 }
             a.curr.ids.push(id)
             a.curr.nodes.push(ui.engine.Sem {
                 id
@@ -1147,41 +1156,6 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
     }
     seal(mut a.curr)
     vis
-}
-
-/// A part that is read first: where its nodes begin and end among those given out, and where it ends in `decl`.
-@derive(Copy)
-priv struct A11yEarly { from: u64, to: u64, until: u64 }
-
-/// The innermost part still being walked ends at node `at`.
-priv fn end_early(mut early: Vec<A11yEarly>, mut done: Vec<A11yEarly>, at: u64) {
-    let part = early[early.len() - 1u64]
-    early.truncate(early.len() - 1u64)
-    done.push(A11yEarly { to: at, ..part })
-}
-
-/// Moves the nodes `from..to`, a whole part with what is in it, to just after the node that holds it. A part inside
-/// another is moved before it, and of two beside each other the earlier one first: neither move shifts the next.
-priv fn read_first(mut t: ui.engine.SemTree, from: u64, to: u64) {
-    let holder = t.nodes[from].parent
-    let at = 0u64
-    for i in 0..from { if t.ids[i] == holder { at = i + 1u64 } }
-    let ids: Vec<ui.Id> = []
-    let nodes: Vec<ui.engine.Sem> = []
-    for i in from..to { ids.push(t.ids[i]); nodes.push(t.nodes[i]) }
-    for i in at..from { ids.push(t.ids[i]); nodes.push(t.nodes[i]) }
-    for k in 0..to - from { nodes[k].flags = nodes[k].flags | ui.ON_TOP }
-    for k in 0..to - at { t.ids[at + k] = ids[k]; t.nodes[at + k] = nodes[k] }
-}
-
-/// Puts what rows that stand hold into the order it is read, from the top.
-priv fn read_standing(decl: ui.engine.Decl, shown: ui.engine.Shown, mut t: ui.engine.SemTree) {
-    let behind: Vec<u32> = []
-    for id in t.ids { behind.push(decl.find(id) ?? ui.NO_NODE) }
-    let ids = [x for x in t.ids]
-    let nodes = [x for x in t.nodes]
-    let order = reading_order(decl, shown, behind)
-    for k in 0..order.len() { t.ids[k] = ids[order[k]]; t.nodes[k] = nodes[order[k]] }
 }
 
 /// The nodes of `curr` new or changed since `was`, and the ids `was` had that `curr` lost.

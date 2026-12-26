@@ -297,8 +297,22 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews, UIImagePickerControl
     }
 
     nonisolated func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput found: [AVMetadataObject], from connection: AVCaptureConnection) {
-        guard let text = (found.first as? AVMetadataMachineReadableCodeObject)?.stringValue else { return }
-        MainActor.assumeIsolated { if text != code { code = text; tell(.code(text)) } }
+        guard let seen = found.first as? AVMetadataMachineReadableCodeObject, let text = seen.stringValue, let kind = Lens.kind(of: seen.type) else { return }
+        MainActor.assumeIsolated { if text != code { code = text; tell(.code(NativeBarcode(text: text, kind: kind))) } }
+    }
+    private nonisolated static func kind(of type: AVMetadataObject.ObjectType) -> NativeBarcodeKind? {
+        switch type {
+        case .qr: .qr
+        case .ean13: .ean13
+        case .ean8: .ean8
+        case .upce: .upcE
+        case .code39: .code39
+        case .code128: .code128
+        case .pdf417: .pdf417
+        case .aztec: .aztec
+        case .dataMatrix: .dataMatrix
+        default: nil
+        }
     }
     nonisolated func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         let data = photo.fileDataRepresentation(), words = error?.localizedDescription

@@ -1,6 +1,9 @@
 // What the iPhone host takes for a full phone and for a lost connection (pkg/native/ios/AppFiles.swift).
 import Foundation
 
+// The host's Objective-C has this in an app.
+func BloodResources() -> URL { Bundle.main.bundleURL }
+
 @main struct Tests {
     static func main() {
         let posix = NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))

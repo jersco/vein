@@ -18,6 +18,17 @@ static UIBackgroundTaskIdentifier awake;
 static CFTimeInterval wrote = -1, left = -1;
 static int hurried;
 
+// Asks the system to let the process run until what waits is written. An extension cannot, and writes at once instead.
+#if BLOOD_SHARE
+static UIBackgroundTaskIdentifier stayAwake(void (^expired)(void)) { return UIBackgroundTaskInvalid; }
+static void maySleep(UIBackgroundTaskIdentifier task) {}
+#else
+static UIBackgroundTaskIdentifier stayAwake(void (^expired)(void)) {
+    return [UIApplication.sharedApplication beginBackgroundTaskWithName:@"blood.save" expirationHandler:expired];
+}
+static void maySleep(UIBackgroundTaskIdentifier task) { [UIApplication.sharedApplication endBackgroundTask:task]; }
+#endif
+
 static dispatch_queue_t writer(void) {
     static dispatch_queue_t queue;
     static dispatch_once_t once;
@@ -55,13 +66,13 @@ static void flushSaved(void) {
     waits = 0;
     UIBackgroundTaskIdentifier done = awake;
     copyOut(handle, waitsURL, waitsStops);
-    dispatch_async(writer(), ^{ [UIApplication.sharedApplication endBackgroundTask:done]; });
+    dispatch_async(writer(), ^{ maySleep(done); });
 }
 
 static void forgetSaved(void) {
     if (!waits) return;
     waits = 0;
-    [UIApplication.sharedApplication endBackgroundTask:awake];
+    maySleep(awake);
 }
 
 // Writes what waits and returns when it is on disk: for an app that may be gone, or stopped, right after.
@@ -90,11 +101,16 @@ static void changedSaved(uint64_t handle, NSURL *url, void (^stops)(void)) {
     waits = handle;
     waitsURL = url;
     waitsStops = stops;
-    awake = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"blood.save" expirationHandler:^{ flushSaved(); }];
+    awake = stayAwake(^{ flushSaved(); });
     static uint64_t asked;
     uint64_t mine = ++asked;
     CFTimeInterval now = CACurrentMediaTime();
+#if BLOOD_SHARE
+    // The screen can be closed at any moment, and nothing keeps the process: every change is written at once.
+    BOOL hurry = YES;
+#else
     BOOL hurry = hurried > 0 && now - left < BloodLeaving;
+#endif
     if (hurry) hurried--;
     CFTimeInterval wait = hurry ? 0 : MAX(0, wrote + BloodEvery - now);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{

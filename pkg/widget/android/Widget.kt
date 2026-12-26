@@ -17,9 +17,21 @@ internal object Code {
     @JvmStatic private external fun tap(kind: ByteArray, action: ByteArray, now: Double, data: ByteArray): ByteArray?
     private fun now() = System.currentTimeMillis() / 1000.0
     @Synchronized fun tree(kind: String, size: Int, data: String) = Tree(draw(kind.toByteArray(), size, now(), data.toByteArray()) ?: ByteArray(0))
-    /** What a kind's control shows now, size 6 being `.Control`. */
-    fun control(kind: String, data: String): Node.Control? = tree(kind, 6, data).nodes.filterIsInstance<Node.Control>().firstOrNull()
+    /** What a kind's control shows now. */
+    fun control(kind: String, data: String): Node.Control? = tree(kind, CONTROL, data).control
     @Synchronized fun after(kind: String, action: String, data: String): String = tap(kind.toByteArray(), action.toByteArray(), now(), data.toByteArray())?.let { String(it) } ?: data
+}
+
+/** What a `.Control` tree shows: its one `v.control`. */
+internal val Tree.control: Node.Control? get() = nodes.filterIsInstance<Node.Control>().firstOrNull()
+
+/** `widget.Size.Control`, as `tree` takes it. */
+internal const val CONTROL = 6
+
+/** Opens the app, with `url` as the link it was opened by when there is one. */
+internal fun opening(context: Context, url: String): Intent {
+    val intent = if (url == "") Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER) else Intent(Intent.ACTION_VIEW, Uri.parse(url))
+    return intent.setClassName(context, "blood.BloodActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 }
 
 private const val TAP = "blood.widget.TAP"
@@ -65,7 +77,7 @@ open class BloodWidget(private val kind: String, private val sizes: List<String>
             val height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT).takeIf { it > 0 } ?: 160
             val tree = Code.tree(kind, listOf("small", "medium", "large").indexOf(size(width, height)), data)
             tree.refresh?.takeIf { it > 0 }?.let { soonest = minOf(it, soonest ?: it) }
-            val show = Show(context, tap = { action -> broadcast(context, TAP, action) }, open = { url -> opening(context, url) })
+            val show = Show(context, tap = { action -> broadcast(context, TAP, action) }, open = { url -> starting(context, url) })
             widgets.updateAppWidget(id, show.widget(tree, width.toFloat(), height.toFloat(), if (fullBleed) 0f else 14f, name))
         }
         val later = broadcast(context, AGAIN, "")
@@ -78,10 +90,6 @@ open class BloodWidget(private val kind: String, private val sizes: List<String>
         val intent = Intent(context, javaClass).setAction(what).setData(Uri.parse("blood-widget://$kind/${Uri.encode(action)}")).putExtra("action", action)
         return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
-    /** Opens the app, with `url` as the link it was opened by when there is one. */
-    private fun opening(context: Context, url: String): PendingIntent {
-        val intent = if (url == "") Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER) else Intent(Intent.ACTION_VIEW, Uri.parse(url))
-        intent.setClassName(context, "blood.BloodActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-    }
+    private fun starting(context: Context, url: String): PendingIntent =
+        PendingIntent.getActivity(context, 0, opening(context, url), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 }

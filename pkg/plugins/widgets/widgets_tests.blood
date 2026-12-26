@@ -19,3 +19,80 @@ test "the app asks the phone by name, and a Live Activity travels as its packed 
     assert c.calls[0].name == "widgets.publish" && c.calls[1].name == "widgets.load"
     assert c.calls[2].name == "widgets.share_picture" && c.calls[3].name == "widgets.show" && c.calls[4].name == "widgets.finish_activity"
 }
+
+enum Msg { Park, Leave, Huge, Told(str) }
+
+struct App {
+    start: f64 = 0.0
+    told: str = ""
+    system: vein.System = vein.System {}
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("all", ui.Box {}) { mut v =>
+            for (words, msg) in [("Park", Msg.Park), ("Leave", .Leave), ("Huge", .Huge)] { vein.button(mut v, e, words, words, msg.clone()) }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut c: ui.Cmds<Msg>) {
+        match msg {
+            .Park => {
+                let end = s.start + 3600.0
+                let a = widgets.Activity {}
+                a.lock.text("Parked until noon", widget.Font {})
+                a.lock.bar_between(s.start, end, 6.0, .Tint)
+                let over = widgets.Later { at: end }
+                over.lock.text("Time is up", widget.Font {})
+                a.later = .Some(over)
+                let _ = widgets.show_activity(mut c, "car", a)
+            }
+            .Leave => widgets.finish_activity(mut c, "car", 0.0)
+            .Huge => {
+                let a = widgets.Activity {}
+                for _ in 0..200 { a.lock.text("A line of a drawing", widget.Font {}) }
+                let _ = widgets.show_activity(mut c, "car", a)
+            }
+            .Told(words) => s.told = words.clone()
+        }
+    }
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> {
+        let r = native.Reply.read(id, bytes)
+        if widgets.heard(mut r) is .Some(.Failed(e)) { return .Some(.Told(e.words.clone())) }
+        .None
+    }
+}
+
+test "an activity changes to its later drawing at the moment, with the app closed too" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, start: p.time() }
+    p.show(mut app)
+    assert p.activity("car") == ""
+    assert p.tap(mut app, "Park")
+    assert p.equals(p.activity("car"), "Parked until noon · 0%", "at once")
+    p.away(mut app, 1800.0)
+    assert p.equals(p.activity("car"), "Parked until noon · 50%", "half way")
+    p.away(mut app, 1801.0)
+    assert p.equals(p.activity("car"), "Time is up", "after the moment")
+    assert p.tap(mut app, "Leave") && p.activity("car") == ""
+}
+
+test "an activity too large for iOS is refused with its size, not dropped" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.tap(mut app, "Huge")
+    p.wait(mut app, 0.5)
+    assert p.equals(p.asked("widgets.show"), 0u64, "sent to the phone") && app.told.contains("iOS takes 4096") && app.told.contains("The Live Activity car is ")
+}
+
+test "a server's content state carries the later drawing with its moment" {
+    let a = widgets.Activity {}
+    a.lock.text("A", widget.Font {})
+    assert !widgets.content_state(a).contains("later")
+    let l = widgets.Later { at: 1800000000.0 }
+    l.lock.text("B", widget.Font {})
+    a.later = .Some(l)
+    let state = widgets.content_state(a)
+    assert state.starts_with("{\"parts\":{\"lock\":") && state.contains("},\"later\":{\"at\":1800000000") && state.ends_with("}}}")
+}

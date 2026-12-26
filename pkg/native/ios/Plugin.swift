@@ -83,8 +83,12 @@ import UIKit
 
     /// The screen on top, to present system sheets from.
     final var screen: UIViewController? {
+        #if BLOOD_SHARE
+        var top: UIViewController? = BloodShareScreen.current
+        #else
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         var top = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController ?? scenes.first?.windows.first?.rootViewController
+        #endif
         while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
         return top
     }
@@ -240,7 +244,12 @@ private let corePlugins: [String: Plugin.Type] = ["text": TextPlugin.self]
         if watching { return }
         watching = true
         // A clock set by hand or a new time zone: what counts on screen is written again.
-        for name in [Notification.Name.NSSystemClockDidChange, UIApplication.significantTimeChangeNotification] {
+        #if BLOOD_SHARE
+        let changed = [Notification.Name.NSSystemClockDidChange]
+        #else
+        let changed = [Notification.Name.NSSystemClockDidChange, UIApplication.significantTimeChangeNotification]
+        #endif
+        for name in changed {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in DispatchQueue.main.async { BloodNative.shared.woke() } }
         }
         // A link that opens the running app. A plugin may listen for the same notification.

@@ -30,8 +30,10 @@ enum BloodShared {
 #if !targetEnvironment(macCatalyst) // A Mac has no Live Activities of its own.
 /// A Live Activity. Its look is drawn by Blood in the app and travels as packed trees, by place: "lock",
 /// "leading", "trailing", "center", "bottom", "compact_leading", "compact_trailing", "minimal".
+/// `later` is what it shows once the activity is stale, which it is from the moment `at`.
 struct BloodActivity: ActivityAttributes {
-    struct ContentState: Codable, Hashable { var parts: [String: Data] }
+    struct Later: Codable, Hashable { var at: Double, parts: [String: Data] }
+    struct ContentState: Codable, Hashable { var parts: [String: Data], later: Later? = nil }
     var name: String
 }
 #endif

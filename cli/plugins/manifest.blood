@@ -34,7 +34,7 @@ pub fn Project.plugin_info(p: Project, name: str, folder: str) -> Data needs { s
         if info.has(kind.0) { continue }
         // A Package.swift describes a Swift package and is no code of the app's.
         let by_word = brought_kotlin(info)
-        let files = code.filter { f => kind_of(f) == kind.1 && f != "Package.swift" && f != info.word("share_page", "") && !has(by_word, f) }
+        let files = code.filter { f => kind_of(f) == kind.1 && f != "Package.swift" && !has(info.words("share_page"), f) && !has(by_word, f) }
         files.sort()
         if files.len() > 0 { info.set(kind.0, texts(files)) }
     }
@@ -245,7 +245,7 @@ priv fn attributes_fault(said: Data) -> str {
 }
 
 // Every key a plugin.json may have, and what may stand under its "android".
-const MANIFEST_KEYS: [str; 24] = ["actions", "android", "app_group", "background_recording", "config", "early", "ends_launch_hold", "entitlements", "frameworks", "js", "kotlin", "launch", "lingers", "not_with", "packages", "plist", "practice", "privacy", "share_page", "swift", "uses", "web", "web_later", "web_worker"]
+const MANIFEST_KEYS: [str; 25] = ["actions", "android", "app_group", "background_recording", "config", "early", "ends_launch_hold", "entitlements", "frameworks", "js", "kotlin", "launch", "lingers", "not_with", "packages", "plist", "practice", "privacy", "share_page", "share_screen", "swift", "uses", "web", "web_later", "web_worker"]
 const ANDROID_KEYS: [str; 12] = ["application", "application_attributes", "brought_by", "features", "libraries", "permissions", "provides", "queries", "shared", "small_window", "wants", "without"]
 
 /// A key that is none of `known`, said with the one it was most likely meant to be.
@@ -271,10 +271,11 @@ fn parts_fault(info: Data) -> str {
         }
     }
     for key in ["app_group", "early", "ends_launch_hold", "launch", "lingers"] { if !(info.at(key) is .Null) && !(info.at(key) is .Flag(_)) { return "\"$key\" is not true or false" } }
-    for (key, kind) in [("share_page", ".swift"), ("web_worker", ".js")] {
-        let v = info.at(key)
-        if !(v is .Null) && !(v is .Text(_) && kind_of(info.word(key, "")) == kind) { return "\"$key\" is not the name of a $kind file" }
-    }
+    let worker = info.at("web_worker")
+    if !(worker is .Null) && !(worker is .Text(_) && kind_of(info.word("web_worker", "")) == ".js") { return "\"web_worker\" is not the name of a .js file" }
+    if text_list(info, "share_page") is .None || info.words("share_page").any({ f => kind_of(f) != ".swift" }) { return "\"share_page\" is not a list of .swift files" }
+    let screen = info.at("share_screen")
+    if !(screen is .Null) && !(screen is .Flag(_)) && !(screen.at("entitlements") is .Dict(_) && screen.fields().len() == 1) { return "\"share_screen\" is true, or {\"entitlements\": {...}} with what the plugin needs there" }
     let actions = info.at("actions")
     if !(actions is .Null) {
         let parts = info.word("actions", "").split(".")
@@ -451,7 +452,8 @@ pub fn Project.check_plugin(p: Project, m: Plugin) needs { std.sys.Fs } fails { 
         for f in m.info.words("kotlin") { files.push(f.clone()) }
         for f in web_files(m.info) { files.push(f.clone()) }
         for f in brought_kotlin(m.info) { files.push(f.clone()) }
-        for key in ["js", "share_page", "web_worker"] { if m.info.word(key, "") != "" { files.push(m.info.word(key, "")) } }
+        for f in m.info.words("share_page") { files.push(f.clone()) }
+        for key in ["js", "web_worker"] { if m.info.word(key, "") != "" { files.push(m.info.word(key, "")) } }
         for f in files {
             fault = file_fault(p.path(m.folder), f)
             if fault != "" { break }
@@ -488,7 +490,7 @@ pub fn unmet(mods: Vec<Plugin>) -> Vec<(str, str)> {
 pub fn platforms_of(info: Data) -> (bool, bool, bool) {
     let ios = info.words("swift").len() > 0 || info.has("share_page")
     let android = info.words("kotlin").len() > 0
-    let web = info.word("js", "") != "" || info.has("web_worker")
+    let web = info.word("js", "") != "" || info.has("web_worker") || web_files(info).len() > 0
     if !ios && !android && !web { (true, true, true) } else { (ios, android, web) }
 }
 
@@ -497,7 +499,8 @@ pub fn brings(info: Data) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     let native = info.words("swift")
     for f in info.words("kotlin") { native.push(f.clone()) }
-    for key in ["share_page", "js", "web_worker"] { if info.word(key, "") != "" { native.push(info.word(key, "")) } }
+    for f in info.words("share_page") { native.push(f.clone()) }
+    for key in ["js", "web_worker"] { if info.word(key, "") != "" { native.push(info.word(key, "")) } }
     for f in web_files(info) { native.push(f.clone()) }
     if native.len() > 0 { out.push(("Native code", std.text.join(native, ", "))) }
     for f in info.at("plist").fields() {

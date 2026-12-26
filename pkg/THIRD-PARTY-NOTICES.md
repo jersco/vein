@@ -193,7 +193,7 @@ The shorter-interval check for exact powers of two and register layout conventio
 ## ZXing — Apache License 2.0
 
 A browser that cannot read codes by itself fetches ZXing-C++ built as WebAssembly from the app's own server:
-`pkg/plugins/camera/web/zxing/LICENSE.txt` has its notices.
+`pkg/plugins/zxing/web/zxing/LICENSE.txt` has its notices.
 
 - Copyright (c) ZXing authors
 - Licensed under the Apache License, Version 2.0 (text below)

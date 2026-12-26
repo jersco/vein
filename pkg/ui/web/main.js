@@ -3,6 +3,8 @@ import { BloodView } from './host.js'
 import { plugins } from '../plugins.js'
 
 const config = JSON.parse(document.getElementById('config').textContent), box = document.getElementById('app'), here = new URL('..', import.meta.url)
+// `?vein-share`: the app's share screen, which the service worker opens with what was shared.
+config.sharing = new URLSearchParams(location.search).has('vein-share')
 
 /** The icons this app names, from symbols.json, which vein made from the drawings the app has for the web. */
 async function icons() {
@@ -56,7 +58,8 @@ async function start() {
         // Text is measured with the app's own fonts from the first frame on.
         ...(config.families ?? []).flatMap((f) => ['', 'italic '].flatMap((s) => [400, 500, 600, 700].map((w) => document.fonts.load(`${s}${w} 17px "${f}"`).catch(() => unread.add(f))))),
     ])
-    if (config.launch_hold > 0) hold(config.launch_hold)
+    // Not over the share screen: it is small, and nothing there says `screen.ready`.
+    if (config.launch_hold > 0 && !config.sharing) hold(config.launch_hold)
     // Before the view, which reads the address too.
     const dev = config.dev ? await import('./dev.js') : null, key = dev?.token()
     const view = new BloodView(box, { config, symbols, plugins, whole: true })

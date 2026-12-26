@@ -193,7 +193,8 @@ export class Native {
         this.waiting = []
         clearTimeout(this.clock)
         this.stopPictures()
-        for (const [name, make] of Object.entries(this.sources)) if (make.early) this.plugin(name)
+        // The share screen is not the app: only what is made for it starts there.
+        for (const [name, make] of Object.entries(this.sources)) if (make.early && (!this.host.config.sharing || make.share)) this.plugin(name)
         this.deliver(0n, '@app', 'started')
         this.seen ??= (this.listen(), true)
         if (this.link) this.opened(this.link)
