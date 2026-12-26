@@ -28,12 +28,31 @@ enum BloodShared {
 }
 
 #if !targetEnvironment(macCatalyst) // A Mac has no Live Activities of its own.
-/// A Live Activity. Its look is drawn by Blood in the app and travels as packed trees, by place: "lock",
-/// "leading", "trailing", "center", "bottom", "compact_leading", "compact_trailing", "minimal".
-/// `later` is what it shows once the activity is stale, which it is from the moment `at`.
+/// A Live Activity. Its look is drawn by Blood in the app and travels packed: `z` is raw DEFLATE of the trees of eight
+/// places, each with its length before it, then of eight more when there is a later drawing, which shows once the
+/// activity is stale, from the moment `at`. `widgets.show_activity` packs it.
 struct BloodActivity: ActivityAttributes {
-    struct Later: Codable, Hashable { var at: Double, parts: [String: Data] }
-    struct ContentState: Codable, Hashable { var parts: [String: Data], later: Later? = nil }
+    struct ContentState: Codable, Hashable {
+        var z: Data, at: Double? = nil
+
+        /// The trees by place, of the later drawing if `later` and there is one. Empty ones are left out.
+        func parts(later: Bool) -> [String: Data] {
+            guard let data = try? (z as NSData).decompressed(using: .zlib) as Data else { return [:] }
+            var all: [String: Data] = [:]
+            var at = 0
+            let places = ["lock", "compact_leading", "compact_trailing", "minimal", "leading", "trailing", "center", "bottom"]
+            for drawing in 0..<(later && self.at != nil ? 2 : 1) {
+                for place in places {
+                    guard at + 4 <= data.count else { return all }
+                    let size = (0..<4).reduce(0) { $0 | Int(data[at + $1]) << ($1 * 8) }
+                    at += 4
+                    if drawing == (later && self.at != nil ? 1 : 0), size > 0 { all[place] = data.subdata(in: at..<min(at + size, data.count)) }
+                    at += size
+                }
+            }
+            return all
+        }
+    }
     var name: String
 }
 #endif

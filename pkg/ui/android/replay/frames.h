@@ -1,6 +1,6 @@
 // The frames of the Gallery's pictures, as `vein test --pictures` leaves them in `.vein/pictures/NAME/frames`: one
-// `VEINPIC wide high dark|words|frame|files|` line each, the frame in base64 with every run of zeroes as a zero and its
-// length (pkg/testing/pictures.blood).
+// `VEINPIC wide high dark|words|frame|files|families|` line each, the frame in base64 with every run of zeroes as a
+// zero and its length (pkg/testing/pictures.blood).
 #pragma once
 #include "painter.h"
 #include <cstdio>

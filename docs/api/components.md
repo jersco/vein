@@ -21,7 +21,7 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Color picker](#color-picker): `color_picker`
 - [Colors](#colors): `Tone`, `tone`, `same`, `Colors`, `Fills`, `Tinted`
 - [Combobox](#combobox): `ComboTap`, `Combobox`, `Combobox.follow`, `ComboSpec`, `combobox`
-- [Context menu](#context-menu): `context_menu`, `on_hold`
+- [Context menu](#context-menu): `context_menu`, `one_thing`, `on_hold`
 - [Copy button](#copy-button): `Copied`, `Copied.mark`, `Copied.at`, `CopyPhase`, `CopyEvent`, `copy_step`, `CopySpec`, `copy_button`
 - [Cover](#cover): `cover`
 - [Date picker](#date-picker): `Month`, `DateTap`, `Month.of`, `Month.next`, `Month.previous`, `Month.days`, `Month.blanks`, `Env.weekday_column`, `DayLook`, `DayMark`, `DateSpec`, `date_picker`
@@ -29,6 +29,7 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Description](#description): `Entry`, `description_list`
 - [Draw](#draw): `table`, `table_with`
 - [Drop area](#drop-area): `DropTap`, `DropSpec`, `drop_area`
+- [Edge](#edge): `EdgeForm`, `Edge`
 - [Env](#env): `System`, `System.follow`, `Env`, `System.env`, `Env.say`, `Env.fill`, `Env.count`, `Env.in_language`, `System.say`, `System.fill`, `Env.with`, `Env.in_bar`, `Env.disabled`, `Env.loading`, `Env.is_disabled`, `Env.tuned`, `Env.ringed`, `Env.unseen`, `TextStyle`, `Ink`, `Env.pt`, `Env.over_media`, `Env.face`, `Env.type_at`, `Env.type_of`, `Env.font_in`, `Env.font`, `Env.of`, `Env.lifted`, `Env.card`, `Env.color`, `Env.accent`, `Env.fill_ink`, `Env.on_fill`, `Env.words_in`, `Env.corners`, `Env.outlined`, `Env.keyed`, `Pane`, `Env.pane`, `pane`, `centered`, `shape`
 - [Find](#find): `Flash`, `flash_step`, `find_field`, `Find`, `Find.jump`, `Find.flash`, `found`
 - [Flow](#flow): `StepEvent`, `Steps`, `steps`
@@ -55,7 +56,7 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Pages](#pages): `CrumbTap`, `Breadcrumb`, `Breadcrumb.follow`, `breadcrumb`, `pagination`
 - [Palette](#palette): `Command`, `PalettePage`, `Palette`, `PaletteTap`, `Palette.follow`, `Palette.into`, `commands`, `palette`
 - [Panes](#panes): `Panes`, `PaneTap`, `Panes.follow`, `PanesSpec`, `panes`
-- [Parts](#parts): `Component`, `PartKind`, `part_of`, `over`, `Parts`, `fill_rect`, `stroke_rect`
+- [Parts](#parts): `Component`, `PartKind`, `part_of`, `over`, `Parts`, `card_part`, `fill_rect`, `stroke_rect`
 - [Picker](#picker): `PickerLook`, `PickerSpec`, `picker`
 - [Picture](#picture): `PictureSpec`, `picture`, `avatar`, `Member`, `avatar_group`
 - [Popover](#popover): `popover`
@@ -1238,6 +1239,9 @@ their `actions` by themselves. A screen reader has `actions` by name (`View.spok
 Return does where there is nothing else to press. Opened so inside a swipe row or a list's row, the row's actions
 follow its own.
 
+What stays bright while the menu is up is what was held. Around all that is on a card, that is the whole card (see
+`one_thing`).
+
 ```blood
 vein.context_menu(mut v, e, "note", [vein.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete }]) { mut v =>
     vein.text(mut v, e, "words", "Hold me", .Body, .Primary)
@@ -1246,6 +1250,23 @@ vein.context_menu(mut v, e, "note", [vein.RowAction { words: "Delete", symbol: "
 
 ```blood
 pub fn context_menu<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, move actions: Vec<RowAction<Msg>>, body: |mut ui.View<Msg>| -> ())
+```
+
+### vein.one_thing
+
+Says that the box open now is one thing to the eye: it lies on a ground of its own, or fills one, as a card does. A
+`context_menu` around all that is in it then keeps the whole box bright while its menu is up, not only what the menu
+is around. Call it first in a box with no gap. `card`, `card_link` and a board's columns say it themselves.
+
+```blood
+v.col("tile", ui.Box { pad: ui.Insets.all(16.0), style: ground }) { mut v =>
+    vein.one_thing(mut v)
+    vein.context_menu(mut v, e, "plan", [vein.RowAction { words: "Delete", msg: .Delete }]) { mut v => vein.text(mut v, e, "words", "Plan", .Body, .Primary) }
+}
+```
+
+```blood
+pub fn one_thing<Msg>(mut v: ui.View<Msg>)
 ```
 
 ### vein.on_hold
@@ -1629,6 +1650,46 @@ vein.drop_area(mut v, e, "photos", { move t => .Photos(t) }, vein.DropSpec { kin
 
 ```blood
 pub fn drop_area<Msg>(mut v: ui.View<Msg>, e: Env, key: str, send: |move DropTap| -> Msg, spec: DropSpec = DropSpec {})
+```
+
+## Edge
+
+### EdgeForm
+
+How the edge is drawn. `.Auto` is a fade, and a hairline where a page's header is a window's. `.Both` is the fade
+with the hairline.
+
+```blood
+pub enum EdgeForm { Auto, Fade, Line, Both, Nothing }
+```
+
+### Edge
+
+The look of the edge. Change it for every bar with `Theme.edge`, for the header, the tab bar or sheets with
+`Theme.only`, and for one page, row or box with `Env.with`:
+
+```blood
+vein.Theme { edge: vein.Edge { form: .Line } }                                   // hairlines, no fades
+vein.Theme {}.only(.TabBar, vein.Only { edge: .Some(vein.Edge { length: 96.0 }) })
+vein.navigation(mut v, e.with { t => t.edge.form = .Nothing }, "page", bar, send) { mut v => body(mut v) }
+```
+
+Draw your own with `Parts.edge`: `p.index` is the side it lies on (0 top, 1 bottom, 2 left, 3 right), `p.fill` the
+color, at its strength, and `p.w` by `p.h` the box to draw in, which reaches from that side as far as the fade does.
+It comes in with the page as the others do.
+
+```blood
+pub struct Edge {
+    pub form: EdgeForm = .Auto
+    /// How many points the fade takes from all of its color to none. Where what scrolls is cut at the edge instead of
+    /// going under a bar, as a row of chips in a card or the body of a sheet, it takes half.
+    pub length: f32 = 56.0
+    /// How much of its color there is where it is strongest, from 0 to 1.
+    pub strength: f32 = 1.0
+    /// What it is filled with. `.None` is what lies under: the page, the sheet or the card. A `.Of` color cannot go in
+    /// `Theme.only`; give it a name in `Colors.own`.
+    pub color: Option<Ink> = .None
+}
 ```
 
 ## Env
@@ -2200,6 +2261,13 @@ pub struct Steps {
     /// The button waits, for an answer on its way to a server.
     pub busy: bool = false
     pub back: bool = true
+    /// On a phone the answers stand at the foot of the page, by the thumb, and the question stays at the top. What does
+    /// not fit between them scrolls with it. A wider window keeps them under the question.
+    pub low: bool = false
+    /// False where a pick is all there is to do, and the app goes on from it by itself. The button's room stays, so
+    /// that the answers stand at one height from page to page. The app goes on from a pick of what is already chosen
+    /// too, or whoever came back has no way on.
+    pub button: bool = true
 }
 ```
 
@@ -2307,11 +2375,20 @@ pub fn screen<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, body: |
 
 ### vein.scroll_edge
 
-The fade under the clock and a bar of your own, over content scrolled beneath them, from the top of the box it is put
-in: the page's color for `solid` points, then fading out over `fade`. `opacity` brings it in as the page leaves its top.
+The edge of a bar of your own, over content scrolled beneath it, from the top of the box it is put in (with `foot`,
+from its foot, for a bar at the bottom): at full strength for `solid` points, then gone over `fade`, as `Theme.edge`
+draws Vein's own bars. `opacity` fades all of it. Name the scroll view, or the box with one, that runs under it in
+the open container as `under`, and it comes in only as that goes under.
 
 ```blood
-pub fn scroll_edge<Msg>(mut v: ui.View<Msg>, e: Env, key: str, solid: f32, fade: f32, opacity: f32)
+v.stack("page", ui.Box { h: .Fill }) { mut v =>
+    v.scroll("list", ui.Box { h: .Fill }) { mut v => rows(mut v) }
+    vein.scroll_edge(mut v, e, "edge", e.look.safe.top + 44.0, 24.0, under: "list")
+}
+```
+
+```blood
+pub fn scroll_edge<Msg>(mut v: ui.View<Msg>, e: Env, key: str, solid: f32, fade: f32, opacity: f32 = 1.0, under: str = "", foot: bool = false)
 ```
 
 ## Hold button
@@ -3663,6 +3740,8 @@ pub struct Shape {
     /// The tab bar and what stands before and after it are one piece: one ground holds them all, so that an
     /// `action_button` beside the bar is a key of it rather than a second thing over the page.
     pub tab_joined: bool = false
+    /// A small square of colour that stands for something, as beside a name in a legend.
+    pub mark: f32 = 2.0
     /// Between rows.
     pub line: f32 = 1.0
     /// Under cards.
@@ -3812,8 +3891,6 @@ pub struct Sizes {
     /// From the top of a sheet to it.
     pub grabber_top: f32 = 7.0
     pub sheet_bar: f32 = 52.0
-    /// How far what scrolls in a sheet fades out under its bar, and over its foot.
-    pub sheet_fade: f32 = 10.0
     /// How far under the safe area a large sheet on a phone stops.
     pub sheet_top: f32 = 10.0
     /// Between a sheet's bar and its body.
@@ -4369,7 +4446,8 @@ The parts of components that you can draw yourself. `vein.part_of(p)` says which
 ```blood
 pub enum PartKind {
     Button, IconButton, ToggleTrack, ToggleKnob, SliderTrack, SliderFill, SliderThumb, Segment, TabHighlight, Groove
-    ProgressTrack, ProgressFill, Grabber, Sheet, Panel, Toast, TabBar, Chip, Badge, Field
+    ProgressTrack, ProgressFill, Grabber, Sheet, Panel, Toast, TabBar, Chip, Badge, Field, Edge
+    CardFrame, CardPlace
 }
 ```
 
@@ -4435,7 +4513,22 @@ pub struct Parts {
     pub chip: u32 = 0u32
     pub badge: u32 = 0u32
     pub field: u32 = 0u32
+    /// What lies over what scrolls under a bar: see `Edge`.
+    pub edge: u32 = 0u32
+    /// The ground of a card a person arranges, and the place a carried one would land in. `p.on` is 1 for the card in
+    /// the hand.
+    pub card_frame: u32 = 0u32
+    pub card_place: u32 = 0u32
 }
+```
+
+### vein.card_part
+
+Has the theme's painter for a card's frame or landing place draw on the box that is open, which `look` styles, if
+there is one: for a part of your own that moves cards about. `on` is 1 for a card in the hand.
+
+```blood
+pub fn card_part<Msg>(mut v: ui.View<Msg>, e: Env, part: PartKind, look: ui.Style, on: f32)
 ```
 
 ### vein.fill_rect
@@ -4548,8 +4641,9 @@ pub fn avatar_group<Msg>(mut v: ui.View<Msg>, e: Env, key: str, people: [Member]
 ### vein.popover
 
 Any content in a panel `w` wide next to `from`, usually the `System.pressed` you saved. `.None` hides it.
-An `h` of 0 is as high as what is in it, below `from` or above it, wherever there is more room. A tap outside
-sends `closed`.
+An `h` of 0 is as high as what is in it, below `from` or above it, wherever there is more room. It is never wider or
+higher than the window: one that would be is held to it, over what it came from if need be, and scrolls. A tap
+outside sends `closed`.
 
 ```blood
 pub fn popover<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, from: Option<ui.Rect>, w: f32, h: f32, move closed: Msg, body: |mut ui.View<Msg>| -> ())
@@ -4876,7 +4970,7 @@ own scrolling, so a page opens at its top and the one left is found as it was. A
 own says `own_foot`: the sheet then holds it on its ground as it is, with no margins and no fade.
 
 ```blood
-pub struct SheetBar { pub title: str = "", pub subtitle: str = "", pub cancel: str = "", pub done: str = "", pub back: bool = false, pub detent: Detent = .Medium, pub stacked: bool = false, pub floats: f32 = 0.0, pub disabled: bool = false, pub collapses: f32 = 0.0, pub kept: bool = false, pub covered: bool = false, pub hangs: f32 = 0.0, pub page: str = "", pub own_foot: bool = false }
+pub struct SheetBar { pub title: str = "", pub subtitle: str = "", pub cancel: str = "", pub done: str = "", pub back: bool = false, pub detent: Detent = .Medium, pub stacked: bool = false, pub floats: f32 = 0.0, pub disabled: bool = false, pub collapses: f32 = 0.0, pub kept: bool = false, pub covered: bool = false, pub hangs: f32 = 0.0, pub page: str = "", pub own_foot: bool = false, pub sends: bool = false }
 ```
 
 ### SheetTap
@@ -4994,10 +5088,13 @@ pub fn head<Msg>(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ())
 
 ### vein.side_scroll
 
-`wide` is how wide what is in it is, `h` how high it is, and `w` how wide its place is (the window, when not
-given). `body` declares what is in it, left to right. A flick glides on as a list's does, and it springs back from
-past either end. Give several strips one `View.slide` as `moved`, and they move together. Give the colour under it
-as `fade`, and an edge with more beyond it fades into that.
+`wide` is how wide what is in it is, `h` how high it is, and `w` how wide its place is (the room there is, when
+not given). `body` declares what is in it, left to right. A flick glides on as a list's does, and it springs back from
+past either end. Give several strips one `View.slide` as `moved`, and they move together.
+
+It is cut where the screen ends, or at the inner edge of the card, box, sheet or column it lies in, where an end
+with more beyond it fades (`Theme.edge`) into what lies under. Give `fade` where that is not to be seen from the
+boxes around, such as over a picture.
 
 ```blood
 vein.side_scroll(mut v, e, "scopes", 560.0, 44.0) { mut v =>
@@ -5993,8 +6090,9 @@ pub fn page_dots<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, at: f32)
 
 ### vein.scroll_row
 
-`ScrollView(.horizontal)`: what `body` declares side by side in a strip `height` points high. An end with more beyond
-it fades into what is under the strip: a section's card, or the page.
+`ScrollView(.horizontal)`: what `body` declares side by side in a strip `height` points high. It runs to the edge of
+the screen, or in a card, a box, a sheet or a column to its inner edge, where an end with more beyond it fades
+(`Theme.edge`).
 
 ```blood
 vein.scroll_row(mut v, e, "chips", 44.0, 8.0) { mut v =>
@@ -6630,6 +6728,8 @@ pub struct Theme {
     pub parts: Parts = parts_of()
     /// What differs for one kind of component. Set it with `Theme.only`.
     pub kinds: Kinds = Kinds {}
+    /// What lies over the end of what scrolls, where it goes under a bar or out of a box.
+    pub edge: Edge = Edge {}
     /// How the rows of a `list` look.
     pub rows: RowLook = RowLook {}
     /// Which way a component is built where looks differ in more than color and size.
@@ -6713,6 +6813,8 @@ pub struct Only {
     pub radius: Option<f32> = .None
     /// The tint, as a color by what it is for, or one of your own.
     pub tint: Option<Ink> = .None
+    /// The edge of the header (`.NavBar`), the tab bar (`.TabBar`) or sheets (`.Sheet`).
+    pub edge: Option<Edge> = .None
 }
 ```
 
@@ -6727,6 +6829,8 @@ pub struct Kinds {
     radius: [u16; 32] = [0u16; 32]
     /// 0 keeps the theme's, else the place of the `Ink` and 1.
     tint: [u8; 32] = [0u8; 32]
+    /// 0 keeps the theme's, else an `Edge` as `edge_packed` writes it.
+    edge: [u32; 32] = [0u32; 32]
 }
 ```
 

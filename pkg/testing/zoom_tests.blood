@@ -195,3 +195,164 @@ test "a host's own pinch zooms it too" {
     p.rest(mut app, 1.0)
     assert dot_is(p, 80.0, 150.0, 250.0)
 }
+
+/// A land 1200 each way under a camera 300 each way, at 0, 100, or as large as the screen. A dot in the middle of the
+/// camera goes a tenth as far as the camera does and grows as the land does, so that it is always there to be asked.
+pub struct Land {
+    system: vein.System = vein.System {}
+    bounds: ui.Bounds = .Diamond
+    /// The point of it the camera opens on.
+    at: Option<(f32, f32)> = .None
+    whole: bool = false
+}
+
+impl ui.App<Msg> for Land {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.spacer("above", .Fill, .Fixed(if s.whole { 0.0 } else { 100.0 }))
+            let place = ui.Box { w: if s.whole { .Fill } else { .Fixed(300.0) }, h: if s.whole { .Fill } else { .Fixed(300.0) } }
+            v.stack("map", place) { mut v =>
+                let z = v.zoom_by_fingers(2.0, false, 0.25, 1200.0, 1200.0, s.at, s.bounds)
+                let fill = ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }
+                v.col("across", fill) { mut v =>
+                    v.follow(z.x, [ui.Stop { at: -1000.0, x: -100.0 }, ui.Stop { at: 1000.0, x: 100.0 }])
+                    v.col("down", fill) { mut v =>
+                        v.follow(z.y, [ui.Stop { at: -1000.0, y: -100.0 }, ui.Stop { at: 1000.0, y: 100.0 }])
+                        v.button_box("open", "Dot", .Fixed(40.0), .Fixed(40.0), ui.StyleId.none(), .Pressed)
+                        v.follow_last(z.scale, [ui.Stop { at: 1.0 }, ui.Stop { at: 2.0, scale: 2.0 }])
+                    }
+                }
+            }
+        }
+    }
+
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+/// How far the camera of 300 each way has moved.
+priv fn moved(p: testing.Phone<Msg>) -> (f32, f32) {
+    let (x, y) = mid(p.rect("Dot"))
+    ((x - 150.0) * 10.0, (y - 250.0) * 10.0)
+}
+
+priv fn at(p: testing.Phone<Msg>, x: f32, y: f32, by: f32) -> bool {
+    let (mx, my) = moved(p)
+    p.check(near(mx, x, by) && near(my, y, by), "moved ${mx} ${my}, not ${x} ${y}")
+}
+
+priv fn opened(mut app: Land) -> testing.Phone<Msg> {
+    let p = testing.phone<Msg>()
+    p.show(mut app)
+    p.rest(mut app, 0.5)
+    p
+}
+
+test "a diamond opens with its middle on the land, and a box anywhere within its sides" {
+    for (point, x, y) in [((0.0f32, 0.0f32), 300.0f32, 300.0f32), ((1200.0, 1200.0), -300.0, -300.0), ((0.0, 600.0), 450.0, 0.0), ((600.0, 0.0), 0.0, 450.0), ((600.0, 600.0), 0.0, 0.0)] {
+        let app = Land { at: .Some(point) }
+        assert at(opened(mut app), x, y, 2.0)
+    }
+    let app = Land { bounds: .Box, at: .Some((0.0, 0.0)) }
+    assert at(opened(mut app), 450.0, 450.0, 2.0)
+}
+
+test "a finger gives past a slanted edge, slides along it, and it comes back to the edge" {
+    let app = Land {}
+    let p = opened(mut app)
+    p.finger_down(mut app, 30.0, 130.0)
+    p.move_by(mut app, 360.0, 260.0, 0.3)
+    // Past the edge, where x + y is 600, by some 10 once the drag has begun, and not all of that is given.
+    let (x, y) = moved(p)
+    assert p.check(x > 346.0 && x + y > 602.0 && x + y < 609.0, "held at ${x} ${y}")
+    p.move_by(mut app, -60.0, 60.0, 0.3)
+    assert at(p, x - 60.0, y + 60.0, 1.0)
+    p.move_by(mut app, 0.0, 0.0, 0.3)
+    p.lift(mut app)
+    p.rest(mut app, 2.0)
+    assert at(p, 290.0, 310.0, 2.0)
+}
+
+test "a fling keeps its speed along a slanted edge and does not cross it" {
+    let app = Land { at: .Some((0.0, 0.0)) }
+    let p = opened(mut app)
+    assert at(p, 300.0, 300.0, 2.0)
+    // Along the edge at 200 points a second each way: some 100 further than the finger.
+    p.finger_down(mut app, 200.0, 250.0)
+    p.move_by(mut app, -20.0, 20.0, 0.1)
+    p.lift(mut app)
+    p.wait(mut app, 0.1)
+    let (x, y) = moved(p)
+    assert p.check(x < 283.0 && near(x + y, 600.0, 1.0), "on its way at ${x} ${y}")
+    p.rest(mut app, 4.0)
+    assert at(p, 185.0, 415.0, 4.0)
+    // Flung into the edge from the middle, it ends on it and is never past it.
+    let other = Land {}
+    let q = opened(mut other)
+    q.finger_down(mut other, 50.0, 150.0)
+    q.move_by(mut other, 100.0, 100.0, 0.1)
+    q.lift(mut other)
+    for _ in 0..30u64 {
+        q.wait(mut other, 0.1)
+        let (x, y) = moved(q)
+        assert q.check(x + y < 601.0, "past the edge at ${x} ${y}")
+    }
+    q.rest(mut other, 4.0)
+    assert at(q, 300.0, 300.0, 4.0)
+}
+
+test "pinched or tapped twice at a corner it stays on the land, and larger than the land it is centred" {
+    let app = Land { at: .Some((0.0, 0.0)) }
+    let p = opened(mut app)
+    // Twice as large about a point near the corner, which alone would put the middle far off the land.
+    p.finger_down(mut app, 20.0, 120.0)
+    p.second_down(mut app, 40.0, 140.0)
+    p.both_to(mut app, 0.0, 100.0, 60.0, 160.0)
+    p.second_lift(mut app)
+    p.lift(mut app)
+    p.rest(mut app, 2.0)
+    assert near(p.rect("Dot").w, 80.0, 2.0) && at(p, 600.0, 600.0, 3.0)
+    // Out as far as it goes, the land is as large as the camera.
+    p.finger_down(mut app, 20.0, 120.0)
+    p.second_down(mut app, 280.0, 380.0)
+    p.both_to(mut app, 140.0, 240.0, 160.0, 260.0)
+    p.second_lift(mut app)
+    p.lift(mut app)
+    p.rest(mut app, 2.0)
+    assert near(p.rect("Dot").w, 10.0, 1.0) && at(p, 0.0, 0.0, 2.0)
+    // Tapped twice near a corner of the camera, and by a trackpad's pinch there, the same edge holds.
+    let tapped = Land { at: .Some((0.0, 0.0)) }
+    let q = opened(mut tapped)
+    q.tap_at(mut tapped, 20.0, 120.0)
+    q.rest(mut tapped, 0.1)
+    q.tap_at(mut tapped, 20.0, 120.0)
+    q.rest(mut tapped, 2.0)
+    assert near(q.rect("Dot").w, 80.0, 2.0) && at(q, 600.0, 600.0, 3.0)
+    let pinched = Land { at: .Some((0.0, 0.0)) }
+    let r = opened(mut pinched)
+    let corner: i32 = (20 * 16) << 16 | (120 * 16)
+    let (begins, moves, ends): (u32, u32, u32) = (0, 1, 2)
+    r.send(mut pinched, ui.EV_PINCH, begins << 28 | 4096u32, 0, corner)
+    r.send(mut pinched, ui.EV_PINCH, moves << 28 | 8192u32, 0, corner)
+    r.send(mut pinched, ui.EV_PINCH, ends << 28 | 8192u32, 0, corner)
+    r.rest(mut pinched, 2.0)
+    assert at(r, 600.0, 600.0, 3.0)
+}
+
+test "a turn of the device brings what the edges no longer let be back within them" {
+    for bounds in [ui.Bounds.Diamond, ui.Bounds.Box] {
+        let app = Land { whole: true, bounds, at: .Some((0.0, 0.0)) }
+        let plain = Land { whole: true }
+        let p = opened(mut app)
+        let q = opened(mut plain)
+        let was = (mid(p.rect("Dot")).0 - mid(q.rect("Dot")).0) * 10.0
+        assert p.check(was > 390.0, "a phone upright reaches to ${was}")
+        p.turn(mut app)
+        q.turn(mut plain)
+        p.rest(mut app, 2.0)
+        q.rest(mut plain, 2.0)
+        // On its side it is 874 wide, and the land is 1200.
+        let (x, y) = mid(p.rect("Dot"))
+        let (cx, cy) = mid(q.rect("Dot"))
+        assert p.check(near((x - cx) * 10.0, 163.0, 2.0) && y - cy > 0.0, "moved ${(x - cx) * 10.0} ${(y - cy) * 10.0}")
+    }
+}

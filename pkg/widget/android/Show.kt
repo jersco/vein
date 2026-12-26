@@ -30,6 +30,22 @@ private const val COL = 0
 private const val ROW = 1
 private const val HELD = 2
 
+/**
+ * Whether a clock has been drawn counting down to `moment`: still ahead, or passed since. Passed and never counted down
+ * to, a clock counts up from it. Moments are kept a week.
+ */
+internal fun countedDown(c: Context, moment: Double): Boolean {
+    val kept = c.getSharedPreferences("blood.clocks", Context.MODE_PRIVATE)
+    val now = System.currentTimeMillis() / 1000.0
+    if (moment <= now) return kept.contains("$moment")
+    if (!kept.contains("$moment")) {
+        val edit = kept.edit().putBoolean("$moment", true)
+        kept.all.keys.filter { (it.toDoubleOrNull() ?: 0.0) < now - 7 * 86400 }.forEach { edit.remove(it) }
+        edit.apply()
+    }
+    return true
+}
+
 /** A room in dp, as near as can be told without measuring: bitmaps are drawn for it. */
 private class Room(val w: Float, val h: Float)
 
@@ -146,10 +162,13 @@ internal class Show(private val context: Context, private val tap: (String) -> a
             is Node.Text -> return text(n.words, n.font)
             is Node.Clock -> {
                 val rv = view("blood_clock")
-                val now = System.currentTimeMillis() / 1000.0
-                val left = n.moment - now
-                rv.setChronometer(node, SystemClock.elapsedRealtime() + (left * 1000).toLong(), null, true)
-                if (left > 0) rv.setChronometerCountDown(node, true)
+                val left = n.moment - System.currentTimeMillis() / 1000.0
+                // One that counted down to its moment stays there. A Chronometer left alone counts past it, below zero.
+                if (countedDown(context, n.moment) && left <= 0) rv.setTextViewText(node, "00:00")
+                else {
+                    rv.setChronometer(node, SystemClock.elapsedRealtime() + (left * 1000).toLong(), null, true)
+                    if (left > 0) rv.setChronometerCountDown(node, true)
+                }
                 rv.setTextViewTextSize(node, TypedValue.COMPLEX_UNIT_SP, n.font.size)
                 color(rv, node, "setTextColor", n.font.ink)
                 return rv

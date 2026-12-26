@@ -19,6 +19,8 @@ v.stack("map", ui.Box.fill()) { mut v =>
   next when scaled.
 - **A sprite** is a cut at a place in the world, with a tint. A flat one lies on the ground and is under all that stands;
   the others are painted from the top of the world down, so that what is nearer covers what is farther.
+- **A lift** draws a sprite that far above where it stands, for a hill under it or a jump: `y` still says what covers
+  what, and a finger finds it where it is seen. A walk goes from `sprite.lift` to `to_lift`, by the `lift` of its bends.
 - **A walk** is a sprite on its way: from where it stands to another point, flipping through cuts. The engine moves it by
   its own clock, so `draw` does not run for it. With `back` it goes to and fro until the next `draw` says otherwise. A way
   that bends names its `bends` in `World.bends`, each with the cuts for the leg that begins there, so a person walks
@@ -26,6 +28,9 @@ v.stack("map", ui.Box.fill()) { mut v =>
 - **The camera** is `View.zoom_by_fingers` of the container: `least` under 1 zooms out, `wide` and `high` give the
   world's size, and one finger then moves it at every scale, as far as its edges, with a throw. `at` names a point of
   the world to open on; nearer an edge than half a screen, it opens as close to it as the edges allow.
+- **A world that is a diamond**, the land of an isometric map in its rectangle, takes `bounds: .Diamond`: the middle of
+  the screen stays on the diamond that touches the middle of each side, so no finger or throw ends in an empty corner.
+  Pushed past a slanted edge the camera slides along it, and a throw keeps the part of its speed that runs along it.
 - **A tap** gives the point of the world and the frontmost sprite or walk there. What lies over the world, a button or a
   sheet with a background, keeps its own taps.
 - **`light`** multiplies everything that does not glow: dusk and night without a second set of pictures. A glowing

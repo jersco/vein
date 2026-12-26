@@ -84,8 +84,10 @@ std::string next(const char *app = "auto", const char *build = "1") { return sta
 
 int failed;
 void fresh() {
-    char name[] = "/tmp/vein-choose-XXXXXX";
-    folder = mkdtemp(name);
+    // In the folder of the run, which the script takes away.
+    const char *in = std::getenv("TMPDIR");
+    std::string name = std::string(in ? in : "/tmp") + "/vein-choose-XXXXXX";
+    folder = mkdtemp(name.data());
     set = "";
     vulkan_cannot = dies_making = false;
     chip_draws = true;

@@ -34,17 +34,21 @@ call, and false when there is no such field, as `vein do type` fails.
 The test phone runs the same app loop as a real phone (`pkg/app_loop`), so what happens between a tap and the frame is what
 ships. Only the window, the measuring of text and the phone's own functions are the test's.
 
-Words in Inter, the font `vein new` gives an app, take the room they take on a phone, so a button whose words do not fit
-in a test does not fit on the screen either. An app with more fonts in app.json says which, all of them in their order,
-before the app is made:
+Text in a font app.json lists under `"fonts"` takes in a test the room it takes on a phone, as text does in Inter, the
+font `vein new` gives an app: `vein` reads each .ttf and .otf for how wide its letters are at each weight and how high
+its lines are. A button whose words do not fit in a test does not fit on the screen either, and one whose words fit is
+not cut in a picture. A test says nothing for this. What is not exact:
 
-```blood
-let p = testing.phone<tasks.Msg>()
-p.fonts(["Space Grotesk", "Inter"])
-let app = tasks.App { system: p.system }
-```
+- Kerning, by which a phone draws some pairs of letters closer: a test counts such a line about 1% wider than it is.
+- The monospaced design is counted as pictures draw it. SF Mono on an iPhone is about 3% wider.
+- The system font is counted as Apple's. Roboto, which Android draws, is about 7% narrower.
+- A variable font's axes other than weight, such as optical size.
+- A family with .woff2 files only takes the room of the system font.
+- A letter other than Latin, Greek, Cyrillic, punctuation and signs takes the system font's room, as an emoji does.
+- A project with several apps has all their families in its tests, and of two with one name the first's files.
 
-Only Inter is measured as itself; other families take the room of the system font. `p.fonts([])` is an app without Inter.
+`p.fonts(["Space Grotesk", "Inter"])`, before the app is made, gives the test phone these families and no other, in
+this order, and `p.fonts([])` none.
 
 `fn system_event` in `impl ui.App` lets the test phone tell your app what a real one does, and `fn reply` brings it
 faked answers: `let r = native.Reply.read(id, bytes); s.heard(mut r)`. The templates
@@ -214,6 +218,8 @@ test "everyone can use the first screen, on every phone" {
 - words that do not fit: they end in "…", are cut away, or a word or a number is broken in two (not what was typed into
   a field, which scrolls),
 - something painted outside its card or off the side of the screen, and words that lie on other words,
+- what stands over the page, such as a menu or an alert, and is not wholly in the window clear of the system's bars,
+  or is cut by a panel that does not scroll,
 - a canvas that leaves shapes out because it is full,
 - words that are hard to read: under 3 in contrast with what is behind them.
 
@@ -270,9 +276,10 @@ git, so that a change of a screen shows in a review.
 The drawing is done by the web build's renderer in a browser without a window, so it needs Node and Playwright
 (`npm i -g playwright && npx playwright install chromium`) and says so when they are missing. No simulator is started.
 The same computer draws the same pixels each time. Another system has other fonts, so compare on one kind of machine:
-the one your CI uses. Icons are the web's drawings, not Apple's. A picture from the app's own `assets` folder is in the
-picture, fitted as on a phone; one that the app downloads shows its placeholder. A view of the phone's own is not in
-the picture: a map or a camera is an empty box. An editor in a card or a section shows its words.
+the one your CI uses. Icons are the web's drawings, not Apple's, and words are set in the app's fonts, a package's tests
+in Vein's Inter. A picture from the app's own `assets` folder is in the picture, fitted as on a phone; one that the app
+downloads shows its placeholder. A view of the phone's own is not in the picture: a map or a camera is an empty box. An
+editor in a card or a section shows its words.
 
 `p.autofill(mut app, "Email", "a@b.se")` fills a field as the phone does from what it keeps for a person, whether or not
 the field has the keyboard.

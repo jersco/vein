@@ -56,7 +56,11 @@ priv fn bar_row<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, bar: SheetBar, taps
             leading(mut v, on)
             v.col("middle", ui.Box { w: .Fill, h: .Fixed(high), justify: .Center, pad: ui.Insets.xy(e.space(.Lines), 0.0) }) { mut v => if !under { bar_title(mut v, on, bar, named, false) } }
             trailing(mut v, on)
-            if bar.done != "" { word_button(mut v, on.disabled(bar.disabled), "done", bar.done, .Prominent, taps[1].clone()) }
+            if bar.done != "" {
+                // It sends the form the sheet holds: a field at fault stops it, and is gone to.
+                if bar.sends { v.sends(.Done) }
+                word_button(mut v, on.disabled(bar.disabled), "done", bar.done, .Prominent, taps[1].clone())
+            }
             else if bar.cancel == "" && !bar.back && !bar.kept { icon_button(mut v, on, "close", on.say("Close"), "xmark", taps[0].clone()) }
         }
         if under { v.col("under", ui.Box { pad: ui.Insets { left: GROUND_IN, top: e.space(.Tight), right: GROUND_IN, bottom: 0.0 } }) { mut v => bar_title(mut v, on, bar, named, true) } }
@@ -102,33 +106,31 @@ priv fn bar_title<Msg>(mut v: ui.View<Msg>, e: Env, bar: SheetBar, named: Option
 
 /// The foot of a sheet, held under what scrolls.
 @inline
-priv fn sheet_foot<Msg>(mut v: ui.View<Msg>, e: Env, body: |mut ui.View<Msg>| -> ()) {
-    held_foot(mut v, e, e.of(e.theme.colors.sheet), e.theme.space.margin, e.theme.space.margin) { mut v => body(mut v) }
+priv fn sheet_foot<Msg>(mut v: ui.View<Msg>, e: Env, under: ui.Slide, body: |mut ui.View<Msg>| -> ()) {
+    held_foot(mut v, e, e.of(e.theme.colors.sheet), e.theme.space.margin, e.theme.space.margin, under) { mut v => body(mut v) }
 }
 
-/// What is held at the foot of a sheet or a screen, on its `ground`, with `left` and `right` of room beside it.
+/// What is held at the foot of a sheet or a screen, on its `ground`, with `left` and `right` of room beside it. `under`
+/// is how much of what scrolls above it is still to come.
 @inline
-priv fn held_foot<Msg>(mut v: ui.View<Msg>, e: Env, ground: ui.Color, left: f32, right: f32, body: |mut ui.View<Msg>| -> ()) {
+priv fn held_foot<Msg>(mut v: ui.View<Msg>, e: Env, ground: ui.Color, left: f32, right: f32, under: ui.Slide, body: |mut ui.View<Msg>| -> ()) {
     let safe = e.look.safe
     // A card that floats is clear of the screen's edge by that much already.
     let below = std.num.max<f32>(safe.bottom - std.num.max<f32>(v.on_sheet, 0.0), 12.0)
     v.col("sheet_foot", ui.Box {}) { mut v =>
         // It lies over the end of what scrolls, above the foot.
         v.col("over", ui.Box { h: .Fixed(0.0) }) { mut v =>
-            v.shift(0.0, 0.0 - e.theme.size.sheet_fade)
-            sheet_fade(mut v, e, false, .Some(ground))
+            let fade = e.edge_fade(true)
+            v.shift(0.0, 0.0 - fade)
+            v.col("up", ui.Box { h: .Fixed(fade) }) { mut v => under_edge(mut v, e, "edge", EdgeAt { side: .Bottom, ground, fade, bar: 0.0, since: .Some(EdgeSince { of: under }) }) }
         }
         v.col("in", ui.Box { gap: e.space(.Near), pad: ui.Insets { left: left + safe.left, top: e.theme.space.near, right: right + safe.right, bottom: below } }) { mut v => body(mut v) }
     }
 }
 
-/// The sheet's own color, from nothing to all of it, toward its `top` or its foot.
-fn sheet_fade<Msg>(mut v: ui.View<Msg>, e: Env, top: bool, ground: Option<ui.Color> = .None) {
-    let solid = ground ?? e.of(e.theme.colors.sheet)
-    let none = solid.with_alpha(0.0)
-    let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from: if top { solid } else { none }, to: if top { none } else { solid }, vertical: true }), corners: .Sharp, pad: ui.Insets.zero() })
-    v.rect("fade", ui.Box { h: .Fixed(e.theme.size.sheet_fade), style: st })
-    v.decorative()
+/// The edge at the top of what scrolls in a sheet or a cover, on its `ground`: see `Theme.edge`.
+fn sheet_edge<Msg>(mut v: ui.View<Msg>, e: Env, under: ui.Slide, ground: ui.Color) {
+    under_edge(mut v, e, "edge", EdgeAt { side: .Top, ground, fade: e.edge_fade(true), since: .Some(EdgeSince { of: under }) })
 }
 
 /// What stays under what scrolls, said from inside the body of the sheet, screen or card around.

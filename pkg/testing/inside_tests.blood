@@ -1,0 +1,299 @@
+/// Everything vein opens over a page lies in the window, clear of the system's bars: at 200 to 360 points wide, on a
+/// phone lying down with its keyboard up, and at twice the text. A part that stands over the page goes in `PARTS`:
+/// `scripts/check/overlays.mjs` fails for a file of vein that opens a layer and is not named here.
+namespace testing.inside_tests
+
+/// The parts, each with the file of vein that opens its layer.
+priv const PARTS: [str; 18] = [
+    "menu overlays/menu.blood", "commands overlays/menu.blood", "held menu overlays/context_menu.blood",
+    "popover overlays/popover.blood", "tall popover overlays/popover.blood", "tooltip overlays/tooltip.blood",
+    "combobox controls/combobox.blood", "palette overlays/palette.blood", "toast overlays/toasts.blood",
+    "alert overlays/alert.blood", "prompt overlays/alert.blood", "dialog overlays/alert_panel.blood",
+    "sheet overlays/sheet.blood", "tall sheet overlays/sheet.blood", "cover overlays/cover.blood",
+    "viewer overlays/viewer.blood", "selection markdown/select.blood", "column menus table/draw.blood"
+]
+
+priv const LONG: str = "Move everything to the archive"
+priv const SPEECH: str = "This cannot be undone. The photos, the notes and every drawing in the folder are removed from all your devices, and so are the copies you shared with others."
+
+priv enum Msg { Open, Close, Table(vein.TableTap), Chose(Option<u64>), Turned(vein.SheetTap), City(vein.ComboTap), Looked(Option<u64>), Read(vein.MarkdownEvent), Named(str), Found(vein.PaletteTap<Msg>) }
+
+priv struct App {
+    system: vein.System = vein.System {}
+    part: u64 = 0
+    /// Where on the page it opens from: 0 and 1 at the top, left and right, 2 and 3 at the foot, 4 in the middle.
+    at: u64 = 0
+    open: bool = false
+    from: Option<ui.Rect> = .None
+    city: vein.Combobox = vein.Combobox {}
+    search: vein.Palette<Msg> = vein.Palette<Msg> {}
+    doc: Option<markdown.Document> = .None
+    table: vein.Table = vein.Table {}
+}
+
+priv struct Data {}
+
+impl vein.TableRows for Data {
+    fn row_count(_rows: Self) -> u64 { 3u64 }
+    fn row_key(_rows: Self, row: u64) -> u64 { row }
+    fn row_cell(_rows: Self, row: u64, col: u64) -> vein.TableCell { if col == 0u64 { .Words("Row $row") } else { .Number(row.to_f64()) } }
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Open => { s.open = true; s.from = .Some(s.system.pressed) }
+            .City(t) => s.city.follow(t)
+            .Found(t) => s.search.follow(t, mut cmds)
+            .Read(_) => ()
+            .Table(t) => { let _ = s.table.follow(t, s.columns(), Data {}) }
+            .Named(_) => ()
+            .Looked(_) | .Turned(_) | .Chose(_) | .Close => { s.open = false; s.from = .None }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn App.columns(_s: App) -> vein.TableSpec {
+    vein.TableSpec { columns: [vein.Column { head: "Client" }, vein.Column { head: "Amount", number: true }] }
+}
+
+priv fn commands() -> Vec<vein.Command<Msg>> {
+    let out: Vec<vein.Command<Msg>> = []
+    for i in 0..12u64 { out.push(vein.Command<Msg> { words: if i == 0 { LONG } else { "Command $i" }, send: .Close, keys: "cmd+shift+m", symbol: "star", group: if i < 4 { "Files and folders" } else { "Rest" } }) }
+    out
+}
+
+priv fn choices() -> Vec<vein.Action> {
+    [vein.Action { words: LONG, symbol: "trash" }, vein.Action { words: "Rename", symbol: "pencil" }, vein.Action { words: "Share with others", symbol: "square.and.arrow.up" }]
+}
+
+priv fn rows() -> Vec<vein.RowAction<Msg>> {
+    [vein.RowAction<Msg> { words: LONG, symbol: "trash", msg: .Close }, vein.RowAction<Msg> { words: "Rename", symbol: "pencil", msg: .Close }, vein.RowAction<Msg> { words: "Share with others", msg: .Close }]
+}
+
+/// The button something opens from, with what a finger or a mouse finds on it.
+priv fn App.anchor(s: App, mut v: ui.View<Msg>, e: vein.Env, k: u64) {
+    let words = "A$k"
+    v.col_ix(k, ui.Box { w: .Hug }) { mut v =>
+        if s.part == 2u64 { vein.context_menu(mut v, e, "held", rows()) { mut v => vein.button(mut v, e, "open", words, .Close) } }
+        else if s.part == 5u64 { vein.tooltip(mut v, e, "tip", "$LONG, and what else was kept beside it", vein.TipSpec { keys: "cmd+b" }) { mut v => vein.button(mut v, e, "open", words, .Close) } }
+        else { vein.button(mut v, e, "open", words, .Open) }
+    }
+}
+
+priv fn App.page(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    if s.part == 6u64 {
+        v.col("page", ui.Box { h: .Fill, justify: if s.at < 2u64 { ui.Justify.Start } else if s.at < 4u64 { ui.Justify.End } else { ui.Justify.Center }, pad: ui.Insets { left: 16.0, top: e.look.safe.top, right: 16.0, bottom: e.look.safe.bottom } }) { mut v =>
+            vein.combobox(mut v, e, "city", vein.ComboSpec { label: "City" }, s.city, ["Newark upon the Trent", "New York", "Newcastle", "Newport", "New Orleans", "Newton Abbot", "Newbury"], { move t => .City(t) })
+        }
+        return
+    }
+    if s.part == 16u64 {
+        v.col("page", ui.Box { h: .Fill, justify: if s.at < 2u64 { ui.Justify.Start } else { ui.Justify.End }, pad: ui.Insets { left: 16.0, top: e.look.safe.top, right: 16.0, bottom: e.look.safe.bottom } }) { mut v =>
+            if s.doc is .Some(d) { vein.markdown_of(mut v, e, "doc", d, { move x => .Read(x) }) }
+        }
+        return
+    }
+    if s.part == 17u64 {
+        v.col("page", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: e.look.safe.top, right: 0.0, bottom: e.look.safe.bottom } }) { mut v =>
+            vein.table(mut v, e, "table", s.columns(), s.table, Data {}) { move t => .Table(move t) }
+        }
+        return
+    }
+    v.col("page", ui.Box { h: .Fill, pad: ui.Insets { left: 4.0, top: e.look.safe.top, right: 4.0, bottom: e.look.safe.bottom } }) { mut v =>
+        v.row("top", ui.Box {}) { mut v =>
+            s.anchor(mut v, e, 0u64)
+            vein.spacer(mut v)
+            s.anchor(mut v, e, 1u64)
+        }
+        v.col("middle", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v => s.anchor(mut v, e, 4u64) }
+        v.row("foot", ui.Box {}) { mut v =>
+            s.anchor(mut v, e, 2u64)
+            vein.spacer(mut v)
+            s.anchor(mut v, e, 3u64)
+        }
+    }
+}
+
+priv fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.stack("app", ui.Box { h: .Fill }) { mut v =>
+        s.page(mut v, e)
+        match s.part {
+            0u64 => vein.menu(mut v, e, "menu", choices(), s.from, { i => .Chose(i) })
+            1u64 => vein.command_menu(mut v, e, "commands", s.from, commands(), { move _p => .Close })
+            3u64 => vein.popover(mut v, e, "pop", s.from, 320.0, 0.0, .Close) { mut v =>
+                vein.text(mut v, e, "words", SPEECH, .Body, .Primary)
+                vein.button(mut v, e, "ok", "Keep them", .Close)
+            }
+            4u64 => vein.popover(mut v, e, "pop", s.from, 260.0, 420.0, .Close) { mut v =>
+                for i in 0..8u64 { v.row_ix(i, ui.Box {}) { mut v => vein.button(mut v, e, "line", "Choice $i", .Close) } }
+            }
+            7u64 => vein.palette(mut v, e, "palette", s.search, commands(), { move t => .Found(t) })
+            8u64 => vein.toast(mut v, e, "toast", s.open, "Three photos and a drawing were moved to the archive", "trash", .Close, .Some(vein.ToastSpec<Msg> { action: .Some(vein.ToastAction<Msg> { words: "Undo", msg: .Close }) }))
+            9u64 => vein.alert(mut v, e, "alert", s.open, "Delete the whole folder of photographs?", SPEECH, [vein.Action { words: LONG, role: .Destructive }, vein.Action { words: "Keep them for now" }, vein.Action { words: "Cancel", role: .Cancel }], { _i => .Close })
+            10u64 => vein.prompt(mut v, e, "name", s.open, "What should the folder be called?", SPEECH, "Photographs", [vein.Action { words: "Save" }, vein.Action { words: "Cancel", role: .Cancel }], { move x => .Named(x) }, { _i => .Close })
+            11u64 => vein.confirmation_dialog(mut v, e, "dialog", s.from, "What should happen to the whole folder of photographs?", [vein.Action { words: LONG }, vein.Action { words: "Rename it" }, vein.Action { words: "Share it with others" }, vein.Action { words: "Make a copy of it" }, vein.Action { words: "Delete it", role: .Destructive }], { i => .Chose(i) })
+            12u64 => vein.sheet(mut v, e, "sheet", s.open, vein.SheetBar { title: "A new folder", cancel: "Cancel", done: "Save", detent: .Fit }, { t => .Turned(t) }) { mut v =>
+                vein.text(mut v, e, "words", SPEECH, .Body, .Primary)
+                vein.button(mut v, e, "ok", "Keep them", .Close)
+            }
+            13u64 => vein.sheet(mut v, e, "sheet", s.open, vein.SheetBar { title: "A new folder with a long name", cancel: "Cancel", done: "Save", detent: .Large }, { t => .Turned(t) }) { mut v =>
+                for i in 0..6u64 { v.row_ix(i, ui.Box {}) { mut v => vein.text(mut v, e, "words", SPEECH, .Body, .Primary) } }
+            }
+            14u64 => vein.cover(mut v, e, "cover", s.open, vein.SheetBar { title: "Intervals in the park", cancel: "End", done: "Save" }, { t => .Turned(t) }) { mut v, move clear =>
+                v.scroll("page", ui.Box { h: .Fill, pad: clear }) { mut v => vein.text(mut v, e, "words", SPEECH, .Body, .Primary) }
+            }
+            15u64 => vein.viewer(mut v, e, "look", vein.Viewer { open: if s.open { .Some(0u64) } else { .None }, count: 1u64 }, { at => .Looked(at) }) { mut v, _i, w, h =>
+                v.col("shot", ui.Box { w: .Fixed(w), h: .Fixed(h), justify: .Center }) { mut v => vein.text(mut v, e, "words", "A photograph", .Body, .Primary) }
+            }
+            _ => ()
+        }
+    }
+}
+
+/// A size of window to try, its text, and whether the keyboard is up.
+priv struct Size { wide: i32, high: i32, text: f32 = 1.0, typing: bool = false }
+
+priv const SIZES: [Size; 8] = [
+    Size { wide: 200, high: 640 }, Size { wide: 280, high: 640 }, Size { wide: 320, high: 568 }, Size { wide: 360, high: 800 },
+    Size { wide: 720, high: 350, typing: true }, Size { wide: 320, high: 568, text: 2.0 }, Size { wide: 200, high: 640, text: 2.0 }, Size { wide: 844, high: 390, text: 2.0, typing: true }
+]
+
+/// What only the open part says.
+priv fn marker_of(part: u64) -> str {
+    match part {
+        0u64 | 2u64 => LONG
+        1u64 => "Command 1"
+        3u64 => "Keep them"
+        4u64 => "Choice 1"
+        5u64 => "$LONG, and what else was kept beside it"
+        6u64 => "Newark upon the Trent"
+        7u64 => "Command 1"
+        8u64 => "Undo"
+        9u64 => "Keep them for now"
+        10u64 => "Save"
+        11u64 => "Rename it"
+        12u64 => "Keep them"
+        13u64 | 14u64 => "Save"
+        15u64 => "A photograph"
+        16u64 => "Copy"
+        // `opened` looks for what the column menus say.
+        _ => ""
+    }
+}
+
+/// A screen of `size` with part `part` open on it, from `at`.
+priv fn opened(part: u64, size: Size, at: u64, dark: bool = false) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone_of<Msg>(size.wide, size.high)
+    if dark { p.dark() }
+    if size.wide > size.high { p.safe_area(0u32, 21u32) } else { p.safe_area(32u32, 24u32) }
+    if size.text != 1.0 { p.text_size(size.text) }
+    if part == 5u64 { p.mouse() }
+    let app = App { system: p.system, part, at }
+    if part == 16u64 { app.doc = .Some(markdown.parse("Alpha bravo charlie.")) }
+    p.show(mut app)
+    if size.typing { p.keyboard(mut app, true) }
+    let _ = p.settle(mut app)
+    // What it opens from.
+    match part {
+        0u64 | 1u64 | 3u64 | 4u64 | 11u64 => assert p.tap(mut app, "A$at")
+        2u64 => assert p.hold(mut app, "A$at")
+        5u64 => {
+            let r = p.rect("A$at")
+            p.hover(mut app, r.x + r.w * 0.5, r.y + r.h * 0.5)
+            p.wait(mut app, 1.0)
+        }
+        6u64 => app.city = vein.Combobox { open: true }
+        7u64 => app.search.open = true
+        // A column's menu is under its head. A table that is a list has a menu of the columns to sort by.
+        17u64 => {
+            if p.sees("Client") {
+                assert p.hold(mut app, "Client")
+                assert p.sees("Sort ascending")
+            } else {
+                assert p.tap(mut app, "Sort by")
+                assert p.sees("Client")
+            }
+        }
+        16u64 => {
+            let r = p.rect("Alpha bravo charlie.")
+            p.finger_down(mut app, r.x + 20.0, r.y + 8.0)
+            p.rest(mut app, 0.7)
+            p.lift(mut app)
+        }
+        _ => app.open = true
+    }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+/// Opens part `part` from `at` and says what of it is not in the window.
+priv fn found(part: u64, size: Size, at: u64) -> u64 {
+    let (p, app) = opened(part, size, at)
+    let marker = marker_of(part)
+    let n = 0u64
+    if !p.sees(marker) {
+        n += 1u64
+        let _ = dbg("IN|${PARTS[part]}|${size.wide}x${size.high}@${size.text}|$at|did not open|$marker")
+    }
+    if part == 5u64 {
+        let r = p.rect(marker)
+        if r.x < 0.0 || r.y < 0.0 || r.x + r.w > size.wide.to_f32() + 0.5 || r.y + r.h > size.high.to_f32() {
+            n += 1u64
+            let _ = dbg("IN|${PARTS[part]}|${size.wide}x${size.high}@${size.text}|$at|the tooltip|at ${r.x.to_i32()}, ${r.y.to_i32()}, ${r.w.to_i32()} by ${r.h.to_i32()}")
+        }
+    }
+    for x in p.problems(mut app) {
+        if x.kind != "off the window" { continue }
+        n += 1u64
+        let _ = dbg("IN|${PARTS[part]}|${size.wide}x${size.high}@${size.text}|$at|${x.words}|${x.why}")
+    }
+    n
+}
+
+/// Every size, and every place for a part that opens from one.
+priv fn check(part: u64, places: u64) {
+    let bad = 0u64
+    for size in SIZES {
+        for at in 0u64..places { bad += found(part, size, at) }
+    }
+    assert bad == 0u64
+}
+
+test "inside: menu" { check(0u64, 5u64) }
+test "inside: commands" { check(1u64, 5u64) }
+test "inside: held menu" { check(2u64, 5u64) }
+test "inside: popover" { check(3u64, 5u64) }
+test "inside: tall popover" { check(4u64, 5u64) }
+test "inside: tooltip" { check(5u64, 5u64) }
+test "inside: combobox" { check(6u64, 5u64) }
+test "inside: palette" { check(7u64, 1u64) }
+test "inside: toast" { check(8u64, 1u64) }
+test "inside: alert" { check(9u64, 1u64) }
+test "inside: prompt" { check(10u64, 1u64) }
+test "inside: dialog" { check(11u64, 1u64) }
+test "inside: sheet" { check(12u64, 1u64) }
+test "inside: tall sheet" { check(13u64, 1u64) }
+test "inside: cover" { check(14u64, 1u64) }
+test "inside: viewer" { check(15u64, 1u64) }
+test "inside: selection" { check(16u64, 3u64) }
+test "inside: column menus" { check(17u64, 1u64) }
+
+test "inside: an answer too long for one line is on two" {
+    let (p, app) = opened(9u64, Size { wide: 280, high: 640 }, 0u64)
+    assert p.rect(LONG).h > p.rect("Cancel").h
+}
+
+test "inside: a name too long for its row of the palette is on two" {
+    let (p, app) = opened(7u64, Size { wide: 280, high: 640 }, 0u64)
+    assert p.rect(LONG).h > p.rect("Command 1").h
+}
+
+test "inside: an answer that fits on one line set smaller has one line's height" {
+    let (p, app) = opened(9u64, Size { wide: 320, high: 640 }, 0u64)
+    assert p.rect(LONG).h == p.rect("Cancel").h
+}

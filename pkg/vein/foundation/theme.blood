@@ -44,6 +44,8 @@ pub struct Theme {
     pub parts: Parts = parts_of()
     /// What differs for one kind of component. Set it with `Theme.only`.
     pub kinds: Kinds = Kinds {}
+    /// What lies over the end of what scrolls, where it goes under a bar or out of a box.
+    pub edge: Edge = Edge {}
     /// How the rows of a `list` look.
     pub rows: RowLook = RowLook {}
     /// Which way a component is built where looks differ in more than color and size.
@@ -110,6 +112,8 @@ pub struct Only {
     pub radius: Option<f32> = .None
     /// The tint, as a color by what it is for, or one of your own.
     pub tint: Option<Ink> = .None
+    /// The edge of the header (`.NavBar`), the tab bar (`.TabBar`) or sheets (`.Sheet`).
+    pub edge: Option<Edge> = .None
 }
 
 /// `Only` for every kind, packed small, because every `Env` carries it.
@@ -120,6 +124,8 @@ pub struct Kinds {
     radius: [u16; 32] = [0u16; 32]
     /// 0 keeps the theme's, else the place of the `Ink` and 1.
     tint: [u8; 32] = [0u8; 32]
+    /// 0 keeps the theme's, else an `Edge` as `edge_packed` writes it.
+    edge: [u32; 32] = [0u32; 32]
 }
 
 /// The same theme with something different for one kind of component:
@@ -133,7 +139,26 @@ pub fn Theme.only(t: Theme, kind: Component, o: Only) -> Theme {
     next.kinds.any = next.kinds.any | (1u64 << k)
     if o.radius is .Some(r) { next.kinds.radius[k] = std.num.min<f32>(ui.nonneg_f32(r), CAPSULE).to_u64().to_u16() + 1u16 }
     if o.tint is .Some(ink) { next.kinds.tint[k] = ink_number(ink) + 1u8 }
+    if o.edge is .Some(edge) { next.kinds.edge[k] = edge_packed(edge) }
     next
+}
+
+/// An `Edge` in 32 bits: set, its form, its length in points, its strength in hundredths and its ink.
+priv fn edge_packed(d: Edge) -> u32 {
+    let form = match d.form { .Auto => 0u32, .Fade => 1u32, .Line => 2u32, .Both => 3u32, .Nothing => 4u32 }
+    let length = std.num.min<f32>(ui.nonneg_f32(d.length), 1023.0).to_u64().to_u32()
+    let strength = (ui.clamp01(d.strength) * 100.0 + 0.5).to_u64().to_u32()
+    let ink = if d.color is .Some(c) { ink_number(c).to_u32() + 1u32 } else { 0u32 }
+    1u32 << 31u32 | form << 28u32 | length << 18u32 | strength << 11u32 | ink
+}
+
+priv fn edge_unpacked(p: u32) -> Edge {
+    let form: EdgeForm = match (p >> 28u32) & 7u32 { 0u32 => .Auto, 1u32 => .Fade, 2u32 => .Line, 3u32 => .Both, _ => .Nothing }
+    let ink = p & 2047u32
+    Edge {
+        form, length: ((p >> 18u32) & 1023u32).to_f32(), strength: ((p >> 11u32) & 127u32).to_f32() / 100.0
+        color: if ink == 0u32 { .None } else { .Some(ink_at((ink - 1u32).to_u8())) }
+    }
 }
 
 priv fn kind_number(k: Component) -> u64 {

@@ -449,8 +449,9 @@ pub fn page_dots<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, at: f32) {
     }
 }
 
-/// `ScrollView(.horizontal)`: what `body` declares side by side in a strip `height` points high. An end with more beyond
-/// it fades into what is under the strip: a section's card, or the page.
+/// `ScrollView(.horizontal)`: what `body` declares side by side in a strip `height` points high. It runs to the edge of
+/// the screen, or in a card, a box, a sheet or a column to its inner edge, where an end with more beyond it fades
+/// (`Theme.edge`).
 ///
 /// ```blood
 /// vein.scroll_row(mut v, e, "chips", 44.0, 8.0) { mut v =>
@@ -459,16 +460,13 @@ pub fn page_dots<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, at: f32) {
 /// ```
 @inline
 pub fn scroll_row<Msg>(mut v: ui.View<Msg>, e: Env, key: str, height: f32, gap: f32, body: |mut ui.View<Msg>| -> ()) {
-    let (rows, _) = row_place(v)
-    let ground = if rows { e.card(v) } else { e.lifted(v, e.of(e.theme.colors.background)) }
-    known_row(mut v, key, height, gap, 0.0, 0.0, { mut v => body(mut v) }, .Some(ground))
+    known_row(mut v, e, key, height, gap, 0.0, 0.0, { mut v => body(mut v) })
 }
 
 /// `scroll_row` for a caller that knows how wide its contents are, so nothing has to be measured first (`wide`, or 0 to
-/// measure), and where it stands when it is first shown (`start`): when that changes, it goes there. With `fade`, the
-/// color under it, an end with more beyond it fades into that.
+/// measure), and where it stands when it is first shown (`start`): when that changes, it goes there.
 @inline
-fn known_row<Msg>(mut v: ui.View<Msg>, key: str, height: f32, gap: f32, wide: f32, start: f32, body: |mut ui.View<Msg>| -> (), fade: Option<ui.Color> = .None) {
+fn known_row<Msg>(mut v: ui.View<Msg>, e: Env, key: str, height: f32, gap: f32, wide: f32, start: f32, body: |mut ui.View<Msg>| -> ()) {
     v.stack(key, ui.Box { h: .Fixed(height) }) { mut v =>
         let view = v.room(ui.Size { w: v.width(), h: height }).w
         let known = v.slide("wide", view)
@@ -481,21 +479,25 @@ fn known_row<Msg>(mut v: ui.View<Msg>, key: str, height: f32, gap: f32, wide: f3
             v.slide_set(was, start)
             v.slide_to(at, stands, TURN)
         }
-        if v.pan(.Sideways) is .Some(ev) {
-            let x = at.x - ev.mx * (if at.x < 0.0 || at.x > most { 0.4 } else { 1.0 })
-            v.slide_hold(at, x, 0.0 - ev.vx)
-            // As far as a UIScrollView glides.
-            if ev.kind is .End | .Cancel { v.slide_to(at, std.num.max<f32>(0.0, std.num.min<f32>(x - ev.vx * 0.499, most)), GLIDE) }
-        } else if !at.held && at.to > most { v.slide_to(at, most, TURN) }
-        // Room to spread out in, or the contents would be squeezed into the window.
-        v.row("room", ui.Box { w: .Fixed(20_000.0), h: .Fixed(height) }) { mut v =>
-            v.row("strip", ui.Box { w: .Hug, h: .Fixed(height), gap, align: .Center }) { mut v =>
-                v.slide_set(known, v.room(ui.Size { w: view, h: height }).w)
-                v.shift(0.0 - at.x, 0.0)
-                body(mut v)
+        let cut = cut_around(mut v, e, view, height, .None)
+        v.stack("cut", ui.Box { w: .Fixed(view + cut.left + cut.right), h: .Fixed(height), style: v.style(ui.Style { clip_children: cut.fades, pad: ui.Insets.zero() }) }) { mut v =>
+            v.shift(0.0 - cut.left, 0.0)
+            if v.pan(.Sideways) is .Some(ev) {
+                let x = at.x - ev.mx * (if at.x < 0.0 || at.x > most { 0.4 } else { 1.0 })
+                v.slide_hold(at, x, 0.0 - ev.vx)
+                // As far as a UIScrollView glides.
+                if ev.kind is .End | .Cancel { v.slide_to(at, std.num.max<f32>(0.0, std.num.min<f32>(x - ev.vx * 0.499, most)), GLIDE) }
+            } else if !at.held && at.to > most { v.slide_to(at, most, TURN) }
+            // Room to spread out in, or the contents would be squeezed into the window.
+            v.row("room", ui.Box { w: .Fixed(20_000.0), h: .Fixed(height), pad: ui.Insets { left: cut.left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.row("strip", ui.Box { w: .Hug, h: .Fixed(height), gap, align: .Center }) { mut v =>
+                    v.slide_set(known, v.room(ui.Size { w: view, h: height }).w)
+                    v.shift(0.0 - at.x, 0.0)
+                    body(mut v)
+                }
             }
+            cut_ends(mut v, e, cut, at, most)
         }
-        if fade is .Some(ground) { cut_ends(mut v, ground, at.x, most, view, height) }
     }
 }
 priv const GLIDE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 1.1, bounce: 0.0 }, exit: ui.motion.Spring { duration: 1.1, bounce: 0.0 } }

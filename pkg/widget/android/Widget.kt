@@ -70,6 +70,7 @@ open class BloodWidget(private val kind: String, private val sizes: List<String>
         val widgets = AppWidgetManager.getInstance(context)
         val data = WidgetStore.data(context, kind)
         var soonest: Double? = null
+        var stop: Double? = null
         for (id in ids) {
             val options = widgets.getAppWidgetOptions(id)
             // Held upright, the narrowest width and the largest height are what is on the screen.
@@ -77,14 +78,29 @@ open class BloodWidget(private val kind: String, private val sizes: List<String>
             val height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT).takeIf { it > 0 } ?: 160
             val tree = Code.tree(kind, listOf("small", "medium", "large").indexOf(size(width, height)), data)
             tree.refresh?.takeIf { it > 0 }?.let { soonest = minOf(it, soonest ?: it) }
+            reached(tree.nodes)?.let { stop = minOf(it, stop ?: it) }
             val show = Show(context, tap = { action -> broadcast(context, TAP, action) }, open = { url -> starting(context, url) })
             widgets.updateAppWidget(id, show.widget(tree, width.toFloat(), height.toFloat(), if (fullBleed) 0f else 14f, name))
         }
         val later = broadcast(context, AGAIN, "")
         val alarms = context.getSystemService(AlarmManager::class.java)
-        // Not exact and not waking the phone: a widget is looked at when the phone is awake anyway.
-        soonest?.let { alarms.set(AlarmManager.RTC, System.currentTimeMillis() + (maxOf(it, 5.0) * 60_000).toLong(), later) } ?: alarms.cancel(later)
+        // Not exact and not waking the phone: a widget is looked at when the phone is awake anyway. Drawn again when a
+        // clock reaches its moment too, to leave it standing there.
+        val again = listOfNotNull(soonest?.let { System.currentTimeMillis() + (maxOf(it, 5.0) * 60_000).toLong() }, stop?.let { (it * 1000).toLong() }).minOrNull()
+        again?.let { alarms.set(AlarmManager.RTC, it, later) } ?: alarms.cancel(later)
     }
+
+    /** The first moment a clock in these is still counting down to. */
+    private fun reached(all: List<Node>): Double? = all.mapNotNull { n ->
+        when (n) {
+            is Node.Clock -> n.moment.takeIf { it * 1000 > System.currentTimeMillis() }
+            is Node.Group -> reached(n.inside)
+            is Node.Ring -> reached(n.inside)
+            is Node.Button -> reached(n.inside)
+            is Node.Link -> reached(n.inside)
+            else -> null
+        }
+    }.minOrNull()
 
     private fun broadcast(context: Context, what: String, action: String): PendingIntent {
         val intent = Intent(context, javaClass).setAction(what).setData(Uri.parse("blood-widget://$kind/${Uri.encode(action)}")).putExtra("action", action)

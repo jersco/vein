@@ -17,6 +17,8 @@ pub struct Sprite {
     /// Where it stands, in the world's points.
     pub x: f32
     pub y: f32
+    /// How far above where it stands it is drawn: on a hill, in a jump. What covers what goes by `y` all the same.
+    pub lift: f32 = 0.0
     /// Lies on the ground: under everything that stands.
     pub flat: bool = false
     /// Multiplied into its colours: a player's colour on a grey coat.
@@ -32,6 +34,8 @@ pub struct Walk {
     pub sprite: ui.Sprite
     pub to_x: f32
     pub to_y: f32
+    /// How far above its end it is drawn there, as `sprite.lift` above its start; on the way, in between.
+    pub to_lift: f32 = 0.0
     /// Seconds the whole way takes, and the share of it gone when `draw` said this.
     pub secs: f32
     pub done: f32 = 0.0
@@ -51,7 +55,7 @@ pub struct Walk {
 /// A bend in a walk's way, and the pieces for the leg that begins here: `first` going, `back` coming, as a walk's own
 /// are for its first leg.
 @derive(Copy)
-pub struct Bend { pub x: f32, pub y: f32, pub first: u32, pub back: u32 = 0 }
+pub struct Bend { pub x: f32, pub y: f32, pub lift: f32 = 0.0, pub first: u32, pub back: u32 = 0 }
 
 /// A finger tapped a world at `x`, `y` of it. `sprite` and `walk` name the frontmost thing that stands there, by its
 /// place in `World.sprites` or `World.walks`; the ground is never named, and one of the two at most.
@@ -166,12 +170,31 @@ fn WorldAt.of(node: u32, sheet: ui.Sheet, world: ui.World, camera: ui.Zoom, ligh
         sprites.push(world.sprites[i.to_u64()])
         places.push(i)
     }
-    for s in world.sprites { sprite_widen(mut reach, s.cut, sheet.px) }
+    for s in world.sprites {
+        sprite_widen(mut reach, s.cut, sheet.px)
+        sprite_raise(mut reach, s.cut, sheet.px, s.lift)
+    }
     for c in world.cuts { sprite_widen(mut reach, c, sheet.px) }
     let walks: Vec<ui.Walk> = Vec.with_capacity<ui.Walk>(world.walks.len())
+    let (low, high) = (0.0f32, 0.0f32)
     for w in world.walks {
         sprite_widen(mut reach, w.sprite.cut, sheet.px)
+        low = std.num.min<f32>(low, std.num.min<f32>(w.sprite.lift, w.to_lift))
+        high = std.num.max<f32>(high, std.num.max<f32>(w.sprite.lift, w.to_lift))
         walks.push(w)
+    }
+    for b in world.bends {
+        low = std.num.min<f32>(low, b.lift)
+        high = std.num.max<f32>(high, b.lift)
+    }
+    // A walker may show any of the cuts, at any height of its way.
+    for c in world.cuts {
+        sprite_raise(mut reach, c, sheet.px, low)
+        sprite_raise(mut reach, c, sheet.px, high)
+    }
+    for w in world.walks {
+        sprite_raise(mut reach, w.sprite.cut, sheet.px, low)
+        sprite_raise(mut reach, w.sprite.cut, sheet.px, high)
     }
     let cuts: Vec<ui.Cut> = Vec.with_capacity<ui.Cut>(world.cuts.len())
     for c in world.cuts { cuts.push(c) }
@@ -195,6 +218,12 @@ fn WorldAt.of(node: u32, sheet: ui.Sheet, world: ui.World, camera: ui.Zoom, ligh
 
 priv fn sprite_before(a: (bool, f32, u32), b: (bool, f32, u32)) -> bool {
     if a.0 != b.0 { !a.0 } else if a.1 != b.1 { a.1 < b.1 } else { a.2 < b.2 }
+}
+
+/// Widens `reach` for a piece drawn `lift` above where it stands.
+priv fn sprite_raise(mut reach: [f32; 4], c: ui.Cut, px: f32, lift: f32) {
+    reach[2u64] = std.num.max<f32>(reach[2u64], c.foot_y.to_f32() * px + lift)
+    reach[3u64] = std.num.max<f32>(reach[3u64], (c.h.to_f32() - c.foot_y.to_f32()) * px - lift)
 }
 
 priv fn sprite_widen(mut reach: [f32; 4], c: ui.Cut, px: f32) {
@@ -318,12 +347,12 @@ priv fn WorldAt.bends_of(w: ui.engine.WorldAt, walk: ui.Walk) -> u64 {
 
 /// The leg of a walk that `share` of the whole way is on: its ends, the share of the leg gone, and its pieces.
 @derive(Copy)
-priv struct Leg { ax: f32, ay: f32, bx: f32, by: f32, f: f32, first: u32, back: u32 }
+priv struct Leg { ax: f32, ay: f32, bx: f32, by: f32, al: f32, bl: f32, f: f32, first: u32, back: u32 }
 
 @budget(max_heap_allocs: 0)
 priv fn WorldAt.leg(w: ui.engine.WorldAt, walk: ui.Walk, share: f32) -> Leg {
     let back = walk.back ?? walk.first
-    let whole = Leg { ax: walk.sprite.x, ay: walk.sprite.y, bx: walk.to_x, by: walk.to_y, f: share, first: walk.first, back }
+    let whole = Leg { ax: walk.sprite.x, ay: walk.sprite.y, bx: walk.to_x, by: walk.to_y, al: walk.sprite.lift, bl: walk.to_lift, f: share, first: walk.first, back }
     let n = w.bends_of(walk)
     if n == 0u64 { return whole }
     let from = walk.bend.to_u64()
@@ -342,6 +371,7 @@ priv fn WorldAt.leg(w: ui.engine.WorldAt, walk: ui.Walk, share: f32) -> Leg {
         let long = std.f32.sqrt((bx - leg.ax) * (bx - leg.ax) + (by - leg.ay) * (by - leg.ay))
         leg.bx = bx
         leg.by = by
+        leg.bl = if i < n { w.bends[from + i].lift } else { walk.to_lift }
         if left <= long || i == n {
             leg.f = if long > 0.0 { std.num.min<f32>(left / long, 1.0) } else { 1.0 }
             break
@@ -349,6 +379,7 @@ priv fn WorldAt.leg(w: ui.engine.WorldAt, walk: ui.Walk, share: f32) -> Leg {
         left -= long
         leg.ax = bx
         leg.ay = by
+        leg.al = leg.bl
         leg.first = w.bends[from + i].first
         leg.back = w.bends[from + i].back
     }
@@ -377,7 +408,7 @@ priv fn WorldAt.walker(w: ui.engine.WorldAt, walk: ui.Walk) -> ui.Sprite {
         let at = (if returning { leg.back } else { leg.first }).to_u64() + step
         if at < w.cuts.len() { w.cuts[at] } else { s.cut }
     } else { s.cut }
-    ui.Sprite { cut, x: leg.ax + (leg.bx - leg.ax) * leg.f, y: leg.ay + (leg.by - leg.ay) * leg.f, tint: s.tint, glows: s.glows }
+    ui.Sprite { cut, x: leg.ax + (leg.bx - leg.ax) * leg.f, y: leg.ay + (leg.by - leg.ay) * leg.f, lift: leg.al + (leg.bl - leg.al) * leg.f, tint: s.tint, glows: s.glows }
 }
 
 /// The first of `from`..`to` that stands at `y` or lower.
@@ -419,7 +450,8 @@ priv fn sprite_holds(s: ui.Sprite, px: f32, x: f32, y: f32) -> bool {
     let c = s.cut
     let half = std.num.min<f32>(c.foot_x.to_f32(), c.w.to_f32() - c.foot_x.to_f32()) * px
     let under = std.num.min<f32>((c.h.to_f32() - c.foot_y.to_f32()) * px, 6.0)
-    std.f32.abs(x - s.x) <= half && y >= s.y - c.foot_y.to_f32() * px && y <= s.y + under
+    let foot = s.y - s.lift
+    std.f32.abs(x - s.x) <= half && y >= foot - c.foot_y.to_f32() * px && y <= foot + under
 }
 
 /// Every sprite of `w` that shows in `rect` cut by `clip`, back to front, as copies of `base` with their own places.
@@ -464,7 +496,7 @@ priv struct SpriteBrush { ox: f32, oy: f32, k: f32, per: f32, sheet_w: f32, shee
 @budget(max_heap_allocs: 0)
 priv fn SpriteBrush.put(b: SpriteBrush, s: ui.Sprite, mut out: Vec<ui.engine.ImageInst>) {
     let c = s.cut
-    let rect = std.simd.f32x4.from_array([b.ox + s.x * b.per - c.foot_x.to_f32() * b.k, b.oy + s.y * b.per - c.foot_y.to_f32() * b.k, c.w.to_f32() * b.k, c.h.to_f32() * b.k])
+    let rect = std.simd.f32x4.from_array([b.ox + s.x * b.per - c.foot_x.to_f32() * b.k, b.oy + (s.y - s.lift) * b.per - c.foot_y.to_f32() * b.k, c.w.to_f32() * b.k, c.h.to_f32() * b.k])
     let u = c.x.to_f32() / b.sheet_w
     let v = c.y.to_f32() / b.sheet_h
     let uv = std.simd.f32x4.from_array([u, v, u + c.w.to_f32() / b.sheet_w, v + c.h.to_f32() / b.sheet_h])

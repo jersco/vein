@@ -1,6 +1,7 @@
 /// How wide letters are and how high a line is, so that a test lays text out as a phone does: a button's words that do
-/// not fit in a test do not fit on the screen either. Text in Inter, the look's own font, has Inter's measures
-/// (`ui.engine.inter_room`). Every other face has the system font's (`ui.engine.letter_room`).
+/// not fit in a test do not fit on the screen either. A family app.json lists has its font's own measures, which `vein`
+/// reads into `fonts_made`. Inter, the look's own font, has them without being listed (`ui.engine.inter_room`). Every
+/// other face has the system font's (`ui.engine.letter_room`).
 namespace testing
 
 pub struct Letters {
@@ -12,10 +13,40 @@ pub struct Letters {
 @budget(max_heap_allocs: 0)
 fn Letters.inter(t: Letters, face: u8) -> u32 {
     if face < ui.FACE_FAMILY { return 0u32 }
-    // A family's digits of one width are the family's.
-    let own = if face >= ui.FACE_FAMILY_FIGURES { face - (ui.FACE_FAMILY_FIGURES - ui.FACE_FAMILY) } else { face }
-    let at = ((own - ui.FACE_FAMILY) / 8u8).to_u32()
+    let at = place_of(face)
     if t.families.keys[at.to_u64()] == ui.engine.INTER_KEY { 1u32 << at } else { 0u32 }
+}
+
+/// The place of a family's face. A family's digits of one width are the family's.
+@budget(max_heap_allocs: 0)
+fn place_of(face: u8) -> u32 {
+    let own = if face >= ui.FACE_FAMILY_FIGURES { face - (ui.FACE_FAMILY_FIGURES - ui.FACE_FAMILY) } else { face }
+    ((own - ui.FACE_FAMILY) / 8u8).to_u32()
+}
+
+/// Where the eight numbers of a face's font start in `fonts_made.FACES`; None for a face with no file of the app's.
+@budget(max_heap_allocs: 0)
+fn Letters.file(t: Letters, face: u8) -> Option<u64> {
+    let key: u32 = 0u32
+    // Which of a family's eight faces, after the four of `.Custom`.
+    let style: u32 = 0u32
+    if face >= ui.FACE_FAMILY { key = t.families.keys[place_of(face).to_u64()]; style = ((face - ui.FACE_FAMILY) % 8u8).to_u32() }
+    else if face >= 28u8 && face < 32u8 && fonts_made.CUSTOM < fonts_made.FAMILIES { key = fonts_made.KEYS[fonts_made.CUSTOM]; style = (face - 28u8).to_u32() }
+    else { return .None }
+    for i in 0u32..fonts_made.FAMILIES { if fonts_made.KEYS[i] == key { return .Some(((i * 8u32 + style) * 8u32).to_u64()) } }
+    .None
+}
+
+/// The room of a letter in the font at `at`, in thousandths of the size; less than 0 where the font does not have it.
+@budget(max_heap_allocs: 0)
+fn room_in(at: u64, c: u32) -> f32 {
+    let from = fonts_made.FACES[at].to_u64()
+    let count = fonts_made.FACES[at + 1u64].to_u64()
+    let lo: u64 = 0u64
+    let hi = count
+    while lo < hi { let mid = (lo + hi) / 2u64; if fonts_made.CODES[from + mid] < c { lo = mid + 1u64 } else { hi = mid } }
+    if lo >= count || fonts_made.CODES[from + lo] != c { return 0.0 - 1.0 }
+    fonts_made.WIDTHS[fonts_made.FACES[at + 2u64].to_u64() + lo].to_f32() * 1000.0 / fonts_made.FACES[at + 3u64].to_f32()
 }
 
 fn size_of(font: ui.Font) -> f32 { font.effective_pt() }
@@ -23,18 +54,30 @@ fn size_of(font: ui.Font) -> f32 { font.effective_pt() }
 /// The width of the bytes from `from` to `to`, set on one line.
 @budget(max_heap_allocs: 0)
 fn Letters.width(t: Letters, font: ui.Font, bytes: [u8], from: u64, to: u64) -> f32 {
-    ui.engine.letters_width_with(bytes[from..to], size_of(font), font.word(), t.inter(font.face))
+    let file = t.file(font.face)
+    let size = size_of(font)
+    let inter = t.inter(font.face)
+    // Without a file of the app's, a digit is the system's. Inter's own are the engine's.
+    let system = !ui.engine.face_is_inter(font.face, inter)
+    let face = font.face
+    ui.engine.letters_width_by(bytes[from..to], size, font.word(), inter, { c => if file is .Some(at) { room_in(at, c) } else if system { system_digit(face, size, c) } else { 0.0 - 1.0 } })
 }
 
 fn Letters.line_box(t: Letters, font: ui.Font, lines: u64, w: f32) -> ui.engine.GlyphMetrics {
     let size = size_of(font)
-    let (up, down, cap): (f32, f32, f32) = if ui.engine.face_is_inter(font.face, t.inter(font.face)) { (0.96875, 0.2412, 0.7275) }
-        else if font.face == 4u8 || font.face >= 24u8 && font.face < 28u8 { (0.9275, 0.235, 0.729) }
-        else if font.face >= 16u8 && font.face < 20u8 { (0.9525, 0.24, 0.7114) }
-        else if font.face >= 20u8 && font.face < 24u8 { (0.9175, 0.22, 0.6929) }
-        else { (0.9675, 0.21, 0.7046) }
+    // Shares of the size: above and below the baseline, between two lines, and up to the top of a capital.
+    // Inter's are the built-in ones, listed or not, so that a line is as high either way: they are its file's to four places.
+    let (up, down, gap, cap): (f32, f32, f32, f32) = if ui.engine.face_is_inter(font.face, t.inter(font.face)) { (0.96875, 0.2412, 0.0, 0.7275) }
+        else if t.file(font.face) is .Some(at) {
+            let upm = fonts_made.FACES[at + 3u64].to_f32()
+            (fonts_made.FACES[at + 4u64].to_f32() / upm, fonts_made.FACES[at + 5u64].to_f32() / upm, fonts_made.FACES[at + 6u64].to_f32() / upm, fonts_made.FACES[at + 7u64].to_f32() / upm)
+        }
+        else if font.face == 4u8 || font.face >= 24u8 && font.face < 28u8 { (0.9275, 0.235, 0.0, 0.729) }
+        else if font.face >= 16u8 && font.face < 20u8 { (0.9525, 0.24, 0.0, 0.7114) }
+        else if font.face >= 20u8 && font.face < 24u8 { (0.9175, 0.22, 0.0, 0.6929) }
+        else { (0.9675, 0.21, 0.0, 0.7046) }
     // With what the font puts between two lines, which a host adds too: without it the last line was cut.
-    ui.engine.GlyphMetrics { w, h: (up + down) * size * lines.to_f32() + font.leading * (lines - 1u64).to_f32(), base: up * size, cap: cap * size }
+    ui.engine.GlyphMetrics { w, h: (up + down + gap) * size * lines.to_f32() + font.leading * (lines - 1u64).to_f32(), base: (up + gap / 2.0) * size, cap: cap * size }
 }
 
 impl ui.engine.TextSystem for testing.Letters {

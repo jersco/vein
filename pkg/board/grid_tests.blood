@@ -119,9 +119,12 @@ test "a held card goes with the finger, the others make room, and one message sa
     p.move_to(mut app, x + 12.0, y + 6.0, 0.2)
     let before = p.work()
     p.move_to(mut app, x + 20.0, y + 12.0, 0.3)
-    assert p.equals(p.work().since(before).draws(), 0u64, "draws within its place")
+    let spent = p.work().since(before)
+    assert p.check(spent.draws() == 0u64, "draws within its place: changes ${spent.changes} motions ${spent.motions} events ${spent.events}")
     let now = p.rect("Protein")
-    assert p.check(std.f32.abs(now.x - from.x - 20.0) < 5.0 && std.f32.abs(now.y - from.y - 12.0) < 5.0, "under the finger: ${now.x - from.x}, ${now.y - from.y}")
+    // Its middle: in the hand it fills its place and more, where it stood a little inside it.
+    let (across, down) = (now.x + now.w * 0.5 - from.x - from.w * 0.5, now.y + now.h * 0.5 - from.y - from.h * 0.5)
+    assert p.check(std.f32.abs(across - 20.0) < 5.0 && std.f32.abs(down - 12.0) < 5.0, "under the finger: $across, $down")
     // Down to where Steps is.
     p.move_to(mut app, x + steps.x - from.x, y + steps.y - from.y, 0.5)
     p.wait(mut app, 1.0)
@@ -255,6 +258,130 @@ test "a wide window holds more columns, and a wide card takes two of them" {
     assert p.check(protein.x > energy.x + 300.0, "two for the wide one: ${protein.x}")
 }
 
+test "with the keyboard on a card, Option and an arrow move it" {
+    let p = testing.phone<Msg>()
+    p.mouse()
+    let app = App { arranging: true }
+    shown(mut p, mut app)
+    p.tap(mut app, "Protein")
+    assert p.key(mut app, "opt+right")
+    p.settle(mut app)
+    assert p.check(order_is(app, [1u64, 3u64, 2u64, 4u64, 5u64]), "after: ${order_words(app)}")
+    assert p.key(mut app, "opt+left")
+    p.settle(mut app)
+    assert p.check(order_is(app, [1u64, 2u64, 3u64, 4u64, 5u64]), "before: ${order_words(app)}")
+}
+
+test "a card let go flies to its place, can be caught on the way, and only what was decided is told" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { arranging: true }
+    shown(mut p, mut app)
+    let from = p.rect("Protein")
+    let steps = p.rect("Steps")
+    let (x, y) = (from.x + 30.0, from.y + 20.0)
+    p.finger_down(mut app, x, y)
+    p.wait(mut app, 0.7)
+    p.move_to(mut app, x + steps.x - from.x, y + steps.y - from.y, 0.12)
+    p.lift(mut app)
+    // Caught while it still goes, and put back.
+    p.wait(mut app, 0.05)
+    assert p.check(app.events == 1u64, "told when let go: ${app.events}")
+    let flying = p.rect("Protein")
+    let (fx, fy) = (flying.x + flying.w * 0.5, flying.y + flying.h * 0.5)
+    p.finger_down(mut app, fx, fy)
+    // No hold: it would be gone from under the finger before one.
+    p.move_to(mut app, fx, fy + 24.0, 0.05)
+    p.wait(mut app, 0.5)
+    let caught = p.rect("Protein")
+    assert p.check(caught.w > from.w + 8.0, "in the hand again: ${from.w}, then ${caught.w}")
+    p.move_to(mut app, fx + from.x + from.w * 0.5 - caught.x - caught.w * 0.5, fy + 24.0 + from.y + from.h * 0.5 - caught.y - caught.h * 0.5, 0.4)
+    p.wait(mut app, 0.3)
+    p.lift(mut app)
+    p.settle(mut app)
+    assert p.check(app.events == 2u64, "told at each decision: ${app.events}")
+    assert p.check(order_is(app, [1u64, 2u64, 3u64, 4u64, 5u64]), "back where it was: ${order_words(app)}")
+    assert p.check(std.f32.abs(p.rect("Protein").x - from.x) < 2.0, "and drawn there: ${p.rect("Protein").x}")
+}
+
+test "a second finger takes nothing while a card is in the hand" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { arranging: true }
+    shown(mut p, mut app)
+    let from = p.rect("Protein")
+    let other = p.rect("Steps")
+    let (x, y) = (from.x + 30.0, from.y + 20.0)
+    p.finger_down(mut app, x, y)
+    p.wait(mut app, 0.7)
+    p.second_down(mut app, other.x + 30.0, other.y + 20.0)
+    p.wait(mut app, 0.7)
+    p.both_to(mut app, x + 8.0, y + 8.0, other.x + 120.0, other.y + 90.0, 0.3)
+    p.second_lift(mut app)
+    p.lift(mut app)
+    p.settle(mut app)
+    assert p.check(order_is(app, [1u64, 2u64, 3u64, 4u64, 5u64]), "order: ${order_words(app)}")
+    assert p.check(std.f32.abs(p.rect("Steps").x - other.x) < 2.0, "the other stayed")
+}
+
+test "a card in the hand is not lost when the phone turns" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { arranging: true }
+    shown(mut p, mut app)
+    let from = p.rect("Protein")
+    let (x, y) = (from.x + 30.0, from.y + 20.0)
+    p.finger_down(mut app, x, y)
+    p.wait(mut app, 0.7)
+    p.move_to(mut app, x + 10.0, y + 10.0, 0.3)
+    p.turn(mut app)
+    p.wait(mut app, 0.5)
+    p.move_to(mut app, 420.0, 200.0, 0.3)
+    p.wait(mut app, 0.5)
+    let held = p.rect("Protein")
+    assert p.check(held.x < 420.0 && held.x + held.w > 420.0 && held.y < 200.0 && held.y + held.h > 200.0, "under the finger: ${held.x} ${held.y} ${held.w} ${held.h}")
+    p.lift(mut app)
+    p.settle(mut app)
+    assert p.check(app.order.len() == 5 && app.events <= 1u64, "kept: ${order_words(app)}, told ${app.events}")
+    let home = p.rect("Protein")
+    assert p.check(home.x >= 0.0 && home.x + home.w <= 874.0, "in the page: ${home.x} ${home.w}")
+}
+
+test "an arranged page at rest draws about once every six seconds, however many cards" {
+    for n in [6u64, 60u64] {
+        let p = testing.phone<Msg>()
+        p.animations()
+        let app = App { arranging: true, order: [i for i in 1u64..n + 1] }
+        shown(mut p, mut app)
+        p.wait(mut app, 7.0)
+        let before = p.work()
+        p.wait(mut app, 30.0)
+        let spent = p.work().since(before)
+        assert p.check(spent.draws() >= 4u64 && spent.draws() <= 6u64, "$n cards: ${spent.draws()} draws in half a minute")
+    }
+}
+
+test "with less motion an arranged page is still at rest, and a card is carried all the same" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    p.less_motion()
+    let app = App { arranging: true }
+    shown(mut p, mut app)
+    p.wait(mut app, 1.0)
+    let before = p.work()
+    p.wait(mut app, 20.0)
+    assert p.equals(p.work().since(before).draws(), 0u64, "draws at rest")
+    let from = p.rect("Protein")
+    let below = p.rect("Steps")
+    let (x, y) = (from.x + 30.0, from.y + 20.0)
+    p.finger_down(mut app, x, y)
+    p.wait(mut app, 0.7)
+    p.move_to(mut app, x + below.x - from.x, y + below.y - from.y, 0.3)
+    p.lift(mut app)
+    p.settle(mut app)
+    assert p.check(app.events == 1u64, "told once: ${order_words(app)}")
+}
+
 // The example of docs/components.md, "Cards a person lays out": it has to stay one that compiles.
 
 pub enum Told { Cards(board.Event) }
@@ -318,7 +445,8 @@ test "a page of cards scrolls without the grid being drawn again, and a card hel
         p.wait(mut app, 1.0)
         p.move_to(mut app, x + 6.0, y + 4.0, 0.3)
         let held = p.rect("Card 14")
-        assert p.check(std.f32.abs(held.x - other.x) < 2.0 && std.f32.abs(held.y - other.y) < 2.0, "the others stay: ${held.x - other.x}, ${held.y - other.y}")
+        // While one is up the others stand free, a few points inside their places.
+        assert p.check(std.f32.abs(held.x - other.x) < 5.0 && std.f32.abs(held.y - other.y) < 5.0, "the others stay: ${held.x - other.x}, ${held.y - other.y}")
         p.lift(mut app)
         assert p.settle(mut app)
         assert p.check(order_is(app, [i for i in 1u64..40u64]), "order: ${order_words(app)}")

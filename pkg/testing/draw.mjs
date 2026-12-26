@@ -1,6 +1,6 @@
 // Draws the screens a test run sent, with the web renderer in headless Chromium, and compares each with the saved one.
 // `vein test --pictures` runs it: node draw.mjs job.json
-//   job: { ui, frames, symbols, saved, fresh, assets, font, families, css, update }
+//   job: { ui, vein, frames, symbols, saved, fresh, assets, font, families, css, update }
 // It prints one line for each picture: `same`, `saved`, `new`, `changed` or `error`, a tab, the name, a tab, a note.
 // It ends with 3 when it cannot draw on this computer.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -9,22 +9,27 @@ import { browser } from './browser.mjs'
 
 const job = JSON.parse(readFileSync(process.argv[2], 'utf8'))
 
+// `4=a.png;5=b.png;`, which a test phone says of its picture files and of the family at each place.
+function said(line) {
+    return line.split(';').filter(Boolean).map((x) => [+x.slice(0, x.indexOf('=')), x.slice(x.indexOf('=') + 1)])
+}
+
 // With `steps`, the frames are what a failed test did, and they become a piece of the report's page.
 const frames = []
 const named = new Set()
 for (const line of readFileSync(job.frames, 'utf8').split('\n')) {
-    const step = job.steps && line.match(/VEINSTEP (\d+) (\d+) ([01]) (-?\d+),(-?\d+)\|(.*)\|([A-Za-z0-9+/=]*)\|$/)
+    const step = job.steps && line.match(/VEINSTEP (\d+) (\d+) ([01]) (-?\d+),(-?\d+)\|(.*)\|([A-Za-z0-9+/=]*)\|([^|]*)\|$/)
     if (step) {
-        const [, wide, high, dark, x, y, words, data] = step
-        frames.push({ words, wide: +wide, high: +high, dark: dark === '1', x: +x, y: +y, data })
+        const [, wide, high, dark, x, y, words, data, families] = step
+        frames.push({ words, wide: +wide, high: +high, dark: dark === '1', x: +x, y: +y, data, faces: said(families) })
         continue
     }
-    const found = !job.steps && line.match(/VEINPIC (\d+) (\d+) ([01])\|(.*)\|([A-Za-z0-9+/=]*)\|([^|]*)\|$/)
+    const found = !job.steps && line.match(/VEINPIC (\d+) (\d+) ([01])\|(.*)\|([A-Za-z0-9+/=]*)\|([^|]*)\|([^|]*)\|$/)
     if (!found) continue
-    const [, wide, high, dark, words, data, files] = found, name = words.replace(/[\/\\:|"*?<>]/g, '-')
+    const [, wide, high, dark, words, data, files, families] = found, name = words.replace(/[\/\\:|"*?<>]/g, '-')
     if (named.has(name)) { console.log(`error\t${name}\tTwo pictures have this name. Give each its own.`); process.exitCode = 1; continue }
     named.add(name)
-    frames.push({ name, wide: +wide, high: +high, dark: dark === '1', data, files: files.split(';').filter(Boolean).map((f) => [+f.slice(0, f.indexOf('=')), f.slice(f.indexOf('=') + 1)]) })
+    frames.push({ name, wide: +wide, high: +high, dark: dark === '1', data, files: said(files), faces: said(families) })
 }
 if (!frames.length) process.exit(process.exitCode ?? 0)
 
@@ -36,7 +41,7 @@ try {
     await page.route('http://vein.test/**', (route) => {
         const path = normalize(decodeURIComponent(new URL(route.request().url()).pathname)).slice(1)
         if (!path) return route.fulfill({ contentType: 'text/html', body: `<!doctype html><meta charset=utf-8><style>${job.css}</style>` })
-        const file = path.startsWith('ui/') ? join(job.ui, path.slice(3)) : join(job.assets, path)
+        const file = path.startsWith('ui/') ? join(job.ui, path.slice(3)) : path.startsWith('vein/') ? join(job.vein, path.slice(5)) : join(job.assets, path)
         if (!existsSync(file)) return route.fulfill({ status: 404 })
         return route.fulfill({ contentType: kinds[path.split('.').pop()] ?? 'application/octet-stream', body: readFileSync(file) })
     })
@@ -44,7 +49,8 @@ try {
     await page.goto('http://vein.test/')
     await page.evaluate(async ({ symbols, font, families }) => {
         const [{ Renderer }, { Fonts }] = await Promise.all([import('http://vein.test/ui/render.js'), import('http://vein.test/ui/text.js')])
-        await Promise.all((families ?? []).flatMap((f) => ['', 'italic '].flatMap((s) => [400, 500, 600, 700].map((w) => document.fonts.load(`${s}${w} 17px "${f}"`).catch(() => {})))))
+        // A canvas draws another font in place of one not loaded yet.
+        await Promise.all([...document.fonts].map((f) => f.load().catch(() => {})))
         const made = new Map()
         const icons = {
             find(written, weight) {
@@ -108,9 +114,9 @@ try {
             const memory = new ArrayBuffer((bytes.length + 3) & ~3)
             new Uint8Array(memory).set(bytes)
             const canvas = document.createElement('canvas'), scale = 2
-            // A test phone has Inter at the last place (`testing.phone`), whatever place app.json gives it.
-            const faces = [...(families ?? [])]
-            faces[11] = 'Inter'
+            // The families where the test phone has them, which the frame's faces count by.
+            const faces = []
+            for (const [place, name] of frame.faces) faces[place] = name
             const renderer = new Renderer(canvas, new Fonts(font ?? families?.[0], faces), icons)
             // Words are not squeezed into their box: what does not fit is cut here as a phone cuts it.
             renderer.resize(frame.wide, frame.high, scale)

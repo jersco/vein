@@ -123,6 +123,43 @@ test "Return on the button the keyboard walked to goes to the field at fault" {
     assert p.check(app.sends == 0 && typing(p) is .Email, "the field at fault has the keyboard")
 }
 
+/// A sheet longer than the screen, sent by the button in its bar.
+struct Long { system: vein.System = vein.System {}, weight: str = "", sends: u64 = 0 }
+
+impl ui.App<Msg> for Long {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.sheet(mut v, e, "new", true, vein.SheetBar { title: "New food", done: "Save", sends: true, detent: .Large }, { _t => .Send }) { mut v =>
+            v.col("body", ui.Box { gap: 8.0 }) { mut v =>
+                let wrong = if s.weight == "" { "Enter a weight" } else { "" }
+                vein.field(mut v, e, "weight", vein.FieldOptions { name: "Weight", wrong }, s.weight) { move x => .Email(move x) }
+                for i in 0..30u64 { v.col_ix(i, ui.Box { h: .Fixed(60.0) }) { mut v => vein.text(mut v, e, "row", "Row ${i}", .Body, .Primary) } }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg { .Email(x) => s.weight = x.clone(), .Send => s.sends += 1, _ => {} }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a sheet whose bar sends goes to the field at fault, and scrolls to it" {
+    let p = testing.phone<Msg>()
+    let app = Long { system: p.system }
+    p.show(mut app)
+    p.scroll(mut app, 2000.0)
+    assert p.check(p.rect(field("Weight")).y < 0.0, "the field is off the screen")
+    assert p.tap(mut app, testing.button("Save"))
+    p.wait(mut app, 1.0)
+    assert p.check(app.sends == 0, "nothing is sent")
+    assert p.check(!p.w.eph.focus.is_none(), "a field has the keyboard")
+    let at = p.rect(field("Weight")).y
+    assert p.check(at > p.rect(testing.button("Save")).y + 20.0, "the field at fault is in view, under the bar: ${at.to_i64()}")
+    p.write(mut app, "40")
+    assert p.check(app.weight == "40", "it is the field at fault that is typed in")
+    assert p.tap(mut app, testing.button("Save")) && p.check(app.sends == 1, "sent")
+}
+
 test "what the system fills in lands in fields that do not have the keyboard" {
     let p = testing.phone<Msg>()
     let app = App { system: p.system }

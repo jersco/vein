@@ -7,8 +7,18 @@ namespace ui
 @derive(Copy)
 pub struct Zoom { pub scale: ui.Slide, pub x: ui.Slide, pub y: ui.Slide, pub turn: ui.Slide }
 
+/// What the edges of something zoomed are, for `View.zoom_by_fingers`.
+@derive(Copy, Eq)
+pub enum Bounds {
+    /// Its sides: none of them comes further in than the sides of its place.
+    Box
+    /// Its sides, and the diamond that touches the middle of each, as the land of an isometric map: the middle of what
+    /// is seen stays on it, and a finger that pushes past one of its edges slides along it.
+    Diamond
+}
+
 @derive(Copy)
-struct Zoomed { scale: ui.Id, x: ui.Id, y: ui.Id, turn: ui.Id, most: f32, turns: bool, least: f32 = 1.0, wide: f32 = 0.0, high: f32 = 0.0
+struct Zoomed { scale: ui.Id, x: ui.Id, y: ui.Id, turn: ui.Id, most: f32, turns: bool, least: f32 = 1.0, wide: f32 = 0.0, high: f32 = 0.0, bounds: ui.Bounds = .Box
     /// How far the middle starts from where it rests, until the first layout has held it within the edges.
     start: Option<(f32, f32)> = .None }
 
@@ -18,6 +28,8 @@ struct Zooming { of: ui.Zoomed, scale: f32, x: f32, y: f32, turn: f32 }
 
 /// How many seconds' worth of a finger's speed a flick goes on, as a list's does.
 priv const RUN: f32 = 0.499
+/// And how many the spring that brings it back over an edge goes on: one over its frequency.
+priv const BACK: f32 = 0.0667
 /// A second tap this soon and this near makes a double tap.
 priv const TWICE: u64 = 350_000_000
 priv const NEAR: f32 = 40.0
@@ -29,9 +41,9 @@ priv const CLOSER: f32 = 2.5
 /// Lets the innermost open container be pinched up to `most` times as large, and turned if `turns`. It stays put:
 /// what is inside follows the numbers. For something larger than the container, such as the world of `View.sprites`,
 /// give its size at scale 1 as `wide` and `high`, and `least` under 1 to see more of it: one finger then moves it at
-/// every scale, as far as its edges. With them `at` is a point of it that starts in the middle, or as near to the
+/// every scale, as far as `bounds` lets it. With them `at` is a point of it that starts in the middle, or as near to the
 /// middle as the edges allow: a map opened at home, a plan at one room.
-pub fn View.zoom_by_fingers<Msg>(mut v: ui.View<Msg>, most: f32, turns: bool = false, least: f32 = 1.0, wide: f32 = 0.0, high: f32 = 0.0, at: Option<(f32, f32)> = .None) -> ui.Zoom {
+pub fn View.zoom_by_fingers<Msg>(mut v: ui.View<Msg>, most: f32, turns: bool = false, least: f32 = 1.0, wide: f32 = 0.0, high: f32 = 0.0, at: Option<(f32, f32)> = .None, bounds: ui.Bounds = .Box) -> ui.Zoom {
     let new = v.springs.slide_near(v.scope_id().child("zoom.x"), v.springs.near) is .None
     let start: Option<(f32, f32)> = if new && at is .Some((ax, ay)) && wide > 0.0 && high > 0.0 { .Some((wide / 2.0 - ax, high / 2.0 - ay)) } else { .None }
     let (sx, sy) = start ?? (0.0f32, 0.0f32)
@@ -40,7 +52,7 @@ pub fn View.zoom_by_fingers<Msg>(mut v: ui.View<Msg>, most: f32, turns: bool = f
         let node = v.open[v.open.len() - 1]
         let id = v.decl.id[node.to_u64()]
         let of = ui.Zoomed { scale: z.scale.id, x: z.x.id, y: z.y.id, turn: z.turn.id, most: std.num.max<f32>(most, 1.0), turns
-            least: std.num.max<f32>(std.num.min<f32>(least, 1.0), 0.01), wide, high, start }
+            least: std.num.max<f32>(std.num.min<f32>(least, 1.0), 0.01), wide, high, bounds, start }
         v.pans.push(ui.PanAt { id, node, how: .Pinch, zoom: .Some(of) })
         v.pans.push(ui.PanAt { id, node, how: .Any, zoom: .Some(of) })
     }
@@ -80,9 +92,54 @@ fn reach(scale: f32, size: f32, whole: f32) -> f32 {
     std.num.max<f32>(scale * (if whole > 0.0 { whole } else { size }) - size, 0.0) / 2.0
 }
 
-/// `x` dragged by `d`, giving like a list past the reach `far`.
-priv fn dragged(x: f32, d: f32, far: f32, size: f32) -> f32 {
-    ui.engine.band(ui.engine.unband(x + far, far * 2.0, size) + d, far * 2.0, size) - far
+/// The place nearest to `x`, `y` where the middle may be when it is `scale` times as large in `rect`.
+fn held(of: ui.Zoomed, scale: f32, rect: ui.Rect, x: f32, y: f32) -> (f32, f32) {
+    let (rx, ry) = (reach(scale, rect.w, of.wide), reach(scale, rect.h, of.high))
+    let (bx, by) = (within(x, rx), within(y, ry))
+    if of.bounds == .Box { return (bx, by) }
+    // The diamond is |x| / a + |y| / b <= 1.
+    let a = scale * (if of.wide > 0.0 { of.wide } else { rect.w }) / 2.0
+    let b = scale * (if of.high > 0.0 { of.high } else { rect.h }) / 2.0
+    if !(a > 0.0 && b > 0.0) || std.f32.abs(bx) / a + std.f32.abs(by) / b <= 1.0 { return (bx, by) }
+    // Straight onto the diamond's edge, and along it no further than the sides let it.
+    let (px, py) = (std.f32.abs(x), std.f32.abs(y))
+    let over = (px / a + py / b - 1.0) / (1.0 / (a * a) + 1.0 / (b * b))
+    let qx = std.num.max<f32>(std.num.max<f32>(a * (1.0 - ry / b), 0.0), std.num.min<f32>(px - over / a, std.num.min<f32>(rx, a)))
+    let qy = b * (1.0 - qx / a)
+    (if x < 0.0 { 0.0 - qx } else { qx }, if y < 0.0 { 0.0 - qy } else { qy })
+}
+
+/// Where a drag of `dx`, `dy` takes it from `x`, `y`: past an edge it gives like a list, and slides along it.
+priv fn dragged(of: ui.Zoomed, scale: f32, rect: ui.Rect, x: f32, y: f32, dx: f32, dy: f32) -> (f32, f32) {
+    let (hx, hy) = held(of, scale, rect, x, y)
+    // As far as the finger has come: what gave is pulled out again.
+    let rx = hx + ui.engine.unband(x - hx, 0.0, rect.w) + dx
+    let ry = hy + ui.engine.unband(y - hy, 0.0, rect.h) + dy
+    let (tx, ty) = held(of, scale, rect, rx, ry)
+    (tx + ui.engine.band(rx - tx, 0.0, rect.w), ty + ui.engine.band(ry - ty, 0.0, rect.h))
+}
+
+/// A finger lets go of it at `x`, `y`, going `vx`, `vy`.
+priv fn Scene.throw<Msg>(mut w: ui.Scene<Msg>, of: ui.Zoomed, scale: f32, rect: ui.Rect, x: f32, y: f32, vx: f32, vy: f32) {
+    let (to_x, off_x, on_x, to_y, off_y, on_y) = if of.bounds == .Box {
+        // Each way for itself.
+        let (far_x, far_y) = (reach(scale, rect.w, of.wide), reach(scale, rect.h, of.high))
+        let (to_x, off_x, on_x) = fling(x, vx, 0.0 - far_x, far_x)
+        let (to_y, off_y, on_y) = fling(y, vy, 0.0 - far_y, far_y)
+        (to_x, off_x, on_x, to_y, off_y, on_y)
+    } else {
+        // Both ways at once, to where the edges let it end: the part of the speed along an edge stays, and into it
+        // only as much as reaches it. Past an edge already, it springs back.
+        let (hx, hy) = held(of, scale, rect, x, y)
+        let inside = std.f32.abs(hx - x) < 0.5 && std.f32.abs(hy - y) < 0.5
+        let (run, on) = if inside { (RUN, ui.motion.FLING) } else { (BACK, ui.motion.SETTLE) }
+        let (to_x, to_y) = held(of, scale, rect, x + vx * run, y + vy * run)
+        (to_x, (to_x - x) / run, on, to_y, (to_y - y) / run, on)
+    }
+    w.hold_slide(of.x, x, off_x)
+    w.free_slide(of.x, to_x, on_x)
+    w.hold_slide(of.y, y, off_y)
+    w.free_slide(of.y, to_y, on_y)
 }
 
 fn Scene.zooming<Msg>(w: ui.Scene<Msg>, of: ui.Zoomed) -> ui.Zooming {
@@ -98,19 +155,34 @@ fn Scene.has_room<Msg>(w: ui.Scene<Msg>, of: ui.Zoomed, i: u64) -> bool {
     reach(scale, rect.w, of.wide) > over || reach(scale, rect.h, of.high) > over
 }
 
-/// Once a frame is laid out, holds within its edges what scrolls and what is zoomed and starts somewhere.
+/// Once a frame is laid out, holds within its edges what scrolls and what is zoomed.
 fn Scene.hold_within<Msg>(mut w: ui.Scene<Msg>) {
     if w.eph.fit_scrolls(w.slab.v.decl, w.slab.laid, w.now_ns) { w.scroll_moved = true }
     for k in 0..w.slab.v.pans.len() {
         let .Some(of) = w.slab.v.pans[k].zoom else { continue }
-        let .Some((x, y)) = of.start else { continue }
         let i = w.slab.v.pans[k].node.to_u64()
         if i >= w.slab.laid.target.len() { continue }
         let rect = w.slab.laid.target[i]
-        w.put_slide(of.x, within(x, reach(1.0, rect.w, of.wide)))
-        w.put_slide(of.y, within(y, reach(1.0, rect.h, of.high)))
-        w.slab.v.pans[k].zoom = .Some(ui.Zoomed { start: .None, ..of })
+        if of.start is .Some((x, y)) {
+            let (x, y) = held(of, 1.0, rect, x, y)
+            w.put_slide(of.x, x)
+            w.put_slide(of.y, y)
+            w.slab.v.pans[k].zoom = .Some(ui.Zoomed { start: .None, ..of })
+        } else {
+            w.bring_within(of, rect)
+        }
     }
+}
+
+/// Sends what no finger holds, and is on its way or rests beyond the edges, to within them: the device was turned or
+/// the window drawn smaller, or the app sent it there.
+priv fn Scene.bring_within<Msg>(mut w: ui.Scene<Msg>, of: ui.Zoomed, rect: ui.Rect) {
+    let .Some(scale) = w.slide_going(of.scale) else { return }
+    let .Some(x) = w.slide_going(of.x) else { return }
+    let .Some(y) = w.slide_going(of.y) else { return }
+    let (hx, hy) = held(of, scale, rect, x, y)
+    if std.f32.abs(hx - x) > 0.5 { w.free_slide(of.x, hx, ui.motion.SETTLE) }
+    if std.f32.abs(hy - y) > 0.5 { w.free_slide(of.y, hy, ui.motion.SETTLE) }
 }
 
 /// Puts it there, still.
@@ -127,8 +199,9 @@ priv fn Scene.send_slide<Msg>(mut w: ui.Scene<Msg>, of: ui.Id, to: f32, token: u
 priv fn Scene.zoom_to<Msg>(mut w: ui.Scene<Msg>, now: ui.Zooming, scale: f32, px: f32, py: f32, rect: ui.Rect) {
     let k = scale / std.num.max<f32>(now.scale, 0.01)
     w.send_slide(now.of.scale, scale, ui.motion.SETTLE)
-    w.send_slide(now.of.x, within(px - (px - now.x) * k, reach(scale, rect.w, now.of.wide)), ui.motion.SETTLE)
-    w.send_slide(now.of.y, within(py - (py - now.y) * k, reach(scale, rect.h, now.of.high)), ui.motion.SETTLE)
+    let (x, y) = held(now.of, scale, rect, px - (px - now.x) * k, py - (py - now.y) * k)
+    w.send_slide(now.of.x, x, ui.motion.SETTLE)
+    w.send_slide(now.of.y, y, ui.motion.SETTLE)
     // Out again, it stands as it did.
     let turn = if scale <= 1.0 { std.f32.floor(now.turn / 360.0 + 0.5) * 360.0 } else { now.turn }
     w.send_slide(now.of.turn, turn, ui.motion.SETTLE)
@@ -155,18 +228,10 @@ fn zoom_event<Msg>(mut w: ui.Scene<Msg>, from: ui.Zooming, pinches: bool, from_x
             w.zoom_to(w.zooming(of), to, e.x - cx, e.y - cy, e.rect)
         }
     } else {
-        let (far_x, far_y) = (reach(from.scale, e.rect.w, of.wide), reach(from.scale, e.rect.h, of.high))
-        let (x, y) = (dragged(from.x, e.dx, far_x, e.rect.w), dragged(from.y, e.dy, far_y, e.rect.h))
+        let (x, y) = dragged(of, from.scale, e.rect, from.x, from.y, e.dx, e.dy)
         w.hold_slide(of.x, x, e.vx)
         w.hold_slide(of.y, y, e.vy)
-        if phase != ui.PAN_MOVE {
-            let (to_x, off_x, on_x) = fling(x, e.vx, 0.0 - far_x, far_x)
-            let (to_y, off_y, on_y) = fling(y, e.vy, 0.0 - far_y, far_y)
-            w.hold_slide(of.x, x, off_x)
-            w.free_slide(of.x, to_x, on_x)
-            w.hold_slide(of.y, y, off_y)
-            w.free_slide(of.y, to_y, on_y)
-        }
+        if phase != ui.PAN_MOVE { w.throw(of, from.scale, e.rect, x, y, e.vx, e.vy) }
     }
     // Fingers that moved it did not tap it.
     w.eph.touched_x = 0.0 - NEAR * 2.0
@@ -199,9 +264,9 @@ pub fn zoom_tap<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> Option<ui
         if ev.kind == ui.engine.EV_DOWN {
             w.eph.touched_x = x
             w.eph.touched_y = y
-            let (far_x, far_y) = (reach(now.scale, rect.w, of.wide), reach(now.scale, rect.h, of.high))
-            w.send_slide(of.x, within(now.x, far_x), ui.motion.SETTLE)
-            w.send_slide(of.y, within(now.y, far_y), ui.motion.SETTLE)
+            let (hx, hy) = held(of, now.scale, rect, now.x, now.y)
+            w.send_slide(of.x, hx, ui.motion.SETTLE)
+            w.send_slide(of.y, hy, ui.motion.SETTLE)
         } else if std.f32.abs(x - w.eph.touched_x) > SLOP || std.f32.abs(y - w.eph.touched_y) > SLOP {
             w.eph.tapped_ns = 0u64
         } else if ev.t_ns < w.eph.tapped_ns + TWICE && std.f32.abs(x - w.eph.tapped_x) < NEAR && std.f32.abs(y - w.eph.tapped_y) < NEAR {

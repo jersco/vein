@@ -248,10 +248,12 @@ fn amount_words(e: vein.Env, c: chart.Plot, x: f32) -> str { "${e.amount(x.to_f6
 fn step_words(e: vein.Env, c: chart.Plot, i: u64) -> str {
     let out = if i < c.names.len() { "${c.names[i]}:" } else { "" }
     let some = false
+    // A step where every line and bar has no value is not read.
+    let missing = false
     for m in c.marks {
         match m {
-            .Line { values, name, shape, .. } => { if i < values.len() { out = "${out}${if some { "," } else { "" }} ${if name != "" && shape is .Steps { "${name} " } else { "" }}${amount_words(e, c, values[i])}"; some = true } }
-            .Bars { values, name, .. } => { if i < values.len() { out = "${out}${if some { "," } else { "" }} ${if name != "" { "${name} " } else { "" }}${amount_words(e, c, values[i])}"; some = true } }
+            .Line { values, name, shape, .. } => { if i < values.len() && !std.f32.is_finite(values[i]) { missing = true } else if i < values.len() { out = "${out}${if some { "," } else { "" }} ${if name != "" && shape is .Steps { "${name} " } else { "" }}${amount_words(e, c, values[i])}"; some = true } }
+            .Bars { values, name, .. } => { if i < values.len() && !std.f32.is_finite(values[i]) { missing = true } else if i < values.len() { out = "${out}${if some { "," } else { "" }} ${if name != "" { "${name} " } else { "" }}${amount_words(e, c, values[i])}"; some = true } }
             .Candles { open, high, low, close, .. } => { if i < open.len() && i < high.len() && i < low.len() && i < close.len() { out = "${out}${if some { "," } else { "" }} open ${amount_words(e, c, open[i])}, high ${amount_words(e, c, high[i])}, low ${amount_words(e, c, low[i])}, close ${amount_words(e, c, close[i])}"; some = true } }
             .Ranges { low, high, name, .. } => { if i < low.len() && i < high.len() { out = "${out}${if some { "," } else { "" }} ${if name != "" { "${name} " } else { "" }}${amount_words(e, c, low[i])} to ${amount_words(e, c, high[i])}"; some = true } }
             .Points { values, sizes, name, groups, kinds, .. } => { if i < values.len() { out = "${out}${if some { "," } else { "" }} ${if i < groups.len() && groups[i] < kinds.len() { "${kinds[groups[i]]} " } else { "" }}${if name != "" { "${name} " } else { "" }}${amount_words(e, c, values[i])}${if i < sizes.len() { ", size ${e.amount(sizes[i].to_f64(), 0, "")}" } else { "" }}"; some = true } }
@@ -259,6 +261,7 @@ fn step_words(e: vein.Env, c: chart.Plot, i: u64) -> str {
             _ => {}
         }
     }
+    if missing && !some { return "" }
     // With no name of its own a value is told by where it stands, or a row of them is only numbers.
     if i >= c.names.len() { out = "${out}, ${ui.words.place(e.words, i + 1, steps_of(c))}" }
     std.text.trim(out)
@@ -297,4 +300,49 @@ fn steps_of(c: chart.Plot) -> u64 {
         }
     }
     n
+}
+
+// MARK: Missing values
+
+// A value that is not a number, such as `std.f32.NAN`, is no value: nothing is drawn for it, nothing said, and it
+// is no part of the scale.
+
+/// The value, or 0, of which a bar and a dot draw nothing.
+fn given(x: f32) -> f32 { if std.f32.is_finite(x) { x } else { 0.0 } }
+
+/// Whether any of the `count` values from `from` is one.
+fn holds(values: [f32], from: u64, count: u64) -> bool {
+    for i in from..std.num.min<u64>(from + count, values.len()) { if std.f32.is_finite(values[i]) { return true } }
+    false
+}
+
+/// The places of the first and the last value there is.
+fn ends_of(values: [f32]) -> Option<(u64, u64)> {
+    let out: Option<(u64, u64)> = .None
+    for i in 0..values.len() {
+        if !std.f32.is_finite(values[i]) { continue }
+        out = .Some((if out is .Some(held) { held.0 } else { i }, i))
+    }
+    out
+}
+
+/// A line's values with each missing one put on the straight way between its neighbours, which is how it is drawn:
+/// bridged, as a step left out of `Plot.at` is. Before the first and after the last it stays at theirs. Nothing where
+/// there is no value at all.
+fn bridged(xs: [f32], values: [f32]) -> Vec<f32> {
+    let n = std.num.min<u64>(xs.len(), values.len())
+    let known: Vec<u64> = [i for i in 0..n if std.f32.is_finite(values[i])]
+    if known.len() == 0 { return [] }
+    let out: Vec<f32> = []
+    // The first known one at or after each.
+    let k: u64 = 0
+    for i in 0..n {
+        while k < known.len() && known[k] < i { k += 1 }
+        let after = known[std.num.min<u64>(k, known.len() - 1)]
+        let before = known[if k > 0 { k - 1 } else { 0 }]
+        if std.f32.is_finite(values[i]) { out.push(values[i]) }
+        else if k == 0 || k == known.len() { out.push(values[if k == 0 { after } else { before }]) }
+        else { out.push(values[before] + (values[after] - values[before]) * (xs[i] - xs[before]) / std.num.max<f32>(xs[after] - xs[before], 0.00001)) }
+    }
+    out
 }

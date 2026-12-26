@@ -21,12 +21,13 @@ class WidgetsPlugin : Plugin(), WidgetsCalls {
         }
         WidgetStore.redraw(context)
     }
-    override suspend fun show(name: String, drawing: ByteArray, laterAt: Double, later: ByteArray, pushed: Boolean): WidgetsEvent {
+    override suspend fun show(name: String, drawing: ByteArray, laterAt: Double, pushed: Boolean): WidgetsEvent {
         if (!Live.declared(context)) throw Failure("unavailable", "Put \"live_activities\": true in app.json.")
         // Android 13 asks before an app may show a notification of any kind.
         if (!Live.allowed(context) && android.os.Build.VERSION.SDK_INT >= 33) allow(android.Manifest.permission.POST_NOTIFICATIONS)
         if (!Live.allowed(context)) throw Failure("denied", "Live Activities are turned off for this app.")
-        Live.show(context, name, drawing)
+        val (now, later) = Live.unpacked(drawing)
+        Live.show(context, name, now)
         LiveLater.plan(context, name, laterAt, later)
         return WidgetsEvent.Started(name)
     }

@@ -47,6 +47,8 @@ vein.section(mut v, e, "wifi", "Network", "") { mut v =>
   the control just tapped, so save that when you open it. `MenuSpec { place: .Beside }` leaves the control in sight, for a menu
   opened with `on_hold`. For what can be done with a row or a picture, `context_menu` keeps its own state: see
   [lists](lists.md).
+  What was held stays bright while its menu is up. A `context_menu` around all that is on a `card` or a card of a
+  board's column keeps the whole card so; for a ground of your own, call `vein.one_thing(mut v)` first in its box.
   A mouse's right button (or ctrl and the click on a Mac) does what holding does, on rows, cards and anything with a
   `context_menu` or `on_hold`: there is nothing to add. It never drags and never presses.
   With only a keyboard, Shift+F10, the Menu key or ⌘ Return (Control-Return) opens what can be done with what has the
@@ -99,7 +101,9 @@ vein.sheet(mut v, e, "run", s.open, vein.SheetBar { cancel: "Minimize", done: "F
   puts them on one ground, each a `vein.bar_item(mut v, e, "share", "Share", "square.and.arrow.up", .Share)`.
 - **A head of your own in a sheet**, such as a search field over the list: `vein.head`. Leave its
   `SheetBar` empty and draw a `vein.sheet_bar` in the head where you want the bar.
-- **A bar of your own over a page**: `vein.scroll_edge` is the fade that Vein's own bars have over what scrolls under them.
+- **A bar of your own over a page**: `vein.scroll_edge` is the edge that Vein's own bars have over what scrolls under
+  them. Give it the key of the page as `under` and it comes in as the page goes under the bar;
+  [The edge](styling.md#the-edge) says how it looks and how to change it.
 - A field's `holds: .Decimal` (or `.Number`, `.Email`, `.Url`, `.Phone`) picks the keyboard on iPhone, Android
   and in a phone's browser. It doesn't limit what can be typed: check the text yourself. [Forms](#forms) has the rest.
 - A component of your own is a function that takes a `body` and draws it inside `vein`'s parts:
@@ -146,7 +150,8 @@ vein.screen(mut v, e, "today", vein.Bar { title: "Today", subtitle: "Friday" }) 
   as the page, reaching under the header, with the header's buttons on it and the large title under it. The header takes
   its own ground once the hero has scrolled under it. A pull stretches it (not with Reduce Motion), and it takes at most
   45 % of the window's height. The Gallery's **Lists** tab has one, "Hero".
-- `View.scroll_pull` is how far a page is pulled past its top, for a `View.follow` of your own.
+- `View.scroll_pull` is how far a page is pulled past its top, and `View.scroll_past` how far it has scrolled from its
+  top, or with `foot: true` how far it has still to go, both for a `View.follow` of your own.
 
 `tab_view` floats the tabs over the page. The chosen one opens to show its name; where all the names fit, all show. A
 finger can also slide along the bar. A `vein.leading` or `vein.trailing` said in its body stands beside the bar, such as the one
@@ -576,8 +581,18 @@ state, and do not count on one far down being drawn.
 
 `board.grid` is a page of cards in an order of the person's own: a home screen, a dashboard. Hold a card until it lifts
 and drag it; the others make room, and the page scrolls when the card is held near its top or bottom. While
-`arranging`, every card has a key that takes it away, and what is on it takes no touch and fades to half, so that the
-keys read first. The card in the hand is shown in full.
+`arranging`, every card stands free on the page with a key that takes it away, and what is on it takes no touch and
+stays as readable as before.
+
+How it moves, without `draw` running for any of it:
+
+- The page starts to stand free from where the finger or the Arrange button is, nearest cards first, with a light that
+  passes over them. At rest the light passes again every few seconds.
+- A card in the hand rises to the finger, deeper in shadow, and leans as it is pulled along. The others make room, the
+  nearest first, and the place it would land in shows as a well with a frame's corners.
+- Let go, it flies on as fast as the hand was. The phone knocks as it lands, and the cards beside it give a little.
+- A card that is taken away goes to `tray`, and one that is added comes from it.
+- With Reduce Motion everything is where it belongs at once.
 
 ```blood
 pub enum Msg { Cards(board.Event) }
@@ -606,16 +621,63 @@ pub fn moved(mut order: Vec<u64>, mut half: bool, x: board.Event) {
   `theme.size.card_min` points as fit, so more cards stand side by side.
 - A card is as tall as what is on it, and a row as tall as its tallest. A lone card at the end of a row stretches
   across, except while the page is arranged.
-- A card that `resizes` also has a key at its foot while the page is arranged. You get `.Resize`: give the card its
-  other size, `wide` or what is on it. It grows or shrinks on a spring while the others make room, and ticks once when
-  it gets there. While arranged, such a card is at least 76 points tall. Offer the same in its `context_menu`.
+- A card that `resizes` has a handle on its corner while the page is arranged. Pull it out to grow, in to shrink: past
+  a short way the others make room for the other size and the phone ticks, and letting go there asks for it. A tap does
+  the same, and so does a screen reader. You get `.Resize`, once: give the card its other size, `wide` or what is on
+  it. It ticks when it gets there. `grows` says which way the corner is pulled where `wide` does not tell, as for a half
+  card that only gets taller. While arranged, such a card is at least 76 points tall. Offer the same in its
+  `context_menu`.
+- `tray` is where cards that are taken away go, such as a row of those that are off: give it that box's `v.scope_id()`.
+  Without one a card fades where it stood.
 - With `bare`, your body draws the whole card, ground and padding, `at.w` wide and as tall as it likes: for photos and
-  coloured cards. Round it with `e.theme.shape.card`, which the shadow and the edge of a lifted card follow; the marks
-  and lines stand half the gap between cards outside it.
+  coloured cards. Round it with `e.theme.shape.card`, which the shadows and frames follow.
+- With the keyboard on a card, Option and an arrow move it.
+- The look is the theme's: `colors.card` and `tint`, `shape.card`, `shadows.float`, `size.card_mark` and `card_mark_w`
+  for the corners, and `parts.card_frame` and `parts.card_place` to draw a card's ground and its landing place with a
+  painter of your own.
 - Holding a card lifts it, also when the page is not `arranging`. On a card with a `context_menu` of its own the hold
   shows the menu, and a finger that goes on takes the card along ([lists](lists.md#a-menu-where-it-is-held)).
+- A card that was let go is caught again by a finger that moves on it while it still flies, with no hold.
 - `label` is what VoiceOver calls the card. It offers "Move up" and "Move down" on every card, and says which place
   that is.
+
+### Parts of your own
+
+Your body draws what is on a card. It can draw the rest of the grid too: name a `board.Part` in `Grid.own`, and the body
+is asked for that part as well, with `at.part` saying which. The grid keeps what every part does: where it is, how it
+moves, what a finger and a screen reader can do with it.
+
+| Part | What it is | Its box |
+| --- | --- | --- |
+| `.Card` | what is on the card, always yours | the card, inside its padding |
+| `.Under` | what the card lies on, with its shadows | the card |
+| `.Over` | what shines over it: the edge of a lifted card, the light that passes, the frame of a pulled corner | the card |
+| `.Place` | where the card in the hand would land | that place |
+| `.Remove` | the key that takes a card away | 44 points at its top right corner |
+| `.Resize` | the handle on its corner | 44 points at its bottom right corner |
+
+`at` also says how the card is: `lifted`, `settling` (let go and not there yet), `editing` (the page is arranged),
+`armed` (its handle is pulled far enough), `wide`, and its size `w` and `h`. What changes while a finger moves would
+cost a `draw` at each step, so it comes as numbers that `View.follow` shows: `lift` and `free` from 0 to 1, and
+`pull_x` and `pull_y` in points.
+
+`board.grid_look(mut v, e, at)` draws Vein's look of a part from the same `at`. It is what the grid itself calls, so
+keep it where you want Vein's and draw on top.
+
+```blood
+pub fn plain_home(mut v: ui.View<Msg>, e: vein.Env, order: Vec<u64>) {
+    let cards: Vec<board.Card> = [board.Card { id, label: card_name(id) } for id in order]
+    let own: Vec<board.Part> = [.Place, .Over]
+    board.grid(mut v, e, "plain", board.Grid { cards, arranging: true, own }, { x => .Cards(x) }) { mut v, at =>
+        match at.part {
+            .Card => vein.text(mut v, e, "name", card_name(at.id), .Headline, .Primary),
+            // Nothing shines over these cards, and a word says where the card would go.
+            .Place => vein.text(mut v, e, "here", "Here", .Caption, .Secondary),
+            _ => board.grid_look(mut v, e, at),
+        }
+    }
+}
+```
 
 ## Blocks for carrying things of your own
 
@@ -652,13 +714,17 @@ pub fn ask(mut v: ui.View<Msg>, e: vein.Env, s: Plan) {
 ```
 
 The app holds what is picked and which page is up. `send` of `choices` says which card was pressed: put it in `picked`,
-or with `many` take it out again if it is there. Picking never goes on by itself. A `Choice` can have a `symbol` before
-its words and can be `disabled`.
+or with `many` take it out again if it is there. `vein` never goes on from a pick by itself. A `Choice` can have a
+`symbol` before its words and can be `disabled`.
 
 `steps` says `.Next`, `.Back` or `.Skip`, and the app moves `at`, so it can pass over a question that does not apply or
 close the flow at either end. `of` counts the questions on this path. The button is off until `ready`, waits while
 `busy`, and says "Continue" unless `next` says otherwise. The body is given the number of the page it draws, which for
 a moment is the one on its way out: draw from that number, not from `s.at`.
+
+With `low` the answers stand at the foot of the page on a phone, by the thumb; a wider window keeps them under the question. Where a pick is all there is to do, say `button:
+false` and move `at` on the pick, a moment later so that its mark is seen. Do it for a pick of what is already chosen
+too: someone who came back has no button to press. The button's room stays, so the answers do not jump between pages.
 
 It fills what it is in. For a first run over a whole app, put it in a `cover` at the root, beside the tabs:
 
@@ -712,6 +778,7 @@ vein.section(mut v, e, "signin", "", "") { mut v =>
 There is no form to declare. A button that `sends` (`.Go`, `.Send` or `.Done`) takes the fields that come before it on
 its screen, sheet or dialog, back to the button that sends before it. Fields with no such button after them go to the
 last one before. `p.problems` in a test reports a button that no field leads to, since Return would never press it.
+A sheet whose bar's button sends says so with `vein.SheetBar { done: "Save", sends: true }`.
 
 - **Return** and the key in its place say "next" and go on to the next field. On the last field they say what the button
   `sends` and press it. A `text_editor` or a `growing_field` after the last field keeps Return for its new lines. While
@@ -724,7 +791,7 @@ last one before. `p.problems` in a test reports a button that no field leads to,
 - **Passwords** (`.Password`, `.NewPassword`, `.CardCode`) show as dots, with an eye to show them.
 - **A fault** is your own words from your own data: `wrong` is "" while the value can be sent. It is shown beside the
   field when the person leaves it after typing, or sends; it goes while they correct it. Sending with a fault sends
-  nothing: the first field at fault gets the keyboard and a screen reader says why. What a server refused belongs in the
+  nothing: the first field at fault gets the keyboard, is scrolled into view and a screen reader says why. What a server refused belongs in the
   section's text or a line of its own, never in `wrong`: nothing the person types could clear it, and they would be
   stuck.
 - **No tool reads them back**: what a password, a card's number or code, or a one-time code holds is dots in `vein do
@@ -1371,6 +1438,11 @@ chart.plot(mut v, e, "weight", chart.Plot {
 | `.Candles` | A candle for each step from `open`, `high`, `low` and `close`: hollow where it closed higher, solid where lower |
 | `.Rule` | A dashed line: a plan or an average. With `words`, a goal: far from a line's values it is a chip in the corner |
 
+A step with no value, such as a day with nothing recorded, is `std.f32.NAN`: it has no bar and no dot, a line goes
+from the value before it to the one after, a screen reader passes it by and the scale is made without it. A 0 is a
+value, and is read as one. A line with one value is a dot with no ground under it, and a chart of one step writes only
+the date at that step.
+
 `at` places the steps (days, so that a gap stays a gap), `names` says what each is called, `window` shows that much and
 lets the rest scroll back, `columns` with `today` is a week, and `axes: false` leaves only the marks. A finger reads one
 step: `chart.plot_with(…) { mut v, move at => … }` hands it to what stands over the chart, so that one number on the page
@@ -1539,6 +1611,12 @@ What a box leaves out is not painted, cannot be touched or tabbed to, and is not
   also when the line it draws takes room that pushes one more row out.
 - In a `wrap_row`, `gap` is between children and between lines, `align` places a child within its line, `justify` places
   the line, and a `.Fill` child takes what is left of its line.
+
+What `vein` opens over the page (a menu, a held menu, a popover, a tooltip, suggestions, an alert or a dialog, the
+palette, a toast, the keys of a selection) keeps itself in the window: clear of the status bar and the home indicator,
+above the keyboard, in half of a split screen, on a phone lying down and at any text size. One that would be higher
+scrolls, and words too long for their line in a menu, an alert or a phone's palette take another. There is nothing to
+do in your app.
 
 ## Motion and drags
 
@@ -1734,7 +1812,8 @@ if v.sprites("world", ui.Box.fill(), sheet, s.world, camera, light) is .Some(tap
 ```
 
 `light` tints everything that does not glow, for dusk and night. A tap says where in the world it was and what stands
-there. The camera's `at` opens it on a point of the world. A walker that has to go round something takes them as
+there. The camera's `at` opens it on a point of the world, and `bounds: .Diamond` keeps the middle of the screen on an
+isometric map's diamond of land. A walker that has to go round something takes them as
 `World.bends`. A screen reader hears nothing of it, so
 say what matters in words beside it. [sprites.md](design/sprites.md) has
 the parts and what they cost; the Gallery's map is `gallery/sprites.blood`.
@@ -1759,6 +1838,10 @@ there at once. `draw` does not run while the number moves, so never place or pai
 declaring what should be seen on its way out, and ask `v.draw_when_there(up)` to hear once that it has arrived, so
 that what is shut can be left out. A number you send back each time it arrives, to go to and fro for as long as it is
 there, asks with `v.draw_when_there(at, true)`, and then moves only while what follows it can be seen. Neighbours stay where they are: for a size that moves them, use `spring`.
+
+`v.trail("lag", hand, ui.motion.SETTLE)` is a number that goes after one a finger moves, and stays the farther behind
+the faster the finger is. Follow `hand` on one box and the trail on a box inside it with opposite turns, and a card
+leans as it is pulled along, still without `draw`. With Reduce Motion it is wherever `hand` is.
 
 A finger can take such a number with `v.drag`. It moves with the finger, gives like a rubber band past the first and
 last rest, and flies to a rest with the finger's speed. `draw` runs only to hear that it began, came nearer to another

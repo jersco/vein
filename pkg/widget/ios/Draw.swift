@@ -90,7 +90,39 @@ struct BloodTree {
 
 struct BloodNodes: View {
     let nodes: [BloodTree.Node], kind: String
-    var body: some View { ForEach(nodes.indices, id: \.self) { BloodNode(node: nodes[$0], kind: kind) } }
+    /// Those after this one are pushed to the far end of a row, and their clocks end there.
+    var pushedFrom: Int? = nil
+    var body: some View {
+        ForEach(nodes.indices, id: \.self) { i in
+            BloodNode(node: nodes[i], kind: kind).transformEnvironment(\.bloodEdge) { if let from = pushedFrom, i > from { $0 = .trailing } }
+        }
+    }
+}
+
+/// When a tree is drawn for, which is not now in a widget's later entries, and the edge its clocks keep to.
+extension EnvironmentValues {
+    @Entry var bloodDrawn: Date? = nil
+    @Entry var bloodEdge: HorizontalAlignment = .leading
+}
+
+/// A clock that counts to its moment and stops there, or from one that has passed. SwiftUI's timer text asks for all
+/// the width there is, so it lies over digits that take only their own.
+private struct BloodClock: View {
+    let moment: Date, font: Font
+    @Environment(\.bloodDrawn) private var drawn
+    @Environment(\.bloodEdge) private var edge
+
+    var body: some View {
+        let now = drawn ?? .now, ahead = moment > now, seconds = abs(moment.timeIntervalSince(now))
+        // The widest it gets. One that counts up grows: under an hour there is room up to 59:59.
+        let widest = seconds >= 3600 ? "0:00:00" : ahead && seconds < 600 ? "0:00" : "00:00"
+        line(Text(widest)).hidden().overlay {
+            line(ahead ? Text(timerInterval: now...moment, countsDown: true) : Text(moment, style: .timer))
+                .multilineTextAlignment(edge == .trailing ? .trailing : edge == .center ? .center : .leading)
+                .frame(maxWidth: .infinity, alignment: Alignment(horizontal: edge, vertical: .center))
+        }
+    }
+    private func line(_ text: Text) -> some View { text.font(font.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6) }
 }
 
 private struct BloodNode: View {
@@ -104,16 +136,19 @@ private struct BloodNode: View {
         switch node {
         case .column(let s, let inside):
             dress(s, Alignment(horizontal: across(s.align), vertical: .center)) { VStack(alignment: across(s.align), spacing: s.gap) { BloodNodes(nodes: inside, kind: kind) } }
+                .environment(\.bloodEdge, across(s.align))
         case .row(let s, let inside):
-            dress(s, .center) { HStack(alignment: [.top, .center, .bottom][s.align], spacing: s.gap) { BloodNodes(nodes: inside, kind: kind) } }
+            dress(s, .center) {
+                HStack(alignment: [.top, .center, .bottom][s.align], spacing: s.gap) {
+                    BloodNodes(nodes: inside, kind: kind, pushedFrom: inside.firstIndex { if case .spacer = $0 { true } else { false } })
+                }
+            }
         case .layers(let s, let inside):
             dress(s, .center) { ZStack(alignment: [.topLeading, .center, .bottomTrailing][s.align]) { BloodNodes(nodes: inside, kind: kind) } }
         case .text(let words, let f):
             Text(words).font(font(f)).foregroundStyle(of(f.ink)).lineLimit(f.lines > 0 ? f.lines : nil).minimumScaleFactor(0.6)
         case .clock(let moment, let f):
-            Text(moment, style: .timer).font(font(f).monospacedDigit()).foregroundStyle(of(f.ink)).lineLimit(1).minimumScaleFactor(0.6)
-                // A clock asks for all the width there is. This fits 59:59, and hours a little smaller.
-                .multilineTextAlignment(.trailing).frame(maxWidth: f.size * 3.1, alignment: .trailing)
+            BloodClock(moment: moment, font: font(f)).foregroundStyle(of(f.ink))
         case .symbol(let name, let size, let ink):
             Image(systemName: name).font(.system(size: size, weight: .semibold)).foregroundStyle(of(ink))
         case .image(let name, let radius):

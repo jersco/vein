@@ -329,10 +329,22 @@ pub fn palette<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, 
     if left is .Some(_) { v.answer(move shut) }
 }
 
-priv fn row_height(e: Env, l: Line) -> f32 {
+priv fn row_height(e: Env, l: Line, long: bool) -> f32 {
     if l.head { return e.pt(e.theme.size.menu_head) }
-    let row = e.pt(e.theme.size.palette_row)
+    let row = e.pt(e.theme.size.palette_row) + if long { e.pt(e.theme.text.body) * e.theme.text.scale * 1.3 } else { 0.0 }
     if l.detail == "" { row } else { row + e.pt(e.theme.text.footnote) }
+}
+
+/// Which names are too long for their row on a phone's page, and so take a second line. A wide window cuts them.
+priv fn long_names<Msg>(mut v: ui.View<Msg>, e: Env, lines: [Line], wide: bool) -> Vec<bool> {
+    let s = e.theme.size
+    let icons = false
+    for l in lines { if l.symbol != "" { icons = true } }
+    let room = v.width() - 2.0 * s.menu_air - 2.0 * s.menu_pad - if icons { e.pt(s.menu_icon) + s.menu_pad } else { 0.0 }
+    let font = e.font(.Body)
+    let out: Vec<bool> = []
+    for l in lines { out.push(!wide && !l.head && v.measure_text(l.words, font) > room) }
+    out
 }
 
 /// What is in the palette: the field, the line under it and the list. A wide window shows a panel near its top; a
@@ -341,8 +353,9 @@ priv fn opened<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, state
     let s = e.theme.size
     let wide = v.width() >= s.palette_w + 2.0 * e.theme.space.margin
     let count = says.presses.len()
+    let longs = long_names(mut v, e, lines, wide)
     let all: f32 = 0.0
-    for l in lines { all += row_height(e, l) }
+    for i in 0..lines.len() { all += row_height(e, lines[i], longs[i]) }
     let said = ""
     let n: u64 = 0
     for l in lines {
@@ -355,7 +368,12 @@ priv fn opened<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, state
     let none_h = if count == 0 { e.pt(s.palette_row) } else { 0.0 }
     if wide {
         dimmed(mut v, e, at.shown)
-        v.col("place", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: e.look.safe.top + s.palette_top, right: 0.0, bottom: e.look.safe.bottom + 8.0 } }) { mut v =>
+        // In a low window it stands higher, so that the field and some rows are in it.
+        let low = e.over_room(ui.Size { w: v.width(), h: v.height() })
+        let field = e.pt(e.theme.size.button_large) + e.theme.pulse.crest + 2.0 * s.menu_air
+        let some = 4.0 * e.pt(s.palette_row)
+        let top = std.num.min<f32>(e.look.safe.top + s.palette_top, std.num.max<f32>(low.y + low.h - field - some, low.y))
+        v.col("place", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0 } }) { mut v =>
             v.row("middle", ui.Box { justify: .Center }) { mut v =>
                 let pane = e.pane(.Panel, e.theme.shape.sheet)
                 let st = v.style(ui.Style { overlay: true, blocks_input: true, clip_children: true, pad: ui.Insets.all(s.menu_air), transition: .Snap, ..pane })
@@ -365,8 +383,10 @@ priv fn opened<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, state
                     painted_panel(mut v, e, 1.0, e.theme.shape.sheet)
                     field_line(mut v, e, state, says) { move t => send(t) }
                     under_line(mut v, e, state.busy)
-                    let room = std.num.min<f32>(s.palette_h, v.height() - e.look.safe.top - s.palette_top - 100.0)
-                    found_rows(mut v, e, state.typed, state.asked, lines, says, on, std.num.min<f32>(all + none_h, std.num.max<f32>(room, s.palette_row)), true)
+                    // Less than a row in a window lower still: what is there scrolls.
+                    let left = std.num.max<f32>(low.y + low.h - top - field, 0.0)
+                    let room = std.num.min<f32>(std.num.min<f32>(s.palette_h, left), std.num.max<f32>(v.height() - e.look.safe.top - s.palette_top - 100.0, some))
+                    found_rows(mut v, e, state.typed, state.asked, lines, longs, says, on, std.num.min<f32>(all + none_h, room), true)
                 }
             }
         }
@@ -375,19 +395,35 @@ priv fn opened<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, state
         v.col("page", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: e.look.safe.top, right: 0.0, bottom: e.look.safe.bottom }, style: st }) { mut v =>
             v.follow(at.shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
             v.describe_dialog()
+            // What stands over and under the list, as it turned out.
+            let page = v.scope_id()
+            // Not measured: the way out is not there while the window is low.
+            let over = e.reach(e.pt(e.theme.size.button))
+            let under = v.room_at(page.child("foot"), ui.Size { w: 0.0, h: 96.0 }).h
+            let room = v.height() - e.look.safe.top - e.look.safe.bottom - under
+            // In a window too low for a row under the way out, that stands beside the field.
+            let low = room - over < e.pt(s.palette_row)
             // Escape is the way out for a keyboard; a finger has this.
-            v.row("top", ui.Box { justify: .End, pad: ui.Insets.xy(e.theme.space.margin * 0.5, 0.0) }) { mut v =>
-                v.keeps_focus()
-                button(mut v, e, "close", e.say("Cancel"), says.close[0].clone(), ButtonSpec { style: .Plain })
+            if !low {
+                v.row("top", ui.Box { justify: .End, pad: ui.Insets.xy(e.theme.space.margin * 0.5, 0.0) }) { mut v =>
+                    v.keeps_focus()
+                    button(mut v, e, "close", e.say("Cancel"), says.close[0].clone(), ButtonSpec { style: .Plain })
+                }
             }
-            let room = v.height() - e.look.safe.top - e.look.safe.bottom - 140.0
-            let high = std.num.min<f32>(all + none_h, std.num.max<f32>(room, s.palette_row))
+            let high = std.num.min<f32>(all + none_h, std.num.max<f32>(room - if low { 0.0 } else { over }, 0.0))
             v.col("list", ui.Box { h: .Fill, justify: .End, pad: ui.Insets.xy(s.menu_air, 0.0) }) { mut v =>
-                found_rows(mut v, e, state.typed, state.asked, lines, says, on, high, false)
+                found_rows(mut v, e, state.typed, state.asked, lines, longs, says, on, high, false)
             }
             v.col("foot", ui.Box { pad: ui.Insets.xy(s.menu_air, 0.0) }) { mut v =>
                 under_line(mut v, e, state.busy)
-                field_line(mut v, e, state, says) { move t => send(t) }
+                // The field stays the same one, or the keyboard would go from it as the window gets low.
+                v.row("beside", ui.Box { align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: if low { e.theme.space.margin * 0.5 } else { 0.0 }, bottom: 0.0 } }) { mut v =>
+                    v.col("typing", ui.Box {}) { mut v => field_line(mut v, e, state, says) { move t => send(t) } }
+                    if low {
+                        v.keeps_focus()
+                        button(mut v, e, "close", e.say("Cancel"), says.close[0].clone(), ButtonSpec { style: .Plain })
+                    }
+                }
             }
         }
     }
@@ -438,7 +474,7 @@ priv fn under_line<Msg>(mut v: ui.View<Msg>, e: Env, busy: bool) {
     v.col("rule", ui.Box { h: .Fixed(h), justify: .Center }) { mut v => shape(mut v, "line", .Fill, .Fixed(e.theme.shape.line), e.of(e.theme.colors.line), .Sharp, 0.0) }
 }
 
-priv fn found_rows<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, typed: str, asked: u64, lines: [Line], says: Says<Msg>, on: u64, high: f32, wide: bool) {
+priv fn found_rows<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, typed: str, asked: u64, lines: [Line], longs: [bool], says: Says<Msg>, on: u64, high: f32, wide: bool) {
     let s = e.theme.size
     let width = if wide { s.palette_w } else { v.width() } - 2.0 * s.menu_air
     let letters: Vec<std.text.Char> = []
@@ -462,16 +498,16 @@ priv fn found_rows<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, t
         let n: u64 = 0
         for i in 0..lines.len() {
             if lines[i].head {
-                v.col_ix(i, ui.Box { h: .Fixed(row_height(e, lines[i])), justify: .End, pad: ui.Insets { left: s.menu_pad, top: 0.0, right: s.menu_pad, bottom: e.space(.Tight) } }) { mut v =>
+                v.col_ix(i, ui.Box { h: .Fixed(row_height(e, lines[i], false)), justify: .End, pad: ui.Insets { left: s.menu_pad, top: 0.0, right: s.menu_pad, bottom: e.space(.Tight) } }) { mut v =>
                     text(mut v, e, "head", lines[i].words, .Footnote, .Secondary)
                 }
                 continue
             }
-            v.stack_ix(i, ui.Box { h: .Fixed(row_height(e, lines[i])) }) { mut v =>
+            v.stack_ix(i, ui.Box { h: .Fixed(row_height(e, lines[i], longs[i])) }) { mut v =>
                 if wide && v.is_hovered(v.scope_id().child("hit")) { over = n.to_f32() }
                 // Moves the list only when the choice is out of sight.
                 if n == on { v.reveal(asked * 4096 + typed.len() * 256 + on, .Nearest) }
-                found_row(mut v, e, lines[i], letters, n == on, wide, icons, width, says.presses[n].clone())
+                found_row(mut v, e, lines[i], letters, n == on, wide, longs[i], icons, width, says.presses[n].clone())
             }
             n += 1
         }
@@ -483,7 +519,7 @@ priv fn found_rows<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, t
 }
 
 /// A found command. The chosen row has a plate and its keys as keys; the others show the signs alone.
-priv fn found_row<Msg>(mut v: ui.View<Msg>, e: Env, c: Line, letters: [std.text.Char], on: bool, wide: bool, icons: bool, width: f32, move msg: Msg) {
+priv fn found_row<Msg>(mut v: ui.View<Msg>, e: Env, c: Line, letters: [std.text.Char], on: bool, wide: bool, long: bool, icons: bool, width: f32, move msg: Msg) {
     let s = e.theme.size
     if on {
         let r = inside(e.theme.shape.sheet, s.menu_air)
@@ -500,7 +536,7 @@ priv fn found_row<Msg>(mut v: ui.View<Msg>, e: Env, c: Line, letters: [std.text.
         let tail = if keys == "" { if wide && on { 40.0 } else { 0.0 } } else if on { chord_signs(c.keys).len().to_f32() * 30.0 } else { v.measure_text(keys, small) }
         let room = width - 2.0 * s.menu_pad - (if icons { mark + s.menu_pad } else { 0.0 }) - (if tail > 0.0 { tail + s.menu_pad } else { 0.0 })
         v.col("words", ui.Box { w: .Fill, gap: e.space(.Lines) }) { mut v =>
-            marked(mut v, e, c.words, letters, dim, room)
+            marked(mut v, e, c.words, letters, dim, room, long)
             if c.detail != "" { text(mut v, e, "detail", c.detail, .Footnote, .Secondary) }
         }
         if wide && on && !dim {
@@ -514,9 +550,9 @@ priv fn found_row<Msg>(mut v: ui.View<Msg>, e: Env, c: Line, letters: [std.text.
     v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
 }
 
-/// A name on one line, cut where it does not fit, with the letters that were typed standing out: they stay in ink, and
-/// the rest steps back.
-priv fn marked<Msg>(mut v: ui.View<Msg>, e: Env, name: str, letters: [std.text.Char], dim: bool, room: f32) {
+/// A name on one line, or two where it is `long`, cut where it does not fit, with the letters that were typed standing
+/// out: they stay in ink, and the rest steps back.
+priv fn marked<Msg>(mut v: ui.View<Msg>, e: Env, name: str, letters: [std.text.Char], dim: bool, room: f32, long: bool) {
     let font = e.font(.Body)
     let shown: Vec<std.text.Char> = []
     for c in name.chars() { shown.push(c) }
@@ -525,16 +561,18 @@ priv fn marked<Msg>(mut v: ui.View<Msg>, e: Env, name: str, letters: [std.text.C
     let marks: Vec<(u64, u64)> = []
     let _ = fit(low, letters, mut marks)
     let cut = shown.len()
-    if v.measure_text(name, font) > room {
+    // Words break between words, so two lines hold less than twice one.
+    let most = if long { room * 1.8 } else { room }
+    if v.measure_text(name, font) > most {
         let words = ""
         for i in 0..shown.len() {
             words.push_char(shown[i])
-            if v.measure_text("$words…", font) > room { cut = i; break }
+            if v.measure_text("$words…", font) > most { cut = i; break }
         }
     }
     let plain = marks.len() == 0 || dim
     if plain && cut == shown.len() {
-        v.text_box("name", name, .Hug, .Hug, v.style(ui.Style { font, color: .Some(e.color(if dim { .Tertiary } else { .Primary })), pad: ui.Insets.zero() }))
+        v.text_box("name", name, if long { .Fill } else { .Hug }, .Hug, v.style(ui.Style { font, color: .Some(e.color(if dim { .Tertiary } else { .Primary })), pad: ui.Insets.zero() }))
         return
     }
     let runs: Vec<Run> = []
@@ -558,5 +596,5 @@ priv fn marked<Msg>(mut v: ui.View<Msg>, e: Env, name: str, letters: [std.text.C
         while m < marks.len() && at >= marks[m].0 + marks[m].1 { m += 1 }
     }
     if cut < shown.len() { runs.push(Run { words: "…", color: e.color(.Secondary) }) }
-    rich(mut v, e, "name", runs, e.theme.text.body, room + 8.0, 0.0)
+    rich(mut v, e, "name", runs, e.theme.text.body, if long { room } else { room + 8.0 }, 0.0)
 }

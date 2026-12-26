@@ -43,7 +43,7 @@ static void bench_event(double took, double waited, uint32_t kind, double chip, 
     NSUInteger _part, _step;
     BenchFinger *_finger;
     CGPoint _from, _by;
-    NSTimeInterval _began, _lasts, _still;
+    NSTimeInterval _began, _lasts, _still, _held;
     NSMutableArray<NSNumber *> *_cpu, *_gpu, *_shown;
     double _waited;
 }
@@ -85,6 +85,9 @@ static void bench_event(double took, double waited, uint32_t kind, double chip, 
     BloodSurface *s = _surface;
     if (!s) return;
     if (_finger) {
+        // A carry holds still before it moves.
+        if (gone < _held) return;
+        gone -= _held;
         double part = _lasts > 0 ? MIN(gone / _lasts, 1) : 1;
         _finger.at = CGPointMake(_from.x + _by.x * part, _from.y + _by.y * part);
         NSSet *touches = [NSSet setWithObject:_finger];
@@ -96,7 +99,7 @@ static void bench_event(double took, double waited, uint32_t kind, double chip, 
         [s touchesEnded:touches withEvent:nil];
         _finger = nil;
         _began = now;
-        _lasts = 0;
+        _lasts = _held = 0;
     }
     if (gone < _lasts) return;
     NSArray *part = _plan[_part];
@@ -111,13 +114,13 @@ static void bench_event(double took, double waited, uint32_t kind, double chip, 
 }
 
 // "leave N" draws without a part, see ui_bench_leave, "tell" lists what the next picture holds, "open LINK" as if a link had been tapped, "wait MS", "tap LABEL", "drag X Y DX DY MS" which lets go in motion, and
-// "pull LABEL DX DY MS", which stops first.
+// "pull LABEL DX DY MS", which stops first, and "carry LABEL DX DY MS", which also holds still for 0.6 s before it moves.
 - (void)take:(NSString *)step {
     NSScanner *scan = [NSScanner scannerWithString:step];
     NSString *verb = nil;
     [scan scanUpToString:@" " intoString:&verb];
     _began = CACurrentMediaTime();
-    _lasts = _still = 0;
+    _lasts = _still = _held = 0;
     if ([verb isEqualToString:@"wait"]) { double ms = 0; [scan scanDouble:&ms]; _lasts = ms / 1000; return; }
     if ([verb isEqualToString:@"open"]) {
         NSString *link = [[step substringFromIndex:scan.scanLocation] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
@@ -132,11 +135,12 @@ static void bench_event(double took, double waited, uint32_t kind, double chip, 
         _from = CGPointMake(v[0], v[1]);
     } else {
         NSString *label = [[step substringFromIndex:scan.scanLocation] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-        if ([verb isEqualToString:@"pull"]) {
+        if ([verb isEqualToString:@"pull"] || [verb isEqualToString:@"carry"]) {
             NSMutableArray<NSString *> *words = [[label componentsSeparatedByString:@" "] mutableCopy];
             for (int i = 4; i > 1; i--) { v[i] = words.lastObject.doubleValue; [words removeLastObject]; }
             label = [words componentsJoinedByString:@" "];
             _still = 0.1;
+            if ([verb isEqualToString:@"carry"]) _held = 0.6;
         } else v[4] = 30;
         UIAccessibilityElement *found = nil;
         for (UIAccessibilityElement *e in _surface.accessibilityElements) if ([e.accessibilityLabel isEqualToString:label]) found = e;

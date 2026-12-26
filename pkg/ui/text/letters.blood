@@ -63,7 +63,12 @@ pub fn letters_width(text: [u8], size_pt: f32, word: u16) -> f32 { letters_width
 
 /// `letters_width` of an app whose fonts include Inter, at the places `face_is_inter` reads from `inter`.
 @budget(max_heap_allocs: 0)
-pub fn letters_width_with(text: [u8], size_pt: f32, word: u16, inter: u32) -> f32 {
+pub fn letters_width_with(text: [u8], size_pt: f32, word: u16, inter: u32) -> f32 { letters_width_by(text, size_pt, word, inter, { _c => 0.0 - 1.0 }) }
+
+/// `letters_width_with` for a face the caller has widths of its own for, as a test phone has an app's fonts: `own` says
+/// how wide a character is in thousandths of the size, and less than 0 where it cannot.
+@budget(max_heap_allocs: 0)
+pub fn letters_width_by(text: [u8], size_pt: f32, word: u16, inter: u32, own: |u32| -> f32) -> f32 {
     let face = (word & 255u16).to_u8()
     // Italics come four places after their weights, and are as wide.
     let weight: Option<u8> = if face_is_inter(face, inter) { .Some(face % 4u8) } else { .None }
@@ -76,8 +81,14 @@ pub fn letters_width_with(text: [u8], size_pt: f32, word: u16, inter: u32) -> f3
         if n == 0u64 { break }
         // Digits of one width all take the room of a 0.
         let like = if even_digits(face) && c >= 48u32 && c <= 57u32 { 48u32 } else { c }
-        let wide = if weight is .Some(w) { inter_room(w, like) } else { letter_room(face, like) }
-        if wide > 0.0 { sum = sum + (wide + apart) * size_pt / 1000.0 + by }
+        // A width of the caller's own has its spacing in it.
+        let wide = own(like)
+        let after: f32 = 0.0
+        if wide < 0.0 {
+            wide = if weight is .Some(w) { inter_room(w, like) } else { letter_room(face, like) }
+            after = apart
+        }
+        if wide > 0.0 { sum = sum + (wide + after) * size_pt / 1000.0 + by }
         i = i + n
     }
     ui.nonneg_f32(sum)

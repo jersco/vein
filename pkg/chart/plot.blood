@@ -323,9 +323,9 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
         let aside_seen: Vec<f32> = []
         for m in c.marks {
             match m {
-                .Line { values, aside, .. } => { for i in 0..values.len() { if seen_at(xs, i, see_from, see_to) { if aside { aside_seen.push(values[i]) } else { seen.push(values[i]) } } } }
+                .Line { values, aside, .. } => { for i in 0..values.len() { if std.f32.is_finite(values[i]) && seen_at(xs, i, see_from, see_to) { if aside { aside_seen.push(values[i]) } else { seen.push(values[i]) } } } }
                 .Band { low, high, .. } => { for i in 0..low.len() { if seen_at(xs, i, see_from, see_to) { seen.push(low[i]) } }; for i in 0..high.len() { if seen_at(xs, i, see_from, see_to) { seen.push(high[i]) } } }
-                .Dots { values, .. } => { for i in 0..values.len() { if values[i] != 0.0 && seen_at(xs, i, see_from, see_to) { seen.push(values[i]) } } }
+                .Dots { values, .. } => { for i in 0..values.len() { if given(values[i]) != 0.0 && seen_at(xs, i, see_from, see_to) { seen.push(values[i]) } } }
                 _ => mark_reach(m, xs, see_from, see_to, mut seen)
             }
         }
@@ -491,15 +491,14 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
                                                 continue
                                             }
                                             let sigma = smooth ?? if in_view > 60.0 { in_view / 50.0 } else { 0.0 }
-                                            let smoothed = averaged(values, sigma)
+                                            let smoothed = averaged(bridged(xs, values), sigma)
                                             // One of the second scale is drawn where the first's numbers would put it.
                                             if aside { smoothed = [bottom + (x - other_bottom) / (other_top - other_bottom) * (top - bottom) for x in smoothed] }
                                             curves.push(glided(mut v, e, name, keys, up.parts(sampled(xs, smoothed, spaced, apart))))
                                             // Where its own dots stand: those asked for, and the last.
                                             let some: Vec<f32> = []
                                             for i in dots_at { if i < smoothed.len() { some.push(vein.glide(mut v, "${name}.at.${i}", up.part(smoothed[i]), up.part(smoothed[i]), e.theme.motion.reflow)) } }
-                                            let last_of = std.num.min<u64>(smoothed.len(), n)
-                                            if last_of > 0 { some.push(vein.glide(mut v, "${name}.end", up.part(smoothed[last_of - 1]), up.part(smoothed[last_of - 1]), e.theme.motion.reflow)) }
+                                            if ends_of(values) is .Some(ends) && ends.1 < smoothed.len() { some.push(vein.glide(mut v, "${name}.end", up.part(smoothed[ends.1]), up.part(smoothed[ends.1]), e.theme.motion.reflow)) }
                                             dotted.push(move some)
                                             spots.push(up.parts(smoothed))
                                         }
@@ -507,7 +506,7 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
                                             let heights: Vec<f32> = []
                                             for i in 0..(n + per - 1) / per {
                                                 let (sum, held) = (0.0f32, 0u64)
-                                                for k in i * per..std.num.min<u64>(i * per + per, values.len()) { if values[k] != 0.0 { sum += values[k]; held += 1 } }
+                                                for k in i * per..std.num.min<u64>(i * per + per, values.len()) { if given(values[k]) != 0.0 { sum += values[k]; held += 1 } }
                                                 heights.push(if held == 0 { 0.0 } else { sum / held.to_f32() })
                                             }
                                             let each: Vec<u64> = [i for i in 0..heights.len()]
@@ -521,8 +520,9 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
                                             // One for each step drawn, none where too many are in view.
                                             let some: Vec<f32> = []
                                             for i in 0..std.num.min<u64>(values.len(), n) {
-                                                if held > DOTS_MOST || xs[i] < from || xs[i] > to { some.push(up.part(values[i])) }
-                                                else { some.push(vein.glide(mut v, "${name}.${i}", up.part(values[i]), up.part(values[i]), e.theme.motion.reflow)) }
+                                                let part = up.part(given(values[i]))
+                                                if held > DOTS_MOST || xs[i] < from || xs[i] > to { some.push(part) }
+                                                else { some.push(vein.glide(mut v, "${name}.${i}", part, part, e.theme.motion.reflow)) }
                                             }
                                             curves.push([]); spots.push([]); dotted.push(move some)
                                         }
@@ -547,15 +547,18 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
                                     shaded += 1
                                     match m {
                                         .Band { ink, .. } => {
-                                            if curves[k].len() == 0 || spots[k].len() == 0 { continue }
+                                            // One step is no stretch to shade.
+                                            if n < 2 || curves[k].len() == 0 || spots[k].len() == 0 { continue }
                                             let tops: Vec<f32> = [up.of(y) for y in few(curves[k], skip)]
                                             let foots: Vec<f32> = [up.of(y) for y in few(spots[k], skip)]
                                             v.col_ix(k, ui.Box { w: .Fixed(wide), h: .Fixed(height) }) { mut v =>
                                                 v.canvas_static("shade", area) { mut g => shade(mut g, few(along, skip), tops, foots, e.fill_ink(ink), height, 0.13, 0.13) }
                                             }
                                         }
-                                        .Line { ink, fill, shape, .. } => {
-                                            if !fill || curves[k].len() == 0 || shape is .Steps { continue }
+                                        .Line { values, ink, fill, shape, .. } => {
+                                            // A line of one value is a dot, with no ground under it.
+                                            let lone = if ends_of(values) is .Some(had) { had.0 == had.1 } else { true }
+                                            if !fill || lone || curves[k].len() == 0 || shape is .Steps { continue }
                                             let tops: Vec<f32> = [up.of(y) for y in few(curves[k], skip)]
                                             let foots: Vec<f32> = [height - below for _ in 0..tops.len()]
                                             v.col_ix(k, ui.Box { w: .Fixed(wide), h: .Fixed(height) }) { mut v =>
@@ -589,24 +592,25 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
                                                 let smoothed = spots[k]
                                                 let color = if faint { ui.Color.mix_srgb(ground, e.fill_ink(ink), 0.45) } else if aside { ui.Color.mix_srgb(ground, e.fill_ink(ink), 0.55) } else { e.fill_ink(ink) }
                                                 // A line that stops before the last step ends there.
-                                                let stops = xs[std.num.min<u64>(values.len(), n) - 1]
+                                                let .Some(had) = ends_of(values) else { continue }
+                                                let ends = std.num.min<u64>(had.1, n - 1)
+                                                let stops = xs[ends]
                                                 let width: f32 = if faint { 2.0 } else if c.axes { 2.5 } else { 2.0 }
                                                 // Over bars it runs from the first step's middle, not from the edge.
-                                                let starts = if has_bars || slotted { xs[0] } else { from }
+                                                let starts = if had.0 > 0 || has_bars || slotted { xs[std.num.min<u64>(had.0, n - 1)] } else { from }
                                                 let last = ui.canvas.Pt.new(across(std.num.max<f32>(from, starts), laid, total), up.of(curves[k][0]))
                                                 for j in 1..curves[k].len() {
                                                     if spaced[j] > stops + 0.0001 { break }
                                                     if spaced[j] <= starts + 0.0001 && starts > from { continue }
                                                     let p = ui.canvas.Pt.new(along[j], up.of(curves[k][j]))
-                                                    if values.len() > 1 { g.line(last, p, ui.canvas.StrokeStyle { width, ink: color, caps: ui.CAP_ROUND }) }
+                                                    if had.0 < had.1 { g.line(last, p, ui.canvas.StrokeStyle { width, ink: color, caps: ui.CAP_ROUND }) }
                                                     last = p
                                                 }
                                                 let nth: u64 = 0
-                                                for i in dots_at { if i < values.len() { if i < n { g.circle(ui.canvas.Pt.new(across(xs[i], laid, total), up.of(dotted[k][nth])), 3.5, color) }; nth += 1 } }
-                                                let ends = std.num.min<u64>(values.len(), n) - 1
+                                                for i in dots_at { if i < values.len() { if i < n && std.f32.is_finite(values[i]) { g.circle(ui.canvas.Pt.new(across(xs[i], laid, total), up.of(dotted[k][nth])), 3.5, color) }; nth += 1 } }
                                                 if at is .Some(i) {
-                                                    if i <= ends { knob(mut g, ui.canvas.Pt.new(across(xs[i], laid, total), up.of(smoothed[i])), 4.5, color, ground, false) }
-                                                } else if end || values.len() == 1 {
+                                                    if i <= ends && std.f32.is_finite(values[i]) { knob(mut g, ui.canvas.Pt.new(across(xs[i], laid, total), up.of(smoothed[i])), 4.5, color, ground, false) }
+                                                } else if end || had.0 == had.1 {
                                                     knob(mut g, ui.canvas.Pt.new(across(xs[ends], laid, total), up.of(dotted[k][dotted[k].len() - 1])), if c.axes { 4.5 } else { 3.5 }, color, ground, c.axes)
                                                 }
                                             }
@@ -616,7 +620,7 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
                                                 for i in 0..values.len() { if seen_at(xs, i, see_from, see_to) { held += 1 } }
                                                 if held > DOTS_MOST { continue }
                                                 for i in 0..std.num.min<u64>(values.len(), n) {
-                                                    if xs[i] >= from && xs[i] <= to && values[i] != 0.0 { g.circle(ui.canvas.Pt.new(across(xs[i], laid, total), up.of(dotted[k][i])), 2.5, color) }
+                                                    if xs[i] >= from && xs[i] <= to && given(values[i]) != 0.0 { g.circle(ui.canvas.Pt.new(across(xs[i], laid, total), up.of(dotted[k][i])), 2.5, color) }
                                                 }
                                             }
                                             _ => {}
@@ -677,9 +681,12 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
                         let x = across(xs[i], right, total) + now_off
                         if x >= -2.0 && x <= plot + 2.0 {
                             let slot = std.num.max<f32>(inner / std.num.max<f32>((n / every).to_f32(), 1.0) / zoom, 2.0)
-                            v.col_ix(1000 + i, ui.Box { w: .Fixed(slot), h: .Fixed(height) }) { mut v =>
-                                v.shift(within(x, slot, plot) - now_off, 0.0)
-                                vein.aloud(mut v, "told", step_words(e, c, i))
+                            let said = step_words(e, c, i)
+                            if said != "" {
+                                v.col_ix(1000 + i, ui.Box { w: .Fixed(slot), h: .Fixed(height) }) { mut v =>
+                                    v.shift(within(x, slot, plot) - now_off, 0.0)
+                                    vein.aloud(mut v, "told", said)
+                                }
                             }
                         }
                         i += every
@@ -704,7 +711,9 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
             let marks: Vec<(f32, str)> = []
             if c.dates.len() > 0 {
                 for d in c.dates {
-                    let f = if c.at.len() == n && stretch > 0.0 { (d.0 - c.at[0]) / stretch } else if n > 1 { d.0 / (n - 1).to_f32() } else { 0.5 }
+                    // One step has no stretch: only what is written at that very step is on the chart.
+                    let only = if c.at.len() == n && n == 1 { c.at[0] } else { 0.0 }
+                    let f = if n == 1 { if d.0 == only { 0.5 } else { -1.0 } } else if c.at.len() == n && stretch > 0.0 { (d.0 - c.at[0]) / stretch } else { d.0 / (std.num.max<u64>(n, 2) - 1).to_f32() }
                     if f >= from - 0.001 && f <= to + 0.001 { marks.push((across(f, right, total), d.1.clone())) }
                 }
             } else {
@@ -752,6 +761,6 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
         named_marks(c.marks, mark_colors(e, ground, c.marks), ground, mut names, mut named)
         if names.len() > 0 { legend(mut v, e, names, named, plot) }
         // What the arrows come to is said, as a screen reader hears the step; where the steps have no names, by number.
-        if keyed && touched is .Some(i) { v.announce(step_words(e, c, i)) }
+        if keyed && touched is .Some(i) && step_words(e, c, i) != "" { v.announce(step_words(e, c, i)) }
     }
 }

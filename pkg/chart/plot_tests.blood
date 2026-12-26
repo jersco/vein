@@ -511,3 +511,61 @@ test "the names under a chart are whole at large text" {
     }
     assert p.check(whole == 3u64, "$whole of the three names were seen")
 }
+
+pub struct Holes { system: vein.System = vein.System {} }
+
+impl ui.App<Msg> for Holes {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        let none = std.f32.NAN
+        v.col("app", ui.Box { pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+            chart.plot(mut v, e, "bars", chart.Plot { words: "Steps", names: ["Mon", "Tue", "Wed"], marks: [.Bars { values: [3.0, none, 5.0] }] })
+            chart.plot(mut v, e, "line", chart.Plot { words: "Weight", names: ["Apr", "May", "Jun"], marks: [.Line { values: [none, 172.0, none], end: true }, .Dots { values: [171.0, none, 174.0] }] })
+            chart.plot(mut v, e, "steps", chart.Plot { words: "Price", names: ["Jul", "Aug", "Sep"], marks: [.Line { values: [7.0, none, 9.0], shape: .Steps }] })
+            chart.plot(mut v, e, "rows", chart.Plot { words: "Calls", lying: true, stacked: true, names: ["Ann", "Bob"], marks: [.Bars { values: [4.0, none] }, .Bars { values: [2.0, none] }] })
+        }
+    }
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { () }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a step with no value is not read, not written and no part of the scale" {
+    let p = testing.phone<Msg>()
+    let app = Holes { system: p.system }
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.sees("Mon: 3") && p.sees("Wed: 5") && !p.sees("Tue:") && !p.sees("Tue: 0")
+    assert p.sees("May: 172") && !p.sees("Apr:") && !p.sees("Jun:")
+    assert p.sees("Jul: 7") && !p.sees("Aug:") && p.sees("Sep: 9")
+    assert p.sees("Ann: 6") || p.sees("Ann: 4, 2")
+    assert p.sees("Bob") && !p.sees("Bob: 0")
+    // The weights' scale stands round 171 to 174, not down at a 0.
+    assert p.check(painted(p, "172").w > 0.0, "a step with no value pulled the scale down")
+    for t in ui.ios.letterings(p.w) { assert p.check(!t.words.contains("NaN") && !t.words.contains("nan"), "written: ${t.words}") }
+}
+
+priv struct Since { system: vein.System = vein.System {}, steps: u64 = 1u64 }
+
+impl ui.App<Msg> for Since {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("app", ui.Box { pad: ui.Insets.all(16.0) }) { mut v =>
+            let values: Vec<f32> = [81.0 + i.to_f32() for i in 0..s.steps]
+            let days: Vec<f32> = [i.to_f32() for i in 0..s.steps]
+            chart.plot(mut v, e, "since", chart.Plot { words: "Waist", height: 160.0, at: days, dates: [(0.0, "Dec 26"), (1.0, "Dec 27")], marks: [.Line { values, fill: true, end: true }] })
+        }
+    }
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { () }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "one step is a dot and its own date: no ground under it, and no other date over it" {
+    for steps in [1u64, 2] {
+        let p = testing.phone<Msg>()
+        let app = Since { system: p.system, steps }
+        p.show(mut app)
+        assert p.settle(mut app)
+        assert p.check(written(p, "Dec 26") && written(p, "Dec 27") == (steps > 1), "dates for $steps")
+        assert p.check((p.w.slab.shown.tris.len() > 0) == (steps > 1), "${p.w.slab.shown.tris.len()} triangles for $steps")
+    }
+}

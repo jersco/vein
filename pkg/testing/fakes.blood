@@ -49,7 +49,13 @@ fn Phone.take_calls<Msg>(mut p: Phone<Msg>, move calls: Vec<ui.NativeCall>) {
         if c.name == "native.refuse" {
             let said = native.call_values(c.args)
             let plugin = said.text()
-            p.fakes.push(testing.Fake { call: c.name.clone(), holding: "", answer: native.failure(plugin, "failed", said.text()) })
+            let words = said.text()
+            // What only a mistake in the app can send, such as a Live Activity too large to be shown.
+            if said.flag() && !p.forgiving {
+                p.note(words)
+                assert false
+            }
+            p.fakes.push(testing.Fake { call: c.name.clone(), holding: "", answer: native.failure(plugin, "failed", words) })
             p.calls[p.calls.len() - 1].due = .Some(p.w.now_ns)
             p.calls[p.calls.len() - 1].reply = .Some(p.fakes.len() - 1)
             continue
@@ -113,12 +119,12 @@ pub fn Phone.activity<Msg>(p: Phone<Msg>, name: str) -> str {
         if call == "widgets.finish_activity" { return "" }
         let drawing = said.data()
         let at = said.num()
-        let later = said.data()
-        let shown = if later.len() > 0 && p.time() >= at { later } else { drawing }
-        // The Lock Screen's tree comes first, with its length before it.
-        if shown.len() < 4 { return "" }
-        let size = std.bytes.load_u32_le(shown.view_of(), 0).to_u64()
-        return widget.read(shown[4..std.num.min<u64>(4 + size, shown.len())], p.time())
+        let trees = try { std.compress.deflate.inflate_raw(drawing.view_of(), 1_048_576)? } catch { _ => return "" }
+        // Eight trees, each with its length before it, the Lock Screen's first. The later drawing's eight follow.
+        let from = 0u64
+        for _ in 0u64..(if at > 0.0 && p.time() >= at { 8u64 } else { 0u64 }) { from += 4 + std.bytes.load_u32_le(trees.view_of(), from).to_u64() }
+        let size = std.bytes.load_u32_le(trees.view_of(), from).to_u64()
+        return widget.read(trees[from + 4..from + 4 + size], p.time())
     }
     ""
 }

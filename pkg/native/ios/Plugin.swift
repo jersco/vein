@@ -393,8 +393,10 @@ private let corePlugins: [String: Plugin.Type] = ["text": TextPlugin.self]
         let call = Call(self, id: id, plugin: parts[0], args: args)
         if name == "native.done" { return finish(call.args.int(), call.args.flag()) }
         if name == "native.refuse" {
-            let who = call.args.text()
-            return deliver(id: id, plugin: who, event: "failed", failure: Failure(.failed, call.args.text()))
+            let who = call.args.text(), words = call.args.text()
+            // A mistake in the app, said to whoever builds it.
+            if call.args.flag() { NSLog("Blood: %@", words) }
+            return deliver(id: id, plugin: who, event: "failed", failure: Failure(.failed, words))
         }
         if name == "native.stop" {
             let stopped = running.removeValue(forKey: UInt64(call.args.int()))

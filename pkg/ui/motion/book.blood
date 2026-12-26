@@ -37,9 +37,20 @@ struct KeptSlide {
     wake: bool = false
     /// Sent back each time it arrives, so it moves only while it can be seen: see `View.draw_when_there`.
     for_ever: bool = false
-    /// The scroll view whose pull past its top this is: see `View.scroll_pull`.
+    /// The scroll view this is read from, as `tie` says: see `View.scroll_pull` and `View.scroll_past`.
     tied: ui.Id = ui.Id.none()
+    tie: ui.engine.ScrollTie = .Pull
+    /// How close to the side a scroll view inside has to come, for `.Top` and `.Foot`.
+    near: f32 = 0.0
+    /// The number this one goes after, and the spring it does so on: see `View.trail`.
+    after: ui.Id = ui.Id.none()
+    lag: ui.motion.Spring = ui.motion.Spring { duration: 0.2, bounce: 0.0 }
 }
+
+/// What of a scroll view a number tied to one is: how far it is pulled past its top, how much of it lies past its top,
+/// or how much past its foot. In points.
+@derive(Copy, Eq)
+enum ScrollTie { Pull, Top, Foot }
 
 @budget(max_heap_allocs: 0)
 fn KeptSlide.read(s: ui.engine.KeptSlide, now_ns: u64) -> ui.Slide {
@@ -297,10 +308,23 @@ fn SpringBook.hold(mut b: ui.engine.SpringBook, id: ui.Id, x: f32, speed: f32) {
     }
 }
 
+/// Sends what trails the slide `id` to `x`, where a finger has just put it.
+fn SpringBook.trails(mut b: ui.engine.SpringBook, id: ui.Id, x: f32, now_ns: u64) {
+    for i in 0..b.slides.len() {
+        if b.slides[i].after == id { b.aim_slide(i, x, ui.motion.Token { enter: b.slides[i].lag, exit: b.slides[i].lag }, now_ns) }
+    }
+}
+
 /// Lets the slide `id` go on to `target` from where it is, as fast as it was.
 @budget(max_heap_allocs: 0)
 fn SpringBook.free(mut b: ui.engine.SpringBook, id: ui.Id, target: f32, token: ui.motion.Token, now_ns: u64) {
     for i in 0..b.slides.len() { if b.slides[i].id == id { b.aim_slide(i, target, token, now_ns); return } }
+}
+
+@budget(max_heap_allocs: 0)
+fn SpringBook.going(b: ui.engine.SpringBook, id: ui.Id) -> Option<f32> {
+    for s in b.slides { if s.id == id { return if s.held { .None } else { .Some(s.track.target()) } } }
+    .None
 }
 
 /// The button `key` was pressed: what turns over with it goes to its other end, at once.
@@ -369,13 +393,40 @@ fn SpringBook.live_held(b: ui.engine.SpringBook) -> bool {
     false
 }
 
-/// Puts into each number tied to a scroll view how far past its top that one is shown at `t_ns`.
+/// Puts into each number tied to a scroll view what it stands for at `t_ns`: see `ScrollTie`. Where nothing is there
+/// to scroll, nothing lies past either end.
 @budget(max_heap_allocs: 0)
-fn SpringBook.follow_scrolls(mut b: ui.engine.SpringBook, eph: ui.engine.Ephemera, t_ns: u64) {
+fn SpringBook.follow_scrolls(mut b: ui.engine.SpringBook, eph: ui.engine.Ephemera, t_ns: u64, decl: ui.engine.Decl, laid: ui.engine.Laid) {
     for s in mut b.slides {
         if s.tied == ui.Id.none() { continue }
-        s.track.snap(std.num.max<f32>(0.0 - eph.scroll_at(s.tied, t_ns).x, 0.0))
+        let now: f32 = if s.tie is .Pull { 0.0 - eph.scroll_at(s.tied, t_ns).x }
+            else if scroll_near(decl, laid, s.tied, s.tie, s.near) is .Some(i) {
+                let down = eph.scroll_at(decl.id[i], t_ns).x
+                if s.tie is .Top { down } else { ui.engine.laid_scroll_range(decl, laid, i, decl.id[i]).most - down }
+            } else { 0.0 }
+        s.track.snap(std.num.max<f32>(now, 0.0))
     }
+}
+
+/// The scroll view in the container `id`, or that is `id`, whose box comes within `near` points of its top, or of its
+/// foot: the last of them, which is the one that lies over the others.
+@budget(max_heap_allocs: 0)
+priv fn scroll_near(decl: ui.engine.Decl, laid: ui.engine.Laid, id: ui.Id, tie: ui.engine.ScrollTie, near: f32) -> Option<u64> {
+    let n = decl.len()
+    for at in 0..n {
+        if decl.id[at] != id { continue }
+        let outer = laid.target[at]
+        let found: Option<u64> = .None
+        let end = std.num.min<u64>(std.num.max<u64>(decl.end[at].to_u64(), at + 1), n)
+        for i in at..end {
+            if !(decl.kind[i] is ui.engine.Kind.Scroll) { continue }
+            let r = laid.target[i]
+            let gap = if tie is .Top { r.y - outer.y } else { (outer.y + outer.h) - (r.y + r.h) }
+            if gap <= near + 0.5 { found = .Some(i) }
+        }
+        return found
+    }
+    .None
 }
 
 /// Tells whether the frame now being shown moved a spring.

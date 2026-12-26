@@ -11,7 +11,7 @@ host=pkg/ui/android/host
 "$cxx" -std=c++20 -Wall -Wextra -Werror -I $host pkg/ui/android/replay/painter_test.cpp $host/painter.cpp $host/text.cpp $host/trust.cpp -o "$tmp/painter_test"
 "$tmp/painter_test"
 "$cxx" -std=c++20 -Wall -Wextra -Werror -pthread -I $host -I pkg/ui/android/replay/stubs pkg/ui/android/replay/choose_test.cpp $host/choose.cpp $host/trust.cpp -o "$tmp/choose_test"
-"$tmp/choose_test"
+TMPDIR="$tmp" "$tmp/choose_test"
 # choose_test.cpp's Vulkan is a stand-in: the real one must still tell its note what the stand-in does.
 for call in starting importing showed; do
     grep -q "note->$call(" $host/vulkan_draw.cpp || { echo "vulkan_draw.cpp no longer calls Note::$call, which choose_test.cpp's stand-in does"; exit 1; }

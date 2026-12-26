@@ -292,6 +292,16 @@ fn Project.reaching(p: Project, files: Vec<str>) -> Option<Vec<str>> needs { Mac
     listed_tests(run_blood(command(args, p.root, p.env(false))).out)
 }
 
+/// Whether a test in `file` can have one of `words` in its name, which has the file's name in front. Blood compiles every
+/// file it is given before it looks at the names, so the files without one are left out: for one test of an app with 55
+/// of them that is one file instead of all.
+pub fn may_have(file: str, code: str, words: Vec<str>) -> bool {
+    if words.len() == 0 { return true }
+    let names: Vec<str> = [file.replace("/", ".")]
+    for l in code.lines() { if l.starts_with("test \"") { names.push(l.replace("\\\"", "\"")) } }
+    words.any { w => names.any { n => n.contains(w) } }
+}
+
 /// The files of a package's tests that `how` asks for.
 fn Project.wanted_files(p: Project, folder: str, how: Wanted) -> Vec<str> needs { std.sys.Fs } fails { Stop } {
     // By file: a standalone app's folder has the framework in it, with tests of its own.
@@ -300,7 +310,11 @@ fn Project.wanted_files(p: Project, folder: str, how: Wanted) -> Vec<str> needs 
         // `_slow_tests.blood` is for what takes long or fails on a busy computer.
         if x.ends_with("_slow_tests.blood") && !how.slow { continue }
         let file = join(folder, x)
-        if how.on != "" && !read_text(p.path(file))?.contains(".replayable()") { continue }
+        if how.on != "" || how.only.len() > 0 {
+            let code = read_text(p.path(file))?
+            if how.on != "" && !code.contains(".replayable()") { continue }
+            if !may_have(file, code, how.only) { continue }
+        }
         files.push(file)
     }
     files
@@ -312,6 +326,7 @@ pub fn Project.run_suite(p: Project, folder: str, files: Vec<str>, how: Wanted) 
     let suite = Suite { name: if folder == "" { name_of(p.root) } else { named }, folder: folder.clone() }
     let began = std.sys.Clock.now()
     p.write_words()?
+    p.write_fonts()?
     // Code that does not check is not tested: `blood test` takes far longer than the check to say what is wrong, and the
     // longer the more tests reach it, without a word meanwhile. What the check works out, the tests find done.
     let looked: Vec<str> = [p.blood(), "check"]
@@ -383,7 +398,7 @@ fn Project.test_owing(p: Project, folders: Vec<str>, how: Wanted, mut owed: Vec<
     let all: Vec<TestFile> = []
     for f in folders {
         let files = p.wanted_files(f, how)?
-        if files.len() == 0 && how.on == "" { say(yellow("No tests in ${if f == "" { "the app's folder" } else { f }}.")) }
+        if files.len() == 0 && how.on == "" && how.only.len() == 0 { say(yellow("No tests in ${if f == "" { "the app's folder" } else { f }}.")) }
         for x in files { all.push(p.test_file(f, x)?) }
     }
     let mine = part_of(all, how.part, how.parts)

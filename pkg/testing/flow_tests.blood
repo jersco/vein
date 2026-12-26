@@ -3,7 +3,7 @@ namespace testing.flow_tests
 
 pub enum Msg { Step(vein.StepEvent), Milk(u64), Day(u64) }
 
-pub struct App { system: vein.System = vein.System {}, at: u64 = 0, milk: Vec<u64> = [], days: Vec<u64> = [], skipped: u64 = 0, done: bool = false, left: bool = false }
+pub struct App { system: vein.System = vein.System {}, at: u64 = 0, milk: Vec<u64> = [], days: Vec<u64> = [], skipped: u64 = 0, done: bool = false, left: bool = false, picks: bool = false }
 
 const TITLES: [str; 3] = ["Which milk?", "Which days?", "Anything else?"]
 
@@ -11,7 +11,7 @@ impl ui.App<Msg> for App {
     fn draw(s: Self, mut v: ui.View<Msg>) {
         let e = s.system.env(vein.Theme {})
         let ready = if s.at == 0 { s.milk.len() > 0 } else { true }
-        let flow = vein.Steps { at: s.at, of: 3, title: TITLES[s.at], hint: if s.at == 0 { "For the coffee" } else { "" }, skip: if s.at == 1 { "Skip" } else { "" }, ready }
+        let flow = vein.Steps { at: s.at, of: 3, title: TITLES[s.at], hint: if s.at == 0 { "For the coffee" } else { "" }, skip: if s.at == 1 { "Skip" } else { "" }, ready, low: s.picks, button: !(s.picks && s.at == 0) }
         vein.steps(mut v, e, "ask", flow, { x => .Step(x) }) { mut v, at =>
             if at == 0 {
                 let options: Vec<vein.Choice> = [vein.Choice { title: "Oat" }, vein.Choice { title: "Soy", detail: "More protein" }, vein.Choice { title: "Cow", disabled: true }]
@@ -26,7 +26,7 @@ impl ui.App<Msg> for App {
     }
     fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         match msg {
-            .Milk(i) => s.milk = [i]
+            .Milk(i) => { s.milk = [i]; if s.picks { s.at += 1 } }
             .Day(i) => if s.days.any({ d => d == i }) { s.days.retain { d => d != i } } else { s.days.push(i) }
             .Step(.Next) => if s.at == 2 { s.done = true } else { s.at += 1 }
             .Step(.Skip) => { s.skipped += 1; s.at += 1 }
@@ -124,4 +124,23 @@ test "several are picked and let go one by one" {
     assert p.settle(mut app)
     assert p.tap(mut app, "Monday") && p.tap(mut app, "Tuesday") && p.tap(mut app, "Monday")
     assert p.check(app.days.len() == 1 && app.days[0] == 1, "Tuesday alone")
+}
+
+test "answers stand by the thumb, and a pick goes on without a button, also of what is already chosen" {
+    let (p, app) = start()
+    let high = p.rect("Oat").y
+    app.picks = true
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.check(p.rect("Oat").y > high + 200.0, "at the foot, by the thumb") && p.check(p.rect("Which milk?").y < 200.0, "the question at the top")
+    let last = p.rect("Cow")
+    assert p.check(last.y + last.h <= p.rect("Back").y + 800.0 && last.y + last.h > 600.0, "the last answer ends at the foot, on the screen: ${last.y + last.h}")
+    assert p.gone("Continue")
+    assert p.tap(mut app, "Oat") && p.settle(mut app) && p.sees("Which days?") && p.sees("Continue")
+    assert p.tap(mut app, "Back") && p.settle(mut app) && p.chosen("Oat")
+    assert p.tap(mut app, "Oat") && p.settle(mut app) && p.check(p.sees("Which days?"), "a pick of the chosen one goes on")
+    let wide = testing.phone_of<Msg>(1000, 900)
+    let other = App { picks: true }
+    wide.show(mut other)
+    assert wide.settle(mut other) && wide.check(wide.rect("Oat").y < wide.rect("Which milk?").y + 160.0, "a wide window keeps the answers under the question")
 }

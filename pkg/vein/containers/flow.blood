@@ -23,6 +23,13 @@ pub struct Steps {
     /// The button waits, for an answer on its way to a server.
     pub busy: bool = false
     pub back: bool = true
+    /// On a phone the answers stand at the foot of the page, by the thumb, and the question stays at the top. What does
+    /// not fit between them scrolls with it. A wider window keeps them under the question.
+    pub low: bool = false
+    /// False where a pick is all there is to do, and the app goes on from it by itself. The button's room stays, so
+    /// that the answers stand at one height from page to page. The app goes on from a pick of what is already chosen
+    /// too, or whoever came back has no way on.
+    pub button: bool = true
 }
 
 /// Fills the screen it is given, such as a page without a bar or a `cover` drawn at the root, over the tabs. The app holds `at`, so it can pass questions
@@ -51,7 +58,8 @@ pub fn steps<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, move flow: S
                 let walk = walked(mut v, at)
                 kept_words(mut v, at, flow.section, flow.title, flow.hint)
                 hold_words(mut v)
-                let room = v.room(ui.Size { w: v.width(), h: v.height() }).w
+                let area = v.room(ui.Size { w: v.width(), h: v.height() })
+                let room = area.w
                 let turn = v.live("turn", walk.depth, e.theme.motion.push)
                 if flow.back {
                     let news: Option<ui.DragNews> = v.drag(turn, .Edge, 0.0 - room, [walk.depth - 1.0, walk.depth], e.theme.motion.push, 0.0, 0.2, true)
@@ -76,7 +84,7 @@ pub fn steps<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, move flow: S
                     v.col_ix(page, ui.Box { h: .Fill }) { mut v =>
                         if moving { v.follow(turn, page_stops(depth, room, e.look.calm)) }
                         if !current { v.decorative() }
-                        step_page(mut v, e, section, title, hint, if current { .Some((at, of)) } else { .None }, page) { mut v, asked => body(mut v, asked) }
+                        step_page(mut v, e, section, title, hint, if current { .Some((at, of)) } else { .None }, page, if flow.low && area.w <= HAND_W { area.h } else { 0.0 }) { mut v, asked => body(mut v, asked) }
                     }
                 }
             }
@@ -84,7 +92,8 @@ pub fn steps<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, move flow: S
             if live { v.key(.Enter, ui.Mods {}, next.clone()) }
             v.col("foot", ui.Box { pad: ui.Insets { left: e.theme.space.margin, top: e.space(.Near), right: e.theme.space.margin, bottom: e.space(.Near) + e.look.safe.bottom } }) { mut v =>
                 let words = if flow.next == "" { e.say("Continue") } else { flow.next.clone() }
-                button(mut v, e.loading(flow.busy), "next", words, next.clone(), ButtonSpec { style: .Prominent, size: .Large, disabled: !live, fill: true })
+                if flow.button { button(mut v, e.loading(flow.busy), "next", words, next.clone(), ButtonSpec { style: .Prominent, size: .Large, disabled: !live, fill: true }) }
+                else { v.spacer("room", .Fill, .Fixed(e.tall(e.theme.size.button_large))) }
             }
         }
     }
@@ -123,16 +132,18 @@ priv fn page_stops(depth: f32, room: f32, calm: bool) -> [ui.Stop; 3] {
 
 /// A page's question and answers. `here` is its number and the count when it is the one asked, not the one leaving.
 @inline
-priv fn step_page<Msg>(mut v: ui.View<Msg>, e: Env, section: str, title: str, hint: str, here: Option<(u64, u64)>, page: u64, body: |mut ui.View<Msg>, u64| -> ()) {
+priv fn step_page<Msg>(mut v: ui.View<Msg>, e: Env, section: str, title: str, hint: str, here: Option<(u64, u64)>, page: u64, tall: f32, body: |mut ui.View<Msg>, u64| -> ()) {
     v.scroll("page", ui.Box { h: .Fill, pad: ui.Insets.xy(e.theme.space.margin, e.space(.Part)) }) { mut v =>
-        v.col("all", ui.Box { gap: e.space(.Part) }) { mut v =>
+        // With a height to fill, the answers go down to its foot; more than fits scrolls as ever.
+        let least = std.num.max<f32>(tall - e.space(.Part) * 2.0, 0.0)
+        v.col("all", ui.Box { gap: e.space(.Part), min_h: least, justify: if tall > 0.0 { .SpaceBetween } else { .Start } }) { mut v =>
             v.col("question", ui.Box { gap: e.space(.Tight) }) { mut v =>
                 if section != "" { flow_words(mut v, e, "section", section, .Footnote, .Secondary) }
                 flow_words(mut v, e, "title", title, .Title, .Primary)
                 if here is .Some((at, of)) { v.announce(e.fill("Step {n} of {total}, {title}", [("n", "${at + 1}"), ("total", "$of"), ("title", title.clone())])) }
                 if hint != "" { flow_words(mut v, e, "hint", hint, .Subheadline, .Secondary) }
             }
-            body(mut v, page)
+            v.col("answers", ui.Box { gap: e.space(.Part) }) { mut v => body(mut v, page) }
         }
     }
 }

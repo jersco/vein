@@ -59,27 +59,48 @@ priv fn asking<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, 
     let _ = v.present(key, ui.Layer { open, kept: true, motion: e.theme.motion.alert }) { mut v, move at =>
         for i in 0..actions.len() { if actions[i].role is .Cancel { v.key(.Escape, ui.Mods {}, send(i)) } }
         dimmed(mut v, e, at.shown)
-        v.col("place", ui.Box { h: .Fill, justify: .Center, pad: ui.Insets { left: 0.0, top: e.look.safe.top, right: 0.0, bottom: e.look.safe.bottom } }) { mut v =>
-            v.row("middle", ui.Box { justify: .Center }) { mut v =>
-                let st = round_style(mut v, e, ui.Insets { left: e.theme.space.part, top: e.theme.space.part, right: e.theme.space.part, bottom: e.theme.space.group }, 1.0, e.theme.shape.sheet)
-                v.col("panel", ui.Box { w: .Fixed(e.theme.size.alert_w), gap: e.space(.Part), style: st }) { mut v =>
-                    settles(mut v, move at)
-                    v.describe_dialog()
-                    painted_panel(mut v, e, 1.0, e.theme.shape.sheet)
-                    v.col("words", ui.Box { gap: e.space(.Near) }) { mut v =>
-                        let heading = e.asking_font()
-                        v.text_box("title", title, .Fill, .Hug, v.style(ui.Style { font: heading, color: .Some(e.color(.Primary)) }))
-                        if message != "" { v.text_box("message", message, .Fill, .Hug, v.style(ui.Style { font: e.font(.Subheadline), color: .Some(e.color(.Secondary)) })) }
-                    }
-                    if line is .Some(_) {
-                        let value: str = line.clone() ?? ""
-                        field(mut v, e, "field", o, value) { move x => write(move x) }
-                        // The keyboard comes up with the question.
-                        v.takes_focus()
-                    }
-                    let sends: Vec<Msg> = []
-                    for i in 0..actions.len() { sends.push(send(i)) }
-                    answers(mut v, e, actions, sends)
+        let inside = e.asking_inside(ui.Size { w: at.window.w, h: at.window.h })
+        asking_panel(mut v, e, move at) { mut v =>
+            v.col("words", ui.Box { gap: e.space(.Near) }) { mut v =>
+                let heading = e.asking_font()
+                v.text_box("title", title, .Fill, .Hug, v.style(ui.Style { font: heading, color: .Some(e.color(.Primary)) }))
+                if message != "" { v.text_box("message", message, .Fill, .Hug, v.style(ui.Style { font: e.font(.Subheadline), color: .Some(e.color(.Secondary)) })) }
+            }
+            if line is .Some(_) {
+                let value: str = line.clone() ?? ""
+                field(mut v, e, "field", o, value) { move x => write(move x) }
+                // The keyboard comes up with the question.
+                v.takes_focus()
+            }
+            let sends: Vec<Msg> = []
+            for i in 0..actions.len() { sends.push(send(i)) }
+            answers(mut v, e, actions, sends, inside)
+        }
+    }
+}
+
+/// How wide a question's panel is in `screen`.
+fn Env.asking_w(e: Env, screen: ui.Size) -> f32 { std.num.min<f32>(e.theme.size.alert_w, e.middle_room(screen).w) }
+
+/// How wide what it holds is.
+fn Env.asking_inside(e: Env, screen: ui.Size) -> f32 { e.asking_w(screen) - 2.0 * e.theme.space.part }
+
+/// The panel of a question, in the middle of the window and never past its edges: one higher than the window has room
+/// for scrolls.
+@inline
+priv fn asking_panel<Msg>(mut v: ui.View<Msg>, e: Env, move at: ui.Stands, body: |mut ui.View<Msg>| -> ()) {
+    let room = e.middle_room(ui.Size { w: at.window.w, h: at.window.h })
+    let around = ui.Insets { left: room.x, top: room.y, right: at.window.w - room.x - room.w, bottom: at.window.h - room.y - room.h }
+    v.col("place", ui.Box { h: .Fill, justify: .Center, pad: around }) { mut v =>
+        v.row("middle", ui.Box { justify: .Center }) { mut v =>
+            let st = round_style(mut v, e, ui.Insets.zero(), 1.0, e.theme.shape.sheet)
+            v.col("panel", ui.Box { w: .Fixed(e.asking_w(ui.Size { w: at.window.w, h: at.window.h })), style: st }) { mut v =>
+                settles(mut v, move at)
+                v.describe_dialog()
+                painted_panel(mut v, e, 1.0, e.theme.shape.sheet)
+                v.scroll("all", ui.Box { max_h: room.h }) { mut v =>
+                    let air = ui.Insets { left: e.theme.space.part, top: e.theme.space.part, right: e.theme.space.part, bottom: e.theme.space.group }
+                    v.col("in", ui.Box { gap: e.space(.Part), pad: air }) { mut v => body(mut v) }
                 }
             }
         }
@@ -106,21 +127,23 @@ priv fn between(x: f32, low: f32, high: f32) -> f32 { std.num.max<f32>(low, std.
 /// control when there is room, or below with `under`.
 priv fn pointing(e: Env, from: ui.Rect, w: f32, h: f32, screen: ui.Size, under: bool) -> (f32, f32) {
     let mid = from.x + from.w * 0.5
-    let left = between(mid - w * 0.5, 12.0, screen.w - w - 12.0)
+    let left = kept_in(e.over_room(screen), mid - w * 0.5, 0.0, w, h).x
     // A row is much higher than the words in it.
     let row = from.h > 44.0
     let over = from.y - h - (if row { APART } else { OFF })
     let below = from.y + from.h + (if row { 1.0 } else { OFF })
     let has_over = over >= e.look.safe.top - 6.0
     let has_under = below + h < screen.h - e.look.safe.bottom - 8.0
-    if has_under && (under || !has_over) { (left, below) } else if has_over { (left, over) } else { (left, between(over, e.look.safe.top + 4.0, screen.h)) }
+    let y = if has_under && (under || !has_over) { below } else if has_over { over } else { std.num.max<f32>(over, e.look.safe.top + 4.0) }
+    (left, kept_in(e.over_room(screen), left, y, w, h).y)
 }
 
 /// Where a held row's menu goes: centered on the row, below it where there is room and above it where there is not.
 priv fn over_row(e: Env, from: ui.Rect, w: f32, h: f32, screen: ui.Size) -> (f32, f32) {
     let below = from.y + from.h + 16.0
     let fits = below + h < screen.h - e.look.safe.bottom - 8.0
-    (between(from.x + (from.w - w) * 0.5, 12.0, screen.w - w - 12.0), if fits { below } else { std.num.max<f32>(from.y - h - 16.0, e.look.safe.top + 4.0) })
+    let at = kept_in(e.over_room(screen), from.x + (from.w - w) * 0.5, if fits { below } else { from.y - h - 16.0 }, w, h)
+    (at.x, at.y)
 }
 
 /// Dims everything but `hole`, whose corners have `radius`: a very wide border around it.

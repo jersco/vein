@@ -13,6 +13,9 @@ import android.net.Uri
 import android.os.Build
 import blood.widget.Node
 import blood.widget.Tree
+import blood.widget.countedDown
+import java.util.zip.Inflater
+import java.util.zip.InflaterInputStream
 
 /**
  * A Live Activity on Android: a notification that stays. Android 16 lifts it to the top, with a chip in the status bar,
@@ -56,7 +59,17 @@ internal object Live {
 
     fun allowed(c: Context) = manager(c).areNotificationsEnabled()
 
-    /** The eight trees as `widgets.show_activity` packs them, each with its length before it. */
+    /**
+     * What `widgets.show_activity` sends, unpacked from raw DEFLATE: the drawing for now, and the later one or nothing.
+     * A drawing is the trees of eight places, each with its length before it.
+     */
+    fun unpacked(packed: ByteArray): Pair<ByteArray, ByteArray> {
+        // Without its zlib header the inflater may ask for one byte more than there is.
+        val all = InflaterInputStream((packed + 0).inputStream(), Inflater(true)).readBytes()
+        val first = places(all).sumOf { 4 + it.size }.coerceAtMost(all.size)
+        return all.copyOfRange(0, first) to all.copyOfRange(first, all.size)
+    }
+
     private fun places(drawing: ByteArray): List<ByteArray> {
         val all = ArrayList<ByteArray>(8)
         var at = 0
@@ -94,10 +107,13 @@ internal object Live {
         val drawn = icon?.let { Symbols(c).icon(it, 96) }
         if (drawn != null) made.setSmallIcon(drawn) else made.setSmallIcon(android.R.drawable.ic_popup_reminder)
         (card.tint ?: mark.tint)?.let { made.setColor(it) }
-        if (moment != null) {
+        val ahead = moment != null && moment * 1000 > System.currentTimeMillis()
+        // A notification's timer cannot stand still, so one that has counted down to its moment is taken away then.
+        if (moment != null && (!countedDown(c, moment) || ahead)) {
             made.setShowWhen(true).setWhen((moment * 1000).toLong()).setUsesChronometer(true)
-            if (moment * 1000 > System.currentTimeMillis()) made.setChronometerCountDown(true)
+            if (ahead) made.setChronometerCountDown(true)
         } else made.setShowWhen(false)
+        LiveLater.plan(c, name, if (ahead) moment!! else 0.0, if (ahead) drawing else ByteArray(0), "stop")
         val part = progress?.let { (it.coerceIn(0f, 1f) * 100).toInt() }
         // Only Android 16 has these. The build moves them out of the way of older ones.
         if (Build.VERSION.SDK_INT >= 36) {
@@ -112,6 +128,7 @@ internal object Live {
     /** As `finish_activity` says: gone now, gone after `seconds`, or left until the person swipes it away. */
     fun end(c: Context, name: String, seconds: Double) {
         LiveLater.plan(c, name, 0.0, ByteArray(0))
+        LiveLater.plan(c, name, 0.0, ByteArray(0), "stop")
         if (seconds == 0.0) return manager(c).cancel(tag(name), ID)
         val shown = manager(c).activeNotifications.firstOrNull { it.tag == tag(name) && it.id == ID } ?: return
         val made = Notification.Builder.recoverBuilder(c, shown.notification).setOngoing(false).setUsesChronometer(false).setShowWhen(false)
@@ -128,8 +145,9 @@ internal object Live {
 }
 
 /**
- * A Live Activity's later drawing, shown at its moment by an alarm, so with the app closed too. The alarm is not exact,
- * which needs no permission: Android may be some minutes late. A restart takes the notification and the alarm with it.
+ * A Live Activity drawn again at a moment by an alarm, so with the app closed too: with its later drawing, or with the
+ * same one to take away a clock that has reached its moment. The alarm is not exact, which needs no permission: Android
+ * may be some minutes late. A restart takes the notification and the alarm with it.
  */
 class LiveLater : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
@@ -138,9 +156,9 @@ class LiveLater : BroadcastReceiver() {
     }
 
     companion object {
-        /** Plans `drawing` for the moment `at`, in place of what was planned for `name`. Empty plans nothing. */
-        fun plan(c: Context, name: String, at: Double, drawing: ByteArray) {
-            val intent = Intent(c, LiveLater::class.java).setData(Uri.fromParts("live", name, null)).putExtra("blood.drawing", drawing)
+        /** Plans `drawing` for the moment `at`, in place of what was planned for `name` as `why`. Empty plans nothing. */
+        fun plan(c: Context, name: String, at: Double, drawing: ByteArray, why: String = "live") {
+            val intent = Intent(c, LiveLater::class.java).setData(Uri.fromParts(why, name, null)).putExtra("blood.drawing", drawing)
             val alarm = PendingIntent.getBroadcast(c, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val alarms = c.getSystemService(AlarmManager::class.java)
             if (drawing.isEmpty()) alarms.cancel(alarm) else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, (at * 1000).toLong(), alarm)

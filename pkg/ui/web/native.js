@@ -234,7 +234,11 @@ export class Native {
         // `vein do`'s answers, and the pictures it asks for: only a `vein dev` page has them.
         if (name === '@drive' || name === '@drive.picture') return this.host.drive?.(Number(id), name, args)
         if (name === 'native.done') return // a page goes on running: there is nothing to tell the browser
-        if (name === 'native.refuse') { const said = new Reader(args), who = said.text(); return this.deliver(id, who, 'failed', null, new Failure('failed', said.text())) }
+        if (name === 'native.refuse') {
+            const said = new Reader(args), who = said.text(), words = said.text()
+            if (said.flag()) console.warn(`Blood: ${words}`) // a mistake in the app, said to whoever builds it
+            return this.deliver(id, who, 'failed', null, new Failure('failed', words))
+        }
         const [plugin, kind] = name.split(/\.(.*)/s), call = new Call(this, id, plugin, args)
         if (name === 'native.stop') { const id = BigInt.asUintN(64, call.args.big()), stopped = this.running.get(id); this.running.delete(id); stopped?.onStop?.(); return }
         try {

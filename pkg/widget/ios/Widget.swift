@@ -63,6 +63,7 @@ struct BloodWidgetView: View {
         Group {
             if entry.tree.nodes.count == 1 { BloodNodes(nodes: entry.tree.nodes, kind: entry.kind) } else { VStack { BloodNodes(nodes: entry.tree.nodes, kind: entry.kind) } }
         }
+        .environment(\.bloodDrawn, entry.date)
         .containerBackground(for: .widget) { BloodBackground(inks: entry.tree.background) }
         .widgetURL(entry.tree.opens)
     }
@@ -150,12 +151,12 @@ struct BloodPress: AppIntent {
 
 struct BloodLiveActivity: Widget {
     private func tree(_ context: ActivityViewContext<BloodActivity>, _ name: String) -> BloodTree {
-        let parts = context.isStale ? context.state.later?.parts ?? context.state.parts : context.state.parts
-        return BloodTree(parts[name] ?? Data())
+        BloodTree(context.state.parts(later: context.isStale)[name] ?? Data())
     }
     private func part(_ context: ActivityViewContext<BloodActivity>, _ name: String) -> some View {
         let tree = tree(context, name)
-        return HStack { BloodNodes(nodes: tree.nodes, kind: context.attributes.name) }
+        // Clocks end at the island's far side there.
+        return HStack { BloodNodes(nodes: tree.nodes, kind: context.attributes.name) }.environment(\.bloodEdge, name.hasSuffix("trailing") ? .trailing : .leading)
     }
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: BloodActivity.self) { context in

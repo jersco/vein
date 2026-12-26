@@ -161,6 +161,7 @@ component, so set it in the theme as usual.
 | `shadows` | Under thumbs, plates, floating buttons and panels |
 | `rows` | How the rows of a `list` look ([lists.md](lists.md)) |
 | `parts` | Which painter of yours draws which part |
+| `edge` | What lies over a page where it goes under a bar: [The edge](#the-edge) |
 | `mouse` | The sizes of parts and of text where the pointer is a mouse |
 | `pulse` | The row of strokes that sliders, progress and waiting are drawn with: how close, how high, how far they rise |
 | `forms` | How a menu comes out, a bar or dots for progress, and whose sizes |
@@ -217,7 +218,9 @@ is (`night`), and colors that are already right for that: `tint`, `on_tint`, `in
 
 The parts: `button`, `icon_button`, `toggle_track`, `toggle_knob`, `slider_track`, `slider_fill`, `slider_thumb`,
 `segment`, `tab_highlight`, `groove`, `progress_track`, `progress_fill`, `grabber`, `sheet`, `panel` (alerts, menus,
-popovers), `toast`, `tab_bar`, `chip`, `badge`, `field`.
+popovers), `toast`, `tab_bar`, `chip`, `badge`, `field`, `edge`, `card_frame` (what a card lies on while cards are
+moved about) and `card_place` (where the card in the hand would land). For a part of your own that moves cards about,
+`vein.card_part(mut v, e, .CardPlace, look, 1.0)` has the theme's painter draw on the box that is open.
 
 A button style of your own is a painter too: `vein.ButtonSpec { style: .Own(SQUIGGLE) }`. It has the size and corners of a
 bordered button, with your painting behind the words.
@@ -226,6 +229,33 @@ Painters are called in apps on phones and the web, and in `vein test`. The deskt
 `step_with` do not call them, so there every part has its ordinary look.
 
 A theme holds no functions, only numbers: see [blood-bugs.md](design/blood-bugs.md) for why.
+
+## The edge
+
+Where a page goes under the header or the tab bar, it dissolves into the page's color over a long, eased fade. The fade
+is not there while nothing is under the bar: it comes in as the page scrolls, without `draw` running. A sheet's head and
+foot have it, and so do rows that scroll sideways inside a card or a column, where it follows the box's corners. A row
+on a page has none, since it runs to the screen's own edge.
+
+`theme.edge` is that look, for all of them at once:
+
+| Field | |
+|---|---|
+| `form` | `.Auto` (a fade; a hairline under a page's header that is a window's), `.Fade`, `.Line`, `.Both` or `.Nothing` |
+| `length` | How many points the fade takes from all of its color to none: 56. A row or a sheet's body takes half |
+| `strength` | How much of its color there is where it is strongest, from 0 to 1 |
+| `color` | An `Ink` to fill it with. `.None` is what lies under: the page, the sheet or the card |
+
+```blood
+vein.Theme { edge: vein.Edge { form: .Line } }                                  // hairlines and no fades
+vein.Theme {}.only(.TabBar, vein.Only { edge: .Some(vein.Edge { length: 96.0 }) })  // the tab bar alone
+vein.side_scroll(mut v, e.with { t => t.edge.form = .Nothing }, "tags", 44.0) { mut v => tags(mut v) }  // one row
+```
+
+`.NavBar` is the header, `.TabBar` the tab bar and `.Sheet` a sheet. To draw it yourself, give `theme.parts.edge` a
+painter ([above](#your-own-drawing-of-a-part)): `p.index` is the side it lies on (0 top, 1 bottom, 2 left, 3 right),
+`p.fill` the color at its strength, and `p.w` by `p.h` the box, which reaches from that side as far as the fade does.
+It comes in with the page as the others do.
 
 ## Text
 
@@ -393,14 +423,14 @@ for a ripple of your own. Without it `r.pressed` is 0 or 1 and a press never run
 | `wheel_picker` | `size.wheel_*`, `shape.wheel`, `text.title2`, `pulse` (the scale of a lone wheel of amounts) | `primary`, `wheel`, `tint`, `tertiary`, `tick` | `reflow`, `spin` | — |
 | `date_picker`, `week_strip` | `size.day`, `size.day_text`, `size.touch`, `shape.control`, `pulse` (marks, today’s ring), `text.title3`, `text.footnote`, `text.caption` | `primary`, `secondary`, `tertiary`, `tint`, `on_tint`, `tick`, `run`, `fill_pressed` | `mark`, `turn` | — |
 | `toast` | `size.toast_h` | `panel`, `tint` | `toast` | `parts.toast` |
-| `sheet` | `size.sheet_*`, `size.grabber_*`, `shape.panel`, `text.headline` | `sheet`, `grabber`, `dim` | `sheet` | `parts.sheet`, `parts.grabber` |
+| `sheet` | `size.sheet_*`, `size.grabber_*`, `shape.panel`, `text.headline`, `edge` | `sheet`, `grabber`, `dim` | `sheet` | `parts.sheet`, `parts.grabber`, `parts.edge` |
 | `alert`, `confirmation_dialog`, `popover` | `size.alert_w`, `shape.panel` | `panel`, `panel_fill`, `dim` | `alert`, `point`, `appear` | `parts.panel` |
 | `menu` and its like | `size.menu_*`, `shape.menu`, `shadows.panel` | `panel`, `panel_fill`, `line` | `droplet`, `follow` | `parts.panel` |
-| `navigation`, `screen` | `size.nav_bar`, `size.bar_symbol`, `shape.control` | `background`, `primary` | `settle` | `Bar`'s slots |
-| `tab_view` | `size.tab_*`, `shape.bar`, `shape.tab_fill`, `shape.tab_joined`, `shadows.float` | `tab_bar`, `tab_plate`, `tab_rest`, `tab_chosen`, `tab_mark` | `slide`, `press` | `parts.tab_bar`, `parts.tab_highlight` |
+| `navigation`, `screen` | `size.nav_bar`, `size.bar_symbol`, `shape.control`, `edge` | `background`, `primary` | `settle` | `Bar`'s slots, `parts.edge` |
+| `tab_view` | `size.tab_*`, `shape.bar`, `shape.tab_fill`, `shape.tab_joined`, `shadows.float`, `edge` | `tab_bar`, `tab_plate`, `tab_rest`, `tab_chosen`, `tab_mark` | `slide`, `press` | `parts.tab_bar`, `parts.tab_highlight`, `parts.edge` |
 | `row` and `cell` that open or lead on | — | `primary`, `tertiary` | `reflow` | a `cell` of your own |
 | `list`, `section`, `row` | `rows`, `space.row`, `shape.card` | `card`, `pressed`, `line` | `reflow` | your own rows |
-| `board.grid` | `size.card_*`, `space.group`, `shape.card`, `shape.badge`, `shadows.float` | `card`, `tertiary` (marks), `tint` (the card in the hand, its place), `plate` | `lift`, `tick` | — |
+| `board.grid` | `size.card_*`, `space.group`, `shape.card`, `shadows.float` | `card`, `fill` (the key), `tint` (the light, the card in the hand, its place) | `lift`, `settle`, `reflow`, `sheet` | `card_frame`, `card_place` |
 | charts | your size; a gauge `size.gauge` and `pulse` (its ticks) | each series' `Ink`, `line`, `tick`, `secondary`, `tertiary` | `grow`, `reflow` | — |
 
 What stays fixed: the padding and gaps inside sheets, alerts, menus and bars, which were measured from iOS 27, and the

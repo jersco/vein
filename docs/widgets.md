@@ -37,9 +37,16 @@ has two.
 `pkg/widget/widget.blood` lists everything a widget can draw: stacks, text, symbols, rings, bars, charts, pictures,
 running clocks, buttons and links.
 
-`v.clock(moment, …)` counts by itself, and so does a bar made with `v.bar_between(from, to, 6.0, .Tint)`: empty at
-`from`, full at `to`, for a timer, a delivery or a parking meter. On Android the bar does not move by itself: it is as
-full as it should be each time the widget or the notification is drawn, so `v.refresh_after` moves it in a widget.
+`v.clock(moment, …)` counts by itself: down to a moment that is ahead when it is drawn, where it stops at 0:00, and up
+from one that has passed. An iPhone widget that draws again after the moment counts up from it, so draw something else
+then. Android has no timer that stops. A widget is drawn again at the moment, and a notification loses its clock then,
+by an alarm that Android may run late by up to three quarters of the time that was left when it was set (on an emulator
+a clock set 40 seconds ahead was taken away 31 seconds late), and later on a sleeping phone. Until then the clock goes
+on below zero.
+
+So does a bar made with `v.bar_between(from, to, 6.0, .Tint)` move by itself: empty at `from`, full at `to`, for a
+timer, a delivery or a parking meter. On Android the bar does not move by itself: it is as full as it should be each
+time the widget or the notification is drawn, so `v.refresh_after` moves it in a widget.
 
 ## Data
 
@@ -143,9 +150,15 @@ activity.later = .Some(over)
 The iPhone takes the moment as the activity's stale date and draws `later` once it is stale. Android changes the
 notification with an alarm that needs no permission and may be some minutes late; a notification the person swiped away
 stays away. Every place of `later` is drawn anew, so a place you leave out is empty from then on. Showing the activity
-again replaces both drawings. Neither has been seen on an iPhone or an Android phone yet.
+again replaces both drawings. It has been seen on an iPhone Simulator and an Android 15 emulator, on no phone yet.
 
-iOS takes 4 KB for an activity, both drawings together. A larger one is refused, and `widgets.Event.Failed` says its size.
+iOS draws `later` no sooner than two minutes after the last change to the activity. Until then it shows what was sent,
+in which only `clock` and `bar_between` move: for a wait of under two minutes, put a clock that counts down to its end.
+The app cannot hurry this, with a notification or anything else: it is not running then.
+
+iOS takes 4096 bytes for an activity, both drawings together, which travel compressed: what a drawing says twice costs
+little. One that is still too large is not shown. `widgets.Event.Failed` says its size, `vein dev` says it too, and a
+test that shows it fails, unless its phone is `forgiving`.
 
 In a test, `p.activity("run")` is what the Lock Screen reads at that moment: words, clocks and how full the bars are.
 `p.away(mut app, 3600.0)` passes the time with the app closed.
@@ -155,7 +168,7 @@ A server can change one while the app is closed. Set `pushed: true`, add the `pu
 `<bundle>.push-type.liveactivity`, with `apns-push-type: liveactivity`:
 
 ```json
-{ "aps": { "timestamp": 1798000000, "event": "update", "content-state": { "parts": { "lock": "…" } } } }
+{ "aps": { "timestamp": 1798000000, "event": "update", "content-state": { "z": "…" } } }
 ```
 
 What goes in `content-state` is `widgets.content_state(activity)` for the same trees you would show, so a Blood server can
@@ -173,7 +186,7 @@ chip in the status bar. Android draws those itself, so it does not show your vie
 |---|---|
 | Title, then the line under it | The first words of `lock`, then its other words |
 | Progress | The first `bar`, `bar_between` or `ring` of `lock`, as full as it was when drawn |
-| A running clock | The first `clock` of `lock` |
+| A running clock | The first `clock` of `lock`. One that counts down is taken away at its moment |
 | Small icon | The symbol in `compact_leading` or `minimal` |
 | Words in the chip | The first words of `compact_trailing`. Without them a clock shows there |
 | What a tap opens | `v.opens` in `lock` |
@@ -190,5 +203,19 @@ opened the app, and ending it removed it. It has not run on a phone, or on Andro
 
 ## On a real iPhone
 
-The app and its widgets share data through an App Group, which your Apple team has to allow. Without it the build
-still works, and `vein dev` says what it left out. `vein dev phone --register` registers it.
+The app, its widgets and its share screen pass data through an App Group: `group.` and the app's `bundle`. Apple has to
+have registered that group for your team and given it to each of them. Until then the app builds and runs with everything
+else it asks for, but widgets do not see its data and what is shared does not reach it. `vein` says so, with the group's
+name.
+
+Apple documents no way to register an App Group from the command line, so this part is yours, once, as the Account Holder
+or an Admin of the team:
+
+1. `vein dev phone --register`, so that your team knows the app and its extensions.
+2. Open the `.xcodeproj` in your project's folder. For the app's target, and the ones that end in `Widgets` and `Share`:
+   under Signing & Capabilities choose your team, and tick the group under App Groups (+ adds it).
+3. `vein dev phone --register` again, which fetches the new profiles.
+
+In place of step 2, on developer.apple.com, under Certificates, Identifiers & Profiles > Identifiers: + > App Groups
+registers the group. Then, on each of the app's identifiers (your `bundle`, and the same with `.widgets` and `.share`):
+App Groups > Configure, tick the group and save.

@@ -55,14 +55,62 @@ pub fn View.live<Msg>(mut v: ui.View<Msg>, name: str, target: f32, token: ui.mot
     v.springs.slides[i].read(v.now_ns)
 }
 
+/// A live number that goes after `of` on the spring `token`. While a finger moves `of` it stays behind, the farther the
+/// faster the finger is, and it catches up once the finger stops, all without `draw`. So `of` less this is how fast
+/// `of` moves: follow `of` on one box and this on a box inside it, with opposite turns, and a carried card leans as it
+/// is pulled along. With Reduce Motion it is wherever `of` is.
+///
+/// ```blood
+/// let lag = v.trail("lag", hand, ui.motion.SETTLE)
+/// v.col("outer", ui.Box {}) { mut v =>
+///     v.follow(hand, [ui.Stop { at: 0.0 }, ui.Stop { at: 100.0, turn: 4.0 }])
+///     v.col("inner", ui.Box {}) { mut v =>
+///         v.follow(lag, [ui.Stop { at: 0.0 }, ui.Stop { at: 100.0, turn: -4.0 }])
+///         body(mut v)
+///     }
+/// }
+/// ```
+pub fn View.trail<Msg>(mut v: ui.View<Msg>, name: str, of: ui.Slide, token: ui.motion.Token) -> ui.Slide {
+    hold_memo(mut v)
+    let now = v.slide_now(of)
+    let i = v.springs.slide(v.scope_id().child(name), now.x)
+    v.springs.slides[i].live = true
+    v.springs.slides[i].for_ever = false
+    v.springs.slides[i].after = of.id
+    v.springs.slides[i].lag = token.enter
+    v.springs.aim_slide(i, now.to, token, v.now_ns)
+    v.springs.slides[i].read(v.now_ns)
+}
+
 /// How far the scroll view `key` in the innermost open container is pulled past its top, in points, for `View.follow`:
 /// 0 at rest and scrolled down. `draw` does not run as it changes. For what stretches or shows while a page is pulled.
 /// Ask before opening the scroll view. On Android a pulled page stretches as a whole and this stays 0.
 pub fn View.scroll_pull<Msg>(mut v: ui.View<Msg>, key: str) -> ui.Slide {
-    hold_memo(mut v)
-    let i = v.springs.slide(v.scope_id().child("pull of $key"), 0.0)
-    v.springs.slides[i].tied = v.scope_id().child(key)
+    let i = tied_to(mut v, key, "pull of $key", .Pull)
     v.springs.slides[i].read(v.now_ns)
+}
+
+/// How many points of what scrolls in `key`, a scroll view or a box with one in the innermost open container, lie past
+/// its top, or with `foot` past its foot: 0 where nothing is beyond that side. A scroll view counts when it comes within
+/// `near` points of the side; of several, the last one declared. For `View.follow`: what lies over the edge of a page
+/// comes in as the page goes under it, and `draw` does not run as it moves. A strip moved sideways keeps its own number.
+///
+/// ```blood
+/// let under = v.scroll_past("page")
+/// v.col("edge", ui.Box { h: .Fixed(80.0) }) { mut v => v.follow(under, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 16.0 }]) }
+/// ```
+pub fn View.scroll_past<Msg>(mut v: ui.View<Msg>, key: str, foot: bool = false, near: f32 = 0.0) -> ui.Slide {
+    let i = tied_to(mut v, key, if foot { "past the foot of $key" } else { "past the top of $key" }, if foot { .Foot } else { .Top })
+    v.springs.slides[i].near = near
+    v.springs.slides[i].read(v.now_ns)
+}
+
+priv fn tied_to<Msg>(mut v: ui.View<Msg>, key: str, name: str, tie: ui.engine.ScrollTie) -> u64 {
+    hold_memo(mut v)
+    let i = v.springs.slide(v.scope_id().child(name), 0.0)
+    v.springs.slides[i].tied = v.scope_id().child(key)
+    v.springs.slides[i].tie = tie
+    i
 }
 
 /// Runs `draw` once more when `of` has arrived, for what is declared only for its way out: a panel that has slid shut
@@ -149,11 +197,11 @@ priv fn follow_node<Msg>(mut v: ui.View<Msg>, node: u32, of: ui.Slide, stops: [u
 @budget(max_heap_allocs: 0)
 fn place_numbers<Msg>(mut w: ui.Scene<Msg>, drafted: bool) {
     if drafted {
-        w.draft.springs.follow_scrolls(w.eph, w.now_ns)
+        w.draft.springs.follow_scrolls(w.eph, w.now_ns, w.slab.v.decl, w.slab.laid)
         ui.engine.place_follows(mut w.slab.v.decl, w.draft.springs, w.now_ns)
         ui.engine.place_worlds(mut w.slab.v.decl, w.draft.springs, w.now_ns)
     } else {
-        w.slab.v.springs.follow_scrolls(w.eph, w.now_ns)
+        w.slab.v.springs.follow_scrolls(w.eph, w.now_ns, w.slab.v.decl, w.slab.laid)
         ui.engine.place_follows(mut w.slab.v.decl, w.slab.v.springs, w.now_ns)
         ui.engine.place_worlds(mut w.slab.v.decl, w.slab.v.springs, w.now_ns)
     }

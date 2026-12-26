@@ -136,3 +136,48 @@ pub fn faults<Msg>(w: ui.Scene<Msg>, wide: f32) -> Vec<Fault> {
     }
     out
 }
+
+/// Words, signs and controls that stand over the page, in a layer (`View.present`), and do not lie wholly in `room`,
+/// the part of the window that can be seen and touched: nobody can read or reach those. What is in a box that scrolls
+/// is judged by that box, and what a box cuts off without scrolling is found too. A catcher as large as the window is
+/// left out, which takes the taps beside a panel.
+pub fn outside<Msg>(w: ui.Scene<Msg>, room: ui.Rect) -> Vec<Fault> {
+    let out: Vec<Fault> = []
+    let decl = w.slab.v.decl
+    let shown = w.slab.shown
+    let n = std.num.min<u64>(decl.len(), shown.presented.len())
+    if n == 0 { return out }
+    // The first root is the page.
+    let from = decl.end[0].to_u64()
+    for i in from..n {
+        if decl.text_len[i] == 0u32 || !(decl.kind[i] is ui.engine.Kind.Text | ui.engine.Kind.Button | ui.engine.Kind.Icon) { continue }
+        let at = shown.presented[i]
+        if shown.alpha[i] < 0.05 || at.w < 2.0 || at.h < 2.0 { continue }
+        let button = decl.kind[i] is ui.engine.Kind.Button
+        if button && at.w >= room.w - 1.0 && at.h >= room.h * 0.5 { continue }
+        if 13.0 * decl.font[i].effective_scale() < 1.0 { continue }
+        let said = words_of(decl, i)
+        if said.trim() == "" { continue }
+        let (box, scrolls) = loop (p: u32 = decl.parent[i]) {
+            if p == ui.NO_NODE { break (at, false) }
+            let k = p.to_u64()
+            if decl.kind[k] is ui.engine.Kind.Scroll | ui.engine.Kind.List { at: _ } {
+                // One may go on under the clock and the home bar, as a sheet's body does, as far as its padding there
+                // lets the first and the last of it be scrolled clear.
+                let r = shown.presented[k]
+                let pad = decl.pad_of(k)
+                let page = shown.presented[0]
+                let top = std.num.min<f32>(std.num.max<f32>(room.y - std.num.max<f32>(r.y, page.y), 0.0), pad.top)
+                let foot = std.num.min<f32>(std.num.max<f32>(std.num.min<f32>(r.y + r.h, page.y + page.h) - room.y - room.h, 0.0), pad.bottom)
+                break (ui.Rect { x: r.x, y: r.y + top, w: r.w, h: r.h - top - foot }, true)
+            }
+            continue(decl.parent[k])
+        }
+        let (by, way) = past(box, room)
+        if by > 0.0 { out.push(Fault { kind: "off the window", words: said.clone(), why: "it goes ${by.to_i32()} points $way of what can be seen" }); continue }
+        if scrolls { continue }
+        let seen = ui.engine.clip_to(shown.clip[i], at)
+        if at.w - seen.w > 1.5 || at.h - seen.h > 1.5 { out.push(Fault { kind: "off the window", words: said.clone(), why: "it is cut by the panel it is in, which does not scroll" }) }
+    }
+    out
+}

@@ -20,7 +20,7 @@ test "the app asks the phone by name, and a Live Activity travels as its packed 
     assert c.calls[2].name == "widgets.share_picture" && c.calls[3].name == "widgets.show" && c.calls[4].name == "widgets.finish_activity"
 }
 
-enum Msg { Park, Leave, Huge, Told(str) }
+enum Msg { Park, Leave, Long, Huge, Told(str) }
 
 struct App {
     start: f64 = 0.0
@@ -32,7 +32,7 @@ impl ui.App<Msg> for App {
     fn draw(s: Self, mut v: ui.View<Msg>) {
         let e = s.system.env(vein.Theme {})
         v.col("all", ui.Box {}) { mut v =>
-            for (words, msg) in [("Park", Msg.Park), ("Leave", .Leave), ("Huge", .Huge)] { vein.button(mut v, e, words, words, msg.clone()) }
+            for (words, msg) in [("Park", Msg.Park), ("Leave", .Leave), ("Long", .Long), ("Huge", .Huge)] { vein.button(mut v, e, words, words, msg.clone()) }
         }
     }
     fn on(mut s: Self, msg: Msg, mut c: ui.Cmds<Msg>) {
@@ -48,9 +48,19 @@ impl ui.App<Msg> for App {
                 let _ = widgets.show_activity(mut c, "car", a)
             }
             .Leave => widgets.finish_activity(mut c, "car", 0.0)
-            .Huge => {
+            .Long => {
                 let a = widgets.Activity {}
                 for _ in 0..200 { a.lock.text("A line of a drawing", widget.Font {}) }
+                let _ = widgets.show_activity(mut c, "car", a)
+            }
+            .Huge => {
+                // Numbers that do not repeat, which packing can do little with.
+                let a = widgets.Activity {}
+                let x: u64 = 1
+                for _ in 0..600 {
+                    x = x.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+                    a.lock.text("$x", widget.Font {})
+                }
                 let _ = widgets.show_activity(mut c, "car", a)
             }
             .Told(words) => s.told = words.clone()
@@ -77,8 +87,18 @@ test "an activity changes to its later drawing at the moment, with the app close
     assert p.tap(mut app, "Leave") && p.activity("car") == ""
 }
 
-test "an activity too large for iOS is refused with its size, not dropped" {
+test "a drawing that says much again and again fits, packed" {
     let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.tap(mut app, "Long")
+    assert p.equals(p.asked("widgets.show"), 1u64, "sent to the phone") && p.activity("car").starts_with("A line of a drawing")
+}
+
+// Without `forgiving` the testing phone fails the test on it, so that no app finds out on a phone.
+test "an activity too large for iOS even packed is refused with its size, not dropped" {
+    let p = testing.phone<Msg>()
+    p.forgiving = true
     let app = App { system: p.system }
     p.show(mut app)
     assert p.tap(mut app, "Huge")
@@ -86,13 +106,13 @@ test "an activity too large for iOS is refused with its size, not dropped" {
     assert p.equals(p.asked("widgets.show"), 0u64, "sent to the phone") && app.told.contains("iOS takes 4096") && app.told.contains("The Live Activity car is ")
 }
 
-test "a server's content state carries the later drawing with its moment" {
+test "a server's content state is the packed drawings, with the later one's moment" {
     let a = widgets.Activity {}
     a.lock.text("A", widget.Font {})
-    assert !widgets.content_state(a).contains("later")
+    assert !widgets.content_state(a).contains("\"at\":")
     let l = widgets.Later { at: 1800000000.0 }
     l.lock.text("B", widget.Font {})
     a.later = .Some(l)
     let state = widgets.content_state(a)
-    assert state.starts_with("{\"parts\":{\"lock\":") && state.contains("},\"later\":{\"at\":1800000000") && state.ends_with("}}}")
+    assert state.starts_with("{\"z\":\"") && state.contains("\",\"at\":1800000000") && state.ends_with("}")
 }

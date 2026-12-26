@@ -111,7 +111,8 @@ priv fn bar_page<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send
     v.stack(key, ui.Box { h: .Fill }) { mut v =>
         let pulled = false
         let past = false
-        let gone = !beneath
+        // How much of the page has gone under the bar, which brings the bar's edge in; a hero's bar has its own.
+        let under_it: Option<EdgeSince> = .None
         v.stack("paper", ui.Box { h: .Fill, style: paper }) { mut v =>
             let (fired, pull) = pull_down(mut v, e, bar.refresh)
             pulled = fired
@@ -119,45 +120,35 @@ priv fn bar_page<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send
                 // The large title leaves the page this far down.
                 let title_at = if beneath { std.num.max<f32>(high - under, 0.0) + 36.0 } else { high + 36.0 }
                 past = !large || (bar.scrolls && v.scrolled("page", title_at))
-                if beneath { gone = v.scrolled("page", std.num.max<f32>(high - under, 1.0)) }
                 // Both are asked from outside the page, before it is open.
                 let room = hero_room(mut v, e)
                 let pulled_past = v.scroll_pull("page")
+                let reach = std.num.max<f32>(top + bar_h + e.edge_fade(), under)
+                let gone = if beneath { high - under } else { 16.0 }
+                under_it = .Some(EdgeSince { of: v.scroll_past("page", false, reach), gone: std.num.max<f32>(gone - 16.0, 0.0), whole: std.num.max<f32>(gone, 1.0) })
                 let page_open = open_page(mut v, e, bar, under, large, pull, high)
                 if high > 0.0 && bar.scrolls { hero_top(mut v, e, bar, under, pull, high, room, pulled_past, { mut v, wide, tall => hero(mut v, wide, tall) }) }
                 body(mut v)
                 v.end(move page_open)
                 // A foot said in the body stands under what scrolls, with the edges of the page.
                 if v.has_part(.Foot) {
-                    held_foot(mut v, e, page, start + ground - e.look.safe.left, end + ground - e.look.safe.right) { mut v => v.place_part(.Foot) }
+                    held_foot(mut v, e, page, start + ground - e.look.safe.left, end + ground - e.look.safe.right, v.scroll_past("page", true, e.edge_fade(true))) { mut v => v.place_part(.Foot) }
                 }
             }
-            // What scrolls goes under the bar and is gone there: nothing shows through between the buttons.
-            let solid = v.style(ui.Style { bg: .Some(page), corners: .Sharp, pad: ui.Insets.zero() })
+            // What scrolls goes under the bar and dissolves there. Under a window's header it is cut by the hairline.
+            let solid = top + BAR_ROW * 0.7
+            let end_of_bar = top + bar_h
+            under_edge(mut v, e, "cover", EdgeAt { side: .Top, ground: page, solid: if pane { end_of_bar } else { solid }, fade: if pane { 0.0 } else { e.edge_fade() }, bar: end_of_bar, auto: if pane { .Line } else { .Fade }, since: under_it })
+            // How tall the bar is, however its edge looks and though nothing is under it: a focused field is scrolled
+            // clear of what is drawn over the page (`ui.bar_over`), and only what shows counts as drawn.
+            let span = v.style(ui.Style { bg: .Some(page.with_alpha(0.004)), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
+            v.rect("span", ui.Box { w: .Fill, h: .Fixed(end_of_bar), style: span })
+            v.decorative()
             if beneath {
                 // The clock stays readable on whatever the hero shows: a light or a dark picture.
-                let over = v.style(ui.Style { gradient: .Some(ui.Gradient { from: page.with_alpha(0.85), to: page.with_alpha(0.55), vertical: true }), corners: .Sharp, pad: ui.Insets.zero() })
-                let out = v.style(ui.Style { gradient: .Some(ui.Gradient { from: page.with_alpha(0.55), to: page.with_alpha(0.0), vertical: true }), corners: .Sharp, pad: ui.Insets.zero() })
-                v.col("veil", ui.Box { h: .Fixed(top + 20.0) }) { mut v =>
-                    v.rect("over", ui.Box { h: .Fixed(std.num.max<f32>(top - 12.0, 0.0)), style: over })
-                    v.rect("out", ui.Box { h: .Fill, style: out })
-                }
+                let veil = e.with { t => t.edge = Edge { form: if t.edge.form is .Nothing { .Nothing } else { .Fade }, strength: t.edge.strength * 0.85 } }
+                under_edge(mut v, veil, "veil", EdgeAt { side: .Top, ground: page, solid: top * 0.35, fade: top * 0.65 + 28.0 })
             }
-            v.col("cover", ui.Box { h: .Fixed(top + bar_h) }) { mut v =>
-                if beneath {
-                    let ground = v.live("ground", if gone { 1.0 } else { 0.0 }, e.theme.motion.settle)
-                    v.follow(ground, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
-                }
-                v.rect("solid", ui.Box { h: .Fill, style: solid })
-                if pane {
-                    let line = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.outline)), corners: .Sharp, pad: ui.Insets.zero() })
-                    v.rect("line", ui.Box { h: .Fixed(e.theme.shape.line), style: line })
-                } else {
-                    let tail = v.style(ui.Style { gradient: .Some(ui.Gradient { from: page, to: page.with_alpha(0.0), vertical: true }), pad: ui.Insets.zero() })
-                    v.rect("fade", ui.Box { h: .Fixed(bar_h - BAR_ROW), style: tail })
-                }
-            }
-            v.decorative()
             if pull > 4.0 {
                 let st = v.style(ui.Style { opacity: ui.clamp01(pull / 56.0), transition: .Snap, pad: ui.Insets.zero() })
                 v.col("wait", ui.Box { h: .Fixed(top + bar_h + pull), justify: .End, style: st }) { mut v =>
@@ -365,28 +356,28 @@ priv fn pull_down<Msg>(mut v: ui.View<Msg>, e: Env, refresh: Refresh) -> (bool, 
     (fired, at.x)
 }
 
-/// The page fading toward the top or bottom of the screen.
-fn Env.edge(e: Env, top: bool) -> ui.Style {
-    let solid = e.of(e.theme.colors.background)
-    let far = solid.with_alpha(if top { 1.0 } else { 0.9 })
-    let near = solid.with_alpha(0.0)
-    ui.Style { gradient: .Some(ui.Gradient { from: if top { far } else { near }, to: if top { near } else { far }, vertical: true }), pad: ui.Insets.zero() }
-}
-
-/// The fade under the clock and a bar of your own, over content scrolled beneath them, from the top of the box it is put
-/// in: the page's color for `solid` points, then fading out over `fade`. `opacity` brings it in as the page leaves its top.
-pub fn scroll_edge<Msg>(mut v: ui.View<Msg>, e: Env, key: str, solid: f32, fade: f32, opacity: f32) {
-    let soft = e.edge(true)
-    let near = e.of(e.theme.colors.background).with_alpha(0.93)
-    let under_bar = v.style(ui.Style { opacity, transition: .Snap, bg: .Some(near), pad: ui.Insets.zero() })
-    let tail = v.style(ui.Style { opacity, transition: .Snap, gradient: .Some(ui.Gradient { from: near, to: near.with_alpha(0.0), vertical: true }), ..soft })
-    v.col(key, ui.Box { h: .Fixed(solid + fade) }) { mut v =>
-        v.rect("solid", ui.Box { h: .Fixed(solid), style: under_bar })
-        v.rect("fade", ui.Box { h: .Fill, style: tail })
+/// The edge of a bar of your own, over content scrolled beneath it, from the top of the box it is put in (with `foot`,
+/// from its foot, for a bar at the bottom): at full strength for `solid` points, then gone over `fade`, as `Theme.edge`
+/// draws Vein's own bars. `opacity` fades all of it. Name the scroll view, or the box with one, that runs under it in
+/// the open container as `under`, and it comes in only as that goes under.
+///
+/// ```blood
+/// v.stack("page", ui.Box { h: .Fill }) { mut v =>
+///     v.scroll("list", ui.Box { h: .Fill }) { mut v => rows(mut v) }
+///     vein.scroll_edge(mut v, e, "edge", e.look.safe.top + 44.0, 24.0, under: "list")
+/// }
+/// ```
+pub fn scroll_edge<Msg>(mut v: ui.View<Msg>, e: Env, key: str, solid: f32, fade: f32, opacity: f32 = 1.0, under: str = "", foot: bool = false) {
+    let since: Option<EdgeSince> = if under == "" { .None } else { .Some(EdgeSince { of: v.scroll_past(under, foot, solid + fade) }) }
+    let st = v.style(ui.Style { opacity, transition: .Snap, pad: ui.Insets.zero() })
+    // At the top the box is as tall as the edge; at the foot it takes the room there is, to stand at the end of it.
+    v.col(key, ui.Box { h: if foot { .Fill } else { .Fixed(solid + fade) }, justify: .End }) { mut v =>
+        v.col("tall", ui.Box { h: .Fixed(solid + fade), style: st }) { mut v =>
+            under_edge(mut v, e, "in", EdgeAt { side: if foot { .Bottom } else { .Top }, ground: e.of(e.theme.colors.background), solid, fade, since })
+        }
     }
     v.decorative()
 }
-
 
 /// The framework's own word is said in the app's language; an app's is its own.
 priv fn back_of(e: vein.Env, words: str) -> str { if words == "Back" { e.say("Back") } else { words.clone() } }

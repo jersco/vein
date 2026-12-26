@@ -322,7 +322,12 @@ class Native internal constructor(internal val context: Context) {
         val call = Call(this, id, name.substringBefore('.'), name.substringAfter('.'), args)
         if (name == "native.stop") { running.remove(call.args.long())?.onStop?.invoke(); return }
         if (name == "native.done") { val job = call.args.int(); finish(job, call.args.flag()); return }
-        if (name == "native.refuse") { val who = call.args.text(); deliver(id, who, "failed", Failure("failed", call.args.text())) {}; return }
+        if (name == "native.refuse") {
+            val who = call.args.text(); val words = call.args.text()
+            // A mistake in the app, said to whoever builds it.
+            if (call.args.flag()) android.util.Log.w("Blood", words)
+            deliver(id, who, "failed", Failure("failed", words)) {}; return
+        }
         try {
             val named = name.substringBefore('.')
             val plugin = plugin(named)

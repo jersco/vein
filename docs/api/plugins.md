@@ -7380,6 +7380,9 @@ pub struct Later {
 Shows the activity `name`, or changes the one that is showing: a Live Activity on an iPhone, on Android a notification
 that stays, with what the trees say. A Mac and the web have neither.
 
+iOS takes 4 KB for an activity, its name and both drawings, packed. A larger one is not shown: the app is told
+`Failed`, `vein dev` says it, and a test fails on it.
+
 ```blood
 pub fn show_activity<Msg>(mut c: ui.Cmds<Msg>, name: str, a: Activity) -> u64
 ```
@@ -7395,8 +7398,8 @@ pub fn start_tokens<Msg>(mut c: ui.Cmds<Msg>) -> u64
 
 ### widgets.content_state
 
-What a server puts under "content-state" in a push that changes or starts an activity: the same trees, as text.
-With a `later` drawing, the push also needs `"stale-date"` at its moment.
+What a server puts under "content-state" in a push that changes or starts an activity: the same packed drawings,
+as text. With a `later` drawing, the push also needs `"stale-date"` at its moment.
 
 ```blood
 pub fn content_state(a: Activity) -> str

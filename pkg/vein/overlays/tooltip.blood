@@ -100,26 +100,32 @@ priv fn tip_bubble<Msg>(mut v: ui.View<Msg>, e: Env, words: str, spec: TipSpec, 
     let keys = if spec.keys == "" { "" } else { chord_words(spec.keys) }
     let side: f32 = 6.0
     let gap: f32 = 8.0
-    let wide = v.measure_text(words, font) + side * 2.0 + (if keys == "" { 0.0 } else { v.measure_text(keys, font) + gap })
-    let high = e.pt(t.caption2 * 2.0)
-    let along = (around.w - wide) * 0.5 * (1.0 + spec.lean)
     // Where the control is in the window, so that the words stay inside it.
     let at = v.where_is(id, ui.Rect.new(0.0, 0.0, 0.0, 0.0))
-    let safe = e.look.safe
-    let (vw, vh) = (v.width(), v.height())
-    let edge: f32 = 4.0
+    let room = e.over_room(ui.Size { w: v.width(), h: v.height() })
+    let beside = side * 2.0 + (if keys == "" { 0.0 } else { v.measure_text(keys, font) + gap })
+    let one = v.measure_text(words, font) + beside
+    let wide = std.num.min<f32>(one, room.w)
+    // Words wider than the window take further lines.
+    let lines = if one <= wide { 1.0 } else { std.f32.ceil((one - beside) * 1.15 / std.num.max<f32>(wide - beside, 1.0)) }
+    let high = e.pt(t.caption2 * 2.0) + (lines - 1.0) * e.pt(t.caption2) * t.scale * 1.3
+    let along = (around.w - wide) * 0.5 * (1.0 + spec.lean)
     let laid = at.w > 0.0
     let side_of = match spec.side {
-        .Below => if laid && at.y + around.h + 4.0 + high > vh - safe.bottom - edge && at.y - 4.0 - high >= safe.top + edge { TipSide.Above } else { TipSide.Below }
-        .Above => if laid && at.y - 4.0 - high < safe.top + edge { TipSide.Below } else { TipSide.Above }
-        .Before => if laid && at.x - wide - 4.0 < safe.left + edge { TipSide.Below } else { TipSide.Before }
+        .Below => if laid && at.y + around.h + 4.0 + high > room.y + room.h && at.y - 4.0 - high >= room.y { TipSide.Above } else { TipSide.Below }
+        .Above => if laid && at.y - 4.0 - high < room.y { TipSide.Below } else { TipSide.Above }
+        .Before => if laid && at.x - wide - 4.0 < room.x { TipSide.Below } else { TipSide.Before }
     }
     let (x, y): (f32, f32) = match side_of {
         .Below => (along, around.h + 4.0)
         .Above => (along, 0.0 - high - 4.0)
         .Before => (0.0 - wide - 4.0, (around.h - high) * 0.5)
     }
-    if laid { x = std.num.max<f32>(safe.left + edge, std.num.min<f32>(at.x + x, vw - safe.right - edge - wide)) - at.x }
+    if laid {
+        let kept = kept_in(room, at.x + x, at.y + y, wide, high)
+        x = kept.x - at.x
+        y = kept.y - at.y
+    }
     let (ground, ink) = e.prominent()
     // Out of the flow: a box of no size, with the bubble over what comes after it.
     v.col("tip", ui.Box.fixed(0.0, 0.0)) { mut v =>
@@ -127,7 +133,7 @@ priv fn tip_bubble<Msg>(mut v: ui.View<Msg>, e: Env, words: str, spec: TipSpec, 
         v.row("bubble", ui.Box { w: .Fixed(wide), h: .Fixed(high), align: .Center, gap, style: st }) { mut v =>
             v.shift(x, y)
             v.zoom(0.96 + 0.04 * a)
-            v.text_box("words", words, .Hug, .Hug, v.style(ui.Style { overlay: true, font, color: .Some(ink), pad: ui.Insets.zero() }))
+            v.text_box("words", words, if lines > 1.0 { .Fill } else { .Hug }, .Hug, v.style(ui.Style { overlay: true, font, color: .Some(ink), pad: ui.Insets.zero() }))
             if keys != "" { v.text_box("keys", keys, .Hug, .Hug, v.style(ui.Style { overlay: true, font, color: .Some(ink.with_alpha(0.6)), pad: ui.Insets.zero() })) }
         }
     }

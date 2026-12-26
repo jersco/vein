@@ -38,6 +38,8 @@ Before you send a change:
 - `sh scripts/check/spacing.sh`: a component takes its gaps and paddings from the scale (`e.space(.Near)`), and the files
   that still type numbers only get fewer.
 - `sh scripts/check/file-size.sh`: a file has at most 800 lines, and the ones that were longer only get shorter.
+- `node scripts/check/overlays.mjs`: a part of `vein` that opens a layer over the page is opened at the smallest sizes by
+  `pkg/testing/inside_tests.blood`. What opens there stays in the window by `pkg/vein/overlays/room.blood`.
 - `node scripts/check/words.mjs`: a package of `pkg/plugins` uses the words every one does for whether the device can, may
   the app, what went wrong, how to end it and where it is (docs/design/packages.md). None sets the phone's audio
   session or asks for audio focus itself (docs/design/audio.md).

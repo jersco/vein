@@ -2,6 +2,104 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## 0.4.2
+
+Softer bars whose edge you can shape, an arrangement grid you want to touch, and nothing that opens over the page ever
+leaves the screen. Four small things to change, most apps none of them.
+
+### To change in your app
+
+- `theme.size.sheet_fade` is gone. How long a sheet's fade is comes from `theme.edge.length`, and a sheet takes half:
+  `t.size.sheet_fade = 10.0` becomes `t.edge.length = 20.0`, for sheets alone with
+  `theme.only(.Sheet, vein.Only { edge: .Some(vein.Edge { length: 20.0 }) })`.
+- `vein.PartKind` gained `Edge`, `CardFrame` and `CardPlace`: a `match` over every kind needs three more arms.
+- A test that looked for a card's words in what was sent, `p.asked("widgets.show", "Goal")`, finds none now. Read the
+  card with `p.activity(name)`, and its later drawing after `p.away`.
+- Only if a server or your app keeps what `widgets.content_state` made: it is in a new form. The old app cannot read the
+  new one, nor the new app the old. Make those again with the new version.
+
+### Look and layout
+
+- The edge under a bar is new. The page dissolves under the header and the tab bar over a long, eased fade, which
+  comes only once something is under the bar; before, a solid slab cut cards off under the header at all times.
+- `vein.Edge` and `theme.edge`: a fade, a hairline, both or nothing, how long, how strong and in what color, for every
+  bar, for one kind with `Theme.only`, or for one place with `Env.with`. `parts.edge` draws it yourself.
+- A row that scrolls sideways (`scroll_row`, `side_scroll`) runs to the edge of the screen, or of the card, column or
+  sheet that cuts it. Its fade lay at the page's margin, as a dark stripe across a chip. It now lies only at an edge
+  that cuts, and grows as the row scrolls.
+- `side_scroll` given no width takes the room there is, not the window's: in a card it now scrolls to its last item.
+  At large text the last buttons under a Markdown editor could not be reached.
+- Nothing vein opens over the page leaves the window or the part of it that can be seen, however narrow or low that is:
+  menus, held menus, popovers, tooltips, suggestions, alerts and dialogs, the command palette, toasts and the keys of a
+  selection. One higher than the window scrolls. A menu's or an alert's words that do not fit on a line take two or
+  three, so do the names of the palette on a phone, a toast's action stands under its words where beside them it would
+  squeeze them, and the palette in a low window stands higher.
+- A `context_menu` around all that is on a `card` or a card of a board's column keeps the whole card bright while its
+  menu is up, not only what is on it. `vein.one_thing` says the same of a box of your own.
+- `vein.Steps` has `low`, for answers that stand at the foot of the page on a phone, by the thumb, and `button: false`,
+  for a page where a pick goes on by itself.
+- `vein.Shape` has `mark`, the corner of a small square of colour such as a legend's (2 by default).
+- `View.scroll_past`: how far a scroll view has scrolled from its top, or has still to go, as a number that
+  `View.follow` can follow. `ui.Gradient { eased: true }` starts and ends a gradient gently.
+
+### Arranging cards
+
+- An arranged `board.grid` moves as one thing, its cards stay readable, and one let go can be caught in the air. A card
+  that `resizes` has a handle on its corner to pull (`Card.grows` says which way), Option and an arrow move a card, and
+  `Grid.tray` is where cards taken away go.
+- `Grid.own`, `board.Part`, `CardAt` and `board.grid_look`: draw the parts of the grid yourself. `Parts.card_frame`,
+  `Parts.card_place` and `vein.card_part` paint a card's ground and the place it would land in.
+- `View.trail`: a number that stays behind one a finger moves, for what leans or drags after it, without `draw`.
+
+### Charts, forms, maps
+
+- A chart's line, bars and dots take `std.f32.NAN` for a step with no value: nothing is drawn or read for it, a line
+  bridges it, and it is no part of the scale. Before, a missing day had to be written as 0 and was read out as one.
+- A chart with one step shows its dot and the date under it. Before, every date in `dates` stood on top of the others
+  there, and a filled line shaded the whole width.
+- `SheetBar { sends: true }` makes a sheet's `done` button send the form in the sheet.
+- A form that could not be sent goes to the field at fault also when that is scrolled off the screen.
+- `View.zoom_by_fingers` takes `bounds: .Diamond` for an isometric map: the middle of the screen stays on the diamond
+  of land inside the world's rectangle, and a finger or a throw slides along its edges.
+- A camera that is left past its edges by a turn of the device or a smaller window comes back within them. It used to
+  show the empty space until it was touched.
+- `View.sprites`: `Sprite.lift`, `Walk.to_lift` and `Bend.lift` draw a piece above where it stands, for hills, jumps and
+  things in flight, while what covers what still goes by `y`.
+
+### Phones
+
+- An iPhone app goes on drawing while the notification service is slow to answer: what `notify` asks of it runs off the
+  main thread, in the order the app asked. Before, one `notify.cancel` could hold the screen, at launch too.
+- A Live Activity travels compressed, so one that says much of the same, such as a list of rows with a later drawing of
+  it, fits the 4096 bytes iOS takes where it was refused.
+- A Live Activity that is too large even so fails a test that shows it (`p.forgiving = true` to test the refusal), and
+  `vein dev` says it. Before, only an app that listened for `widgets.Event.Failed` heard of it.
+- `widget.clock` with a moment that is ahead counts down to it and stops at 0:00, where it went on counting up past it.
+  On Android it is stopped by drawing again at that moment, which Android may do some minutes late.
+- On an iPhone a `widget.clock` begins where the text above it begins. It stood indented, in a room as wide as the
+  longest time.
+- `v.feel` in a draw that no finger asked for, such as when a timer is due, now reaches the phone.
+- A build for an iPhone leaves out only what no profile allows, of the app, its widgets and its share screen each: an app
+  whose App Group is not registered still gets HealthKit, and `vein` says what will not work and how to get it. One
+  missing thing used to drop every entitlement, and with `--register` the build ended in Xcode's "doesn't match the
+  entitlements file's value".
+
+### Tests and the tool
+
+- `p.problems` and `p.accessible` also say what stands over the page and is off the window, as "off the window".
+  What scrolls, as a sheet's body does, may go under the home bar where its padding lets the last of it be scrolled clear.
+- A test measures text in each font app.json lists by that font's own widths, weights and line heights, where every
+  family but Inter took the system font's. Numbers that fit on a phone were cut in pictures, and text a phone cuts
+  could pass. No test needs `p.fonts` for this any more, which now only says which families a phone has. A test of an
+  app with fonts of its own can find text that was cut all along, and its pictures can change.
+- A test counts large digits of the system font, and digits of its rounded and serif designs, as wide as they are
+  drawn: a large number was cut in a picture where a phone shows it whole.
+- `vein test --pictures` draws Inter for the tests of a package, not the system's font, which is narrower.
+- `vein test -k WORDS` compiles only the files with such a test, no longer every test of the app.
+- `vein measure` takes `"carry LABEL DX DY MS"`: held still for 0.6 s, then moved.
+- `vein measure APP phone` no longer says what the app's own profile lacks: the copy it builds has a name of its own and
+  asks for none of the app's entitlements.
+
 ## 0.4.1
 
 Pages that begin with a photo or a map, a meter for goals, rows and cards that have a menu and can still be dragged, and

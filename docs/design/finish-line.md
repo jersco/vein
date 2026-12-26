@@ -51,6 +51,9 @@ Never tried on a real phone, so item 1 of [the testing](#3-then-features-stop) h
 Left for after 1.0, because few apps ask for them ([packages.md](packages.md)): watching a folder, the age range, any
 Android action, airplane mode, how far a folding phone is open and `updates` (new code without the store). `blur-view` and `glass-effect`: Vein's look has neither.
 
+Known and left for after 0.4.2: a test phone counts the system font's letters as Apple's also where Android draws Roboto,
+which is about 7% narrower, and has no widths of the fonts of Windows or Linux.
+
 ## 2. What else helps
 
 | # | What | iPhone | Android | Web |

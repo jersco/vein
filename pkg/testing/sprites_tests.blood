@@ -12,6 +12,8 @@ pub struct App {
     bent: bool = false
     /// It goes to and fro.
     fro: bool = false
+    /// The man in front and the walker stand on a rise.
+    risen: bool = false
     /// The world is a box in the middle of the screen, and not all of it.
     boxed: bool = false
     covered: bool = false
@@ -62,7 +64,7 @@ impl ui.App<Msg> for App {
                 v.stack("map", ui.Box { w: .Fill, h: if s.boxed { .Fixed(300.0) } else { .Fill } }) { mut v =>
                     let camera = v.zoom_by_fingers(2.0, false, 0.5, 2400.0, 1200.0, s.opens)
                     let sheet = ui.Sheet { source: "asset:sheet.png", wide: 64u32, high: 32u32, px: 1.0 }
-                    if v.sprites("world", ui.Box { w: .Fill, h: .Fill }, sheet, if s.bent { bent_world(s.fro) } else { world(s.walks, s.away) }, camera) is .Some(tap) {
+                    if v.sprites("world", ui.Box { w: .Fill, h: .Fill }, sheet, if s.risen { risen_world() } else if s.bent { bent_world(s.fro) } else { world(s.walks, s.away) }, camera) is .Some(tap) {
                         v.answer(.Tapped(tap))
                     }
                     if s.covered { bar(mut v) }
@@ -332,4 +334,45 @@ test "to and fro takes the bends both ways" {
         was = along
     }
     for n in seen { assert n > 0u64 }
+}
+
+/// Two men, the one in front drawn 40 higher than it stands, so that it shows above the one behind it, and a walker who
+/// climbs 60 on the way round a bend.
+priv fn risen_world() -> ui.World {
+    let w = ui.World { wide: 2400.0, high: 1200.0 }
+    let man = ui.Cut { x: 50u16, y: 0u16, w: 10u16, h: 20u16, foot_x: 5i16, foot_y: 18i16 }
+    w.sprites.push(ui.Sprite { cut: man, x: 1200.0, y: 590.0 })
+    w.sprites.push(ui.Sprite { cut: man, x: 1200.0, y: 610.0, lift: 30.0 })
+    w.cuts.push(narrow(12u16))
+    w.bends.push(ui.Bend { x: 1200.0, y: 600.0, lift: 20.0, first: 0u32 })
+    w.walks.push(ui.Walk { sprite: ui.Sprite { cut: narrow(12u16), x: 1100.0, y: 600.0 }, to_x: 1300.0, to_y: 600.0, to_lift: 60.0, secs: 2.0, first: 0u32, steps: 1u32, bends: 1u32 })
+    w
+}
+
+test "what is lifted is drawn higher, covers what it covered before and is tapped where it is seen" {
+    let p = testing.phone<Msg>()
+    let app = App { risen: true }
+    p.show(mut app)
+    let men = painted(p).filter({ a => near(a.0.w, 10.0) })
+    // The one that stands farther back is still painted first, though the other is now drawn above it.
+    assert men.len() == 2u64
+    assert p.check(near(men[0u64].0.y + 18.0, 427.0) && near(men[1u64].0.y + 18.0, 417.0), "feet at ${men[0u64].0.y + 18.0} and ${men[1u64].0.y + 18.0}")
+    // Where they overlap the front one is tapped, and above its lifted head nobody.
+    p.tap_at(mut app, 201.0, 415.0)
+    assert (app.tapped ?? ui.Tap { x: 0.0, y: 0.0 }).sprite is .Some(1)
+    p.rest(mut app, 1.0)
+    p.tap_at(mut app, 201.0, 390.0)
+    assert (app.tapped ?? ui.Tap { x: 0.0, y: 0.0 }).sprite is .None
+    // The walker climbs without a draw: at the bend, half way, it is 20 up, and 60 up at the end.
+    let q = testing.phone<Msg>()
+    let other = App { risen: true }
+    q.show(mut other)
+    let work = q.work()
+    q.wait(mut other, 1.0)
+    let half = painted(q).filter({ a => near(a.0.w, 12.0) })[0u64].0
+    assert q.check(half.y + 18.0 > 412.0 && half.y + 18.0 < 420.0, "half way, feet at ${half.y + 18.0}")
+    q.wait(mut other, 3.0)
+    let there = painted(q).filter({ a => near(a.0.w, 12.0) })[0u64].0
+    assert q.check(near(there.y + 18.0, 377.0), "there, feet at ${there.y + 18.0}")
+    assert q.work().since(work).draws() == 0u64
 }

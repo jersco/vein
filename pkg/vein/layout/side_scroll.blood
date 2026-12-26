@@ -1,10 +1,13 @@
 /// A strip of things wider than its place, moved sideways under a finger: a row of chips that runs off the screen.
 namespace vein
 
-/// `wide` is how wide what is in it is, `h` how high it is, and `w` how wide its place is (the window, when not
-/// given). `body` declares what is in it, left to right. A flick glides on as a list's does, and it springs back from
-/// past either end. Give several strips one `View.slide` as `moved`, and they move together. Give the colour under it
-/// as `fade`, and an edge with more beyond it fades into that.
+/// `wide` is how wide what is in it is, `h` how high it is, and `w` how wide its place is (the room there is, when
+/// not given). `body` declares what is in it, left to right. A flick glides on as a list's does, and it springs back from
+/// past either end. Give several strips one `View.slide` as `moved`, and they move together.
+///
+/// It is cut where the screen ends, or at the inner edge of the card, box, sheet or column it lies in, where an end
+/// with more beyond it fades (`Theme.edge`) into what lies under. Give `fade` where that is not to be seen from the
+/// boxes around, such as over a picture.
 ///
 /// ```blood
 /// vein.side_scroll(mut v, e, "scopes", 560.0, 44.0) { mut v =>
@@ -13,19 +16,25 @@ namespace vein
 /// ```
 @inline
 pub fn side_scroll<Msg>(mut v: ui.View<Msg>, e: Env, key: str, wide: f32, h: f32, body: |mut ui.View<Msg>| -> (), w: f32 = 0.0, gap: f32 = 8.0, lead: f32 = 0.0, moved: Option<ui.Slide> = .None, fade: Option<ui.Color> = .None) {
-    let room = if w > 0.0 { w } else { v.width() }
-    let most = std.num.max<f32>(wide - room, 0.0)
-    let clip = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
-    v.stack(key, ui.Box { w: .Fixed(room), h: .Fixed(h), style: clip }) { mut v =>
+    let outer = if w > 0.0 { w } else { v.width() }
+    v.stack(key, ui.Box { w: .Fixed(outer), h: .Fixed(h) }) { mut v =>
+        // In a card or a column its place is narrower than the window: it is laid out to fit, and asked here.
+        let room = if w > 0.0 { w } else { v.room(ui.Size { w: outer, h }).w }
+        let most = std.num.max<f32>(wide - room, 0.0)
+        let cut = cut_around(mut v, e, room, h, fade)
         // Strips that move as one share `moved`.
         let own = v.slide("at", 0.0)
         let at = moved ?? own
-        let _ = side_drag(mut v, at, most)
-        v.row("strip", ui.Box { w: .Fixed(std.num.max<f32>(wide, room)), h: .Fixed(h), gap, align: .Center, pad: ui.Insets { left: lead, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            v.shift(0.0 - at.x, 0.0)
-            body(mut v)
+        // As wide as what cuts it, standing where the strip stands, so that nothing moves until it is scrolled.
+        v.stack("cut", ui.Box { w: .Fixed(room + cut.left + cut.right), h: .Fixed(h), style: v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() }) }) { mut v =>
+            v.shift(0.0 - cut.left, 0.0)
+            let _ = side_drag(mut v, at, most)
+            v.row("strip", ui.Box { w: .Fixed(std.num.max<f32>(wide, room) + cut.left + cut.right), h: .Fixed(h), gap, align: .Center, pad: ui.Insets { left: lead + cut.left, top: 0.0, right: cut.right, bottom: 0.0 } }) { mut v =>
+                v.shift(0.0 - at.x, 0.0)
+                body(mut v)
+            }
+            cut_ends(mut v, e, cut, at, most)
         }
-        if fade is .Some(ground) { cut_ends(mut v, ground, at.x, most, room, h) }
     }
 }
 
@@ -42,21 +51,77 @@ priv fn side_drag<Msg>(mut v: ui.View<Msg>, at: ui.Slide, most: f32) -> bool {
     true
 }
 
-priv const FADE_WIDE: f32 = 28.0
-
-/// Fades each end of a strip that has more beyond it into `ground`. Declare it over a strip `room` wide that stands
-/// `at` of `most` along.
-fn cut_ends<Msg>(mut v: ui.View<Msg>, ground: ui.Color, at: f32, most: f32, room: f32, h: f32) {
-    if at < most - 0.5 { side_fade(mut v, "more", ground, room - FADE_WIDE, h, false) }
-    if at > 0.5 { side_fade(mut v, "before", ground, 0.0, h, true) }
+/// Where a strip moved sideways is cut, found from what is around it.
+@derive(Copy)
+struct Cut {
+    /// What lies under the strip.
+    ground: ui.Color
+    /// How far past each side of the strip the edge of what cuts it lies.
+    left: f32 = 0.0
+    right: f32 = 0.0
+    /// It is cut short of the screen's sides, where there is no edge to be cut by: it fades there.
+    fades: bool = false
+    /// The corners of what cuts it, where the strip is as high as that is, so that the fade follows them.
+    radius: f32 = 0.0
 }
 
-/// A strip from clear to `ground`, `left` points from the start; from `ground` to clear when `from_ground`.
-priv fn side_fade<Msg>(mut v: ui.View<Msg>, key: str, ground: ui.Color, left: f32, h: f32, from_ground: bool) {
-    let clear = ground.with_alpha(0.0)
-    let shade = ui.Gradient { from: if from_ground { ground } else { clear }, to: if from_ground { clear } else { ground } }
-    v.col(key, ui.Box { w: .Fixed(FADE_WIDE), h: .Fixed(h), style: v.style(ui.Style { gradient: .Some(shade), pad: ui.Insets.zero() }) }) { mut v =>
-        v.shift(left, 0.0)
-        v.decorative()
+/// What cuts a strip `room` wide and `high` high in the open container, which is its own box: the nearest card, box,
+/// sheet or column around it, or the window. `ground` is what lies under, where that is not the boxes' own colors.
+fn cut_around<Msg>(mut v: ui.View<Msg>, e: Env, room: f32, high: f32, ground: Option<ui.Color>) -> Cut {
+    let screen = v.width()
+    let (left, right): (f32, f32) = (0.0, 0.0)
+    let cut: Option<Cut> = .None
+    // The colors round it from the strip outward, up to one that hides what is further out.
+    let layers: Vec<ui.Color> = []
+    let hidden: Option<ui.Color> = .None
+    // Its own box is the last open one.
+    let n = v.open.len()
+    for k in 1..n {
+        let node = v.open[n - 1 - k].to_u64()
+        let st = v.decl.styles[v.decl.style[node].to_u64()]
+        if hidden is .None && st.bg is .Some(c) {
+            if c.a >= 0.99 { hidden = .Some(c) } else if c.a > 0.0 { layers.push(c) }
+        }
+        if cut is .Some(_) { continue }
+        let pad = v.decl.pad_of(node)
+        left += pad.left
+        right += pad.right
+        // A box cuts when it clips, or when it can be seen: filled, however faintly, or outlined.
+        let seen = st.bg is .Some(c) && c.a > 0.02 || st.border_w > 0.0
+        if !(st.clip_children || seen) { continue }
+        let size = v.room_at(v.decl.id[node], ui.Size { w: screen, h: 0.0 })
+        if size.w >= screen - 1.0 { cut = .Some(Cut { ground: ui.Color.clear() }) }
+        else {
+            // Where the strip does not fill it, such as beside a label, it is cut at its own sides.
+            let fills = std.f32.abs(size.w - left - right - room) <= 2.0 * st.border_w + 1.5
+            let round = if fills && size.h <= high + 2.0 * st.border_w + 6.0 { std.num.max<f32>(st.radius - st.border_w, 0.0) } else { 0.0 }
+            cut = .Some(Cut { ground: ui.Color.clear(), left: if fills { std.num.max<f32>(left - st.border_w, 0.0) } else { 0.0 }, right: if fills { std.num.max<f32>(right - st.border_w, 0.0) } else { 0.0 }, fades: true, radius: round })
+        }
     }
+    // Otherwise the window cuts it. It runs to the sides where nothing stands beside it, and needs no fade there.
+    // Where something does, it is cut at its own sides, which fade as a card's do.
+    let found = cut ?? Cut { ground: ui.Color.clear() }
+    let reaches = std.f32.abs(screen - left - right - room) <= 1.5
+    let out = if found.fades { found } else if reaches { Cut { ground: ui.Color.clear(), left, right } } else { Cut { ground: ui.Color.clear(), fades: true } }
+    let under = hidden ?? beneath(mut v, e)
+    for i in 0..layers.len() {
+        let c = layers[layers.len() - 1 - i]
+        under = ui.Color.over_srgb(under, c.with_alpha(1.0), c.a)
+    }
+    Cut { ground: ground ?? under, ..out }
+}
+
+/// The page's color where the strip stands, or a sheet's.
+priv fn beneath<Msg>(mut v: ui.View<Msg>, e: Env) -> ui.Color {
+    if v.on_sheet >= 0.0 { e.of(e.theme.colors.sheet) } else { e.of(e.theme.colors.background) }
+}
+
+/// Fades each end of a strip that has more beyond it, at the sides of the open container, as `cut` says. The fade
+/// comes in as the strip is moved away from its end.
+fn cut_ends<Msg>(mut v: ui.View<Msg>, e: Env, cut: Cut, at: ui.Slide, most: f32) {
+    if !cut.fades || most <= 0.5 { return }
+    let fade = e.edge_fade(true)
+    let near = std.num.min<f32>(16.0, most)
+    under_edge(mut v, e, "before", EdgeAt { side: .Left, ground: cut.ground, fade, radius: cut.radius, since: .Some(EdgeSince { of: at, gone: 0.0, whole: near }) })
+    under_edge(mut v, e, "more", EdgeAt { side: .Right, ground: cut.ground, fade, radius: cut.radius, since: .Some(EdgeSince { of: at, gone: most, whole: most - near }) })
 }

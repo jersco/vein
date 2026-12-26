@@ -335,13 +335,14 @@ fragment QuadFOut quad_fs(
         return quad_over(out_col);
     }
 
-    // Rounded 2-stop linear gradient (kind 5): fill -> second_ink, shadow.x > 0.5 vertical,
+    // Rounded 2-stop linear gradient (kind 5): fill -> second_ink, shadow.x > 0.5 vertical, shadow.z > 0.5 eased,
     // border.x + shadow.y optional inner rim.
     if (q.kind == 5u) {
         if (fill_cov <= 0.0005f) discard_fragment();
         float t = (float(q.shadow.x) > 0.5f)
             ? clamp((pt.y - q.rect.y) / max(q.rect.w, 1.0f), 0.0f, 1.0f)
             : clamp((pt.x - q.rect.x) / max(q.rect.z, 1.0f), 0.0f, 1.0f);
+        if (float(q.shadow.z) > 0.5f) t = smoothstep(0.0f, 1.0f, t);
         float4 grad = between(float4(q.fill), float4(q.second_ink), t);
         float bw = float(q.border.x);
         float rim_a = float(q.shadow.y);

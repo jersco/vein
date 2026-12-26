@@ -110,3 +110,38 @@ test "what stands between two lines is measured too, as a phone does" {
     let between = (close.h / 15.1125 + 0.5).to_u64() - 1u64
     assert p.check(std.f32.abs(apart.h - close.h - 10.0 * between.to_f32()) < 0.1, "$between times 10 more: ${close.h} and ${apart.h}")
 }
+
+priv fn wide(measure: testing.Letters, font: ui.Font, words: str) -> f32 {
+    let bytes = std.bytes.of_str(words)
+    measure.line(font, bytes.clone(), 0u32, bytes.len().to_u32()).w
+}
+
+test "a family app.json lists is measured by its own file" {
+    // The Gallery lists the Inter that vein ships, which `ui.engine.inter_room` has the widths of too.
+    let p = testing.phone<Msg>()
+    let inter = p.system.env(vein.Theme {}).face(vein.family("Inter"), 0u8)
+    assert inter >= ui.FACE_FAMILY
+    let measure = testing.Letters { families: p.system.families }
+    for weight in 0u8..4u8 {
+        for c in 32u32..0x180u32 {
+            // Controls have no letter, and a soft hyphen none that shows.
+            if c >= 127u32 && c < 0xA0u32 || c == 0xADu32 { continue }
+            let one = ""
+            one.push_scalar(c)
+            let got = wide(measure, ui.Font.sized(17.0, inter + weight), one)
+            assert p.check(std.f32.abs(got - ui.engine.inter_room(weight, c) * 17.0 / 1000.0) < 0.001, "$c at weight $weight: $got")
+        }
+    }
+    // A Greek letter is not among those, and has its own width where the font was read.
+    assert std.f32.abs(wide(measure, ui.Font.sized(100.0, inter), "α") - ui.engine.inter_room(0u8, 0x3B1u32) / 10.0) > 1.0
+}
+
+test "large digits of the system's fonts are as wide as they are drawn" {
+    let measure = testing.Letters {}
+    // What CoreText gives, without what stands between letters: 647.9 and 641.6 thousandths at 36 points semibold.
+    let got = wide(measure, ui.Font.sized(36.0, ui.FACE_SEMIBOLD), "00000000")
+    assert std.f32.abs(got - 8.0 * 647.9 * 36.0 / 1000.0) < 0.5
+    // The rounded design at 28 points semibold.
+    let round = wide(measure, ui.Font.sized(28.0, 16u8 + 2u8), "00000000")
+    assert std.f32.abs(round - 8.0 * 650.3 * 28.0 / 1000.0) < 0.5
+}

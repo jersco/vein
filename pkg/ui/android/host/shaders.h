@@ -597,6 +597,7 @@ void main() {
     if (kind.x == 5u) {
         if (cov <= 0.0005) discard;
         float t = shadow.x > 0.5 ? sat((pt.y - rect.y) / max(rect.w, 1.0)) : sat((pt.x - rect.x) / max(rect.z, 1.0)), rim = 0.0;
+        if (shadow.z > 0.5) t = smoothstep(0.0, 1.0, t);
         if (border.x > 0.01 && shadow.y > 0.001) rim = sat(shadow.y * sat(cov - sat(0.5 - (d + border.x) / (2.0 * aa))));
         vec4 c = (vec4(rim) + between(fill, second, t) * max(cov - rim, 0.0)) * clip_cov;
         if (c.a <= 0.0005) discard;

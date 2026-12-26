@@ -67,8 +67,10 @@ is missing. A word it does not know gets the nearest one it does.
 An app has no native project of its own. `vein` writes it from `app.json` and `package.blood`, so there is nothing to
 merge when the framework changes: the next command brings the app's copy, in `.vein/`, up to date.
 
-For your own iPhone, `vein dev phone` signs with the certificate and profile you already have. If that is not enough for
-Health or widgets, it says so, and `--register` lets Xcode register the app with your Apple team.
+For your own iPhone, `vein dev phone` signs with the certificate and profile you already have. What no profile allows,
+such as HealthKit or an App Group, is left out of the build and the rest stays: `vein` says what will not work and how to
+get it. `--register` lets Xcode register the app with your Apple team, which does not register
+[an App Group](docs/widgets.md#on-a-real-iphone).
 
 ## What is in this folder
 

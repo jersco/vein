@@ -113,13 +113,26 @@ pub fn Project.destination(p: Project, a: App, d: Device, register: bool) -> Vec
         // Signed for this Mac only. Sharing data with widgets would need a profile from Apple.
         .Mac => ["-destination", "platform=macOS,variant=Mac Catalyst", "CODE_SIGN_IDENTITY=-", "CODE_SIGN_STYLE=Manual", "CODE_SIGN_ENTITLEMENTS=${p.no_entitlements()?}"],
         .Phone => {
-            // Signs with a certificate and profile you already have. Nothing is registered with Apple.
-            let .Some(team) = team() else { fail Stop { words: "No Apple Development certificate found. Add your account in Xcode > Settings > Accounts." } }
-            let all: Vec<str> = ["-destination", "id=${d.id}", "DEVELOPMENT_TEAM=$team"]
+            let all = signer(d)?
             for x in p.permits(a, register)? { all.push(x.clone()) }
             all
         },
     }
+}
+
+/// Signs with a certificate and profile you already have. Nothing is registered with Apple.
+fn signer(d: Device) -> Vec<str> needs { Mac } fails { Stop } {
+    let .Some(team) = team() else { fail Stop { words: "No Apple Development certificate found. Add your account in Xcode > Settings > Accounts." } }
+    ["-destination", "id=${d.id}", "DEVELOPMENT_TEAM=$team"]
+}
+
+/// The same for a copy of the app that `vein` makes for itself, to measure or to test it. It stands beside the app under
+/// a name of its own, which no profile made for the app fits: on an iPhone it asks for none of the app's entitlements.
+pub fn Project.copy_destination(p: Project, a: App, d: Device, copy: str) -> Vec<str> needs { Mac } fails { Stop } {
+    let all: Vec<str> = if d.kind == .Phone { signer(d)? } else { p.destination(a, d, false)? }
+    if d.kind == .Phone { all.push("CODE_SIGN_ENTITLEMENTS=${p.no_entitlements()?}") }
+    all.push("VEIN_COPY=$copy")
+    all
 }
 
 /// Xcode takes an empty setting for no setting at all, so it gets an empty file.
@@ -127,31 +140,6 @@ fn Project.no_entitlements(p: Project) -> str needs { Mac } fails { Stop } {
     let file = p.path("$MADE/none.entitlements")
     write(file, dict().plist())?
     file
-}
-
-/// Health, widgets that share data and the like need a profile made for this app. Without one the app runs without them.
-fn Project.permits(p: Project, a: App, register: bool) -> Vec<str> needs { Mac } fails { Stop } {
-    let wants: Set<str> = Set.new()
-    for kind in ["App", "Widgets"] {
-        let file = p.path("$MADE/${a.name}/$kind.entitlements")
-        if exists(file) { for f in (parse(run(["plutil", "-convert", "json", "-o", "-", file.clone()]).out, file) ?? .Null).fields() { let _ = wants.insert(f.key.clone()) } }
-    }
-    if wants.len() == 0 { return [] }
-    if register { return ["-allowProvisioningUpdates"] }
-    let folder = "${std.sys.Env.var("HOME") ?? ""}/Library/Developer/Xcode/UserData/Provisioning Profiles"
-    for f in list(folder) {
-        if kind_of(f.name) != ".mobileprovision" { continue }
-        let has = parse(run(["sh", "-c", "security cms -D -i \"$$1\" | plutil -extract Entitlements json -o - -", "sh", "$folder/${f.name}"]).out, f.name) ?? .Null
-        let id = has.word("application-identifier", "")
-        let bundle = try { id.split_once(".")?.after } catch { NotFound {} => "" }
-        let all = true
-        for w in wants.items() { if !has.has(w) { all = false } }
-        if bundle == a.bundle() && all { return [] }
-    }
-    let names = wants.items().map { w => try { w.rsplit_once(".")?.after } catch { NotFound {} => w.clone() } }
-    names.sort()
-    say(yellow("Building without ${std.text.join(names, ", ")}: no profile on this Mac allows it for ${a.bundle()}.\nTo register the app with your Apple team, run this again with --register."))
-    ["CODE_SIGN_ENTITLEMENTS=${p.no_entitlements()?}"]
 }
 
 /// The lines of a failed build that say what is wrong: file, line and words. The end of it all if no line says so.
@@ -186,7 +174,7 @@ pub fn Project.xcode(p: Project, a: App, d: Device, release: bool, out: str, mor
     for x in more { args.push(x.clone()) }
     for x in p.package_args()? { args.push(x.clone()) }
     args.push("build")
-    p.said(run(args))?
+    p.said(p.signed_build(a, args)?)?
     p.keep_resolved()?
     "$out/Build/Products/$kind-${d.platform()}/${a.target()}.app"
 }
