@@ -1,0 +1,84 @@
+/// When a live number sent off between two frames starts.
+namespace ui.engine.start_tests
+
+const FRAME: u64 = 8_333_333
+
+/// A book with one live number at 0, after two frames.
+priv fn book() -> ui.engine.SpringBook {
+    let b = ui.engine.SpringBook {}
+    b.slides.push(ui.engine.KeptSlide { id: ui.Id { bits: 1 }, track: ui.motion.Track.rest(0.0), live: true })
+    let _ = b.frame_at(100 * FRAME)
+    let _ = b.frame_at(101 * FRAME)
+    move b
+}
+
+priv fn at(b: ui.engine.SpringBook, t: u64) -> f32 { b.value(ui.Id { bits: 1 }, t).unwrap_or(-1.0) }
+
+test "a move asked for between two frames shows one frame of its way in the next" {
+    let soon = book()
+    soon.aim_slide(0, 100.0, ui.motion.SETTLE, 101 * FRAME + 1_000_000)
+    let _ = soon.frame_at(102 * FRAME)
+    let late = book()
+    // Asked for long before the frame that first shows it.
+    late.aim_slide(0, 100.0, ui.motion.SETTLE, 99 * FRAME)
+    let _ = late.frame_at(102 * FRAME)
+    let a = at(soon, 102 * FRAME)
+    let b = at(late, 102 * FRAME)
+    assert a > 0.0 && std.f32.abs(a - b) < 0.001
+    // And the next frame goes on from there.
+    assert at(soon, 103 * FRAME) > a
+}
+
+test "what is on its way turns from where it was last seen" {
+    let b = book()
+    b.aim_slide(0, 100.0, ui.motion.SETTLE, 101 * FRAME)
+    for k in 102..110u64 { let _ = b.frame_at(k * FRAME) }
+    let seen = at(b, 109 * FRAME)
+    // The finger came down before that frame was shown.
+    b.aim_slide(0, 0.0, ui.motion.SETTLE, 108 * FRAME + 2_000_000)
+    let _ = b.frame_at(110 * FRAME)
+    let next = at(b, 110 * FRAME)
+    assert next > seen - 1.0 && next < seen + 15.0
+}
+
+test "a number is found whatever order it is asked for in, and keeps its place" {
+    let b = ui.engine.SpringBook {}
+    for k in 1..6u64 { assert b.slide(ui.Id { bits: k }, k.to_f32()) == k - 1 }
+    b.begin()
+    for k in [3u64, 3, 4, 1, 5, 2] { assert b.slide(ui.Id { bits: k }, 0.0) == k - 1 }
+    // One nobody made, and a place to start that is past the end.
+    assert b.slide_near(ui.Id { bits: 9 }, 2) is .None
+    assert b.slide_near(ui.Id { bits: 2 }, 99) == .Some(1u64)
+}
+
+/// A screen of boxes that follow numbers of their own, declared in another order than the numbers were made in.
+priv fn followed(numbers: [u64]) -> (ui.engine.Decl, ui.engine.SpringBook) {
+    let d = ui.engine.Decl.new(8)
+    let b = ui.engine.SpringBook {}
+    let stops = [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: 10.0, scale: 2.0, turn: 90.0 }, ui.Stop { at: 1.0 }]
+    for k in 0..numbers.len() {
+        let node = k.to_u32()
+        let of = ui.Id { bits: numbers[k] }
+        d.follows.push(ui.engine.FollowAt { node, of, x: 0.0, stops, count: 2, ax: 0.5, ay: 0.5 })
+        // Every other one only turns.
+        if k % 2 == 0 { d.zooms.push(ui.engine.ZoomAt { node, s: 1.0, ax: 0.5, ay: 0.5, of }) }
+        d.turns.push(ui.engine.TurnAt { node, degrees: 0.0, ax: 0.5, ay: 0.5, of })
+        b.slides.push(ui.engine.KeptSlide { id: ui.Id { bits: k + 1 }, track: ui.motion.Track.rest((k + 1).to_f32() / 10.0), live: true })
+    }
+    (move d, move b)
+}
+
+test "each box gets the number it follows, in any order" {
+    let numbers = [2u64, 1, 3, 5, 4]
+    let (d, b) = followed(numbers)
+    ui.engine.place_follows(mut d, b, FRAME)
+    for k in 0..5u64 {
+        let x = numbers[k].to_f32() / 10.0
+        assert std.f32.abs(d.follows[k].x - x) < 0.0001
+        assert std.f32.abs(d.turns[k].degrees - 90.0 * x) < 0.001
+    }
+    for z in d.zooms {
+        let x = numbers[z.node.to_u64()].to_f32() / 10.0
+        assert std.f32.abs(z.s - (1.0 + x)) < 0.0001 && std.f32.abs(z.x - 10.0 * x) < 0.001
+    }
+}

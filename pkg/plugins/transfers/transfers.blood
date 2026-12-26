@@ -1,0 +1,59 @@
+/// Downloads and uploads that go on while the app is not on screen, and after it is closed.
+///
+/// What wakes the app runs `update` without drawing. An event with a `job` wants `native.done(cmds, job)` when its work
+/// is finished; an app that asks the phone for nothing in that `update` is finished already.
+namespace transfers
+
+@derive(native.Data)
+pub struct Transfer {
+    /// What you call it. It comes back with every answer, also after the app was closed in between.
+    pub name: str
+    pub url: str
+    /// Where a download is written, or what is uploaded as it is, named as in `files`.
+    pub file: str
+    /// "GET" for a download and "POST" for an upload unless said otherwise.
+    pub method: str = ""
+    pub headers: Vec<http.Header> = []
+    /// Waits for Wi-Fi, or another network that does not count what is sent.
+    pub wifi_only: bool = false
+}
+
+@derive(native.Events)
+pub enum Event {
+    /// How far a transfer is, 0 to 1, while the app is on screen.
+    Progress { name: str, value: f64 }
+    /// A download is in its file, or an upload has its answer: `status` and `body` are the server's.
+    Transferred { name: str, status: i64, body: Vec<u8>, job: u64 }
+    /// "unavailable" when there was no answer, "failed" when the server refused a download or the phone had no room for
+    /// it, "cancelled" when the person closed the app in a way that stops its transfers. Android wakes no app for a
+    /// download that found no room: the app hears of it when it is next on screen.
+    TransferFailed { name: str, error: native.Error, job: u64 }
+    /// The names still under way, after `list`.
+    Names(Vec<str>)
+    Failed(native.Error)
+}
+
+@derive(native.Calls)
+pub enum Call {
+    @native.Calls(silent: true)
+    Download { transfer: Transfer }
+    @native.Calls(silent: true)
+    Upload { transfer: Transfer }
+    @native.Calls(silent: true)
+    Cancel { name: str }
+    /// Answered with `Names`.
+    List
+}
+
+/// Hands a download to the phone, which carries on when the app is closed. One with the same name starts over.
+pub fn download<Msg>(mut c: ui.Cmds<Msg>, t: Transfer) -> u64 { native.send(mut c, Call.Download { transfer: t.clone() }) }
+/// The same for an upload. The file must stay until the answer is in. On Android 14 and newer one of 20 MB or more,
+/// asked for while the app is on screen, is not cut off after ten minutes, and the phone shows it to the person.
+/// A server may get one twice, so put an id in the headers that says so, such as `Idempotency-Key`.
+pub fn upload<Msg>(mut c: ui.Cmds<Msg>, t: Transfer) -> u64 { native.send(mut c, Call.Upload { transfer: t.clone() }) }
+/// Stops the download or upload of this name.
+pub fn cancel<Msg>(mut c: ui.Cmds<Msg>, name: str) -> u64 { native.send(mut c, Call.Cancel { name: name.clone() }) }
+/// The names of the downloads and uploads still under way, answered with `Names`.
+pub fn list<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.List) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

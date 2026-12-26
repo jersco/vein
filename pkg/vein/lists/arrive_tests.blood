@@ -1,0 +1,68 @@
+namespace vein.arrive_tests
+
+@derive(Eq)
+pub enum Msg { None }
+
+pub struct App { system: vein.System, added: bool = false, waits: bool = false }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            v.col("old", ui.Box {}) { mut v =>
+                vein.arrive(mut v, e, vein.Arrival { waits: s.waits, new: false })
+                vein.text(mut v, e, "t", "Bread", .Body, .Primary)
+            }
+            if s.added {
+                v.col("fresh", ui.Box {}) { mut v =>
+                    vein.arrive(mut v, e)
+                    vein.text(mut v, e, "t", "Milk", .Body, .Primary)
+                }
+            }
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn start(added: bool = false, waits: bool = false) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, added, waits }
+    p.animations()
+    p.show(mut app)
+    assert p.settle(mut app)
+    (p, app)
+}
+
+test "what is new comes up into its place, what was there stays, and draw does not run for it" {
+    let (p, app) = start()
+    let bread = p.rect("Bread")
+    p.roll(mut app)
+    app.added = true
+    p.show(mut app)
+    let from = p.rect("Milk").y
+    assert p.settle(mut app)
+    let film = p.cut()
+    assert film.smooth() && film.quiet(2)
+    assert p.check(from - p.rect("Milk").y > 10.0, "it set off from below its place")
+    assert p.rect("Bread") == bread
+}
+
+test "what is held back sets off when it no longer waits" {
+    let (p, app) = start(false, true)
+    let held = p.rect("Bread").y
+    app.waits = false
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.check(held - p.rect("Bread").y > 10.0, "it waited below its place")
+}
+
+test "with less motion it is simply there" {
+    let (p, app) = start()
+    p.less_motion()
+    app.added = true
+    p.show(mut app)
+    let first = p.rect("Milk")
+    assert p.settle(mut app)
+    assert p.rect("Milk") == first
+}

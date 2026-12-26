@@ -1,0 +1,49 @@
+/// Motion takes its real time whatever the frame rate: a phone that shows two frames a second is at the same place, at
+/// the same moment, as one that shows 120.
+namespace testing.slow_frames_tests
+
+pub enum Msg { Nothing }
+
+pub struct App {
+    system: vein.System = vein.System {}
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut _s: App, msg: Msg) {
+    match msg { .Nothing => {} }
+}
+
+pub fn App.screen(_s: App, mut v: ui.View<Msg>) {
+    v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+        for i in 0..400 { v.col_ix(i, ui.Box {}) { mut v => v.text_box("row", "Row $i", .Fill, .Fixed(50.0), v.style(ui.Style {})) } }
+    }
+}
+
+/// Where row `i` is after a flick `way` and `frames` frames of `ns` each.
+fn after_flick(way: drive.wire.Way, points: f32, frames: u64, ns: u64, row: str) -> (testing.Phone<Msg>, f32) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    p.fling(mut app, way, points)
+    for _ in 0..frames { p.tick(mut app, ns) }
+    let y = p.rect(row).y
+    (move p, y)
+}
+
+test "a glide is as far along after two slow frames as after 120 quick ones" {
+    let (_, quick) = after_flick(.Up, 200.0, 120, 8_333_333, "Row 30")
+    let (p, slow) = after_flick(.Up, 200.0, 2, 500_000_000, "Row 30")
+    assert p.check(std.f32.abs(quick - slow) < 8.0, "after 1 s: $quick at 120 frames a second, $slow at 2")
+}
+
+test "past the end a flick is back after the same time" {
+    let (_, quick) = after_flick(.Down, 300.0, 240, 8_333_333, "Row 0")
+    let (p, slow) = after_flick(.Down, 300.0, 4, 500_000_000, "Row 0")
+    assert p.check(std.f32.abs(quick - slow) < 2.0, "after 2 s: $quick at 120 frames a second, $slow at 2")
+}

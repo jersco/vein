@@ -1,0 +1,88 @@
+/// Pictures and videos the person chooses, what to do with them, and saving into their photos. None of it asks to see
+/// the library or to use the camera: to take a picture see `camera`, and to show the whole library see `library`. Show
+/// a picture with `vein.image`.
+namespace photos
+
+/// A copy the app may keep using until iOS cleans up. `path` works with `files` and `vein.image`.
+@derive(native.Data)
+pub struct Photo {
+    pub path: str
+    pub width: i64
+    pub height: i64
+    /// How long a video runs, in seconds, and 0 for a picture.
+    pub length: f64 = 0.0
+    /// The file's size in bytes, and what is in it, such as "image/jpeg", "image/heic" or "video/mp4".
+    pub size: i64 = 0
+    pub mime: str = ""
+}
+
+/// What to let the person choose from.
+@derive(Copy, native.Data)
+pub enum Media { Pictures, Videos, Both }
+
+/// What the phone says.
+@derive(native.Events)
+pub enum Event {
+    /// The pictures or videos, from any of the calls below but `save`.
+    Picked(Vec<Photo>)
+    /// It is in the person's photos. The path is the one you gave to `save`.
+    Saved(str)
+    Failed(native.Error)
+}
+
+/// What an app can ask for. The functions below ask in their own words.
+@derive(native.Calls)
+pub enum Call {
+    Pick { limit: i64, what: Media }
+    Save { path: str }
+    Jpeg { path: str, longest: i64 }
+    Frame { path: str, seconds: f64, longest: i64 }
+    Edit { path: str, change: Edit }
+}
+
+/// Lets the person pick one picture, or up to `limit` of them, or as many as the system lets them where `limit` is 0.
+/// `what` can be `.Videos` or `.Both` instead. It needs no permission: the app gets only what they pick.
+pub fn pick<Msg>(mut c: ui.Cmds<Msg>, limit: i64 = 1, what: Media = .Pictures) -> u64 { native.send(mut c, Call.Pick { limit, what }) }
+/// Adds the picture or video at `path` to the person's photos: the person is asked to let the app add, never to look.
+/// It answers `Saved`. To put it in an album of your own use `library.save`, which has to see the library. A browser
+/// downloads the file instead.
+pub fn save<Msg>(mut c: ui.Cmds<Msg>, path: str) -> u64 { native.send(mut c, Call.Save { path: path.clone() }) }
+/// An upright JPEG copy of the picture at `path`, at most `longest` pixels on its longer side, for sending somewhere:
+/// a library's pictures can be large, and a format a server does not take. It answers `Picked` with the one copy.
+pub fn jpeg<Msg>(mut c: ui.Cmds<Msg>, path: str, longest: i64) -> u64 { native.send(mut c, Call.Jpeg { path: path.clone(), longest }) }
+/// A still from the video at `path`, `seconds` into it, as a JPEG at most `longest` pixels on its longer side, or
+/// full size for 0. It answers `Picked` with the one picture.
+pub fn frame<Msg>(mut c: ui.Cmds<Msg>, path: str, seconds: f64, longest: i64 = 0) -> u64 {
+    native.send(mut c, Call.Frame { path: path.clone(), seconds, longest })
+}
+
+/// A part of a picture, in pixels from its top left corner.
+@derive(Copy, Eq, native.Data)
+pub struct Crop { pub x: i64, pub y: i64, pub width: i64, pub height: i64 }
+
+/// What to do to a picture, in this order: mirror, turn, crop, resize. Say only what you want done:
+/// `photos.Edit { turn: 90.0, longest: 1600 }`.
+@derive(Copy, native.Data)
+pub struct Edit {
+    /// Swaps left and right.
+    pub mirror: bool = false
+    /// Degrees clockwise. The picture grows to hold its corners.
+    pub turn: f64 = 0.0
+    /// The part to keep, of the picture as mirrored and turned.
+    pub crop: Option<Crop> = .None
+    /// The longer side is at most this. 0 leaves the size.
+    pub longest: i64 = 0
+    /// An exact size, and it wins over `longest`. With one of them 0, the proportions are kept.
+    pub width: i64 = 0
+    pub height: i64 = 0
+    /// Saves a PNG, which keeps see-through parts, instead of a JPEG.
+    pub png: bool = false
+    /// The quality of the JPEG, 0 to 1.
+    pub quality: f64 = 0.82
+}
+
+/// A new copy of the picture at `path`, changed as `e` says, upright whichever way the phone was held. It answers
+/// `Picked` with the one copy. The original stays as it is.
+pub fn edit<Msg>(mut c: ui.Cmds<Msg>, path: str, e: Edit) -> u64 { native.send(mut c, Call.Edit { path: path.clone(), change: e }) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

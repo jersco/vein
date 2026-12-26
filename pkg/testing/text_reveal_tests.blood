@@ -1,0 +1,98 @@
+/// Text that comes in: `View.fade_in` and `View.letters`.
+namespace testing.text_reveal_tests
+
+pub enum Msg { More, Title }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    answer: str = "A squat works the thighs and the hips, and the trunk holds."
+    by: ui.TextUnit = .Words
+    title: bool = false
+}
+
+priv const MORE: str = " Go down until your thighs are level, then stand up again without letting the knees fall inward."
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .More => s.answer = "${s.answer}$MORE"
+            .Title => s.title = !s.title
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.col("page", ui.Box { h: .Fill, align: .Start }) { mut v =>
+        let body = v.style(ui.Style { font: e.type_at(17.0, ui.FACE_REGULAR, .Left), pad: ui.Insets.zero() })
+        vein.button(mut v, e, "more", "More", .More)
+        vein.button(mut v, e, "name", "Name", .Title)
+        v.text_box("answer", s.answer, .Fill, .Hug, body)
+        v.fade_in(s.by)
+        if s.title {
+            v.text_box("title", "Well done", .Hug, .Hug, body)
+            v.letters([ui.Letter { at: 0.0, dy: 8.0, scale: 0.9, alpha: 0.0, each: 0.02 }, ui.Letter { at: 0.3 }])
+        }
+    }
+}
+
+priv fn start(by: ui.TextUnit) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system, by }
+    let _ = p.settle(mut app)
+    (p, app)
+}
+
+priv fn counts(p: testing.Phone<Msg>) -> (u64, u64, u64) {
+    let (still, coming, below): (u64, u64, u64) = (0, 0, 0)
+    for l in p.w.slab.v.decl.letters {
+        if l.a > 0.99 && l.dy == 0.0 { still += 1 } else { coming += 1 }
+        if l.top > 1.0 { below += 1 }
+    }
+    (still, coming, below)
+}
+
+test "only what is added comes in, line by line of a paragraph, without drawing again" {
+    let (p, app) = start(.Words)
+    assert p.w.slab.v.decl.letters.len() == 0
+    assert p.tap(mut app, "More")
+    p.wait(mut app, 0.2)
+    let (still, coming, below) = counts(p)
+    // What was there stands as whole lines; each new word comes by itself, most of them on lines further down.
+    assert still >= 1 && still <= 3 && coming > 8 && below > 8
+    let then = p.work()
+    p.wait(mut app, 0.05)
+    assert p.work().since(then).draws() == 0
+    assert p.settle(mut app) && p.w.slab.v.decl.letters.len() == 0 && !p.w.wants_frame_now()
+}
+
+test "lines and letters come in too, and a paragraph that only wraps anew plays nothing" {
+    for by in [ui.TextUnit.Lines, ui.TextUnit.Letters] {
+        let (p, app) = start(by)
+        assert p.tap(mut app, "More")
+        for _ in 0..4 { p.frame(mut app) }
+        let (_, coming, _) = counts(p)
+        assert coming > 0 && (by != ui.TextUnit.Lines || coming < 6)
+        assert p.settle(mut app)
+        p.resize(mut app, 300, 874)
+        p.frame(mut app)
+        assert p.w.slab.v.decl.letters.len() == 0
+    }
+}
+
+test "an app moves the letters of a text its own way, and with Reduce Motion they only fade" {
+    for calm in [false, true] {
+        let (p, app) = start(.Words)
+        if calm { p.less_motion(); assert p.settle(mut app) }
+        assert p.tap(mut app, "Name")
+        // Nothing of it is seen yet, and the whole text is not drawn in its place either.
+        assert p.w.slab.v.decl.letters.len() > 0
+        p.wait(mut app, 0.15)
+        let moved = for l in p.w.slab.v.decl.letters { if l.dy != 0.0 || l.s != 1.0 { break true } } else { false }
+        assert p.w.slab.v.decl.letters.len() > 4 && moved != calm
+        assert p.settle(mut app) && p.sees("Well done") && p.w.slab.v.decl.letters.len() == 0
+    }
+}

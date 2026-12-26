@@ -1,0 +1,104 @@
+/// The recipe of docs/device.md: signing in with an OpenID server, with PKCE. It was tried against Dex.
+namespace gallery.sign_in_recipe
+
+const ISSUER: str = "http://127.0.0.1:5556/dex"
+const CLIENT: str = "my-app"
+
+pub enum Msg { Start, SignIn, Secure(secure.Event), Web(web.Event), Http(http.Event) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    dice: secure.Dice = secure.Dice.unset()
+    /// Where the server sends the person back: `myapp://sign-in`, or on the web the `back.html` of the build.
+    back: str = ""
+    /// Made anew for each sign-in: the answer must carry `state`, and the code is no use without `secret`.
+    secret: str = ""
+    state: str = ""
+    token: str = ""
+    problem: str = ""
+}
+
+@derive(std.Json)
+struct Tokens { id_token: str }
+
+fn escaped(x: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, x, .Component)
+    out
+}
+
+/// What `name` is in the link the server sent the person back to, or "".
+fn given(link: str, name: str) -> str {
+    let parts = std.text.split(link, "?")
+    if parts.len() < 2 { return "" }
+    for pair in std.text.split(parts[1], "&") {
+        if !pair.starts_with("$name=") { continue }
+        let value = ""
+        std.enc.push_percent_decode_form_lossy(mut value, pair[name.len() + 1..])
+        return value
+    }
+    ""
+}
+
+pub fn App.on_msg(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Start => {
+            let _ = secure.seed(mut cmds)
+            let _ = web.return_address(mut cmds, "myapp")
+        }
+        .Web(.ReturnAddress(address)) => s.back = address.clone()
+        .Secure(.Seed(dice)) => s.dice = dice.clone()
+        .SignIn => if s.dice.ready() && s.back != "" {
+            s.secret = s.dice.secret()
+            s.state = s.dice.secret()
+            let url = "$ISSUER/auth?response_type=code&client_id=$CLIENT&redirect_uri=${escaped(s.back)}&scope=openid%20email&state=${s.state}&code_challenge=${secure.challenge(s.secret)}&code_challenge_method=S256"
+            let _ = web.sign_in(mut cmds, url, "myapp")
+        }
+        // An answer to a sign-in that was not begun here is not taken.
+        .Web(.Back(link)) => if s.state != "" && given(link, "state") == s.state {
+            let code = given(link, "code")
+            if code == "" { s.problem = given(link, "error") } else {
+                let form = "grant_type=authorization_code&client_id=$CLIENT&redirect_uri=${escaped(s.back)}&code=${escaped(code)}&code_verifier=${s.secret}"
+                let _ = http.send(mut cmds, http.Request { url: "$ISSUER/token", method: "POST",
+                    headers: [http.Header { name: "Content-Type", value: "application/x-www-form-urlencoded" }], body: std.bytes.of_str(form) })
+            }
+        }
+        .Web(.Failed(e)) => if !e.cancelled() { s.problem = e.words.clone() }
+        .Http(.Got(res)) => {
+            if !res.ok() { s.problem = "The server said no (${res.status})." ; return }
+            // Send this to your own server, which checks it, before you believe what it says.
+            s.token = try { std.json.decode<Tokens>(res.text())?.id_token } catch { _ => "" }
+            s.state = ""
+            let _ = secure.put(mut cmds, "id_token", s.token)
+        }
+        .Http(.Failed(e)) => s.problem = e.words.clone()
+        _ => ()
+    }
+}
+
+/// What the phone says, as messages.
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if native.life(mut r) is .Some(.Started) { return .Some(.Start) }
+    if secure.heard(mut r) is .Some(e) { return .Some(.Secure(e.clone())) }
+    if web.heard(mut r) is .Some(e) { return .Some(.Web(e.clone())) }
+    if http.heard(mut r) is .Some(e) { return .Some(.Http(e.clone())) }
+    .None
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.navigation(mut v, e, "root", vein.Bar { title: "Account" }, { _t => .Start }) { mut v =>
+            vein.section(mut v, e, "account", "", s.problem) { mut v =>
+                vein.button(mut v, e, "sign-in", "Sign in", .SignIn)
+                if s.token != "" { vein.row(mut v, e, "who", vein.Row { title: "Signed in" }) }
+            }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.on_msg(msg, mut cmds) }
+    fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> {
+        let r = native.Reply.read(id, bytes)
+        s.heard(mut r)
+    }
+}

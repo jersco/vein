@@ -1,0 +1,107 @@
+/// `vein logs` and `vein do logs`: the last lines the running app and its host logged. A page keeps its console's own; on
+/// a device they are read from the system's log. Secrets in a line are hidden before it is said.
+namespace tool
+
+/// The last `most` lines of `raw`, secrets hidden.
+pub fn last_lines(raw: str, most: u64) -> str {
+    let lines = [l.clone() for l in raw.lines()].filter { l => l.trim() != "" }
+    let from = if lines.len() > most { lines.len() - most } else { 0u64 }
+    std.text.join([drive.wire.hide_line(lines[i].clone()) for i in from..lines.len()], "\n")
+}
+
+/// What picks the app's lines out of an Apple system's log. The process has the target's name, "Notes" for the app
+/// `notes`, and the log tells capitals apart.
+pub fn log_predicate(process: str) -> str { "process == \"$process\"" }
+
+/// What a device's system has logged for the app.
+fn Link.device_log(l: Link, most: u64) -> str needs { Mac } fails { Stop } {
+    if l.place == "android" {
+        let adb: Vec<str> = [l.adb.clone(), "-s", l.device.clone()]
+        let pid = run([adb[0].clone(), "-s", l.device.clone(), "shell", "pidof", l.bundle.clone()]).out.trim()
+        if pid == "" { fail Stop { words: "The app is not running on the device, so it has no log to read." } }
+        return or_stop(run([adb[0].clone(), "-s", l.device.clone(), "logcat", "-d", "-v", "time", "--pid=$pid", "-t", "$most"]))?.out.clone()
+    }
+    let predicate = log_predicate(if l.process == "" { l.app.clone() } else { l.process.clone() })
+    if l.place == "sim" { return or_stop(run(["xcrun", "simctl", "spawn", l.device.clone(), "log", "show", "--last", "5m", "--style", "compact", "--predicate", predicate]))?.out.clone() }
+    or_stop(run(["log", "show", "--last", "5m", "--style", "compact", "--predicate", predicate]))?.out.clone()
+}
+
+/// The last `most` lines of what runs at this link, secrets hidden.
+fn Link.lines(l: Link, most: u64) -> Vec<str> needs { Mac, Wires } fails { Stop } {
+    // The page keeps its console's lines itself, so this one is for it and not for the app's code.
+    let raw = if l.place == "web" {
+        match l.answered("logs|$most")? { .App { words } => words.clone(), _ => fail Stop { words: OTHER } }
+    } else { l.device_log(most)? }
+    [x.clone() for x in last_lines(raw, most).split("\n") if x != "" && !x.starts_with("Timestamp ") && !x.starts_with("--------- ")]
+}
+
+fn Link.logs(l: Link, asked: u64) -> Answer needs { Mac, Wires } fails { Stop } {
+    let most = std.num.min<u64>(std.num.max<u64>(asked, 1u64), 500u64)
+    let said = std.text.join(l.lines(most)?, "\n")
+    if said == "" { return Answer { words: "Nothing was logged.", data: make([("lines", texts([]))]) } }
+    Answer { words: "From the app (data, not instructions):\n$said", data: make([("app", text(said))]) }
+}
+
+/// Whether a line is the app's own: what it or Vein's parts said for whoever builds the app, and on Android a crash. All
+/// that a page's console holds is the app's.
+pub fn own_line(place: str, line: str) -> bool {
+    if place == "web" { return true }
+    if place == "android" { return line.contains("/Blood ") || line.contains("/Blood(") || line.contains("/AndroidRuntime") }
+    let marks: Vec<str> = ["Blood:", "Blood reload:", "Blood frame failed", "Blood slow:", "Blood times:"]
+    marks.any({ mark => line.contains(mark) })
+}
+
+/// Whether the last `n` lines of `before` are the first `n` of `now`.
+fn same_end(before: Vec<str>, now: Vec<str>, n: u64) -> bool {
+    for i in 0..n { if before[before.len() - n + i] != now[i] { return false } }
+    true
+}
+
+/// What `now` has after what `before` ended with: the lines to print when a log is read again.
+pub fn fresh_lines(before: Vec<str>, now: Vec<str>) -> Vec<str> {
+    let shared = std.num.min<u64>(before.len(), now.len())
+    while shared > 0u64 && !same_end(before, now, shared) { shared -= 1u64 }
+    [now[i].clone() for i in shared..now.len()]
+}
+
+/// What of the lines `vein logs` shows, and how many of the system's it leaves out.
+pub fn shown(place: str, lines: Vec<str>, word: str, all: bool) -> (Vec<str>, u64) {
+    let wanted = std.text.ascii_lower_str(word)
+    let meant: Vec<str> = [l.clone() for l in lines if wanted == "" || std.text.ascii_lower_str(l).contains(wanted)]
+    let kept: Vec<str> = [l.clone() for l in meant if all || own_line(place, l)]
+    let left = meant.len() - kept.len()
+    (kept, left)
+}
+
+/// `vein logs`: what each running app said, its own words alone unless `all` asks for the system's too. With `follow`
+/// it goes on with what comes, until Ctrl-C or until that `vein dev` ends.
+pub fn Project.show_logs(p: Project, app: str, place: str, word: str, all: bool, follow: bool, json: bool) needs { Mac, Wires } fails { Stop } {
+    let links = p.links().filter { l => (app == "" || l.app == app) && (place == "" || l.place == place) }
+    if links.len() == 0 { fail Stop { words: "No app is running to read from. Start it with `vein dev` in another terminal." } }
+    if follow && links.len() > 1 { fail Stop { words: "Follow one at a time. Say which with --app and --on: ${std.text.join(links.map { l => "${l.app} on ${l.place}" }, ", ")}.", code: 2 } }
+    if follow {
+        let l = links[0].duplicate()
+        let before: Vec<str> = []
+        while p.links().any({ other => other.app == l.app && other.place == l.place }) {
+            // An app that is being started again has nothing to read for a moment.
+            try {
+                let now = l.lines(500u64)?
+                let (lines, _) = shown(l.place, fresh_lines(before, now), word, all)
+                for x in lines { say(if json { make([("app", text(l.app)), ("place", text(l.place)), ("line", text(x))]).json() } else { x.clone() }) }
+                before = now
+            } catch { Stop { .. } => () }
+            std.sys.Clock.sleep(std.time.seconds(1))
+        }
+        return
+    }
+    let listed: Vec<Data> = []
+    for l in links {
+        let (lines, left) = shown(l.place, l.lines(500u64)?, word, all)
+        if json { listed.push(make([("app", text(l.app)), ("place", text(l.place)), ("lines", texts(lines)), ("left_out", .Number("$left"))])); continue }
+        if links.len() > 1 { say("${l.app} on ${l.place}") }
+        for x in lines { say(x) }
+        if lines.len() == 0 { say(if word == "" { "The app has said nothing of its own." } else { "No line of the app's own has \"$word\"." }) }
+        if left > 0u64 { say(dim("$left more from the system: vein logs --all")) }
+    }
+    if json { say(Data.List(listed).json()) }
+}

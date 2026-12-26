@@ -1,0 +1,800 @@
+/// Android: finding or getting Google's tools, and making the app. There is no Gradle and no Android Studio in it:
+/// Blood compiles the app, Clang the thin layer that draws, Kotlin what talks to the phone, and Google's own tools
+/// pack and sign the result.
+namespace tool
+
+const NDK: str = "29.0.14206865"
+const TOOLS: str = "36.0.0"
+const PLATFORM: str = "36"
+/// The oldest Android that apps run on: 10.
+const OLDEST: str = "29"
+
+struct Get { name: str, address: str, sha: str }
+
+/// Google's tool that packs a bundle for Google Play. Fetched the first time one is made.
+fn bundler() -> Get { Get { name: "bundletool (33 MB)", address: "https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar", sha: "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29" } }
+
+fn jdk() -> Get {
+    let from = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk"
+    if std.os.target() is .MacOs { Get { name: "Java (200 MB)", address: "${from}_aarch64_mac_hotspot_21.0.13.1_2.tar.gz", sha: "48067f2b7c958ed104a9d8a5749be7d25220b0a356b4d2d1bcfaab3e16ad0b14" } }
+    else { Get { name: "Java (208 MB)", address: "${from}_x64_linux_hotspot_21.0.13.1_2.tar.gz", sha: "bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e" } }
+}
+fn manager() -> Get {
+    let from = "https://dl.google.com/android/repository/commandlinetools"
+    if std.os.target() is .MacOs { Get { name: "Google's download tool (149 MB)", address: "$from-mac_arm64-17093898_latest.zip", sha: "ad8b5eb52d4c3138caa7cc23533d6ac2fb2768276c4c2ccf903965e89a39bb9a" } }
+    else { Get { name: "Google's download tool (172 MB)", address: "$from-linux-17093898_latest.zip", sha: "c71a5ad028f8cd0ed744b0876beb0007f93d082a7ba3e215685bb2b6420da9d3" } }
+}
+/// A newer Kotlin writes things that build-tools 36 does not know yet.
+fn kotlin() -> Get { Get { name: "Kotlin (90 MB)", address: "https://github.com/JetBrains/kotlin/releases/download/v2.2.21/kotlin-compiler-2.2.21.zip", sha: "a623871f1cd9c938946948b70ef9170879f0758043885bbd30c32f024e511714" } }
+
+/// Where each tool is. "" for one that is missing.
+pub struct Kit { sdk: str, clang: str, tools: str, jar: str, java: str, kotlin: str }
+
+/// Uses what is on this machine already: an SDK from Android Studio is as good as one from `vein setup android`.
+pub fn kit(home: str) -> Kit needs { Mac } {
+    let own = "$home/.toolchain/android"
+    let user = std.sys.Env.var("HOME") ?? ""
+    let sdk = ""
+    for s in [std.sys.Env.var("ANDROID_HOME") ?? "", std.sys.Env.var("ANDROID_SDK_ROOT") ?? "", "$own/sdk", "$user/Library/Android/sdk", "$user/Android/Sdk"] {
+        if s != "" && exists("$s/ndk/$NDK") && exists("$s/build-tools/$TOOLS/aapt2") { sdk = s.clone(); break }
+    }
+    let java = ""
+    for j in ["$own/jdk/Contents/Home", "$own/jdk", std.sys.Env.var("JAVA_HOME") ?? "", "/Applications/Android Studio.app/Contents/jbr/Contents/Home", "$user/android-studio/jbr"] {
+        if j != "" && exists("$j/bin/keytool") && exists("$j/bin/java") { java = j.clone(); break }
+    }
+    let host = if std.os.target() is .MacOs { "darwin-x86_64" } else { "linux-x86_64" }
+    Kit {
+        sdk: sdk.clone(), java, kotlin: found("$own/kotlinc")
+        clang: found("$sdk/ndk/$NDK/toolchains/llvm/prebuilt/$host/bin"), tools: found("$sdk/build-tools/$TOOLS"), jar: found("$sdk/platforms/android-$PLATFORM/android.jar")
+    }
+}
+
+fn found(path: str) -> str needs { Mac } { if exists(path) { path.clone() } else { "" } }
+
+/// What is missing, in words. Empty when Android apps can be built.
+pub fn Kit.lacks(k: Kit) -> Vec<str> {
+    let out: Vec<str> = []
+    if k.java == "" { out.push("Java") }
+    if k.kotlin == "" { out.push("Kotlin") }
+    if k.sdk == "" || k.clang == "" || k.tools == "" || k.jar == "" { out.push("Google's Android SDK") }
+    out
+}
+
+fn need_kit(home: str) -> Kit needs { Mac } fails { Stop } {
+    let k = kit(home)
+    let lacks = k.lacks()
+    if lacks.len() > 0 { fail Stop { words: "To make Android apps this machine still needs ${std.text.join(lacks, ", ")}. Get it with: vein setup android", code: 3 } }
+    k
+}
+
+/// Downloads and checks a file, and unpacks it into a new `folder`. A folder around everything in it is left out. A
+/// `.jar` is not unpacked: `folder` is then the file.
+fn fetch(g: Get, folder: str) needs { Mac } fails { Stop } {
+    say("Downloading ${g.name}...")
+    let file = "$folder.download"
+    let fresh = "$folder.new"
+    defer remove(file)
+    defer remove(fresh)
+    remove(fresh)
+    make_dir(fresh)?
+    fetch_file(g.address, file, g.name, "${g.name} is no longer at ${g.address}.")?
+    let sum = run(if std.os.target() is .MacOs { ["shasum", "-a", "256", file.clone()] } else { ["sha256sum", file.clone()] })
+    if !sum.out.starts_with(g.sha) { fail Stop { words: "The download of ${g.name} is not the file it should be. Try again." } }
+    let _ = or_stop(run(if g.address.ends_with(".zip") { ["unzip", "-q", file.clone(), "-d", fresh.clone()] }
+        else if g.address.ends_with(".jar") { ["cp", file.clone(), "$fresh/${name_of(g.address)}"] }
+        else { ["tar", "xzf", file.clone(), "-C", fresh.clone()] }))?
+    let inside = list(fresh)
+    remove(folder)
+    make_dir(folder_of(folder))?
+    let _ = or_stop(run(["mv", if inside.len() == 1 { "$fresh/${inside[0].name}" } else { fresh.clone() }, folder.clone()]))?
+}
+
+/// Where this person's virtual phones are: `said` and `user_home` are ANDROID_AVD_HOME and ANDROID_USER_HOME. The tool
+/// that makes one and the emulator that starts it are both told, since each would pick a place of its own.
+pub fn avd_home(said: str, user_home: str, home: str) -> str {
+    if said != "" { said.clone() } else if user_home != "" { "$user_home/avd" } else { "$home/.android/avd" }
+}
+
+fn avds() -> str needs { Mac } { avd_home(std.sys.Env.var("ANDROID_AVD_HOME") ?? "", std.sys.Env.var("ANDROID_USER_HOME") ?? "", std.sys.Env.var("HOME") ?? "") }
+
+/// What the emulator and its tools are told, so that they look in the SDK `vein` uses and not where the shell points.
+fn emulator_env(sdk: str) -> Vec<(str, str)> needs { Mac } { [("ANDROID_HOME", sdk.clone()), ("ANDROID_SDK_ROOT", sdk.clone()), ("ANDROID_AVD_HOME", avds())] }
+
+/// Whether this computer can run virtual machines, and whether this person may.
+fn virtual_machines() -> (bool, bool) needs { Mac } {
+    if std.os.target() is .MacOs { let can = run(["sysctl", "-n", "kern.hv_support"]).out.trim() != "0"; return (can, can) }
+    (exists("/dev/kvm"), run(["test", "-r", "/dev/kvm", "-a", "-w", "/dev/kvm"]).ok)
+}
+
+/// Why no emulator runs here, in one line. `there`: the computer can run virtual machines. `open`: this person may.
+pub fn why_no_emulator(mac: bool, there: bool, open: bool) -> Option<str> {
+    if there && open { return .None }
+    .Some(if mac { "This Mac cannot run an emulator: it offers no virtual machines, as inside one. A phone with USB debugging works." }
+        else if !there { "This machine cannot run an emulator: it has no KVM (/dev/kvm). A phone with USB debugging works." }
+        else { "The emulator needs KVM, which you may not use yet: run sudo usermod -aG kvm $$USER, then log in again." })
+}
+
+/// `vein setup android`. `agreed`: the person has already read Google's terms.
+pub fn setup_android(emulator: bool, agreed: bool) needs { Mac } fails { Stop } {
+    let home = home()?
+    let own = "$home/.toolchain/android"
+    if std.os.target() is .Linux && arm() { fail Stop { words: "Google makes its Android tools for Macs and for Linux with an x86_64 chip, and this Linux has an ARM one. Web apps can be made here: vein dev web" } }
+    let (there, open) = virtual_machines()
+    let why: Option<str> = if emulator { why_no_emulator(std.os.target() is .MacOs, there, open) } else { .None }
+    // Nothing is fetched for an emulator that could never run here.
+    let emulator = emulator && there
+    let k = kit(home)
+    if k.java == "" { fetch(jdk(), "$own/jdk")? }
+    if k.kotlin == "" { fetch(kotlin(), "$own/kotlinc")? }
+    let sdk = if k.sdk == "" { "$own/sdk" } else { k.sdk.clone() }
+    if k.sdk == "" || k.tools == "" || k.jar == "" || k.clang == "" || emulator {
+        let yes = agreed
+        if !yes && std.sys.Stdio.is_tty(0) {
+            say("\nThe rest comes from Google, under its Android SDK licence: https://developer.android.com/studio/terms\nWho uses it has to agree to that. Type yes if you do:")
+            yes = run_line().trim() == "yes"
+        }
+        if !yes { fail Stop { words: "Nothing was downloaded from Google. With your agreement: vein setup android --agree-to-google-sdk-licence" } }
+        let tool = "$own/manager"
+        if !exists("$tool/bin/sdkmanager") { fetch(manager(), tool.clone())? }
+        let java = kit(home).java
+        let env = [("JAVA_HOME", java.clone())]
+        let base: Vec<str> = ["$tool/bin/sdkmanager", "--sdk_root=$sdk"]
+        let _ = run_command(command(["sh", "-c", "yes | \"$$1\" \"$$2\" --licenses >/dev/null 2>&1", "sh", base[0].clone(), base[1].clone()], "", own_env(env)))
+        let wants: Vec<str> = ["platform-tools", "build-tools;$TOOLS", "platforms;android-$PLATFORM", "ndk;$NDK"]
+        if emulator { wants.push("emulator"); wants.push(image()) }
+        say("Downloading Google's Android tools (1 GB, more with an emulator). This takes a few minutes...")
+        for w in wants { base.push(w.clone()) }
+        let c = command(base, "", own_env(env))
+        let _ = or_stop(run_command(c))?
+        if emulator {
+            // One that starts by itself with `vein dev android`. `avdmanager` takes the SDK to be two folders above the
+            // tools folder it is told of, which `vein`'s own copy of the tools is not in.
+            make_dir(avds())?
+            let make = "echo no | \"$$1/bin/avdmanager\" create avd --force --name vein --device pixel_8 --package \"$$2\""
+            let e = emulator_env(sdk)
+            e.push(("JAVA_HOME", java.clone()))
+            e.push(("AVDMANAGER_OPTS", "-Dcom.android.sdkmanager.toolsdir=$sdk/cmdline-tools/latest"))
+            let _ = or_stop(run_command(command(["sh", "-c", make, "sh", tool.clone(), image()], "", e)))?
+            let listed = run_command(command(["$sdk/emulator/emulator", "-list-avds"], "", emulator_env(sdk))).out
+            if !has([l.clone() for l in listed.lines()], "vein") { fail Stop { words: "The emulator was made, and $sdk/emulator/emulator does not list it. Its virtual phones are looked for in ${avds()}." } }
+        }
+    }
+    let left = kit(home).lacks()
+    if left.len() > 0 { fail Stop { words: "Still missing: ${std.text.join(left, ", ")}." } }
+    say("${green("Ready for Android.")} Connect a phone with USB debugging on, or start an emulator, and run: vein dev android")
+    if why is .Some(line) { say(line) }
+}
+
+fn own_env(e: [(str, str)]) -> Vec<(str, str)> { let out: Vec<(str, str)> = []; for x in e { out.push((x.0.clone(), x.1.clone())) }; out }
+fn image() -> str { "system-images;android-35;google_apis;${if std.os.target() is .MacOs { "arm64-v8a" } else { "x86_64" }}" }
+fn run_line() -> str needs { Mac } { run(["sh", "-c", "IFS= read -r x </dev/tty; printf %s \"$$x\""]).out }
+
+// Phones
+
+pub fn Kit.adb(k: Kit) -> str { "${k.sdk}/platform-tools/adb" }
+
+/// The phones and emulators that are on.
+pub fn androids(home: str) -> Vec<Device> needs { Mac } {
+    let k = kit(home)
+    if k.sdk == "" { return [] }
+    let found: Vec<Device> = []
+    for l in run([k.adb(), "devices", "-l"]).out.lines() {
+        let w = l.split_whitespace()
+        if w.len() < 2 || w[1] != "device" { continue }
+        let named = try { before(l.split_once("model:")?.after, " ").replace("_", " ") } catch { NotFound {} => "" }
+        let id = "${w[0]}"
+        found.push(Device { kind: .Android, id: id.clone(), name: if named == "" { id } else { named }, signer: k.adb() })
+    }
+    found
+}
+
+/// A phone that is connected, or an emulator, which is started when it has to be.
+pub fn android(home: str, name: str) -> Device needs { Mac } fails { Stop } {
+    let k = need_kit(home)?
+    if pick(androids(home), name) is .Some(d) { return d.clone() }
+    let program = "${k.sdk}/emulator/emulator"
+    let env = emulator_env(k.sdk)
+    let made = run_command(command([program.clone(), "-list-avds"], "", env.clone())).out.lines().filter { l => l != "" && !l.contains(" ") }
+    let .Some(which) = (if name == "" { if has(made, "vein") { .Some("vein") } else if made.len() > 0 { .Some(made[0].clone()) } else { .None } } else if has(made, name) { .Some(name.clone()) } else { .None })
+        else { fail Stop { words: "No Android phone is connected, and there is no emulator. Turn on USB debugging in the phone's developer options and connect it, or make an emulator with: vein setup android --emulator", code: 3 } }
+    let (there, open) = virtual_machines()
+    if why_no_emulator(std.os.target() is .MacOs, there, open) is .Some(why) { fail Stop { words: why.clone(), code: 3 } }
+    let log = "$home/.toolchain/android/emulator.log"
+    make_dir(folder_of(log))?
+    let args: Vec<str> = ["sh", "-c", "log=$$1; shift; nohup \"$$@\" >\"$$log\" 2>&1 & echo $$!", "sh", log.clone(), program.clone(), "-avd", which.clone(), "-no-snapshot-save"]
+    // Over ssh or on a server there is no screen to put a window on.
+    let unseen = std.os.target() is .Linux && (std.sys.Env.var("DISPLAY") ?? "") == "" && (std.sys.Env.var("WAYLAND_DISPLAY") ?? "") == ""
+    if unseen { for a in ["-no-window", "-no-audio", "-no-boot-anim"] { args.push(a.clone()) } }
+    say("Starting the emulator $which${if unseen { ", without a window as there is no screen" } else { "" }}...")
+    // It goes on when `vein` ends.
+    let started = run_command(command(args, "", env)).out.trim()
+    for _i in 0..180 {
+        // The one just started, by its own name: a phone on the cable is not it.
+        for d in androids(home) { if d.id.starts_with("emulator-") && before(d.adb(["emu", "avd", "name"]).out, "\n").trim() == which && d.adb(["shell", "getprop", "sys.boot_completed"]).out.trim() == "1" { return d.clone() } }
+        if !run(["kill", "-0", started.clone()]).ok { fail Stop { words: "The emulator $which stopped while starting. It said: ${run(["tail", "-n", "3", log.clone()]).out.trim()}\nAll of it: $log" } }
+        std.sys.Clock.sleep(std.time.seconds(1))
+    }
+    fail Stop { words: "The emulator $which did not start within three minutes. What it said: $log" }
+}
+
+pub fn Device.adb(d: Device, move args: Vec<str>) -> Ran needs { Mac } {
+    let all: Vec<str> = [d.signer.clone(), "-s", d.id.clone()]
+    for a in args { all.push(a.clone()) }
+    run(all)
+}
+
+/// Puts the app on the phone and opens it.
+pub fn Device.start_android(d: Device, apk: str, bundle: str, args: Vec<str>) needs { Mac } fails { Stop } {
+    let r = d.adb(["install", "-r", "-t", apk.clone()])
+    // Signed by someone else, or on another machine: Android wants the old one gone first.
+    if !r.ok && r.words().contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE") { fail Stop { words: "${d.name} has $bundle from another machine, and Android does not replace that. Remove it there first, which also removes its data: ${d.signer} -s ${d.id} uninstall $bundle" } }
+    let _ = or_stop(r)?
+    let _ = d.adb(["shell", "am", "force-stop", bundle.clone()])
+    // VEIN_PAINTER says which backend apps on this phone paint with until it restarts: "opengl", "vulkan" (forced), "auto"
+    // (Vulkan where the phone can be trusted with it), or "app", which gives the choice back to app.json.
+    if std.sys.Env.var("VEIN_PAINTER") is .Some(painter) {
+        if painter != "app" && painter != "auto" && painter != "opengl" && painter != "vulkan" { fail Stop { words: "VEIN_PAINTER is opengl, vulkan, auto or app.", code: 2 } }
+        let _ = or_stop(d.adb(["shell", "setprop", "debug.vein.painter", painter]))?
+    }
+    for step in android_start(bundle, args) { let _ = or_stop(d.adb(step.clone()))? }
+}
+
+/// `"android": {"painter"}` is "opengl", which unsaid means too, or "auto". Nothing that ships can force Vulkan.
+pub fn android_painter_known(json: Data) -> () fails { Stop } {
+    let painter = json.at("android").word("painter", "opengl")
+    if painter != "opengl" && painter != "auto" { fail Stop { words: "app.json's \"android\": {\"painter\"} is \"opengl\" or \"auto\", not \"$painter\"." } }
+}
+
+/// What of app.json goes into the Android app. `dev` comes from how it is built, never from the file: it opens a door
+/// for `vein` in the app. What a plugin says is for practice, such as products to buy, is for development only.
+pub fn android_app_json(json: Data, dev: bool, practice: Vec<str> = []) -> Data {
+    let kept: Vec<Field> = []
+    for f in json.fields() {
+        let for_vein = f.key == "android" || f.key == "plist" || f.key == "widgets" || f.key == "symbols" || f.key == "manifest" || f.key == "fonts" || f.key == "dev"
+        if !for_vein && (dev || !has(practice, f.key)) { kept.push(Field { key: f.key.clone(), value: f.value.clone() }) }
+    }
+    let out = Data.Dict(kept)
+    // "auto" asks for Vulkan where the phone can be trusted with it.
+    let painter = json.at("android").word("painter", "")
+    if painter != "" { out.set("painter", text(painter)) }
+    out.set("stopped", text(STOPPED))
+    out.set("startAgain", text(START_AGAIN))
+    if dev { out.set("dev", .Flag(true)) }
+    out
+}
+
+/// The adb commands that open the app. A `vein dev` run's token (`-BLOOD_HOT port:token`) is written first, into the
+/// app's own folder: `run-as` reaches it for a debug build, and no other app can. It does not go with the start
+/// itself, since every app on the phone may start the launcher activity, with a token of its own choosing.
+pub fn android_start(bundle: str, args: Vec<str>) -> Vec<Vec<str>> {
+    let steps: Vec<Vec<str>> = []
+    for i in 1..args.len() {
+        if args[i - 1] != "-BLOOD_HOT" { continue }
+        let parts = args[i].split(":")
+        let token = if parts.len() == 2 { parts[1].clone() } else { "" }
+        // It stands in a shell's line on the phone: letters and digits only.
+        let plain = token != ""
+        for k in 0..token.len() { if !std.text.is_ascii_alnum(token.byte(k)) { plain = false } }
+        if plain { steps.push(["shell", "run-as", bundle.clone(), "sh", "-c", "'mkdir -p files && printf %s $token > files/vein.token'"]) }
+    }
+    steps.push(android_opening(bundle, args))
+    steps
+}
+
+// The app
+
+/// Whether `out` has to be made: `.None` when it was made from these same `inputs` before.
+fn stale(out: str, inputs: Vec<str>) -> Option<str> needs { Mac } fails { Stop } {
+    let all = std.bytes.Bytes.new()
+    for f in inputs { all.push_str(f); all.push_bytes(std.crypto.sha256(read(f)?)) }
+    let mark = sha256(all)
+    if exists(out) && exists("$out.made") && read_text("$out.made")? == mark { return .None }
+    remove("$out.made")
+    .Some(mark)
+}
+/// Keeps a note beside `out` about what it was made from, for the next time.
+fn Project.made(p: Project, out: str, mark: str, r: Ran) needs { Mac } fails { Stop } {
+    p.said(r)?
+    write("$out.made", mark)?
+}
+
+/// The script Blood links Android code with. With VEIN_STATE it adds what swapping code needs.
+fn Project.android_linker(p: Project, k: Kit, lib: str) -> str needs { Mac } fails { Stop } {
+    let file = p.work("android/cc")
+    script(file, """
+        c='${k.clang}/clang'
+        link=; for a in "$$@"; do [ "$$a" = -shared ] && link=1; done
+        [ $$link ] || exec "$$c" "$$@"
+        if [ "$${VEIN_STATE:-}" ]; then for a in "$$@"; do case $$a in *.rsp.ver) f=$${a#*=}
+          sed 's/  global:/  global: "blood_hot_state"; "blood_hot_trap";/' "$$f" >"$$f.new" && mv "$$f.new" "$$f" ;; esac; done; fi
+        exec "$$c" "$$@" $${VEIN_STATE:+"$$VEIN_STATE"} -L'$lib' -lveinhost -Wl,-z,max-page-size=16384
+
+        """)?
+    file
+}
+
+/// The app's Blood code, as a library that the running app can also load while it is open.
+pub fn Project.android_code(p: Project, a: App, k: Kit, out: str, dev: bool, fast: bool) -> std.sys.Command needs { Mac } fails { Stop } {
+    let lib = p.work("android/${a.name}/lib/arm64-v8a")
+    let args: Vec<str> = [p.blood(), "build", p.whole_entry(a), "--emit", "cdylib", "--target", "android-arm64", "-o", out.clone()]
+    // A release build strips `dbg()`: all that `vein dev` compiles is a dev build, optimized when there is time.
+    if dev || fast { args.push("--dev") }
+    if dev && !fast { args.push("--opt"); args.push("2") }
+    let env = p.env(fast && p.keep_compiler)
+    env.push(("BLOOD_CC", p.android_linker(k, lib)?))
+    if dev {
+        let state = p.work("android/state.o")
+        let from = p.path("${p.pkg}/ui/ios/BloodState.c")
+        let clang = "${k.clang}/clang"
+        if stale(state, [from.clone(), p.path("${p.pkg}/ui/ios/BloodState.h")])? is .Some(mark) {
+            p.made(state, mark, run([clang, "--target=aarch64-linux-android$OLDEST", "-O1", "-fPIC", "-femulated-tls", "-DBLOOD_RELOAD=1", "-c", from, "-o", state.clone()]))?
+        }
+        env.push(("VEIN_STATE", state))
+    }
+    command(own_store(args), p.cwd(), env)
+}
+
+fn kotlin_in(p: Project, folder: str) -> Vec<str> needs { Mac } {
+    let out: Vec<str> = []
+    for f in list(p.path(folder)) { if kind_of(f.name) == ".kt" { out.push(p.path("$folder/${f.name}")) } }
+    out.sort()
+    out
+}
+
+/// Kotlin's compiler over `files`, against `jars`. What it says about its own checks is of no use to anyone.
+fn Kit.kotlinc(k: Kit, jars: Vec<str>, into: str, files: Vec<str>, more: Vec<str>, java: [(str, str)]) -> std.sys.Command needs { Mac } {
+    let args: Vec<str> = ["${k.kotlin}/bin/kotlinc", "-nowarn", "-no-reflect", "-Xno-param-assertions", "-Xno-call-assertions", "-jvm-target", "11", "-cp", std.text.join(jars, ":"), "-d", into.clone()]
+    for x in more { args.push(x.clone()) }
+    for f in files { args.push(f.clone()) }
+    command(args, "", own_env(java))
+}
+
+/// What compiles the framework's own Kotlin into `$out/framework`, and its mark; only when it or a library changed.
+/// `Made`, the list of the app's plugins, is all it takes from the app: it is compiled against an empty one, which
+/// `framework_jar` then leaves out.
+fn Project.framework_kotlin(p: Project, k: Kit, out: str, files: Vec<str>, libs: Vec<str>, java: [(str, str)]) -> Option<(std.sys.Command, str)> needs { Mac } fails { Stop } {
+    let none = "$out/NoPlugins.kt"
+    write(none, "package blood\n\nobject Made : PluginList {\n    override val early = emptyList<String>()\n    override fun make(name: String): Plugin? = null\n    override fun bind(p: Plugin) {}\n}\n")?
+    let all = files.clone()
+    all.push(none.clone())
+    let inputs = all.clone()
+    inputs.push("$out/libs.txt")
+    let .Some(mark) = stale("$out/framework.jar", inputs)? else { return .None }
+    let classes = "$out/framework"
+    remove(classes)
+    make_dir(classes)?
+    let jars = libs.clone()
+    jars.push(k.jar.clone())
+    .Some((k.kotlinc(jars, classes, all, [], java), mark))
+}
+
+fn Project.framework_jar(p: Project, k: Kit, out: str, compiled: Ran, mark: str) needs { Mac } fails { Stop } {
+    p.said(compiled)?
+    let classes = "$out/framework"
+    for f in list("$classes/blood") { if f.name == "Made.class" || f.name.starts_with("Made$$") { remove("$classes/blood/${f.name}") } }
+    let jar = "$out/framework.jar"
+    p.made(jar, mark, run(["${k.java}/bin/jar", "cf", jar.clone(), "-C", classes, "."]))?
+}
+
+/// What Android asks for so that a recording goes on while the app is left, with the service a package brings for it.
+fn record_service(service_class: str, words: str) -> Data fails { Stop } {
+    let service = "<service android:name=\"blood.$service_class\" android:foregroundServiceType=\"microphone\" android:exported=\"false\"><meta-data android:name=\"blood.words\" android:value=\"${attr(words)}\"/></service>"
+    parse("{\"permissions\": [\"FOREGROUND_SERVICE\", \"FOREGROUND_SERVICE_MICROPHONE\", \"POST_NOTIFICATIONS\"], \"application\": ${quoted(service)}}", "what a recording needs")?
+}
+
+/// What the plugins write on <application>, as XML. Two that want one attribute to say different things stop the build.
+pub fn application_attributes(mods: Vec<Plugin>) -> str fails { Stop } {
+    let said: Vec<(str, str, str)> = []
+    let out = ""
+    for m in mods {
+        for f in m.info.at("android").at("application_attributes").fields() {
+            let value = f.value.str_or("")
+            let again = false
+            for x in said {
+                if x.0 != f.key { continue }
+                if x.1 != value { fail Stop { words: "The plugins ${x.2} and ${m.name} both set android:${f.key} of the app, to \"${x.1}\" and to \"$value\". An app can have only one of the two." } }
+                again = true
+            }
+            if again { continue }
+            said.push((f.key.clone(), value.clone(), m.name.clone()))
+            out.push(" android:${f.key}=\"${attr(value)}\"")
+        }
+    }
+    out
+}
+
+fn Project.manifest(p: Project, a: App, mods: Vec<Plugin>, libs: Vec<(str, str)>, dev: bool) -> str needs { std.sys.Fs } fails { Stop } {
+    let mine = a.config.at("android")
+    let permits: Vec<str> = ["INTERNET"]
+    let features: Vec<str> = []
+    let merged = Merged {}
+    let not = mine.words("without")
+    let all: Vec<Data> = mods.map { m => m.info.at("android") }
+    all.push(mine.clone())
+    if recording_away(a.config, mods) is .Some(words) { all.push(record_service(recording_service(mods) ?? "", words)?) }
+    for i in 0..all.len() {
+        let m = all[i].clone()
+        // What app.json itself brings keeps braces that are no words of its own.
+        let own = i == mods.len()
+        for x in m.words("permissions") { if !has(not, permission_name(x)) { permit(mut permits, x) } }
+        for x in m.words("features") { if !has(features, x) { features.push(x.clone()) } }
+        // A plugin cannot know the app's name, which a provider of its own needs. What it brings is read as XML and written
+        // again, so it can only ever be what it says it is.
+        Merged.own(mut merged.application, filled_part(m.word("application", ""), false, a.bundle(), a.config, own)?)?
+        // What several plugins bring, such as Play services' own entries, is there once.
+        for x in m.words("shared") { Merged.own(mut merged.application, filled_part(x, false, a.bundle(), a.config, own)?)? }
+        Merged.own(mut merged.queries, filled_part(m.word("queries", ""), true, a.bundle(), a.config, own)?)?
+    }
+    for (name, file) in libs { merged.library(read_text(file)?, name, a.bundle(), std.num.parse_u64(OLDEST) ?? 0)? }
+    for x in merged.permissions { if !has(not, x) { permit(mut permits, x) } }
+    for x in merged.features { if !has(features, x) { features.push(x.clone()) } }
+    // A Live Activity is a notification there. Android 16 wants a second leave to lift it to the top.
+    if a.config.flag("live_activities") { for x in ["POST_NOTIFICATIONS", "POST_PROMOTED_NOTIFICATIONS"] { if !has(not, x) { permit(mut permits, x) } } }
+    let inside = ""
+    for n in merged.application { xml_write(n, mut inside) }
+    inside.push(widget_receivers(home_widgets(a)))
+    inside.push(control_services(home_controls(a)))
+    let queries = ""
+    for n in merged.queries { xml_write(n, mut queries) }
+    let links = ""
+    // On Android a sign-in page comes back through a link as well.
+    let schemes = a.config.words("links")
+    for l in a.config.words("sign_in") { if !has(schemes, l) { schemes.push(l.clone()) } }
+    for l in schemes { links.push("<intent-filter><action android:name=\"android.intent.action.VIEW\"/><category android:name=\"android.intent.category.DEFAULT\"/><category android:name=\"android.intent.category.BROWSABLE\"/><data android:scheme=\"${attr(l)}\"/></intent-filter>") }
+    let domains = web_domains(a.config)?
+    if domains.len() > 0 {
+        let hosts = std.text.join(domains.map { d => "<data android:host=\"${attr(d)}\"/>" }, "")
+        // An app in a folder of the site ("web_base") takes the links under it.
+        if a.web_base() != "/" { hosts.push("<data android:pathPrefix=\"${attr(a.web_base())}\"/>") }
+        links.push("<intent-filter android:autoVerify=\"true\"><action android:name=\"android.intent.action.VIEW\"/><category android:name=\"android.intent.category.DEFAULT\"/><category android:name=\"android.intent.category.BROWSABLE\"/><data android:scheme=\"https\"/>$hosts</intent-filter>")
+    }
+    let (filters, sheet) = android_share(receives(a.config)?, p.share_screen(a) is .Some(_))
+    links.push(filters)
+    // A plugin whose view can go on in a small window over other apps says so: the screen has to allow it.
+    let small = if mods.any({ m => m.info.at("android").flag("small_window") }) { " android:supportsPictureInPicture=\"true\"" } else { "" }
+    let bundle = a.bundle()
+    let out = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"${attr(bundle)}\" android:versionCode=\"${a.config.word("build", "1")}\" android:versionName=\"${attr(a.config.word("version", "1.0"))}\">\n"
+    for n in merged.declared { out.push("  "); xml_write(n, mut out); out.push("\n") }
+    for x in permits { out.push("  ${permission_line(x)}\n") }
+    // Asked for, but a phone without one can still have the app.
+    for x in features { out.push("  <uses-feature android:name=\"${attr(x)}\" android:required=\"false\"/>\n") }
+    out.push("  <uses-feature android:glEsVersion=\"0x00030000\" android:required=\"true\"/>\n")
+    out.push("  <application android:label=\"${attr(a.title())}\" android:icon=\"@mipmap/icon\" android:theme=\"@style/Blood\" android:hasCode=\"true\" android:extractNativeLibs=\"true\" android:enableOnBackInvokedCallback=\"true\" android:supportsRtl=\"true\"${application_attributes(mods)?}${if dev { " android:debuggable=\"true\" android:usesCleartextTraffic=\"true\"" } else { "" }}${if p.languages(a).len() > 0 { " android:localeConfig=\"@xml/locales_config\"" } else { "" }}>\n")
+    out.push("    <activity android:name=\"blood.BloodActivity\" android:exported=\"true\" android:launchMode=\"singleTask\"$small android:windowSoftInputMode=\"adjustResize\" android:configChanges=\"orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|fontScale|density|locale|layoutDirection|colorMode\">\n      <intent-filter><action android:name=\"android.intent.action.MAIN\"/><category android:name=\"android.intent.category.LAUNCHER\"/></intent-filter>$links\n    </activity>\n")
+    out.push("$sheet    <provider android:name=\"blood.Shared\" android:authorities=\"${attr(bundle)}.shared\" android:exported=\"false\" android:grantUriPermissions=\"true\"/>\n    $inside\n  </application>\n")
+    if queries != "" { out.push("  <queries>$queries</queries>\n") }
+    out.push("</manifest>\n")
+    out
+}
+
+/// The languages Android offers for this app alone, and the list the app picks from.
+fn Project.android_languages(p: Project, a: App, res: str) needs { Mac } fails { Stop } {
+    let spoken = p.languages(a)
+    if spoken.len() == 0 { return }
+    let offered = std.text.join(spoken.map { l => "<locale android:name=\"${attr(l)}\"/>" }, "")
+    write("$res/xml/locales_config.xml", "<locale-config xmlns:android=\"http://schemas.android.com/apk/res/android\">$offered</locale-config>")?
+    let items = std.text.join(spoken.map { l => "<item>${attr(l)}</item>" }, "")
+    write("$res/values/blood_languages.xml", "<resources><string-array name=\"blood_languages\" translatable=\"false\">$items</string-array></resources>")?
+}
+
+/// The picture on the home screen. Android cuts it into the shape it likes, so the app's own fills the part people see.
+fn Project.android_icon(p: Project, a: App, res: str) needs { Mac } fails { Stop } {
+    let mine = p.path(a.path("icon.png"))
+    let back = "<color android:color=\"${attr(a.config.at("android").word("icon_color", "#0A84FF"))}\"/>"
+    let front = "<inset android:drawable=\"@drawable/icon_front\" android:inset=\"0dp\"/>"
+    if exists(mine) {
+        write("$res/drawable-nodpi/icon_front.png", read(mine)?)?
+        front = "<inset android:drawable=\"@drawable/icon_front\" android:inset=\"16.7%\"/>"
+    } else {
+        write("$res/drawable/icon_front.xml", "<vector xmlns:android=\"http://schemas.android.com/apk/res/android\" android:width=\"108dp\" android:height=\"108dp\" android:viewportWidth=\"108\" android:viewportHeight=\"108\"><path android:fillColor=\"#FFFFFF\" android:pathData=\"M54,32C54,32 38,51 38,61A16,16 0 0,0 70,61C70,51 54,32 54,32Z\"/></vector>")?
+    }
+    write("$res/mipmap-anydpi/icon.xml", "<adaptive-icon xmlns:android=\"http://schemas.android.com/apk/res/android\"><background>$back</background><foreground>$front</foreground></adaptive-icon>")?
+}
+
+/// Turns Java's kind of code into Android's.
+fn Kit.dex(k: Kit, into: str, args: Vec<str>) -> Ran needs { Mac } {
+    remove(into)
+    std.sys.Fs.make_dir_all(into) ?? ()
+    let all: Vec<str> = ["${k.java}/bin/java", "-Xmx2g", "-cp", "${k.tools}/lib/d8.jar"]
+    for x in args { all.push(x.clone()) }
+    for x in ["--min-api", OLDEST, "--lib", k.jar.clone(), "--output", into.clone()] { all.push(x.clone()) }
+    run(all)
+}
+
+/// Everything but the Blood code, then all of it together, signed. Parts that did not change are not made again.
+/// Makes the app and returns where it is: an .apk, or with `packed` the .aab that Google Play takes.
+pub fn Project.android(p: Project, a: App, dev: bool, packed: bool) -> str needs { Mac } fails { Stop } {
+    let k = need_kit(p.home)?
+    if a.bundle() == "" || !a.bundle().contains(".") { fail Stop { words: "app.json needs a \"bundle\", such as com.you.notes." } }
+    android_painter_known(a.config)?
+    // Said before the long part: without the key there is nothing Google Play would take.
+    if packed && a.config.at("android").word("keystore", "") == "" { fail Stop { words: "Google Play takes only a bundle signed with a key of your own. Make one and name it in app.json: vein help build" } }
+    if packed && (std.sys.Env.var("VEIN_KEYSTORE_PASSWORD") ?? "") == "" { fail Stop { words: "To sign the bundle, put the key's password in the environment as VEIN_KEYSTORE_PASSWORD." } }
+    if policy_missing(a.config) is .Some(words) {
+        if packed { fail Stop { words } }
+        say(yellow(words))
+    }
+    let out = p.work("android/${a.name}")
+    let kind = if dev { "dev" } else { "release" }
+    p.check_settings(a)?
+    let mods = p.plugins(a.name)?
+    let lib = "$out/lib/arm64-v8a"
+    make_dir(lib)?
+    for (words, say_this) in unmet(mods) { if p.written(a, words)? { say(yellow(say_this)) } }
+
+    // The layer that draws: C++ over Vulkan and OpenGL ES.
+    let draws = "${p.pkg}/ui/android/host"
+    let cpp: Vec<str> = []
+    let heads: Vec<str> = [p.path("${p.pkg}/ui/ios/BloodState.h")]
+    let c: Vec<str> = []
+    for f in list(p.path(draws)) {
+        let x = p.path("$draws/${f.name}")
+        if kind_of(f.name) == ".cpp" { cpp.push(x.clone()) }
+        if kind_of(f.name) == ".c" { c.push(f.name.clone()) }
+        heads.push(x)
+    }
+    cpp.sort()
+    heads.sort()
+    if stale("$lib/libveinhost.so", heads)? is .Some(mark) {
+        let args: Vec<str> = ["${k.clang}/clang++", "--target=aarch64-linux-android$OLDEST", "-std=c++20", "-O2", "-fPIC", "-fvisibility=hidden", "-shared", "-static-libstdc++", "-s",
+            "-Wl,-z,max-page-size=16384", "-Wl,-soname,libveinhost.so", "-Wl,--gc-sections"]
+        for f in cpp { args.push(f.clone()) }
+        // Vulkan's swapchain is C, as Blood's own file is, and compiled as C.
+        for name in c {
+            let object = "$out/$name.o"
+            p.said(run(["${k.clang}/clang", "--target=aarch64-linux-android$OLDEST", "-std=c23", "-O2", "-fPIC", "-fvisibility=hidden", "-c", p.path("$draws/$name"), "-o", object.clone()]))?
+            args.push(object)
+        }
+        for x in ["-lGLESv3", "-lEGL", "-landroid", "-ljnigraphics", "-llog", "-o", "$lib/libveinhost.so"] { args.push(x.clone()) }
+        p.made("$lib/libveinhost.so", mark, run(args))?
+    }
+
+    // What talks to the phone: Kotlin. The framework's own is compiled apart from the app's, so that a save in a plugin
+    // compiles only the app's.
+    let own = kotlin_in(p, "${p.pkg}/ui/android")
+    for f in kotlin_in(p, "${p.pkg}/native/android") { own.push(f.clone()) }
+    let kt: Vec<str> = []
+    for m in mods { for f in m.info.words("kotlin") { kt.push(p.path(join(m.folder, f))) } }
+    let t = p.declared(a)?
+    p.all_answered(a, t, "kotlin")?
+    p.write_typed(a, t)?
+    kt.push(p.path("$MADE/${a.name}/Plugins.kt"))
+    let widgets = home_widgets(a)
+    let controls = home_controls(a)
+    // Widgets and tiles have one library of Blood code between them.
+    let drawn = widgets.len() + controls.len() > 0
+    if drawn { for f in p.widget_kotlin(a, widgets, controls)? { kt.push(f.clone()) } }
+    let java = [("JAVA_HOME", k.java.clone()), ("PATH", "${k.java}/bin:${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}")]
+    // What a plugin takes from Google and AndroidX. A list of it stands for it in what is made from it.
+    let libs = p.libraries(k, a, mods)?
+    let listed = "$out/libs.txt"
+    write(listed, std.text.join(libs.jars, "\n"))?
+    // The two long parts, the Blood code and the framework's Kotlin, do not need each other.
+    let code = p.android_code(a, k, "$lib/libblood.so", dev, false)?
+    let work: Vec<std.sys.Command> = [code.clone()]
+    let kotlin = p.framework_kotlin(k, out, own, libs.jars, java)?
+    if kotlin is .Some((c, _)) { work.push(c.clone()) }
+    let done = run_together(work)
+    if kotlin is .Some((_, mark)) { p.framework_jar(k, out, done[1], mark)? }
+    // Another build may have come in between, for which `run_blood` tries again.
+    let blood = if done[0].ok || !done[0].superseded() { done[0].clone() } else { run_blood(code) }
+    if !blood.ok { fail Stop { words: p.short(blood.words()) } }
+
+    let classes = "$out/classes"
+    let framework = "$out/framework.jar"
+    let sources = kt.clone()
+    sources.push(listed.clone())
+    sources.push(framework.clone())
+    if stale("$out/classes.jar", sources)? is .Some(mark) {
+        let found = libs.jars.clone()
+        found.push(framework.clone())
+        found.push(k.jar.clone())
+        // The app's code and the framework's are one program, which may use what is `internal` to it.
+        p.made("$out/classes.jar", mark, run_command(k.kotlinc(found, "$out/classes.jar", kt, ["-Xfriend-paths=$framework"], java)))?
+    }
+
+    if drawn { p.widget_library(a, k, "$lib/libveinwidget.so")? }
+
+    // Pictures, texts and the manifest.
+    let res = "$out/res"
+    remove(res)
+    for f in walk(p.path("${p.pkg}/ui/android/res")) { write("$res/$f", read(p.path("${p.pkg}/ui/android/res/$f"))?)? }
+    p.android_icon(a, res)?
+    p.android_languages(a, res)?
+    if p.launch(a)? is .Some(l) { p.android_launch(a, l, res)? }
+    if drawn { widget_resources(res, widgets)? }
+    control_resources(res, controls)?
+    write("$out/AndroidManifest.xml", p.manifest(a, mods, libs.manifests, dev)?)?
+    let assets = "$out/assets"
+    remove(assets)
+    for folder in libs.assets { for f in walk(folder) { write("$assets/$f", read("$folder/$f")?)? } }
+    for f in walk(p.path(a.path("assets"))) { if !f.starts_with("symbols/") && !f.starts_with("icons/") { write("$assets/assets/$f", read(p.path(a.path("assets/$f")))?)? } }
+    write("$assets/symbols.json", p.symbols(a, "android")?)?
+    let config = android_app_json(a.config, dev, keys_in(mods, "practice"))
+    config.set("name", text(a.title()))
+    let (families, faces) = p.face_table(a)?
+    config.set("families", families)
+    config.set("faces", faces)
+    write("$assets/app.json", config.json())?
+    let material = p.drawings(a, "android")?.from.any({ f => f.1 == "Material Symbols" })
+    write("$assets/licenses.txt", "${read_text(p.path("${p.pkg}/BLOOD-LICENSE"))?}${p.asset_licences(a, material)?}${libs.notice}")?
+    let zip = "$out/res.zip"
+    let base = "$out/base.apk"
+    remove(base)
+    let _ = or_stop(run(["${k.tools}/aapt2", "compile", "--dir", res.clone(), "-o", zip.clone()]))?
+    let link: Vec<str> = ["${k.tools}/aapt2", "link", "-o", base.clone(), "-I", k.jar.clone(), "--manifest", "$out/AndroidManifest.xml"]
+    // As overlays, so that two libraries which declare one styleable are put together, as Gradle does. The app's own
+    // come last and win.
+    for x in libs.res { link.push("-R"); link.push(x.clone()) }
+    for x in ["-R", zip.clone(), "-A", assets.clone(), "--auto-add-overlay", "--min-sdk-version", OLDEST, "--target-sdk-version", PLATFORM] { link.push(x.clone()) }
+    // A bundle holds the manifest and the resources the way Google's tools pass them on, not the way a phone reads them.
+    if packed { link.push("--proto-format") }
+    // Libraries look their resources up in an R of their own, which this writes. It also says what the manifest needs kept.
+    let kept = "$out/manifest-keep.txt"
+    let gen = "$out/gen"
+    remove(gen)
+    if libs.packages.len() > 0 { for x in ["--java", gen.clone(), "--extra-packages", std.text.join(libs.packages, ":"), "--proguard", kept.clone()] { link.push(x.clone()) } }
+    let _ = or_stop(run(link))?
+    let app: Vec<str> = ["$out/classes.jar"]
+    let found = libs.jars.clone()
+    if libs.packages.len() > 0 {
+        let made = "$out/r"
+        remove(made)
+        make_dir(made)?
+        // As old as Kotlin's above: the newest Java writes what Android's own tools cannot read yet.
+        let javac: Vec<str> = ["${k.java}/bin/javac", "-proc:none", "-nowarn", "--release", "11", "-d", made.clone()]
+        for f in walk(gen) { if kind_of(f) == ".java" { javac.push("$gen/$f") } }
+        let _ = or_stop(run(javac))?
+        let _ = or_stop(run(["${k.java}/bin/jar", "cf", "$out/r.jar", "-C", made, "."]))?
+        app.push("$out/r.jar")
+    }
+    let std_jar = "${k.kotlin}/lib/kotlin-stdlib.jar"
+    found.push(std_jar.clone())
+    let dex = "$out/$kind"
+    // While you work, Kotlin's and Google's libraries are translated once. To give to people, what the app does not use is left out.
+    let shrink = p.work("android/keep.txt")
+    write(shrink, "-dontobfuscate\n-dontwarn **\n-keep class blood.** { *; }\n-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod\n")?
+    let whole = "$out/whole"
+    let r8 = "com.android.tools.r8"
+    let inputs = app.clone()
+    inputs.push(listed.clone())
+    inputs.push(framework.clone())
+    let base_dex = "$out/framework-dex"
+    if dev {
+        if stale("$whole/classes.dex", [std_jar.clone(), listed.clone()])? is .Some(mark) {
+            let args: Vec<str> = ["$r8.D8", "--release"]
+            for x in found { args.push(x.clone()) }
+            p.made("$whole/classes.dex", mark, k.dex(whole, args))?
+        }
+        if stale("$base_dex/classes.dex", [framework.clone(), listed.clone()])? is .Some(mark) {
+            let args: Vec<str> = ["$r8.D8", "--debug"]
+            for x in found { args.push("--classpath"); args.push(x.clone()) }
+            args.push(framework.clone())
+            p.made("$base_dex/classes.dex", mark, k.dex(base_dex, args))?
+        }
+        if stale("$dex/classes.dex", inputs)? is .Some(mark) {
+            let args: Vec<str> = ["$r8.D8", "--debug"]
+            for x in found { args.push("--classpath"); args.push(x.clone()) }
+            args.push("--classpath")
+            args.push(framework.clone())
+            for x in app { args.push(x.clone()) }
+            p.made("$dex/classes.dex", mark, k.dex(dex, args))?
+        }
+    } else {
+        app.push(framework.clone())
+        inputs.push(std_jar.clone())
+        inputs.push(shrink.clone())
+        if stale("$dex/classes.dex", inputs)? is .Some(mark) {
+            let args: Vec<str> = ["$r8.R8", "--release", "--pg-conf", shrink.clone()]
+            for x in libs.rules { args.push("--pg-conf"); args.push(x.clone()) }
+            if libs.packages.len() > 0 { args.push("--pg-conf"); args.push(kept.clone()) }
+            for x in app { args.push(x.clone()) }
+            for x in found { args.push(x.clone()) }
+            p.made("$dex/classes.dex", mark, k.dex(dex, args))?
+        }
+    }
+    let pack = "$out/pack"
+    remove(pack)
+    make_dir("$pack/lib/arm64-v8a")?
+    let ours: Vec<str> = ["libveinhost.so", "libblood.so"]
+    if drawn { ours.push("libveinwidget.so") }
+    for f in ours { let _ = or_stop(run(["cp", "$lib/$f", "$pack/lib/arm64-v8a/$f"]))? }
+    for f in libs.natives { let _ = or_stop(run(["cp", f.clone(), "$pack/lib/arm64-v8a/${name_of(f)}"]))? }
+    let n = 0u64
+    let folders: Vec<str> = [dex.clone()]
+    if dev { folders.push(base_dex.clone()); folders.push(whole.clone()) }
+    for folder in folders {
+        for f in list(folder) {
+            if kind_of(f.name) != ".dex" { continue }
+            n += 1
+            let _ = or_stop(run(["cp", "$folder/${f.name}", "$pack/classes${if n == 1 { "" } else { "$n" }}.dex"]))?
+        }
+    }
+    if packed { return p.pack_bundle(a, k, out, base, pack)? }
+    // Code goes in as it is: Android runs it where it lies. The libraries are unpacked at install (extractNativeLibs), so
+    // for people they are squeezed: left as they are, they would be that much more to fetch and to keep, beside the
+    // unpacked copy. While you work, squeezing would only take time.
+    let keep: Vec<str> = ["${k.java}/bin/jar", "uf0", base.clone()]
+    for i in 0u64..n {
+        for x in ["-C", pack.clone(), "classes${if i == 0 { "" } else { "${i + 1}" }}.dex"] { keep.push(x.clone()) }
+    }
+    let _ = or_stop(run(keep))?
+    let _ = or_stop(run(["${k.java}/bin/jar", if dev { "uf0" } else { "uf" }, base.clone(), "-C", pack, "lib"]))?
+    let even = "$out/even.apk"
+    let _ = or_stop(run(["${k.tools}/zipalign", "-f", "-P", "16", "4", base, even.clone()]))?
+
+    let apk = if dev { "$out/${a.name}.apk" } else { p.build("android/${p.file_name(a)}.apk") }
+    make_dir(folder_of(apk))?
+    let key = a.config.at("android").word("keystore", "")
+    let secret = std.sys.Env.var("VEIN_KEYSTORE_PASSWORD") ?? ""
+    let own = !dev && key != ""
+    if own && secret == "" { fail Stop { words: "To sign with $key, put its password in the environment as VEIN_KEYSTORE_PASSWORD." } }
+    let store = if own { p.path(a.path(key)) } else { debug_key(p.home, k)? }
+    let pass = if own { secret } else { "android" }
+    // The password goes along in the environment, where other people on this machine do not see it.
+    let sign = command(["${k.java}/bin/java", "-jar", "${k.tools}/lib/apksigner.jar", "sign", "--ks", store, "--ks-pass", "env:VEIN_PASS", "--out", apk.clone(), even], "", [("VEIN_PASS", pass)])
+    let _ = or_stop(run_command(sign))?
+    remove("$apk.idsig")
+    apk
+}
+
+/// Lays what was made out as a bundle's one module, has bundletool pack it, and signs it with the app's key. `base` holds
+/// the manifest, resources and assets, `pack` the code.
+fn Project.pack_bundle(p: Project, a: App, k: Kit, out: str, base: str, pack: str) -> str needs { Mac } fails { Stop } {
+    let tool = "${p.home}/.toolchain/android/bundletool.jar"
+    if !exists(tool) { fetch(bundler(), tool.clone())? }
+    let module = "$out/module"
+    remove(module)
+    make_dir("$module/manifest")?
+    make_dir("$module/dex")?
+    // With Java's own tool: a Linux box need not have `unzip`.
+    let _ = or_stop(run_command(command(["${k.java}/bin/jar", "xf", base.clone()], module.clone(), [])))?
+    let _ = or_stop(run(["mv", "$module/AndroidManifest.xml", "$module/manifest/AndroidManifest.xml"]))?
+    let _ = or_stop(run(["cp", "-R", "$pack/lib", "$module/lib"]))?
+    for f in list(pack) { if kind_of(f.name) == ".dex" { let _ = or_stop(run(["cp", "$pack/${f.name}", "$module/dex/${f.name}"]))? } }
+    let zip = "$out/module.zip"
+    let unsigned = "$out/unsigned.aab"
+    remove(zip)
+    remove(unsigned)
+    let _ = or_stop(run(["${k.java}/bin/jar", "cMf", zip.clone(), "-C", module, "."]))?
+    let _ = or_stop(run(["${k.java}/bin/java", "-jar", tool, "build-bundle", "--modules=$zip", "--output=$unsigned"]))?
+
+    let store = p.path(a.path(a.config.at("android").word("keystore", "")))
+    let pass = std.sys.Env.var("VEIN_KEYSTORE_PASSWORD") ?? ""
+    let name = a.config.at("android").word("alias", "")
+    if name == "" { name = first_key(k, store, pass)? }
+    let aab = p.build("android/${p.file_name(a)}.aab")
+    make_dir(folder_of(aab))?
+    // A bundle is signed the way a .jar is: apksigner is for .apk files only.
+    let sign = command(["${k.java}/bin/jarsigner", "-keystore", store, "-storepass:env", "VEIN_PASS", "-sigalg", "SHA256withRSA", "-digestalg", "SHA-256", "-signedjar", aab.clone(), unsigned, name], "", [("VEIN_PASS", pass)])
+    let _ = or_stop(run_command(sign))?
+    aab
+}
+
+/// The name of the first private key in `store`: most hold only the one.
+fn first_key(k: Kit, store: str, pass: str) -> str needs { Mac } fails { Stop } {
+    let list = command(["${k.java}/bin/keytool", "-J-Duser.language=en", "-list", "-keystore", store.clone(), "-storepass:env", "VEIN_PASS"], "", [("VEIN_PASS", pass.clone())])
+    let said = or_stop(run_command(list))?
+    for l in said.out.lines() { if l.contains("PrivateKeyEntry") { return before(l, ",") } }
+    fail Stop { words: "There is no private key in $store." }
+}
+
+/// The key that apps are signed with while you work on them. It says nothing about who made them.
+fn debug_key(home: str, k: Kit) -> str needs { Mac } fails { Stop } {
+    let file = "$home/.toolchain/android/debug.keystore"
+    if !exists(file) {
+        make_dir(folder_of(file))?
+        let _ = or_stop(run(["${k.java}/bin/keytool", "-genkeypair", "-keystore", file.clone(), "-storepass", "android", "-keypass", "android", "-alias", "debug", "-keyalg", "RSA", "-validity", "10000", "-dname", "CN=Debug"]))?
+    }
+    file
+}
+
+/// `vein build android`, and with `packed` `vein build android --bundle`.
+pub fn Project.build_android(p: Project, a: App, packed: bool) needs { Mac } fails { Stop } {
+    say("Building ${a.title()} for Android...")
+    let apk = p.android(a, false, packed)?
+    let size = try { std.sys.Fs.stat(apk)?.len } catch { std.sys.IoError { .. } => 0 }
+    say("${green(p.short(apk))}  ${size / 100_000 / 10}.${size / 100_000 % 10} MB")
+    if packed { say("Upload it in Google Play Console. Raise \"build\" in app.json for every upload.") }
+    if a.config.at("android").word("keystore", "") == "" { say(yellow("It is signed with a key for trying things out. To give it to people, make a key of your own and name it in app.json: vein help build")) }
+}

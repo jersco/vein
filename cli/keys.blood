@@ -1,0 +1,106 @@
+/// Shortcuts that cannot work as written: the same keys twice in one list, and keys that are taken before an app hears
+/// of them. `vein check` says so.
+namespace tool
+
+/// What takes these keys first.
+const KEPT: [(str, str); 7] = [
+    ("cmd+q", "the Mac quits the app with them"), ("cmd+w", "they close the window"), ("cmd+h", "the Mac hides the app with them"),
+    ("cmd+m", "the Mac puts the window away with them"), ("cmd+tab", "they switch between apps"), ("cmd+space", "the Mac searches with them"),
+    ("cmd+t", "a browser opens a tab with them")
+]
+
+/// "shift+CMD+k" and "cmd+shift+k" are the same keys.
+fn keys_in_order(words: str) -> str {
+    let held = [false, false, false, false]
+    let key = ""
+    for part in words.split("+") {
+        let p = std.text.lower(part)
+        match p {
+            "ctrl" => held[0] = true
+            "opt" | "alt" => held[1] = true
+            "shift" => held[2] = true
+            "cmd" => held[3] = true
+            other => key = other.clone()
+        }
+    }
+    let out = ""
+    if held[0] { out.push("ctrl+") }
+    if held[1] { out.push("opt+") }
+    if held[2] { out.push("shift+") }
+    if held[3] { out.push("cmd+") }
+    "$out$key"
+}
+
+/// Whether the `{` at `at` opens a `Command` or an `Action`, with or without its `<Msg>`.
+fn opens_a_command(code: str, at: u64) -> bool {
+    let before = code[0..at].trim_end()
+    let end = before.len()
+    if before.ends_with(">") {
+        while end > 0 && before.byte(end - 1) != '<' { end -= 1 }
+        if end > 0 { end -= 1 }
+    }
+    let name = before[0..end].clone()
+    name.ends_with("Command") || name.ends_with("Action")
+}
+
+/// What is wrong with the shortcuts `blood` writes, each with `file` and its line. Two commands are only said to share
+/// keys where both stand in one list, so that commands of which only one is ever there may.
+pub fn scan_keys(blood: str, file: str, palette: bool) -> Vec<str> {
+    let code = uncommented(blood)
+    let n = code.len()
+    let out: Vec<str> = []
+    let open: Vec<u64> = []
+    let found: Vec<(u64, str)> = []
+    let line: u64 = 1
+    let i: u64 = 0
+    while i < n {
+        let c = code.byte(i)
+        if c == '\'' && i + 2 < n && code.byte(i + 2) == '\'' { i += 3; continue }
+        if c == '"' { if literal(code, i) is .Some(l) { i = l.1 } else { i += 1 }; continue }
+        if c == '\n' { line += 1 }
+        if c == '(' || c == '[' || c == '{' { open.push(i) }
+        if (c == ')' || c == ']' || c == '}') && open.len() > 0 { open.truncate(open.len() - 1) }
+        // By bytes: a slice here could cut a character in two.
+        let word = i + 4 < n && c == 'k' && code.byte(i + 1) == 'e' && code.byte(i + 2) == 'y' && code.byte(i + 3) == 's' && (i == 0 || !(std.text.is_ascii_alnum(code.byte(i - 1)) || code.byte(i - 1) == '_'))
+        if word && open.len() > 0 && code.byte(open[open.len() - 1]) == '{' && opens_a_command(code, open[open.len() - 1]) {
+            let v = i + 4
+            while v < n && (code.byte(v) == ' ' || code.byte(v) == ':') { v += 1 }
+            if v < n && code.byte(v) == '"' && literal(code, v) is .Some(l) && l.0 != "" {
+                let keys = keys_in_order(l.0)
+                for (kept, why) in KEPT { if keys == keys_in_order(kept) { out.push("$file:$line: \"${l.0}\" never reaches the app: $why.") } }
+                if palette && keys == "cmd+k" { out.push("$file:$line: \"${l.0}\" opens the command palette.") }
+                // The list is what the command stands in directly.
+                if open.len() > 1 && code.byte(open[open.len() - 2]) == '[' {
+                    let list = open[open.len() - 2]
+                    let taken = false
+                    for (l2, k2) in found { if l2 == list && k2 == keys { taken = true } }
+                    if taken { out.push("$file:$line: two commands in this list have \"${l.0}\". Only one of them can answer it.") }
+                    found.push((list, keys))
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+/// The warnings for every shortcut in the code an app is made of.
+pub fn Project.key_warnings(p: Project, a: App) -> Vec<str> needs { Mac } fails { Stop } {
+    let palette = false
+    let files: Vec<str> = []
+    for k in p.used(a.name) {
+        for f in code_in(p.path(k.folder)) {
+            if f.ends_with("_tests.blood") { continue }
+            files.push(join(k.folder, f))
+        }
+    }
+    let texts: Vec<str> = []
+    for f in files {
+        let code = read_text(p.path(f))?
+        if uncommented(code).contains("vein.palette(") { palette = true }
+        texts.push(move code)
+    }
+    let out: Vec<str> = []
+    for i in 0..files.len() { for w in scan_keys(texts[i], files[i], palette) { out.push(w.clone()) } }
+    out
+}

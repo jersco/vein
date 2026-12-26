@@ -1,0 +1,106 @@
+/// The phone's own editor for many lines, with looks you give its words.
+namespace vein
+
+/// The keys an editor hands to the app: Tab, Shift+Tab, and Command or Ctrl with B, I and K.
+@derive(Copy, Eq)
+pub enum EditorKey { Tab, BackTab, Bold, Italic, Link }
+
+/// What a `styled_editor` says: all of its words as they are now, or a key it left to you.
+///
+/// `Entered(from, to, under)` follows the `Text` of a Return, or of words put over a selection in one go, as by a paste:
+/// bytes `from` to `to` of the words are what was entered, and `under` is what was there. Continue a list from it, or
+/// make a link of a pasted address. Undo never says it.
+pub enum EditorSaid { Text(str), Key(vein.EditorKey), Entered(u64, u64, str) }
+
+pub struct EditorSpec {
+    /// How many lines high it is; 0 fills the height it is given.
+    pub lines: u64 = 0
+    /// Words for the editor to type itself, so that its undo holds them. It is typed when it appears or changes.
+    pub edit: Option<ui.TextEdit> = .None
+    /// The keyboard comes up with it.
+    pub begins: bool = false
+    /// The color under the words. Left out, the card's color on a card, and elsewhere what is under the screen shows.
+    pub behind: Option<Tone> = .None
+    /// A number of yours: change it when `style` would now answer differently for the same words.
+    pub look: u64 = 0
+    /// Room left and right of the words. Left out, what a row has on a card, and what a field has elsewhere.
+    pub inset: Option<f32> = .None
+}
+
+/// An editor of plain words that are drawn as `style` says: marks dimmed, headings larger, code in color. `value` and
+/// what `send` hears are always plain text. The editor is the system's, with its spelling, dictation, input methods,
+/// selection and undo; only the looks are yours.
+///
+/// `style` is given the words and a stretch of them from the start of a paragraph to the end of one, and returns the
+/// runs in that stretch, in order and none over another. It is asked only for what changed. `v.selected(key)` says
+/// what is selected, `v.caret(key)` where the caret is, and `v.claim_keys` takes the arrows and Return for a list at
+/// the caret.
+///
+/// ```blood
+/// vein.styled_editor(mut v, e, "note", "Write", s.text, { words, from, to => vein.markdown_styles(e, words, from, to) }, { move said => .Editor(move said) })
+/// // In on():  .Editor(.Text(t)) => s.text = t.clone()
+/// ```
+pub fn styled_editor<Msg: std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, style: |str, u64, u64| -> Vec<ui.TextRun>, send: |move EditorSaid| -> Msg, spec: EditorSpec = EditorSpec {}) {
+    let e = around.tuned(.Field)
+    let h: ui.Sizing = if spec.lines == 0 { .Fill } else { .Fixed(growing_height(e, spec.lines)) }
+    let (rows, _) = row_place(v)
+    let side = spec.inset ?? editor_inset(v, e)
+    let behind: Option<Tone> = if spec.behind is .None && rows { .Some(e.theme.colors.card) } else { spec.behind }
+    let off = e.is_disabled()
+    editor_box(mut v, e, key, hint, value, h, side, behind, spec.begins, false) { mut r =>
+        if r.event == "text" { return .Some(send(.Text(r.text()))) }
+        // A disabled editor's words are not for changing, by these either.
+        if off { return .None }
+        if r.event == "entered" {
+            let words = r.text()
+            let from = ui.byte_of_utf16(words, r.int().to_u64())
+            let to = ui.byte_of_utf16(words, r.int().to_u64())
+            return .Some(send(.Entered(from, to, r.text())))
+        }
+        if r.event != "command" { return .None }
+        let which = r.int()
+        let key: EditorKey = if which == 1 { .BackTab } else if which == 2 { .Bold } else if which == 3 { .Italic } else if which == 4 { .Link } else { .Tab }
+        .Some(send(.Key(key)))
+    }
+    v.style_editor(key, value, stamp(v, e, spec.look), style)
+    v.edit_editor(key, spec.edit)
+}
+
+priv fn editor_inset<Msg>(v: ui.View<Msg>, e: Env) -> f32 {
+    let (rows, _) = row_place(v)
+    if rows { e.theme.space.group } else { e.theme.size.field_pad }
+}
+
+/// Another number whenever the words would look different: another theme, dark or light, another text size.
+priv fn stamp<Msg>(v: ui.View<Msg>, e: Env, own: u64) -> u64 {
+    let c = e.theme.colors
+    let said = "${own} ${e.look.dark} ${e.pt(e.theme.text.body) * e.theme.text.scale} ${toned(e, c.primary)} ${toned(e, c.secondary)} ${toned(e, c.tertiary)} ${toned(e, c.tint)} ${toned(e, c.background)}"
+    v.scope_id().child(said).bits
+}
+
+priv fn toned(e: Env, t: Tone) -> u32 { if e.look.dark { t.dark } else { t.light } }
+
+/// The native editor without a box, as `growing_field` and `styled_editor` have it.
+fn editor_box<Msg>(mut v: ui.View<Msg>, e: Env, key: str, hint: str, value: str, h: ui.Sizing, side: f32, behind: Option<Tone>, begins: bool, sends: bool, send: |mut native.Reply| -> Option<Msg>) {
+    let c = e.theme.colors
+    let a = native.Args.new().text(value).text(hint).num((e.pt(e.theme.text.body) * e.theme.text.scale).to_f64())
+    a = e.pack(e.pack(e.pack(move a, c.primary), c.tertiary), c.tint)
+    a = e.pack(move a, behind ?? Tone { light: 0u32, dark: 0u32, light_a: 0.0, dark_a: 0.0 }).num(side.to_f64()).flag(e.is_disabled()).flag(begins).flag(sends)
+    v.takes_lines()
+    v.stack(key, ui.Box { h }) { mut v =>
+        native.view(mut v, "editor", "text.editor", move a, .Fill, h, 0.0, { mut r => send(mut r) }, behind is .Some(_))
+        // Under a menu or a sheet the words are Blood's own, so that what covers them lies over them.
+        if !v.native_covered("editor") { return }
+        // The view still takes a drag then, and scrolls out of sight: the words are drawn from where it is.
+        let at = v.native_offset("editor")
+        let cut = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
+        v.col("shown", ui.Box { h, style: cut, pad: ui.Insets { left: side, top: e.theme.space.item, right: side, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            let ink = v.style(ui.Style { font: e.type_at(e.pt(e.theme.text.body) * e.theme.text.scale, ui.FACE_REGULAR, .Left), color: .Some(e.of(if value == "" { c.tertiary } else { c.primary })) })
+            v.col("from", ui.Box {}) { mut v =>
+                v.place(0.0, -at)
+                v.text_box("words", if value == "" { hint } else { value }, .Fill, .Hug, ink)
+            }
+        }
+    }
+}

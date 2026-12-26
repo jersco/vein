@@ -1,0 +1,245 @@
+/// Better Auth's client (better-auth.com): accounts on your own server, with the words Better Auth uses. On iPhone and
+/// Android the session is kept in `secure`; on the web it is the browser's own cookie. `vein add betterauth`.
+///
+/// ```blood
+/// pub struct App { auth: betterauth.Auth = betterauth.client("https://api.example.com", "myapp") }
+///
+/// // in `App.heard`:
+/// if native.life(mut r) is .Some(.Started) { return .Some(.Start) }
+/// if s.auth.heard(mut r) is .Some(x) { return .Some(.Auth(x)) }
+/// // in `App.update`:
+/// .Start => s.auth.start(mut cmds)                 // when the app starts: the kept session comes at once
+/// .SignIn => s.auth.sign_in(mut cmds, s.email, s.password)
+/// .Auth(x) => if s.auth.take(x, mut cmds) is .Some(e) { match e { .Failed(why) => s.note = why.words, _ => () } }
+/// // in `App.screen`: s.auth.loading(), and then s.auth.user()
+/// ```
+namespace betterauth
+
+/// Who is signed in.
+pub struct User {
+    pub id: str
+    pub email: str = ""
+    pub name: str = ""
+    pub email_verified: bool = false
+    pub image: str = ""
+    /// All the server said of them, as JSON: your own fields and those of its plugins, such as "role" or "username".
+    pub json: str = ""
+}
+
+/// The second step of a sign-in, for a person who has two-factor on.
+pub enum Factor {
+    /// From an authenticator app.
+    Totp(str)
+    /// The code `send_two_factor_otp` had sent.
+    Otp(str)
+    /// One of the codes kept for when nothing else works.
+    BackupCode(str)
+}
+
+pub enum Event {
+    /// Who is signed in, or `.None`: when the app starts, after signing in or out, and when the session ends.
+    Session(Option<betterauth.User>)
+    /// `sign_in` needs a second step: `verify_two_factor`. The ways the server offers, "totp" and "otp".
+    TwoFactor(Vec<str>)
+    /// An email is on its way, with a link or a code.
+    Sent
+    /// Done, with no change to who is signed in: a password was reset, an account made that has to verify its email first.
+    Done
+    /// The person opened the link of `request_password_reset`: ask for a new password and give it to `reset_password`.
+    ResetPassword(str)
+    /// The options the server made for `passkeys.sign_in` or `passkeys.create`: what that answers goes to `passkey`.
+    Passkey(str)
+    /// What `fetch`, `post` or `send_to_server` got, by the number they returned.
+    Answer { id: u64, response: http.Response }
+    /// `their_code` and `words` are Better Auth's, such as "INVALID_EMAIL_OR_PASSWORD". `code` is "cancelled" when the
+    /// person closed a sign-in page or said no on it.
+    Failed(native.Error)
+}
+
+/// What `heard` found for this client: give it to `take`.
+pub struct Step { priv id: u64, priv got: Got }
+
+priv enum Got {
+    Http(http.Event)
+    Secure(secure.Event)
+    Web(web.Event)
+    Link(str)
+}
+
+/// A client of one server. Keep it in your app, outside what `App.save` keeps: it keeps itself.
+pub struct Auth {
+    /// Scheme, host and port of the server. Credentials go nowhere else.
+    priv server: str
+    priv base: str
+    priv scheme: str
+    priv web: bool
+    priv user: Option<betterauth.User> = .None
+    priv known: bool = false
+    priv jar: Vec<Cookie> = []
+    priv bearer: str = ""
+    /// What a link back into the app has to bring along, one for each way out that is still open.
+    priv states: Vec<str> = []
+    /// What `secure` holds, so that it is written only when it changes.
+    priv kept: str = ""
+    /// A link that opened the app before the kept session was read.
+    priv held: str = ""
+    priv waiting: Vec<Pending> = []
+    /// Signing out starts a new one: an answer to something asked before is not taken.
+    priv epoch: u64 = 0
+    /// The page `back.html` of a web app, once `web` has told.
+    priv back_page: str = ""
+    /// The window `web.prepare` opened for a provider's page, or 0.
+    priv window: u64 = 0
+    priv two_factor: bool = false
+    priv adding_passkey: bool = false
+}
+
+/// The client of the Better Auth server at `url`, such as "https://api.example.com". Where the server has another
+/// `basePath` than "/api/auth", give all of it. `scheme` is your app's, under `links` in `app.json`, and among the server's
+/// `trustedOrigins` as "myapp://".
+pub fn client(url: str, scheme: str) -> betterauth.Auth {
+    let address: str = std.text.trim_matches(url, "/")
+    let host = if std.text.find_sub_in(address, 0u64, address.len(), "://") is .Some(at) { at + 3 } else { 0u64 }
+    let path = std.text.find_byte_in(address, host, address.len(), '/')
+    let server: str = address[0..path].clone()
+    let base = if path == address.len() { "$server/api/auth" } else { address.clone() }
+    betterauth.Auth { server, base, scheme: scheme.clone(), web: std.os.target() is .Wasm }
+}
+
+/// Who is signed in.
+pub fn Auth.user(a: betterauth.Auth) -> Option<betterauth.User> { a.user.clone() }
+/// Until the kept session has been read, after `start`.
+pub fn Auth.loading(a: betterauth.Auth) -> bool { !a.known }
+
+/// Call it when the app starts. The session kept from last time comes first, as `.Session`, then the server is asked
+/// whether it still holds.
+pub fn Auth.start<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>) {
+    let id = secure.get(mut c, a.key())
+    a.wait(id, .Load)
+    if a.web {
+        let page = web.return_address(mut c, a.scheme)
+        a.wait(page, .Address)
+    }
+}
+
+/// Asks the server again who is signed in: when the app comes back to the front, for one. `.Session` comes only when
+/// something changed.
+pub fn Auth.refresh<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>) { a.ask_for(mut c, "/get-session", .Session) }
+
+/// A new account. `.Session` when the server signs the person in at once, else `.Done`.
+pub fn Auth.sign_up<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, email: str, password: str, name: str) {
+    a.with_state(mut c, .SignUp(email.clone(), password.clone(), name.clone()))
+}
+
+/// Email and password: `.Session`, or `.TwoFactor`.
+pub fn Auth.sign_in<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, email: str, password: str) {
+    a.post_as(mut c, "/sign-in/email", object([text("email", email), text("password", password)]), .SignedIn)
+}
+
+/// Signs out: at once on this device, and `.Session(.None)` once the server has heard or cannot be reached.
+pub fn Auth.sign_out<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>) {
+    a.epoch += 1
+    a.post_as(mut c, "/sign-out", "{}", .SignOut)
+    a.forget()
+    a.states = []
+    a.user = .None
+    a.known = true
+    a.save(mut c)
+}
+
+/// Signs in on the provider's web page, such as "google", "github" or "apple". Answered with `.Session`. On iPhone and
+/// Android the server needs Better Auth's `expo()` plugin.
+pub fn Auth.social<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, provider: str) {
+    // The server is asked for the page's address first, and a browser would no longer let a window open after that.
+    if a.web { a.window = web.prepare(mut c) }
+    a.with_state(mut c, .Social(provider.clone()))
+}
+
+/// Signs in with a token the app got from the provider itself, such as `appleid`'s. `nonce` is the one the token was
+/// made with.
+pub fn Auth.id_token<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, provider: str, token: str, nonce: str = "") {
+    let inside: Vec<str> = [text("token", token)]
+    if nonce != "" { inside.push(text("nonce", nonce)) }
+    a.post_as(mut c, "/sign-in/social", object([text("provider", provider), raw("idToken", object(inside))]), .SignedIn, true)
+}
+
+/// Emails a link that signs in (Better Auth's `magicLink` plugin): `.Sent`, and `.Session` once the link is opened.
+pub fn Auth.magic_link<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, email: str) { a.with_state(mut c, .MagicLink(email.clone())) }
+
+/// Emails a code that signs in (the `emailOTP` plugin): `.Sent`, then `email_otp`.
+pub fn Auth.send_email_otp<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, email: str) {
+    a.post_as(mut c, "/email-otp/send-verification-otp", object([text("email", email), text("type", "sign-in")]), .Sent)
+}
+
+/// Signs in with the code of `send_email_otp`.
+pub fn Auth.email_otp<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, email: str, otp: str) {
+    a.post_as(mut c, "/sign-in/email-otp", object([text("email", email), text("otp", otp)]), .SignedIn)
+}
+
+/// Emails a link to choose a new password: `.Sent`, and `.ResetPassword` once the link is opened.
+pub fn Auth.request_password_reset<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, email: str) {
+    a.with_state(mut c, .Reset(email.clone()))
+}
+
+/// The new password, with the token of `.ResetPassword`.
+pub fn Auth.reset_password<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, token: str, new_password: str) {
+    a.post_as(mut c, "/reset-password", object([text("token", token), text("newPassword", new_password)]), .Done)
+}
+
+/// The second step after `.TwoFactor`. With `trust` this device is not asked again for a while.
+pub fn Auth.verify_two_factor<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, factor: betterauth.Factor, trust: bool = false) {
+    let (path, code) = match factor {
+        .Totp(x) => ("/two-factor/verify-totp", x.clone()),
+        .Otp(x) => ("/two-factor/verify-otp", x.clone()),
+        .BackupCode(x) => ("/two-factor/verify-backup-code", x.clone()),
+    }
+    a.post_as(mut c, path, object([text("code", code), raw("trustDevice", if trust { "true" } else { "false" })]), .SignedIn)
+}
+
+/// Has the server send the code of `.Otp`.
+pub fn Auth.send_two_factor_otp<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>) { a.post_as(mut c, "/two-factor/send-otp", "{}", .Sent) }
+
+/// Asks for `.Passkey` options: to sign in, or with `adding` to make a passkey for who is signed in. Needs Better Auth's
+/// `passkey` plugin, and the app runs Vein's `passkeys` with them.
+pub fn Auth.passkey_options<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, adding: bool = false) {
+    a.adding_passkey = adding
+    a.ask_for(mut c, if adding { "/passkey/generate-register-options" } else { "/passkey/generate-authenticate-options" }, .Options)
+}
+
+/// What `passkeys` answered for those options: `.Session` when signing in, `.Done` for a new passkey.
+pub fn Auth.passkey<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, answer: str) {
+    let body = object([raw("response", answer)])
+    if a.adding_passkey { a.post_as(mut c, "/passkey/verify-registration", body, .Done) }
+    else { a.post_as(mut c, "/passkey/verify-authentication", body, .SignedIn) }
+}
+
+/// Asks an endpoint of the server this client has no call for, such as "/organization/list", in the name of who is signed
+/// in. Answered with `.Answer`; read it with `std.json.decode<T>(response.text())`.
+pub fn Auth.fetch<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, path: str) -> u64 {
+    a.ask(mut c, .Fetch, "GET", "${a.base}$path", "", false)
+}
+
+/// The same with a body, sent as JSON with POST.
+pub fn Auth.post<T: std.Json, Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, path: str, body: T) -> u64 {
+    let json = std.json.encode(body)
+    a.ask(mut c, .Fetch, "POST", "${a.base}$path", json, false)
+}
+
+/// A request to your own app's server, in the name of who is signed in: the server of the client, and no other. Its
+/// `url` is a path there, such as "/api/notes", or a whole address that begins with the server's. Any other is refused,
+/// with nothing sent. Answered with `.Answer`, whatever the status.
+pub fn Auth.send_to_server<Msg>(mut a: betterauth.Auth, mut c: ui.Cmds<Msg>, q: http.Request) -> u64 {
+    let url = q.url.clone()
+    if url.starts_with("/") { url = "${a.server}$url" }
+    if !url.starts_with("${a.server}/") {
+        return a.later(mut c, .Refused(native.Error { code: "denied", words: "Only ${a.server} is sent the session." }))
+    }
+    let headers: Vec<http.Header> = []
+    for h in q.headers { headers.push(h.clone()) }
+    for h in a.headers(q.method != "GET", false) {
+        if !headers.any({ had => std.text.ascii_lower_str(had.name) == std.text.ascii_lower_str(h.name) }) { headers.push(h.clone()) }
+    }
+    let id = http.send(mut c, http.Request { url, method: q.method.clone(), headers, body: q.body.clone(), timeout: q.timeout, save_to: q.save_to.clone(), cookies: true })
+    a.wait(id, .Yours)
+    id
+}
