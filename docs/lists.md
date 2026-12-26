@@ -330,7 +330,8 @@ The row closure gets a `vein.ListRow` that says how far along each animation is,
 ## Screen readers
 
 Rows offer their buttons as actions, and "Move up" and "Move down" when they can be reordered. A row is named by
-`RowSpec.label` in them, so give one.
+`RowSpec.label` in them, so give one. What is written in a row that can be pressed, and is in its label, is not read a
+second time: put the rest a screen reader should hear, such as a time, in the label too or leave it written.
 
 ## Other components
 

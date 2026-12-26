@@ -1,18 +1,14 @@
 // What Vein's web host keeps when a page is closed, reloaded or killed, in real browsers. `sh scripts/test/saving/run.sh web`
 // builds the app and runs this; name engines after it for more than Chromium.
 import http from 'node:http'
-import { execFileSync, execSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { extname, join, resolve } from 'node:path'
-
-const require = createRequire(join(process.cwd(), 'x.js'))
-let playwright
-try { playwright = require(process.env.PLAYWRIGHT ?? 'playwright') } catch { playwright = require(join(execSync('npm root -g', { encoding: 'utf8' }).trim(), 'playwright')) }
+import { kind, options, playwright } from '../../../pkg/testing/browser.mjs'
 
 const root = resolve(process.argv[2] ?? 'build/web/savingapp')
-const engines = process.argv.length > 3 ? process.argv.slice(3) : ['chromium']
+const engines = process.argv.length > 3 ? process.argv.slice(3) : [kind]
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json', '.svg': 'image/svg+xml' }
 const server = http.createServer((q, r) => {
     if (q.url.startsWith('/blank')) { r.writeHead(200, { 'content-type': 'text/html' }); return r.end('<!doctype html>blank') }
@@ -43,7 +39,7 @@ for (engine of engines) {
     const dir = mkdtempSync(join(tmpdir(), 'saving-'))
     let context
     const launch = async () => {
-        context = await playwright[engine].launchPersistentContext(dir, { viewport: { width: 390, height: 844 } })
+        context = await playwright()[engine].launchPersistentContext(dir, { ...(engine !== 'chromium' && options(engine)), viewport: { width: 390, height: 844 } })
         await context.addInitScript(watch, OLD)
     }
     await launch()
@@ -93,15 +89,28 @@ for (engine of engines) {
     const has = (page) => page.evaluate(() => { const s = JSON.parse(new TextDecoder().decode(window.blood.saved())); return { n: s.n, filler: s.filler.length } })
     const reopened = async () => { const page = await open(); const got = await has(page); await page.close(); return got }
     const tap = (page, times = 1) => (async () => { for (let i = 0; i < times; i++) await page.keyboard.press('Enter') })()
-    // How a page goes. A plain close runs no handlers in Chromium and Firefox. WebKit's runs them, and it never says that
-    // a page closed the other way is gone.
+    // How a page goes. A plain close runs no handlers in Chromium and Firefox. WebKit's ran them, and it never says that
+    // a page closed the other way is gone. Newer builds of Playwright's WebKit tell a closing page nothing, so it is asked.
     const silent = engine !== 'webkit'
+    const closeTells = async () => {
+        const page = await context.newPage()
+        await page.goto(`${site}/blank`)
+        await page.evaluate(() => { localStorage.removeItem('told'); addEventListener('pagehide', () => localStorage.setItem('told', 'yes')) })
+        await page.close()
+        await sleep(500)
+        return beside(() => { const told = localStorage.getItem('told'); localStorage.removeItem('told'); return told === 'yes' })
+    }
+    const told = silent || await closeTells()
+    if (!told) console.log(`- ${engine}: skipped: a page that is closed, as Playwright's WebKit tells it nothing; a write left unfinished is tried by leaving for another page`)
+    const left = async (page) => { await page.goto(`${site}/blank`); await page.close() }
     const goes = {
-        'closed': silent ? async (page) => { const gone = page.waitForEvent('close'); await page.close({ runBeforeUnload: true }); await gone } : (page) => page.close(),
+        ...(told && { 'closed': silent ? async (page) => { const gone = page.waitForEvent('close'); await page.close({ runBeforeUnload: true }); await gone } : (page) => page.close() }),
         ...(silent && { 'closed without a word': (page) => page.close() }),
         'reloaded': async (page) => { await page.reload(); await page.close() },
-        'left for another page': async (page) => { await page.goto(`${site}/blank`); await page.close() },
+        'left for another page': left,
     }
+    /** How the app hears it is over, for the writes that are not finished. */
+    const over = goes.closed ?? left
 
     try {
         await clear()
@@ -256,7 +265,7 @@ for (engine of engines) {
         await page.waitForTimeout(300)
         await page.evaluate(() => { IDBTransaction.prototype.commit = function () { this.abort() } })
         await tap(page)
-        await goes.closed(page)
+        await over(page)
         check('a write the browser did not finish is made up for', (await reopened()).n === 2, JSON.stringify(await stored()))
 
         // The same, with both changes in one millisecond, and with a clock that was set back an hour after the last visit.
@@ -273,7 +282,7 @@ for (engine of engines) {
             await page.waitForTimeout(300)
             await page.evaluate(() => { IDBTransaction.prototype.commit = function () { this.abort() } })
             await tap(page)
-            await goes.closed(page)
+            await over(page)
             check(`also when the change came ${how}`, (await reopened()).n === 2, JSON.stringify(await stored()))
         }
 
@@ -300,7 +309,7 @@ for (engine of engines) {
         const without = () => { indexedDB.open = () => { throw new DOMException('refused', 'InvalidStateError') } }
         page = await open({ before: without })
         await tap(page)
-        await goes.closed(page)
+        await over(page)
         page = await open({ before: without })
         check('without IndexedDB it is kept as before', (await has(page)).n === 1, JSON.stringify(await has(page)))
         await page.close()

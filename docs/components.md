@@ -113,7 +113,8 @@ A closure that keeps what it is given says so: `vein.text_field(mut v, e, "name"
 ## Headers, tabs and the button between them
 
 A page's header is a title and whatever you put at its two ends. The large title scrolls with the page, and as it goes
-under the bar the small one comes up in it.
+under the bar the small one comes up in it. A screen reader reads the bar first, with its way back, and hears the title
+as a heading.
 
 ```blood
 vein.screen(mut v, e, "today", vein.Bar { title: "Today", subtitle: "Friday" }) { mut v =>
@@ -174,6 +175,10 @@ vein.icon_button(mut v, e, "back", "Back", "chevron.backward", .Leave)
 ```
 
 `.Back` leaves a page. `.Dismiss` closes what lies on top, and comes first.
+
+A sheet, a menu or a dialog that comes up takes a screen reader to its title, or else to its first words, and when it
+goes, back to what was pressed to open it. `v.describe_dialog()` makes a box of your own one. On the web this happens
+only for someone who pressed with the screen reader, so that nothing moves the focus under a mouse or a keyboard.
 
 Something with steps of its own, such as a browser, a wizard in a sheet or pages inside a menu, says what the way back
 does while there is a step to go back. It is one call for Android's Back, Escape on a computer and VoiceOver's scrub:
@@ -1010,7 +1015,8 @@ records, the field is a pulse line, which `chat.heard_line` draws on its own for
 is something else to send. While a reply comes and there is nothing to send, stop stands there instead. Held, the
 microphone records until it is let go. What the block draws stands above the box.
 `chat.working` says what is being worked on, with a button for the steps when you give it `open`. Put both at the foot of
-the screen.
+the screen, with `e.look.safe` to the left, the right and under them: on a phone on its side a camera or Android's
+buttons stand there.
 
 ```blood
 pub enum Talking { Draft(str), Send, Plus, Talk, Done, Cancel, Stop, Steps, Unmention }
@@ -1372,7 +1378,8 @@ step: `chart.plot_with(…) { mut v, move at => … }` hands it to what stands o
 shows the latest value and then the one being read, and `tells` sets a slide of yours to it. Take `plot_with` for what
 stands right over the chart, which is drawn with the step being read; take `tells` where the step is shown elsewhere,
 such as in another card: what stands above the chart then shows it one draw late. A screen reader reads the chart step
-by step from `names`. A change of `marks` moves there from what was drawn.
+by step from `names`; a step with no name is read with where it stands, "120, 1 of 30". A change of `marks` moves there
+from what was drawn.
 
 Every chart that is read, pies, radars and heat maps too and what `chart.under_finger` is around, is read the same
 way by a mouse over it, and by the keys: Tab reaches it, Left and Right go a step, Home and End to the first and the
@@ -1437,6 +1444,7 @@ chart.funnel(mut v, e, "checkout", chart.Funnel { parts: [chart.Part { words: "S
 
 - **Anything that can be pressed**: `vein.pressable` is a button around your own content, as tall as the content unless
   its box says otherwise. Buttons inside it work by themselves, and `body` gets how far it is pressed, from 0 to 1.
+  A screen reader hears the words you give it, then what is written inside that they do not already say.
 
 ```blood
 let card = ui.Box { pad: ui.Insets.all(16.0), style: v.style(ui.Style { bg: .Some(e.of(e.theme.colors.card)), corners: .Squircle, radius: 20.0 }) }

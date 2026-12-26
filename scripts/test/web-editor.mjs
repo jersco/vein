@@ -1,12 +1,12 @@
 // The web's editor with looks (pkg/ui/web/styled.js), used as a person uses it, in a browser without a window:
 // node scripts/test/web-editor.mjs
 import { readFileSync } from 'node:fs'
-import { browser } from '../../pkg/testing/browser.mjs'
+import { browser, kind } from '../../pkg/testing/browser.mjs'
 
 const source = readFileSync(new URL('../../pkg/ui/web/styled.js', import.meta.url), 'utf8').replace(/^export /gm, '')
 const b = await browser()
 const page = await b.newPage()
-await page.setContent('<style>#host{width:320px;height:200px;font:17px sans-serif}</style><div id=host></div><button id=after>after</button>')
+await page.setContent('<style>#host{width:320px;height:200px;font:17px sans-serif}</style><div id=host></div><input id=after aria-label=after>')
 await page.addScriptTag({ content: `${source}
 window.said = []
 window.ed = styledEditor({ say(event, fill) {
@@ -86,6 +86,16 @@ check('a paste is one step', await value(), 'one\ntwo\n\nfour')
 await run(() => { const n = ed.element.querySelectorAll('[data-look]')[1].firstChild; getSelection().setBaseAndExtent(n, 0, n, 4) })
 await page.keyboard.insertText('five')
 check('a replaced range keeps the caret', [await value(), await caret()], ['one\ntwo\n\nfive', [13, 13]])
+// The last line's whole word, taken out and typed over: Firefox's own editing would add a break or lose one.
+const pick = async (letters) => { for (let i = 0; i < letters; i++) await page.keyboard.press('Shift+ArrowLeft') }
+await pick(4)
+await page.keyboard.type('six')
+check('typing over it keeps the lines', [await value(), await caret()], ['one\ntwo\n\nsix', [12, 12]])
+await pick(3)
+await page.keyboard.press('Backspace')
+check('and deleting it keeps the lines', [await value(), await caret()], ['one\ntwo\n\n', [9, 9]])
+await undo(); await undo()
+await page.keyboard.press('ArrowRight')
 
 // A redraw sends the app's words again. Older than what is here, they are left alone; current, they are the app's say.
 const said = await page.evaluate(() => window.said.filter((x) => x[0] === 'text').length)
@@ -95,17 +105,24 @@ check('words older than the typing are ignored', await value(), before)
 await run(([w, n]) => ed.words(w, n), [before, said])
 check('words the app kept change nothing', await value(), before)
 
-// While an input method composes nothing is restyled or edited.
-const cdp = await page.context().newCDPSession(page)
-await cdp.send('Input.imeSetComposition', { text: 'か', selectionStart: 1, selectionEnd: 1 })
-const spans = await run(() => ed.element.innerHTML)
-await run(() => { const base = gen; gen++; ed.looks({ gen, base, from: 0, to: 4, runs: [run(0, 3, { face: 2 })], edit: { serial: 1, from: 0, to: 0, words: '- ', start: 2, end: 2 }, selects: true }, ed.value()) })
-check('nothing is restyled while composing', await run(() => ed.element.innerHTML), spans)
-await cdp.send('Input.insertText', { text: '漢' })
-await page.waitForTimeout(50)
-check('what was held comes after', await value(), '- one\ntwo\n\nfive漢')
-await undo()
-check('an edit of the app is one step', await value(), 'one\ntwo\n\nfive漢')
+const texts = () => run(() => said.filter((x) => x[0] === 'text').length)
+const caretTo = (at) => run((n) => ed.place(n), at)
+
+// Only Chromium lets a test compose as an input method does.
+const cdp = kind === 'chromium' && await page.context().newCDPSession(page)
+if (!cdp) console.log(`skipped: what the editor does while an input method composes, as Playwright cannot compose in ${kind}`)
+if (cdp) {
+    // While an input method composes nothing is restyled or edited.
+    await cdp.send('Input.imeSetComposition', { text: 'か', selectionStart: 1, selectionEnd: 1 })
+    const spans = await run(() => ed.element.innerHTML)
+    await run(() => { const base = gen; gen++; ed.looks({ gen, base, from: 0, to: 4, runs: [run(0, 3, { face: 2 })], edit: { serial: 1, from: 0, to: 0, words: '- ', start: 2, end: 2 }, selects: true }, ed.value()) })
+    check('nothing is restyled while composing', await run(() => ed.element.innerHTML), spans)
+    await cdp.send('Input.insertText', { text: '漢' })
+    await page.waitForTimeout(50)
+    check('what was held comes after', await value(), '- one\ntwo\n\nfive漢')
+    await undo()
+    check('an edit of the app is one step', await value(), 'one\ntwo\n\nfive漢')
+}
 
 await clear(); await pause()
 await page.keyboard.type('tab here')
@@ -133,15 +150,17 @@ await run(() => ed.words('second note', 1e6))
 await undo()
 check('undo does not reach past the app\'s own words', await value(), 'second note')
 
-// Composing is one step of undo, however many times it changes.
-await clear(); await pause()
-await page.keyboard.type('a ')
-await cdp.send('Input.imeSetComposition', { text: 'か', selectionStart: 1, selectionEnd: 1 })
-await cdp.send('Input.imeSetComposition', { text: 'かん', selectionStart: 2, selectionEnd: 2 })
-await cdp.send('Input.insertText', { text: '漢' })
-await page.waitForTimeout(50)
-await undo()
-check('composing is one step', await value(), 'a ')
+if (cdp) {
+    // Composing is one step of undo, however many times it changes.
+    await clear(); await pause()
+    await page.keyboard.type('a ')
+    await cdp.send('Input.imeSetComposition', { text: 'か', selectionStart: 1, selectionEnd: 1 })
+    await cdp.send('Input.imeSetComposition', { text: 'かん', selectionStart: 2, selectionEnd: 2 })
+    await cdp.send('Input.insertText', { text: '漢' })
+    await page.waitForTimeout(50)
+    await undo()
+    check('composing is one step', await value(), 'a ')
+}
 
 // Return and a paste over words are said as what they are, after the words.
 await clear(); await pause()
@@ -183,43 +202,43 @@ const stopped = await run(() => {
 })
 check('a picture pasted takes no words away', [await value(), await caret(), stopped], ['keep these words', [0, 16], true])
 
-// The app's words that arrive while an input method composes wait, and go in around what was composed.
-const texts = () => run(() => said.filter((x) => x[0] === 'text').length)
-const caretTo = (at) => run((n) => ed.place(n), at)
-for (const [what, theirs] of [['without', 'ab\ncd\nfrom the server'], ['with', 'ab\nにcd\nfrom the server']]) {
-    await clear(); await pause()
-    await page.keyboard.type('ab')
-    await page.keyboard.press('Enter')
-    await page.keyboard.type('cd')
-    await caretTo(3)
-    await cdp.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 })
-    await run(([w, n]) => ed.words(w, n), [theirs, await texts() + 100])
-    await cdp.send('Input.insertText', { text: '日本' })
-    await page.waitForTimeout(50)
-    check(`the app's words ${what} the composing ones go in around them`, [await value(), await caret(), await last('text')], ['ab\n日本cd\nfrom the server', [5, 5], ['ab\n日本cd\nfrom the server']])
-}
+if (cdp) {
+    // The app's words that arrive while an input method composes wait, and go in around what was composed.
+    for (const [what, theirs] of [['without', 'ab\ncd\nfrom the server'], ['with', 'ab\nにcd\nfrom the server']]) {
+        await clear(); await pause()
+        await page.keyboard.type('ab')
+        await page.keyboard.press('Enter')
+        await page.keyboard.type('cd')
+        await caretTo(3)
+        await cdp.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 })
+        await run(([w, n]) => ed.words(w, n), [theirs, await texts() + 100])
+        await cdp.send('Input.insertText', { text: '日本' })
+        await page.waitForTimeout(50)
+        check(`the app's words ${what} the composing ones go in around them`, [await value(), await caret(), await last('text')], ['ab\n日本cd\nfrom the server', [5, 5], ['ab\n日本cd\nfrom the server']])
+    }
 
-// The app's words come again and again while composing: only the latest go in, once, after what was composed.
-const composing = async () => {
-    await clear(); await pause()
-    await page.keyboard.type('ab')
-    await cdp.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 })
-    return await texts() + 100
-}
-const appSays = (words, heard) => run(([w, n]) => ed.words(w, n), [words, heard])
-const commit = async (text) => { await cdp.send('Input.insertText', { text }); await page.waitForTimeout(50) }
-let heard = await composing()
-for (const more of ['\none', '\none', '\none\ntwo']) await appSays('abに' + more, heard)
-await commit('日本')
-check('the app\'s words sent again while composing go in once', await value(), 'ab日本\none\ntwo')
+    // The app's words come again and again while composing: only the latest go in, once, after what was composed.
+    const composing = async () => {
+        await clear(); await pause()
+        await page.keyboard.type('ab')
+        await cdp.send('Input.imeSetComposition', { text: 'に', selectionStart: 1, selectionEnd: 1 })
+        return await texts() + 100
+    }
+    const appSays = (words, heard) => run(([w, n]) => ed.words(w, n), [words, heard])
+    const commit = async (text) => { await cdp.send('Input.insertText', { text }); await page.waitForTimeout(50) }
+    let heard = await composing()
+    for (const more of ['\none', '\none', '\none\ntwo']) await appSays('abに' + more, heard)
+    await commit('日本')
+    check('the app\'s words sent again while composing go in once', await value(), 'ab日本\none\ntwo')
 
-// Typed on where the app adds: what was typed stays together, and the caret with it.
-heard = await composing()
-await appSays('abに\nfrom the server', heard)
-await cdp.send('Input.imeSetComposition', { text: 'にほ', selectionStart: 2, selectionEnd: 2 })
-await appSays('abにほ', heard + 1)
-await commit('にほ')
-check('what is composed where the app adds stays together', [await value(), await caret()], ['abにほ\nfrom the server', [4, 4]])
+    // Typed on where the app adds: what was typed stays together, and the caret with it.
+    heard = await composing()
+    await appSays('abに\nfrom the server', heard)
+    await cdp.send('Input.imeSetComposition', { text: 'にほ', selectionStart: 2, selectionEnd: 2 })
+    await appSays('abにほ', heard + 1)
+    await commit('にほ')
+    check('what is composed where the app adds stays together', [await value(), await caret()], ['abにほ\nfrom the server', [4, 4]])
+}
 
 // An edit of the app's that comes after more was typed moves past it, or is dropped where both changed one place.
 let serial = 100

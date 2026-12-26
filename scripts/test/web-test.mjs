@@ -111,10 +111,12 @@ for (const [name, leave] of [['codes are turned off', (c) => c.codes(false)], ['
 writeFileSync(join(folder, 'webview.mjs'), String(file('pkg/plugins/webview/webview.js')).replace("from 'blood'", "from './blood.mjs'"))
 const sent = [], frame = { style: {}, contentWindow: { postMessage: (data) => sent.push(data) } }
 globalThis.document = { createElement: () => frame }
+globalThis.DOMParser = class { parseFromString = (html) => ({ title: html.match(/<title>(.*?)<\/title>/)?.[1] }) }
 const webview = (await import(pathToFileURL(join(folder, 'webview.mjs')))).default
 const shown = webview.views.page({ say: () => {} })
-shown.update({ name: 'help', url: '<p>a banana</p>', rules: { hosts: [] }, refused: [] })
+shown.update({ name: 'help', url: '<title>Fruit</title><p>a banana</p>', rules: { hosts: [] }, refused: [] })
 for (const what of [{ find: 'banana' }, 'unfind']) webview.tell({ page: 'help', what })
+assert.equal(frame.title, 'Fruit', 'a screen reader hears the title of a page given as HTML')
 const marked = [], app = {}, inside = { find: (words) => marked.push(words), getSelection: () => ({ removeAllRanges: () => marked.push('') }) }
 let asked
 new Function('window', 'parent', 'addEventListener', frame.srcdoc.match(/<script>([^]*?)<\/script>/)[1])(inside, app, (_, f) => { asked = f })
@@ -326,5 +328,19 @@ function view(content = 0) {
     Object.assign(input, { selectionStart: 1, selectionEnd: 1 })
     v.selected()
     assert.deepEqual(put, [[256, 0, 1, 1]], 'Blood hears where the cursor went')
+}
+{
+    // A browser that names no language, or one `Intl` cannot read, still starts an app, in English.
+    const { localeLines } = await import('../../pkg/ui/web/locale.js')
+    for (const odd of ['undefined', 'en-US@posix', '', undefined]) assert.equal(localeLines([], odd), localeLines([], 'en-US'), `the language ${odd}`)
+}
+{
+    // An event stamped on another clock than the page's is given the page's time.
+    const v = view(), times = []
+    Object.assign(v, { handle: 1, width: 1, shows: 0, stamp: 0, code: { blood_ios_event: (...a) => { times.push(Number(a[5]) / 1e6); return 0n } }, free() {}, native: { flush() {} } })
+    const now = performance.now()
+    for (const at of [now - 5, 817945759577]) { v.send(3, 0, 0, 0, undefined, at); clearTimeout(v.due) }
+    assert.ok(Math.abs(times[0] - (now - 5)) < 0.01, 'its own time is taken')
+    assert.ok(Math.abs(times[1] - now) < 1000, `not one decades ahead: ${times[1]}`)
 }
 console.log('ok: codes are read from drawn pictures, a reader that fails is tried again, the import map comes first, an opened link reaches the app, words are found in a page given as HTML, a plugin is told once that the page has gone, a payment is never told as cancelled while it may be taken, and a form leaves nothing behind in the page')

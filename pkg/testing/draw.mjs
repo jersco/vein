@@ -29,7 +29,7 @@ for (const line of readFileSync(job.frames, 'utf8').split('\n')) {
 if (!frames.length) process.exit(process.exitCode ?? 0)
 
 const symbols = JSON.parse(readFileSync(job.symbols, 'utf8'))
-const chromium = await browser()
+const chromium = await browser('chromium')
 try {
     const page = await chromium.newPage({ viewport: { width: 64, height: 64 } })
     const kinds = { js: 'text/javascript', css: 'text/css', html: 'text/html' }

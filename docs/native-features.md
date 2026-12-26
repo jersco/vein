@@ -62,7 +62,7 @@ Turning what someone says into words is `dictation` in Vein, which Expo's SDK do
 | `mail-composer` | `compose.mail` | ✓ | ✓ | ◐ | ✓ | A browser opens the mail app, without files |
 | `sms` | `compose.message` | ✓ | ✓ | ◐ | ✓ | The same |
 | `print` | `printing` | ✓ | ✓ | ◐ | ✓ | A browser makes a PDF only of pictures |
-| `sharing` | `share`, and `receive` for what other apps share into yours | ✓ | ✓ | ◐ | ◐ | The web receives only [as an installed app](device.md#what-others-share-into-the-app) in Chrome and Edge. Receiving on a real iPhone and the Mac is not tried |
+| `sharing` | `share`, and `receive` for what other apps share into yours | ✓ | ✓ | ◐ | ◐ | The web receives only [as an installed app](device.md#what-others-share-into-the-app) in Chrome and Edge. Receiving on a real iPhone and the Mac, and from a system's share sheet into an installed web app, is not tried |
 | `linking` | `application.open`, `application.can_open`, `native.Life.Opened`, and `"domains"` for your site's links | ◐ | ◐ | ◐ | ◐ | A browser only knows web, mail and telephone links |
 | `intent-launcher` | Links, and `application.open_settings` | | ◐ | | | Later: any Android action |
 | `webbrowser` | `web.open`, `web.sign_in`, `web.finish` | ✓ | ✓ | ✓ | ✓ | On a Mac a page of `web.open` is Safari's and `finish` leaves it |
@@ -103,7 +103,7 @@ Turning what someone says into words is `dictation` in Vein, which Expo's SDK do
 |---|---|---|---|---|---|---|
 | `notifications` | `notify`, `push` | ✓ | ✓ | ◐ | ✓ | At a time, daily, weekly, monthly or every so often; no yearly one. A browser shows local ones only while the app is open |
 | `background-task`, `background-fetch`, `task-manager` | `background` | ✓ | ✓ | – | ✓ | A browser has no schedule |
-| `location` | `location`, `geofence`, `trip` | ◐ | ◐ | ◐ | ◐ | `location.once` and `watch` take Expo's accuracies, balanced by default, and `last` gives the place the phone remembers. `location.address_of` and `find` go from a place to its address and back. A browser cannot, and they have not been tried against Apple's or Google's maps |
+| `location` | `location`, `geofence`, `trip` | ◐ | ◐ | ◐ | ◐ | `location.once` and `watch` take Expo's accuracies, balanced by default, and `last` gives the place the phone remembers. `location.address_of` and `find` go from a place to its address and back. A browser cannot. Both ways answered on an iOS 27.2 simulator and an Android 15 emulator; an iPhone may [find a landmark's name elsewhere](device.md#addresses) |
 | `apple-authentication` | `appleid` | ✓ | | – | ✓ | No ready-made button. On the web, sign in with `web.sign_in` |
 | `auth-session` | `web.sign_in`, `secure.challenge` | ✓ | ✓ | ✓ | ✓ | |
 | `app-integrity` | `attest` | ✓ | ✓ | – | ◐ | Not yet tried against Apple's or Google's service |

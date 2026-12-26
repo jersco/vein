@@ -22,7 +22,7 @@ const server = createServer((ask, answer) => {
     answer.end(body.gzip)
 })
 await new Promise((ready) => server.listen(0, '127.0.0.1', ready))
-const chromium = await browser()
+const chromium = await browser('chromium')
 try {
     const ms = []
     let first

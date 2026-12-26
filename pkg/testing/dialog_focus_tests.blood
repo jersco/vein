@@ -1,0 +1,80 @@
+/// A screen reader is taken into a sheet and a menu that come up, and back to what opened them.
+namespace testing.dialog_focus_tests
+
+pub enum Msg { Sheet, Menu, Sheets(vein.SheetTap), Picked(Option<u64>) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    sheet: bool = false
+    menu: Option<ui.Rect> = .None
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut s: App, msg: Msg) {
+    match msg {
+        .Sheet => s.sheet = true
+        .Menu => s.menu = .Some(s.system.pressed)
+        .Sheets(_) => s.sheet = false
+        .Picked(_) => s.menu = .None
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.stack("app", ui.Box { h: .Fill }) { mut v =>
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            vein.button(mut v, e, "open", "Filters", .Sheet)
+            vein.button(mut v, e, "more", "More", .Menu)
+        }
+        vein.sheet(mut v, e, "filters", s.sheet, vein.SheetBar { title: "Choose filters", done: "Finish" }, { t => .Sheets(t) }) { mut v =>
+            vein.button(mut v, e, "vegan", "Vegan", .Sheet)
+        }
+        vein.menu(mut v, e, "menu", [vein.Action { words: "Rename" }, vein.Action { words: "Remove" }], s.menu, { i => .Picked(i) })
+    }
+}
+
+/// The words of what a screen reader was last told to move to, and the number of that move; "" and 0 for none.
+priv fn told(p: testing.Phone<Msg>) -> (str, u8) {
+    for n in ui.ios.spoken(p.w) { if n.takes != 0u8 { return (n.words.clone(), n.takes) } }
+    ("", 0u8)
+}
+
+priv fn shown() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    p.screen_reader()
+    let app = App { system: p.system }
+    p.show(mut app)
+    (p, app)
+}
+
+test "a sheet that comes up takes the screen reader to its title, and gives it back to the button that opened it" {
+    let (p, app) = shown()
+    assert p.check(told(p).1 == 0u8, "a page asks for nothing")
+    assert p.activate(mut app, "Filters")
+    p.wait(mut app, 1.0)
+    let (words, first) = told(p)
+    assert p.check(words == "Choose filters", "into the sheet: $words")
+    assert p.activate(mut app, "Vegan")
+    assert p.check(told(p).1 == first, "what is pressed inside moves nothing")
+    assert p.activate(mut app, "Finish")
+    p.wait(mut app, 1.0)
+    let (back, second) = told(p)
+    assert p.check(back == "Filters" && second != first, "back to the opener: $back")
+}
+
+test "a menu takes the screen reader to its first choice and gives it back" {
+    let (p, app) = shown()
+    assert p.activate(mut app, "More")
+    p.wait(mut app, 1.0)
+    let (words, _) = told(p)
+    assert p.check(words == "Rename", "into the menu: $words")
+    assert p.back(mut app)
+    p.wait(mut app, 1.0)
+    let (back, _) = told(p)
+    assert p.check(back == "More", "back to the opener: $back")
+}

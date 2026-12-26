@@ -60,6 +60,8 @@ static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, bloo
 - (void)pressReturn:(BOOL)away;
 @property(nonatomic) NSUInteger editorBytes;
 @property(nonatomic) NSDictionary<NSNumber *, UIAccessibilityElement *> *elements;
+/// The number of the last move of VoiceOver's cursor the app asked for, see pkg/ui/a11y_take.blood.
+@property(nonatomic) unsigned turn;
 // A press that waits until the touch turns out not to be a scroll.
 @property(nonatomic) BOOL held;
 @property(nonatomic, weak) UITouch *finger;
@@ -242,6 +244,7 @@ uint64_t blood_ui_a11y_update(uint64_t h, const UiA11yNode *nodes, uint64_t coun
     BOOL layoutChanged = (prevOrdered == nil && count > 0) || (prevOrdered.count != count);
     NSMutableArray *ordered = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
     NSMutableDictionary *next = [NSMutableDictionary dictionaryWithCapacity:(NSUInteger)count];
+    BloodElement *to = nil;
     for (uint64_t i = 0; i < count; i++) {
         const UiA11yNode *node = &nodes[i];
         NSNumber *key = @(node->id);
@@ -269,11 +272,15 @@ uint64_t blood_ui_a11y_update(uint64_t h, const UiA11yNode *nodes, uint64_t coun
         e.accessibilityFrameInContainerSpace = frame;
         next[key] = e;
         [ordered addObject:e];
+        // A sheet or a menu came up or went.
+        unsigned turn = node->extra >> 8;
+        if (turn && turn != s.turn) { s.turn = turn; to = e; }
     }
     s.elements = next;
     s.accessibilityElements = ordered;
-    if (layoutChanged) {
-        UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, nil);
+    if (layoutChanged || to) {
+        // With an element, VoiceOver moves there.
+        UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, to);
     }
     return 1;
 }

@@ -67,7 +67,18 @@ internal class Reader(private val host: BloodView) : View(host.activity) {
     private fun id(n: Node) = id(n.id)
     private fun id(key: Long) = ids.getOrPut(key) { val new = ids.size + 1; byId[new] = key; new }
     private fun node(id: Int) = byId[id]?.let { key -> host.nodes.find { it.id == key } }
-    private val tell = Runnable { if (manager.isEnabled) sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) }
+    // The number of the last move of TalkBack's cursor the app asked for, see pkg/ui/a11y_take.blood.
+    private var turn = 0
+    private val tell = Runnable {
+        if (!manager.isEnabled) return@Runnable
+        sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+        // A sheet or a menu came up or went.
+        val to = host.nodes.find { it.turn != 0 }
+        if (to != null && to.turn != turn) {
+            turn = to.turn
+            if (manager.isTouchExplorationEnabled) accessibilityNodeProvider.performAction(id(to), AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
+        }
+    }
     fun changed() { mark(); if (manager.isEnabled) { host.later.removeCallbacks(tell); host.later.postDelayed(tell, 80) } }
 
     private fun say(id: Int, kind: Int) {
@@ -81,7 +92,7 @@ internal class Reader(private val host: BloodView) : View(host.activity) {
 
     override fun dispatchHoverEvent(e: MotionEvent): Boolean {
         if (!manager.isTouchExplorationEnabled) return false
-        val p = At(e.x / host.scale, e.y / host.scale); val at = if (e.actionMasked == MotionEvent.ACTION_HOVER_EXIT) -1 else host.nodes.lastOrNull { it.has(p) }?.let(::id) ?: -1
+        val p = At(e.x / host.scale, e.y / host.scale); val at = if (e.actionMasked == MotionEvent.ACTION_HOVER_EXIT) -1 else (host.nodes.lastOrNull { it.has(p) } ?: host.nodes.lastOrNull { it.near(p) })?.let(::id) ?: -1
         if (at != hovered) {
             val old = hovered
             hovered = at
@@ -116,7 +127,8 @@ internal class Reader(private val host: BloodView) : View(host.activity) {
             if (n.role == 9 || n.role >= 12) { out.isCheckable = true; out.isChecked = n.flags and 1 != 0 }
             out.isSelected = n.flags and 16 != 0 && n.flags and 4 != 0
             out.isEnabled = n.flags and 8 == 0
-            val s = host.scale; val r = Rect((n.x * s).toInt(), (n.y * s).toInt(), ((n.x + n.w) * s).toInt(), ((n.y + n.h) * s).toInt()); val where = IntArray(2)
+            val s = host.scale; val across = n.reach(n.w); val down = n.reach(n.h); val where = IntArray(2)
+            val r = Rect(((n.x - across) * s).toInt(), ((n.y - down) * s).toInt(), kotlin.math.ceil((n.x + n.w + across) * s).toInt(), kotlin.math.ceil((n.y + n.h + down) * s).toInt())
             out.setBoundsInParent(r)
             getLocationOnScreen(where)
             r.offset(where[0], where[1])

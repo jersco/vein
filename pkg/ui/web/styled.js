@@ -286,6 +286,19 @@ export function styledEditor({ say }) {
         if (kind === 'break' || under) say('entered', (w) => w.text(value).int(a).int(a + words.length).text(under))
     }
 
+    /** Typing or deleting over a selection, made here: Firefox takes the lines apart and a line break comes or goes. */
+    const over = (words, kind) => {
+        const [a, b] = before, was = value, end = a + words.length
+        value = was.slice(0, a) + words + was.slice(b)
+        remember(kind, was, before, end)
+        if (words === ' ') step.kind = ''
+        runs = shifted(runs, was, value)
+        show()
+        select(end, end)
+        sayText()
+        told()
+    }
+
     let before = [0, 0]
     e.addEventListener('beforeinput', (i) => {
         if (i.inputType === 'historyUndo' || i.inputType === 'historyRedo') { i.preventDefault(); return i.inputType === 'historyUndo' ? travel(past, future) : travel(future, past) }
@@ -300,6 +313,10 @@ export function styledEditor({ say }) {
         }
         if (i.inputType.startsWith('format')) return i.preventDefault()
         before = selection() ?? before
+        const words = i.inputType === 'insertText' ? i.data ?? '' : i.inputType.startsWith('delete') && i.inputType !== 'deleteByDrag' ? '' : null
+        if (words === null || composing || before[0] === before[1] || e.dataset.locked) return
+        i.preventDefault()
+        over(words, i.inputType)
     })
     e.addEventListener('input', (i) => {
         const was = value
@@ -316,11 +333,18 @@ export function styledEditor({ say }) {
         composing = true
         composed = { words: value, at: selection() ?? [value.length, value.length] }
     })
-    e.addEventListener('compositionend', () => {
+    e.addEventListener('compositionend', (c) => {
         composing = false
         value = read()
+        // Composed over a selection, Firefox leaves the line breaks wrong: where the letters are the same, they are put right.
+        let end
+        if (composed && composed.at[0] !== composed.at[1] && typeof c.data === 'string') {
+            const [a, b] = composed.at, right = composed.words.slice(0, a) + c.data + composed.words.slice(b)
+            if (value !== right && value.replaceAll('\n', '') === right.replaceAll('\n', '')) { runs = shifted(runs, value, right); value = right; end = a + c.data.length }
+        }
         if (composed && value !== composed.words) { remember('composition', composed.words, composed.at); step.kind = '' }
         show()
+        if (end !== undefined) select(end, end)
         // The app's words that came meanwhile go in around what was composed.
         for (const [base, text] of chosen.splice(0)) {
             const both = carried(base, text, value) ?? (composed && carried(composed.words, text, value))

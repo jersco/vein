@@ -24,8 +24,8 @@ pub struct A11yNode {
     set_size: u32
     role: u8
     flags: u8
-    /// In a node of the tree, `Sem.opens` in the two low bits, and 4 for a password drawn as dots. Of a field being
-    /// typed in, what its keyboard is to be.
+    /// In a node of the tree, `Sem.opens` in the two low bits, 4 for a password drawn as dots, and `Sem.takes` in the
+    /// high byte. Of a field being typed in, what its keyboard is to be.
     extra: u16
     /// As `Sem.way`.
     way: u32
@@ -73,6 +73,8 @@ pub struct Sem {
     way: u8
     /// 1 for what can open and is closed, 2 for open, else 0: see `View.describe_open`.
     opens: u8
+    /// Not 0: a screen reader is to move here, see `a11y_take.blood`.
+    takes: u8 = 0u8
     pos_in_set: u64
     set_size: u64
     bounds: ui.Rect
@@ -80,7 +82,7 @@ pub struct Sem {
 
 @budget(max_heap_allocs: 0)
 priv fn same_sem(a: ui.engine.Sem, b: ui.engine.Sem) -> bool {
-    a.parent == b.parent && a.role == b.role && a.label == b.label && a.value == b.value && a.flags == b.flags && a.opens == b.opens
+    a.parent == b.parent && a.role == b.role && a.label == b.label && a.value == b.value && a.flags == b.flags && a.opens == b.opens && a.takes == b.takes
         && a.pos_in_set == b.pos_in_set && a.set_size == b.set_size && a.bounds == b.bounds
 }
 
@@ -97,7 +99,8 @@ priv fn text_hash(bytes: Vec<u8>, at: u32, len: u32) -> u64 {
 }
 
 /// One frame's semantic nodes, their ids (which `index` finds them by) and their text.
-pub struct SemTree { priv nodes: Vec<ui.engine.Sem>, priv ids: Vec<ui.Id>, priv bytes: Vec<u8>, priv index: ui.engine.IdIndex }
+/// `drawn`: see `keep_drawn`.
+pub struct SemTree { priv nodes: Vec<ui.engine.Sem>, priv ids: Vec<ui.Id>, priv bytes: Vec<u8>, priv index: ui.engine.IdIndex, priv drawn: Vec<ui.engine.Sem> = [] }
 
 pub fn SemTree.new(cap: u64) -> ui.engine.SemTree {
     ui.engine.SemTree {
@@ -117,6 +120,7 @@ priv fn clear_tree(mut t: ui.engine.SemTree) {
     t.nodes.clear()
     t.ids.clear()
     t.bytes.clear()
+    t.drawn.clear()
 }
 
 priv fn seal(mut t: ui.engine.SemTree) { t.index.fill(t.ids) }
@@ -146,7 +150,7 @@ priv fn swap_trees(mut a: ui.engine.Access) {
 
 /// Appends `len` bytes of `from` at `at` to `t`'s text, returning `(start, copied_len)`, or
 /// `(0, 0)` when empty, out of bounds, or `t.bytes` would exceed `u32` offsets.
-priv fn put_text(mut t: ui.engine.SemTree, from: Vec<u8>, at: u32, len: u32) -> (u32, u32) {
+fn put_text(mut t: ui.engine.SemTree, from: Vec<u8>, at: u32, len: u32) -> (u32, u32) {
     pack_bytes(mut t.bytes, from, at, len)
 }
 
@@ -265,6 +269,12 @@ pub struct Access {
     news: Vec<ui.engine.News> = []
     /// What a screen reader last pressed, until the tree shows what came of it.
     acted: ui.Id = ui.Id.none()
+    /// The last of those presses no dialog has been given yet, the dialogs that are up, the node the cursor was
+    /// pointed to last and how often it was: see `a11y_take.blood`.
+    priv pressed: ui.Id = ui.Id.none()
+    priv opened: Vec<A11yOpen> = []
+    priv pointed: ui.Id = ui.Id.none()
+    priv turn: u8 = 0u8
 }
 
 pub fn Access.new(cap: u64) -> ui.engine.Access {
@@ -849,15 +859,18 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
     let saw_voice = false
     let disabled_until: u64 = 0
     let m: u64 = 0
-    // The part that is read first: where its nodes begin and end among those given out, and where it ends in `decl`.
-    let early_from: u64 = 0
-    let early_to: u64 = 0
-    let early_until: u64 = 0
+    // The parts that are read first: those still being walked, innermost last, and those done, in the order they ended.
+    let early: Vec<A11yEarly> = []
+    let done: Vec<A11yEarly> = []
+    // The last button's words, among those given out, and where the box that stands on it ends in `decl`.
+    let button_words: (u32, u32) = (0u32, 0u32)
+    let button_id = ui.Id.none()
+    let on_button_until: u64 = 0
     // A way out said of a box, waiting for the button in it.
     let way_next: u8 = 0u8
     let way_until: u64 = 0
     for i in 0..decl.len() {
-        if early_until != 0u64 && i == early_until { early_to = a.curr.nodes.len(); early_until = 0u64 }
+        while early.len() > 0u64 && early[early.len() - 1u64].until <= i { end_early(mut early, mut done, a.curr.nodes.len()) }
         let k = decl.kind[i]
         let is_switch = false
         let choice: u8 = 0u8
@@ -885,7 +898,8 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                 is_heading = is_heading || mk.is_heading
                 is_button = is_button || mk.is_button
                 if mk.way != 0u8 { way_next = mk.way; way_until = decl.end[i].to_u64() }
-                if mk.reads_first { early_from = a.curr.nodes.len(); early_until = decl.end[i].to_u64() }
+                if mk.on_button { on_button_until = decl.end[i].to_u64() }
+                if mk.reads_first { early.push(A11yEarly { from: a.curr.nodes.len(), to: 0u64, until: decl.end[i].to_u64() }) }
                 is_draggable = is_draggable || mk.draggable
                 is_input_handler = is_input_handler || (mk.input_handler && !mk.keys_only)
                 if mk.field_label is .Some(_) { field_label = mk.field_label }
@@ -1002,6 +1016,10 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
             .Some(v) => .Some(v),
             .None => if !(k is ui.engine.Kind.Scroll) && decl.has_routes && is_input_handler && (k is ui.engine.Kind.Spacer | ui.engine.Kind.Icon) { .Some(ui.engine.Role.Group) } else { .None }
         }
+        if i < on_button_until && !is_interactive && k is ui.engine.Kind.Text && holds_words(a.curr.bytes, button_words, decl.bytes, (decl.text_at[i], decl.text_len[i])) {
+            role = .None
+            ui.engine.keep_drawn(mut a.curr, decl, i, button_id, area)
+        }
         let pending_ix: u32 = ui.NO_NODE
         if role is .Some(value) {
             let p = decl.parent[i]
@@ -1022,6 +1040,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
             let (label_at, label_len) = field_label ?? (decl.text_at[i], raw_llen)
             let (lat, llen) = if label_len != 0u32 { put_text(mut a.curr, decl.bytes, label_at, label_len) } else { (0u32, 0u32) }
             let final_role = if field_label is .Some(_) { ui.engine.Role.TextField } else if is_switch { ui.engine.Role.Switch } else if choice == 1u8 { ui.engine.Role.Radio } else if choice == 2u8 { ui.engine.Role.Checkbox } else if is_dialog { ui.engine.Role.Dialog } else if is_heading { ui.engine.Role.Heading } else if is_button { ui.engine.Role.Button } else { value }
+            if final_role is .Button | .Radio | .Checkbox { button_words = (lat, llen); button_id = decl.id[i] }
             let (vstart, vcopied) = if vlen == 0u32 { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, vat, vlen) }
             let (pos, of): (u64, u64) = if seat is ui.engine.Seat.Row { pos, of } { (pos, of) } else if place is .Some((at, n)) { (at.to_u64(), n.to_u64()) } else { (0, 0) }
             let id = decl.id[i]
@@ -1109,8 +1128,8 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
         }
     }
     resolve_pending_names(decl.bytes, decl.len(), mut a)
-    if early_until != 0u64 { early_to = a.curr.nodes.len() }
-    if early_to > early_from { read_first(mut a.curr, early_from, early_to) }
+    while early.len() > 0u64 { end_early(mut early, mut done, a.curr.nodes.len()) }
+    for part in done { if part.to > part.from { read_first(mut a.curr, part.from, part.to) } }
     if any_standing(decl, shown) { read_standing(decl, shown, mut a.curr) }
     if !voice.is_none() && !saw_voice {
         if a.was.find(voice) is .Some(value) && value < a.was.nodes.len() {
@@ -1130,7 +1149,19 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
     vis
 }
 
-/// Moves the nodes `from..to`, a whole part with what is in it, to just after the node that holds it.
+/// A part that is read first: where its nodes begin and end among those given out, and where it ends in `decl`.
+@derive(Copy)
+priv struct A11yEarly { from: u64, to: u64, until: u64 }
+
+/// The innermost part still being walked ends at node `at`.
+priv fn end_early(mut early: Vec<A11yEarly>, mut done: Vec<A11yEarly>, at: u64) {
+    let part = early[early.len() - 1u64]
+    early.truncate(early.len() - 1u64)
+    done.push(A11yEarly { to: at, ..part })
+}
+
+/// Moves the nodes `from..to`, a whole part with what is in it, to just after the node that holds it. A part inside
+/// another is moved before it, and of two beside each other the earlier one first: neither move shifts the next.
 priv fn read_first(mut t: ui.engine.SemTree, from: u64, to: u64) {
     let holder = t.nodes[from].parent
     let at = 0u64
@@ -1229,6 +1260,7 @@ pub fn Access.sync(mut a: ui.engine.Access, decl: ui.engine.Decl, shown: ui.engi
         seat_all(decl, mut a)
         let vis = build(decl, shown, eph.voice, mut a)
         a.vis_sig = vis
+        take_cursor(mut a)
         diff(mut a)
         told_place(mut a, decl.words)
         a.voice = eph.voice
@@ -1258,7 +1290,7 @@ pub fn Sem.to_abi(s: ui.engine.Sem, label_at: u32, value_at: u32) -> ui.engine.A
         set_size: clamp_u32(s.set_size)
         role: s.role.raw()
         flags: s.flags
-        extra: s.opens.to_u16()
+        extra: s.opens.to_u16() | (s.takes.to_u16() << 8u16)
         way: s.way.to_u32()
     }
 }

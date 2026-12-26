@@ -22,6 +22,8 @@ pub struct Mark {
     /// The input handler hears keys and no pointer.
     keys_only: bool = false
     reads_first: bool = false
+    /// What it marks stands on the button before it: see `View.read_once`.
+    on_button: bool = false
     /// Not 0: see `View.way_out`.
     way: u8 = 0u8
     /// Not 0: how the Tab key takes this button, see `actions.blood`.
@@ -89,6 +91,7 @@ fn mark_bits(mark: Mark) -> u64 {
         | (if mark.input_handler { 64u64 } else { 0u64 })
         | (if mark.is_heading { 128u64 } else { 0u64 })
         | (if mark.reads_first { 256u64 } else { 0u64 })
+        | (if mark.on_button { 1u64 << 51u64 } else { 0u64 })
         | (if mark.grave { 1u64 << 49u64 } else { 0u64 })
         | (mark.live.to_u64() << 17u64)
         | (mark.way.to_u64() << 25u64)
@@ -120,7 +123,37 @@ fn mark_signature(decl: Decl) -> u64 {
     h
 }
 
+priv fn lower(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32u8 } else { b } }
+
+/// Whether the words at `said` in `all` hold those at `part` in `from`, letters of either case alike.
+fn holds_words(all: Vec<u8>, said: (u32, u32), from: Vec<u8>, part: (u32, u32)) -> bool {
+    let (at, len) = (said.0.to_u64(), said.1.to_u64())
+    let (of, n) = (part.0.to_u64(), part.1.to_u64())
+    if n == 0 || n > len { return false }
+    for start in 0..len - n + 1 {
+        let k: u64 = 0
+        while k < n && lower(all[at + start + k]) == lower(from[of + k]) { k += 1 }
+        if k == n { return true }
+    }
+    false
+}
+
+/// Words that are seen and not read, as the button `on` they stand on says them: see `View.read_once`. No host is given
+/// them; a test finds them. `area` is where they are on the screen.
+fn keep_drawn(mut t: ui.engine.SemTree, decl: ui.engine.Decl, i: u64, on: ui.Id, area: ui.Rect) {
+    let (label_at, label_len) = put_text(mut t, decl.bytes, decl.text_at[i], decl.text_len[i])
+    t.drawn.push(ui.engine.Sem { id: decl.id[i], parent: on, role: .Label, label_at, label_len, label: 0u64, value_at: 0u32, value_len: 0u32, value: 0u64, flags: 0u8, way: 0u8, opens: 0u8, pos_in_set: 0, set_size: 0, bounds: area })
+}
+
 namespace ui
+
+/// The box it is called first in stands on the button declared before that box, which says for itself what it is: what
+/// is written in the box, and is in the button's words, is not read a second time. Other words are, and controls work.
+pub fn View.read_once<Msg>(mut v: ui.View<Msg>) {
+    let .Some(node) = last_scoped_node(v) else { return }
+    v.decl.marks.push(ui.engine.Mark { node, on_button: true, flags: 0u8, value_at: 0u32, value_len: 0u32 })
+    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+}
 
 /// Which way out a button is.
 @derive(Copy, Eq)
@@ -160,7 +193,7 @@ pub fn View.on_back<Msg>(mut v: ui.View<Msg>, move msg: Msg) { v.key(ui.KeyIn.Ba
 test "no two things a mark says share a bit" {
     let plain = ui.engine.Mark { node: 0u32, flags: 0u8, value_at: 0u32, value_len: 0u32 }
     let marks: Vec<ui.engine.Mark> = []
-    for k in 0..15u64 {
+    for k in 0..16u64 {
         let m = plain
         match k {
             0 => m.is_switch = true
@@ -177,6 +210,7 @@ test "no two things a mark says share a bit" {
             11 => m.live = 255u8
             12 => m.way = 255u8
             13 => m.choice = 255u8
+            14 => m.on_button = true
             _ => m.stop = 255u8
         }
         marks.push(m)

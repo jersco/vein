@@ -8,8 +8,8 @@ import { join, resolve } from 'node:path'
 import { browser } from '../../pkg/testing/browser.mjs'
 
 const ui = resolve('pkg/ui/web')
-const chromium = await browser()
-const page = await chromium.newPage({ viewport: { width: 390, height: 844 } })
+const engine = await browser()
+const page = await engine.newPage({ viewport: { width: 390, height: 844 } })
 const broken = []
 page.on('pageerror', (e) => broken.push(e.message))
 await page.route('http://vein.test/**', (route) => {
@@ -123,5 +123,5 @@ const checks = await page.evaluate(async () => {
 
 checks.unshift([`the painter runs without an error${broken.length ? ': ' + broken[0] : ''}`, broken.length === 0])
 for (const [what, ok] of checks) console.log(`${ok ? '✓' : '✗'} ${what}`)
-await chromium.close()
+await engine.close()
 process.exit(checks.every(([, ok]) => ok) ? 0 : 1)

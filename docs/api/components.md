@@ -431,7 +431,8 @@ pub fn button_row<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, v
 
 A button made of your own content, like SwiftUI's `Button { } label: { }` with a style of your own. `b` is its box:
 size, padding and surface (`b.style`: background, corners). It is as tall as its content unless `b` says otherwise,
-and buttons inside it work by themselves. `words` is what VoiceOver says.
+and buttons inside it work by themselves. `words` is what VoiceOver says: what is written inside
+that is in them is not read a second time, the rest is.
 
 It gives way under a finger by `theme.state.press_shrink`. `body` gets 1 while a finger is on it and 0 otherwise,
 to look pressed in a way of its own; what should move there follows a `v.live` number of its own.

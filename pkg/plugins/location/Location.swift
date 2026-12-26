@@ -1,4 +1,5 @@
 import CoreLocation
+import MapKit
 import UIKit
 
 final class LocationPlugin: Plugin, LocationCalls, CLLocationManagerDelegate {
@@ -121,12 +122,17 @@ final class LocationPlugin: Plugin, LocationCalls, CLLocationManagerDelegate {
         return .named(Self.address(first))
     }
     func find(words: String) async throws -> LocationEvent {
-        let found = try await looked { try await CLGeocoder().geocodeAddressString(words) }
+        // The search of Apple's Maps. `CLGeocoder` knows addresses only, and takes the Tower of London for a town in Iowa.
+        let ask = MKLocalSearch.Request()
+        ask.naturalLanguageQuery = words
+        ask.resultTypes = [.address, .pointOfInterest]
+        let found = try await looked { try await MKLocalSearch(request: ask).start().mapItems.map(\.placemark) }
         return .found(found.compactMap { p in p.location.map { LocationSpot(lat: $0.coordinate.latitude, lon: $0.coordinate.longitude, address: Self.address(p)) } })
     }
     private func looked(_ ask: () async throws -> [CLPlacemark]) async throws -> [CLPlacemark] {
         do { return try await ask() }
         catch let e as CLError where e.code == .geocodeFoundNoResult { return [] }
+        catch let e as MKError where e.code == .placemarkNotFound { return [] }
         catch { throw Failure(.unavailable, "Addresses cannot be looked up right now.") }
     }
     private static func address(_ p: CLPlacemark) -> LocationAddress {

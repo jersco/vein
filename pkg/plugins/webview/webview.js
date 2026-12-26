@@ -43,6 +43,8 @@ function view({ say }) {
     const load = (link) => {
         clearTimeout(slow)
         html = link.startsWith('<')
+        // A frame needs a name for a screen reader: the page's own title where it is ours to read, else whose it is.
+        frame.title = (html ? new DOMParser().parseFromString(link, 'text/html').title : URL.canParse(link, location.href) && new URL(link, location.href).host) || location.host
         if (html) {
             // Without allow-same-origin a page given as HTML cannot touch the app around it.
             frame.sandbox = 'allow-scripts allow-forms allow-popups allow-modals'

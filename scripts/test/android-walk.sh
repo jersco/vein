@@ -118,7 +118,8 @@ type_in() {
     fx=${field%% *} fy=${field#* }; fy=${fy%% *}
     adb shell input tap "$fx" "$fy"; sleep 2
     # Where letters are on a keyboard at the bottom of the screen, which go through the keyboard itself.
-    for at in "150 770" "450 770" "750 830" "300 830" "600 890" "500 950"; do tap $at; done
+    # Not lower: under the keyboard is the system's bar, with Home in the middle.
+    for at in "150 770" "450 770" "750 830" "300 830" "600 890" "500 890"; do tap $at; done
     did "$1: tapped keys of the keyboard"
     adb shell input text "hello%sworld"; did "$1: typed"
     adb shell input keyevent 67; adb shell input keyevent 67; adb shell input keyevent 66; did "$1: deleted and entered"
@@ -164,7 +165,8 @@ press_all() { # name, screens, how to open the place (again)
         while read -r px py kind what <&3; do
             grep -qxF "$kind $what" "$seen" && continue
             echo "$kind $what" >> "$seen"
-            [ "$py" -lt $((H * 930 / 1000)) ] || continue
+            # The tab bar and, under it, the system's are left alone.
+            [ "$py" -lt $((H * 870 / 1000)) ] || continue
             adb shell input tap "$px" "$py" </dev/null; sleep 1
             did "$name: pressed $kind \"$what\""
             if ! ours; then adb shell input keyevent 4; sleep 1; did "$name: came back from \"$what\""; back_to_ours; fi
@@ -260,7 +262,12 @@ if has outside; then
     page ""
     was=$(pid)
     adb shell input keyevent 3; sleep 2; start; did "left and returned"; lived "left and returned"
-    adb shell input keyevent 3; sleep 2; adb shell am kill $P; sleep 2; start; did "ended in the background and reopened"; lived "ended by the walk and reopened (a new pid is right)"
+    # Android ends an app in the background to have its memory, but not one with a service running, as what was pressed
+    # may have left. So it is started afresh, and it is checked that it was ended: reopening it shows nothing otherwise.
+    adb shell am force-stop $P; start; page lists; was=$(pid)
+    adb shell input keyevent 3; sleep 2; adb shell am kill $P; sleep 2
+    [ "$(pid)" = none ] || { echo "FAILED: the app was not ended in the background"; exit 1; }
+    start; did "ended in the background and reopened"; lived "ended by the walk and reopened (a new pid is right)"
     adb shell am send-trim-memory $P RUNNING_CRITICAL >/dev/null 2>&1; sleep 2; did "memory running low"
     adb shell input keyevent 3; adb shell am send-trim-memory $P COMPLETE >/dev/null 2>&1; sleep 2; start; did "back after its memory was asked for"
     adb shell cmd uimode night yes >/dev/null 2>&1; sleep 3; did "dark"

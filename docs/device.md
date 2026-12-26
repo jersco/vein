@@ -342,11 +342,12 @@ plugin's own events, such as `p.fake("compose.mail", compose.Event.Done(.Sent))`
 
 ```blood
 let _ = location.address_of(mut c, 51.5081, -0.0759)   // .Named(location.Address)
-let _ = location.find(mut c, "Tower of London")        // .Found(Vec<location.Spot>), empty when nothing is known
+let _ = location.find(mut c, "10 Downing Street, London")   // .Found(Vec<location.Spot>), empty when nothing is known
 ```
 
 iPhone, Mac and Android ask Apple's or Google's maps, so it needs a connection and no permission, and they refuse an app
-that asks again and again. A browser has nothing to ask and fails with `unavailable`. In a test:
+that asks again and again. A browser has nothing to ask and fails with `unavailable`. `find` takes an address or a
+landmark's name. Android can leave `city` empty, as an Android 15 emulator did for places in London. In a test:
 `p.fake("location.find", location.Event.Found([location.Spot { lat: 51.5, lon: -0.1, address: location.Address { city: "London" } }]))`.
 
 ## Where the phone is
@@ -864,7 +865,8 @@ iOS in app.json: `"plist": {"UIBackgroundModes": ["audio"]}`.
 Apple turns down an app that says it and does not use it.
 
 On Android the window comes when a video that plays is left, as with a swipe to the home screen. Closing the window
-pauses the video. While it is small the app draws nothing, and hears no `Time`.
+pauses the video. While it is small the app draws nothing, and hears no `Time`. An iOS 27.2 simulator has no small
+window: there the video played on with the app away, unseen. A real iPhone has not been tried.
 
 A video that does not play says `.Failed(error)`: `error.code` is `missing` for a file that is not there, `denied` when a
 browser starts no sound before a tap, and `failed` otherwise. `error.words` is for people.
@@ -1241,8 +1243,12 @@ into your own folder. What is shared comes from another app, so treat it as some
 The Gallery has the row but no `"receives"` in its app.json, so that trying it takes no identifier from your team: add
 `"receives": ["text", "link", "image"]` to `gallery/app.json` to turn it on.
 
-In a test, share with `p.says(mut app, receive.Event.Got(receive.Shared { link: "https://blood-lang.org" }))`. A real
-iPhone and the Mac were not tried.
+In a test, share with `p.says(mut app, receive.Event.Got(receive.Shared { link: "https://blood-lang.org" }))`.
+
+Seen on an iOS 27.2 simulator: a link from Safari's share sheet, and a photo from Photos with the Gallery closed. On an
+Android 15 emulator, where `adb` sent `ACTION_SEND`: a link through the share sheet, and words and a picture straight to
+the Gallery. In Chromium 161 only the service worker was tried, handed what a share posts; no installed web app has been
+chosen in a system's share sheet. A real iPhone and the Mac were not tried.
 
 ## Proving the app to your server
 

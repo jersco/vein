@@ -1,4 +1,5 @@
-// The browser without a window that draws pictures and replays tests: Playwright's Chromium, wherever it is.
+// The browser without a window that draws pictures and replays tests: Playwright's, wherever it is. VEIN_BROWSER says
+// which: `chromium`, `webkit` (the engine of Safari) or `firefox`.
 import { execSync } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -18,26 +19,38 @@ export function playwright() {
     cannot('This needs a browser without a window, which is not on this computer. Get it with: npm i -g playwright && npx playwright install chromium')
 }
 
-export async function browser() {
-    const { chromium } = playwright()
+/** The browser the tests run in. Pictures are always drawn in Chromium, so that they stay the same. */
+export const kind = process.env.VEIN_BROWSER || 'chromium'
+
+/** What to start `name` with. */
+export function options(name = kind) {
+    // Firefox on Linux draws only in a window: give it one there with `xvfb-run -a`.
+    if (name === 'firefox') return { headless: !(process.platform === 'linux' && process.env.DISPLAY), firefoxUserPrefs: { 'webgl.force-enabled': true } }
+    if (name !== 'chromium') return {}
     // One computer draws the same pixels each time either way. A Mac's graphics chip is thirty times faster than
     // drawing on the processor, which is what a machine without one does.
     const chip = process.platform === 'darwin' ? ['--use-angle=metal'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']
-    const args = [...chip, '--force-color-profile=srgb', '--font-render-hinting=none']
-    try { return await chromium.launch({ args }) } catch (first) {
-        // A browser from another version of Playwright does as well.
-        const caches = [process.env.PLAYWRIGHT_BROWSERS_PATH, join(homedir(), 'Library/Caches/ms-playwright'), join(homedir(), '.cache/ms-playwright'), join(homedir(), 'AppData/Local/ms-playwright')]
+    return { args: [...chip, '--force-color-profile=srgb', '--font-render-hinting=none'] }
+}
+
+export async function browser(name = kind) {
+    const engine = playwright()[name]
+    if (!engine) cannot(`VEIN_BROWSER is chromium, webkit or firefox, not "${name}".`)
+    const how = options(name)
+    try { return await engine.launch(how) } catch (first) {
+        // A Chromium from another version of Playwright does as well.
+        const caches = name !== 'chromium' ? [] : [process.env.PLAYWRIGHT_BROWSERS_PATH, join(homedir(), 'Library/Caches/ms-playwright'), join(homedir(), '.cache/ms-playwright'), join(homedir(), 'AppData/Local/ms-playwright')]
         for (const cache of caches.filter((c) => c && existsSync(c))) {
             for (const one of readdirSync(cache).filter((d) => d.startsWith('chromium_headless_shell-')).sort().reverse()) {
                 for (const system of readdirSync(join(cache, one))) {
                     for (const exe of ['chrome-headless-shell', 'headless_shell', 'chrome-headless-shell.exe']) {
                         const executablePath = join(cache, one, system, exe)
-                        if (existsSync(executablePath)) try { return await chromium.launch({ args, executablePath }) } catch {}
+                        if (existsSync(executablePath)) try { return await engine.launch({ ...how, executablePath }) } catch {}
                     }
                 }
             }
         }
-        cannot(`The browser did not start. Get it with: npx playwright install chromium\n${first.message.split('\n')[0]}`)
+        cannot(`The browser did not start. Get it with: npx playwright install ${name}\n${first.message.split('\n')[0]}`)
     }
 }
 

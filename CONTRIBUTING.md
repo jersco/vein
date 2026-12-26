@@ -19,6 +19,8 @@ Before you send a change:
 - Change what a tap, typing, a view or the player in `pkg/drive` does? `./vein test gallery --on web` plays the
   Gallery's `replayable()` tests in a real browser. `./vein test` does not, so run both.
 - Change what a page does in the browser? `./vein build gallery web && node scripts/test/web-touch.mjs` drags it with a finger.
+  GitHub runs the browser tests in Chromium, Safari's engine and Firefox. Here, `VEIN_BROWSER=webkit` or `firefox` does
+  (`npx playwright install webkit firefox`).
 - Change how codes are read, or `index.html`? `node scripts/test/web-test.mjs`.
 - Change the web app's service worker, or what a web build writes? `node scripts/test/web-open.mjs` opens a built app on a
   server that hangs, fails and changes under it.

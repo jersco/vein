@@ -361,7 +361,8 @@ content that changes: the old leaves as the new comes. A `Pose` says where the t
 ## Where a finger counts
 
 A control smaller than 44 points answers to 44, where nothing else is under the finger. Nothing looks larger, a
-neighbor never loses a touch, and a panel over a control still shields it.
+neighbor never loses a touch, and a panel over a control still shields it. TalkBack is told of a control as at least
+48 points, which Android asks, and finds it that far around.
 
 In a `list` with `ripple: true`, `r.pressed` says how far a row is under a finger and `r.touch_x`, `r.touch_y` where,
 for a ripple of your own. Without it `r.pressed` is 0 or 1 and a press never runs `draw`.

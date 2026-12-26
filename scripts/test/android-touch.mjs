@@ -72,16 +72,17 @@ await line()
 if (await button('Back')) await press('Back', 'the screen it was left on')
 if (!await button('Controls')) missing('the Gallery shows no "Controls" tab')
 await press('Controls', 'the tab bar')
-// A drag, and then a flick.
+// A drag, and then a flick. From high enough to be on the page: on a phone with three buttons the tab bar stands above
+// them, and reaches to 690 of the 800.
 {
     const start = await nodes()
-    await finger('0 down 200 700', ...path([200, 700], [200, 600], 10))
+    await finger('0 down 200 600', ...path([200, 600], [200, 500], 10))
     await sleep(500)
     const dragged = await nodes()
-    await finger('0 up 200 600')
+    await finger('0 up 200 500')
     await sleep(1000)
     const still = await nodes()
-    await finger('0 down 200 700', ...path([200, 700], [200, 600], 10), '5 up 200 600')
+    await finger('0 down 200 600', ...path([200, 600], [200, 500], 10), '5 up 200 500')
     // An emulator can stop showing frames for a second or more, and the page stands where the last one had it. That is
     // not the rest a flick comes to, so the page gets some seconds to get going, and the check says when it needed them.
     const since = Date.now()
@@ -125,10 +126,14 @@ await press('Controls', 'the tab bar')
     await finger(`0 down 200 ${y}`)
     await sleep(800)
     await finger(...path([200, y], [200, y + 112], 14))
-    await sleep(400)
-    const carried = Math.max(0, ...(await nodes()).map((n) => Math.abs(n.y - (start.find((o) => o.id === n.id)?.y ?? n.y))))
+    // The finger stays where it is, so a row that is held gets there once the emulator shows frames again: see the flick.
+    const far = async () => Math.max(0, ...(await nodes()).map((n) => Math.abs(n.y - (start.find((o) => o.id === n.id)?.y ?? n.y))))
+    const since = Date.now()
+    let carried = await far()
+    while (carried <= 60 && Date.now() - since < 6000) { await sleep(100); carried = await far() }
+    const late = Date.now() - since
     await finger(`10 up 200 ${y + 112}`)
-    checks.push([`a held row is carried along (${carried.toFixed(0)} points)`, carried > 60])
+    checks.push([`a held row is carried along (${carried.toFixed(0)} points${late > 1500 ? `, after ${(late / 1000).toFixed(1)} s` : ''})`, carried > 60])
 }
 report()
 socket.end()

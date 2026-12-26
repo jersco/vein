@@ -29,6 +29,11 @@ The phones an app is for, and the oldest ones it is tried on:
 The oldest ones are emulators and simulators, on each change to Vein. Nothing tries iOS 17 or Android 10, so start your
 app on one before you say it runs there.
 
+On Android each change to Vein also uses the Gallery on 14 and on 17, the newest there is. In December 2026 it was used on
+emulators of 12, 15, 16 and 17 too: its pages, what it keeps on the phone and a finger on it, and on 16 also as a tablet
+and as a small phone with large text. Android 10 and 13 were not tried. `vein build` makes an app for ARM chips alone, and
+Google's emulators of those two for Intel and AMD machines cannot run one. No real Android phone was tried.
+
 `vein` itself runs on a Mac with an Apple chip, which can build all of these, and on Linux from 2020 or later, which can
 build for Android and the web. On Linux with an ARM chip it is the web only, because Google makes no Android tools for it.
 Linux needs nothing else installed: without clang 16 or later, `vein` gets a compiler of its own. A Mac needs no Xcode for a
@@ -88,6 +93,9 @@ is the most seconds it waits, a whole number from 1 to 10, and `screen.ready` ta
 On Android the system's own screen stays, since the app's window draws nothing until then. On iPhone and on the web a
 cover that looks the same lies over the app. The app runs underneath and hears its events, but nobody can touch it yet.
 When the time is up the screen goes, ready or not, so a call that never comes cannot leave anyone on it.
+
+Seen with `8`, once with `screen.ready` 3 seconds after the start and once without it, on an iOS 27.2 simulator, an
+Android 15 emulator and Chromium 161.
 
 ## Android
 
@@ -181,6 +189,7 @@ readers, and typing goes through a real text field, so other languages' keyboard
   or get a set's for the names you use with `vein icons add`. See [fonts and icons](fonts-and-icons.md).
 - **Fonts.** The web uses the system font of whoever visits. Fonts listed in `"fonts"` in `app.json` come along and load
   before the first frame.
+- **The keyboard in Safari** goes from field to field with Tab, and reaches buttons with Option and Tab, as on any site.
 - **What the app keeps** stays in IndexedDB, for the address it is served at. See
   [when it is written](start.md#when-it-is-written).
 - **Other sites** answer `http` only if they allow it (CORS). Your own server can.
@@ -225,7 +234,7 @@ The first web build looks for a WebAssembly linker (`wasm-ld`, Zig or Rust's). W
 | `livephoto` | Yes | Shows and plays one. No picking |
 | `player` | Yes | Yes, with the browser's media buttons |
 | `application` | Yes | No currency, install date or store |
-| `device` | Yes | No network address or maker, and a model only in some browsers |
+| `device` | Yes | No network address or maker, a model only in some browsers, and the battery only in Chrome and Edge |
 | `cellular` | No mobile network | Only in some browsers |
 | `haptics` | No | A buzz on Android |
 | `stripe` | Not tried | Yes, with Stripe's Payment Element |

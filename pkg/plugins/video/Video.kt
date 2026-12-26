@@ -98,6 +98,8 @@ class VideoView(private val videos: VideoPlugin) : VideoPlayerView(videos), Text
         buttons.setAnchorView(this)
         buttons.setMediaPlayer(this)
         setOnClickListener { if (shows && ready) { if (buttons.isShowing) buttons.hide() else buttons.show(3000) } }
+        // A press brings the player's buttons, so it has a name for TalkBack, as AVKit gives it on an iPhone.
+        contentDescription = "Video"
         post(clock)
     }
     override fun update(name: String, source: String, playing: Boolean, controls: Boolean, loops: Boolean, muted: Boolean, volume: Double, speed: Double, from: Double, fill: Boolean, background: Boolean) {

@@ -1,12 +1,13 @@
-// A real drag from outside onto the Gallery's drop area, in a browser without a window: Chromium makes its own
-// `dragover` and `drop`, with real files (`Input.dispatchDragEvent`). The fast tests play `p.drop`, which never
-// meets the browser.
+// A drag from outside onto the Gallery's drop area, in a browser without a window (VEIN_BROWSER says which). The fast
+// tests play `p.drop`, which never meets the browser. Chromium makes its own `dragover` and `drop`, with real files
+// (`Input.dispatchDragEvent`). Playwright cannot drag from outside in Safari's engine or Firefox: there the page makes
+// the events itself, which tries what Vein does with them and not the browser's own dragging.
 //   ./vein build web gallery && node scripts/test/web-drop.mjs build/web/gallery
 import http from 'node:http'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { extname, join, resolve } from 'node:path'
-import { browser, stands } from '../../pkg/testing/browser.mjs'
+import { basename, extname, join, resolve } from 'node:path'
+import { browser, kind, stands } from '../../pkg/testing/browser.mjs'
 
 const root = resolve(process.argv[2] ?? 'build/web/gallery')
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json', '.svg': 'image/svg+xml' }
@@ -23,8 +24,9 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 const file = (name, bytes) => { const at = join(given, name); writeFileSync(at, bytes); return at }
 const picture = file('leaf.png', png), marked = file('le\u001Ea\u001Ff.png', png), paper = file('paper.pdf', '%PDF-1.4\n%%EOF\n')
 
-const chromium = await browser()
-const context = await chromium.newContext({ viewport: { width: 1200, height: 900 } })
+const engine = await browser()
+const real = kind === 'chromium'
+const context = await engine.newContext({ viewport: { width: 1200, height: 900 } })
 const page = await context.newPage()
 const broken = [], checks = []
 page.on('pageerror', (e) => broken.push(e.message))
@@ -63,8 +65,21 @@ await page.evaluate(() => {
     blood.send = (kind, ...more) => { if (kind === 271 && more[0] === 2) window.told.push(new TextDecoder().decode(more[3])); return send(kind, ...more) }
 })
 
-const cdp = await context.newCDPSession(page)
-const event = async (type, at, data) => { await cdp.send('Input.dispatchDragEvent', { type, x: at.x, y: at.y, data }); await page.waitForTimeout(120) }
+const cdp = real && await context.newCDPSession(page)
+/** The same event made by the page. Says whether the page kept the browser from doing what it would do by itself. */
+const made = (type, at, data) => page.evaluate(([type, x, y, files, items]) => {
+    const carried = new DataTransfer()
+    for (const f of files) carried.items.add(new File([Uint8Array.from(f.bytes)], f.name, { type: f.type }))
+    for (const i of items) carried.setData(i.mimeType, i.data)
+    const name = { dragEnter: 'dragenter', dragOver: 'dragover', drop: 'drop' }[type]
+    return window.kept = !document.elementFromPoint(x, y).dispatchEvent(new DragEvent(name, { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, dataTransfer: carried }))
+}, [type, at.x, at.y, (data.files ?? []).map((path) => ({ name: basename(path), bytes: [...readFileSync(path)], type: path.endsWith('.pdf') ? 'application/pdf' : 'image/png' })), data.items])
+let kept = false
+const event = async (type, at, data) => {
+    if (real) await cdp.send('Input.dispatchDragEvent', { type, x: at.x, y: at.y, data })
+    else kept = await made(type, at, data)
+    await page.waitForTimeout(120)
+}
 const hold = async (at, data) => { await event('dragEnter', at, data); await event('dragOver', at, data); await rest() }
 const drag = async (at, data) => { await hold(at, data); await event('drop', at, data); await rest() }
 const files = (...paths) => ({ items: [], files: paths, dragOperationsMask: 1 })
@@ -106,7 +121,7 @@ check('a link cannot add a thing of its own', lies.every((t) => !t.includes('\u0
 
 const before = page.url()
 await drag({ x: 8, y: 450 }, files(picture))
-check('a file dropped beside the area is not opened', page.url() === before && (await paths()).join() === got.join(), page.url())
+check('a file dropped beside the area is not opened', (real || kept) && page.url() === before && (await paths()).join() === got.join(), real ? page.url() : 'left to the browser')
 
 // A field of the page's own, not the app's: words go into it as into any field.
 await page.evaluate(() => {
@@ -115,11 +130,13 @@ await page.evaluate(() => {
     document.body.append(field)
 })
 await drag(await middle(page.locator('#own')), words('text/plain', 'carried in'))
-check("words go into a page's own field", await page.locator('#own').inputValue() === 'carried in', await page.locator('#own').inputValue())
+// The browser puts them there, which it does for no made-up drop: there the page must only leave it to the browser.
+if (real) check("words go into a page's own field", await page.locator('#own').inputValue() === 'carried in', await page.locator('#own').inputValue())
+else check(`words over a page's own field are left to the browser (${kind} moves none for a made-up drop)`, !kept, 'kept from the browser')
 
 check('the pages load without an error', broken.length === 0, broken[0])
 
-await chromium.close()
+await engine.close()
 server.close()
 rmSync(given, { recursive: true, force: true })
 process.exit(checks.every(Boolean) ? 0 : 1)

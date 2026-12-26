@@ -200,7 +200,7 @@ export class BloodView {
 
     listen() {
         const { touch } = this, on = (e, name, f, o) => e.addEventListener(name, f, o)
-        on(touch, 'pointerdown', (e) => this.began(e))
+        on(touch, 'pointerdown', (e) => { this.reading = false; this.began(e) })
         on(touch, 'pointermove', (e) => this.went(e))
         on(touch, 'pointerup', (e) => this.ended(e))
         on(touch, 'pointercancel', (e) => this.ended(e, CancelPhase))
@@ -212,7 +212,7 @@ export class BloodView {
         on(this.box, 'wheel', (e) => this.wheel(e), { passive: false })
         // Safari's own words for two fingers on a trackpad. A phone's fingers are heard as touches.
         for (const [phase, name] of ['gesturestart', 'gesturechange', 'gestureend'].entries()) on(this.box, name, (e) => this.gesture(phase, e))
-        on(touch, 'keydown', (e) => this.key(e))
+        on(touch, 'keydown', (e) => { this.reading = false; this.key(e) })
         on(window, 'keyup', (e) => this.released(e))
         // Files, links and words dragged in from outside. Beside the app, where it is the page, is the app's too.
         const page = this.whole ? window : this.box
@@ -342,7 +342,9 @@ export class BloodView {
         if (this.broken || !this.handle || this.busy || !this.width || (this.suspended && kind !== Answer)) return false
         this.busy = true
         const [p, n] = data?.length ? this.lend(data) : [0, 0]
-        const began = performance.now(), now = at ?? (this.stamp = Math.max(this.stamp, this.shows || began))
+        // An event's time is taken only where it is on the page's clock. Safari's engine has been seen to stamp a mouse's
+        // events with the seconds since 2001: given to Blood, everything that moves would stand still from then on.
+        const began = performance.now(), now = Math.abs(at - began) < 60000 ? at : (this.stamp = Math.max(this.stamp, this.shows || began))
         let wants = 0, wait = 0
         this.field = 0n
         this.fieldText = null
@@ -637,7 +639,7 @@ export class BloodView {
         const view = new DataView(this.memory.buffer), text = (p, n) => n ? this.decoder.decode(new Uint8Array(this.memory.buffer, bytes + p, n)) : ''
         const read = (i) => {
             const p = at + i * 64, u = (o) => view.getUint32(p + o, true), f = (o) => view.getFloat32(p + o, true)
-            return { id: view.getBigUint64(p, true), x: f(16), y: f(20), w: f(24), h: f(28), label: text(u(32), u(36)), value: text(u(40), u(44)), role: view.getUint8(p + 56), flags: view.getUint8(p + 57), keys: view.getUint16(p + 58, true), opens: view.getUint16(p + 58, true) & 3, way: u(60) }
+            return { id: view.getBigUint64(p, true), x: f(16), y: f(20), w: f(24), h: f(28), label: text(u(32), u(36)), value: text(u(40), u(44)), role: view.getUint8(p + 56), flags: view.getUint8(p + 57), keys: view.getUint16(p + 58, true), opens: view.getUint16(p + 58, true) & 3, turn: view.getUint16(p + 58, true) >> 8, way: u(60) }
         }
         // After the tree come the inputs: the focused field's and its form's.
         if (count && view.getUint32(at + 60, true) === Editor) {
@@ -657,13 +659,16 @@ export class BloodView {
             seen.add(n.id)
             let e = this.shown.get(n.id)
             if (!e) {
-                e = element('div', 'position:absolute;left:0;top:0;overflow:hidden;', null)
+                e = element('div', 'position:absolute;left:0;top:0;overflow:hidden;outline:none;', null)
+                // Not in the Tab order. The page can still put a screen reader on it.
+                e.setAttribute('tabindex', '-1')
                 const act = (what) => this.send(Action, what, Number(BigInt.asIntN(32, n.id)), Number(BigInt.asIntN(32, n.id >> 32n)))
-                e.addEventListener('click', () => act(e.getAttribute('role') === 'textbox' ? 2 : 1))
+                e.addEventListener('click', () => { this.reading = true; act(e.getAttribute('role') === 'textbox' ? 2 : 1) })
                 // A screen reader moves a slider with the arrow keys.
                 e.addEventListener('keydown', (k) => {
                     const what = { ArrowRight: 5, ArrowUp: 5, ArrowLeft: 4, ArrowDown: 4 }[k.key]
-                    if (what && e.getAttribute('role') === 'slider') { act(what); k.preventDefault(); k.stopPropagation() }
+                    if (what && e.getAttribute('role') === 'slider') { this.reading = true; act(what); k.preventDefault(); k.stopPropagation() }
+                    else this.key(k)
                 })
                 this.shown.set(n.id, e)
             }
@@ -677,17 +682,29 @@ export class BloodView {
             e.style.height = `${n.h}px`
             const set = (name, v) => v === null || v === undefined ? e.removeAttribute(name) : e.setAttribute(name, v), adjusts = n.flags & 64, role = adjusts ? 'slider' : roles[n.role]
             set('role', role ?? null)
-            if (role) { set('aria-label', n.label); if (e.textContent) e.textContent = '' } else if (e.textContent !== n.label) e.textContent = n.label
+            // Only a slider's value has a place of its own, and a field holds what was typed. Any other comes after the name.
+            const name = n.value && !adjusts && n.role !== 8 ? `${n.label}, ${n.value}` : n.label
+            const holds = role ? n.role === 8 ? n.value : '' : name
+            set('aria-label', role ? name : null)
+            if (e.textContent !== holds) e.textContent = holds
             e.style.color = 'transparent'
-            set('aria-valuetext', n.value && n.role !== 8 ? n.value : null)
-            if (n.value && role === 'button') set('aria-label', `${n.label}, ${n.value}`)
+            set('aria-valuetext', adjusts && n.value ? n.value : null)
+            set('aria-level', role === 'heading' ? '2' : null)
             set('aria-valuenow', adjusts ? parseFloat(n.value) || 0 : null)
-            set('tabindex', adjusts ? '-1' : null)
             set('aria-checked', n.role === 9 || n.role >= 12 ? String(!!(n.flags & 1)) : null)
             set('aria-pressed', n.role === 7 && n.flags & 16 ? String(!!(n.flags & 4)) : null)
             set('aria-disabled', n.flags & 8 ? 'true' : null)
             set('aria-expanded', n.opens ? String(n.opens === 2) : null)
         }
+        const held = document.activeElement
         for (const [id, e] of this.shown) if (!seen.has(id)) { e.remove(); this.shown.delete(id) }
+        // Keys are heard by what has the focus, so it does not leave the app with what was removed.
+        if (held !== document.activeElement) this.touch.focus({ preventScroll: true })
+        // A sheet or a menu came up or went after a press in this tree: the screen reader goes where the app says. A
+        // field that has the keyboard keeps it.
+        const to = this.nodes.find((n) => n.turn)
+        if (!to || to.turn === this.turn) return
+        this.turn = to.turn
+        if (this.reading && !this.fields.owns(document.activeElement)) this.shown.get(to.id).focus({ preventScroll: true })
     }
 }

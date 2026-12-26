@@ -404,8 +404,10 @@ export class Files {
             r.onerror = () => { this.#db = null; fail(r.error) }
         })
         const t = (await this.#db).transaction(name, mode), r = body(t.objectStore(name))
-        return new Promise((done, fail) => { t.oncomplete = () => done(r?.result); t.onerror = t.onabort = () => fail(t.error) })
+        // The request's error says why: the transaction's own can still be empty.
+        return new Promise((done, fail) => { t.oncomplete = () => done(r?.result); t.onerror = t.onabort = () => fail(r?.error ?? t.error ?? new Error('The browser did not keep it.')) })
     }
+    #file(kept) { return kept?.bytes instanceof ArrayBuffer ? new File([kept.bytes], kept.name, { type: kept.type, lastModified: kept.at }) : kept }
     #clean(path) { return path.replace(/^\/+|\/+$/g, '') }
     /** Undefined when there is no such file. */
     async find(path) {
@@ -416,7 +418,7 @@ export class Files {
             const r = await fetch(new URL(`assets/${name.split('/').map(encodeURIComponent).join('/')}${sum ? `?blood=${sum}` : ''}`, document.baseURI))
             return r.ok ? r.blob() : undefined
         }
-        return this.store('readonly', (s) => s.get(this.#clean(path)))
+        return this.#file(await this.store('readonly', (s) => s.get(this.#clean(path))))
     }
     async blob(path) {
         const found = await this.find(path)
@@ -428,7 +430,15 @@ export class Files {
         const blob = data instanceof Blob ? data : new Blob([data])
         if (path.startsWith('asset:')) throw new Failure('denied', 'Files in assets cannot be changed.')
         if (path.startsWith('tmp:')) this.#tmp.set(this.#clean(path.slice(4)), blob)
-        else await this.store('readwrite', (s) => s.put(blob, this.#clean(path)))
+        else {
+            const at = this.#clean(path)
+            await this.store('readwrite', (s) => s.put(blob, at)).catch(async (e) => {
+                // Safari's engine keeps no `Blob` in a private window: there the file's bytes are kept.
+                if (e.name !== 'UnknownError') throw e
+                const kept = { bytes: await blob.arrayBuffer(), name: blob.name ?? '', type: blob.type, at: blob.lastModified ?? 0 }
+                await this.store('readwrite', (s) => s.put(kept, at))
+            })
+        }
     }
     async remove(path) {
         const at = this.#clean(path.replace(/^tmp:/, ''))
@@ -447,7 +457,7 @@ export class Files {
         if (tmp) for (const [k, v] of this.#tmp) add(k, v)
         else {
             const [keys, values] = await Promise.all([this.store('readonly', (s) => s.getAllKeys()), this.store('readonly', (s) => s.getAll())])
-            keys.forEach((k, i) => add(k, values[i]))
+            keys.forEach((k, i) => add(k, this.#file(values[i])))
         }
         return [...found.values()].sort((a, b) => a.name < b.name ? -1 : 1)
     }

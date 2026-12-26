@@ -128,6 +128,8 @@ goes quiet or is stopped. A simulator shares the Mac's network, so airplane mode
 
 ## Not tried
 
+What a real phone can show of this is in the list in [real-phones.md](real-phones.md).
+
 - A real phone, and so: a real mobile network, airplane mode, a captive portal, a phone maker's own battery killer.
 - On an iPhone: a call or an alarm, another app taking the sound, the camera and video, a full disk, the app swiped
   away (with a recording, or a transfer that iOS then cancels), a trip after a restart.

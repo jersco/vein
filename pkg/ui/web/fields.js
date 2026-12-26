@@ -46,6 +46,8 @@ export class Fields {
         e.style.cssText = `${unseen}left:0;top:0;width:1px;height:1px;`
         Object.assign(e, { type: 'text', autocomplete: 'off', spellcheck: false, tabIndex: -1, enterKeyHint: 'done' })
         e.setAttribute('autocorrect', 'off')
+        // Until it is the field typed in, a screen reader is not to find it: it has no name of its own.
+        e.setAttribute('aria-hidden', 'true')
         const host = this.host
         e.addEventListener('keydown', (k) => host.key(k))
         e.addEventListener('input', (k) => e === this.active ? host.edited(k.isComposing) : host.fill(e.blood, e.value))

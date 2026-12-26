@@ -1,13 +1,8 @@
 // `vein dev web` putting new code into an open page: what the app holds is still there, also when its fields change shape
 // and it starts again from what it saved. From BloodApp, with the app of this folder copied to ./savingapp (run.sh does).
-import { execSync, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { join } from 'node:path'
-
-const require = createRequire(join(process.cwd(), 'x.js'))
-let playwright
-try { playwright = require(process.env.PLAYWRIGHT ?? 'playwright') } catch { playwright = require(join(execSync('npm root -g', { encoding: 'utf8' }).trim(), 'playwright')) }
+import { browser as start } from '../../../pkg/testing/browser.mjs'
 
 const source = 'savingapp/app.blood'
 const failed = []
@@ -22,7 +17,7 @@ const change = (from, to) => {
 const dev = spawn('./vein', ['dev', 'savingapp', 'web', '--quiet'], { detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
 let said = ''
 for (const stream of [dev.stdout, dev.stderr]) stream.on('data', (d) => { said += d })
-const browser = await playwright.chromium.launch()
+const browser = await start()
 try {
     const address = await new Promise((ok, fail) => {
         const began = Date.now()

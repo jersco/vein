@@ -4,7 +4,7 @@
 import http from 'node:http'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
-import { browser } from '../../pkg/testing/browser.mjs'
+import { browser, kind } from '../../pkg/testing/browser.mjs'
 
 const root = resolve(process.argv[2] ?? 'build/web/gallery')
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json', '.svg': 'image/svg+xml' }
@@ -22,8 +22,10 @@ const server = http.createServer((q, r) => {
     r.end(readFileSync(file))
 }).listen(0)
 const site = `http://localhost:${server.address().port}`
-const chromium = await browser()
-const context = await chromium.newContext({ viewport: { width: 402, height: 874 }, hasTouch: true, isMobile: true })
+const engine = await browser()
+// Playwright's Firefox sends a page with touch no pointer events for its mouse, and a phone's page of Safari's engine
+// takes no wheel.
+const context = await engine.newContext({ viewport: { width: 402, height: 874 }, ...(kind !== 'firefox' && { hasTouch: true, isMobile: kind === 'chromium' }) })
 const broken = [], checks = []
 // Every entry made, and whether a tap stood behind it: a browser's Back passes over those without.
 await context.addInitScript(() => {
@@ -68,8 +70,13 @@ await page.reload()
 await rest()
 await page.getByText('This is the Privacy screen.').waitFor({ state: 'attached', timeout: 60000 }).catch(() => {})
 check('a reload shows the same page', await path() === '/lists/Privacy' && await sees('This is the Privacy screen.'), await path())
-await back()
-check('Back still works after a reload', await path() === '/lists' && await sees('Privacy, 3'), await path())
+if (kind === 'firefox') {
+    console.log("skipped: Back after a reload, which Playwright's Firefox takes on no page")
+    await open('/lists')
+} else {
+    await back()
+    check('Back still works after a reload', await path() === '/lists' && await sees('Privacy, 3'), await path())
+}
 
 await open('/overlays')
 check('a pasted link opens its page', await sees('Show cover'), await path())
@@ -126,13 +133,13 @@ check('every entry was made by a tap', made.length > 0 && made.every((m) => m.ta
 
 // With no network, the app kept by its service worker answers any address.
 await page.evaluate(() => navigator.serviceWorker.ready)
-await context.setOffline(true)
+// The server is gone: Playwright's switch for no network does not reach a service worker in Safari's engine.
+server.close()
+server.closeAllConnections()
 await open('/lists/Privacy').catch(() => {})
 check('a deep address opens without a network', await sees('This is the Privacy screen.'), await path())
-await context.setOffline(false)
 
 check("the pages load without an error", broken.length === 0, broken[0])
 
-await chromium.close()
-server.close()
+await engine.close()
 process.exit(checks.every(([, ok]) => ok) ? 0 : 1)

@@ -1,6 +1,6 @@
 // Opening a built web app again, on a network that lets it down, and after a new build was put on the server. The app's
 // service worker (`pkg/ui/web/sw.js`) keeps a copy: a page and everything it names must come from one build.
-//   node scripts/test/web-open.mjs [chromium|webkit|firefox] [folder to keep the two builds in]
+//   node scripts/test/web-open.mjs [chromium|webkit|firefox, or VEIN_BROWSER] [folder to keep the two builds in]
 // Makes a blank app with vein, builds it, changes it and builds it again, and serves the two from a server of its own.
 import http from 'node:http'
 import { execFileSync } from 'node:child_process'
@@ -8,9 +8,9 @@ import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { extname, join, resolve } from 'node:path'
-import { browser, playwright } from '../../pkg/testing/browser.mjs'
+import { browser, kind as chosen, options, playwright } from '../../pkg/testing/browser.mjs'
 
-const [kind = 'chromium', keep] = process.argv.slice(2)
+const [kind = chosen, keep] = process.argv.slice(2)
 
 // The two builds: B differs from A in a word of the code, in a file of the assets and in the app's title.
 const made = resolve(keep ?? mkdtempSync(join(tmpdir(), 'web-open-')))
@@ -81,9 +81,7 @@ const server = http.createServer((q, r) => {
 }).listen(0)
 const site = `http://localhost:${server.address().port}/`
 
-// Firefox draws only when told to, and on Linux only in a window: give it one there with `xvfb-run -a`.
-const window = kind === 'firefox' ? { headless: !process.env.DISPLAY, firefoxUserPrefs: { 'webgl.force-enabled': true } } : {}
-const launch = () => kind === 'chromium' ? browser() : playwright()[kind].launch(window)
+const launch = () => browser(kind)
 let engine = await launch()
 const checks = [], check = (what, ok, but = '') => { checks.push(ok); console.log(ok ? `✓ ${what}` : `✗ ${what}${but && `: ${but}`}`) }
 

@@ -66,8 +66,12 @@ private const val Enter = 13
 
 internal class At(val x: Float, val y: Float)
 /** What a screen reader hears about one place on screen. */
-internal class Node(val id: Long, val within: Long, val x: Float, val y: Float, val w: Float, val h: Float, val label: String, val value: String, val role: Int, val flags: Int, val opens: Int, val way: Int, val password: Boolean) {
+internal class Node(val id: Long, val within: Long, val x: Float, val y: Float, val w: Float, val h: Float, val label: String, val value: String, val role: Int, val flags: Int, val opens: Int, val way: Int, val password: Boolean, val turn: Int) {
     fun has(p: At) = p.x >= x && p.x < x + w && p.y >= y && p.y < y + h
+    /** How far a control reaches past what is seen, each way across and down: Android asks 48 points of one, and most
+     *  are drawn 44. Not what is a point large, which only a swipe finds, nor what an edge has cut short. */
+    fun reach(of: Float) = if (role in 7..9 || role >= 12) { if (of >= 24f && of < 48f) (48f - of) / 2 else 0f } else 0f
+    fun near(p: At) = p.x >= x - reach(w) && p.x < x + w + reach(w) && p.y >= y - reach(h) && p.y < y + h + reach(h)
 }
 
 private fun fixed(x: Float) = (x * 16).roundToInt()
@@ -251,6 +255,32 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     }
     fun hideOver(v: View) = activity.windowManager.removeViewImmediate(v)
 
+    // Android's three buttons get the app's ground behind them, nearly solid, so that nothing under them is read through
+    // them. What Android would paint there itself is not seen: the surface lies over the window it paints on.
+    private var buttonGround: View? = null
+    private var buttonsAt = 0 to 0
+    private fun nearly(color: Int) = color and 0xFFFFFF or (0xE6 shl 24)
+    /** `taps` is what the system takes touches in: the buttons, wherever they are, and nothing under the gesture line. */
+    private fun backButtons(taps: Insets) {
+        val side = if (taps.left > 0) Gravity.LEFT else if (taps.right > 0) Gravity.RIGHT else Gravity.BOTTOM
+        val size = if (side == Gravity.LEFT) taps.left else if (side == Gravity.RIGHT) taps.right else taps.bottom
+        if (buttonsAt == side to size) return
+        dropButtonGround()
+        if (size == 0) return
+        val flat = side == Gravity.BOTTOM
+        val box = android.view.WindowManager.LayoutParams(if (flat) LayoutParams.MATCH_PARENT else size, if (flat) size else LayoutParams.MATCH_PARENT, android.view.WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
+            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT)
+        box.gravity = side
+        box.token = windowToken
+        if (Build.VERSION.SDK_INT >= 30) box.fitInsetsTypes = 0
+        val v = View(activity)
+        v.setBackgroundColor(nearly(ground))
+        v.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        activity.windowManager.addView(v, box)
+        buttonGround = v; buttonsAt = side to size
+    }
+    private fun dropButtonGround() { buttonGround?.let { hideOver(it) }; buttonGround = null; buttonsAt = 0 to 0 }
+
     // MARK: Size and system settings
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -304,7 +334,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     private val readers = activity.getSystemService(AccessibilityManager::class.java)
     private val exploring = AccessibilityManager.TouchExplorationStateChangeListener { if (shown) sendTraits(0); reader.mark() }
     override fun onAttachedToWindow() { super.onAttachedToWindow(); readers.addTouchExplorationStateChangeListener(exploring) }
-    override fun onDetachedFromWindow() { readers.removeTouchExplorationStateChangeListener(exploring); super.onDetachedFromWindow() }
+    override fun onDetachedFromWindow() { dropButtonGround(); readers.removeTouchExplorationStateChangeListener(exploring); super.onDetachedFromWindow() }
     private var sliding = false
     /** The bars, a camera in the screen, and the keyboard: `keyboard` pixels of it while it slides. */
     @Suppress("DEPRECATION")
@@ -313,11 +343,13 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         if (Build.VERSION.SDK_INT >= 30) {
             bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
             ime = keyboard ?: insets.getInsets(WindowInsets.Type.ime()).bottom
+            backButtons(insets.getInsets(WindowInsets.Type.tappableElement()))
             if (sliding && keyboard == null) return
         } else {
             val cut = insets.displayCutout
             bars = Insets.of(max(insets.stableInsetLeft, cut?.safeInsetLeft ?: 0), max(insets.stableInsetTop, cut?.safeInsetTop ?: 0), max(insets.stableInsetRight, cut?.safeInsetRight ?: 0), insets.stableInsetBottom)
             ime = if (insets.systemWindowInsetBottom > insets.stableInsetBottom) insets.systemWindowInsetBottom else 0
+            backButtons(insets.tappableElementInsets)
         }
         // A tab bar stays in place until the keyboard is over it.
         var hides = floor(ime / scale)
@@ -335,7 +367,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         tellLocale()
         fun points(px: Int) = (px / scale).roundToInt()
         val bottom = if (covered > 0) 0 else points(bars.bottom) and 0x7FFF
-        send(Traits, (if (dark) 1 else 0) or (if (covered > 0) 2 else 0) or (if (calm) 8 else 0) or (if (readers.isTouchExplorationEnabled) 32 else 0) or more or (points(bars.left) and 0xFF shl 8) or (points(bars.right) and 0xFF shl 16), (resources.configuration.fontScale * 1000).roundToInt(), bottom shl 16 or (points(bars.top) and 0xFFFF))
+        send(Traits, 64 or (if (dark) 1 else 0) or (if (covered > 0) 2 else 0) or (if (calm) 8 else 0) or (if (readers.isTouchExplorationEnabled) 32 else 0) or more or (points(bars.left) and 0xFF shl 8) or (points(bars.right) and 0xFF shl 16), (resources.configuration.fontScale * 1000).roundToInt(), bottom shl 16 or (points(bars.top) and 0xFFFF))
     }
     // How the owner writes numbers and dates: said once to each handle of Blood's, and again when it changes.
     private var said = ""
@@ -417,6 +449,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     private fun barsOver(color: Int) {
         val light = (color shr 16 and 255) * 0.3 + (color shr 8 and 255) * 0.59 + (color and 255) * 0.11 > 140; val window = activity.window
         window.decorView.setBackgroundColor(color or (0xFF shl 24))
+        buttonGround?.setBackgroundColor(nearly(color))
         if (Build.VERSION.SDK_INT >= 30) {
             val both = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
             window.insetsController?.setSystemBarsAppearance(if (light) both else 0, both)
@@ -725,7 +758,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         fun words(at: Int, size: Int): String { if (size <= 0) return ""; val b = ByteArray(size); text.position(at); text.get(b); return String(b) }
         fun read(i: Int): Node {
             val p = i * 64
-            return Node(nodes.getLong(p), nodes.getLong(p + 8), nodes.getFloat(p + 16), nodes.getFloat(p + 20), nodes.getFloat(p + 24), nodes.getFloat(p + 28), words(nodes.getInt(p + 32), nodes.getInt(p + 36)), words(nodes.getInt(p + 40), nodes.getInt(p + 44)), nodes.get(p + 56).toInt(), nodes.get(p + 57).toInt() and 255, nodes.getShort(p + 58).toInt() and 3, nodes.getInt(p + 60), nodes.getShort(p + 58).toInt() and 4 != 0)
+            return Node(nodes.getLong(p), nodes.getLong(p + 8), nodes.getFloat(p + 16), nodes.getFloat(p + 20), nodes.getFloat(p + 24), nodes.getFloat(p + 28), words(nodes.getInt(p + 32), nodes.getInt(p + 36)), words(nodes.getInt(p + 40), nodes.getInt(p + 44)), nodes.get(p + 56).toInt(), nodes.get(p + 57).toInt() and 255, nodes.getShort(p + 58).toInt() and 3, nodes.getInt(p + 60), nodes.getShort(p + 58).toInt() and 4 != 0, nodes.getShort(p + 58).toInt() shr 8 and 255)
         }
         val count = nodes.capacity() / 64
         // After the tree come the inputs: the focused field's and its form's.

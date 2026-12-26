@@ -316,7 +316,8 @@ all.
 The app starts from nothing, in the browser with no network. So a test that sets up state in code, or fakes what a server
 says, cannot be played there. Files without a `p.replayable()` are left out of such a run, so run `vein test` too. Of the checks, only `p.sees` and `p.gone` with words, and `p.holds`, travel: `assert` on your own values
 stays on the test phone. `p.open_address` travels too. `p.caret` and `p.select` cannot be done to a running app: a test
-that uses them fails there and says so. The browser needs Node and Playwright, like pictures.
+that uses them fails there and says so. The browser needs Node and Playwright, like pictures. It is Chromium;
+`VEIN_BROWSER=webkit` or `firefox` plays them in Safari's engine or Firefox (`npx playwright install webkit firefox`).
 
 ## Time
 

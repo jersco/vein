@@ -4,6 +4,50 @@ The newest first. Until 1.0, a middle number that goes up may ask for changes in
 
 ## Unreleased
 
+## 0.3.1
+
+Faults found by going through every page with a screen reader's eyes, in the engines of Safari and Firefox, and on Android
+11 to 17.
+
+### Screen readers
+
+- A screen reader reads a `swipe_row`, and a `cell` with actions, before what can be done to it, not after.
+- On Android the video player has a name for TalkBack.
+- On Android a button drawn 44 points high or wide is 48 to TalkBack, which is what Android asks.
+- A row of a `list` with a `label` is no longer read twice, by its label and again by what is written in it.
+- A screen reader reads a code block in `markdown` line by line, not word of the language by word.
+- A sheet, a menu or a dialog that comes up takes VoiceOver, TalkBack and a browser's screen reader to its title or its
+  first words, and gives them back to what opened it when it goes.
+- A screen reader reads a page's bar first: the way back and what stands beside the title no longer come after the whole
+  page. Every title of a page is a heading.
+- A chart's step with no name is read with where it stands, such as "120, 1 of 30", not as a bare number.
+- On the web, what a row or a field holds is no longer left out for a screen reader, headings say their level, a page in
+  a frame has a name, and the hidden input is not found as an empty field.
+- A card of `choices` and a `pressable` are no longer read twice, by their words and again by what is written on them.
+- A day in a `date_picker` or a `date_range` says its whole date, not only its number. A test that reads a day's `value`
+  finds the date first: `"Wednesday, December 23, 2026, Today"`.
+
+### Safari and Firefox
+
+- Web, Safari: a mouse stopped all motion, as the browser stamps its events in seconds.
+- Web: a browser that names its language oddly, such as headless Firefox's "undefined", stopped the app at its start.
+- Web, Firefox: typing or deleting over a selected word at the end of the `editor` added or lost a line break.
+- Web, Safari's private windows: writing a file failed, without words.
+
+### Android
+
+- Android with three buttons at the bottom: the tab bar no longer reaches under them, and Android backs the buttons, so
+  that nothing under them is read through them. With gestures, the line no longer lies on the tab bar's edge.
+- A tall field that takes the keyboard on a short screen, such as a phone on its side, shows its first line under the
+  navigation bar, not behind it.
+
+### Other
+
+- On an iPhone `location.find` finds landmarks: it asks the search of Apple's Maps. "Tower of London" was a place in
+  Iowa.
+- `vein check` also says the new name of a renamed call where it is the only one of its package in the app. It said the
+  package was not there.
+
 ## 0.3.0
 
 The last version with new features before 1.0: from here on only faults are fixed. In short: Stripe, RevenueCat, PostHog

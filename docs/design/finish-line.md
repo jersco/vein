@@ -24,18 +24,29 @@ is missing that could be there.
 Rows 4, 6, 7 and 8 were looked for in the code on 25 December 2026, where all four are: `library.delete`, `favorite`
 and `add_to`; `screen.ready` with `"launch_hold"`; `motion.watch_attitude`; and `receive` with the web's share target.
 Their headless tests (`library`, `motion`, `receive`, `screen`, and `cli`'s for the held launch screen and the share
-target) passed that day on GitHub's Linux. No run of them on a simulator, an emulator or in a browser is written down.
+target) passed that day on GitHub's Linux. The same day they were run with the Gallery and, for the launch screen, a
+small app that calls `screen.ready` 3 seconds after its start and one that never does, both with `"launch_hold": 8`:
 
-Never tried on a real phone, so item 1 of [the testing](#3-then-features-stop) has to:
+| | iPhone simulator, iOS 27.2 | Android 15 (API 35) emulator | Chromium 161 |
+|---|---|---|---|
+| Photo library (4) | Allowed in full. A favorite has the heart; a picture put into an album the app made is counted there; a system album takes none. Deleting asks: refused, nothing changes; allowed, it is gone | Allowed in full. A favorite is marked with no question, and a kept copy makes its album. Putting a picture into it and deleting ask, and a refusal changes nothing | – |
+| Held launch screen (6) | Goes at the call, and after 8 seconds without one | The same | The same, and a tap on the cover reaches nothing |
+| Attitude (7) | The simulator has no sensors, and the Gallery shows no Sensors section | "Pitch, roll, yaw" follows the emulator's sensors: a 30° tilt either way reads as 30° of pitch or of roll | Follows the orientation set from the developer tools. Without the permission, the row says why |
+| Sharing into the app (8) | A link from Safari's share sheet; a photo from Photos, with the app closed | A link through the share sheet, sent by `adb`, with the app closed; words with it open; a picture with it away | The service worker, handed what a share posts: a link, a link given as text, words, a file. Not an installed app chosen in a system's share sheet |
+
+Never tried on a real phone, so item 1 of [the testing](#3-then-features-stop) has to
+([real-phones.md](real-phones.md) has the steps):
 
 - **Codes (1).** Android was seen reading every kind on the emulator, from still pictures, not from a real camera. Not every way: a large Aztec held straight and a large Data Matrix at one slant were not read (docs/device.md).
   iPhone's simulator has no camera.
-- **Small window (2).** Android was seen on the emulator: a playing video shrinks and plays on. Never on iPhone here.
+- **Small window (2).** Android was seen on the emulator: a playing video shrinks and plays on. On an iOS 27.2 simulator
+  a video with `background: true` played on with the app away, in no window: the simulator has no picture in picture.
 - **Recording (3).** Android was seen on the emulator, with the screen off, the app put away and the app taken out of the
-  recent apps.
-  iPhone has only been compiled.
-- **Review (5).** Neither store's box.
-- **Photo library (4), held launch screen (6), attitude (7), sharing into the app (8).** None of these.
+  recent apps. On an iPhone simulator it went on with the app left.
+- **Review (5).** On the iOS 27.2 simulator Apple's box came up. On the Android emulator nothing did: the app was not
+  installed from Google Play. Google's box has not been seen.
+- **Photo library (4), held launch screen (6), attitude (7), sharing into the app (8).** Simulator, emulator and browser
+  only, as above.
 
 Left for after 1.0, because few apps ask for them ([packages.md](packages.md)): watching a folder, the age range, any
 Android action, airplane mode, how far a folding phone is open and `updates` (new code without the store). `blur-view` and `glass-effect`: Vein's look has neither.
@@ -76,7 +87,7 @@ After 1.0: layout for Arabic and Hebrew ([right-to-left.md](right-to-left.md)). 
 ## 3. Then features stop
 
 When all of this is done, that is 0.3.0. A new idea goes on a list for after 1.0. From 0.3.0 to 1.0 only faults are
-fixed, and this is tried:
+fixed, with one exception, and this is tried:
 
 1. **Every feature on an iPhone, an Android phone and in a browser**, from the Gallery. One that never ran on a real phone
    says so in the docs.
@@ -88,6 +99,12 @@ fixed, and this is tried:
 6. **Bad days**: no network, no permission, a full disk, a call in the middle, the app put away and killed, an update over
    an old version.
 7. **A real app** on all three, used for a week.
+
+The exception, decided on 25 December 2026: **what a real app shows to be missing is built**, as a general part or
+plugin. Two whole apps are being made to find it. The first list, from comparing a large SwiftUI app with what Vein has:
+reading and driving a web page from Blood, writing to Health and hearing from it while the app is closed, a screen of the
+app's own in the share sheet, smaller videos, a control that opens the app, and named actions for a screen reader. Several
+windows are looked at on paper first.
 
 1.0 is when all seven are done, no known crash is left, and someone who never saw Vein makes an app with only the docs.
 

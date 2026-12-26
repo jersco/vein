@@ -138,7 +138,7 @@ jobs:
         include:
           - { name: tapped in a browser, run: "./vein test gallery --on web" }
           - { name: closed and killed with something to keep, run: "sh scripts/test/saving/run.sh web" }
-          - { name: scrolled with a finger and dropped on, run: "./vein build gallery web && node scripts/test/web-touch.mjs build/web/gallery && node scripts/test/web-drop.mjs build/web/gallery && node scripts/test/web-text.mjs && node scripts/test/web-editor.mjs", keep: true }
+          - { name: scrolled with a finger and dropped on, run: "./vein build gallery web && node scripts/test/web-touch.mjs build/web/gallery && node scripts/test/web-drop.mjs build/web/gallery && node scripts/test/web-reader.mjs build/web/gallery && node scripts/test/web-text.mjs && node scripts/test/web-editor.mjs && node scripts/test/web-address.mjs build/web/gallery", keep: true }
           - { name: opened again on a bad network and storing, run: "node scripts/test/web-open.mjs && sh scripts/test/storage/run.sh web && node scripts/test/redirect-test.mjs && sh scripts/test/betterauth/run.sh" }
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -162,6 +162,37 @@ jobs:
         with:
           name: gallery-web
           path: build/web/gallery
+
+  # The same in Safari's engine and in Firefox. What only Chromium lets a test do is skipped there, and the log says so.
+  engines:
+    name: Web in ${{ matrix.browser }}, ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [webkit, firefox]
+        name: [tapped and typed, kept and opened again]
+        include:
+          - { name: tapped and typed, run: "./vein test gallery --on web && ./vein build gallery web && node scripts/test/web-touch.mjs build/web/gallery && node scripts/test/web-drop.mjs build/web/gallery && node scripts/test/web-text.mjs && node scripts/test/web-editor.mjs && node scripts/test/web-address.mjs build/web/gallery" }
+          - { name: kept and opened again, run: "sh scripts/test/saving/run.sh web && node scripts/test/web-open.mjs && sh scripts/test/storage/run.sh web && node scripts/test/redirect-test.mjs && sh scripts/test/betterauth/run.sh" }
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env: { VEIN_BROWSER: "${{ matrix.browser }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - *tool
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .downloads
+          key: downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vein') }}
+      - name: Get a browser
+        run: npm install --global playwright@1.62.1 && playwright install --with-deps "$VEIN_BROWSER"
+      # Firefox draws with WebGL only with a screen, so it gets one of its own.
+      - run: |
+          cat > "$RUNNER_TEMP/run.sh" <<'RUN'
+          ${{ matrix.run }}
+          RUN
+          if [ "$VEIN_BROWSER" = firefox ]; then xvfb-run -a sh -e "$RUNNER_TEMP/run.sh"; else sh -e "$RUNNER_TEMP/run.sh"; fi
 
   android:
     name: Android app
@@ -228,9 +259,12 @@ jobs:
   # Building says nothing about an older phone: here the app is used on one, and the job fails when it dies. Android 11 is
   # the oldest whose emulator on such a machine runs arm64 apps, which ours are.
   android-old:
-    name: Used on Android ${{ matrix.api == 30 && 11 || 14 }}
-    # 11 is the oldest that runs here. Google's code reader needs 14 on such a machine: there the camera sees a code.
-    strategy: { fail-fast: false, matrix: { api: [30, 34] } }
+    name: Used on Android ${{ matrix.android }}
+    # 11 is the oldest that runs here, and 17 the newest there is. Google's code reader needs 14 or newer on such a
+    # machine: there the camera sees a code.
+    strategy:
+      fail-fast: false
+      matrix: { include: [{ api: "30", android: 11 }, { api: "34", android: 14 }, { api: "37.2", android: 17 }] }
     needs: android
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -246,10 +280,10 @@ jobs:
       - name: Start the phone, with a picture of a code before its camera
         run: bash scripts/test/android-emulator.sh ${{ matrix.api }} -camera-back "imagefile:$PWD/scripts/test/android-qr.png"
       - name: Tap, scroll, hold, type, turn, leave and come back, and read the code
-        env: { CODE: "${{ matrix.api == 34 && 'https://blood-lang.org/qr' || '' }}" }
+        env: { CODE: "${{ matrix.api != '30' && 'https://blood-lang.org/qr' || '' }}" }
         run: bash scripts/test/android-walk.sh Gallery.apk walk quick
       - name: A release build's stop names its file and line
-        if: matrix.api == 34
+        if: matrix.api == '34'
         run: bash scripts/test/android-crash-test.sh run Boom.apk
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
@@ -404,7 +438,7 @@ jobs:
   # The one answer that a pull request, and a release, wait for.
   checked:
     name: Checked
-    needs: [files, code, linux, install, web, android, android-old, android-touch, backends, apple-tests, apple]
+    needs: [files, code, linux, install, web, engines, android, android-old, android-touch, backends, apple-tests, apple]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

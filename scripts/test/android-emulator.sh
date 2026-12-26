@@ -1,6 +1,7 @@
 #!/bin/bash
 # Starts an old Android phone on a Linux machine with KVM and Google's SDK, as GitHub's are, and waits until it is up.
 # Android 11: our apps are built for arm64, and it is the oldest image for such a machine that runs arm64 apps.
+# The images of Android 10 and 13 for it run none. The phone has the system's bar at the bottom, as most phones do.
 # usage: bash scripts/test/android-emulator.sh [API [OPTION...]]   the options go to the emulator, such as -camera-back.
 set -euo pipefail
 api=${1:-30}
@@ -18,7 +19,7 @@ export ANDROID_AVD_HOME=$HOME/.android/avd
 mkdir -p "$ANDROID_AVD_HOME"
 echo no | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --force --name old --package "$image" >/dev/null
 ini=$ANDROID_AVD_HOME/old.avd/config.ini
-for kv in hw.cpu.ncore=2 hw.ramSize=2048 hw.lcd.width=720 hw.lcd.height=1600 hw.lcd.density=320 hw.keyboard=no vm.heapSize=256 disk.dataPartition.size=4G; do
+for kv in hw.cpu.ncore=2 hw.ramSize=2048 hw.lcd.width=720 hw.lcd.height=1600 hw.lcd.density=320 hw.keyboard=no hw.mainKeys=no vm.heapSize=256 disk.dataPartition.size=4G; do
     sed -i "/^${kv%%=*}[ =]/d" "$ini"
     echo "$kv" >> "$ini"
 done

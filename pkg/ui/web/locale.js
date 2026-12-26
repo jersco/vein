@@ -11,7 +11,13 @@ function spoken(has, wanted) {
     return 'en'
 }
 
-export function localeLines(has = [], language = navigator.language || 'en-US') {
+// A browser can name a language that is none, such as "undefined" or "en-US@posix", and `Intl` throws on those.
+function read(tag) {
+    try { return tag && new Intl.Locale(tag).toString() && tag } catch { return '' }
+}
+
+export function localeLines(has = [], asked = navigator.language) {
+    const language = read(asked) || 'en-US'
     // Blood reads figures from 0 to 9, and counts years the Gregorian way.
     const owner = new Intl.Locale(language, { numberingSystem: 'latn', calendar: 'gregory' })
     const number = (value, options) => new Intl.NumberFormat(owner, options).format(value)
