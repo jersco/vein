@@ -1,0 +1,96 @@
+/// `vein.Address`: the builder encodes, `At` decodes, and nothing that comes from outside can trap.
+namespace testing.address_tests
+
+@derive(Eq)
+pub enum Place { Home, Recipes(u64), Named(str), Search(str, str), Settings, Lost(vein.Link) }
+
+impl vein.Address for Place {
+    fn address(p: Self) -> vein.Link {
+        match p {
+            .Home => vein.link([])
+            .Recipes(n) => vein.link(["recipes", "$n"])
+            .Named(name) => vein.link(["people", name.clone()])
+            .Search(words, order) => vein.link(["search"]).query("q", words.clone()).query("by", order.clone())
+            .Settings => vein.link(["settings"])
+            .Lost(link) => link.clone()
+        }
+    }
+    fn place(a: vein.At) -> Self {
+        if a.is("") { return .Home }
+        if a.is("settings") { return .Settings }
+        if a.is("search") { return .Search(a.query("q") ?? "", a.query("by") ?? "") }
+        if a.under("recipes") is .Some(rest) && rest.number() is .Some(n) { return .Recipes(n) }
+        if a.under("people") is .Some(rest) && rest.word() is .Some(name) { return .Named(name) }
+        .Lost(a.link())
+    }
+}
+
+priv fn read(path: str) -> Place { Place.place(vein.At.read(path)) }
+
+test "every place comes back from its address, whatever its words are" {
+    let places: [Place; 12] = [
+        .Home, .Recipes(0), .Recipes(18446744073709551615), .Settings
+        .Named("a/b?c%d e&f=g#h"), .Named("Grüße 😀"), .Named(""), .Named("."), .Named(".."), .Named("~"), .Named("~.")
+        .Search("50% off & more?", "a=b+c")
+    ]
+    assert testing.round_trips(places, { a => Place.place(a) }) == ""
+    assert Place.Named("a b/c").address().text() == "/people/a%20b%2Fc"
+    assert Place.Named("").address().text() == "/people/~"
+    assert Place.Search("é", "").address().text() == "/search?q=%C3%A9&by="
+    assert Place.Home.address().text() == "/"
+}
+
+test "what an app does not know is kept as it came" {
+    assert testing.round_trips([read("/nowhere/at/all?x=1"), read("/recipes/five"), read("/recipes/-1"), read("/recipes/18446744073709551616")], { a => Place.place(a) }) == ""
+    assert read("/nowhere").address().text() == "/nowhere"
+    for path in ["/recipes/five", "/recipes/+5", "/recipes/99999999999999999999999", "/recipes/5/extra", "/settings/more"] {
+        assert read(path.clone()) == .Lost(vein.At.read(path.clone()).link())
+    }
+}
+
+test "broken and endless input matches nothing and traps nothing" {
+    for path in ["/people/%", "/people/%2", "/people/%zz", "/people/%FF", "/people/%C3", "/search?q=%", "/settings%"] {
+        assert read(path.clone()) == .Lost(vein.At.read(path.clone()).link())
+    }
+    let long = "/people/"
+    for _ in 0..3000u64 { long.push("a") }
+    assert read(long.clone()) == .Lost(vein.At.read(long.clone()).link())
+}
+
+test "a slash more, a mark for a part of the page, and a plus in a query" {
+    assert read("settings/") == .Settings && read("//settings//") == .Settings && read("/settings#top") == .Settings
+    assert read("/search?q=a+b&q=c&by") == .Search("a b", "")
+    assert read("/people/a+b") == .Named("a+b")
+}
+
+test "a link from outside is read for the app's own sites and schemes only" {
+    let sites: [str; 1] = ["example.com"]
+    let schemes: [str; 1] = ["myapp"]
+    let wrong = ""
+    for url in ["https://example.com/recipes/5", "https://EXAMPLE.com:443/recipes/5?x=1", "myapp://recipes/5", "MyApp:/recipes/5", "myapp:recipes/5", "myapp:///recipes/5"] {
+        let at = vein.At.from_url(url.clone(), sites, schemes)
+        if at is .Some(a) && Place.place(a) == .Recipes(5) { continue }
+        wrong.push("$url ")
+    }
+    for url in ["https://other.com/recipes/5", "https://example.com.other.com/recipes/5", "https://example.com@other.com/recipes/5", "https:example.com/recipes/5", "other://recipes/5", "javascript:alert(1)", "/recipes/5", ""] {
+        if vein.At.from_url(url.clone(), sites, schemes).is_some() { wrong.push("$url ") }
+    }
+    assert wrong == ""
+}
+
+test "the whole address of a place opens it again, also from a folder of the site" {
+    for site in ["example.com", "example.com/app", "https://example.com/app/"] {
+        let url = Place.Named("a b").address().on(site.clone())
+        let sites: Vec<str> = [if site.contains("app") { "example.com/app" } else { "example.com" }]
+        let none: Vec<str> = []
+        let .Some(at) = vein.At.from_url(url.clone(), sites.view_of(), none.view_of()) else { assert false; return }
+        assert Place.place(at) == .Named("a b")
+    }
+    assert Place.Settings.address().on("example.com/app") == "https://example.com/app/settings"
+    let folder: [str; 1] = ["example.com/app"]
+    let none: Vec<str> = []
+    for other in ["https://example.com/settings", "https://example.com/apps/settings", "https://other.com/app/settings"] {
+        assert vein.At.from_url(other.clone(), folder, none.view_of()).is_none()
+    }
+}
+

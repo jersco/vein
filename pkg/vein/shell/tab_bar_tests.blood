@@ -1,0 +1,51 @@
+namespace vein.shell.tab_bar_tests
+
+pub enum Msg { Tab(u64), Add }
+
+pub struct Shelf {
+    system: vein.System = vein.System {}
+    joined: bool = false
+    added: u64 = 0
+}
+
+impl ui.App<Msg> for Shelf {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme { shape: vein.Shape { tab_joined: s.joined } })
+        let tabs = [vein.Tab { words: "Today", symbol: "sun.max" }, vein.Tab { words: "Beds", symbol: "leaf" }]
+        vein.tab_view(mut v, e, "tabs", tabs, 0, { i => .Tab(i) }) { mut v =>
+            vein.trailing(mut v) { mut v => vein.action_button(mut v, e, "add", "Add", "plus", .Add) }
+            v.col("page", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: e.above_tabs().look.safe.bottom } }) { mut v => vein.text(mut v, e, "foot", "The foot", .Body, .Secondary) }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Tab(_) => (), .Add => s.added += 1 } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a joined bar holds its button as one of its places, and the page leaves room for its ground" {
+    let p = testing.phone<Msg>()
+    let app = Shelf { system: p.system }
+    p.show(mut app)
+    let apart = p.rect("The foot").y
+    assert p.check(p.rect("Add").h > p.rect("Beds").h + 1.0, "apart, the button is as high as the whole bar")
+    app.joined = true
+    p.show(mut app)
+    let (add, beds) = (p.rect("Add"), p.rect("Beds"))
+    assert p.check(std.f32.abs(add.h - beds.h) < 0.5 && std.f32.abs(add.y - beds.y) < 0.5, "joined, the button stands in line with the places")
+    assert p.rect("The foot").y < apart - 1.0
+    assert p.tap(mut app, "Add") && app.added == 1
+}
+
+test "the bar stands clear of Android's own, and comes closer to an iPhone's home indicator" {
+    // What the host says with its bit 64.
+    let said = ui.ios.Look.of(ui.engine.HostEvent { kind: ui.ios.EV_TRAITS, mods: 64u32, a: 1000, b: (48u32 << 16).to_i32(), t_ns: 0u64 })
+    let .Some(android) = said else { assert false
+        return }
+    assert android.system_bar && android.safe.bottom == 48.0
+    let iphone = ui.ios.Look { safe: ui.Insets { left: 0.0, top: 62.0, right: 0.0, bottom: 34.0 } }
+    // Three buttons, the gesture line, no bar at all, and a home indicator.
+    for (look, foot) in [(android, 48.0f32), (ui.ios.Look { safe: ui.Insets { bottom: 24.0, ..android.safe }, ..android }, 24.0f32), (ui.ios.Look { safe: ui.Insets { bottom: 0.0, ..android.safe }, ..android }, 12.0f32), (iphone, 22.0f32)] {
+        let e = vein.System { look }.env(vein.Theme {})
+        let room = e.above_tabs().look.safe.bottom - e.theme.size.tab_h
+        assert std.f32.abs(room - foot) < 0.01
+    }
+}

@@ -1,0 +1,203 @@
+/// A tree with more lines than the screen holds, on a page as `vein.list` is: scrolled, carried over and renamed.
+namespace testing.tree_scroll_tests
+
+priv enum Msg { Tree(vein.TreeEdit), List(vein.ListEvent), Back }
+
+priv struct App {
+    system: vein.System = vein.System {}
+    items: Vec<vein.TreeItem> = []
+    files: vein.Tree = vein.Tree {}
+    /// What the tree or the list stands in: 0 a navigation page, 1 a scroll view of its own.
+    stands: u64 = 0
+    list: bool = false
+    /// Lines of words under the tree on the same page.
+    after: u64 = 0
+    /// The last line that was moved, and into what.
+    moved: Option<u64> = .None
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        if s.stands == 0 { vein.navigation(mut v, e, "nav", vein.Bar { title: "Files" }, { _t => .Back }) { mut v => inside(s, mut v, e) } }
+        else { v.scroll("page", ui.Box { w: .Fill, h: .Fill }) { mut v => inside(s, mut v, e) } }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        if msg is .Tree(t) && s.files.edit(t, mut s.items) is .Some(.Moved(id)) { s.moved = .Some(id) }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn inside(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    if s.list { vein.list(mut v, e, "files", vein.ListSpec { count: s.items.len(), plain: true }, { i => i }, { x => .List(x) }) { mut v, r => vein.text(mut v, e, "name", "File ${r.row}", .Body, .Primary) } }
+    else { vein.editable_tree(mut v, e, "files", s.items, s.files, { move t => .Tree(t) }) }
+    for i in 0..s.after { v.col_ix(i, ui.Box { h: .Fixed(40.0) }) { mut v => vein.text(mut v, e, "after", "After $i", .Body, .Primary) } }
+}
+
+priv fn files(many: u64) -> Vec<vein.TreeItem> { [vein.TreeItem { id: i + 1, words: "File $i" } for i in 0..many] }
+
+priv fn started(mut p: testing.Phone<Msg>, move items: Vec<vein.TreeItem>, stands: u64 = 0, list: bool = false, after: u64 = 0) -> App {
+    let app = App { system: p.system, items, stands, list, after }
+    p.show(mut app)
+    assert p.settle(mut app)
+    app
+}
+
+priv fn reaches(stands: u64, list: bool) -> bool {
+    let p = testing.phone<Msg>()
+    let app = started(mut p, files(100), stands, list)
+    p.scroll_to(mut app, "File 90")
+}
+
+/// How many lines of the tree are made, on the screen or not.
+priv fn made(p: testing.Phone<Msg>) -> u64 {
+    let n = 0u64
+    for f in p.all() { if f.words.starts_with("File ") { n += 1 } }
+    n
+}
+
+test "tree: a list on a navigation page scrolls to its ninetieth row" { assert reaches(0, true) }
+test "tree: a tree on a navigation page scrolls to its ninetieth line" { assert reaches(0, false) }
+test "tree: a list in a scroll view scrolls to its ninetieth row" { assert reaches(1, true) }
+test "tree: a tree in a scroll view scrolls to its ninetieth line" { assert reaches(1, false) }
+
+test "tree: two thousand lines on a page make only those near the screen" {
+    let p = testing.phone<Msg>()
+    let app = started(mut p, files(2000))
+    assert p.check(made(p) > 10 && made(p) < 80, "${made(p)} lines made at the top")
+    assert p.scroll_to(mut app, "File 700")
+    assert p.settle(mut app)
+    assert p.check(made(p) > 10 && made(p) < 80 && !p.sees("File 0"), "${made(p)} lines made further down")
+}
+
+test "tree: a line carried to the foot of a page takes the page along, into a folder far below, and back to the head" {
+    let p = testing.phone<Msg>()
+    let items: Vec<vein.TreeItem> = [vein.TreeItem { id: 500u64, words: "Notes" }]
+    for i in 0..60u64 {
+        if i == 40 { items.push(vein.TreeItem { id: 501u64, words: "Archive", folder: true }) }
+        items.push(vein.TreeItem { id: i + 1, words: "File $i" })
+    }
+    let app = started(mut p, move items)
+    let start = p.rect("Notes")
+    let x = start.x + start.w * 0.5
+    p.finger_down(mut app, x, start.y + start.h * 0.5)
+    p.rest(mut app, 0.6)
+    p.move_to(mut app, x, 825.0)
+    let n = 0u64
+    while n < 100 && !(p.sees("Archive, folder, closed") && p.rect("Archive, folder, closed").y < 600.0) { p.rest(mut app, 0.05); n += 1 }
+    assert p.check(n < 100, "the page came along to the folder")
+    let to = p.rect("Archive, folder, closed")
+    p.move_to(mut app, x, to.y + to.h * 0.5)
+    p.rest(mut app, 0.1)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert p.check(app.moved == .Some(500u64), "it went into the folder")
+    // The head of the page is under the bar, and the band that scrolls is under the bar with it.
+    assert p.scroll_to(mut app, "File 45")
+    assert p.settle(mut app)
+    assert !p.sees("File 0")
+    let held = p.rect("File 45")
+    p.finger_down(mut app, x, held.y + held.h * 0.5)
+    p.rest(mut app, 0.6)
+    p.move_to(mut app, x, 120.0)
+    p.rest(mut app, 4.0)
+    assert p.check(p.sees("File 0") && p.rect("File 0").y > 80.0, "the page went back up to its head")
+    p.lift(mut app)
+}
+
+test "tree: a line picked up beside the foot and moved away from it does not scroll the page" {
+    let p = testing.phone<Msg>()
+    let app = started(mut p, files(100), 1)
+    let low = 0u64
+    for i in 0..100u64 { if p.sees("File $i") && p.rect("File $i").y < 800.0 { low = i } }
+    let at = p.rect("File $low")
+    let first = p.rect("File 0").y
+    p.finger_down(mut app, 200.0, at.y + at.h * 0.5)
+    p.rest(mut app, 0.6)
+    p.move_to(mut app, 200.0, at.y + at.h * 0.5 - 20.0)
+    p.rest(mut app, 1.0)
+    assert p.check(p.rect("File 0").y == first, "it stayed, from ${first} to ${p.rect("File 0").y}")
+    p.lift(mut app)
+}
+
+test "tree: carrying to the foot of a page stops at the tree's last line" {
+    let p = testing.phone<Msg>()
+    let app = started(mut p, files(30), 1, false, 40)
+    let at = p.rect("File 2")
+    p.finger_down(mut app, 200.0, at.y + at.h * 0.5)
+    p.rest(mut app, 0.6)
+    p.move_to(mut app, 200.0, 830.0)
+    p.rest(mut app, 4.0)
+    let last = p.rect("File 29")
+    assert p.check(last.y + last.h > 700.0 && last.y + last.h < 900.0, "the tree's end is at the foot of the screen: ${last.y}")
+    p.lift(mut app)
+}
+
+test "tree: a line far down a page is renamed where it stands, and the field goes with it" {
+    let p = testing.phone<Msg>()
+    let app = started(mut p, files(100), 1)
+    assert p.scroll_to(mut app, "File 40")
+    assert p.settle(mut app)
+    let row = p.rect("File 40")
+    p.finger_down(mut app, 200.0, row.y + row.h * 0.5)
+    p.rest(mut app, 0.6)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert p.check(p.sees("Name") && std.f32.abs(p.rect("Name").y - row.y) < 30.0, "the line was at ${row.y} and the field is at ${p.rect("Name").y}, File 39 at ${p.rect("File 39").y}")
+    let was = p.rect("Name").y
+    p.scroll(mut app, 100.0)
+    assert p.settle(mut app)
+    assert p.check(std.f32.abs(p.rect("Name").y - (was - 100.0)) < 2.0, "the field went with its line: ${was} to ${p.rect("Name").y}")
+}
+
+test "tree: a line pressed far down a page stays put, and the arrows keep the chosen one in sight and under no bar" {
+    let p = testing.phone<Msg>()
+    let app = started(mut p, files(100))
+    assert p.scroll_to(mut app, "File 60")
+    assert p.settle(mut app)
+    let y = p.rect("File 60").y
+    assert p.tap(mut app, "File 60")
+    assert p.settle(mut app)
+    assert p.check(std.f32.abs(p.rect("File 60").y - y) < 1.0, "the page did not move: ${y} to ${p.rect("File 60").y}")
+    for i in 0..30u64 {
+        assert p.key(mut app, "up")
+        assert p.settle(mut app)
+        let at = p.rect("File ${59 - i}").y
+        assert p.check(at > 100.0 && at < 830.0, "File ${59 - i} is at ${at}")
+    }
+    for i in 0..40u64 {
+        assert p.key(mut app, "down")
+        assert p.settle(mut app)
+        let at = p.rect("File ${31 + i}").y
+        assert p.check(at > 100.0 && at < 850.0, "File ${31 + i} is at ${at}")
+    }
+}
+
+test "tree: a page scrolls without the tree being drawn again, before and after a line was carried" {
+    let p = testing.phone<Msg>()
+    let app = started(mut p, files(100), 1)
+    for round in 0..2u64 {
+        // Once there and back, so that the lines it goes over are made.
+        p.wheel(mut app, 200.0, 400.0, 100.0)
+        assert p.settle(mut app)
+        p.wheel(mut app, 200.0, 400.0, -100.0)
+        assert p.settle(mut app)
+        let was = p.rect("File 20").y
+        let drawn = p.work()
+        p.wheel(mut app, 200.0, 400.0, 100.0)
+        assert p.settle(mut app)
+        assert p.check(std.f32.abs(p.rect("File 20").y - (was - 100.0)) < 1.0, "round $round: from ${was} to ${p.rect("File 20").y}")
+        p.wheel(mut app, 200.0, 400.0, -100.0)
+        assert p.settle(mut app)
+        assert p.check(p.work().since(drawn).draws() == 0, "round $round: ${p.work().since(drawn).draws()} draws")
+        if round > 0 { break }
+        let at = p.rect("File 8")
+        p.finger_down(mut app, 200.0, at.y + at.h * 0.5)
+        p.rest(mut app, 0.6)
+        p.move_to(mut app, 200.0, 830.0)
+        p.rest(mut app, 0.5)
+        p.lift(mut app)
+        assert p.settle(mut app)
+        assert p.check(!p.sees("File 0") || p.rect("File 0").y < 0.0, "the carry took the page along")
+    }
+}

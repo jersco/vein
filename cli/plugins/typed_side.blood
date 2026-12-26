@@ -1,0 +1,671 @@
+/// The typed side of a plugin's native code: from what its Blood file declares, `vein` writes the protocol an author's
+/// Swift, Kotlin or JavaScript implements, the events it sends, and the code that reads and writes what travels.
+///
+/// The files go to .vein/made and are written again at every build. A function that is missing or has another shape is
+/// then the platform compiler's to say, and `vein` says it first, with the line to paste.
+namespace tool
+
+const SWIFT_WORDS: [str; 38] = ["as", "associatedtype", "break", "case", "catch", "class", "continue", "default", "defer", "do", "else", "enum", "extension", "false", "for", "func", "guard", "if", "import", "in", "init", "inout", "internal", "is", "let", "nil", "operator", "private", "protocol", "public", "repeat", "return", "self", "static", "struct", "switch", "where", "while"]
+const KOTLIN_WORDS: [str; 20] = ["as", "break", "class", "continue", "do", "else", "false", "for", "fun", "if", "in", "interface", "is", "null", "object", "package", "return", "val", "var", "when"]
+
+priv fn swift_word(words: str) -> str {
+    let n = camel(words)
+    for w in SWIFT_WORDS { if n == w { return "`$n`" } }
+    n
+}
+priv fn kotlin_word(words: str) -> str {
+    let n = camel(words)
+    for w in KOTLIN_WORDS { if n == w { return "`$n`" } }
+    n
+}
+
+/// The parameter a variant's field becomes. An unnamed field has no name to give.
+priv fn label(c: Variant, i: u64) -> str {
+    if !c.positional { return c.fields[i].name.clone() }
+    if c.fields.len() == 1 { "value" } else { "value${i + 1}" }
+}
+
+/// The events of `d`, if it declares any: what its calls answer with.
+priv fn events_name(d: Declared) -> str {
+    if d.events.len() == 0 { return "" }
+    host_name(d.events[0].path)
+}
+
+/// What a call comes back with, "" for nothing.
+priv fn answer_of(d: Declared, c: Variant) -> str { if c.silent || c.stays { "" } else { events_name(d) } }
+
+// A platform a plugin has no file for
+
+/// The events and the case that answer `here` for a plugin that has no file for a platform: this device has none. The
+/// host says it, so no plugin writes a file to. `with` are those that have one.
+priv fn none_here(t: Typed, d: Declared, with: Vec<str>) -> Option<(str, Variant)> {
+    if has(with, d.name) || !d.calls.any({ l => l.cases.any({ c => c.wire == "here" }) }) { return .None }
+    for l in d.events {
+        for c in l.cases {
+            if c.wire == "here" && !c.fields.any({ f => !all_here(t, f.type_) }) { return .Some((host_name(l.path), c.clone())) }
+        }
+    }
+    .None
+}
+
+/// Whether `type_` is `native.Here`, or a struct of nothing else: compose.Here says it of each thing it does.
+priv fn all_here(t: Typed, type_: str) -> bool {
+    type_ == "native.Here" || parts(t, type_).len() > 0 && !parts(t, type_).any({ f => !all_here(t, f.type_) })
+}
+
+/// The fields of a struct that travels.
+priv fn parts(t: Typed, type_: str) -> Vec<Given> {
+    for x in t.types { if x.path == type_ { return x.fields.clone() } }
+    []
+}
+
+/// Such a value with `.NoneHere` everywhere, in each language.
+priv fn swift_none(t: Typed, type_: str) -> str {
+    if type_ == "native.Here" { return ".noneHere" }
+    let all = parts(t, type_).map { f => "${swift_word(f.name)}: ${swift_none(t, f.type_)}" }
+    "${host_name(type_)}(${std.text.join(all, ", ")})"
+}
+
+priv fn kotlin_none(t: Typed, type_: str) -> str {
+    if type_ == "native.Here" { return "NativeHere.NoneHere" }
+    "${host_name(type_)}(${std.text.join(parts(t, type_).map { f => kotlin_none(t, f.type_) }, ", ")})"
+}
+
+priv fn js_none(t: Typed, type_: str) -> str {
+    if type_ == "native.Here" { return "'noneHere'" }
+    "{ ${std.text.join(parts(t, type_).map { f => "${camel(f.name)}: ${js_none(t, f.type_)}" }, ", ")} }"
+}
+
+// Swift
+
+priv fn swift_type(t: str) -> str {
+    if is_list(t) { return "[${swift_type(inner(t))}]" }
+    if is_optional(t) { return "${swift_type(inner(t))}?" }
+    match t {
+        "int" => "Int", "num" => "Double", "flag" => "Bool", "text" => "String", "bytes" => "Data", "error" => "Failure"
+        _ => host_name(t)
+    }
+}
+
+priv fn swift_take(t: str) -> str {
+    if is_list(t) { return "r.list { ${swift_take(inner(t))} }" }
+    if is_optional(t) { return "(r.flag() ? ${swift_take(inner(t))} : nil)" }
+    match t {
+        "int" => "r.int()", "num" => "r.num()", "flag" => "r.flag()", "text" => "r.text()", "bytes" => "r.data()", "error" => "Failure(r)"
+        _ => "${host_name(t)}(r)"
+    }
+}
+
+/// The statement that writes `v` with the writer `w`. `depth` keeps the names of nested closures apart.
+priv fn swift_put(t: str, v: str, w: str, depth: u64) -> str {
+    if is_list(t) { return "$w.list($v) { w$depth, x$depth in ${swift_put(inner(t), "x$depth", "w$depth", depth + 1)} }" }
+    if is_optional(t) { return "$w.flag($v != nil); if let x$depth = $v { ${swift_put(inner(t), "x$depth", w, depth + 1)} }" }
+    match t {
+        "int" => "$w.int($v)", "num" => "$w.num($v)", "flag" => "$w.flag($v)", "text" => "$w.text($v)", "bytes" => "$w.data($v)", "error" => "$v.write(into: &$w)"
+        _ => "$v.write(into: &$w)"
+    }
+}
+
+/// `name: Type, …`
+priv fn swift_params(c: Variant) -> str {
+    let all: Vec<str> = []
+    for i in 0..c.fields.len() {
+        let f = c.fields[i].clone()
+        let type_ = swift_type(f.type_)
+        all.push(if c.positional { "_ ${label(c, i)}: $type_" } else { "${swift_word(f.name)}: $type_" })
+    }
+    std.text.join(all, ", ")
+}
+
+/// `case name(Type, label: Type)`
+priv fn swift_case(c: Variant) -> str {
+    if c.fields.len() == 0 { return swift_word(c.wire) }
+    let all: Vec<str> = []
+    for f in c.fields { all.push(if c.positional { swift_type(f.type_) } else { "${swift_word(f.name)}: ${swift_type(f.type_)}" }) }
+    "${swift_word(c.wire)}(${std.text.join(all, ", ")})"
+}
+
+/// `case let .name(a, b): …` with the fields bound to v0, v1.
+priv fn swift_pattern(c: Variant) -> str {
+    if c.fields.len() == 0 { return ".${swift_word(c.wire)}" }
+    let all: Vec<str> = []
+    for i in 0..c.fields.len() { all.push("let v$i") }
+    ".${swift_word(c.wire)}(${std.text.join(all, ", ")})"
+}
+
+priv fn swift_writes(c: Variant) -> str {
+    let all: Vec<str> = []
+    for i in 0..c.fields.len() { all.push(swift_put(c.fields[i].type_, "v$i", "w", 0)) }
+    std.text.join(all, "; ")
+}
+
+/// A case built from the reader `r`.
+priv fn swift_made(c: Variant) -> str {
+    if c.fields.len() == 0 { return ".${swift_word(c.wire)}" }
+    let all: Vec<str> = []
+    for i in 0..c.fields.len() {
+        let take = swift_take(c.fields[i].type_)
+        all.push(if c.positional { take } else { "${swift_word(c.fields[i].name)}: $take" })
+    }
+    ".${swift_word(c.wire)}(${std.text.join(all, ", ")})"
+}
+
+priv fn swift_travels(t: Travels) -> str {
+    let name = host_name(t.path)
+    let out = "\n${doc_lines(t.doc, "")}"
+    if t.cases.len() == 0 {
+        out.push("struct $name {\n")
+        for f in t.fields { out.push("${doc_lines(f.doc, "    ")}    var ${swift_word(f.name)}: ${swift_type(f.type_)}\n") }
+        out.push("\n    func write(into w: inout PacketWriter) {\n")
+        for f in t.fields { out.push("        ${swift_put(f.type_, "self.${swift_word(f.name)}", "w", 0)}\n") }
+        out.push("    }\n}\nextension $name {\n    init(_ r: PacketReader) {\n")
+        // In names of their own: a field may be called `r`.
+        for i in 0..t.fields.len() { out.push("        let field$i: ${swift_type(t.fields[i].type_)} = ${swift_take(t.fields[i].type_)}\n") }
+        out.push("        self.init(${std.text.join(["${swift_word(t.fields[i].name)}: field$i" for i in 0..t.fields.len()], ", ")})\n    }\n}\n")
+        return out
+    }
+    if plain_enum(t) {
+        out.push("enum $name: Int, CaseIterable {\n")
+        for c in t.cases { out.push("${doc_lines(c.doc, "    ")}    case ${swift_word(c.wire)}\n") }
+        out.push("\n    init(_ r: PacketReader) { self = $name(rawValue: r.int()) ?? .${swift_word(t.cases[t.cases.len() - 1].wire)} }\n")
+        out.push("    func write(into w: inout PacketWriter) { w.int(rawValue) }\n}\n")
+        return out
+    }
+    out.push("indirect enum $name {\n")
+    for c in t.cases { out.push("${doc_lines(c.doc, "    ")}    case ${swift_case(c)}\n") }
+    out.push("\n    init(_ r: PacketReader) {\n        switch r.int() {\n")
+    for i in 0..t.cases.len() {
+        let when = if i + 1 == t.cases.len() { "default" } else { "case $i" }
+        out.push("        $when: self = ${swift_made(t.cases[i])}\n")
+    }
+    out.push("        }\n    }\n    func write(into w: inout PacketWriter) {\n        switch self {\n")
+    for i in 0..t.cases.len() {
+        let writes = swift_writes(t.cases[i])
+        out.push("        case ${swift_pattern(t.cases[i])}: w.int($i)${if writes == "" { "" } else { "; $writes" }}\n")
+    }
+    out.push("        }\n    }\n}\n")
+    out
+}
+
+priv fn swift_events(d: Declared, l: Listing) -> str {
+    let name = host_name(l.path)
+    let out = "\n${doc_lines(l.doc, "")}enum $name: PluginEvent {\n"
+    for c in l.cases { out.push("${doc_lines(c.doc, "    ")}    case ${swift_case(c)}\n") }
+    out.push("\n    static let plugin = ${quoted(d.name)}\n    var name: String {\n        switch self {\n")
+    for c in l.cases { out.push("        case .${swift_word(c.wire)}: ${quoted(c.wire)}\n") }
+    out.push("        }\n    }\n")
+    let failed = l.cases.any({ c => is_failed(c) })
+    out.push("    var failure: Failure? {\n")
+    if failed { out.push("        if case let .failed(why) = self { return why }\n") }
+    out.push("        return nil\n    }\n")
+    let newest = l.cases.filter { c => c.newest }
+    if newest.len() > 0 {
+        let cases = std.text.join(newest.map { c => ".${swift_word(c.wire)}" }, ", ")
+        out.push("    var newest: Bool {\n        switch self {\n        case $cases: true\n        default: false\n        }\n    }\n")
+    }
+    out.push("    func write(into w: inout PacketWriter) {\n        switch self {\n")
+    for c in l.cases {
+        let writes = if is_failed(c) { "" } else { swift_writes(c) }
+        let pattern = if is_failed(c) { ".failed" } else { swift_pattern(c) }
+        out.push("        case $pattern: ${if writes == "" { "break" } else { writes }}\n")
+    }
+    out.push("        }\n    }\n}\n")
+    out
+}
+
+/// The declaration of one function, as the protocol has it. The same line is what a missing one is told with.
+priv fn swift_function(d: Declared, c: Variant) -> str {
+    let params: Vec<str> = []
+    if c.fields.len() > 0 { params.push(swift_params(c)) }
+    if c.stays { params.push("answers: Answers<${events_name(d)}>") }
+    let answer = answer_of(d, c)
+    "func ${swift_word(c.wire)}(${std.text.join(params, ", ")}) async throws${if answer == "" { "" } else { " -> $answer" }}"
+}
+
+priv fn swift_calls(d: Declared, l: Listing) -> str {
+    let kind = "${pascal(d.name)}Calls"
+    let out = "\n${doc_lines(l.doc, "")}/// What `${pascal(d.name)}Plugin` answers.\n@MainActor protocol $kind {\n"
+    for c in l.cases { out.push("${doc_lines(c.doc, "    ")}    ${swift_function(d, c)}\n") }
+    out.push("}\n\n@MainActor private func bind${pascal(d.name)}(_ p: some Plugin & $kind) {\n")
+    for c in l.cases {
+        out.push("    p.on(${quoted(c.wire)}) { ${if c.fields.len() > 0 || c.stays || answer_of(d, c) != "" { "[unowned p] call in" } else { "[unowned p] call in" }}\n")
+        if c.fields.len() > 0 { out.push("        let r = call.args\n") }
+        let args: Vec<str> = []
+        for i in 0..c.fields.len() {
+            // Read in order, before anything else runs.
+            out.push("        let a$i: ${swift_type(c.fields[i].type_)} = ${swift_take(c.fields[i].type_)}\n")
+            args.push(if c.positional { "a$i" } else { "${swift_word(c.fields[i].name)}: a$i" })
+        }
+        if c.stays { args.push("answers: Answers(call)") }
+        let what = "try await p.${swift_word(c.wire)}(${std.text.join(args, ", ")})"
+        let answer = answer_of(d, c)
+        out.push("        call.run { ${if answer == "" { what } else { "call.reply($what)" }} }\n    }\n")
+    }
+    out.push("}\n")
+    out
+}
+
+priv fn swift_views(d: Declared, l: Listing) -> str {
+    let kind = "${pascal(d.name)}Views"
+    let out = ""
+    for c in l.cases {
+        let view = "${pascal(d.name)}${c.name}View"
+        out.push("\n${doc_lines(c.doc, "")}/// What `$view` shows.\n@MainActor protocol $view: NativeView {\n")
+        out.push("    /// Once after it is made, and again whenever something changed.\n    func update(${swift_params(c)})\n}\n")
+    }
+    out.push("\n/// The views `${pascal(d.name)}Plugin` makes.\n@MainActor protocol $kind {\n")
+    for c in l.cases { out.push("    func ${swift_word(c.wire)}() -> any ${pascal(d.name)}${c.name}View\n") }
+    out.push("}\n\n@MainActor private func bind${pascal(d.name)}Views(_ p: some Plugin & $kind) {\n")
+    for c in l.cases {
+        out.push("    p.views(${quoted(c.wire)}) { [unowned p] in\n        let view = p.${swift_word(c.wire)}()\n        return (view, { r in\n")
+        let args: Vec<str> = []
+        for i in 0..c.fields.len() {
+            out.push("            let a$i: ${swift_type(c.fields[i].type_)} = ${swift_take(c.fields[i].type_)}\n")
+            args.push(if c.positional { "a$i" } else { "${swift_word(c.fields[i].name)}: a$i" })
+        }
+        out.push("            view.update(${std.text.join(args, ", ")})\n        })\n    }\n")
+    }
+    out.push("}\n")
+    out
+}
+
+/// Every type, event and call of the app's plugins, and what connects each plugin's class to its calls. `plugins` are the
+/// names of those that have Swift: one without it has no class to connect.
+pub fn made_swift(t: Typed, plugins: Vec<str>) -> str {
+    let out = "// Written by vein from what the plugins declare. Not yours to edit.\nimport Foundation\n"
+    for x in t.types { out.push(swift_travels(x)) }
+    let bind = ""
+    for d in t.plugins {
+        for l in d.events { out.push(swift_events(d, l)) }
+        for l in d.calls { out.push(swift_calls(d, l)) }
+        for l in d.views { out.push(swift_views(d, l)) }
+        if !has(plugins, d.name) || d.calls.len() == 0 && d.views.len() == 0 { continue }
+        bind.push("    if let p = plugin as? ${pascal(d.name)}Plugin {")
+        if d.calls.len() > 0 { bind.push(" bind${pascal(d.name)}(p)") }
+        if d.views.len() > 0 { bind.push("${if d.calls.len() > 0 { ";" } else { "" }} bind${pascal(d.name)}Views(p)") }
+        bind.push(" }\n")
+    }
+    out.push("\n/// Connects a plugin that was just made to the calls it declares.\n@MainActor func bloodBind(_ plugin: Plugin) {\n$bind}\n")
+    let absent = ""
+    for d in t.plugins {
+        let .Some((events, c)) = none_here(t, d, plugins) else { continue }
+        let all: Vec<str> = []
+        for f in c.fields { all.push(if c.positional { swift_none(t, f.type_) } else { "${swift_word(f.name)}: ${swift_none(t, f.type_)}" }) }
+        absent.push("    case ${quoted(d.name)}: return $events.${swift_word(c.wire)}(${std.text.join(all, ", ")})\n")
+    }
+    out.push("\n/// What `here` answers for a plugin with no Swift: this device has none.\n")
+    out.push("func bloodAbsent(_ name: String) -> (any PluginEvent)? {\n    switch name {\n$absent    default: return nil\n    }\n}\n")
+    out
+}
+
+// Kotlin
+
+priv fn kotlin_type(t: str) -> str {
+    if is_list(t) { return "kotlin.collections.List<${kotlin_type(inner(t))}>" }
+    if is_optional(t) { return "${kotlin_type(inner(t))}?" }
+    match t {
+        "int" => "Long", "num" => "Double", "flag" => "Boolean", "text" => "String", "bytes" => "ByteArray", "error" => "Failure"
+        _ => host_name(t)
+    }
+}
+
+priv fn kotlin_take(t: str) -> str {
+    if is_list(t) { return "r.list { ${kotlin_take(inner(t))} }" }
+    if is_optional(t) { return "(if (r.flag()) ${kotlin_take(inner(t))} else null)" }
+    match t {
+        "int" => "r.long()", "num" => "r.num()", "flag" => "r.flag()", "text" => "r.text()", "bytes" => "r.data()", "error" => "Failure(r)"
+        _ => "read${host_name(t)}(r)"
+    }
+}
+
+priv fn kotlin_put(t: str, v: str, w: str, depth: u64) -> str {
+    if is_list(t) { return "$w.list($v) { x$depth -> ${kotlin_put(inner(t), "x$depth", "this", depth + 1)} }" }
+    if is_optional(t) { return "$w.flag($v != null); $v?.let { x$depth -> ${kotlin_put(inner(t), "x$depth", w, depth + 1)} }" }
+    match t {
+        "int" => "$w.long($v)", "num" => "$w.num($v)", "flag" => "$w.flag($v)", "text" => "$w.text($v)", "bytes" => "$w.data($v)", "error" => "$v.write($w)"
+        _ => "$v.write($w)"
+    }
+}
+
+priv fn kotlin_params(c: Variant) -> str {
+    let all: Vec<str> = []
+    for i in 0..c.fields.len() { all.push("${if c.positional { label(c, i) } else { kotlin_word(c.fields[i].name) }}: ${kotlin_type(c.fields[i].type_)}") }
+    std.text.join(all, ", ")
+}
+
+priv fn kotlin_writes(c: Variant, w: str) -> str {
+    let all: Vec<str> = []
+    for i in 0..c.fields.len() { all.push(kotlin_put(c.fields[i].type_, "this.${if c.positional { label(c, i) } else { kotlin_word(c.fields[i].name) }}", w, 0)) }
+    std.text.join(all, "; ")
+}
+
+priv fn kotlin_made(name: str, c: Variant) -> str {
+    if c.fields.len() == 0 { return "$name.${c.name}" }
+    let all: Vec<str> = []
+    for f in c.fields { all.push(kotlin_take(f.type_)) }
+    "$name.${c.name}(${std.text.join(all, ", ")})"
+}
+
+/// The cases of a sealed class, each with its values. Release builds keep all of package blood, so nothing is made
+/// here that is not used: no `data class`, no getters.
+priv fn kotlin_cases(name: str, cases: Vec<Variant>) -> str {
+    let out = ""
+    for c in cases {
+        out.push(doc_lines(c.doc, "    "))
+        if c.fields.len() == 0 { out.push("    object ${c.name} : $name()\n") }
+        else {
+            let params = std.text.join(kotlin_params(c).split(", ").map { p => "@JvmField val $p" }, ", ")
+            out.push("    class ${c.name}($params) : $name()\n")
+        }
+    }
+    out
+}
+
+/// `read` for what calls bring and `write` for what events carry.
+priv fn kotlin_travels(t: Travels, taken: bool, given: bool) -> str {
+    let name = host_name(t.path)
+    let out = "\n${doc_lines(t.doc, "")}"
+    if t.cases.len() == 0 {
+        let params = std.text.join(t.fields.map { f => "@JvmField val ${kotlin_word(f.name)}: ${kotlin_type(f.type_)}" }, ", ")
+        out.push("class $name($params)")
+        if given {
+            out.push(" {\n    fun write(w: Writes) {\n")
+            for f in t.fields { out.push("        ${kotlin_put(f.type_, "this.${kotlin_word(f.name)}", "w", 0)}\n") }
+            out.push("    }\n}")
+        }
+        out.push("\n")
+        if taken { out.push("fun read$name(r: Reads) = $name(${std.text.join(t.fields.map { f => kotlin_take(f.type_) }, ", ")})\n") }
+        return out
+    }
+    if plain_enum(t) {
+        out.push("enum class $name {\n    ${std.text.join(t.cases.map { c => c.name.clone() }, ", ")};\n")
+        if given { out.push("    fun write(w: Writes) { w.long(ordinal.toLong()) }\n") }
+        out.push("}\n")
+        if taken { out.push("fun read$name(r: Reads) = $name.entries.getOrElse(r.int()) { $name.${t.cases[t.cases.len() - 1].name} }\n") }
+        return out
+    }
+    out.push("sealed class $name {\n${kotlin_cases(name, t.cases)}")
+    if given {
+        out.push("\n    fun write(w: Writes) {\n        when (this) {\n")
+        for i in 0..t.cases.len() {
+            let c = t.cases[i].clone()
+            let writes = kotlin_writes(c, "w")
+            out.push("            is ${c.name} -> { w.long(${i}L)${if writes == "" { "" } else { "; $writes" }} }\n")
+        }
+        out.push("        }\n    }\n")
+    }
+    out.push("}\n")
+    if !taken { return out }
+    out.push("fun read$name(r: Reads): $name = when (r.int()) {\n")
+    for i in 0..t.cases.len() {
+        let when = if i + 1 == t.cases.len() { "else" } else { "$i" }
+        out.push("    $when -> ${kotlin_made(name, t.cases[i])}\n")
+    }
+    out.push("}\n")
+    out
+}
+
+priv fn kotlin_events(d: Declared, l: Listing) -> str {
+    let name = host_name(l.path)
+    let out = "\n${doc_lines(l.doc, "")}sealed class $name : PluginEvent {\n${kotlin_cases(name, l.cases)}\n"
+    out.push("    override val eventPlugin: String get() = ${quoted(d.name)}\n")
+    out.push("    override val eventName: String get() = when (this) {\n")
+    for c in l.cases { out.push("        is ${c.name} -> ${quoted(c.wire)}\n") }
+    out.push("    }\n")
+    let failed = l.cases.any({ c => is_failed(c) })
+    out.push("    override val eventFailure: Failure? get() = ${if failed { "(this as? Failed)?.value" } else { "null" }}\n")
+    let newest = l.cases.filter { c => c.newest }
+    if newest.len() > 0 { out.push("    override val eventNewest: Boolean get() = ${std.text.join(newest.map { c => "this is ${c.name}" }, " || ")}\n") }
+    out.push("    override fun write(w: Writes) {\n        when (this) {\n")
+    for c in l.cases { out.push("            is ${c.name} -> { ${if is_failed(c) { "" } else { kotlin_writes(c, "w") }} }\n") }
+    out.push("        }\n    }\n}\n")
+    out
+}
+
+priv fn kotlin_function(d: Declared, c: Variant) -> str {
+    let params: Vec<str> = []
+    if c.fields.len() > 0 { params.push(kotlin_params(c)) }
+    if c.stays { params.push("answers: Answers<${events_name(d)}>") }
+    let answer = answer_of(d, c)
+    "suspend fun ${kotlin_word(c.wire)}(${std.text.join(params, ", ")})${if answer == "" { "" } else { ": $answer" }}"
+}
+
+/// One function answers all of a plugin's calls: a function for each would be a class of its own in the app.
+priv fn kotlin_calls(d: Declared, l: Listing) -> str {
+    let kind = "${pascal(d.name)}Calls"
+    let out = "\n${doc_lines(l.doc, "")}/** What `${pascal(d.name)}Plugin` answers. */\ninterface $kind {\n"
+    for c in l.cases { out.push("${doc_lines(c.doc, "    ")}    ${kotlin_function(d, c)}\n") }
+    out.push("}\n\nprivate fun <P> bind${pascal(d.name)}(p: P) where P : Plugin, P : $kind {\n")
+    out.push("    p.calls { call ->\n        val r = call.args\n        when (call.function) {\n")
+    for c in l.cases {
+        let args: Vec<str> = []
+        for f in c.fields { args.push(kotlin_take(f.type_)) }
+        if c.stays { args.push("Answers(call)") }
+        let what = "p.${kotlin_word(c.wire)}(${std.text.join(args, ", ")})"
+        out.push("            ${quoted(c.wire)} -> ${if answer_of(d, c) == "" { what } else { "call.reply($what)" }}\n")
+    }
+    out.push("            else -> throw Failure(\"missing\", \"${d.name}.$${call.function} does not exist on Android.\")\n")
+    out.push("        }\n    }\n}\n")
+    out
+}
+
+priv fn kotlin_views(d: Declared, l: Listing) -> str {
+    let kind = "${pascal(d.name)}Views"
+    let out = ""
+    for c in l.cases {
+        let view = "${pascal(d.name)}${c.name}View"
+        out.push("\n${doc_lines(c.doc, "")}/** What `$view` shows. */\nabstract class $view(plugin: Plugin) : NativeView(plugin) {\n")
+        out.push("    /** Once after it is made, and again whenever something changed. */\n    abstract fun update(${kotlin_params(c)})\n}\n")
+    }
+    out.push("\n/** The views `${pascal(d.name)}Plugin` makes. */\ninterface $kind {\n")
+    for c in l.cases { out.push("    fun ${kotlin_word(c.wire)}(): ${pascal(d.name)}${c.name}View\n") }
+    out.push("}\n\nprivate fun <P> bind${pascal(d.name)}Views(p: P) where P : Plugin, P : $kind {\n")
+    for c in l.cases {
+        out.push("    p.views(${quoted(c.wire)}) {\n        val view = p.${kotlin_word(c.wire)}()\n        view to { r: Reads ->\n")
+        let args: Vec<str> = []
+        for i in 0..c.fields.len() {
+            out.push("            val a$i: ${kotlin_type(c.fields[i].type_)} = ${kotlin_take(c.fields[i].type_)}\n")
+            args.push("a$i")
+        }
+        out.push("            view.update(${std.text.join(args, ", ")})\n        }\n    }\n")
+    }
+    out.push("}\n")
+    out
+}
+
+/// `plugins` are the name and the class of every plugin of the app that has Kotlin, whether or not it declares
+/// anything: the app is told them, so no class is looked up by name. `provides` are what they give one another.
+pub fn made_kotlin(t: Typed, plugins: Vec<(str, str)>, early: Vec<(str, bool)>, provides: Vec<(str, str)>) -> str {
+    let out = "// Written by vein from what the plugins declare. Not yours to edit.\npackage blood\n"
+    let taken = t.taken()
+    let given = t.given()
+    let with: Vec<str> = plugins.map { x => x.0.clone() }
+    for x in t.types { out.push(kotlin_travels(x, has(taken, x.path), has(given, x.path))) }
+    let bind = ""
+    for d in t.plugins {
+        for l in d.events { out.push(kotlin_events(d, l)) }
+        for l in d.calls { out.push(kotlin_calls(d, l)) }
+        for l in d.views { out.push(kotlin_views(d, l)) }
+        if !has(with, d.name) || d.calls.len() == 0 && d.views.len() == 0 { continue }
+        bind.push("        is ${pascal(d.name)}Plugin -> {")
+        if d.calls.len() > 0 { bind.push(" bind${pascal(d.name)}(p)") }
+        if d.views.len() > 0 { bind.push("${if d.calls.len() > 0 { ";" } else { "" }} bind${pascal(d.name)}Views(p)") }
+        bind.push(" }\n")
+    }
+    let made = ""
+    for x in plugins { made.push("        ${quoted(x.0)} -> ${x.1}()\n") }
+    out.push("\n/** The app's plugins: how each is made and connected to the calls it declares. */\nobject Made : PluginList {\n")
+    out.push("    override val early = listOf<String>(${std.text.join(early.map { n => quoted(n.0) }, ", ")})\n")
+    // The share screen runs without the app, in a process of its own: what is not made for that stays out of it.
+    let shared = early.filter { n => n.1 }
+    if shared.len() > 0 { out.push("    override val earlyInShare = listOf<String>(${std.text.join(shared.map { n => quoted(n.0) }, ", ")})\n") }
+    out.push("    override fun make(name: String): Plugin? = when (name) {\n$made        else -> null\n    }\n")
+    out.push("    override fun bind(p: Plugin) {\n        when (p) {\n$bind        }\n    }\n")
+    let absent = ""
+    for d in t.plugins {
+        let .Some((events, c)) = none_here(t, d, with) else { continue }
+        absent.push("        ${quoted(d.name)} -> $events.${c.name}(${std.text.join(c.fields.map { f => kotlin_none(t, f.type_) }, ", ")})\n")
+    }
+    if absent != "" { out.push("    override fun absent(name: String): PluginEvent? = when (name) {\n$absent        else -> null\n    }\n") }
+    if provides.len() > 0 {
+        let given_to = ""
+        for x in provides { given_to.push("        ${quoted(x.0)} -> ${x.1}()\n") }
+        out.push("    override fun provided(what: String): Any? = when (what) {\n$given_to        else -> null\n    }\n")
+    }
+    out.push("}\n")
+    out
+}
+
+// JavaScript
+
+priv fn js_take(t: str) -> str {
+    if is_list(t) { return "r.list(() => ${js_take(inner(t))})" }
+    if is_optional(t) { return "(r.flag() ? ${js_take(inner(t))} : null)" }
+    match t {
+        "int" => "r.whole()", "num" => "r.num()", "flag" => "r.flag()", "text" => "r.text()", "bytes" => "r.data()", "error" => "new Failure(r.text(), r.text(), r.text())"
+        _ => "read${host_name(t)}(r)"
+    }
+}
+
+priv fn js_put(t: str, v: str, depth: u64) -> str {
+    if is_list(t) { return "w.list($v, (_, x$depth) => { ${js_put(inner(t), "x$depth", depth + 1)} })" }
+    if is_optional(t) { return "w.flag($v != null); if ($v != null) { ${js_put(inner(t), v, depth + 1)} }" }
+    match t {
+        "int" => "w.int($v)", "num" => "w.num($v)", "flag" => "w.flag($v)", "text" => "w.text($v)", "bytes" => "w.data($v)", "error" => "w.text($v.code).text($v.message).text($v.theirCode)"
+        _ => "write${host_name(t)}(w, $v)"
+    }
+}
+
+priv fn js_key(c: Variant, i: u64) -> str { if c.positional { label(c, i) } else { camel(c.fields[i].name) } }
+
+/// `{ a: r.int(), b: r.text() }`
+priv fn js_object(c: Variant) -> str {
+    let all: Vec<str> = []
+    for i in 0..c.fields.len() { all.push("${js_key(c, i)}: ${js_take(c.fields[i].type_)}") }
+    if all.len() == 0 { return "{}" }
+    "{ ${std.text.join(all, ", ")} }"
+}
+
+/// Writes the value of a case. `v` is it: the value itself for one unnamed field, an object for more.
+priv fn js_value_writes(c: Variant, v: str) -> str {
+    let all: Vec<str> = []
+    for i in 0..c.fields.len() {
+        let at = if c.positional && c.fields.len() == 1 { v.clone() } else { "$v.${js_key(c, i)}" }
+        all.push(js_put(c.fields[i].type_, at, 0))
+    }
+    std.text.join(all, "; ")
+}
+
+/// A value of an enum is its case's name, as JavaScript spells names, or an object with that one key.
+priv fn js_travels(t: Travels) -> str {
+    let name = host_name(t.path)
+    if t.cases.len() == 0 {
+        let take = std.text.join(t.fields.map { f => "${camel(f.name)}: ${js_take(f.type_)}" }, ", ")
+        let put = std.text.join(t.fields.map { f => js_put(f.type_, "v.${camel(f.name)}", 0) }, "; ")
+        return "const read$name = (r) => ({ $take })\nconst write$name = (w, v) => { $put }\n"
+    }
+    if plain_enum(t) {
+        let names = std.text.join(t.cases.map { c => "'${camel(c.wire)}'" }, ", ")
+        return "const $name = [$names]\nconst read$name = (r) => $name[r.int()] ?? $name[$name.length - 1]\nconst write$name = (w, v) => { w.int(Math.max(0, $name.indexOf(v))) }\n"
+    }
+    let out = "const read$name = (r) => {\n    switch (r.int()) {\n"
+    for i in 0..t.cases.len() {
+        let c = t.cases[i].clone()
+        let value = if c.fields.len() == 0 { "'${camel(c.wire)}'" }
+            else if c.positional && c.fields.len() == 1 { "({ ${camel(c.wire)}: ${js_take(c.fields[0].type_)} })" }
+            else { "({ ${camel(c.wire)}: ${js_object(c)} })" }
+        out.push("        ${if i + 1 == t.cases.len() { "default" } else { "case $i" }}: return $value\n")
+    }
+    out.push("    }\n}\nconst write$name = (w, v) => {\n    const which = typeof v === 'string' ? v : Object.keys(v)[0]\n    switch (which) {\n")
+    for i in 0..t.cases.len() {
+        let c = t.cases[i].clone()
+        let writes = js_value_writes(c, "v.${camel(c.wire)}")
+        out.push("        case '${camel(c.wire)}': w.int($i)${if writes == "" { "" } else { "; $writes" }}; break\n")
+    }
+    out.push("    }\n}\n")
+    out
+}
+
+/// What the runtime needs of each plugin: how to read the arguments of a call and write an event. `with` are those that
+/// have JavaScript.
+pub fn made_js(t: Typed, with: Vec<str>) -> str {
+    let out = "// Written by vein from what the plugins declare. Not yours to edit.\nimport { Failure } from 'blood'\n\n"
+    for x in t.types { out.push(js_travels(x)) }
+    out.push("\nexport const declared = {\n")
+    for d in t.plugins {
+        out.push("    ${d.name}: {\n        calls: {\n")
+        for l in d.calls {
+            for c in l.cases {
+                out.push("            ${c.wire}: { name: '${camel(c.wire)}', silent: ${c.silent}, stays: ${c.stays}, args: (r) => (${js_object(c)}) },\n")
+            }
+        }
+        out.push("        },\n        views: {\n")
+        for l in d.views { for c in l.cases { out.push("            ${c.wire}: { name: '${camel(c.wire)}', args: (r) => (${js_object(c)}) },\n") } }
+        out.push("        },\n        events: {\n")
+        for l in d.events {
+            for c in l.cases {
+                if is_failed(c) { continue }
+                let writes = js_value_writes(c, "v")
+                let mark = if c.newest { "newest: true, " } else { "" }
+                out.push("            ${camel(c.wire)}: { name: '${c.wire}', ${mark}write: (w${if writes == "" { "" } else { ", v" }}) => { $writes } },\n")
+            }
+        }
+        out.push("        },\n    },\n")
+    }
+    out.push("}\n")
+    let absent: Vec<str> = []
+    for d in t.plugins {
+        let .Some((_, c)) = none_here(t, d, with) else { continue }
+        let all = c.fields.map { f => js_none(t, f.type_) }
+        let value = if c.positional && all.len() == 1 { all[0].clone() } else {
+            let keyed: Vec<str> = []
+            for i in 0..all.len() { keyed.push("${js_key(c, i)}: ${all[i]}") }
+            "{ ${std.text.join(keyed, ", ")} }"
+        }
+        absent.push("    ${d.name}: { here: () => ({ ${camel(c.wire)}: $value }) },\n")
+    }
+    out.push("\n/** Stands in for a plugin with no JavaScript, to answer `here`: this device has none. */\n")
+    out.push("export const absent = {\n${std.text.join(absent, "")}}\n")
+    out
+}
+
+// Missing functions
+
+/// Each call an author's code has no function for, with the line to paste. `code` is the text of the plugin's files for
+/// one platform, "swift", "kotlin" or "js".
+pub fn missing_functions(d: Declared, kind: str, code: str) -> Vec<str> {
+    let wrong: Vec<str> = []
+    let plain = uncommented(code)
+    for l in d.calls {
+        for c in l.cases {
+            let there = match kind {
+                "swift" => defines(plain, "func ${swift_word(c.wire)}")
+                "kotlin" => defines(plain, "fun ${kotlin_word(c.wire)}")
+                _ => defines(plain, camel(c.wire))
+            }
+            if there { continue }
+            let line = match kind {
+                "swift" => "${swift_function(d, c)} {}"
+                "kotlin" => "override ${kotlin_function(d, c)} {}"
+                _ => "async ${camel(c.wire)}(${if c.fields.len() > 0 && c.stays { "args, answers" } else if c.fields.len() > 0 { "args" } else if c.stays { "_, answers" } else { "" }}) {},"
+            }
+            wrong.push("${d.name}.${c.wire} has no function. Add to ${pascal(d.name)}${if kind == "js" { "'s default export" } else { "Plugin" }}:\n    $line")
+        }
+    }
+    wrong
+}
+
+/// Whether `name` stands in `code` followed by what starts a list of parameters.
+priv fn defines(code: str, name: str) -> bool {
+    let at: u64 = 0
+    while at < code.len() {
+        let found = try { code.find_from(name, at)? } catch { NotFound {} => return false }
+        let end = found + name.len()
+        let whole = found == 0 || !is_name(code.byte(found - 1))
+        if whole && end < code.len() && (code.byte(end) == '(' || code.byte(end) == '<' || code.byte(end) == ':') { return true }
+        at = end
+    }
+    false
+}
+
+priv fn is_name(c: u8) -> bool { c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }

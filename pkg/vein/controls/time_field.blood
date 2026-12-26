@@ -1,0 +1,110 @@
+/// A time of day: the wheel where a finger picks it, a field to type in where there is a mouse and a keyboard.
+namespace vein
+
+/// What is being typed into a `time_field`. Keep one in your state, `starts: vein.TimeField = vein.TimeField {}`, and
+/// pass what it sends to `follow`.
+pub struct TimeField {
+    typed: Option<str> = .None
+}
+
+pub enum TimeTap {
+    Type(str)
+    /// The wheel or an arrow key chose this many minutes after midnight.
+    Set(i64)
+    /// The field was left, or Return was pressed.
+    Done
+}
+
+/// The new time in minutes after midnight, or `.None` where it did not change.
+pub fn TimeField.follow(mut s: TimeField, tap: TimeTap) -> Option<i64> {
+    match tap {
+        .Type(words) => { let time = parse_time(words); s.typed = .Some(words.clone()); return time }
+        .Set(minutes) => { s.typed = .None; return .Some(minutes) }
+        .Done => s.typed = .None
+    }
+    .None
+}
+
+/// `minutes` after midnight, chosen as the device does it. A finger turns the wheels of `time_picker`. With a mouse it
+/// is a field that says `label`: type "14:30", "1430" or "2:30 pm"; the up and down arrows go a minute, an hour with
+/// Shift. It is written the way the owner of the device writes times.
+///
+/// ```blood
+/// vein.time_field(mut v, e, "starts", "Starts", s.minutes, s.starts, { move t => .Starts(t) })
+/// // In on():  .Starts(t) => if s.starts.follow(t) is .Some(m) { s.minutes = m }
+/// ```
+pub fn time_field<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, label: str, minutes: i64, state: TimeField, send: |move TimeTap| -> Msg) {
+    let whole_day = e.locale.hour24
+    if !e.look.mouse {
+        v.col(key, ui.Box { gap: e.space(.Tight) }) { mut v =>
+            v.text_box("label", label, .Fill, .Hug, v.style(ui.Style { font: e.type_at(e.pt(e.theme.text.footnote), ui.FACE_MEDIUM, .Left), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() }))
+            time_picker(mut v, e, "wheel", minutes, whole_day) { m => send(.Set(m)) }
+        }
+        return
+    }
+    let shown = if state.typed is .Some(t) { t.clone() } else { e.clock(minutes.to_f64() * 60.0 - e.zone) }
+    let wrap: i64 = 1440
+    let up = send(.Set((minutes + 1) % wrap))
+    let down = send(.Set((minutes + wrap - 1) % wrap))
+    let later = send(.Set((minutes + 60) % wrap))
+    let sooner = send(.Set((minutes + wrap - 60) % wrap))
+    let done = send(.Done)
+    let typing = state.typed.is_some()
+    let mark = v.declared()
+    v.col(key, ui.Box { w: .Fill }) { mut v =>
+        let left = done.clone()
+        let options = FieldOptions { label: label.clone(), hint: if whole_day { "14:30" } else { "2:30 PM" }, symbol: "clock", note: "" }
+        field_leaving(mut v, e, "time", options, shown, true, { move t => send(.Type(t)) }, { => .Some(left.clone()) })
+    }
+    if v.has_since(mark, e.focused) {
+        v.key(.Up, ui.Mods {}, up)
+        v.key(.Down, ui.Mods {}, down)
+        v.key(.Up, ui.Mods { shift: true }, later)
+        v.key(.Down, ui.Mods { shift: true }, sooner)
+        if typing { v.key(.Enter, ui.Mods {}, done) }
+    }
+}
+
+/// Minutes after midnight that `words` say: "14:30", "14.30", "1430", "930", "9", "2:30pm", "2 p.m.". `.None` while
+/// they say no time.
+pub fn parse_time(words: str) -> Option<i64> {
+    let digits: Vec<u8> = []
+    let (mark, pm, am): (u64, bool, bool) = (0, false, false)
+    let parts: u64 = 0
+    for c in std.bytes.of_str(words) {
+        if c >= 48u8 && c <= 57u8 {
+            // Digits after the am or pm are no time.
+            if pm || am { return .None }
+            digits.push(c - 48u8)
+        } else if (c == 58u8 || c == 46u8 || c == 104u8) && !(am || pm) {
+            if parts > 0u64 || digits.len() == 0 || digits.len() > 2 { return .None }
+            parts = 1u64
+            mark = digits.len()
+        } else if c == 112u8 || c == 80u8 {
+            if am || pm { return .None }
+            pm = true
+        } else if c == 97u8 || c == 65u8 {
+            if am || pm { return .None }
+            am = true
+        } else if c == 109u8 || c == 77u8 {
+            if !(am || pm) { return .None }
+        }
+        // A space, a dot, or a byte of the narrow or unbreaking space that the clock writes before "PM".
+        else if c != 32u8 && c != 46u8 && c != 226u8 && c != 128u8 && c != 175u8 && c != 194u8 && c != 160u8 { return .None }
+    }
+    let n = digits.len()
+    if n == 0 || n > 4 { return .None }
+    // Without a mark the last two of three or four digits are minutes.
+    let hours = if parts == 1u64 { mark } else if n <= 2 { n } else { n - 2 }
+    if parts == 1u64 && n - hours != 2 { return .None }
+    let hour: i64 = 0
+    for i in 0..hours { hour = hour * 10 + digits[i].to_i64() }
+    let minute: i64 = 0
+    for i in hours..n { minute = minute * 10 + digits[i].to_i64() }
+    if minute > 59 { return .None }
+    if am || pm {
+        if hour < 1 || hour > 12 { return .None }
+        hour = hour % 12 + (if pm { 12 } else { 0 })
+    } else if hour > 23 { return .None }
+    .Some(hour * 60 + minute)
+}

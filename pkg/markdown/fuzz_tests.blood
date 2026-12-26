@@ -1,0 +1,91 @@
+/// Random and hostile texts: nothing traps, nothing takes long, and what is read lies inside the text.
+namespace markdown
+
+priv const PIECES: [str; 62] = [
+    "a", "b", "word", " ", " ", "  ", "\t", "\n", "\n", "\n", "\r\n", "*", "**", "_", "__", "~~", "~", "`", "```", "~~~",
+    "[", "]", "(", ")", "![", "](", "][", "[^", "]:", "<", ">", "<a ", "<!--", "-->", "</div>", "<div>", "&", "&amp;", "&#x41;",
+    "\\", "#", "# ", "- ", "+ ", "1. ", "10) ", "> ", "|", "|-|", ":-", "=", "---", "!", "\"", "'", "[x] ", "[!NOTE]",
+    "http://", "www.", "a@b.co", "é€😀", "    ",
+]
+
+fn random_text(mut rng: std.rand.Rng, pieces: u64) -> str {
+    let out = ""
+    for _ in 0..pieces { out.push(PIECES[rng.below(PIECES.len())]) }
+    out
+}
+
+fn inside(spans: Vec<Span>, from: u64, to: u64) -> bool {
+    for s in spans {
+        if s.from > s.to || s.from < from || s.to > to { return false }
+        if !inside(s.kids, s.from, s.to) { return false }
+    }
+    true
+}
+
+fn sound(blocks: Vec<Block>, text: str, from: u64, to: u64) -> bool {
+    for b in blocks {
+        if b.from > b.to || b.to > text.len() || b.from < from { return false }
+        if !text.is_char_boundary(b.from) || !text.is_char_boundary(b.to) { return false }
+        if !inside(b.spans, b.from, b.to) { return false }
+        if !sound(b.kids, text, b.from, b.to) { return false }
+    }
+    true
+}
+
+test "random texts" {
+    let rng = std.rand.seeded(1)
+    for round in 0..6_000u64 {
+        let text = random_text(mut rng, 1 + round % 120)
+        let d = parse(text)
+        let _ = to_html(d)
+        if !sound(d.blocks, text, 0, text.len()) { dbg("$round: $text") }
+        assert sound(d.blocks, text, 0, text.len())
+    }
+}
+
+test "random texts, streamed, read as whole ones" {
+    let rng = std.rand.seeded(2)
+    let wrong: u64 = 0
+    for round in 0..3_000u64 {
+        let text = random_text(mut rng, 1 + round % 60)
+        if !streams_as_whole(text, 1 + rng.below(9)) { wrong += 1; if wrong > 3 { break } }
+    }
+    assert wrong == 0
+}
+
+fn many(piece: str, n: u64) -> str {
+    let out = ""
+    for _ in 0..n { out.push(piece) }
+    out
+}
+
+fn nested(n: u64) -> str { "${many("[", n)}${many("](u)", n)}" }
+fn wide_table(n: u64) -> str { "${many("|a", n)}\n${many("|-", n)}\n${many("|a\n", 2_000)}" }
+
+/// How long one text takes to read, in milliseconds.
+fn read_ms(text: str) -> u64 {
+    let start = std.perf.now_ns()
+    let d = parse(text)
+    let _ = to_html(d)
+    (std.perf.now_ns() - start) / 1_000_000
+}
+
+test "hostile texts stay quick" {
+    let n: u64 = 20_000
+    let texts: Vec<str> = [
+        many("[", n), many("]", n), many("![", n), many("*a ", n), many("a* ", n), many("*a_ ", n), many("**a **", n), many("a**", n),
+        many("~~a ", n), many("`", n), many("` `` ", n), many("<!--", n), many("<?", n), many("<a", n), many("<![CDATA[", n), many("[a](", n),
+        many("[a](<", n), many("[a](b \"", n), nested(n), many("> ", n), many("- ", n), many("1. ", n), many("[^a]:", n),
+        many("&#", n), wide_table(n), "${many("*", n)}a${many("*", n)}",
+        many("- a\n", n), many("a\n", n), many(" \n", n), many("> a\n- b\n", 5_000), many("[a]: /u\n", n), many("www.a.b", n), many("a@", n),
+        many("x@y.z ", 5_000), "${many("(", n)}${many(")", n)}", many("\\", n), many("#", n),
+    ]
+    let worst: u64 = 0
+    for i in 0..texts.len() {
+        let ms = read_ms(texts[i])
+        if ms > 200 { dbg("text $i took $ms ms") }
+        if ms > worst { worst = ms }
+    }
+    dbg("the slowest took $worst ms")
+    assert worst < 2_000
+}

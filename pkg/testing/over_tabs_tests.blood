@@ -1,0 +1,158 @@
+/// Pages and the tab bar: a page pushed over the tabs covers the bar as it comes in, and one pushed inside a tab may
+/// have the bar and the now bar sink out of its way.
+namespace testing.over_tabs_tests
+
+pub enum Msg { Tab(u64), Open, Back, Add }
+
+/// `outside`: the tabs are in the root of the stack. Else the stack is in a tab, and `alone` pages want the whole screen.
+pub struct App {
+    system: vein.System = vein.System {}
+    outside: bool = false
+    alone: bool = false
+    tab: u64 = 0
+    added: u64 = 0
+    path: vein.Path<u64> = vein.Path {}
+}
+
+const NOW: str = "Rest, Bench press"
+
+@inline
+priv fn tabbed(s: App, mut v: ui.View<Msg>, e: vein.Env, body: |mut ui.View<Msg>, move vein.Env| -> ()) {
+    let tabs = [vein.Tab { words: "Today", symbol: "sun.max" }, vein.Tab { words: "Log", symbol: "list.bullet" }]
+    let (over, under) = (e.above_tabs(), e.above_tabs())
+    vein.tab_view(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }) { mut v =>
+        vein.trailing(mut v) { mut v => vein.action_button(mut v, e, "add", "Add", "plus", .Add) }
+        vein.bottom_accessory(mut v, under, "now", true, { mut v => vein.button(mut v, over, "now", NOW, .Open, vein.ButtonSpec { style: .Plain }) }) { mut v, move e => body(mut v, move e) } }
+}
+
+priv fn home(mut v: ui.View<Msg>, e: vein.Env) {
+    vein.screen(mut v, e, "home", vein.Bar { title: "Home" }) { mut v => vein.text(mut v, e, "first", "First page", .Body, .Primary) }
+}
+
+priv fn deep(mut v: ui.View<Msg>, e: vein.Env) {
+    vein.navigation(mut v, e, "deep", vein.Bar { title: "Deeper", back: true }, { _t => .Back }) { mut v =>
+        vein.text(mut v, e, "second", "Second page", .Body, .Primary)
+        vein.text(mut v, e, "foot", "Foot ${e.look.safe.bottom.to_i32()}", .Body, .Primary)
+    }
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        if s.outside {
+            vein.navigation_stack(mut v, e, "stack", s.path, .Back, { mut v => tabbed(s, mut v, e) { mut v, move e => home(mut v, e) } }) { mut v, _level => deep(mut v, e) }
+        } else {
+            tabbed(s, mut v, e) { mut v, move e =>
+                vein.navigation_stack(mut v, e, "stack", s.path, .Back, { mut v => home(mut v, e) }) { mut v, level => deep(mut v, if s.alone || level == 2 { e.over_tabs() } else { e }) }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Tab(i) => s.tab = i
+            .Open => s.path.push(1u64)
+            .Back => s.path.pop()
+            .Add => s.added += 1
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn start(outside: bool, alone: bool) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system, outside, alone }
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+test "a page over the tabs covers the bar and its button while it comes in" {
+    let (p, app) = start(true, false)
+    let bar = [p.rect("Log"), p.rect("Add")]
+    app.path.push(1u64)
+    p.w.invalidate()
+    let way = p.watch(mut app, "Second page", 0.15)
+    // Where the page lies over the bar and its button, which moved a little to the left, a touch is the page's.
+    let edge = way.frames[way.frames.len() - 1].x
+    for at in bar {
+        let x = at.x + at.w - 4.0 - (402.0 - edge) * 0.3
+        assert p.check(x > edge, "at $x it is under the page, which begins at $edge")
+        p.tap_at(mut app, x, at.y + at.h * 0.5)
+    }
+    assert p.equals(app.added, 0u64, "added") && p.equals(app.tab, 0u64, "tab")
+    assert p.settle(mut app)
+    assert !p.sees("Log") && !p.sees(NOW)
+    assert p.tap(mut app, "Back")
+    assert p.settle(mut app)
+    assert p.sees("Log") && p.sees(NOW)
+}
+
+test "a page inside a tab leaves the bar where it is" {
+    let (p, app) = start(false, false)
+    let at = p.rect("Log")
+    app.path.push(1u64)
+    p.w.invalidate()
+    let way = p.watch(mut app, "Log", 0.3)
+    assert p.check(way.distance() < 0.5, "the bar moved ${way.distance()}")
+    assert p.settle(mut app)
+    assert p.check(p.rect("Log") == at, "the bar stays")
+}
+
+test "the bar and the now bar sink out of the way of a page that is over the tabs, and rise again" {
+    let (p, app) = start(false, true)
+    p.exactly()
+    let (at, now) = (p.rect("Log").y, p.rect(NOW).y)
+    let before = p.work()
+    app.path.push(1u64)
+    p.w.invalidate()
+    let down = p.watch(mut app, "Log")
+    assert p.check(down.smooth() && down.frames.len() > 10 && down.frames[down.frames.len() - 1].y > at + 40.0, "the bar sinks: ${down.frames.len()} frames")
+    assert p.settle(mut app)
+    assert !p.sees("Log") && !p.sees(NOW) && !p.sees("Add") && p.sees("Foot 34")
+    app.path.pop()
+    p.w.invalidate()
+    let up = p.watch(mut app, "Log")
+    assert p.check(up.smooth(), "it rises without a jump")
+    assert p.settle(mut app)
+    assert p.check(p.rect("Log").y == at && p.rect(NOW).y == now, "both are back in place")
+    let spent = p.work().since(before)
+    assert p.check(spent.motions == 0 && spent.draws() <= 12, "draw ran ${spent.draws()} times, ${spent.motions} to move, in ${spent.frames} frames")
+}
+
+test "the bar follows the finger that pulls the page away, and sinks again when it lets go too soon" {
+    let (p, app) = start(false, true)
+    p.exactly()
+    let at = p.rect("Log").y
+    app.path.push(1u64)
+    p.w.invalidate()
+    assert p.settle(mut app)
+    p.finger_down(mut app, 2.0, 400.0)
+    p.move_to(mut app, 100.0, 400.0)
+    let some = p.rect("Log").y
+    p.move_to(mut app, 200.0, 400.0)
+    let more = p.rect("Log").y
+    assert p.check(more < some - 5.0 && more > at + 5.0, "it rises with the finger: $some, $more, rests at $at")
+    p.move_to(mut app, 40.0, 400.0)
+    p.wait(mut app, 0.3)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert !p.sees("Log") && p.sees("Second page")
+}
+
+test "between a page with the bar and one without it the bar moves too" {
+    let (p, app) = start(false, false)
+    app.path.push(1u64)
+    p.w.invalidate()
+    assert p.settle(mut app)
+    let at = p.rect("Log").y
+    app.path.push(2u64)
+    p.w.invalidate()
+    let down = p.watch(mut app, "Log")
+    assert p.check(down.smooth(), "sinks smoothly")
+    assert p.settle(mut app)
+    assert !p.sees("Log")
+    app.path.pop()
+    p.w.invalidate()
+    assert p.settle(mut app)
+    assert p.check(p.rect("Log").y == at, "back in place")
+}

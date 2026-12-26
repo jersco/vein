@@ -1,0 +1,250 @@
+/// The bar an app's places are chosen from. It floats over the foot of the screen, and the chosen place opens in it to
+/// show its name.
+namespace vein
+
+@derive(Eq)
+pub struct Tab {
+    pub words: str
+    /// While the tab is chosen its filled drawing shows, as `house.fill` for `house`, with `shape.tab_fill`.
+    pub symbol: str
+    pub badge: str = ""
+}
+
+/// How far the bar floats over the bottom of the screen: closer to an iPhone's home indicator than the page ends, but
+/// clear of a bar of the system's own.
+priv fn Env.tab_foot(e: Env) -> f32 { std.num.max<f32>(e.theme.size.tab_bottom, e.look.safe.bottom - if e.look.system_bar { 0.0 } else { 12.0 }) }
+
+/// How high the whole bar stands: joined, its ground reaches round the places by `tab_air`.
+priv fn Env.tab_high(e: Env) -> f32 { e.theme.size.tab_h + if e.theme.shape.tab_joined { e.theme.size.tab_air * 2.0 } else { 0.0 } }
+
+/// The same `Env` with room left at the bottom for a tab bar. Give it to the screens inside a `tab_view`. Room that
+/// is already larger stays, such as what `bottom_accessory` leaves.
+pub fn Env.above_tabs(e: Env) -> Env {
+    // The keyboard covers the tab bar.
+    if e.look.keyboard { return e }
+    e.with_foot(std.num.max<f32>(e.look.safe.bottom, e.tab_foot() + e.tab_high()))
+}
+
+/// The same `Env` for a page that wants the whole screen, such as a chat, though it is pushed inside a tab: the tab
+/// bar and a `bottom_accessory` sink out of its way as it comes in, with the finger too, and rise again on the way back.
+///
+/// ```blood
+/// vein.navigation_stack(mut v, e, "stack", s.path, .Back, { mut v => s.chats(mut v, e) }) { mut v, _level => s.chat(mut v, e.over_tabs()) }
+/// ```
+///
+/// Where no page should show the bar, put the `tab_view` in the root of the stack instead: pages then cover it.
+pub fn Env.over_tabs(e: Env) -> Env {
+    if e.plain_foot < 0.0 { return Env { alone: true, ..e } }
+    Env { alone: true, look: ui.ios.Look { safe: ui.Insets { bottom: e.plain_foot, ..e.look.safe }, ..e.look }, ..e }
+}
+
+/// Leaves `foot` points at the bottom of the screen for something that floats there.
+fn Env.with_foot(e: Env, foot: f32) -> Env {
+    let safe = e.look.safe
+    Env { plain_foot: if e.plain_foot < 0.0 { safe.bottom } else { e.plain_foot }, look: ui.ios.Look { safe: ui.Insets { bottom: foot, ..safe }, ..e.look }, ..e }
+}
+
+/// Says that the page being declared wants the foot of the screen. What floats there asks `sinks` after it.
+priv fn stand_alone<Msg>(mut v: ui.View<Msg>, e: Env) {
+    // A sheet lies over the bar anyway.
+    if e.alone && v.on_sheet < 0.0 { v.hand_on(ui.Handed { of: ui.Slide { id: ui.Id.none(), x: 0.0, v: 0.0, to: 0.0, held: false }, at: 0.0, low: 1.0, high: 1.0 }) }
+}
+
+/// How what floats at the foot makes room for the pages declared before it: 1 is out of their way, 0 in its place.
+/// `.None` for nothing to do.
+priv fn sinks<Msg>(v: ui.View<Msg>) -> Option<ui.Handed> {
+    let n = v.springs.handed.len()
+    if n == 0 { .None } else { .Some(v.springs.handed[n - 1]) }
+}
+
+/// Binds the innermost open container, which floats at the foot, to that: it goes `far` points down.
+priv fn sink<Msg>(mut v: ui.View<Msg>, by: ui.Handed, far: f32) {
+    if by.low != by.high { v.follow(by.of, [ui.Stop { at: by.at, y: by.low * far }, ui.Stop { at: by.at + 1.0, y: by.high * far }]) }
+}
+
+/// Draws the chosen tab's screen, `body`, under a floating tab bar. Inside it, pass `e.above_tabs()`.
+/// Tap a tab, or slide along the bar and let go on one.
+///
+/// A `leading` said in the body stands before the bar and a `trailing` after it, and the bar takes the room they leave.
+/// An `action_button` goes with it:
+///
+/// ```blood
+/// vein.tab_view(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }) { mut v =>
+///     vein.trailing(mut v) { mut v => vein.action_button(mut v, e, "add", "Add", "plus", .Add) }
+///     s.page(mut v, e.above_tabs())
+/// }
+/// ```
+@inline
+pub fn tab_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, tabs: [Tab], chosen: u64, send: |u64| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    let e = around.tuned(.TabBar)
+    let root = v.style(e.ringed(ui.Style { pad: ui.Insets.zero() }))
+    v.stack(key, ui.Box { h: .Fill, style: root }) { mut v =>
+        v.host_parts([.Leading, .Trailing], true, e.space(.Tight), 0.0)
+        v.stack("screen", ui.Box { h: .Fill }) { mut v => body(mut v) }
+        // What was said for a bar that is not shown is dropped.
+        if e.look.keyboard { v.parts_done(); return }
+        let by = sinks(v) ?? ui.Handed { of: ui.Slide { id: ui.Id.none(), x: 0.0, v: 0.0, to: 0.0, held: false }, at: 0.0, low: 0.0, high: 0.0 }
+        if by.low == 1.0 && by.high == 1.0 { v.parts_done(); return }
+        let foot = e.tab_foot()
+        // What scrolls on under the bar dissolves there, so that the two never run into each other.
+        let page = e.of(e.theme.colors.background)
+        let bar_h = e.tab_high()
+        let far = foot + bar_h + e.edge_fade()
+        let under = EdgeSince { of: v.scroll_past("screen", true, far) }
+        v.col("bottom", ui.Box { h: .Fill }) { mut v =>
+            sink(mut v, by, far)
+            under_edge(mut v, e, "edge", EdgeAt { side: .Bottom, ground: page, solid: foot + bar_h * 0.5, fade: e.edge_fade(), bar: foot + bar_h, since: .Some(under) })
+        }
+        let side = e.theme.size.tab_side
+        let safe = e.look.safe
+        v.col("tabs", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: std.num.max<f32>(side, safe.left), top: 0.0, right: std.num.max<f32>(side, safe.right), bottom: foot } }) { mut v =>
+            sink(mut v, by, far)
+            // In a wide window the bar is no longer than its names ask for, and stands with its buttons in the middle.
+            let most = if v.width() > HAND_W { tabs_width(mut v, e, tabs) } else { 0.0 }
+            // Joined, this row is the bar: its ground holds what stands before and after the places too.
+            let joined = e.theme.shape.tab_joined
+            let air = if joined { e.theme.size.tab_air } else { 0.0 }
+            let base = if joined { bar_ground_of(mut v, e) } else { ui.Style { pad: ui.Insets.zero() } }
+            let st = v.style(base)
+            let longest = if joined && most > 0.0 { most + air * 2.0 + e.theme.size.tab_h * 2.0 } else { 0.0 }
+            v.row("line", ui.Box { h: .Fixed(e.tab_high()), max_w: longest, gap: if joined { air } else { e.theme.size.tab_gap }, align: .Center, justify: .Center, pad: ui.Insets.all(air), style: st }) { mut v =>
+                if joined { v.painted(e.told(e.theme.parts.tab_bar, .TabBar, base, Doing {})) }
+                v.place_part(.Leading)
+                tab_bar(mut v, e, tabs, chosen, most, joined) { i => send(i) }
+                v.place_part(.Trailing)
+            }
+        }
+        v.parts_done()
+    }
+}
+
+priv fn name_font(e: Env) -> ui.Font { e.type_at(e.theme.size.tab_text, ui.FACE_SEMIBOLD, .Center).shrinks(e.theme.text.label_least) }
+
+/// The share of their size the names are set at, all of them alike, so that each fits a place `wide` points wide; 0
+/// where one would be too small to read, and none is shown.
+priv fn names_fit<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab], wide: f32) -> f32 {
+    let font = name_font(e)
+    let by: f32 = 1.0
+    for t in tabs {
+        let words = v.measure_text(t.words, font)
+        if words > 0.0 { by = std.num.min<f32>(by, (wide - NAME_AIR) / words) }
+    }
+    if by < font.least() { 0.0 } else { by }
+}
+
+/// Kept clear at the sides of a name in its place.
+priv const NAME_AIR: f32 = 4.0
+
+/// How wide the bar of `tabs` is where it need not fill its room.
+priv fn tabs_width<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab]) -> f32 {
+    let font = name_font(e)
+    let each: f32 = TAB_WIDE
+    for t in tabs { each = std.num.max<f32>(each, v.measure_text(t.words, font) + 24.0) }
+    tabs.len().to_f32() * each + e.theme.size.tab_air * 2.0
+}
+
+/// A place of a bar in a wide window, where its name asks for no more.
+priv const TAB_WIDE: f32 = 72.0
+
+/// What the bar stands on: a floating pane in the bar's color, with its shadow.
+priv fn bar_ground_of<Msg>(mut v: ui.View<Msg>, e: Env) -> ui.Style {
+    let r = e.theme.shape.bar
+    let under = e.theme.shadows.float
+    let pane = e.pane(.Bar, r)
+    ui.Style { overlay: true, blocks_input: true, bg: .Some(e.picked(e.theme.colors.tab_bar, pane.bg ?? e.of(e.theme.colors.panel))), shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha, ..pane }
+}
+
+/// The bar: the places of `vein.bare.tabs` with Vein's look, or with `ground` none where a joined bar has one already.
+priv fn tab_bar<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab], chosen: u64, most: f32, joined: bool, send: |u64| -> Msg) {
+    let high = e.theme.size.tab_h
+    v.col("slot", ui.Box { w: .Fill, h: .Fixed(high), max_w: most, align: .Center }) { mut v =>
+        let base = if joined { ui.Style { overlay: true, pad: ui.Insets.zero() } } else { bar_ground_of(mut v, e) }
+        let ground = v.style(base)
+        vein.bare.tabs(mut v, e, "bar", ui.Box { w: .Fill, h: .Fixed(high), style: ground }, tabs, chosen, { i => send(i) }, vein.bare.TabsSpec { air: e.theme.size.tab_air }) { mut v, move t =>
+            if !joined { v.painted(e.told(e.theme.parts.tab_bar, .TabBar, base, Doing {})) }
+            tab_view_look(mut v, e, tabs, t)
+        }
+    }
+}
+
+/// Vein's look of the places of a tab bar, from how `vein.bare.tabs` says they are: the icon with the name under it,
+/// and a short rule of the signal color that runs to the chosen one. For a bar of your own that keeps Vein's places,
+/// inside its ground:
+///
+/// ```blood
+/// vein.bare.tabs(mut v, e, "tabs", ui.Box { h: .Fixed(56.0) }, tabs, s.tab, { i => .Tab(i) }) { mut v, move t =>
+///     vein.tab_view_look(mut v, e, tabs, t)
+/// }
+/// ```
+pub fn tab_view_look<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab], t: vein.bare.State) {
+    let s = e.theme.size
+    let c = e.theme.colors
+    let high = s.tab_h
+    let by = names_fit(mut v, e, tabs, t.travel)
+    let tint = e.picked(c.tab_mark, e.color(.Tint))
+    let (quiet, ink) = (e.picked(c.tab_rest, e.color(.Secondary)), e.picked(c.tab_chosen, e.color(.Primary)))
+    // The rule lies on the bar's edge, which is straight only between its corners: in a narrow place at either end it is
+    // shorter, and so never runs onto the curve.
+    let corner = if e.theme.shape.tab_joined { inside(e.theme.shape.bar, s.tab_air) } else { e.theme.shape.bar }
+    let wide = std.num.max<f32>(RULE, std.num.min<f32>(RULE_WIDE, (t.air + t.travel * 0.5 - corner) * 2.0))
+    let rule = ui.Style { bg: .Some(tint), radius: 1.5, pad: ui.Insets.zero() }
+    let own = e.theme.parts.tab_highlight
+    v.col("top", ui.Box { h: .Fill }) { mut v =>
+        v.stack("line", ui.Box { h: .Fixed(RULE) }) { mut v =>
+            t.mark(mut v, wide, RULE, v.style(rule)) { mut v => v.painted(e.told(own, .TabHighlight, rule, Doing { on: 1.0, index: t.lit })) }
+        }
+    }
+    let over_r = inside(e.theme.shape.bar, 4.0)
+    t.places(mut v, e, tabs) { mut v, move p, i =>
+        // Under the mouse it has a flat fill.
+        let over = p.hovered(mut v) && !p.on
+        let shown = v.live("over", if over { 1.0 } else { 0.0 }, e.theme.motion.touch, std.f32.NAN, true)
+        v.col("hover", ui.Box { h: .Fill, pad: ui.Insets.all(e.space(.Tight)) }) { mut v =>
+            shape(mut v, "fill", .Fill, .Fill, e.picked(c.tab_plate, e.of(c.panel_fill)), e.corners(over_r), over_r)
+            v.follow_last(shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+        }
+        tab_face(mut v, e, tabs[i], p, by, quiet, ink)
+    }
+}
+
+/// The rule that runs to the chosen place.
+priv const RULE: f32 = 3.0
+priv const RULE_WIDE: f32 = 22.0
+
+/// How far the badge stands above the box of its icon.
+priv const BADGE_UP: f32 = 5.0
+
+/// The filled one of `symbol`, for each platform it names. A set's own icon stays as it is.
+priv fn filled_symbol(symbol: str) -> str {
+    let parts: Vec<str> = []
+    for p in symbol.split("|") { parts.push(if p == "" || p.contains(":") || p.ends_with(".fill") { p.clone() } else { "$p.fill" }) }
+    std.text.join(parts, "|")
+}
+
+/// The icon of a place with its name under it. They take their ink, and the icon fills, as the rule arrives.
+priv fn tab_face<Msg>(mut v: ui.View<Msg>, e: Env, tab: Tab, p: vein.bare.State, by: f32, quiet: ui.Color, ink: ui.Color) {
+    let s = e.theme.size
+    let font = name_font(e).sized_by(std.num.max<f32>(by, 0.1))
+    let line = s.tab_text * e.theme.text.scale * 1.3
+    let box = s.tab_icon + 4.0
+    v.col("face", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: e.space(.Lines) }) { mut v =>
+        v.stack("icon", ui.Box.fixed(box, box)) { mut v =>
+            // It gives way under a finger, and springs back.
+            v.follow(p.press, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.86 }])
+            p.unreached(mut v) { mut v => v.system_symbol("rest", tab.symbol, box, s.tab_icon, ui.FACE_MEDIUM, .Color { color: quiet }) }
+            p.reached(mut v) { mut v => v.system_symbol("chosen", if e.theme.shape.tab_fill { filled_symbol(tab.symbol) } else { tab.symbol.clone() }, box, s.tab_icon, ui.FACE_SEMIBOLD, .Color { color: ink }) }
+            if tab.badge != "" {
+                v.row("count", ui.Box { w: .Hug }) { mut v =>
+                    v.shift(box * 0.5, 0.0 - BADGE_UP)
+                    badge(mut v, e, "badge", tab.badge)
+                }
+            }
+        }
+        if by > 0.0 {
+            v.stack("name", ui.Box { w: .Fill, h: .Fixed(line) }) { mut v =>
+                p.unreached(mut v) { mut v => v.text_box("rest", tab.words, .Fill, .Fixed(line), v.style(ui.Style { font, color: .Some(quiet), pad: ui.Insets.zero() })) }
+                p.reached(mut v) { mut v => v.text_box("chosen", tab.words, .Fill, .Fixed(line), v.style(ui.Style { font, color: .Some(ink), pad: ui.Insets.zero() })) }
+            }
+        }
+    }
+}
