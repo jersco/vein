@@ -1,0 +1,204 @@
+/// The looks of Markdown as it is written: marks dimmed, headings larger, bold bold, code in its own font.
+namespace vein
+
+// Each byte of the stretch has one number: these, a size class from `MD_SIZE`, and an ink from `MD_INK`.
+const MD_BOLD: u16 = 1
+const MD_ITALIC: u16 = 2
+const MD_MONO: u16 = 4
+const MD_STRUCK: u16 = 8
+const MD_UNDER: u16 = 16
+const MD_PLATE: u16 = 32
+const MD_SIZE: u16 = 64
+const MD_INK: u16 = 256
+// The inks: the field's own, a mark's, a link's, quieter words, and then code's colors.
+const MD_PLAIN: u16 = 0
+const MD_FAINT: u16 = 1
+const MD_TINT: u16 = 2
+const MD_QUIET: u16 = 3
+
+/// The runs for a `styled_editor` of Markdown: bytes `from` to `to` of `words`, a stretch from the start of a paragraph
+/// to the end of one. The words stay as they are typed; only how they are drawn says what they are.
+///
+/// ```blood
+/// vein.styled_editor(mut v, e, "note", "Write", s.text, { words, from, to => vein.markdown_styles(e, words, from, to) }, { move said => .Editor(move said) })
+/// ```
+pub fn markdown_styles(e: Env, words: str, from: u64, to: u64) -> Vec<ui.TextRun> {
+    let end = std.num.min<u64>(to, words.len())
+    if from >= end { return [] }
+    let start = md_context(words, from)
+    let part: str = words[start..end].clone()
+    let d = markdown.parse(part.clone())
+    let looks: Vec<u16> = []
+    for _ in 0..part.len() { looks.push(0u16) }
+    for b in d.blocks { md_style_block(mut looks, part, b, MD_PLAIN) }
+    md_runs(e, words, looks, start, from, end)
+}
+
+/// Where reading must begin to know what byte `from` is: the last paragraph before it that no fence, list or quote can
+/// still hold.
+priv fn md_context(words: str, from: u64) -> u64 {
+    let safe: u64 = 0
+    let fence: u8 = 0u8
+    let long: u64 = 0
+    let blank = true
+    let at: u64 = 0
+    while at <= from && at < words.len() {
+        let end = at
+        while end < words.len() && words.byte(end) != '\n' { end += 1 }
+        let first = at
+        while first < end && words.byte(first) == ' ' { first += 1 }
+        let c: u8 = if first < end { words.byte(first) } else { 0u8 }
+        if fence == 0u8 && blank && first == at && c != 0u8 && c != '\t' && c != '>' { safe = at }
+        if (c == '`' || c == '~') && first - at < 4 {
+            let n: u64 = 0
+            while first + n < end && words.byte(first + n) == c { n += 1 }
+            if n >= 3 {
+                if fence == 0u8 { fence = c; long = n }
+                else if fence == c && n >= long && first + n == end { fence = 0u8 }
+            }
+        }
+        blank = first == end
+        at = end + 1
+    }
+    safe
+}
+
+/// Gives bytes `from` to `to` the bits `add`.
+priv fn md_add(mut looks: Vec<u16>, from: u64, to: u64, add: u16) {
+    for i in from..std.num.min<u64>(to, looks.len()) { looks[i] = looks[i] | add }
+}
+
+priv fn md_ink(mut looks: Vec<u16>, from: u64, to: u64, ink: u16) {
+    for i in from..std.num.min<u64>(to, looks.len()) { looks[i] = (looks[i] % MD_INK) + ink * MD_INK }
+}
+
+priv fn md_style_block(mut looks: Vec<u16>, part: str, b: markdown.Block, inside: u16) {
+    let within = inside
+    match b.kind {
+        .Heading { level, .. } => {
+            md_ink(mut looks, b.from, b.to, MD_FAINT)
+            let size: u16 = if level == 1 { 1u16 } else if level == 2 { 2u16 } else if level == 3 { 3u16 } else { 0u16 }
+            md_add(mut looks, b.from, b.to, MD_BOLD + size * MD_SIZE)
+        }
+        .Quote | .Alert { .. } => { md_ink(mut looks, b.from, b.to, MD_FAINT); within = MD_QUIET }
+        .Item { task, mark_at } => md_ink(mut looks, b.from, b.to, MD_FAINT)
+        .Footnote { .. } | .Table { .. } | .Break => md_ink(mut looks, b.from, b.to, MD_FAINT)
+        .Html => md_ink(mut looks, b.from, b.to, MD_QUIET)
+        .Code { fenced, .. } => {
+            md_add(mut looks, b.from, b.to, MD_MONO)
+            if fenced { md_ink(mut looks, b.from, b.to, MD_FAINT) }
+        }
+        .Row { header } => if header { md_add(mut looks, b.from, b.to, MD_BOLD) }
+        _ => {}
+    }
+    match b.kind {
+        .Paragraph | .Heading { .. } | .Cell => {
+            for i in 0..b.segments.len() { md_ink(mut looks, b.segments[i].source, md_segment_end(b, i), within) }
+            for s in b.spans { md_style_span(mut looks, part, s) }
+        }
+        .Code { info, .. } => md_style_code(mut looks, b, markdown.language(info), within),
+        _ => {}
+    }
+    for kid in b.kids { md_style_block(mut looks, part, kid, within) }
+    // The box of a task stands out, over what its paragraph made of it.
+    if b.kind is .Item { task: .Some(_), mark_at } {
+        if mark_at > 0 { md_ink(mut looks, mark_at - 1, mark_at + 2, MD_TINT); md_add(mut looks, mark_at - 1, mark_at + 2, MD_MONO) }
+    }
+}
+
+/// Where in the text the stretch of a block's words that segment `i` begins ends.
+priv fn md_segment_end(b: markdown.Block, i: u64) -> u64 {
+    let next: u64 = if i + 1 < b.segments.len() { b.segments[i + 1].at } else { b.text.len() }
+    std.num.min<u64>(b.segments[i].source + (next - b.segments[i].at), b.to)
+}
+
+priv fn md_style_code(mut looks: Vec<u16>, b: markdown.Block, language: markdown.Language, within: u16) {
+    let state: markdown.Carried = .Nothing
+    for i in 0..b.segments.len() {
+        let source = b.segments[i].source
+        let end = md_segment_end(b, i)
+        md_ink(mut looks, source, end, within)
+        let at = b.segments[i].at
+        let next: u64 = if i + 1 < b.segments.len() { b.segments[i + 1].at } else { b.text.len() }
+        let stop = if next > at && b.text.byte(next - 1) == '\n' { next - 1 } else { next }
+        let (lexemes, carried) = markdown.highlight(b.text[at..stop].clone(), language, state)
+        state = carried
+        for l in lexemes {
+            let ink = md_token_ink(l.kind)
+            if ink != MD_PLAIN { md_ink(mut looks, source + l.from, std.num.min<u64>(source + l.to, end), ink) }
+        }
+    }
+}
+
+priv fn md_token_ink(t: markdown.Token) -> u16 {
+    match t {
+        .Plain => MD_PLAIN
+        .Comment => MD_QUIET
+        .Keyword => 4u16
+        .String | .Added => 5u16
+        .Number => 6u16
+        .Type | .Call | .Tag => 7u16
+        .Removed => 8u16
+    }
+}
+
+priv fn md_style_span(mut looks: Vec<u16>, part: str, s: markdown.Span) {
+    match s.kind {
+        .Strong => { md_add(mut looks, s.from, s.to, MD_BOLD); md_span_marks(mut looks, s) }
+        .Emphasis => { md_add(mut looks, s.from, s.to, MD_ITALIC); md_span_marks(mut looks, s) }
+        .Strike => { md_add(mut looks, s.from, s.to, MD_STRUCK); md_span_marks(mut looks, s) }
+        .Code(_) => {
+            md_add(mut looks, s.from, s.to, MD_MONO + MD_PLATE)
+            let ticks: u64 = 0
+            while s.from + ticks < s.to && part.byte(s.from + ticks) == '`' { ticks += 1 }
+            md_ink(mut looks, s.from, s.from + ticks, MD_FAINT)
+            md_ink(mut looks, s.to - ticks, s.to, MD_FAINT)
+        }
+        .Link { .. } | .Image { .. } => {
+            let n = s.kids.len()
+            if n == 0 { md_ink(mut looks, s.from, s.to, MD_FAINT) }
+            else if s.kids[0].from == s.from && s.kids[n - 1].to == s.to { md_ink(mut looks, s.from, s.to, MD_TINT) }
+            else { md_span_marks(mut looks, s); md_ink(mut looks, s.kids[0].from, s.kids[n - 1].to, MD_TINT) }
+        }
+        .FootnoteRef(_) => md_ink(mut looks, s.from, s.to, MD_TINT)
+        .Html(_) => md_ink(mut looks, s.from, s.to, MD_QUIET)
+        _ => {}
+    }
+    for kid in s.kids { md_style_span(mut looks, part, kid) }
+}
+
+/// The marks of a span are what lies before its first words and after its last.
+priv fn md_span_marks(mut looks: Vec<u16>, s: markdown.Span) {
+    if s.kids.len() == 0 { return }
+    md_ink(mut looks, s.from, s.kids[0].from, MD_FAINT)
+    md_ink(mut looks, s.kids[s.kids.len() - 1].to, s.to, MD_FAINT)
+}
+
+/// Stretches of one look, between bytes `from` and `end` of `words`; `looks` begin at byte `start`.
+priv fn md_runs(e: Env, words: str, looks: Vec<u16>, start: u64, from: u64, end: u64) -> Vec<ui.TextRun> {
+    let out: Vec<ui.TextRun> = []
+    let at = from
+    while at < end {
+        let look = looks[at - start]
+        let next = at + 1
+        while next < end && looks[next - start] == look { next += 1 }
+        // A line's end takes no look of its own.
+        if look != 0u16 && !(next == at + 1 && words.byte(at) == '\n') { out.push(md_run(e, at, next, look)) }
+        at = next
+    }
+    out
+}
+
+priv fn md_run(e: Env, from: u64, to: u64, look: u16) -> ui.TextRun {
+    let bold = look & MD_BOLD != 0u16
+    let italic = look & MD_ITALIC != 0u16
+    let face: ui.TextFace = if look & MD_MONO != 0u16 { .Mono } else if bold && italic { .BoldItalic } else if bold { .Bold } else if italic { .Italic } else { .Regular }
+    let size_class = (look / MD_SIZE) % 4u16
+    let size: f32 = if size_class == 1u16 { 1.5 } else if size_class == 2u16 { 1.3 } else if size_class == 3u16 { 1.15 } else { 1.0 }
+    let which = look / MD_INK
+    let ink: Option<ui.Color> = if which == MD_FAINT { .Some(e.color(.Tertiary)) } else if which == MD_TINT { .Some(e.color(.Tint)) }
+        else if which == MD_QUIET { .Some(e.color(.Secondary)) } else if which == 4u16 { .Some(e.color(.Purple)) }
+        else if which == 5u16 { .Some(e.color(.Green)) } else if which == 6u16 { .Some(e.color(.Orange)) }
+        else if which == 7u16 { .Some(e.color(.Blue)) } else if which == 8u16 { .Some(e.color(.Red)) } else { .None }
+    ui.TextRun { from, to, face, size, ink, struck: look & MD_STRUCK != 0u16, underline: look & MD_UNDER != 0u16, plate: look & MD_PLATE != 0u16 }
+}

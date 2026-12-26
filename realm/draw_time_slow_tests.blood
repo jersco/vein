@@ -1,0 +1,91 @@
+/// How long the map takes: a draw, which copies the world, and a frame, which does not. Timing is only fair on a quiet
+/// computer, so `vein test` leaves it out; `vein test realm --slow -k "draw time"` runs it. It fails, with every number,
+/// when the middle of the draws or of the frames takes too long; set the limits to 0 to see the numbers.
+namespace realm.app_tests
+
+/// The middle and the worst of the times, in microseconds.
+priv fn spread(all: Vec<u64>) -> (u64, u64) {
+    let ns: Vec<u64> = [x for x in all]
+    ns.sort()
+    (ns[ns.len() / 2u64] / 1000u64, ns[ns.len() - 1u64] / 1000u64)
+}
+
+/// The images in the frame on screen, as `ui.ios.frame_bytes` counts them.
+priv fn sprites(p: testing.Phone<realm.Msg>) -> u64 {
+    let bytes = ui.ios.frame_bytes(p.w, false)
+    bytes[20u64].to_u64() | (bytes[21u64].to_u64() << 8u64) | (bytes[22u64].to_u64() << 16u64) | (bytes[23u64].to_u64() << 24u64)
+}
+
+test "draw time of the map" {
+    let report = ""
+    let over = false
+    for all in [false, true] {
+        let p = testing.phone<realm.Msg>()
+        p.animations()
+        let app = realm.App { system: p.system }
+        p.show(mut app)
+        if all {
+            assert p.tap(mut app, "Realm")
+            p.rest(mut app, 1.0)
+            drag_sheet_up(mut p, mut app)
+            assert p.scroll_to(mut app, "Show the whole land") && p.tap(mut app, "Show the whole land") && p.tap(mut app, "Close")
+        }
+        p.wait(mut app, 1.0)
+        let drawn = Vec<u64>.new()
+        for _ in 0..20u64 {
+            let t = std.perf.now_ns()
+            p.show(mut app)
+            drawn.push(std.perf.now_ns() - t)
+        }
+        // Standing, with the people walking.
+        let still = Vec<u64>.new()
+        for _ in 0..120u64 {
+            let t = std.perf.now_ns()
+            p.frame(mut app)
+            still.push(std.perf.now_ns() - t)
+        }
+        // Two fingers take it as far out as it goes, and one moves it.
+        p.finger_down(mut app, 21.0, 437.0)
+        p.second_down(mut app, 381.0, 437.0)
+        p.both_to(mut app, 161.0, 437.0, 241.0, 437.0)
+        p.second_lift(mut app)
+        p.lift(mut app)
+        p.wait(mut app, 1.0)
+        let far = Vec<u64>.new()
+        for _ in 0..120u64 {
+            let t = std.perf.now_ns()
+            p.frame(mut app)
+            far.push(std.perf.now_ns() - t)
+        }
+        let what: str = if all { "whole land" } else { "with fog" }
+        let (d, s, f) = (spread(drawn), spread(still), spread(far))
+        // A frame has 8.3 ms at 120 a second. A draw comes with a tap or a turn of the clock, not with each frame.
+        over = over || d.0 > 16600u64 || s.0 > 8300u64 || f.0 > 8300u64
+        report.push("\n$what: draw ${d.0} us, worst ${d.1}; frame ${s.0} us, worst ${s.1}; far out ${f.0} us, worst ${f.1}; ${sprites(p)} sprites far out")
+    }
+    assert testing.phone<realm.Msg>().equals(if over { report.clone() } else { "" }, "", "times")
+    let _ = dbg(report)
+}
+
+/// From a land to the ground under the camera: its surface, the map, and the pieces that a phone zoomed all the way
+/// out sees round its own hall, with the fog and with the whole land shown.
+test "the ground of a new world is ready in under a second" needs { std.sys.Stdio } {
+    let p = testing.phone<realm.Msg>()
+    let land = realm.rules.new_land(realm.SEED)
+    let world = realm.rules.new_world(land)
+    for all in [false, true] {
+        let t = std.perf.now_ns()
+        let ground = realm.Ground.new(land)
+        let read = (std.perf.now_ns() - t) / 1000000u64
+        let map = realm.draw_map(land, move ground, world, realm.Show { all })
+        let drawn = (std.perf.now_ns() - t) / 1000000u64
+        let (x, y) = map.frame.place(land.sites[0u64].tx.to_f32(), land.sites[0u64].ty.to_f32())
+        map.under.look(ui.MeshView { x: x - 365.0, y: y - 795.0, wide: 730.0, high: 1590.0, scale: 0.55 })
+        let (pieces, bytes) = map.under.load()
+        assert p.check(pieces > 4u64, "$pieces pieces")
+        std.sys.Stdio.eprintln("$pieces pieces, $bytes bytes")
+        let whole = (std.perf.now_ns() - t) / 1000000u64
+        std.sys.Stdio.eprintln("whole land shown $all: surface $read ms, with the map $drawn ms, with the ground in view $whole ms")
+        assert p.check(whole < 1000u64, "$whole ms, whole land shown $all")
+    }
+}

@@ -1,0 +1,382 @@
+/// Vein Desktop with what `vein` says faked: no project, no device and nothing run.
+namespace desktop.app_tests
+
+fn ran(tag: str, out: str, code: i64 = 0) -> desk.Event { .Ran { tag: tag.clone(), code, out: out.clone() } }
+
+fn devices() -> str {
+    "[{\"place\":\"web\",\"name\":\"A browser on this computer\",\"id\":\"\",\"state\":\"ready\"},{\"place\":\"sim\",\"name\":\"iPhone 17\",\"id\":\"S1\",\"state\":\"off\"},{\"place\":\"sim\",\"name\":\"iPhone Air\",\"id\":\"S2\",\"state\":\"on\"},{\"place\":\"android\",\"name\":\"vein\",\"id\":\"\",\"state\":\"off\"}]"
+}
+
+const REST: str = "2 more, Simulators and emulators that are off"
+
+fn idle() -> str { "[{\"app\":\"\",\"place\":\"\",\"what\":\"\",\"pid\":null,\"project\":\"/Users/a/Code/notes\"}]" }
+
+/// The app with `vein` found, and these two lists.
+fn open(mut p: testing.Phone<desktop.Msg>, mut app: desktop.App, runs: str, there: str) {
+    // It is a Mac app: a mouse, so compact.
+    p.mouse()
+    p.fake("desk.find", desk.Event.Found("/v/vein"))
+    p.fake("desk.run", ran("ps", runs), "--all")
+    p.fake("desk.run", ran("devices", there), "devices")
+    p.says(mut app, native.Life.Started)
+    p.wait(mut app, 0.5)
+}
+
+test "with no project and no device, it says what to do" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app, "[]", "[]")
+    assert p.sees("No projects yet") && p.sees("Run vein dev in one once, or drop its folder here.")
+    assert p.asked("desk.drops") == 1
+}
+
+test "what there is is listed, and asked for again while the window is open" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app, idle(), devices())
+    assert p.sees("notes, ~/Code") && p.sees("iPhone Air") && p.sees("Simulator, on")
+    // What is off is put away until it is asked for.
+    assert !p.sees("iPhone 17") && p.tap(mut app, REST) && p.wait_for(mut app, "iPhone 17")
+    let before = p.asked("desk.run", "--all")
+    p.wait(mut app, 7.0)
+    assert p.asked("desk.run", "--all") >= before + 2
+}
+
+test "a session that is building says so, and can be stopped" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app, "[{\"app\":\"notes\",\"place\":\"\",\"what\":\"\",\"pid\":7,\"project\":\"/Users/a/Code/notes\"}]", "[]")
+    // The folder says whose it is: the line says only where.
+    assert p.sees("notes, building")
+    p.fake("desk.run", ran("stop:/Users/a/Code/notes", "notes stopped."), "stop:")
+    assert p.tap(mut app, "Stop notes")
+    assert p.asked("desk.run", "stop:/Users/a/Code/notes") == 1
+}
+
+test "without a vein it says where it looked, and looks again" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    p.fake("desk.find", desk.Event.Missing("/Users/a/bin/vein"))
+    p.says(mut app, native.Life.Started)
+    assert p.wait_for(mut app, "vein was not found") && p.asked("desk.run") == 0
+    p.fake("desk.find", desk.Event.Found("/v/vein"))
+    p.fake("desk.run", ran("ps", "[]"), "--all")
+    assert p.tap(mut app, "Look again") && p.wait_for(mut app, "No projects yet")
+}
+
+test "a vein that does not know ps --all is too old" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    p.fake("desk.find", desk.Event.Found("/v/vein"))
+    p.fake("desk.run", ran("ps", "vein ps takes no \"--all\".", 2), "--all")
+    p.says(mut app, native.Life.Started)
+    assert p.wait_for(mut app, "This vein is too old for Vein Desktop")
+}
+
+test "a command that fails says why, until it is closed" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app, idle(), devices())
+    p.fake("desk.run", ran("on:sim|S1", "Compiling vein...\niPhone 17 did not start. Open Simulator from Xcode to see why.", 1), "on:")
+    assert p.tap(mut app, REST) && p.wait_for(mut app, "iPhone 17")
+    assert p.tap(mut app, "Turn on iPhone 17")
+    assert p.asked("desk.run", "S1") == 1
+    assert p.wait_for(mut app, "It did not start")
+    assert p.tap(mut app, "Dismiss") && !p.sees("It did not start")
+}
+
+test "Run starts vein dev on the device picked, shows what it says, and why it ended" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app, idle(), devices())
+    // The choice beside the title offers what is on or ready, after "Automatic".
+    assert p.tap(mut app, "Run on Automatic") && p.wait_for(mut app, "A browser on this computer")
+    assert !p.sees("iPhone 17") && p.tap(mut app, "iPhone Air")
+    assert p.wait_for(mut app, "Run on iPhone Air")
+    assert p.tap(mut app, "Run notes")
+    assert p.asked("desk.start", "--device") == 1 && p.asked("desk.start", "S2") == 1
+    p.says(mut app, desk.Event.Line { tag: "dev:/Users/a/Code/notes", words: "Building Notes for iPhone 17..." })
+    assert p.sees("notes, Building Notes for iPhone 17...")
+    p.says(mut app, desk.Event.Line { tag: "dev:/Users/a/Code/notes", words: "app.blood:3: expected `}`" })
+    p.says(mut app, desk.Event.Ended { tag: "dev:/Users/a/Code/notes", code: 1 })
+    assert p.wait_for(mut app, "vein dev stopped")
+    assert p.asked("desk.start") == 1
+}
+
+test "behind another app it asks nothing, and once when it is in front again" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app, idle(), devices())
+    p.says(mut app, desk.Event.Front(false))
+    p.wait(mut app, 4.0)
+    let (ps, devs) = (p.asked("desk.run", "--all"), p.asked("desk.run", "devices"))
+    p.wait(mut app, 30.0)
+    assert p.asked("desk.run", "--all") == ps && p.asked("desk.run", "devices") == devs
+    p.says(mut app, desk.Event.Front(true))
+    assert p.asked("desk.run", "--all") == ps + 1 && p.asked("desk.run", "devices") == devs + 1
+    // Said twice, it asks no more for it.
+    p.says(mut app, desk.Event.Front(true))
+    assert p.asked("desk.run", "--all") == ps + 1
+    // What is starting is followed all the same.
+    assert p.tap(mut app, "Run notes")
+    p.says(mut app, desk.Event.Front(false))
+    let before = p.asked("desk.run", "--all")
+    p.wait(mut app, 10.0)
+    assert p.asked("desk.run", "--all") >= before + 2
+}
+
+fn sim(i: u64) -> str { "{\"place\":\"sim\",\"name\":\"iPhone ${i + 1}\",\"id\":\"S$i\",\"state\":\"off\"}" }
+
+test "a Mac's twenty devices: those that are off are found by typing" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    let list = std.text.join([sim(i) for i in 0..14u64], ",")
+    let all = "[$list]"
+    open(mut p, mut app, "[]", all)
+    assert p.tap(mut app, "14 more, Simulators and emulators that are off") && p.wait_for(mut app, "iPhone 3")
+    assert p.tap(mut app, "Find a device")
+    p.write(mut app, "phone 12")
+    assert p.wait_for(mut app, "iPhone 12") && !p.sees("iPhone 3")
+    p.write(mut app, "phone 12x")
+    assert p.wait_for(mut app, "Nothing off is called that.")
+}
+
+fn at(app: str, place: str, what: str) -> desktop.Run { desktop.Run { app: app.clone(), place: place.clone(), what: what.clone(), pid: .Some(4), project: "/p/notes" } }
+
+test "a place is said as a person would" {
+    let app = desktop.App { runs: [at("notes", "sim", "iPhone 17"), at("notes", "mac", "this Mac"), at("notes", "web", "http://localhost:8400")] }
+    assert app.runs_in("/p/notes") == "iPhone 17 simulator, this Mac, a browser at localhost:8400"
+    let two = desktop.App { runs: [at("notes", "go", "iPhone"), at("shop", "", "")] }
+    assert two.runs_in("/p/notes") == "notes: Vein Go on iPhone\nshop: building"
+}
+
+test "a dropped folder is kept when vein says it is a project" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app, "[]", "[]")
+    p.fake("desk.run", ran("config:/Users/a/shop", "{}"), "config:")
+    p.says(mut app, desk.Event.Dropped("/Users/a/shop/"))
+    assert p.wait_for(mut app, "shop, ~")
+    assert desktop.App.load(app.save()).folders().len() == 1
+}
+
+test "Automatic says what it will take before Run, and Run takes that" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app, idle(), "[{\"place\":\"web\",\"name\":\"A browser on this computer\",\"state\":\"ready\"},{\"place\":\"sim\",\"name\":\"iPhone 17\",\"id\":\"S1\",\"state\":\"off\",\"automatic\":true}]")
+    assert p.sees("Run on Automatic (iPhone 17 simulator)")
+    assert p.tap(mut app, "Run notes")
+    assert p.asked("desk.start", "sim") == 1 && p.asked("desk.start", "S1") == 1
+    let web = desktop.Device { place: "web", name: "A browser on this computer", state: "ready", automatic: true }
+    let phone = desktop.Device { place: "phone", name: "Anna's iPhone", id: "p1", state: "on", automatic: true }
+    assert desktop.automatic_words([web]) == "Automatic (web)" && desktop.automatic_words([phone]) == "Automatic (Anna's iPhone)"
+    assert desktop.automatic_words([]) == "Automatic"
+}
+
+test "a web place with no page open has a button that opens one, and no word of the terminal" {
+    let p = testing.phone_of<desktop.Msg>(420, 760)
+    let app = desktop.App { system: p.system }
+    let why = "No page is open. Press o in the terminal of `vein dev`, or open http://localhost:8400/#vein=TOKEN with the token from .vein/drive/notes-web.json."
+    p.fake("desk.run", ran("log:$NOTES", why, 1), "logs")
+    p.fake("desk.run", ran("shot:notes|web|$NOTES", why, 1), "web")
+    p.fake("desk.run", ran("place:notes|$NOTES", "{\"ok\":true}"), "open")
+    open(mut p, mut app, "[{\"app\":\"notes\",\"place\":\"web\",\"what\":\"http://localhost:8400\",\"pid\":4,\"project\":\"$NOTES\"}]", devices())
+    assert p.tap(mut app, "notes, a browser at localhost:8400") && p.wait_for(mut app, "Open the page")
+    assert p.sees("No page is open") && !p.sees("No picture yet") && !p.sees("Press o")
+    assert p.tap(mut app, "Open the page") && p.asked("desk.run", "open") == 1 && p.asked("desk.run", "web") >= 1
+}
+
+test "what is dropped or run goes where it can" {
+    let sim: Option<desktop.Device> = .Some(desktop.Device { place: "sim", name: "iPhone 17", id: "S1", state: "on" })
+    let mac: Option<desktop.Device> = .Some(desktop.Device { place: "mac", name: "This Mac", state: "ready" })
+    let off: Option<desktop.Device> = .Some(desktop.Device { place: "android", name: "vein", state: "off" })
+    assert desktop.dev_words(.None) == ["dev"] && desktop.dev_words(mac) == ["dev", "mac"]
+    assert desktop.dev_words(off) == ["dev", "android", "--device", "vein"]
+    assert desktop.open_words("/d/App.apk", sim) == .Some(["open", "/d/App.apk", "--on", "android"])
+    assert desktop.open_words("/d/App.apk", off) == .Some(["open", "/d/App.apk", "--on", "android", "--device", "vein"])
+    assert desktop.open_words("/d/Notes.app/", sim) == .Some(["open", "/d/Notes.app/", "--on", "sim", "--device", "S1"])
+    assert desktop.open_words("/d/Notes.app", mac) == .Some(["open", "/d/Notes.app", "--on", "mac"])
+    assert desktop.open_words("/d/Notes.ipa", .None) == .Some(["open", "/d/Notes.ipa", "--on", "phone"])
+    assert desktop.open_words("/d/notes", sim) is .None
+}
+
+test "how it looks, light and dark, and when something is wrong" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app, "[{\"app\":\"notes\",\"place\":\"sim\",\"what\":\"iPhone 17\",\"pid\":4,\"project\":\"/Users/a/Code/notes\"},{\"app\":\"\",\"place\":\"\",\"what\":\"\",\"pid\":null,\"project\":\"/Users/a/Code/shop\"}]", devices())
+    p.picture(mut app, "lists")
+    p.hover(mut app, 120.0, 222.0)
+    p.wait(mut app, 0.5)
+    p.picture(mut app, "lists-hover")
+    p.dark()
+    p.wait(mut app, 0.5)
+    p.picture(mut app, "lists-dark")
+    assert p.tap(mut app, REST) && p.wait_for(mut app, "iPhone 17")
+    p.picture(mut app, "off-dark")
+    p.fake("desk.run", ran("on:sim|S1", "iPhone 17 did not start. Open Simulator from Xcode to see why.", 1), "on:")
+    assert p.tap(mut app, "Turn on iPhone 17") && p.wait_for(mut app, "It did not start")
+    p.picture(mut app, "failed-dark")
+    assert desktop.where_of("/Users/a/work/clients/big/apps/web/shop") == "…/apps/web"
+    assert desktop.where_of("/Users/a/Code/shop") == "~/Code"
+}
+
+const NOTES: str = "/Users/a/Code/notes"
+
+/// `vein dev` of notes running in a browser and on a Mac, with the answers to what the project's view asks.
+fn open_running(mut p: testing.Phone<desktop.Msg>, mut app: desktop.App) {
+    p.fake("desk.run", ran("log:$NOTES", "[{\"app\":\"notes\",\"place\":\"web\",\"lines\":[\"saved 3 notes\"],\"left_out\":0},{\"app\":\"notes\",\"place\":\"mac\",\"lines\":[\"2026-12-25 10:11:12.000 Df Notes[1:2] [dev.notes:app] Blood: opened\"],\"left_out\":0}]"), "logs")
+    p.fake("desk.run", ran("shot:notes|web|$NOTES", "{}"), "web")
+    p.fake("desk.run", ran("shot:notes|mac|$NOTES", "The app has not drawn yet.", 1), "desktop-notes-mac.png")
+    open(mut p, mut app, "[{\"app\":\"notes\",\"place\":\"web\",\"what\":\"http://localhost:8400\",\"pid\":4,\"project\":\"$NOTES\"},{\"app\":\"notes\",\"place\":\"mac\",\"what\":\"this Mac\",\"pid\":4,\"project\":\"$NOTES\"}]", devices())
+}
+
+test "a project's own view: a picture of each place, its log, and back" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open_running(mut p, mut app)
+    // Nothing of a project is asked before it is opened.
+    assert p.asked("desk.run", "logs") == 0 && p.asked("desk.run", "picture") == 0
+    assert p.tap(mut app, "notes, a browser at localhost:8400, this Mac") && p.wait_for(mut app, "Reload")
+    assert p.asked("desk.run", "logs") == 1
+    assert p.asked("desk.run", "$NOTES/.vein/drive/desktop-notes-web.png") == 1 && p.asked("desk.run", "picture") == 2
+    assert p.wait_for(mut app, "No picture yet") && !p.sees("No picture")
+    // A place's name under its picture starts as a name does.
+    assert p.sees("This Mac") && p.sees("A browser at localhost:8400")
+    // All of them are inside the card, 12 points from its edge as from the window's 16.
+    // The Mac's picture ends inside too. Its words stand in its middle and its name under its left edge.
+    let (none, name) = (p.rect("No picture yet"), p.rect("This Mac"))
+    assert 2.0 * none.x + none.w - name.x <= 420.0 - 16.0 - 12.0 + 1.0
+    assert p.sees("saved 3 notes")
+    assert p.tap(mut app, "Take the picture of this Mac again") && p.asked("desk.run", "picture") == 3
+    assert p.tap(mut app, "Mac") && p.wait_for(mut app, "10:11:12  Blood: opened")
+    assert p.tap(mut app, "Back") && p.wait_for(mut app, "Devices")
+    let asked = p.asked("desk.run", "logs")
+    p.wait(mut app, 20.0)
+    assert p.asked("desk.run", "logs") == asked && p.asked("desk.run", "picture") == 3
+}
+
+test "a project's view asks nothing behind another app" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open_running(mut p, mut app)
+    assert p.tap(mut app, "notes, a browser at localhost:8400, this Mac") && p.wait_for(mut app, "Reload")
+    let first = p.asked("desk.run", "logs")
+    p.wait(mut app, 20.0)
+    // With a Mac among its places the log is read every third time.
+    assert p.asked("desk.run", "logs") >= first + 1 && p.asked("desk.run", "logs") <= first + 3
+    p.says(mut app, desk.Event.Front(false))
+    p.wait(mut app, 4.0)
+    let (logs, shots) = (p.asked("desk.run", "logs"), p.asked("desk.run", "picture"))
+    p.wait(mut app, 30.0)
+    assert p.asked("desk.run", "logs") == logs && p.asked("desk.run", "picture") == shots
+}
+
+test "reload, restart, another place and Vein Go's code are words to vein session" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open_running(mut p, mut app)
+    assert p.tap(mut app, "notes, a browser at localhost:8400, this Mac") && p.wait_for(mut app, "Reload")
+    p.fake("desk.run", ran("again:notes|$NOTES", "{\"ok\":true}"), "again")
+    let shots = p.asked("desk.run", "picture")
+    assert p.tap(mut app, "Reload") && p.asked("desk.run", "session") == 1 && p.asked("desk.run", "restart") == 0
+    // What has been built again has its picture taken again.
+    p.wait(mut app, 4.0)
+    assert p.asked("desk.run", "picture") == shots + 2
+    p.fake("desk.run", ran("restart:notes|$NOTES", "vein dev did not answer.", 1), "restart")
+    assert p.tap(mut app, "Restart") && p.wait_for(mut app, "vein dev did not do it")
+    assert p.tap(mut app, "Dismiss")
+    p.fake("desk.run", ran("place:notes|$NOTES", "{\"ok\":true}"), "open")
+    assert p.tap(mut app, "Add a place") && p.wait_for(mut app, "A simulator")
+    // What it runs on already is not offered.
+    assert !p.sees("A browser") && !p.sees("This Mac") && p.tap(mut app, "A simulator")
+    assert p.asked("desk.run", "open") == 1 && p.asked("desk.run", "sim") >= 1
+    assert p.asked("desk.run", "code") == 0
+    p.fake("desk.run", ran("code:notes|$NOTES", "{\"link\":\"vein://go?x\",\"mark\":\"123456\",\"qr\":[\"101\",\"010\",\"101\"]}"), "code")
+    assert p.tap(mut app, "Vein Go code") && p.wait_for(mut app, "Scan it with Vein Go, then type 123456")
+    assert p.sees("Phones on your network can reach this vein dev until it ends.")
+    // One button for the code: it hides it while it is open.
+    assert !p.sees("Vein Go code")
+    assert p.scroll_to(mut app, "Hide the code") && p.tap(mut app, "Hide the code") && !p.sees("Scan it with Vein Go, then type 123456")
+}
+
+test "a build that waits says what for, and there is no log before an app runs" {
+    let p = testing.phone_of<desktop.Msg>(420, 760)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app, idle(), devices())
+    assert p.tap(mut app, "Run notes")
+    p.says(mut app, desk.Event.Line { tag: "dev:/Users/a/Code/notes", words: "Unlock your iPhone to open the app..." })
+    p.fake("desk.run", ran("ps", "[{\"app\":\"notes\",\"place\":\"\",\"what\":\"\",\"pid\":4,\"project\":\"/Users/a/Code/notes\"}]"), "--all")
+    p.wait(mut app, 7.0)
+    assert p.tap(mut app, "notes, building") && p.wait_for(mut app, "Reload")
+    assert p.sees("Building...") && p.sees("Unlock your iPhone to open the app...") && !p.sees("Log")
+}
+
+test "a save that did not build is said under the pictures" {
+    let p = testing.phone_of<desktop.Msg>(420, 760)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app, "[{\"app\":\"notes\",\"place\":\"web\",\"what\":\"http://localhost:8400\",\"pid\":4,\"project\":\"$NOTES\",\"wrong\":\"expected an identifier at app.blood:97:12\"}]", devices())
+    assert p.tap(mut app, "notes, a browser at localhost:8400") && p.wait_for(mut app, "Reload")
+    assert p.sees("The last save did not build") && p.sees("expected an identifier at app.blood:97:12")
+}
+
+test "a line of a log is said with its time and without the process" {
+    assert desktop.line_words("sim", "2026-12-25 10:11:12.000 Df Notes[1:2] Blood: a] b") == "10:11:12  Blood: a] b"
+    assert desktop.line_words("android", "12-25 10:11:12.000 I/Blood   ( 77): hello") == "10:11:12  hello"
+    assert desktop.line_words("web", "2026-12-25 10:11:12 [x] said") == "2026-12-25 10:11:12 [x] said"
+    assert desktop.line_words("mac", "short] x") == "short] x"
+    assert desktop.line_words("mac", "2026-12-25 10:11:12.000 Df Notes[1:2] [dev.notes:app] Blood: opened") == "10:11:12  Blood: opened"
+    // A debug build's lines name the library that logged them first.
+    assert desktop.line_words("mac", "2026-12-25 10:11:12.000 Df Notes[1:2] (Notes.debug.dylib) Blood: (a) b") == "10:11:12  Blood: (a) b"
+}
+
+test "how a project looks, light and dark" {
+    // A code of the size a real one has, so that the picture shows it whole.
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open_running(mut p, mut app)
+    p.fake("desk.run", ran("code:notes|$NOTES", "{\"link\":\"vein://go?x\",\"mark\":\"123456\",\"qr\":[\"11111110111110110001001111111\",\"10000010110110010000101000001\",\"10111010001010000110101011101\",\"10111010110011110011101011101\",\"10111010111111111110001011101\",\"10000010001010000111001000001\",\"11111110100100011111001111111\",\"00000000110011100100000000000\",\"10011110111011001000011110110\",\"01000101100000100001010000100\",\"01111110001001001010001101110\",\"10111001000111011100110001101\",\"10001010110011011111110101111\",\"10011010100100010001111101110\",\"00111111100010111110101111111\",\"10000001101001000001000000000\",\"11111000000100000101110100011\",\"00001110101110001011101001100\",\"11101010010000100110111110100\",\"10001110011111010110110000000\",\"01010011011110010101111001001\",\"00000000001101111010001111100\",\"11111110100001110000001010100\",\"10000010011011100011100110011\",\"10111010000101011010011100111\",\"10111010001100101111111010110\",\"10111010011001110100110010111\",\"10000010011100100000111011011\",\"11111110100111000001010101111\"]}"), "code")
+    assert p.tap(mut app, "notes, a browser at localhost:8400, this Mac") && p.wait_for(mut app, "No picture yet")
+    p.picture(mut app, "project")
+    assert p.tap(mut app, "Vein Go code") && p.wait_for(mut app, "Scan it with Vein Go, then type 123456")
+    p.picture(mut app, "project-code")
+    p.dark()
+    p.wait(mut app, 0.5)
+    p.picture(mut app, "project-code-dark")
+}
+
+test "the menu of the menu bar says what runs, and has a line for Reload and the code" {
+    let app = desktop.App { tool: .Ready, listed: true, runs: [at("notes", "sim", "iPhone 17"), at("notes", "mac", "this Mac")] }
+    let rows = app.menu_rows()
+    assert rows.len() == 3 && rows[0] == "notes\tiPhone 17 simulator, this Mac\t"
+    assert rows[1] == "Reload\t\treload:notes|/p/notes" && rows[2] == "Vein Go code\t\tcode:notes|/p/notes"
+    let none = desktop.App { tool: .Ready, listed: true }
+    assert none.menu_rows()[0] == "Nothing is running\t\t"
+    let looking = desktop.App {}
+    assert looking.menu_rows()[0] == "vein has not been found\t\t"
+}
+
+test "the menu asks what runs as it opens, and nothing while it is closed" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open_running(mut p, mut app)
+    assert p.asked("desk.bar") == 1 && p.asked("desk.menu") == 0
+    p.says(mut app, desk.Event.Front(false))
+    p.wait(mut app, 4.0)
+    let ps = p.asked("desk.run", "--all")
+    p.wait(mut app, 30.0)
+    assert p.asked("desk.run", "--all") == ps
+    p.says(mut app, desk.Event.MenuOpened)
+    p.wait(mut app, 0.5)
+    // What was known at once, and again once vein has said.
+    assert p.asked("desk.run", "--all") == ps + 1 && p.asked("desk.menu") == 2
+    assert p.asked("desk.menu", "reload:notes|$NOTES") == 2
+    p.wait(mut app, 30.0)
+    assert p.asked("desk.run", "--all") == ps + 1 && p.asked("desk.menu") == 2
+    p.fake("desk.run", ran("menu:$NOTES", "{\"ok\":true}"), "again")
+    p.says(mut app, desk.Event.Chose("reload:notes|$NOTES"))
+    p.wait(mut app, 0.5)
+    assert p.asked("desk.run", "again") == 1 && p.asked("desk.run", "--all") == ps + 2
+    p.fake("desk.run", ran("code:notes|$NOTES", "{\"link\":\"vein://go?x\",\"mark\":\"123456\",\"qr\":[\"101\",\"010\",\"101\"]}"), "code")
+    p.says(mut app, desk.Event.Chose("code:notes|$NOTES"))
+    assert p.wait_for(mut app, "Scan it with Vein Go, then type 123456") && p.asked("desk.show") == 1
+}

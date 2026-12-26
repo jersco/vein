@@ -1,0 +1,118 @@
+/// Slider, drawn as a pulse line.
+namespace vein
+
+/// As wide as the space around it. `words` is what VoiceOver says. The needle stays under the finger, or catches up with
+/// one that came down beside it, the strokes around it rise, and the line gives a little past its ends.
+pub fn slider<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: f32, send: |f32| -> Msg, range: Range = Range {}) {
+    let e = around.tuned(.Slider)
+    let none: Vec<bare.Part> = []
+    slider_cell(mut v, e, key, words, value, { x => send(x) }, range, none) { mut _v, move _s => }
+}
+
+/// `slider` with parts of your own: name them in `own`, `.Thumb`, `.Track` or both, and your block is asked for those,
+/// with `s.part` saying which. The thumb is a box as wide as a thumb that goes where the needle goes. The rest stays
+/// Vein's, and `vein.slider_look` draws Vein's part from the same `s`.
+///
+/// ```blood
+/// vein.slider_with(mut v, e, "volume", "Volume", s.volume, { x => .Volume(x) }, [.Thumb]) { mut v, move s =>
+///     vein.shape(mut v, "dot", .Fixed(20.0), .Fixed(20.0), e.color(.Accent), .Capsule, 0.0)
+/// }
+/// ```
+@inline
+pub fn slider_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: f32, send: |f32| -> Msg, own: Vec<bare.Part>, range: Range = Range {}, body: |mut ui.View<Msg>, move bare.State| -> ()) {
+    let e = around.tuned(.Slider)
+    slider_cell(mut v, e, key, words, value, { x => send(x) }, range, own) { mut v, move s => body(mut v, s) }
+}
+
+/// The row of a slider: the behaviour is `bare.range`, the line is drawn here.
+@inline
+priv fn slider_cell<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, value: f32, send: |f32| -> Msg, range: Range, own: Vec<bare.Part>, body: |mut ui.View<Msg>, move bare.State| -> ()) {
+    let row = e
+    inset(mut v, row, key, 0.0, 4.0) { mut v =>
+    bare.range(mut v, e, "slider", words, ui.Box { h: .Fixed(e.theme.size.slider_h) }, value, { x => send(x) }, slider_spec(e, range)) { mut v, move s =>
+        if own.len() == 0 { slider_look(mut v, e, s, range) }
+        else {
+            let parts: [bare.Part] = [.Track, .Thumb]
+            for part in parts {
+                if !own.contains(part) { slider_look(mut v, e, s.of(part), range); continue }
+                let knob = part is .Thumb
+                v.col(if knob { "knob" } else { "own" }, ui.Box { w: if knob { .Fixed(e.theme.size.thumb_w) } else { .Fill }, h: .Fill, justify: .Center, align: .Center }) { mut v =>
+                    if knob { s.thumb(mut v) }
+                    body(mut v, s.of(part))
+                }
+            }
+        }
+    }
+    }
+}
+
+/// Whether parts are painted: those are told where the value is, so `draw` runs while it moves.
+priv fn slider_painted(e: Env) -> bool {
+    let own = e.theme.parts
+    own.slider_track != 0u32 || own.slider_fill != 0u32 || own.slider_thumb != 0u32
+}
+
+/// The pulse line stays from the left to the right in an app that reads from the right, as it was drawn.
+priv fn slider_spec(e: Env, range: Range) -> bare.RangeSpec {
+    bare.RangeSpec { range, thumb: e.theme.size.thumb_w, drawn: slider_painted(e), keeps_direction: true, dim: e.theme.state.disabled }
+}
+
+/// Vein's slider, drawn from what a `range`'s block is told: all of it, or with `s.of(.Track)` the line without its
+/// needle, or with `s.of(.Thumb)` the needle alone. `range` is the range the behaviour has, for the strokes of its steps.
+///
+/// ```blood
+/// vein.bare.range(mut v, e, "volume", "Volume", ui.Box { h: .Fixed(44.0) }, s.volume, { x => .Volume(x) }) { mut v, move s =>
+///     vein.slider_look(mut v, e, s)
+/// }
+/// ```
+pub fn slider_look<Msg>(mut v: ui.View<Msg>, around: Env, s: bare.State, range: Range = Range {}) {
+    let e = around.tuned(.Slider)
+    let size = e.theme.size
+    let wide = s.travel + size.thumb_w
+    if slider_painted(e) {
+        slider_parts(mut v, e, s, wide)
+        return
+    }
+    // It swells under the finger: the strokes rise and the needle grows. Neither that nor the value on its way runs
+    // `draw` again: the canvas follows them.
+    let line = e.theme.pulse
+    let shape = Pulse { needle: size.slider_h * 0.5, ..line }
+    let full = Pulse { crest: size.slider_h * 0.62, reach: line.reach + 1.5, needle: size.slider_h * 0.72, ..line }
+    let steps = range.steps()
+    let needle = e.color(.Primary)
+    let (ink, off) = (e.accent(), e.of(e.theme.colors.tick))
+    let (span, part) = (s.travel, s.part)
+    let name = match part {
+        .Thumb => "needle"
+        _ => "pulse"
+    }
+    v.canvas_static(name, ui.Size { w: wide, h: size.slider_h }) { mut g =>
+        shape.draw(mut g, size.thumb_w * 0.5, span, size.slider_h, full, steps, ink, off, needle, part)
+    }
+    for of in [s.at, s.grip, s.past, s.press] { v.follow_last(of, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0 }]) }
+    v.decorative()
+}
+
+/// The slider of a theme that paints its track or its thumb itself.
+priv fn slider_parts<Msg>(mut v: ui.View<Msg>, e: Env, of: bare.State, wide: f32) {
+    let s = e.theme.size
+    let (pos, span) = (of.pos, of.travel)
+    let stretch = of.past.x * span
+    if !(of.part is .Thumb) { v.row("rail", ui.Box { w: .Fixed(wide + std.f32.abs(stretch)), h: .Fill, align: .Center }) { mut v =>
+        v.shift(std.num.min<f32>(stretch, 0.0), 0.0)
+        bar(mut v, e, "bar", pos, s.slider_track - std.f32.abs(stretch) * 0.1, e.theme.parts.slider_track, .SliderTrack, e.theme.parts.slider_fill, .SliderFill)
+    }
+    v.decorative() }
+    if of.part is .Track { return }
+    let action = of.stop()
+    v.col("knob", ui.Box { w: .Fixed(s.thumb_w), h: .Fill, justify: .Center }) { mut v =>
+        v.shift(pos * span + stretch, 0.0)
+        let under = e.theme.shadows.thumb
+        let hovered = e.hovered(mut v, action)
+        let base = ui.Style { shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha, transition: .Snap, ..e.knob(e.theme.shape.thumb) }
+        if e.theme.colors.thumb is .Some(own) { base.bg = .Some(e.of(own)) }
+        if hovered { base.bg = .Some(e.under_mouse(base.bg ?? ui.Color.clear(), true)) }
+        piece(mut v, e, "thumb", ui.Box { h: .Fixed(s.thumb_h) }, e.theme.parts.slider_thumb, .SliderThumb, base, Doing { on: pos, hovered })
+    }
+    v.decorative()
+}

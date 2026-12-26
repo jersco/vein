@@ -1,0 +1,213 @@
+/// The renderer of Realm's art: a bloodshot film that knows nothing of the game. It reads a job (textures, meshes,
+/// materials and, for each picture, where the meshes stand, the eye and the sun) and draws one picture per frame. The
+/// art itself is in the Python beside this file, which writes the jobs, so that changing a picture compiles nothing.
+namespace bloodshot.realm_art
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+
+@derive(Copy)
+priv struct Instance { mesh: u64, material: u64, x: bloodshot.V3, y: bloodshot.V3, z: bloodshot.V3, origin: bloodshot.V3 }
+
+/// One picture: the point of the frame where the world's 0, 0, 0 stands, pixels to a world unit, the light, and which
+/// run of `Rig.instances` stands in it.
+@derive(Copy)
+priv struct Shot {
+    ppu: f32
+    anchor_x: f32
+    anchor_y: f32
+    env: bloodshot.V3
+    zenith: bloodshot.V3
+    sun: bloodshot.V3
+    sun_radius: f32
+    sun_color: bloodshot.V3
+    spp: u32
+    denoise: u32
+    first: u64
+    count: u64
+}
+
+/// A cursor over the job's bytes.
+priv struct Reader { data: std.bytes.Bytes, at: u64 }
+
+priv fn Reader.word(mut r: Reader) -> u32 {
+    let w = std.bytes.load_u32_le(r.data.view_of(), r.at)
+    r.at += 4u64
+    w
+}
+priv fn Reader.num(mut r: Reader) -> f32 { std.f32.from_bits(r.word()) }
+priv fn Reader.triple(mut r: Reader) -> bloodshot.V3 {
+    let x = r.num()
+    let y = r.num()
+    let z = r.num()
+    v(x, y, z)
+}
+priv fn Reader.text(mut r: Reader) -> str fails { bloodshot.Error } {
+    let n = r.word().to_u64()
+    let raw: Vec<u8> = []
+    for i in 0..n { raw.push(r.data.byte(r.at + i)) }
+    r.at += (n + 3u64) / 4u64 * 4u64
+    try { std.text.from_utf8(raw)? } catch {
+        std.Malformed { .. } => fail bloodshot.Error { kind: .Io, detail: "a texture's path is not text" }
+    }
+}
+
+priv struct Rig {
+    width: f32
+    height: f32
+    meshes: Vec<bloodshot.MeshId>
+    materials: Vec<bloodshot.Material3D>
+    instances: Vec<Instance>
+    shots: Vec<Shot>
+    card: bloodshot.MeshId
+}
+
+priv fn expose(r: Rig, mut s: bloodshot.Scene3D, i: u64) {
+    let shot = r.shots[i]
+    // Far off with a narrow lens, so that a thing is the same size wherever in the frame it stands.
+    let dist: f32 = 2000.0
+    let high = r.height / shot.ppu
+    let fov = 2.0 * std.f32.atan(high * 0.5 / dist) * 180.0 / std.f32.PI
+    // The camera stands 30 degrees over the ground and turned 45: a square tile is a diamond twice as wide as high.
+    let c = dist * 0.8660254
+    let lift = (shot.anchor_y - r.height * 0.5) / shot.ppu
+    let side = (r.width * 0.5 - shot.anchor_x) / shot.ppu
+    // Up and right on the screen, in the world.
+    let up = v(-0.35355339, 0.8660254, -0.35355339)
+    let right = v(0.70710678, 0.0, -0.70710678)
+    let target = up.mul(lift).add(right.mul(side))
+    let eye = target.add(v(c * 0.70710678, dist * 0.5, c * 0.70710678))
+    let cam = bloodshot.Camera3D { eye, target, fov_y_deg: fov, focus_distance: dist }
+    s.begin(cam, bloodshot.Trace3D {
+        spp: shot.spp, bounces: 4u32, sample_key: .Some(i), denoise_passes: shot.denoise
+        environment: shot.env, zenith: shot.zenith, exposure: 1.0
+    })
+    for k in shot.first..(shot.first + shot.count) {
+        let it = r.instances[k]
+        let pose = bloodshot.Transform3D { x: it.x, y: it.y, z: it.z, origin: it.origin }
+        s.instance(r.meshes[it.mesh], pose, r.materials[it.material])
+    }
+    if shot.sun_color.x + shot.sun_color.y + shot.sun_color.z > 0.0 {
+        s.directional(r.card, shot.sun, shot.sun_radius, shot.sun_color)
+    }
+}
+
+impl bloodshot.Painter for Rig {
+    fn draw(r: Rig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("art", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            let i = sample.frame
+            if i < r.shots.len() { expose(r, mut stage.scene3d, i) }
+        }
+    }
+}
+
+priv fn read_bytes(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { bloodshot.Error } {
+    try { std.bytes.Bytes.from_vec(std.sys.Fs.read(path)?) } catch {
+        std.sys.IoError { .. } => fail bloodshot.Error { kind: .Io, detail: "cannot read $path" }
+    }
+}
+
+priv fn map_at(maps: Vec<bloodshot.Map3D>, n: u32) -> bloodshot.Map3D {
+    if n == 0u32 { bloodshot.Map3D {} } else { maps[n.to_u64() - 1u64] }
+}
+
+priv fn film(path: str) -> bloodshot.Scene<Rig> needs { std.sys.Fs } fails { bloodshot.Error } {
+    let r = Reader { data: read_bytes(path)?, at: 0u64 }
+    let g = bloodshot.Geometry3D {}
+    let _magic = r.word()
+    let width = r.word().to_f32()
+    let height = r.word().to_f32()
+
+    let maps: Vec<bloodshot.Map3D> = []
+    for _ in 0..r.word().to_u64() {
+        let file = r.text()?
+        let bytes = read_bytes(file)?
+        maps.push(g.encoded_image(bytes.view_of())?)
+    }
+
+    let meshes: Vec<bloodshot.MeshId> = []
+    for _ in 0..r.word().to_u64() {
+        let nv = r.word().to_u64()
+        let ni = r.word().to_u64()
+        let m = bloodshot.Mesh3D {}
+        for _ in 0..nv {
+            let p = r.triple()
+            let n = r.triple()
+            let u = r.num()
+            let w = r.num()
+            m.vertex(p, n, u, w)
+        }
+        for _ in 0..(ni / 3u64) {
+            let a = r.word()
+            let b = r.word()
+            let c = r.word()
+            m.triangle(a.to_u64(), b.to_u64(), c.to_u64())
+        }
+        meshes.push(g.add(move m))
+    }
+
+    let materials: Vec<bloodshot.Material3D> = []
+    for _ in 0..r.word().to_u64() {
+        let albedo = r.triple()
+        let roughness = r.num()
+        let emission = r.triple()
+        let albedo_map = map_at(maps, r.word())
+        let normal_map = map_at(maps, r.word())
+        let alpha_map = map_at(maps, r.word())
+        let normal_strength = r.num()
+        let group = r.word().to_u8()
+        let through = r.num()
+        materials.push(bloodshot.Material3D {
+            albedo, roughness, emission, albedo_map, normal_map, alpha_map, normal_strength
+            alpha_cutoff: if alpha_map.index == 0u32 { 0.0 } else { 0.5 }
+            matte_group: group, diffuse_transmission: through
+        })
+    }
+
+    let shots: Vec<Shot> = []
+    let instances: Vec<Instance> = []
+    for _ in 0..r.word().to_u64() {
+        let ppu = r.num()
+        let anchor_x = r.num()
+        let anchor_y = r.num()
+        let env = r.triple()
+        let zenith = r.triple()
+        let sun = r.triple()
+        let sun_radius = r.num()
+        let sun_color = r.triple()
+        let spp = r.word()
+        let denoise = r.word()
+        let count = r.word().to_u64()
+        shots.push(Shot { ppu, anchor_x, anchor_y, env, zenith, sun, sun_radius, sun_color, spp, denoise, first: instances.len(), count })
+        for _ in 0..count {
+            let mesh = r.word().to_u64()
+            let material = r.word().to_u64()
+            let x = r.triple()
+            let y = r.triple()
+            let z = r.triple()
+            let origin = r.triple()
+            instances.push(Instance { mesh, material, x, y, z, origin })
+        }
+    }
+
+    let card = g.add(bloodshot.Mesh3D.panel())
+    let length = shots.len() * bloodshot.ms(1000) / 60u64 + bloodshot.ms(20)
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Sprites")
+    seq.seek(length)
+    bloodshot.Scene<Rig> {
+        title: "Realm art", duration_ns: length, rig: Rig { width, height, meshes, materials, instances, shots, card }
+        geometry: move g, spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: []
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let .Some(path) = std.sys.Env.var("REALM_JOB") else {
+            std.sys.Stdio.eprintln("art: set REALM_JOB to a job file")
+            return 1u8
+        }
+        try { bloodshot.run_cli(film(path)?) } catch {
+            e => { std.sys.Stdio.eprintln("art: ${e.detail}"); 1u8 }
+        }
+    }
+}

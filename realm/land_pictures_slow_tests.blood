@@ -1,0 +1,184 @@
+/// Whole lands seen from far, as pictures: `vein test realm --slow --pictures -k "land from far"`. For looking at what
+/// the generator makes, not for comparing: every change of the land changes them.
+namespace realm.app_tests
+
+priv struct Far { map: realm.Map, least: f32, at: Option<(f32, f32)> }
+
+impl ui.App<ui.MeshView> for Far {
+    fn draw(s: Self, mut v: ui.View<ui.MeshView>) {
+        v.stack("map", ui.Box.fill()) { mut v =>
+            let camera = v.zoom_by_fingers(2.5, false, s.least, s.map.world.wide, s.map.world.high, s.at)
+            let light = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+            if v.mesh("ground", ui.Box.fill(), s.map.under.mesh, camera, light) is .Some(view) && s.map.under.lacks(view) { v.answer(view) }
+            let _ = v.sprites("world", ui.Box.fill(), realm.sheet(), s.map.world, camera, light)
+        }
+    }
+    fn on(mut s: Self, msg: ui.MeshView, mut cmds: ui.Cmds<ui.MeshView>) { s.map.under.look(msg) }
+}
+
+/// One seed, on a screen of `wide` by `high` points, pinched as far out as shows all of it.
+priv fn from_far(seed: u64, wide: i32, high: i32, name: str) {
+    let land = realm.rules.new_land(seed)
+    let world = realm.rules.new_world(land)
+    let map = realm.draw_map(land, realm.Ground.new(land), world, realm.Show { all: true })
+    let least = std.num.min<f32>(wide.to_f32() / (map.world.wide - 500.0), high.to_f32() / (map.world.high - 250.0))
+    let _ = dbg("seed $seed: ${map.world.sprites.len()} sprites, ${map.world.walks.len()} walks")
+    let p = testing.phone_of<ui.MeshView>(wide, high)
+    let app = Far { map, least, at: .None }
+    p.show(mut app)
+    let (mx, my) = (wide.to_f32() / 2.0, high.to_f32() / 2.0)
+    for _ in 0..3u64 {
+        p.finger_down(mut app, 8.0, my)
+        p.second_down(mut app, wide.to_f32() - 8.0, my)
+        p.both_to(mut app, mx - 12.0, my, mx + 12.0, my)
+        p.second_lift(mut app)
+        p.lift(mut app)
+        p.rest(mut app, 1.0)
+    }
+    p.picture(mut app, name)
+}
+
+/// The first seed of each kind of world.
+priv fn of_each_kind() -> Vec<u64> {
+    let out: Vec<u64> = []
+    for shape in [realm.rules.Shape.Range, realm.rules.Shape.Isthmus, realm.rules.Shape.Valley, realm.rules.Shape.Inland, realm.rules.Shape.Isles] {
+        let seed = 0u64
+        while realm.rules.world_shape(seed) != shape { seed += 1u64 }
+        out.push(seed)
+    }
+    out
+}
+
+test "a land from far, on a Mac" {
+    for seed in of_each_kind() {
+        let name = realm.rules.shape_name(realm.rules.world_shape(seed))
+        from_far(seed, 1280, 800, "$name on a mac")
+    }
+}
+
+test "a land from far, on a phone" {
+    for seed in [66u64, 7u64, 2024u64] { from_far(seed, 390, 844, "seed $seed on a phone") }
+}
+
+/// One seed at the zoom a game is played at, on a phone, with the tile `tx`, `ty` in the middle.
+priv fn close_up(seed: u64, tile: (u64, u64), name: str) {
+    let land = realm.rules.new_land(seed)
+    let world = realm.rules.new_world(land)
+    let map = realm.draw_map(land, realm.Ground.new(land), world, realm.Show { all: true })
+    let at = map.frame.place(tile.0.to_f32(), tile.1.to_f32())
+    let _ = dbg("$name: seed $seed at ${tile.0}, ${tile.1}")
+    let p = testing.phone_of<ui.MeshView>(390, 844)
+    let app = Far { map, least: 0.55, at: .Some(at) }
+    p.show(mut app)
+    p.rest(mut app, 1.0)
+    p.picture(mut app, name)
+}
+
+/// The tiles of a land, from the middle of it outwards.
+priv fn outwards(size: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let mid = size / 2u64
+    for r in 1..mid - 10u64 {
+        for k in 0..2u64 * r {
+            out.push((mid - r + k, mid - r))
+            out.push((mid + r, mid - r + k))
+            out.push((mid + r - k, mid + r))
+            out.push((mid - r, mid + r - k))
+        }
+    }
+    out
+}
+
+/// Whether there is bare rock a few tiles from `t` in the direction `dx`, `dy`.
+priv fn rock_that_way(l: realm.rules.Land, t: (u64, u64), dx: i64, dy: i64) -> bool {
+    for i in 2..7i64 {
+        let (x, y) = (t.0.to_i64() + dx * i, t.1.to_i64() + dy * i)
+        if l.at(x.to_u64(), y.to_u64()) == .Rock { return true }
+    }
+    false
+}
+
+/// Open ground with rock on two facing sides of it.
+priv fn a_pass(l: realm.rules.Land) -> (u64, u64) {
+    for t in outwards(l.size) {
+        if !l.walkable(t.0, t.1) || l.at(t.0, t.1) == .Ford { continue }
+        for (dx, dy) in [(1i64, 0i64), (0i64, 1i64), (1i64, 1i64), (1i64, -1i64)] {
+            if rock_that_way(l, t, dx, dy) && rock_that_way(l, t, 0i64 - dx, 0i64 - dy) { return t }
+        }
+    }
+    (0u64, 0u64)
+}
+
+/// How many of the tiles within `r` of `t` are water.
+priv fn water_round(l: realm.rules.Land, t: (u64, u64), r: u64) -> u64 {
+    let n = 0u64
+    for y in t.1 - r..t.1 + r + 1u64 {
+        for x in t.0 - r..t.0 + r + 1u64 {
+            if l.at(x, y) == .Water { n += 1u64 }
+        }
+    }
+    n
+}
+
+/// Narrow water that opens into wide water a few tiles on.
+priv fn a_mouth(l: realm.rules.Land) -> (u64, u64) {
+    for t in outwards(l.size) {
+        if l.at(t.0, t.1) != .Water || water_round(l, t, 3u64) > 24u64 { continue }
+        for (x, y) in [(t.0 + 6u64, t.1), (t.0 - 6u64, t.1), (t.0, t.1 + 6u64), (t.0, t.1 - 6u64)] {
+            if water_round(l, (x, y), 3u64) >= 47u64 { return t }
+        }
+    }
+    (0u64, 0u64)
+}
+
+/// Open grass with a wood on about a third of what lies round it.
+priv fn an_edge(l: realm.rules.Land) -> (u64, u64) {
+    for t in outwards(l.size) {
+        if l.at(t.0, t.1) != .Grass { continue }
+        let trees = 0u64
+        for y in t.1 - 5u64..t.1 + 6u64 {
+            for x in t.0 - 5u64..t.0 + 6u64 {
+                if l.item_at(x, y) is .Some(i) && l.items[i].what == .Tree { trees += 1u64 }
+            }
+        }
+        if trees >= 35u64 && trees <= 55u64 { return t }
+    }
+    (0u64, 0u64)
+}
+
+test "a land from far, then close, on a phone" {
+    let seeds = of_each_kind()
+    close_up(seeds[0u64], a_pass(realm.rules.new_land(seeds[0u64])), "close: a pass")
+    close_up(seeds[0u64], a_mouth(realm.rules.new_land(seeds[0u64])), "close: a river mouth")
+    close_up(seeds[0u64], an_edge(realm.rules.new_land(seeds[0u64])), "close: a forest edge")
+}
+
+/// A town's land at `tile`, the camera pinched to `times` what a game is played at.
+priv fn ground_look(seed: u64, tile: (u64, u64), times: f32, name: str) {
+    let land = realm.rules.new_land(seed)
+    let world = realm.rules.new_world(land)
+    let map = realm.draw_map(land, realm.Ground.new(land), world, realm.Show { all: true })
+    let at = map.frame.place(tile.0.to_f32(), tile.1.to_f32())
+    let p = testing.phone_of<ui.MeshView>(390, 844)
+    let app = Far { map, least: 0.25, at: .Some(at) }
+    p.show(mut app)
+    if times != 1.0 {
+        let near: f32 = if times > 1.0 { 50.0 } else { 160.0 }
+        p.finger_down(mut app, 195.0 - near, 422.0)
+        p.second_down(mut app, 195.0 + near, 422.0)
+        p.both_to(mut app, 195.0 - near * times, 422.0, 195.0 + near * times, 422.0)
+        p.second_lift(mut app)
+        p.lift(mut app)
+    }
+    p.rest(mut app, 1.0)
+    p.picture(mut app, name)
+}
+
+test "the ground at play, close at a shore, and far over a range" {
+    let seed = realm.SEED
+    let land = realm.rules.new_land(seed)
+    let town = realm.rules.new_world(land).towns[0u64]
+    ground_look(seed, (town.tx, town.ty), 1.0, "ground at play")
+    ground_look(seed, a_mouth(land), 2.4, "ground close at a shore")
+    ground_look(seed, a_pass(land), 0.35, "ground far over a range")
+}

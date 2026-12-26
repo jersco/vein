@@ -1,0 +1,52 @@
+/// The Gallery's sign-in, sign-up and address, filled and sent as a person and the system would, with nothing an audit
+/// finds wrong.
+namespace gallery.forms_tests
+
+priv fn field(name: str) -> testing.By { testing.By { exact: name.clone(), kind: .Some(.TextField) } }
+
+priv fn opened(title: str) -> (testing.Phone<gallery.Msg>, gallery.App) {
+    let p = testing.phone<gallery.Msg>()
+    let app = gallery.App { system: p.system }
+    p.show(mut app)
+    p.open_address(mut app, "/lists/$title")
+    p.wait(mut app, 1.0)
+    (move p, move app)
+}
+
+test "signing in: the server's refusal is a line of its own, and what the system fills in is sent" {
+    let (p, app) = opened("Sign in")
+    assert p.tap(mut app, field("Email"))
+    p.write(mut app, "anna@example.com")
+    p.enter(mut app)
+    p.write(mut app, "nope")
+    p.enter(mut app)
+    assert p.sees("Wrong email or password. The password here is “correct horse”.")
+    assert p.autofill(mut app, "Password", "correct horse")
+    assert p.tap(mut app, testing.button("Sign in"))
+    assert p.sees("Signed in as anna@example.com.") && p.gone(field("Password"))
+    assert p.check(p.problems(mut app).len() == 0, "nothing for the audit")
+}
+
+test "signing up: an empty form shows its faults and a filled one asks for the code" {
+    let (p, app) = opened("Sign up")
+    assert p.tap(mut app, testing.button("Create account"))
+    assert p.sees("Enter your name") && p.sees("Use 8 characters or more")
+    assert p.check(p.problems(mut app).len() == 0, "nothing for the audit")
+    assert p.autofill(mut app, "Name", "Anna")
+    assert p.autofill(mut app, "Email", "anna@example.com")
+    assert p.autofill(mut app, "Password", "correct horse")
+    assert p.tap(mut app, testing.button("Create account"))
+    assert p.sees("Check your messages")
+}
+
+test "an address: Return walks its fields, on from the number pad too, and sends from the last" {
+    let (p, app) = opened("Address")
+    assert p.tap(mut app, field("Full name"))
+    for words in ["Anna Berg", "0700000000", "Main Street 1", "", "12345", "Springfield", "Sweden"] {
+        if words != "" { p.write(mut app, words) }
+        p.enter(mut app)
+    }
+    assert p.sees("Saved.")
+    assert app.forms.phone == "0700000000" && app.forms.street == "Main Street 1" && app.forms.country == "Sweden"
+    assert p.check(p.problems(mut app).len() == 0, "nothing for the audit")
+}

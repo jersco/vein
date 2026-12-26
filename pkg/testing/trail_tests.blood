@@ -1,0 +1,71 @@
+/// `View.trail`: a number that stays behind one a finger moves.
+namespace testing.trail_tests
+
+pub enum Msg { Nothing }
+
+pub struct App {
+    system: vein.System = vein.System {}
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let hand = v.slide("hand", 0.0)
+            v.col("strip", ui.Box { w: .Fill, h: .Fixed(120.0) }) { mut v =>
+                if v.pan(.Sideways, .Some(hand)) is .Some(ev) {
+                    if ev.kind is .End | .Cancel { v.slide_to(hand, v.slide_now(hand).x, ui.motion.SETTLE) }
+                    // Nothing more to say while it moves: the painter has it.
+                    else { v.quiet_within(ui.Rect { x: ev.x - 2000.0, y: ev.y - 2000.0, w: 4000.0, h: 4000.0 }) }
+                }
+                let lag = v.trail("lag", hand, ui.motion.SETTLE)
+                v.col("ahead", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0) }) { mut v =>
+                    v.follow(hand, [ui.Stop { at: 0.0 }, ui.Stop { at: 100.0, x: 100.0 }])
+                    v.text("t", "ahead", ui.StyleId.none())
+                }
+                v.col("behind", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0) }) { mut v =>
+                    v.follow(lag, [ui.Stop { at: 0.0 }, ui.Stop { at: 100.0, x: 100.0 }])
+                    v.text("t", "behind", ui.StyleId.none())
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { let _ = msg }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a trail stays behind a finger that moves, catches up when it rests, and costs no draw" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.settle(mut app)
+    let y = p.rect("ahead").y + 10.0
+    p.finger_down(mut app, 100.0, y)
+    p.move_to(mut app, 130.0, y, 0.1)
+    let drawn = p.work()
+    p.move_to(mut app, 330.0, y, 0.15)
+    let gap = p.rect("ahead").x - p.rect("behind").x
+    assert p.check(gap > 40.0, "behind the finger: $gap")
+    p.wait(mut app, 1.0)
+    let rest = p.rect("ahead").x - p.rect("behind").x
+    assert p.check(std.f32.abs(rest) < 1.0, "caught up: $rest")
+    assert p.equals(p.work().since(drawn).draws(), 0u64, "draws while the finger moved")
+    p.lift(mut app)
+    assert p.settle(mut app)
+}
+
+test "with less motion a trail is wherever what it follows is" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    p.less_motion()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.settle(mut app)
+    let y = p.rect("ahead").y + 10.0
+    p.finger_down(mut app, 100.0, y)
+    p.move_to(mut app, 330.0, y, 0.15)
+    let gap = p.rect("ahead").x - p.rect("behind").x
+    assert p.check(std.f32.abs(gap) < 1.0, "with it: $gap")
+    p.lift(mut app)
+    assert p.settle(mut app)
+}

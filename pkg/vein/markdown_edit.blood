@@ -1,0 +1,278 @@
+/// The edits a Markdown editor's buttons and keys make. Each says what to type where: the editor types it itself.
+namespace vein
+
+/// What `markdown_edit` does to the selected words: marks around them, a mark before their lines, or what Return does.
+@derive(Copy, Eq)
+pub enum MarkdownEdit { Bold, Italic, Code, Link, List, Task, Quote, Heading, Indent, Outdent, Enter }
+
+/// The edit for `what`, with bytes `from` to `to` of `words` selected. A mark that is already there is taken away.
+/// Return (`.Enter`) goes on with a list, a task or a quote, and ends it on an empty item.
+///
+/// ```blood
+/// // A button of your own, for the editor under "note":
+/// if v.selected("note") is .Some((from, to)) { vein.button(mut v, e, "bold", "Bold", .Edit(vein.markdown_edit(s.text, from, to, .Bold))) }
+/// // and give the editor what it sent: vein.EditorSpec { edit: s.edit }
+/// ```
+pub fn markdown_edit(words: str, from: u64, to: u64, what: vein.MarkdownEdit) -> ui.TextEdit from {} {
+    let a = std.num.min<u64>(from, words.len())
+    let b = std.num.max<u64>(std.num.min<u64>(to, words.len()), a)
+    match what {
+        .Bold => md_wrap(words, a, b, "**", 2)
+        .Italic => md_wrap(words, a, b, "*", 1)
+        .Code => md_wrap(words, a, b, "`", 1)
+        .Link => md_link(words, a, b)
+        .Enter => md_enter(words, a, b)
+        _ => md_lines(words, a, b, what)
+    }
+}
+
+priv fn md_put(from: u64, to: u64, move words: str, select: (u64, u64)) -> ui.TextEdit { ui.TextEdit { from, to, words, select } }
+
+/// How many of `c` stand just before byte `at`, and from byte `at` on.
+priv fn md_before(words: str, at: u64, c: u8) -> u64 {
+    let n: u64 = 0
+    while n < at && words.byte(at - 1 - n) == c { n += 1 }
+    n
+}
+priv fn md_after(words: str, at: u64, c: u8) -> u64 {
+    let n: u64 = 0
+    while at + n < words.len() && words.byte(at + n) == c { n += 1 }
+    n
+}
+
+/// Whether `n` of the mark's letter on each side hold this mark: one star is italic, two are bold, three are both.
+priv fn md_there(c: u8, long: u64, n: u64) -> bool { if c != '*' { n >= long } else if long == 2 { n >= 2 } else { n % 2 == 1 } }
+
+/// `mark` around the selection, or taken from around it. `long` is how long it is.
+priv fn md_wrap(words: str, from: u64, to: u64, mark: str, long: u64) -> ui.TextEdit {
+    let a = from
+    let b = to
+    // Spaces at the ends stay outside the marks.
+    while a < b && words.byte(a) == ' ' { a += 1 }
+    while b > a && words.byte(b - 1) == ' ' { b -= 1 }
+    let c = mark.byte(0)
+    let outside = std.num.min<u64>(md_before(words, a, c), md_after(words, b, c))
+    let inner = std.num.min<u64>(md_after(words, a, c), md_before(words, b, c))
+    if md_there(c, long, outside) {
+        return md_put(a - long, b + long, words[a..b].clone(), (a - long, b - long))
+    }
+    if b - a >= 2 * long && md_there(c, long, inner) {
+        return md_put(a, b, words[a + long..b - long].clone(), (a, b - 2 * long))
+    }
+    let made = ""
+    made.push(mark)
+    made.push(words[a..b])
+    made.push(mark)
+    md_put(a, b, made, (a + long, b + long))
+}
+
+/// A link with the selection as its words, or as where it goes when it is an address. The caret goes where the other is.
+priv fn md_link(words: str, from: u64, to: u64) -> ui.TextEdit {
+    let chosen = words[from..to]
+    if markdown_address(chosen) {
+        return md_put(from, to, "[](${chosen.clone()})", (from + 1, from + 1))
+    }
+    let at = if from == to { from + 1 } else { to + 3 }
+    md_put(from, to, "[${chosen.clone()}]()", (at, at))
+}
+
+/// Whether `words` is one web address and nothing else.
+fn markdown_address(words: str) -> bool {
+    if !words.starts_with("https://") && !words.starts_with("http://") { return false }
+    for i in 0..words.len() { let c = words.byte(i); if c == ' ' || c == '\n' || c == '\t' { return false } }
+    true
+}
+
+/// The marks a line begins with.
+priv struct MdLine {
+    /// Spaces and tabs, and then the `>`s of quotes: up to `marker`.
+    marker: u64
+    /// Up to where the words begin.
+    words: u64
+    quotes: u64 = 0
+    bullet: bool = false
+    /// The number of a numbered item, and whether a `)` follows it.
+    number: Option<u64> = .None
+    paren: bool = false
+    task: bool = false
+    done: bool = false
+    heading: u64 = 0
+}
+
+/// Reads the marks of the line from byte `at` to byte `end`.
+priv fn md_line(words: str, at: u64, end: u64) -> MdLine {
+    let i = at
+    let quotes: u64 = 0
+    while i < end && (words.byte(i) == ' ' || words.byte(i) == '\t') { i += 1 }
+    while i < end && words.byte(i) == '>' { quotes += 1; i += 1; while i < end && words.byte(i) == ' ' { i += 1 } }
+    let l = MdLine { marker: i, words: i, quotes }
+    let hashes: u64 = 0
+    while i + hashes < end && words.byte(i + hashes) == '#' { hashes += 1 }
+    if hashes > 0 && hashes <= 6 && (i + hashes == end || words.byte(i + hashes) == ' ') {
+        l.heading = hashes
+        l.words = std.num.min<u64>(i + hashes + 1, end)
+        return l
+    }
+    let c: u8 = if i < end { words.byte(i) } else { 0u8 }
+    if (c == '-' || c == '*' || c == '+') && i + 1 < end && words.byte(i + 1) == ' ' {
+        l.bullet = true
+        i += 2
+    } else {
+        let n: u64 = 0
+        let digits: u64 = 0
+        while i + digits < end && digits < 9 && words.byte(i + digits) >= '0' && words.byte(i + digits) <= '9' { n = n * 10 + (words.byte(i + digits) - '0').to_u64(); digits += 1 }
+        let stop: u8 = if i + digits < end { words.byte(i + digits) } else { 0u8 }
+        if digits == 0 || (stop != '.' && stop != ')') || i + digits + 1 >= end || words.byte(i + digits + 1) != ' ' { return l }
+        l.number = .Some(n)
+        l.paren = stop == ')'
+        i += digits + 2
+    }
+    if i + 2 < end && words.byte(i) == '[' && words.byte(i + 2) == ']' && (i + 3 == end || words.byte(i + 3) == ' ') {
+        let box = words.byte(i + 1)
+        if box == ' ' || box == 'x' || box == 'X' {
+            l.task = true
+            l.done = box != ' '
+            i = std.num.min<u64>(i + 4, end)
+        }
+    }
+    l.words = i
+    l
+}
+
+priv fn md_bol(words: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && words.byte(i - 1) != '\n' { i -= 1 }
+    i
+}
+priv fn md_eol(words: str, at: u64) -> u64 {
+    let i = at
+    while i < words.len() && words.byte(i) != '\n' { i += 1 }
+    i
+}
+
+/// A mark before every line of the selection, or taken from before each when all have it.
+priv fn md_lines(words: str, from: u64, to: u64, what: vein.MarkdownEdit) -> ui.TextEdit {
+    let start = md_bol(words, from)
+    // A selection that ends where a line begins does not take that line.
+    let last = if to > from && md_bol(words, to) == to { to - 1 } else { to }
+    let stop = md_eol(words, last)
+    let all = true
+    let at = start
+    while at <= stop {
+        let end = md_eol(words, at)
+        let l = md_line(words, at, end)
+        let has = match what { .List => (l.bullet || l.number is .Some(_)) && !l.task, .Task => l.task && l.done, .Quote => l.quotes > 0, _ => true }
+        if !has && (end > at || start == stop) { all = false }
+        at = end + 1
+    }
+    let out = ""
+    let first: i64 = 0
+    at = start
+    while at <= stop {
+        let end = md_eol(words, at)
+        let l = md_line(words, at, end)
+        let line = md_changed(words, at, end, l, what, all, start == stop)
+        if at == start { first = line.len().to_i64() - (end - at).to_i64() }
+        out.push(line)
+        if end < stop { out.push("\n") }
+        at = end + 1
+    }
+    let caret: (u64, u64) = if from == to {
+        let moved = from.to_i64() + first
+        let x = if moved < start.to_i64() { start } else { moved.to_u64() }
+        (x, x)
+    } else {
+        (start, start + out.len())
+    }
+    md_put(start, stop, out, caret)
+}
+
+/// The line from `at` to `end` with its mark changed as `what` says; `all` of the lines have it already.
+priv fn md_changed(words: str, at: u64, end: u64, l: MdLine, what: vein.MarkdownEdit, all: bool, alone: bool) -> str {
+    let head: str = words[at..l.marker].clone()
+    let rest: str = words[l.words..end].clone()
+    let marks: str = words[l.marker..l.words].clone()
+    let listed = l.bullet || l.number is .Some(_)
+    let line: str = words[at..end].clone()
+    let step: u64 = if l.number is .Some(_) { 3 } else { 2 }
+    if what == .Indent { return "${if step == 3 { "   " } else { "  " }}$line" }
+    if what == .Outdent {
+        let n: u64 = 0
+        if end > at && words.byte(at) == '\t' { n = 1 } else { while n < step && at + n < end && words.byte(at + n) == ' ' { n += 1 } }
+        return words[at + n..end].clone()
+    }
+    if end == at && !alone { return line }
+    if what == .List {
+        return if all { "$head$rest" } else if listed && !l.task { line } else if l.task { "$head- $rest" } else { "$head- $marks$rest" }
+    }
+    if what == .Task {
+        // None, then to do, then done, then none again.
+        if all { return "$head$rest" }
+        if l.task { return "$head- [x] $rest" }
+        return if listed { "$head$marks[ ] $rest" } else { "$head- [ ] $marks$rest" }
+    }
+    if what == .Quote {
+        if !all { return "> $line" }
+        let i = at
+        while i < end && words.byte(i) == ' ' { i += 1 }
+        let after = i + 1
+        if after < end && words.byte(after) == ' ' { after += 1 }
+        return "${words[at..i].clone()}${words[after..end].clone()}"
+    }
+    // A heading: one, two, three, then words again.
+    let level = if l.heading >= 3 { 0u64 } else { l.heading + 1 }
+    let hashes = if level == 0 { "" } else if level == 1 { "# " } else if level == 2 { "## " } else { "### " }
+    let plain: str = if l.heading > 0 { rest } else { words[l.marker..end].clone() }
+    "$head$hashes$plain"
+}
+
+/// Return: a new line that goes on with what this one is, or the end of it when this one has no words.
+priv fn md_enter(words: str, from: u64, to: u64) -> ui.TextEdit {
+    let start = md_bol(words, from)
+    let end = md_eol(words, from)
+    let l = md_line(words, start, end)
+    let listed = l.bullet || l.number is .Some(_)
+    if (!listed && l.quotes == 0) || from < l.words { return md_put(from, to, "\n", (from + 1, from + 1)) }
+    if from == to && l.words == end {
+        // An empty item in a list inside a list steps out one; otherwise the marks go.
+        if listed && start < end && (words.byte(start) == ' ' || words.byte(start) == '\t') {
+            let back = md_lines(words, from, to, .Outdent)
+            return back
+        }
+        return md_put(start, end, "", (start, start))
+    }
+    let made = "\n"
+    let head: str = words[start..l.marker].clone()
+    made.push(head)
+    if l.number is .Some(n) {
+        let next = n + 1
+        made.push("$next${if l.paren { ")" } else { "." }} ")
+    } else if l.bullet {
+        made.push(words[l.marker..l.marker + 2])
+    }
+    if l.task { made.push("[ ] ") }
+    let at = from + made.len()
+    md_put(from, to, made, (at, at))
+}
+
+/// What Return, or words put over a selection, call for beyond what they typed: Return goes on with a list or ends it, and
+/// an address pasted over words makes them a link. `words` have it already, as bytes `from` to `to` in place of `under`.
+fn markdown_entered(words: str, from: u64, to: u64, under: str) -> Option<ui.TextEdit> from {} {
+    if from > to || to > words.len() { return .None }
+    let put: str = words[from..to].clone()
+    if put == "\n" {
+        // As the words were before Return, so that it is answered as `markdown_edit` answers it.
+        let before: str = words[0..from].clone()
+        before.push(under)
+        before.push(words[to..words.len()])
+        let end = from + under.len()
+        let made = markdown_edit(before, from, end, .Enter)
+        if made.words == "\n" && made.from == from && made.to == end { return .None }
+        // Over the words as they are now, where the break stands for what was under.
+        return .Some(ui.TextEdit { from: made.from, to: made.to + 1 - under.len(), words: made.words.clone(), select: made.select })
+    }
+    if under == "" || !markdown_address(put) || markdown_address(under) || under.contains("http") || under.contains("\n") || under.contains("]") { return .None }
+    let made = "[$under]($put)"
+    let after = from + made.len()
+    .Some(ui.TextEdit { from, to, words: made, select: (after, after) })
+}

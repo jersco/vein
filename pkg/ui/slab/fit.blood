@@ -1,0 +1,318 @@
+/// Containers that decide by their own size what of their children shows: the first that fits, as many as fit, and a row
+/// that goes on to the next line. `layout.blood` calls the four passes here. What is left out is laid out like the rest
+/// and marked in `Laid.left`; `commit` makes it see-through and clips it to nothing, so that it is not painted, touched
+/// or read out.
+namespace ui.engine
+
+@derive(Eq, Show, Copy)
+pub enum Fit {
+    /// The first child whose natural size fits, else the last.
+    Alternatives
+    /// Children from the top while they fit the height, the others left out.
+    Rows
+    /// A row that goes on to the next line.
+    Wrap
+}
+
+/// Room for `f32` rounding in "does it fit".
+const FIT_SLACK: f32 = 0.5
+
+/// Whether layout left node `i` out. Everything inside it goes with it.
+@budget(max_heap_allocs: 0)
+pub fn Laid.left_out_at(l: ui.engine.Laid, i: u64) -> bool { i < l.left.len() && l.left[i] }
+
+/// How wide the content would like to be.
+@budget(max_heap_allocs: 0)
+fn fit_natural_w(decl: ui.engine.Decl, i: u64, mode: ui.engine.Fit, laid: ui.engine.Laid) -> f32 {
+    match mode {
+        ui.engine.Fit.Alternatives => if decl.end[i].to_u64() > i + 1 { laid.nat[i + 1].w } else { 0.0 }
+        ui.engine.Fit.Rows => widest(decl, i, laid)
+        ui.engine.Fit.Wrap => {
+            let end = decl.end[i].to_u64()
+            let sum: f32 = 0.0
+            let count: u64 = 0
+            loop (j: u64 = i + 1) {
+                if j >= end { break () }
+                if laid.nat[j].w > 0.0 { sum = sum + laid.nat[j].w; count = count + 1 }
+                continue(decl.end[j].to_u64())
+            }
+            sum + gaps(decl, i, count)
+        }
+    }
+}
+
+/// Widths and x of the children.
+@budget(max_heap_allocs: 0)
+fn fit_grow_w(decl: ui.engine.Decl, widths: Vec<ui.Sizing>, i: u64, mode: ui.engine.Fit, align: ui.Align, x0: f32, inner_w: f32, mut laid: ui.engine.Laid) {
+    if !(mode is ui.engine.Fit.Wrap) {
+        stretch_w(decl, widths, i, x0, inner_w, align, mut laid)
+        return
+    }
+    let end = decl.end[i].to_u64()
+    let gap = gap_of(decl, i)
+    let x = x0
+    let first = i + 1
+    loop (j: u64 = i + 1) {
+        if j >= end { break () }
+        let w = match widths[j] {
+            ui.Sizing.Fixed { pt } => clamp_w(decl, j, pt)
+            ui.Sizing.Fill | ui.Sizing.Hug => clamp_w(decl, j, if laid.nat[j].w < inner_w { laid.nat[j].w } else { inner_w })
+        }
+        if x > x0 && x + w > x0 + inner_w + FIT_SLACK {
+            end_line(decl, widths, i, first, j, x0, inner_w, mut laid)
+            x = x0
+            first = j
+        }
+        laid.target[j].x = x
+        laid.target[j].w = w
+        // What is nothing wide takes no gap either.
+        if w > 0.0 { x = x + w + gap }
+        continue(decl.end[j].to_u64())
+    }
+    end_line(decl, widths, i, first, end, x0, inner_w, mut laid)
+}
+
+/// A line of a wrapping row is complete: its `Fill` children share what is left, else the box's `justify` places them.
+@budget(max_heap_allocs: 0)
+priv fn end_line(decl: ui.engine.Decl, widths: Vec<ui.Sizing>, i: u64, first: u64, stop: u64, x0: f32, inner_w: f32, mut laid: ui.engine.Laid) {
+    let gap = gap_of(decl, i)
+    let used: f32 = 0.0
+    let count: u64 = 0
+    let fills: u64 = 0
+    loop (j: u64 = first) {
+        if j >= stop { break () }
+        if laid.target[j].w > 0.0 || widths[j] is ui.Sizing.Fill { used = used + laid.target[j].w; count = count + 1 }
+        if widths[j] is ui.Sizing.Fill { fills = fills + 1 }
+        continue(decl.end[j].to_u64())
+    }
+    if count == 0 { return }
+    used = used + gap * (count - 1).to_f32()
+    let free = ui.nonneg_f32(inner_w - used)
+    let none: (f32, f32) = (0.0, 0.0)
+    let (lead, extra) = if fills > 0 { none } else { justify_offsets(decl.justify[i], inner_w, used, count) }
+    let x = x0 + lead
+    loop (j: u64 = first) {
+        if j >= stop { break () }
+        if fills > 0 && widths[j] is ui.Sizing.Fill { laid.target[j].w = clamp_w(decl, j, laid.target[j].w + free / fills.to_f32()) }
+        laid.target[j].x = x
+        if laid.target[j].w > 0.0 { x = x + laid.target[j].w + gap + extra }
+        continue(decl.end[j].to_u64())
+    }
+}
+
+/// The child an `Alternatives` box shows in `inner_w` by `inner_h` points, or the end of the box when it is empty.
+@budget(max_heap_allocs: 0)
+fn chosen(decl: ui.engine.Decl, i: u64, laid: ui.engine.Laid, inner_w: f32, inner_h: f32) -> u64 {
+    let end = decl.end[i].to_u64()
+    let last = end
+    loop (j: u64 = i + 1) {
+        if j >= end { break last }
+        if laid.nat[j].w <= inner_w + FIT_SLACK && laid.nat[j].h <= inner_h + FIT_SLACK { break j }
+        last = j
+        continue(decl.end[j].to_u64())
+    }
+}
+
+/// The child after the last one on the wrapped line that starts at `first`: the next one that begins left of where
+/// the line has got to.
+@budget(max_heap_allocs: 0)
+priv fn line_stop(decl: ui.engine.Decl, first: u64, end: u64, laid: ui.engine.Laid) -> u64 {
+    let right = laid.target[first].x + laid.target[first].w
+    loop (j: u64 = decl.end[first].to_u64()) {
+        if j >= end { break end }
+        if laid.target[j].x < right - 0.01 { break j }
+        if laid.target[j].w > 0.0 { right = laid.target[j].x + laid.target[j].w }
+        continue(decl.end[j].to_u64())
+    }
+}
+
+/// How high the content would like to be, without the padding.
+@budget(max_heap_allocs: 0)
+fn fit_natural_h(decl: ui.engine.Decl, heights: Vec<ui.Sizing>, i: u64, mode: ui.engine.Fit, align: ui.Align, inner_w: f32, laid: ui.engine.Laid) -> f32 {
+    let end = decl.end[i].to_u64()
+    match mode {
+        ui.engine.Fit.Alternatives => {
+            let k = chosen(decl, i, laid, inner_w, ui.MAX_LAYOUT_F32)
+            if k < end { laid.nat[k].h } else { 0.0 }
+        }
+        ui.engine.Fit.Rows => content_h(decl, i, laid.nat) - pad_y(pad_of(decl, i))
+        ui.engine.Fit.Wrap => {
+            let total: f32 = 0.0
+            let lines: u64 = 0
+            loop (j: u64 = i + 1) {
+                if j >= end { break () }
+                let stop = line_stop(decl, j, end, laid)
+                let (_, h) = line_size(decl, heights, j, stop, align, laid)
+                total = total + h
+                lines = lines + 1
+                continue(stop)
+            }
+            total + gaps(decl, i, lines)
+        }
+    }
+}
+
+/// The baseline a wrapped line's children share, and how high the line is.
+@budget(max_heap_allocs: 0)
+priv fn line_size(decl: ui.engine.Decl, heights: Vec<ui.Sizing>, first: u64, stop: u64, align: ui.Align, laid: ui.engine.Laid) -> (f32, f32) {
+    let up: f32 = 0.0
+    let down: f32 = 0.0
+    let tall: f32 = 0.0
+    loop (j: u64 = first) {
+        if j >= stop { break () }
+        let jb = if align == ui.Align.Baseline { resolved_base_at(decl, heights, laid, j, laid.nat[j].h, true) } else { 0.0 }
+        up = more(up, jb)
+        down = more(down, laid.nat[j].h - jb)
+        tall = more(tall, laid.nat[j].h)
+        continue(decl.end[j].to_u64())
+    }
+    (up, if align == ui.Align.Baseline { up + down } else { tall })
+}
+
+/// Heights and y of the children, and which of them are left out.
+@budget(max_heap_allocs: 0)
+fn fit_grow_h(decl: ui.engine.Decl, heights: Vec<ui.Sizing>, i: u64, mode: ui.engine.Fit, align: ui.Align, y0: f32, inner_w: f32, inner_h: f32, mut laid: ui.engine.Laid) {
+    let end = decl.end[i].to_u64()
+    let gap = gap_of(decl, i)
+    match mode {
+        ui.engine.Fit.Alternatives => {
+            let k = chosen(decl, i, laid, inner_w, inner_h)
+            loop (j: u64 = i + 1) {
+                if j >= end { break () }
+                laid.target[j].y = y0
+                laid.target[j].h = clamp_h(decl, j, across_len(heights[j], inner_h, laid.nat[j].h))
+                laid.left[j] = j != k
+                continue(decl.end[j].to_u64())
+            }
+        }
+        ui.engine.Fit.Rows => {
+            let y = y0
+            let full = false
+            loop (j: u64 = i + 1) {
+                if j >= end { break () }
+                let h = clamp_h(decl, j, laid.nat[j].h)
+                if y + h > y0 + inner_h + FIT_SLACK { full = true }
+                laid.target[j].y = y
+                laid.target[j].h = h
+                laid.left[j] = full
+                y = y + h + gap
+                continue(decl.end[j].to_u64())
+            }
+        }
+        ui.engine.Fit.Wrap => {
+            let y = y0
+            loop (first: u64 = i + 1) {
+                if first >= end { break () }
+                let stop = line_stop(decl, first, end, laid)
+                let (up, tall) = line_size(decl, heights, first, stop, align, laid)
+                loop (j: u64 = first) {
+                    if j >= stop { break () }
+                    let h = clamp_h(decl, j, across_len(heights[j], tall, laid.nat[j].h))
+                    laid.target[j].h = h
+                    laid.target[j].y = match align {
+                        ui.Align.Start => y
+                        ui.Align.Center => y + (tall - h) / 2.0
+                        ui.Align.End => y + tall - h
+                        ui.Align.Baseline => y + up - resolved_base_at(decl, heights, laid, j, h, true)
+                    }
+                    laid.left[j] = false
+                    continue(decl.end[j].to_u64())
+                }
+                y = y + tall + gap
+                continue(stop)
+            }
+        }
+    }
+}
+
+namespace ui
+
+/// Shows the first of its children that fits, and the last when none does. A child fits when it is no wider than the box
+/// with its words unbroken, and no higher than a box of a fixed or filling height. The others are not painted, cannot
+/// be touched and are not read out.
+///
+/// ```
+/// v.first_that_fits("head", ui.Box { w: .Fill }) { mut v =>
+///     v.row("wide", ui.Box { gap: 8.0 }) { mut v => title(mut v); actions(mut v) }
+///     v.col("tall", ui.Box { gap: 4.0 }) { mut v => title(mut v); actions(mut v) }
+/// }
+/// ```
+@inline
+pub fn View.first_that_fits<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
+    let g: ui.Group = open_fit(mut v, key, ui.engine.Fit.Alternatives, b)
+    defer v.end(move g)
+    body(mut v)
+}
+
+/// A column that shows its children from the top for as long as they fit its height, and leaves the rest out. Give it a
+/// height from outside (`.Fill`, `.Fixed` or `max_h`). `left_out` says how many did not fit.
+///
+/// ```
+/// v.fit_rows("meals", ui.Box { h: .Fill, gap: 4.0 }) { mut v => for i in 0..n { meal(mut v, i) } }
+/// let more = v.left_out("meals")
+/// if more > 0 { line(mut v, "and $more more") }
+/// ```
+@inline
+pub fn View.fit_rows<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
+    let g: ui.Group = open_fit(mut v, key, ui.engine.Fit.Rows, b)
+    defer v.end(move g)
+    body(mut v)
+}
+
+/// A row that goes on to the next line when a child does not fit. `gap` is between children and between lines, `align`
+/// places them within their line, `justify` places the line, and `.Fill` children take what is left of theirs.
+///
+/// ```
+/// v.wrap_row("tags", ui.Box { w: .Fill, gap: 8.0 }) { mut v => for i in 0..n { chip(mut v, i) } }
+/// ```
+@inline
+pub fn View.wrap_row<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
+    let g: ui.Group = open_fit(mut v, key, ui.engine.Fit.Wrap, b)
+    defer v.end(move g)
+    body(mut v)
+}
+
+/// How many children the `fit_rows` box `key` in the open container left out. It is the answer for this frame: when it
+/// changes, the frame is laid out again before it is shown.
+pub fn View.left_out<Msg>(mut v: ui.View<Msg>, key: str) -> u64 {
+    let id = v.scope_id().child(key)
+    v.memo.recording = .None
+    v.memo_poisoned = true
+    v.lazies.draw += 1
+    let draw = v.lazies.draw
+    for c in mut v.lazies.cut { if c.id == id { c.draw = draw; return c.n } }
+    if v.lazies.cut.len() >= 64 { v.lazies.cut.retain { c => c.draw + 1024 > draw } }
+    v.lazies.cut.push(ui.engine.Cut { id, n: 0, draw })
+    0
+}
+
+priv fn open_fit<Msg>(mut v: ui.View<Msg>, key: str, mode: ui.engine.Fit, b: ui.Box) -> ui.Group {
+    let id = v.scope_id().child(key)
+    open_box_id(mut v, id, ui.engine.Kind.Fit { mode, align: b.align }, b.gap, b)
+}
+
+namespace ui.engine
+
+/// How many children a `fit_rows` box left out, for `View.left_out`.
+struct Cut { id: ui.Id, n: u64, draw: u64 }
+
+/// Reads what `View.left_out` waits for off the last layout. True when something changed.
+fn look_cut<Msg>(mut w: ui.Scene<Msg>) -> bool {
+    let again = false
+    for k in 0..w.slab.v.lazies.cut.len() {
+        let id = w.slab.v.lazies.cut[k].id
+        let .Some(node) = w.slab.v.decl.find(id) else { continue }
+        let end = w.slab.v.decl.end[node.to_u64()].to_u64()
+        let n: u64 = 0
+        loop (j: u64 = node.to_u64() + 1) {
+            if j >= end { break () }
+            if w.slab.laid.left_out_at(j) { n = n + 1 }
+            continue(w.slab.v.decl.end[j].to_u64())
+        }
+        if n != w.slab.v.lazies.cut[k].n {
+            w.slab.v.lazies.cut[k].n = n
+            again = true
+        }
+    }
+    again
+}

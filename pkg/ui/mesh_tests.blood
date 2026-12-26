@@ -1,0 +1,161 @@
+/// `View.mesh`: what a window is given of a mesh, and what of it each frame paints.
+namespace ui.mesh_tests
+
+pub struct App { mesh: ui.Mesh }
+
+impl ui.App<u64> for App {
+    fn draw(s: Self, mut v: ui.View<u64>) {
+        v.stack("map", ui.Box.fill()) { mut v =>
+            let camera = v.zoom_by_fingers(1.0, false, 0.5, 2000.0, 2000.0)
+            let _ = v.mesh("ground", ui.Box.fill(), s.mesh, camera)
+        }
+    }
+    fn on(mut s: Self, msg: u64, mut cmds: ui.Cmds<u64>) {}
+}
+
+priv fn point(x: f32, y: f32, u: f32, v: f32, shade: f32) -> ui.Point {
+    ui.Point { x, y, u, v, color: ui.Color { r: shade, g: shade, b: shade, a: 1.0 } }
+}
+
+/// A square `side` points wide with its corner at `x`, `y`, one copy of its texture across.
+priv fn square(x: f32, y: f32, side: f32, shade: f32) -> ui.Patch {
+    ui.Patch {
+        points: [point(x, y, 0.0, 0.0, shade), point(x + side, y, 1.0, 0.0, shade), point(x, y + side, 0.0, 1.0, shade), point(x + side, y + side, 1.0, 1.0, shade)]
+        triangles: [0u16, 1u16, 2u16, 2u16, 1u16, 3u16]
+    }
+}
+
+/// 2000 points each way in 100 pieces, numbered by rows.
+priv fn grid() -> ui.Mesh {
+    let mesh = ui.Mesh.new(2000.0, 2000.0)
+    mesh.paints.push(ui.Paint {})
+    for i in 0u32..100u32 { mesh.put(i, [square((i % 10u32).to_f32() * 200.0, (i / 10u32).to_f32() * 200.0, 200.0, 1.0)]) }
+    mesh
+}
+
+priv fn draw(mut w: ui.Scene<u64>, mut shell: ui.Window, app: App) {
+    w.invalidate()
+    let _ = w.step(app, mut shell, ui.OutlineText {})
+}
+
+/// The pieces a frame paints, and whether each is one of a mesh.
+priv fn painted(w: ui.Scene<u64>) -> Vec<(u32, bool)> {
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(w.slab.v.decl, w.slab.shown)
+    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, .Light, mut fb)
+    let all: Vec<(u32, bool)> = []
+    for m in fb.images { all.push((m.uv.to_array()[3u64].to_u32(), (m.flags & ui.engine.IMAGE_MESH) != 0u32)) }
+    all
+}
+
+/// What the window would be given now: the pieces sent and those forgotten, without the paints.
+priv fn sends(mut w: ui.Scene<u64>) -> (u64, u64) {
+    let (sent, forgotten) = (0u64, 0u64)
+    for c in w.mesh_calls(false) {
+        if c.piece == ui.engine.MESH_PAINTS { continue }
+        if c.data.len() == 0u64 { forgotten += 1 } else { sent += 1 }
+    }
+    (sent, forgotten)
+}
+
+test "only the pieces in view are painted, in the order of their numbers" {
+    let w = ui.Scene.open<u64>(64, 402.0, 874.0)
+    let shell = ui.Window.headless(.Light)
+    draw(mut w, mut shell, App { mesh: grid() })
+    let all = painted(w)
+    // 402 by 874 about the middle: 4 or 5 columns and 5 or 6 rows of 200.
+    assert all.len() >= 20 && all.len() <= 30
+    for i in 0..all.len() { assert all[i].1 && (i == 0u64 || all[i].0 > all[i - 1u64].0) }
+    assert all[0u64].0 == 23u32
+}
+
+test "the window gets a piece once, and again when it changes or when it has lost everything" {
+    let w = ui.Scene.open<u64>(64, 402.0, 874.0)
+    let shell = ui.Window.headless(.Light)
+    let app = App { mesh: grid() }
+    draw(mut w, mut shell, app)
+    assert sends(mut w) == (100u64, 0u64)
+    draw(mut w, mut shell, app)
+    assert sends(mut w) == (0u64, 0u64)
+    // The same again is no change.
+    app.mesh.put(5u32, [square(1000.0, 0.0, 200.0, 1.0)])
+    draw(mut w, mut shell, app)
+    assert sends(mut w) == (0u64, 0u64)
+    app.mesh.put(5u32, [square(1000.0, 0.0, 200.0, 0.5)])
+    app.mesh.remove(7u32)
+    draw(mut w, mut shell, app)
+    assert sends(mut w) == (1u64, 1u64)
+    w.mesh_heard(1u64)
+    draw(mut w, mut shell, app)
+    assert sends(mut w) == (99u64, 0u64)
+    w.mesh_heard(1u64)
+    draw(mut w, mut shell, app)
+    assert sends(mut w) == (0u64, 0u64)
+    // A frame nobody took asks for the same again.
+    app.mesh.put(5u32, [square(1000.0, 0.0, 200.0, 0.25)])
+    draw(mut w, mut shell, app)
+    draw(mut w, mut shell, app)
+    assert sends(mut w) == (1u64, 0u64)
+}
+
+test "a mesh the screen no longer shows is forgotten" {
+    let w = ui.Scene.open<u64>(64, 402.0, 874.0)
+    let shell = ui.Window.headless(.Light)
+    draw(mut w, mut shell, App { mesh: grid() })
+    assert sends(mut w) == (100u64, 0u64)
+    w.slab.v.decl.worlds.clear()
+    assert sends(mut w) == (0u64, 100u64)
+}
+
+priv fn u16_at(data: Vec<u8>, at: u64) -> u32 { data[at].to_u32() | (data[at + 1u64].to_u32() << 8u32) }
+
+test "points are packed to within a fraction of a point, and a triangle that names none is left out" {
+    let odd = ui.Patch {
+        paint: 3u32
+        points: [point(10.3, 20.7, 7.25, -3.5, 1.5), point(700.9, 20.7, 9.3, -3.5, 1.0), point(10.3, 500.1, 7.25, 0.4, 0.0)]
+        triangles: [0u16, 1u16, 2u16, 0u16, 1u16, 9u16]
+    }
+    let mesh = ui.Mesh.new(800.0, 600.0)
+    mesh.put(0u32, [odd])
+    let p = mesh.pieces[0u64].data.clone()
+    let step = mesh.pieces[0u64].step
+    assert u16_at(p, 0) == 3u32 && u16_at(p, 4) == 3u32
+    let x = mesh.pieces[0u64].x + u16_at(p, 24 + 16).to_f32() * step
+    let y = mesh.pieces[0u64].y + u16_at(p, 24 + 34).to_f32() * step
+    assert std.f32.abs(x - 700.9) <= 1.0 / 64.0 && std.f32.abs(y - 500.1) <= 1.0 / 64.0
+    // The first place in the texture is kept within one copy of it, and the others count from there.
+    let fine = f32.from_bits(u16_at(p, 16) | (u16_at(p, 18) << 16u32))
+    let u0 = f32.from_bits(u16_at(p, 8) | (u16_at(p, 10) << 16u32))
+    let u = u0 + u16_at(p, 24 + 16 + 4).to_f32() * fine
+    assert u0 >= 0.0 && u0 < 1.0 && std.f32.abs(u - std.f32.floor(u) - 0.3) < 0.001
+    // Bright is 128 to 1, up to twice.
+    assert p[24u64 + 8u64] == 192u8 && p[24u64 + 11u64] == 255u8 && p[24u64 + 12u64] == 3u8
+    mesh.put(0u32, [])
+    assert mesh.pieces.len() == 0u64
+}
+
+test "draw is told what is in view, and runs again once the camera has gone a quarter of it on" {
+    let w = ui.Scene.open<u64>(64, 402.0, 874.0)
+    let shell = ui.Window.headless(.Light)
+    draw(mut w, mut shell, App { mesh: grid() })
+    assert w.slab.v.mesh_memo.views.len() == 1u64
+    let now = w.slab.v.mesh_memo.views[0u64].1
+    // The middle of the mesh in the middle of the box.
+    assert now.scale == 1.0 && now.x == 799.0 && now.y == 563.0 && now.wide == 402.0 && now.high == 874.0
+    assert ui.view_moved(.None, now) && !ui.view_moved(.Some(now), now)
+    assert !ui.view_moved(.Some(now), ui.MeshView { x: now.x + 100.0, ..now })
+    assert ui.view_moved(.Some(now), ui.MeshView { x: now.x + 101.0, ..now })
+    assert ui.view_moved(.Some(now), ui.MeshView { scale: 1.3, ..now })
+}
+
+test "what drifts asks for a frame a thirtieth on, and stands still where motion is reduced" {
+    let w = ui.Scene.open<u64>(64, 402.0, 874.0)
+    let shell = ui.Window.headless(.Light)
+    let app = App { mesh: grid() }
+    app.mesh.paints[0u64] = ui.Paint { drift_x: 0.1 }
+    draw(mut w, mut shell, app)
+    let _ = w.mesh_calls(false)
+    assert w.meshes.due_ns == w.now_ns + 33_333_333u64 && w.next_deadline_ns() is .Some(_)
+    let _ = w.mesh_calls(true)
+    assert w.meshes.due_ns == 0u64
+}

@@ -1,0 +1,446 @@
+/// A textured mesh in a world: ground, a relief, a floor plan, a filled chart. Points with a place, a place in a
+/// texture and a color, joined into triangles and painted one way or another, all in one go under a camera, as
+/// `View.sprites` is. docs/design/mesh.md says how it works.
+namespace ui
+
+/// A corner of a mesh: where it is, in the world's points; which place of its texture shows there, counted in copies of
+/// the texture, so that 2.5 is half way through the third; and what that is multiplied by. `color.a` is the opacity, or
+/// in a layer with an edge of its own (`Paint.soft`, `Paint.ragged`) how far the layer covers here. Red, green and
+/// blue may go up to 2, to brighten what a sun falls on.
+///
+/// A floor plan's room is four of these: `ui.Point { x: 0.0, y: 0.0, u: 0.0, v: 0.0, color: white }` at one corner,
+/// `u: 3.0` three textures along at the next, and the triangles `[0, 1, 2, 2, 1, 3]`.
+@derive(Copy)
+pub struct Point { pub x: f32, pub y: f32, pub u: f32, pub v: f32, pub color: ui.Color }
+
+/// Triangles painted by one of `Mesh.paints`: three of `triangles` after another name the corners of one, among `points`.
+pub struct Patch { pub paint: u32 = 0, pub points: Vec<ui.Point>, pub triangles: Vec<u16> }
+
+/// The part of a mesh's world that its box showed: its left and top and its size in the world's points, and how many
+/// points of the screen one of them takes.
+@derive(Copy)
+pub struct MeshView { pub x: f32, pub y: f32, pub wide: f32, pub high: f32, pub scale: f32 }
+
+/// How the patches that name it are painted. Changing one repaints; no point is sent again.
+@derive(Copy)
+pub struct Paint {
+    /// Which of the pictures in `Textures`, counted left to right and then down.
+    pub texture: u32 = 0
+    /// Multiplied into the color, opacity included.
+    pub tint: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    /// With `soft` and `ragged` both 0, a point's `color.a` is how opaque it is. Otherwise the layer is there where
+    /// `color.a` is over a half and not where it is under: `soft` is how gradual that edge is, and `ragged` is how far
+    /// the texture's own alpha pushes it to and fro, so that the edge follows the texture and not the triangles.
+    pub soft: f32 = 0.0
+    pub ragged: f32 = 0.0
+    /// Added to every point's `color.a`: snow creeping down, a chart filling up.
+    pub cover: f32 = 0.0
+    /// Above 0, a layer with an edge is only a strip this wide along it, in the same measure as `cover`: a line of
+    /// foam along a shore, a contour.
+    pub band: f32 = 0.0
+    /// How much of the same texture, larger and turned a quarter, is mixed in: 0 to 1. A repeat stops showing at
+    /// about 0.4.
+    pub vary: f32 = 0.0
+    /// Copies of the texture that go by in a second, across and down: water. While such a layer is in view it is painted
+    /// 30 times a second; it stands still where motion is reduced or power is saved.
+    pub drift_x: f32 = 0.0
+    pub drift_y: f32 = 0.0
+}
+
+/// One picture that holds the textures of a mesh, in `across` by `down` squares of `side` pixels each, `side` a power of
+/// two. A texture repeats, so its left edge meets its right one. Its alpha never shows through: it says which parts
+/// come first where a layer's edge is `ragged`. With no `source` the points' colors are painted alone.
+pub struct Textures { pub source: str = "", pub side: u32 = 512, pub across: u32 = 1, pub down: u32 = 1 }
+
+/// A mesh. Keep it in your state and change it where something changes: a piece is packed when it is put, and sent to
+/// the screen once, however often `draw` runs. So you need not keep the points you made it from.
+pub struct Mesh {
+    /// Its size in points. Give the camera the same.
+    pub wide: f32
+    pub high: f32
+    pub textures: ui.Textures = ui.Textures {}
+    /// At most 16.
+    pub paints: Vec<ui.Paint> = []
+    /// By their numbers.
+    pieces: Vec<ui.engine.MeshPiece> = []
+}
+
+/// An empty mesh `wide` by `high` points.
+pub fn Mesh.new(wide: f32, high: f32) -> ui.Mesh { ui.Mesh { wide, high } }
+
+/// Packs `patches` as the piece numbered `piece`, in place of what it was. A piece is what is left out when it is out
+/// of view, and what is sent again when it changes, so cut a large mesh into many. Pieces are painted in the order of
+/// their numbers, the patches of one in the order given, and their triangles in theirs.
+///
+/// A piece holds 65,536 points; a patch that would pass that is left out, as is a triangle that names a point its patch
+/// does not have. Numbers are under 16,777,216.
+pub fn Mesh.put(mut m: ui.Mesh, piece: u32, patches: Vec<ui.Patch>) {
+    if piece >= ui.engine.MESH_PIECES { return }
+    let .Some(packed) = ui.engine.pack_piece(piece, patches) else { m.remove(piece); return }
+    let at = ui.engine.piece_at(m.pieces, piece)
+    if at < m.pieces.len() && m.pieces[at].id == piece { m.pieces[at] = packed; return }
+    m.pieces.push(packed)
+    let i = m.pieces.len() - 1u64
+    while i > at { m.pieces.swap(i, i - 1u64); i -= 1u64 }
+}
+
+/// Takes the piece numbered `piece` away.
+pub fn Mesh.remove(mut m: ui.Mesh, piece: u32) {
+    m.pieces.retain { p => p.id != piece }
+}
+
+/// A box that shows `mesh` under `camera`, its middle in the box's middle until the fingers move it, as `View.sprites`
+/// shows a world: give both the same camera and size, one over the other, and sprites stand on the mesh. `light` is
+/// multiplied into all of it, as it is into sprites.
+///
+/// Gives what of the world the box showed, so that a mesh too large to keep can be made piece by piece near what is
+/// looked at, and coarser far out: `.None` before the box was ever on screen. `draw` runs again each time the camera
+/// has gone a quarter of the view on, or grown or shrunk it by a quarter.
+pub fn View.mesh<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, mesh: ui.Mesh, camera: ui.Zoom,
+    light: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }) -> Option<ui.MeshView> {
+    v.rect(key, b)
+    let .Some(node) = ui.last_scoped_node(v) else { return .None }
+    // Declared by every draw, so that what the screen has lost is packed off again.
+    hold_memo(mut v)
+    let id = v.decl.id[node.to_u64()].bits
+    let number = ((id ^ (id >> 24u64) ^ (id >> 48u64)) & 0xFF_FFFFu64).to_u32()
+    let textures = mesh.textures
+    let sheet = ui.Sheet { source: textures.source.clone(), wide: textures.side * textures.across, high: textures.side * textures.down, px: 1.0 }
+    let at = ui.engine.WorldAt.of(node, sheet, ui.World { wide: mesh.wide, high: mesh.high }, camera, light, v.now_ns)
+    let told: Option<ui.MeshView> = for seen in v.mesh_memo.views { if seen.0 == number { break .Some(seen.1) } } else { .None }
+    // Its place is kept from the first draw on: what notes the view after a frame may not allocate.
+    if told is .None { v.mesh_memo.views.push((number, ui.MeshView { x: 0.0, y: 0.0, wide: 0.0, high: 0.0, scale: 0.0 })) }
+    let view: Option<ui.MeshView> = match told {
+        .Some(t) => if t.scale > 0.0 { told } else { .None }
+        .None => .None
+    }
+    at.mesh = .Some(ui.engine.MeshAt.of(number, mesh, v.mesh_memo.sent, view))
+    v.decl.worlds.push(move at)
+    v.decl.images.push(ui.engine.ImageAt { node, image: ui.ImageId { raw: SHEET | (textures.source.hash() & 0xFFFFFFFu64).to_u32() } })
+    view
+}
+
+/// Notes what each mesh's box shows now, for `draw` to be told, and has it run again when that is far from what it was
+/// last told.
+fn Scene.watch_meshes<Msg>(mut w: ui.Scene<Msg>) {
+    let far = false
+    for world in w.slab.v.decl.worlds {
+        let node = world.node.to_u64()
+        if world.mesh is .None || node >= w.slab.shown.presented.len() { continue }
+        let rect = w.slab.shown.presented[node]
+        if !(rect.w > 0.0 && rect.h > 0.0) { continue }
+        let (ox, oy) = world.origin(rect)
+        let k = world.scale
+        let now = ui.MeshView { x: (rect.x - ox) / k, y: (rect.y - oy) / k, wide: rect.w / k, high: rect.h / k, scale: k }
+        let .Some(m) = world.mesh else { continue }
+        let number = m.number
+        if view_moved(m.told, now) { far = true }
+        noted(mut w.slab.v.mesh_memo.views, number, now)
+        noted(mut w.draft.mesh_memo.views, number, now)
+    }
+    if far { w.invalidate() }
+}
+
+priv fn noted(mut views: Vec<(u32, ui.MeshView)>, number: u32, now: ui.MeshView) {
+    for i in 0..views.len() { if views[i].0 == number { views[i] = (number, now) } }
+}
+
+fn view_moved(told: Option<ui.MeshView>, now: ui.MeshView) -> bool {
+    let .Some(t) = told else { return true }
+    let grown = now.scale / t.scale
+    std.f32.abs(now.x - t.x) > t.wide / 4.0 || std.f32.abs(now.y - t.y) > t.high / 4.0 || grown > 1.25 || grown < 0.8
+        || now.wide > t.wide * 1.25 || now.high > t.high * 1.25
+}
+
+/// What the window is to be given before it paints this frame: the pieces it has not got, those it is to forget, and
+/// each mesh's paints as they are now. They count as held from here on. `still` freezes what drifts.
+fn Scene.mesh_calls<Msg>(mut w: ui.Scene<Msg>, still: bool) -> Vec<ui.engine.MeshCall> {
+    let calls: Vec<ui.engine.MeshCall> = []
+    if w.slab.v.mesh_memo.sent.len() == 0u64 && w.slab.v.decl.worlds.len() == 0u64 { return calls }
+    let secs = w.now_ns.to_f64() / 1.0e9
+    let held: Vec<ui.engine.Sent> = []
+    let moves = false
+    for at in 0..w.slab.v.decl.worlds.len() {
+        // Taken out to be emptied of what goes now, and put back.
+        let taken = std.mem.replace(mut w.slab.v.decl.worlds[at].mesh, .None)
+        let .Some(m) = taken else { continue }
+        let from = held.len()
+        let unsent = std.mem.replace(mut m.unsent, [])
+        for u in move unsent {
+            held.push(ui.engine.Sent { mesh: m.number, piece: u.piece, hash: u.hash })
+            calls.push(ui.engine.MeshCall { mesh: m.number, piece: u.piece, data: u.data })
+        }
+        let new = held.len()
+        for p in m.pieces {
+            let packed = false
+            for i in from..new { if held[i].piece == p.id { packed = true; break } }
+            if packed { continue }
+            for s in w.slab.v.mesh_memo.sent { if s.mesh == m.number && s.piece == p.id { held.push(s); break } }
+        }
+        calls.push(ui.engine.MeshCall { mesh: m.number, piece: ui.engine.MESH_PAINTS, data: m.paints_bytes(if still { 0.0 } else { secs }) })
+        let node = w.slab.v.decl.worlds[at].node.to_u64()
+        if m.drifts() && w.slab.v.decl.seen(w.slab.shown, node, w.slab.v.vw, w.slab.v.vh) { moves = true }
+        w.slab.v.decl.worlds[at].mesh = .Some(m)
+    }
+    for s in w.slab.v.mesh_memo.sent {
+        let kept = false
+        for h in held { if h.mesh == s.mesh && h.piece == s.piece { kept = true; break } }
+        if !kept { calls.push(ui.engine.MeshCall { mesh: s.mesh, piece: s.piece, data: [] }) }
+    }
+    w.draft.mesh_memo.sent.clear()
+    for h in held { w.draft.mesh_memo.sent.push(h) }
+    w.slab.v.mesh_memo.sent = held
+    w.meshes.due_ns = if moves && !still { w.now_ns + ui.engine.DRIFT_NS } else { 0u64 }
+    calls
+}
+
+/// What the window answered: when it has lost what it was sent, everything is drawn and sent again.
+fn Scene.mesh_heard<Msg>(mut w: ui.Scene<Msg>, said: u64) {
+    w.meshes.saving_power = (said & ui.engine.MESH_SAVING) != 0u64
+    let losses = said & (ui.engine.MESH_SAVING - 1u64)
+    if losses == w.meshes.losses { return }
+    w.meshes.losses = losses
+    w.slab.v.mesh_memo.sent.clear()
+    w.draft.mesh_memo.sent.clear()
+    w.invalidate()
+}
+
+namespace ui.engine
+
+/// One more than the largest number a piece may have, and what names a mesh's paints in place of a piece.
+pub const MESH_PIECES: u32 = 0x100_0000u32
+pub const MESH_PAINTS: u32 = 0xFFFF_FFFFu32
+/// In what `WindowHost.mesh` answers: the person asked the system to save power. The rest counts how often the screen
+/// has lost all it was sent.
+pub const MESH_SAVING: u64 = 0x8000_0000_0000_0000u64
+priv const POINTS: u64 = 65536u64
+priv const PAINTS: u64 = 16u64
+/// How long between two frames of a mesh that drifts.
+const DRIFT_NS: u64 = 33_333_333u64
+
+/// A packed piece: the box of its points in the world, the step its positions count in, and the bytes a painter takes:
+/// six words (points, indices, the texture's first place across and down, the step of places in it, 0), then 16 bytes a
+/// point (x, y, u, v as `u16` steps; red, green, blue at 128 for 1 and alpha at 255; the paint and three zeroes), then
+/// the indices as `u16`, made up to a whole word.
+struct MeshPiece {
+    id: u32
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    step: f32
+    /// Of `data`.
+    hash: u64
+    data: Vec<u8>
+}
+
+/// What one `View.mesh` declared: where its pieces are, its paints, and those pieces the screen has not got yet.
+struct MeshAt {
+    number: u32
+    across: u32
+    down: u32
+    paints: Vec<ui.Paint>
+    pieces: Vec<ui.engine.PieceAt>
+    unsent: Vec<ui.engine.Unsent>
+    /// What `View.mesh` gave the draw that declared it.
+    told: Option<ui.MeshView>
+}
+
+@derive(Copy)
+struct PieceAt { id: u32, x: f32, y: f32, w: f32, h: f32, step: f32 }
+
+struct Unsent { piece: u32, hash: u64, data: Vec<u8> }
+
+/// When a mesh that drifts is due its next frame, or 0; how often the window has lost the meshes it was sent; and
+/// whether the person saves power (`WindowHost.mesh`).
+struct MeshBook { due_ns: u64 = 0, losses: u64 = 0, saving_power: bool = false }
+
+/// What a view keeps of its meshes from frame to frame.
+struct MeshMemo { sent: Vec<ui.engine.Sent> = [], views: Vec<(u32, ui.MeshView)> = [] }
+
+/// A piece the screen holds.
+@derive(Copy)
+struct Sent { mesh: u32, piece: u32, hash: u64 }
+
+/// What `present` hands `WindowHost.mesh`. No data forgets the piece.
+struct MeshCall { mesh: u32, piece: u32, data: Vec<u8> }
+
+/// Where the piece numbered `id` is among `pieces`, or belongs.
+fn piece_at(pieces: Vec<ui.engine.MeshPiece>, id: u32) -> u64 {
+    let (lo, hi) = (0u64, pieces.len())
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if pieces[mid].id < id { lo = mid + 1u64 } else { hi = mid }
+    }
+    lo
+}
+
+fn MeshAt.of(number: u32, mesh: ui.Mesh, sent: Vec<ui.engine.Sent>, told: Option<ui.MeshView>) -> ui.engine.MeshAt {
+    // What the screen holds of this mesh, by piece.
+    let held: Vec<(u32, u64)> = []
+    for s in sent { if s.mesh == number { held.push((s.piece, s.hash)) } }
+    held.sort_by({ a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } })
+    let pieces: Vec<ui.engine.PieceAt> = Vec.with_capacity<ui.engine.PieceAt>(mesh.pieces.len())
+    let unsent: Vec<ui.engine.Unsent> = []
+    let k: u64 = 0
+    for i in 0..mesh.pieces.len() {
+        let id = mesh.pieces[i].id
+        pieces.push(ui.engine.PieceAt { id, x: mesh.pieces[i].x, y: mesh.pieces[i].y, w: mesh.pieces[i].w, h: mesh.pieces[i].h, step: mesh.pieces[i].step })
+        while k < held.len() && held[k].0 < id { k += 1u64 }
+        if k < held.len() && held[k].0 == id && held[k].1 == mesh.pieces[i].hash { continue }
+        unsent.push(ui.engine.Unsent { piece: id, hash: mesh.pieces[i].hash, data: mesh.pieces[i].data.clone() })
+    }
+    let paints: Vec<ui.Paint> = Vec.with_capacity<ui.Paint>(std.num.min<u64>(mesh.paints.len(), PAINTS))
+    for i in 0..std.num.min<u64>(mesh.paints.len(), PAINTS) { paints.push(mesh.paints[i]) }
+    MeshAt { number, across: std.num.max<u32>(mesh.textures.across, 1u32), down: std.num.max<u32>(mesh.textures.down, 1u32), paints, pieces, unsent, told }
+}
+
+/// Each piece of `m` that shows in `seen`, as a copy of `base` that names it: the screen place of the box of its points,
+/// and then the points of the screen to one step of its positions, 0, the mesh and the piece.
+@budget(max_heap_allocs: 0)
+fn MeshAt.paint(m: ui.engine.MeshAt, seen: ui.Rect, ox: f32, oy: f32, k: f32, light: ui.Color, base: ui.engine.ImageInst, mut out: Vec<ui.engine.ImageInst>) {
+    let tint = ui.tint_of(light) * base.tint
+    let flags = base.flags | ui.engine.IMAGE_MESH
+    for p in m.pieces {
+        let (x, y, w, h) = (ox + p.x * k, oy + p.y * k, p.w * k, p.h * k)
+        if x > seen.x + seen.w || y > seen.y + seen.h || x + w < seen.x || y + h < seen.y { continue }
+        let rect = std.simd.f32x4.from_array([x, y, w, h])
+        let uv = std.simd.f32x4.from_array([p.step * k, 0.0, m.number.to_f32(), p.id.to_f32()])
+        out.push(ui.engine.ImageInst { rect, uv, tint, flags, ..base })
+    }
+}
+
+/// The smallest step, at least `least` and a power of two times it, in which `extent` counts under 65,535.
+priv fn coarse(extent: f32, least: f32) -> f32 {
+    let step = least
+    while extent / step > 65533.0 && step < 1.0e30 { step *= 2.0 }
+    step
+}
+
+priv fn byte_of(v: f32, one: f32) -> u32 {
+    let x = v * one + 0.5
+    if x >= 255.0 { 255u32 } else if x > 0.0 { x.to_u32() } else { 0u32 }
+}
+
+priv fn steps(v: f32, from: f32, step: f32) -> u32 {
+    let x = (v - from) / step + 0.5
+    if x >= 65535.0 { 65535u32 } else if x > 0.0 { x.to_u32() } else { 0u32 }
+}
+
+/// `patches` as piece `id`, or `.None` when nothing of them is left. See `MeshPiece`.
+fn pack_piece(id: u32, patches: Vec<ui.Patch>) -> Option<ui.engine.MeshPiece> {
+    let far = std.f32.MAX
+    let (x0, y0, x1, y1) = (far, far, 0.0 - far, 0.0 - far)
+    let (u0, v0, u1, v1) = (far, far, 0.0 - far, 0.0 - far)
+    let points: u64 = 0
+    let taken: Vec<u64> = []
+    for i in 0..patches.len() {
+        let n = patches[i].points.len()
+        if n == 0u64 || points + n > POINTS { continue }
+        points += n
+        taken.push(i)
+        for p in patches[i].points {
+            x0 = std.num.min<f32>(x0, p.x)
+            y0 = std.num.min<f32>(y0, p.y)
+            x1 = std.num.max<f32>(x1, p.x)
+            y1 = std.num.max<f32>(y1, p.y)
+            u0 = std.num.min<f32>(u0, p.u)
+            v0 = std.num.min<f32>(v0, p.v)
+            u1 = std.num.max<f32>(u1, p.u)
+            v1 = std.num.max<f32>(v1, p.v)
+        }
+    }
+    if points == 0u64 || !(x1 >= x0 && y1 >= y0 && u1 >= u0 && v1 >= v0) { return .None }
+    // Pieces of under a thousand points across count in the same steps from the same 0, so that the points two of them
+    // share stay one.
+    let step = coarse(std.num.max<f32>(x1 - x0, y1 - y0), 1.0 / 64.0)
+    x0 = std.f32.floor(x0 / step) * step
+    y0 = std.f32.floor(y0 / step) * step
+    let fine = coarse(std.num.max<f32>(u1 - u0, v1 - v0), 1.0 / 4096.0)
+    u0 = std.f32.floor(u0 / fine) * fine
+    v0 = std.f32.floor(v0 / fine) * fine
+
+    let indices: Vec<u16> = []
+    let first: u64 = 0
+    for i in taken {
+        let n = patches[i].points.len()
+        let corners = patches[i].triangles.len() / 3u64 * 3u64
+        let t: u64 = 0
+        while t < corners {
+            let (a, b, c) = (patches[i].triangles[t].to_u64(), patches[i].triangles[t + 1u64].to_u64(), patches[i].triangles[t + 2u64].to_u64())
+            t += 3u64
+            if a >= n || b >= n || c >= n { continue }
+            indices.push((first + a).to_u16())
+            indices.push((first + b).to_u16())
+            indices.push((first + c).to_u16())
+        }
+        first += n
+    }
+
+    let data = std.bytes.Bytes.with_capacity(24u64 + points * 16u64 + indices.len() * 2u64 + 4u64)
+    data.push_u32_le(points.to_u32())
+    data.push_u32_le(indices.len().to_u32())
+    // A texture repeats, so only where in it the first place falls matters.
+    data.push_u32_le((u0 - std.f32.floor(u0)).to_bits())
+    data.push_u32_le((v0 - std.f32.floor(v0)).to_bits())
+    data.push_u32_le(fine.to_bits())
+    data.push_u32_le(0u32)
+    for i in taken {
+        let paint = std.num.min<u32>(patches[i].paint, PAINTS.to_u32() - 1u32)
+        for p in patches[i].points {
+            data.push_u32_le(steps(p.x, x0, step) | (steps(p.y, y0, step) << 16u32))
+            data.push_u32_le(steps(p.u, u0, fine) | (steps(p.v, v0, fine) << 16u32))
+            let c = p.color
+            data.push_u32_le(byte_of(c.r, 128.0) | (byte_of(c.g, 128.0) << 8u32) | (byte_of(c.b, 128.0) << 16u32) | (byte_of(c.a, 255.0) << 24u32))
+            data.push_u32_le(paint)
+        }
+    }
+    for i in indices { data.push_u16_le(i) }
+    if indices.len() % 2u64 == 1u64 { data.push_u16_le(0u16) }
+    let data = data.into_vec()
+    let hash = std.hash.FNV_BASIS
+    for byte in data { hash = (hash ^ byte.to_u64()).wrapping_mul(std.hash.FNV_PRIME) }
+    .Some(ui.engine.MeshPiece { id, x: x0, y: y0, w: x1 - x0, h: y1 - y0, step, hash, data })
+}
+
+/// The paints as a painter takes them: four words (the textures across and down, how many paints, 0), then twelve
+/// numbers a paint: its tint; texture, soft, ragged, cover; how far it has drifted across and down, and two zeroes.
+/// `secs` is the time the drift has gone on for.
+fn MeshAt.paints_bytes(m: ui.engine.MeshAt, secs: f64) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(16u64 + m.paints.len() * 48u64)
+    b.push_u32_le(m.across)
+    b.push_u32_le(m.down)
+    b.push_u32_le(m.paints.len().to_u32())
+    b.push_u32_le(0u32)
+    let last = m.across * m.down - 1u32
+    for p in m.paints {
+        let gone_x = secs * p.drift_x.to_f64()
+        let gone_y = secs * p.drift_y.to_f64()
+        let numbers = [p.tint.r, p.tint.g, p.tint.b, p.tint.a,
+            std.num.min<u32>(p.texture, last).to_f32(), std.num.max<f32>(p.soft, 0.0), std.num.max<f32>(p.ragged, 0.0), p.cover,
+            (gone_x - std.f64.floor(gone_x)).to_f32(), (gone_y - std.f64.floor(gone_y)).to_f32(), std.num.max<f32>(p.band, 0.0), std.num.clamp<f32>(p.vary, 0.0, 1.0)]
+        for n in numbers { b.push_u32_le(n.to_bits()) }
+    }
+    b.into_vec()
+}
+
+@budget(max_heap_allocs: 0)
+fn MeshAt.drifts(m: ui.engine.MeshAt) -> bool {
+    for p in m.paints { if p.drift_x != 0.0 || p.drift_y != 0.0 { return true } }
+    false
+}
+
+/// All that a window with nothing yet is to be given for this frame, as `mesh_calls` would: for a test's picture, which
+/// is drawn by a renderer of its own each time.
+fn Decl.mesh_stills(d: ui.engine.Decl, now_ns: u64) -> Vec<ui.engine.MeshCall> {
+    let calls: Vec<ui.engine.MeshCall> = []
+    for world in d.worlds {
+        if world.mesh is .Some(m) {
+            for u in m.unsent {
+                calls.push(ui.engine.MeshCall { mesh: m.number, piece: u.piece, data: u.data.clone() })
+            }
+            calls.push(ui.engine.MeshCall { mesh: m.number, piece: MESH_PAINTS, data: m.paints_bytes(now_ns.to_f64() / 1.0e9) })
+        }
+    }
+    calls
+}

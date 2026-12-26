@@ -1,0 +1,98 @@
+/// Writing to Health: keeping what the app has in step, and hearing of others' values while the app is closed.
+namespace health
+
+/// Something the app has, to be kept in Health: a meal with what it holds, a weigh-in, a drink of water. `id` is the
+/// app's own and stays with it through every change, `at` is in seconds since 1970 and not in the future, and `name` is
+/// what a meal is called. Values are in the unit of their kind.
+@derive(native.Data)
+pub struct Record { pub id: str, pub at: f64, pub values: Vec<health.Amount>, pub name: str = "" }
+/// One value of a `Record`.
+@derive(Copy, native.Data)
+pub struct Amount { pub kind: Kind, pub value: f64 }
+
+/// What `sync` hands the phone, made from a `Record`: one sample, or for a meal's values one food entry. `mark` changes
+/// with anything in it, and is how the phone knows what it already holds.
+@derive(native.Data)
+pub struct Item { pub id: str, pub at: f64, pub name: str, pub food: bool, pub mark: u32, pub values: Vec<health.Amount> }
+
+/// What food holds. These go into Health together, as one entry.
+priv const FOOD: [health.Kind; 33] = [.Caffeine, .Calories, .Protein, .Carbs, .Fat, .Fiber, .Sugar, .SaturatedFat, .MonounsaturatedFat,
+    .PolyunsaturatedFat, .Cholesterol, .Sodium, .Potassium, .Calcium, .Iron, .Magnesium, .Phosphorus, .Zinc, .Copper, .Manganese,
+    .Selenium, .VitaminA, .VitaminC, .VitaminD, .VitaminE, .VitaminK, .Thiamin, .Riboflavin, .Niacin, .PantothenicAcid,
+    .VitaminB6, .Folate, .VitaminB12]
+
+priv fn food(k: Kind) -> bool { for i in 0..FOOD.len() { if FOOD[i] == k { return true } }; false }
+
+/// Makes what Health holds of this app's own, from `from` until `until` (seconds since 1970), match `records`: what
+/// changed is replaced, what is not among them is removed, what is new is written and what is right is left alone.
+/// Other apps' data is never touched. Only the kinds in `kinds` and in the records are looked at, so name in `kinds`
+/// what may now have nothing left: an empty `records` with `[.Weight]` removes the app's weigh-ins of that stretch. A
+/// meal is one entry, so any kind of food names all of the app's food. A record outside the stretch is left out, and of
+/// two with one `id` the later counts. Answered with `Synced`. Kinds the person does not let the app write are skipped
+/// and named there.
+pub fn sync<Msg>(mut c: ui.Cmds<Msg>, from: f64, until: f64, kinds: [Kind], records: Vec<Record> = []) -> u64 {
+    if native.refuse_far(mut c, "health", from) is .Some(id) { return id }
+    if native.refuse_far(mut c, "health", until) is .Some(id) { return id }
+    if !(until > from) { return native.refuse(mut c, "health", "The stretch ends before it begins.") }
+    for i in 0..records.len() {
+        let r = records[i].clone()
+        if r.id == "" { return native.refuse(mut c, "health", "A record needs an id of the app's own.") }
+        if !std.f64.is_finite(r.at) { return native.refuse(mut c, "health", "The record \"${r.id}\" has no time.") }
+        for a in r.values { if !std.f64.is_finite(a.value) || a.value < 0.0 { return native.refuse(mut c, "health", "The record \"${r.id}\" has a value that is not a number of 0 or more.") } }
+    }
+    // The later record of an id takes the earlier one's place.
+    let last: Map<str, u64> = Map.new()
+    for i in 0..records.len() { last.insert(records[i].id.clone(), i) }
+    let named: Vec<Kind> = []
+    for i in 0..kinds.len() { once(mut named, kinds[i]) }
+    let items: Vec<Item> = []
+    for i in 0..records.len() {
+        let r = records[i].clone()
+        if (last.get(r.id) ?? i) != i || r.at < from || r.at >= until { continue }
+        let meal: Vec<Amount> = []
+        for a in r.values {
+            once(mut named, a.kind)
+            if food(a.kind) { put(mut meal, a) }
+        }
+        if meal.len() > 0 { items.push(item(r.id, r.at, r.name, true, move meal)) }
+        let alone: Vec<Amount> = []
+        for a in r.values { if !food(a.kind) { put(mut alone, a) } }
+        for a in alone { items.push(item(r.id, r.at, "", false, [a])) }
+    }
+    // What to look at: what was named, and all of food where any of it is.
+    let scope: Vec<Kind> = []
+    for k in named { once(mut scope, k) }
+    for k in named { if food(k) { for i in 0..FOOD.len() { once(mut scope, FOOD[i]) }; break } }
+    native.send(mut c, Call.Sync { from, until, named, scope, items })
+}
+
+priv fn once(mut all: Vec<Kind>, k: Kind) { for x in all { if x == k { return } }; all.push(k) }
+/// The later value of a kind takes the earlier one's place.
+priv fn put(mut all: Vec<Amount>, a: Amount) {
+    for i in 0..all.len() { if all[i].kind == a.kind { all[i] = a; return } }
+    all.push(a)
+}
+priv fn item(id: str, at: f64, name: str, meal: bool, move values: Vec<Amount>) -> Item {
+    values.sort_by({ a, b => kind_number(a.kind).cmp(kind_number(b.kind)) })
+    let mark = mark_of(at, name, values)
+    Item { id: id.clone(), at, name: name.clone(), food: meal, mark, values: move values }
+}
+priv fn kind_number(k: Kind) -> u64 { native.Data.put(k, native.Args.new()).packed()[0].to_u64() }
+/// 22 bits, which is what Android has room for beside the time in a record's version. Values are compared to a
+/// thousandth, so that the same sum added up in another order is not a change.
+priv fn mark_of(at: f64, name: str, values: Vec<Amount>) -> u32 {
+    let h = std.hash.mix64(std.f64.round(at * 1000.0).to_i64().to_u64())
+    for i in 0..name.len() { h = (h ^ name.byte(i).to_u64()).wrapping_mul(std.hash.FNV_PRIME) }
+    for a in values {
+        h = std.hash.mix64(h ^ kind_number(a.kind))
+        h = std.hash.mix64(h ^ std.f64.round(a.value * 1000.0).to_i64().to_u64())
+    }
+    (h & 0x3FFFFFu64).to_u32()
+}
+
+/// From here on, new values of these kinds that other apps and devices write wake the app, also while it is closed:
+/// `update` hears `News` without drawing. It is kept, and asking again changes nothing, so ask at every start. An empty
+/// list ends it.
+pub fn wake_on<Msg>(mut c: ui.Cmds<Msg>, kinds: [Kind]) -> u64 { native.send(mut c, Call.WakeOn { kinds }) }
+/// Which of these the app may write now, as the person last answered, answered with `Writable`.
+pub fn writable<Msg>(mut c: ui.Cmds<Msg>, kinds: [Kind]) -> u64 { native.send(mut c, Call.Writable { kinds }) }

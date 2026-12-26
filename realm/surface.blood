@@ -1,0 +1,203 @@
+/// The land as one surface. The rules keep square tiles; the picture leaves them: a height at any place and not at a
+/// tile, read through a smooth curve a little off where it is, so that no edge follows the tiles. `Surface.new` keeps
+/// what it needs of a land in three flat tables, one number a tile; everything finer is worked out where it is looked
+/// at (ground.blood).
+namespace realm
+
+/// Tiles of sea made round the land. Beyond them one flat sheet of it goes to the edge of the world.
+const MARGIN: u64 = 4u64
+/// How far the tables are kept past the land, in tiles.
+const PAD: u64 = 12u64
+/// How far one step of height lifts the ground, in the points of the world.
+pub const STEP: f32 = 7.125f32
+
+/// A tile's ground, as the tables keep it.
+const IN_WATER: u8 = 0u8
+const IN_SAND: u8 = 1u8
+const IN_WOOD: u8 = 2u8
+const IN_HILLS: u8 = 3u8
+const IN_GRASS: u8 = 4u8
+const IN_DRY: u8 = 5u8
+const IN_ROCK: u8 = 6u8
+
+pub struct Surface {
+    /// Tiles along a side of the land, and of a table.
+    size: u64
+    wide: u64
+    /// Each table's numbers row by row, `PAD` tiles past the land on every side: the ground; the height in steps, no
+    /// slope rising toward the eye faster than the ground runs away from it; and for water, tiles out from land.
+    kinds: Vec<u8>
+    steps: Vec<f32>
+    shore: Vec<f32>
+    /// The farthest from land of any water within two tiles: small on a river, where no waves break.
+    swell: Vec<f32>
+}
+
+priv fn code(g: rules.Ground) -> u8 {
+    match g { .Water => IN_WATER, .Ford => IN_WATER, .Sand => IN_SAND, .Wood => IN_WOOD, .Hills => IN_HILLS, .Grass => IN_GRASS, .Dry => IN_DRY, .Rock => IN_ROCK }
+}
+
+priv fn hashed(i: i64, j: i64, seed: u64) -> f32 {
+    (rules.mix((i + 4096i64).to_u64(), (j + 4096i64).to_u64(), seed) >> 40u64).to_f32() / 16777216.0 - 0.5
+}
+
+/// Smooth noise from -0.5 to 0.5: random at the corners of cells `cell` tiles wide, eased between.
+fn wavy(x: f32, y: f32, cell: f32, seed: u64) -> f32 {
+    let (x, y) = (x / cell, y / cell)
+    let (ix, iy) = (std.f32.floor(x), std.f32.floor(y))
+    let (fx, fy) = (x - ix, y - iy)
+    let (fx, fy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy))
+    let (i, j) = (ix.to_i64(), iy.to_i64())
+    let top = hashed(i, j, seed) * (1.0 - fx) + hashed(i + 1i64, j, seed) * fx
+    let low = hashed(i, j + 1i64, seed) * (1.0 - fx) + hashed(i + 1i64, j + 1i64, seed) * fx
+    top * (1.0 - fy) + low * fy
+}
+
+/// Where a place is read from: a little off, so that no edge follows the tiles.
+fn warped(x: f32, y: f32) -> (f32, f32) {
+    (x + wavy(x, y, 3.1, 1u64) * 0.75 + wavy(x, y, 1.25, 2u64) * 0.28, y + wavy(x, y, 3.1, 3u64) * 0.75 + wavy(x, y, 1.25, 4u64) * 0.28)
+}
+
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = std.num.clamp<f32>((x - a) / (b - a), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+priv fn spline(t: f32) -> (f32, f32, f32, f32) {
+    let (s, t2) = (1.0 - t, t * t)
+    let t3 = t2 * t
+    (s * s * s / 6.0, (3.0 * t3 - 6.0 * t2 + 4.0) / 6.0, (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) / 6.0, t3 / 6.0)
+}
+
+/// The smooth field through the numbers `c`, one to a tile in rows of `wide`, at `x`, `y` counted in tiles of `c`.
+fn read(c: Vec<f32>, wide: u64, x: f32, y: f32) -> f32 {
+    let high = c.len() / wide
+    let (ix, iy) = (std.f32.floor(x), std.f32.floor(y))
+    let wx = spline(x - ix)
+    let wy = spline(y - iy)
+    let i = std.num.clamp<i64>(ix.to_i64() - 1i64, 0i64, wide.to_i64() - 4i64).to_u64()
+    let j = std.num.clamp<i64>(iy.to_i64() - 1i64, 0i64, high.to_i64() - 4i64).to_u64()
+    let r0 = j * wide + i
+    let (r1, r2, r3) = (r0 + wide, r0 + 2u64 * wide, r0 + 3u64 * wide)
+    wy.0 * (wx.0 * c[r0] + wx.1 * c[r0 + 1u64] + wx.2 * c[r0 + 2u64] + wx.3 * c[r0 + 3u64])
+        + wy.1 * (wx.0 * c[r1] + wx.1 * c[r1 + 1u64] + wx.2 * c[r1 + 2u64] + wx.3 * c[r1 + 3u64])
+        + wy.2 * (wx.0 * c[r2] + wx.1 * c[r2 + 1u64] + wx.2 * c[r2 + 2u64] + wx.3 * c[r2 + 3u64])
+        + wy.3 * (wx.0 * c[r3] + wx.1 * c[r3 + 1u64] + wx.2 * c[r3 + 2u64] + wx.3 * c[r3 + 3u64])
+}
+
+/// Lowers each number of `d` to what a neighbour's and the step between allow, sweeping both ways: the distance from
+/// the noughts, where the others start high.
+priv fn spread(mut d: Vec<f32>, wide: u64) {
+    let high = d.len() / wide
+    for j in 1..high {
+        for i in 1..(wide - 1u64) {
+            let at = j * wide + i
+            d[at] = std.num.min<f32>(d[at], std.num.min<f32>(std.num.min<f32>(d[at - 1u64] + 1.0, d[at - wide] + 1.0),
+                std.num.min<f32>(d[at - wide - 1u64] + 1.414, d[at - wide + 1u64] + 1.414)))
+        }
+    }
+    for down in 1..high {
+        let j = high - 1u64 - down
+        for right in 1..(wide - 1u64) {
+            let i = wide - 1u64 - right
+            let at = j * wide + i
+            d[at] = std.num.min<f32>(d[at], std.num.min<f32>(std.num.min<f32>(d[at + 1u64] + 1.0, d[at + wide] + 1.0),
+                std.num.min<f32>(d[at + wide + 1u64] + 1.414, d[at + wide - 1u64] + 1.414)))
+        }
+    }
+}
+
+/// Each number become the largest of it and those beside it.
+priv fn widest(d: Vec<f32>, wide: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity<f32>(d.len())
+    for at in 0..d.len() {
+        let l = if at % wide == 0u64 { d[at] } else { d[at - 1u64] }
+        let r = if at % wide == wide - 1u64 { d[at] } else { d[at + 1u64] }
+        let u = if at < wide { d[at] } else { d[at - wide] }
+        let below = if at + wide >= d.len() { d[at] } else { d[at + wide] }
+        out.push(std.num.max<f32>(d[at], std.num.max<f32>(std.num.max<f32>(l, r), std.num.max<f32>(u, below))))
+    }
+    out
+}
+
+/// What the surface keeps of `l`.
+pub fn Surface.new(l: rules.Land) -> Surface { Surface.read(l.size, { tx, ty => (l.at(tx, ty), l.height(tx, ty)) }) }
+
+/// What the surface keeps of a land of `size` tiles a side, `at` saying each tile's ground and height.
+pub fn Surface.read(size: u64, at: |u64, u64| -> (rules.Ground, u64)) -> Surface {
+    let wide = size + 2u64 * PAD
+    let n = wide * wide
+    let kinds: Vec<u8> = Vec.with_capacity<u8>(n)
+    let steps: Vec<f32> = Vec.with_capacity<f32>(n)
+    let shore: Vec<f32> = Vec.with_capacity<f32>(n)
+    let inland: Vec<f32> = Vec.with_capacity<f32>(n)
+    for j in 0..wide {
+        for i in 0..wide {
+            let outside = i < PAD || j < PAD || i >= PAD + size || j >= PAD + size
+            let (ground, high) = if outside { (rules.Ground.Water, 1u64) } else { at(i - PAD, j - PAD) }
+            let k = code(ground)
+            kinds.push(k)
+            steps.push(if k == IN_WATER { 1.0 } else { high.to_f32() })
+            shore.push(if k == IN_WATER { 99.0 } else { 0.0 })
+            inland.push(if k == IN_WATER { 0.0 } else { 99.0 })
+        }
+    }
+    spread(mut shore, wide)
+    spread(mut inland, wide)
+    // Shores stay low, so that water lies flat; and no slope rises toward the eye faster than the ground runs away
+    // from it: nothing folds, nothing hides.
+    for j in 0..wide {
+        for i in 0..wide {
+            let at = j * wide + i
+            if kinds[at] != IN_WATER { steps[at] = std.num.min<f32>(steps[at], 1.2 + 1.2 * inland[at]) }
+            if i > 0u64 { steps[at] = std.num.min<f32>(steps[at], steps[at - 1u64] + 1.3) }
+            if j > 0u64 { steps[at] = std.num.min<f32>(steps[at], steps[at - wide] + 1.3) }
+        }
+    }
+    let swell = widest(widest(shore.clone(), wide), wide)
+    Surface { size, wide, kinds, steps, shore, swell }
+}
+
+/// No land's surface.
+fn Surface.none() -> Surface { Surface { size: 0u64, wide: 0u64, kinds: [], steps: [], shore: [], swell: [] } }
+
+/// The height, in steps, at tile `x`, `y` or between tiles.
+fn Surface.height(s: Surface, x: f32, y: f32) -> f32 {
+    let (wx, wy) = warped(x, y)
+    let h = read(s.steps, s.wide, wx + PAD.to_f32(), wy + PAD.to_f32())
+    if h <= 1.3 { return h }
+    let hilly = std.num.clamp<f32>((h - 2.4) / 2.0, 0.0, 1.0)
+    let h = h + (wavy(x, y, 3.4, 11u64) * 0.9 + wavy(x, y, 1.3, 12u64) * 0.35) * hilly
+    let ridge = 0.5 - std.f32.abs(wavy(x, y, 2.2, 13u64)) * 2.0
+    h + ridge * std.num.clamp<f32>((h - 5.0) / 3.0, 0.0, 1.0)
+}
+
+/// How far what is at tile `tx`, `ty`, or between tiles, is lifted.
+pub fn Surface.lift(s: Surface, tx: f32, ty: f32) -> f32 { (s.height(tx, ty) - 2.0) * STEP }
+
+/// How far what is at `x`, `y` of the world laid flat, as `Frame.place` has it, is lifted.
+fn Surface.lift_at(s: Surface, f: Frame, x: f32, y: f32) -> f32 {
+    let (a, b) = ((x + f.left) / 24.0, (y + f.top) / 12.0)
+    s.lift((a + b) / 2.0, (b - a) / 2.0)
+}
+
+/// `p` stood on the surface at its own place, or `drop` above it, where a cut that draws it higher has it stand.
+fn Surface.stood(s: Surface, f: Frame, p: ui.Sprite, drop: f32) -> ui.Sprite {
+    ui.Sprite { lift: p.lift + s.lift_at(f, p.x, p.y - drop), ..p }
+}
+
+/// Whether the ground at `x`, `low` of the flat world is drawn below the height `y`.
+priv fn Surface.shows_over(s: Surface, f: Frame, x: f32, low: f32, y: f32) -> bool { low - s.lift_at(f, x, low) > y }
+
+/// The tile whose ground is drawn at `x`, `y` of the world, if there is one. The ground drawn there is the nearest to
+/// the eye that is lifted to that height: looked for from below the highest hill upward, and then closed in on.
+pub fn Surface.tile(s: Surface, f: Frame, x: f32, y: f32) -> Option<(u64, u64)> {
+    let low = y + 90.0
+    while low > y - 12.0 && s.shows_over(f, x, low, y) { low -= 6.0 }
+    let (under, above) = (low, low + 6.0)
+    for _ in 0..6u64 {
+        let mid = (under + above) / 2.0
+        if s.shows_over(f, x, mid, y) { above = mid } else { under = mid }
+    }
+    f.tile(x, under)
+}

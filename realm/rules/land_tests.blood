@@ -1,0 +1,160 @@
+/// The land over many seeds: that it is the same everywhere, that everybody can reach everybody, and that no town
+/// starts better off than another.
+namespace realm.rules.rules_tests
+
+/// All that a land holds, in one number.
+priv fn stamp(l: realm.rules.Land) -> u64 {
+    let n = 0u64
+    for ty in 0..l.size {
+        for tx in 0..l.size {
+            let what: u64 = if l.item_at(tx, ty) is .Some(i) { match l.items[i].what { .Tree => 1u64, .Gold => 2u64, .Stone => 3u64, .Berries => 4u64, .Game => 5u64, .Fish => 6u64 } } else { 0u64 }
+            n = realm.rules.mix(n, l.height(tx, ty) * 64u64 + what, if l.at(tx, ty).walkable() { 1u64 } else { 2u64 })
+        }
+    }
+    n
+}
+
+test "a seed is one land" {
+    assert stamp(realm.rules.new_land(66u64)) == stamp(realm.rules.new_land(66u64))
+    assert stamp(realm.rules.new_land(66u64)) != stamp(realm.rules.new_land(67u64))
+}
+
+/// How many steps, as a square is measured, from a town's hall to the `nth` nearest of `what`; 99 when there are fewer.
+priv fn reach(l: realm.rules.Land, s: realm.rules.Site, what: realm.rules.Wild, nth: u64) -> u64 {
+    // How many lie at each number of steps.
+    let at: Vec<u64> = Vec.filled<u64>(64u64, 0u64)
+    for it in l.items {
+        if it.what != what { continue }
+        let d = realm.rules.steps_apart(it.tx, it.ty, s.tx, s.ty)
+        if d < 64u64 { at[d] += 1u64 }
+    }
+    let n = 0u64
+    for d in 0..64u64 {
+        n += at[d]
+        if n >= nth { return d }
+    }
+    99u64
+}
+
+/// The open ground inside a town's wall.
+priv fn room(l: realm.rules.Land, s: realm.rules.Site) -> u64 {
+    let n = 0u64
+    for ty in (s.ty - 11u64)..=(s.ty + 11u64) {
+        for tx in (s.tx - 11u64)..=(s.tx + 11u64) { if l.can_build(tx, ty) { n += 1u64 } }
+    }
+    n
+}
+
+/// Fair is what a town has within reach: so many trees, veins, bushes, deer and fish, none of it much farther from one
+/// hall than from another, and the same room to build.
+test "every town has the same within reach, over forty seeds" {
+    let worst = ""
+    let kinds: [realm.rules.Wild; 6] = [.Tree, .Gold, .Stone, .Berries, .Game, .Fish]
+    let many = [40u64, 10u64, 10u64, 8u64, 2u64, 3u64]
+    let within = [22u64, 24u64, 24u64, 22u64, 26u64, 28u64]
+    for seed in 0..40u64 {
+        let l = realm.rules.new_land(seed)
+        for k in 0..realm.rules.TOWNS {
+            let space = room(l, l.sites[k])
+            if space < 360u64 { worst.push("seed $seed town $k: room $space\n") }
+        }
+        for i in 0..6u64 {
+            let (least, most) = (1000u64, 0u64)
+            for k in 0..realm.rules.TOWNS {
+                let far = reach(l, l.sites[k], kinds[i], many[i])
+                least = std.num.min<u64>(least, far)
+                most = std.num.max<u64>(most, far)
+            }
+            if most > within[i] || most > least + 10u64 { worst.push("seed $seed: ${many[i]} of $i from $least to $most steps\n") }
+        }
+    }
+    let _ = dbg(worst.clone())
+    assert worst == ""
+}
+
+/// The tiles of the easiest way, or 0 when there is none.
+priv fn walked(l: realm.rules.Land, a: (u64, u64), b: (u64, u64)) -> u64 {
+    let turns = realm.rules.path(l, [], a, b)
+    let far = 0u64
+    for i in 1..turns.len() { far += realm.rules.isqrt(realm.rules.far_sq(turns[i - 1u64].0, turns[i - 1u64].1, turns[i].0, turns[i].1) * 100u64) }
+    (far + l.toll(turns)) / 10u64
+}
+
+test "every town can walk to its neighbours, across the land and to every shrine, over twenty seeds" {
+    let worst = ""
+    let (least, most, across) = (1000u64, 0u64, 0u64)
+    for seed in 0..20u64 {
+        let l = realm.rules.new_land(seed)
+        for k in 0..realm.rules.TOWNS {
+            let a = l.sites[k]
+            let b = l.sites[(k + 1u64) % realm.rules.TOWNS]
+            let far = walked(l, (a.tx, a.ty), (b.tx, b.ty))
+            if far == 0u64 { worst.push("seed $seed: town $k cannot reach the next\n") }
+            least = std.num.min<u64>(least, far)
+            most = std.num.max<u64>(most, far)
+        }
+        let a = l.sites[0u64]
+        let b = l.sites[realm.rules.TOWNS / 2u64]
+        let far = walked(l, (a.tx, a.ty), (b.tx, b.ty))
+        if far == 0u64 { worst.push("seed $seed: no way across\n") }
+        across = std.num.max<u64>(across, far)
+        for k in 0..realm.rules.SHRINES {
+            if walked(l, (a.tx, a.ty), l.shrines[k]) == 0u64 { worst.push("seed $seed: shrine $k cannot be reached\n") }
+        }
+    }
+    let _ = dbg("tiles to a neighbour: $least to $most; across at most $across")
+    assert worst == ""
+}
+
+/// The first seed of each kind of world.
+priv fn of_each_kind() -> Vec<u64> {
+    let out: Vec<u64> = []
+    for shape in [realm.rules.Shape.Range, realm.rules.Shape.Isthmus, realm.rules.Shape.Valley, realm.rules.Shape.Inland, realm.rules.Shape.Isles] {
+        let seed = 0u64
+        while realm.rules.world_shape(seed) != shape { seed += 1u64 }
+        out.push(seed)
+    }
+    out
+}
+
+test "every kind of world has its mountains and water, and room between the towns" {
+    let worst = ""
+    for seed in of_each_kind() {
+        let l = realm.rules.new_land(seed)
+        let (rock, water, wood) = (0u64, 0u64, 0u64)
+        for ty in 0..l.size {
+            for tx in 0..l.size {
+                match l.at(tx, ty) { .Rock => rock += 1u64, .Water => water += 1u64, .Wood => wood += 1u64, _ => {} }
+            }
+        }
+        let nearest = 1000u64
+        for a in 0..realm.rules.TOWNS {
+            for b in 0..a {
+                nearest = std.num.min<u64>(nearest, realm.rules.isqrt(realm.rules.far_sq(l.sites[a].tx, l.sites[a].ty, l.sites[b].tx, l.sites[b].ty)))
+            }
+        }
+        let name = realm.rules.shape_name(l.shape)
+        let _ = dbg("$name (seed $seed): rock $rock, water $water, wood $wood, towns at least $nearest apart")
+        if rock < 600u64 || water < 2000u64 || wood < 1500u64 || nearest < 28u64 { worst.push("$name: rock $rock, water $water, wood $wood, nearest $nearest\n") }
+    }
+    assert worst == ""
+}
+
+test "the mountain pieces cover the bare rock and nothing else" {
+    for seed in of_each_kind() {
+        let l = realm.rules.new_land(seed)
+        let covered: Vec<bool> = Vec.filled<bool>(l.size * l.size, false)
+        for p in l.peaks {
+            for dy in 0..p.size {
+                for dx in 0..p.size {
+                    let i = (p.ty + dy) * l.size + p.tx + dx
+                    assert l.at(p.tx + dx, p.ty + dy) == .Rock && !covered[i]
+                    covered[i] = true
+                }
+            }
+        }
+        for ty in 0..l.size {
+            for tx in 0..l.size { assert (l.at(tx, ty) == .Rock) == covered[ty * l.size + tx] }
+        }
+    }
+}

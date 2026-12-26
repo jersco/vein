@@ -1,0 +1,53 @@
+/// What a Better Auth server answers, for a test that needs no server:
+///
+/// ```blood
+/// p.fake("secure.get", betterauth.fake.signed_out())
+/// p.fake("http.send", betterauth.fake.signed_in())
+/// assert p.tap(mut app, "Sign in") && p.wait_for(mut app, "ada@example.com")
+/// ```
+namespace betterauth.fake
+
+/// The person of these answers, made up.
+pub fn user(email: str = "ada@example.com", name: str = "Ada") -> str {
+    "{\"id\":\"user_1\",\"email\":${std.json.encode(email.clone())},\"name\":${std.json.encode(name.clone())},\"emailVerified\":true,\"image\":null}"
+}
+
+fn answer(status: i64, body: str, set_cookie: str = "") -> http.Event {
+    let headers: Vec<http.Header> = []
+    if set_cookie != "" { headers.push(http.Header { name: "set-cookie", value: set_cookie.clone() }) }
+    .Got(http.Response { status, headers, body: std.bytes.of_str(body) })
+}
+
+/// The answer to signing in, by any of the ways: the person, and the session in a cookie.
+pub fn signed_in(email: str = "ada@example.com", name: str = "Ada") -> http.Event {
+    answer(200, "{\"token\":\"session-1\",\"user\":${user(email, name)}}", "better-auth.session_token=session-1.sig; Max-Age=604800; Path=/; HttpOnly")
+}
+
+/// The answer to `/get-session`, for a session that holds.
+pub fn session(email: str = "ada@example.com", name: str = "Ada") -> http.Event {
+    answer(200, "{\"session\":{\"id\":\"s1\",\"userId\":\"user_1\"},\"user\":${user(email, name)}}")
+}
+
+/// The answer to `/get-session` once the session has ended.
+pub fn ended() -> http.Event { answer(200, "null") }
+
+/// A sign-in that needs the second step, with the cookie the second step is asked with.
+pub fn two_factor() -> http.Event {
+    answer(200, "{\"twoFactorRedirect\":true,\"twoFactorMethods\":[\"totp\",\"otp\"]}", "better-auth.two_factor=first-step; Max-Age=600; Path=/; HttpOnly")
+}
+
+/// The server's refusal, in its code and words: `error(401, "INVALID_EMAIL_OR_PASSWORD", "Invalid email or password")`.
+pub fn error(status: i64, code: str, words: str) -> http.Event {
+    answer(status, "{\"code\":${std.json.encode(code.clone())},\"message\":${std.json.encode(words.clone())}}")
+}
+
+/// The answer to sending an email, or to a password that was reset.
+pub fn done() -> http.Event { answer(200, "{\"status\":true}") }
+
+/// Nothing kept from last time: the answer to `secure.get` of a phone where nobody signed in.
+pub fn signed_out() -> secure.Event { .Value { key: "betterauth", value: .None } }
+
+/// A session kept from last time.
+pub fn kept(email: str = "ada@example.com", name: str = "Ada") -> secure.Event {
+    .Value { key: "betterauth", value: .Some("{\"cookies\":[[\"better-auth.session_token\",\"session-1.sig\"]],\"bearer\":\"\",\"states\":[],\"user\":${user(email, name)}}") }
+}

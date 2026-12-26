@@ -1,0 +1,70 @@
+/// Slides: numbers a component keeps from one `draw` to the next, held under a finger or let go on a spring.
+namespace ui
+
+/// Where a slide is now, how fast it goes, where it is going, and whether a finger has it.
+@derive(Copy)
+pub struct Slide { pub id: ui.Id, pub x: f32, pub v: f32, pub to: f32, pub held: bool }
+
+/// A number the component keeps, `start` the first time. It is forgotten when a draw stops asking. Names belong to
+/// the container they are used in. The result can be used further in, to move it from a pan:
+///
+/// ```blood
+/// let at = v.slide("at", 0.0)
+/// v.col("card", ui.Box {}) { mut v =>
+///     v.shift(at.x, 0.0)
+///     if v.pan(.Sideways) is .Some(ev) {
+///         if ev.kind is .End { v.slide_to(at, 0.0, ui.motion.SETTLE) } else { v.slide_hold(at, ev.dx, ev.vx) }
+///     }
+/// }
+/// ```
+pub fn View.slide<Msg>(mut v: ui.View<Msg>, name: str, start: f32) -> Slide {
+    hold_memo(mut v)
+    let i = v.springs.slide(v.scope_id().child(name), start)
+    v.springs.slides[i].read(v.now_ns)
+}
+
+/// The slide as it is by now, after a pan moved it.
+pub fn View.slide_now<Msg>(v: ui.View<Msg>, s: Slide) -> Slide {
+    if v.springs.slide_near(s.id, v.springs.near) is .Some(i) { v.springs.slides[i].read(v.now_ns) } else { s }
+}
+
+/// Puts the slide under the finger: at `x`, moving `speed` points a second. For the code that handles a pan only.
+pub fn View.slide_hold<Msg>(mut v: ui.View<Msg>, s: Slide, x: f32, speed: f32) {
+    let i = v.springs.slide(s.id, x)
+    v.springs.slides[i].track.snap(x)
+    v.springs.slides[i].speed = speed
+    v.springs.slides[i].held = true
+    v.springs.moved = true
+    if !v.springs.slides[i].live { v.springs.keep = true; v.springs.changed = true }
+}
+
+/// Lets go: the slide goes on to `target` from where it is and as fast as it was. Asking again on the way changes
+/// nothing, so it can be called in every draw. It does take the slide from a finger: check `held` first.
+pub fn View.slide_to<Msg>(mut v: ui.View<Msg>, s: Slide, target: f32, token: ui.motion.Token) {
+    let i = v.springs.slide(s.id, target)
+    v.springs.aim_slide(i, target, token, v.now_ns)
+}
+
+/// Puts the slide at `x`, still.
+pub fn View.slide_set<Msg>(mut v: ui.View<Msg>, s: Slide, x: f32) {
+    let i = v.springs.slide(s.id, x)
+    if !v.springs.slides[i].held && v.springs.slides[i].read(v.now_ns).x == x && v.springs.slides[i].track.target() == x { return }
+    v.springs.slides[i].track.snap(x)
+    v.springs.slides[i].speed = 0.0
+    v.springs.slides[i].held = false
+    v.springs.moved = true
+    if !v.springs.slides[i].live { v.springs.keep = true; v.springs.changed = true }
+}
+
+/// Keeps `x` in `s` for the next `draw` without asking for one: for what a `draw` remembers and has no more use for.
+pub fn View.slide_note<Msg>(mut v: ui.View<Msg>, s: Slide, x: f32) {
+    let i = v.springs.slide(s.id, x)
+    v.springs.slides[i].track.snap(x)
+}
+
+/// Pressing the button `key` of this box, by finger, mouse, keyboard or screen reader, turns `s` from 0 to 1 and back
+/// as it sends its message: for a control that remembers whether it is on and tells no one.
+pub fn View.flips_on_press<Msg>(mut v: ui.View<Msg>, s: Slide, key: str) {
+    let i = v.springs.slide(s.id, s.x)
+    v.springs.slides[i].pressed_by = v.scope_id().child(key).bits
+}

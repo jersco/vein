@@ -1,0 +1,92 @@
+/// Screen behind the Lists tab: the relief of a valley, one textured mesh under the fingers. Grass and earth by height
+/// and lit from the north west, snow on what stands high and water in what lies low, each a layer with its own edge.
+namespace gallery
+
+priv const RELIEF_WIDE: f32 = 720.0
+priv const RELIEF_HIGH: f32 = 600.0
+/// The side of a square of the grid, and how many of them a piece has each way.
+priv const CELL: f32 = 12.0
+priv const PIECE_ACROSS: u64 = 20u64
+priv const PIECE_DOWN: u64 = 25u64
+
+priv fn bump(x: f32, y: f32, cx: f32, cy: f32, r: f32) -> f32 {
+    let d = ((x - cx) * (x - cx) + (y - cy) * (y - cy)) / (r * r)
+    if d < 1.0 { (1.0 - d) * (1.0 - d) } else { 0.0 }
+}
+
+/// How high the ground stands, from 0 to about 1: two hills and two hollows.
+priv fn height(x: f32, y: f32) -> f32 {
+    0.36 + 0.62 * bump(x, y, 210.0, 170.0, 230.0) + 0.5 * bump(x, y, 520.0, 400.0, 260.0)
+        - 0.34 * bump(x, y, 430.0, 170.0, 180.0) - 0.3 * bump(x, y, 170.0, 460.0, 190.0)
+        + 0.025 * std.f32.sin(x / 23.0) * std.f32.cos(y / 19.0)
+}
+
+priv fn corner(x: f32, y: f32, r: f32, g: f32, b: f32, a: f32) -> ui.Point {
+    ui.Point { x, y, u: x / 96.0, v: y / 96.0, color: ui.Color { r, g, b, a } }
+}
+
+/// How far a layer covers where the ground is `over` its line: a half on it.
+priv fn covering(over: f32) -> f32 { std.num.clamp<f32>(0.5 + over * 5.0, 0.0, 1.0) }
+
+/// The squares of a piece that `points` covers anywhere, as a patch of its own.
+priv fn layer(paint: u32, move points: Vec<ui.Point>, mut patches: Vec<ui.Patch>) {
+    let triangles: Vec<u16> = []
+    let row = PIECE_ACROSS + 1u64
+    for j in 0..PIECE_DOWN {
+        for i in 0..PIECE_ACROSS {
+            let at = j * row + i
+            if points[at].color.a <= 0.0 && points[at + 1u64].color.a <= 0.0 && points[at + row].color.a <= 0.0 && points[at + row + 1u64].color.a <= 0.0 { continue }
+            let a = at.to_u16()
+            let c = (at + row).to_u16()
+            for k in [a, a + 1u16, c, c, a + 1u16, c + 1u16] { triangles.push(k) }
+        }
+    }
+    if triangles.len() > 0u64 { patches.push(ui.Patch { paint, points, triangles }) }
+}
+
+priv fn relief_piece(across: u64, down: u64) -> Vec<ui.Patch> {
+    let ground: Vec<ui.Point> = []
+    let snow: Vec<ui.Point> = []
+    let water: Vec<ui.Point> = []
+    for j in 0..(PIECE_DOWN + 1u64) {
+        for i in 0..(PIECE_ACROSS + 1u64) {
+            let x = (across * PIECE_ACROSS + i).to_f32() * CELL
+            let y = (down * PIECE_DOWN + j).to_f32() * CELL
+            let h = height(x, y)
+            // Brighter than the texture where the slope faces the light: a color may go up to 2.
+            let lit = std.num.clamp<f32>(1.0 + (height(x + CELL, y + CELL) - height(x - CELL, y - CELL)) * 2.2, 0.7, 1.3)
+            let high = std.num.clamp<f32>((h - 0.4) * 2.2, 0.0, 1.0)
+            ground.push(corner(x, y, (0.52 + 0.2 * high) * lit, (0.66 - 0.12 * high) * lit, (0.38 - 0.02 * high) * lit, 1.0))
+            snow.push(corner(x, y, 0.97 * lit, 0.98 * lit, 1.02 * lit, covering(h - 0.82)))
+            let deep = std.num.clamp<f32>((0.3 - h) * 6.0, 0.0, 1.0)
+            water.push(corner(x, y, 0.45 - 0.25 * deep, 0.7 - 0.3 * deep, 0.82 - 0.2 * deep, covering(0.26 - h)))
+        }
+    }
+    let patches: Vec<ui.Patch> = []
+    layer(0u32, move ground, mut patches)
+    layer(2u32, move water, mut patches)
+    layer(1u32, move snow, mut patches)
+    patches
+}
+
+priv fn relief_mesh() -> ui.Mesh {
+    let m = ui.Mesh.new(RELIEF_WIDE, RELIEF_HIGH)
+    m.textures = ui.Textures { source: "asset:relief.png", side: 128u32, across: 2u32 }
+    m.paints.push(ui.Paint {})
+    m.paints.push(ui.Paint { soft: 0.04, ragged: 0.7 })
+    m.paints.push(ui.Paint { texture: 1u32, soft: 0.02, ragged: 0.12, drift_x: 0.03, drift_y: 0.012 })
+    for piece in 0..6u64 { m.put(piece.to_u32(), relief_piece(piece % 3u64, piece / 3u64)) }
+    m
+}
+
+fn App.relief_page(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    vein.section(mut v, e, "relief", "A relief", "One textured mesh. Drag it with one finger, pinch it.") { mut v =>
+        let side = v.width() - 32.0
+        v.stack("window", ui.Box { w: .Fixed(side), h: .Fixed(360.0) }) { mut v =>
+            let camera = v.zoom_by_fingers(3.0, false, 0.5, RELIEF_WIDE, RELIEF_HIGH)
+            let _ = v.mesh("ground", ui.Box.fill(), s.relief, camera)
+        }
+        // A paint's `cover` moves a layer's edge: no point is sent again.
+        vein.toggle(mut v, e, "winter", "Winter", s.relief.paints[1].cover > 0.0) { on => .Winter(on) }
+    }
+}

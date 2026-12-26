@@ -1,0 +1,69 @@
+/// How the ground scales: lands of 96 to 768 tiles a side, made of one land's tiles over and over, seen as a phone
+/// sees them. `blood test realm --release -k "lands of every size" --show-output` gives the numbers of a real build.
+namespace realm.app_tests
+
+/// A phone's screen, 390 by 844, at `scale` with `x`, `y` of the world in its middle.
+priv fn looking(x: f32, y: f32, scale: f32) -> ui.MeshView {
+    ui.MeshView { x: x - 195.0 / scale, y: y - 422.0 / scale, wide: 390.0 / scale, high: 844.0 / scale, scale }
+}
+
+priv fn since(t: u64) -> u64 { (std.perf.now_ns() - t) / 1000u64 }
+
+test "the ground of lands of every size" needs { std.sys.Stdio } {
+    let p = testing.phone<realm.Msg>()
+    let land = realm.rules.new_land(realm.SEED)
+    for size in [96u64, 192u64, 384u64, 768u64] {
+        let start = std.perf.now_ns()
+        let surface = realm.Surface.read(size, { tx, ty => (land.at(tx % land.size, ty % land.size), land.height(tx % land.size, ty % land.size)) })
+        let read = since(start)
+        let ground = realm.Ground.over(move surface, land.seed)
+        let seen: Vec<u8> = Vec.filled<u8>(size * size, 4u8)
+        let f = realm.frame(seen, size)
+        ground.follow(f, seen, [], 125u64)
+        ground.look(looking(f.wide / 2.0, f.high / 2.0, 0.8))
+        let first = since(start)
+        let (pieces, bytes) = ground.load()
+        std.sys.Stdio.eprintln("$size: tables $read us (${size * size * 9u64} bytes), first view $first us, $pieces pieces, $bytes bytes")
+
+        // Thrown across the land and down it: a quarter of the view at a step, as far as the camera goes before the next draw.
+        let (slowest, looks, most, most_bytes) = (0u64, 0u64, 0u64, 0u64)
+        for way in 0..2u64 {
+            let far = if way == 0u64 { f.wide } else { f.high }
+            let at = 0.0f32
+            while at < far {
+                let view = if way == 0u64 { looking(at, f.high / 2.0, 0.8) } else { looking(f.wide / 2.0, at, 0.8) }
+                while ground.lacks(view) {
+                    let t = std.perf.now_ns()
+                    ground.look(view)
+                    slowest = std.num.max<u64>(slowest, since(t))
+                    looks += 1u64
+                }
+                let (n, b) = ground.load()
+                most = std.num.max<u64>(most, n)
+                most_bytes = std.num.max<u64>(most_bytes, b)
+                at += if way == 0u64 { view.wide / 4.0 } else { view.high / 4.0 }
+            }
+        }
+        std.sys.Stdio.eprintln("$size: thrown across, $looks looks, the slowest $slowest us, at most $most pieces, $most_bytes bytes")
+
+        // Everything seen at once.
+        let all = looking(f.wide / 2.0, f.high / 2.0, std.num.min<f32>(390.0 / f.wide, 844.0 / f.high))
+        let t = std.perf.now_ns()
+        let (slowest, looks) = (0u64, 0u64)
+        while ground.lacks(all) {
+            let one = std.perf.now_ns()
+            ground.look(all)
+            slowest = std.num.max<u64>(slowest, since(one))
+            looks += 1u64
+        }
+        let whole = since(t)
+        let (pieces, bytes) = ground.load()
+        std.sys.Stdio.eprintln("$size: all at scale ${all.scale}: $whole us in $looks looks, the slowest $slowest us, $pieces pieces, $bytes bytes")
+        assert p.check(pieces > 0u64, "nothing made")
+        // A change of the season touches no point; a change of what is seen makes only the pieces it is in.
+        let seen: Vec<u8> = Vec.filled<u8>(size * size, 4u8)
+        let t = std.perf.now_ns()
+        ground.follow(f, seen, [], 625u64)
+        std.sys.Stdio.eprintln("$size: followed with nothing changed in ${since(t)} us")
+    }
+}

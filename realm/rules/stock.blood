@@ -1,0 +1,139 @@
+/// What the land is given to live on: the same wood, food, stone and gold by every town, more of each further out, and
+/// the richest in the middle and by the shrines, where two towns or all of them meet.
+namespace realm.rules
+
+/// A clump by every town: what, how many, on which side of the hall (tenths of a degree from the way to the sea) and
+/// how many steps out. Each town has them mirrored or not.
+@derive(Copy)
+priv struct Clump { what: Wild, many: u64, turned: u64, steps: i64 }
+
+priv const HOME: [Clump; 8] = [
+    Clump { what: .Tree, many: 30u64, turned: 1000u64, steps: 16i64 }
+    Clump { what: .Tree, many: 36u64, turned: 3200u64, steps: 17i64 }
+    Clump { what: .Berries, many: 8u64, turned: 2300u64, steps: 15i64 }
+    Clump { what: .Gold, many: 6u64, turned: 500u64, steps: 15i64 }
+    Clump { what: .Stone, many: 6u64, turned: 2750u64, steps: 15i64 }
+    Clump { what: .Gold, many: 6u64, turned: 1450u64, steps: 20i64 }
+    Clump { what: .Stone, many: 6u64, turned: 2100u64, steps: 20i64 }
+    Clump { what: .Game, many: 3u64, turned: 150u64, steps: 19i64 }
+]
+
+priv fn steps(ax: u64, ay: u64, bx: u64, by: u64) -> u64 {
+    std.num.max<u64>(if ax > bx { ax - bx } else { bx - ax }, if ay > by { ay - by } else { by - ay })
+}
+
+/// Puts `many` of `what` on the free tiles nearest `at` that leave every town its room, and says how many found one.
+/// Trees stand on a wood's floor.
+priv fn Land.clump(mut l: Land, what: Wild, at: (i64, i64), many: u64) -> u64 {
+    // The nearest tiles first, with the order shaken, so that no two clumps have the same shape and none is round.
+    let order: Vec<(i64, u64, u64)> = []
+    for dy in 0..23u64 {
+        for dx in 0..23u64 {
+            let (ox, oy) = (dx.to_i64() - 11i64, dy.to_i64() - 11i64)
+            let (x, y) = (at.0 + ox, at.1 + oy)
+            if ox * ox + oy * oy > 121i64 || x < 0i64 || y < 0i64 || x >= l.size.to_i64() || y >= l.size.to_i64() { continue }
+            let (tx, ty) = (x.to_u64(), y.to_u64())
+            let shake = (noise(tx, ty, 5u64, l.seed + 91u64).to_i64() - 512i64) / 9i64 + (mix(tx, ty, l.seed + 92u64) % 20u64).to_i64()
+            order.push((ox * ox + oy * oy + shake, tx, ty))
+        }
+    }
+    order.sort_by({ a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else if a.2 < b.2 || a.2 == b.2 && a.1 < b.1 { std.Ordering.Less } else { std.Ordering.Greater } })
+    let put = 0u64
+    for (_, tx, ty) in order {
+        if put >= many { break }
+        if l.in_a_home(tx, ty) || !l.put(what, tx, ty) { continue }
+        if what == .Tree { l.ground[ty * l.size + tx] = .Wood }
+        put += 1u64
+    }
+    put
+}
+
+/// How many tiles round `at` a clump of `what` could use.
+priv fn Land.room_for(l: Land, what: Wild, at: (i64, i64)) -> u64 {
+    let n = 0u64
+    for dy in 0..11u64 {
+        for dx in 0..11u64 {
+            let (ox, oy) = (dx.to_i64() - 5i64, dy.to_i64() - 5i64)
+            let (x, y) = (at.0 + ox, at.1 + oy)
+            if ox * ox + oy * oy > 30i64 || x < 0i64 || y < 0i64 { continue }
+            let (tx, ty) = (x.to_u64(), y.to_u64())
+            if l.takes(what, tx, ty) && !l.in_a_home(tx, ty) { n += 1u64 }
+        }
+    }
+    n
+}
+
+/// Turns a clump is moved by, one after another, until it has room: tenths of a degree either way.
+priv const ASIDE: [u64; 12] = [0u64, 200u64, 3400u64, 400u64, 3200u64, 650u64, 2950u64, 950u64, 2650u64, 1300u64, 2300u64, 1800u64]
+
+/// Puts a clump `steps` out from a town's hall toward `turned`, or as little to the side of that as has room for all of
+/// it: a clump that fell in the sea or on rock would leave one town poorer than the rest.
+priv fn Land.clump_by(mut l: Land, what: Wild, s: Site, turned: u64, steps: i64, many: u64) {
+    let (best, most) = ((0i64, 0i64), 0u64)
+    for k in 0..ASIDE.len() {
+        let (fx, fy) = turn(turned + ASIDE[k])
+        // Out to the square that many steps round the hall, in that direction.
+        let long = std.num.max<i64>(if fx < 0i64 { 0i64 - fx } else { fx }, if fy < 0i64 { 0i64 - fy } else { fy })
+        let at = (s.tx.to_i64() + fx * steps / long, s.ty.to_i64() + fy * steps / long)
+        let free = l.room_for(what, at)
+        if k == 0u64 || free > most { best = at; most = free }
+        if free >= many { break }
+    }
+    let _ = l.clump(what, best, many)
+}
+
+priv fn Land.in_a_home(l: Land, tx: u64, ty: u64) -> bool { l.within_home(tx, ty, 11i64) }
+
+priv fn Land.within_home(l: Land, tx: u64, ty: u64, far: i64) -> bool {
+    for s in l.sites { if home_far(tx.to_i64() - s.tx.to_i64(), ty.to_i64() - s.ty.to_i64()) <= far { return true } }
+    false
+}
+
+/// Whether nothing is left to chance on a tile: by a town or a shrine.
+priv fn Land.near_home(l: Land, tx: u64, ty: u64) -> bool {
+    for s in l.sites { if steps(tx, ty, s.tx, s.ty) <= HOME_STEPS + 9u64 { return true } }
+    for (x, y) in l.shrines { if far_sq(tx, ty, x, y) <= 12u64 { return true } }
+    false
+}
+
+/// Gold or stone: whole hillsides of one or the other.
+priv fn vein(tx: u64, ty: u64, seed: u64) -> Wild { if noise(tx, ty, 11u64, seed + 8u64) > 575u64 { .Gold } else { .Stone } }
+
+/// Each town's clumps are turned its own way; `fish` are the waters by each town, `riches` the places between towns.
+fn Land.stock_up(mut l: Land, fish: Vec<(u64, u64)>, riches: Vec<(u64, u64)>) {
+    for k in 0..l.sites.len() {
+        let s = l.sites[k]
+        let spin = mix(l.seed, k, 22u64) % 3600u64
+        let mirrored = mix(l.seed, k, 21u64) % 2u64 == 0u64
+        for c in HOME {
+            l.clump_by(c.what, s, spin + (if mirrored { 3600u64 - c.turned } else { c.turned }), c.steps, c.many)
+        }
+    }
+    for (x, y) in fish { let _ = l.clump(.Fish, (x.to_i64(), y.to_i64()), 3u64) }
+    for i in 0..riches.len() {
+        let (x, y) = (riches[i].0.to_i64(), riches[i].1.to_i64())
+        let _ = l.clump(if i % 2u64 == 0u64 { .Gold } else { .Stone }, (x, y), 14u64)
+        let _ = l.clump(if i % 2u64 == 0u64 { .Stone } else { .Gold }, (x + 5i64, y + 2i64), 5u64)
+    }
+    for k in 0..l.shrines.len() {
+        let (x, y) = l.shrines[k]
+        let _ = l.clump(.Gold, (x.to_i64() + 5i64, y.to_i64()), 7u64)
+    }
+    for ty in 0..l.size {
+        for tx in 0..l.size {
+            // By a town nothing is left to chance but a few trees and rocks, some of them inside its clearing.
+            if l.within_home(tx, ty, 7i64) { continue }
+            let by_home = l.near_home(tx, ty)
+            let r = mix(tx, ty, l.seed + 7u64) % 1000u64
+            let what: Option<Wild> = match l.at(tx, ty) {
+                .Wood => if r < 700u64 { .Some(.Tree) } else { .None }
+                // A single tree here and there, so that no field is bare.
+                .Grass => if r < 6u64 { .Some(.Tree) } else if by_home { if r < 8u64 { .Some(.Stone) } else { .None } } else if r < 8u64 { .Some(vein(tx, ty, l.seed)) } else if r < 10u64 && noise(tx, ty, 7u64, l.seed + 12u64) > 620u64 { .Some(.Berries) } else { .None }
+                .Hills => if r < 120u64 { .Some(.Tree) } else if r < 190u64 && !by_home { .Some(vein(tx, ty, l.seed)) } else { .None }
+                .Dry => if r < 5u64 { .Some(.Tree) } else if r < 9u64 && !by_home { .Some(.Stone) } else { .None }
+                _ => .None
+            }
+            if what is .Some(found) { let _ = l.put(found, tx, ty) }
+        }
+    }
+}

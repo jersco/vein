@@ -1,0 +1,922 @@
+/// The shape of the land. A seed picks one of five kinds of world and draws it anew, turned its own way: a coast with a
+/// mountain range across the land, two lands joined by a neck, a great river's valley, lands round an inland sea, or a
+/// chain of isles with shallows between. Mountains come first, rivers run from them to the water, woods fill what they
+/// like, and only then do the ten towns take the places the land offers, as far from each other as it allows.
+namespace realm.rules
+
+priv const MID: i64 = 96i64
+
+/// The kind of world.
+@derive(Copy, Eq)
+pub enum Shape { Range, Isthmus, Valley, Inland, Isles }
+
+pub fn world_shape(seed: u64) -> Shape {
+    match mix(seed, 7u64, 3u64) % 5u64 { 0u64 => .Range, 1u64 => .Isthmus, 2u64 => .Valley, 3u64 => .Inland, _ => .Isles }
+}
+
+pub fn shape_name(s: Shape) -> str {
+    match s { .Range => "The Spine", .Isthmus => "The Neck", .Valley => "Great River", .Inland => "Inner Sea", .Isles => "The Isles" }
+}
+
+/// Cos and sin of a turn in tenths of a degree, in 1024ths (Bhaskara's way, whole numbers only).
+pub fn turn(tenths: u64) -> (i64, i64) { (sine(tenths + 900u64), sine(tenths)) }
+
+priv fn half_wave(x: i64) -> i64 { let p = x * (1800i64 - x); 4096i64 * p / (4050000i64 - p) }
+
+priv fn sine(tenths: u64) -> i64 {
+    let t = (tenths % 3600u64).to_i64()
+    if t <= 1800i64 { half_wave(t) } else { 0i64 - half_wave(t - 1800i64) }
+}
+
+pub fn isqrt(n: u64) -> u64 {
+    if n < 2u64 { return n }
+    let x = n
+    let y = (x + 1u64) / 2u64
+    while y < x { x = y; y = (x + n / x) / 2u64 }
+    x
+}
+
+/// Smooth noise about 0, `reach` to each side.
+priv fn wave(x: i64, y: i64, cell: u64, seed: u64, reach: i64) -> i64 {
+    (noise((x + 1024i64).to_u64(), (y + 1024i64).to_u64(), cell, seed).to_i64() - 512i64) * reach / 512i64
+}
+
+/// Three sizes of noise at once, 0 to 1023.
+priv fn rough(x: i64, y: i64, cell: u64, seed: u64) -> i64 {
+    let (x, y) = ((x + 1024i64).to_u64(), (y + 1024i64).to_u64())
+    ((noise(x, y, cell, seed) * 4u64 + noise(x, y, cell / 2u64, seed + 101u64) * 2u64 + noise(x, y, cell / 5u64 + 1u64, seed + 202u64)) / 7u64).to_i64()
+}
+
+priv fn abs(x: i64) -> i64 { if x < 0i64 { 0i64 - x } else { x } }
+
+priv fn dist(ax: i64, ay: i64, bx: i64, by: i64) -> i64 { isqrt((abs(ax - bx) * abs(ax - bx) + abs(ay - by) * abs(ay - by)).to_u64()).to_i64() }
+
+/// A number under `n` for a seed and two more.
+priv fn draw_of(seed: u64, a: u64, b: u64, n: u64) -> u64 { mix(seed, a, b) % n }
+
+/// A number within `reach` of 0.
+priv fn jitter(seed: u64, a: u64, b: u64, reach: i64) -> i64 { draw_of(seed, a, b, (reach * 2i64 + 1i64).to_u64()).to_i64() - reach }
+
+/// What a seed picks: the kind, and how the whole world is turned.
+priv struct Plan { seed: u64, shape: Shape, cos: i64, sin: i64 }
+
+priv fn plan(seed: u64) -> Plan {
+    let (c, s) = turn(mix(seed, 1u64, 2u64) % 3600u64)
+    Plan { seed, shape: world_shape(seed), cos: c, sin: s }
+}
+
+/// From the plan's own axes to tiles, and back.
+priv fn Plan.tile(p: Plan, u: i64, v: i64) -> (i64, i64) { (MID + (u * p.cos - v * p.sin) / 1024i64, MID + (u * p.sin + v * p.cos) / 1024i64) }
+priv fn Plan.own(p: Plan, x: i64, y: i64) -> (i64, i64) {
+    let (dx, dy) = (x - MID, y - MID)
+    ((dx * p.cos + dy * p.sin) / 1024i64, (dy * p.cos - dx * p.sin) / 1024i64)
+}
+
+/// Where the isles' middles are, and the islet between them.
+priv fn isle(p: Plan, k: u64) -> (i64, i64) {
+    let (c, s) = turn(k * 720u64)
+    (c * 58i64 / 1024i64, s * 58i64 / 1024i64)
+}
+
+/// How many tiles inland a tile is, in the plan's axes: less than 0 is sea. The map's own edge is always sea.
+priv fn inland(p: Plan, x: i64, y: i64) -> i64 {
+    let edge = std.num.min<i64>(std.num.min<i64>(x, y), std.num.min<i64>(USUAL.to_i64() - 1i64 - x, USUAL.to_i64() - 1i64 - y))
+    let ragged = wave(x, y, 23u64, p.seed + 3u64, 7i64) + wave(x, y, 9u64, p.seed + 4u64, 3i64)
+    let (u0, v0) = p.own(x, y)
+    let u = u0 + wave(x, y, 37u64, p.seed + 31u64, 14i64) + wave(x, y, 15u64, p.seed + 33u64, 6i64)
+    let v = v0 + wave(x, y, 37u64, p.seed + 32u64, 14i64) + wave(x, y, 15u64, p.seed + 34u64, 6i64)
+    // The sea comes in far in some places and hardly at all in others.
+    let bay = std.num.max<i64>((rough(x, y, 46u64, p.seed + 21u64) - 440i64) / 9i64, 0i64) + wave(x, y, 13u64, p.seed + 22u64, 4i64)
+    let shore = edge - 10i64 - bay + wave(x, y, 27u64, p.seed + 35u64, 7i64) + wave(x, y, 11u64, p.seed + 36u64, 3i64)
+    let own: i64 = match p.shape {
+        .Range => u + 64i64 + ragged + wave(x, y, 34u64, p.seed + 23u64, 13i64)
+        .Valley => shore
+        .Inland => dist(u, v * 5i64 / 4i64, 0i64, 0i64) - 36i64 + ragged * 2i64
+        .Isthmus => {
+            let west = 50i64 - dist(u + 56i64, v * 2i64 / 3i64, 0i64, 0i64)
+            let east = 50i64 - dist(u - 56i64, v * 2i64 / 3i64, 0i64, 0i64)
+            let neck = if abs(u) < 30i64 { 9i64 - abs(v) } else { -99i64 }
+            std.num.max<i64>(std.num.max<i64>(west, east) + ragged, neck + ragged / 3i64)
+        }
+        .Isles => {
+            let best = 16i64 - dist(u, v, 0i64, 0i64)
+            for k in 0..5u64 {
+                let (cu, cv) = isle(p, k)
+                best = std.num.max<i64>(best, 28i64 + draw_of(p.seed, 37u64, k, 12u64).to_i64() - dist(u, v, cu, cv))
+            }
+            best + ragged
+        }
+    }
+    std.num.min<i64>(own, shore)
+}
+
+/// Whether a tile of sea is shallow enough to wade: the causeways that join the isles.
+priv fn shallows(p: Plan, x: i64, y: i64) -> bool {
+    if p.shape != .Isles { return false }
+    let (u, v) = p.own(x, y)
+    for k in 0..5u64 {
+        let a = isle(p, k)
+        let b = isle(p, (k + 1u64) % 5u64)
+        if off_line(u, v, a, b) <= 4i64 { return true }
+        if k % 2u64 == 0u64 && off_line(u, v, a, (0i64, 0i64)) <= 3i64 { return true }
+    }
+    false
+}
+
+/// How far a point is from the straight line between two.
+priv fn off_line(x: i64, y: i64, a: (i64, i64), b: (i64, i64)) -> i64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+    let long = dx * dx + dy * dy
+    let t = if long == 0i64 { 0i64 } else { std.num.clamp<i64>(((x - a.0) * dx + (y - a.1) * dy) * 1024i64 / long, 0i64, 1024i64) }
+    dist(x, y, a.0 + dx * t / 1024i64, a.1 + dy * t / 1024i64)
+}
+
+/// A line of mountains or water, in tiles: its turns.
+priv struct Line { turns: Vec<(i64, i64)> }
+
+/// A line from `a` to `b` that wanders at every scale: halved again and again, each middle pushed aside by up to `sway`
+/// in a hundred of the piece it halves, until no piece is longer than eight tiles.
+priv fn crooked(seed: u64, a: (i64, i64), b: (i64, i64), sway: i64, salt: u64) -> Line {
+    let turns: Vec<(i64, i64)> = [a, b]
+    for round in 0..5u64 {
+        let next: Vec<(i64, i64)> = [turns[0u64]]
+        for i in 1..turns.len() {
+            let (from, to) = (turns[i - 1u64], turns[i])
+            let long = dist(from.0, from.1, to.0, to.1)
+            if long > 8i64 {
+                let aside = jitter(seed, salt + round * 977u64, i, long * sway / 100i64)
+                next.push(((from.0 + to.0) / 2i64 - (to.1 - from.1) * aside / long, (from.1 + to.1) / 2i64 + (to.0 - from.0) * aside / long))
+            }
+            next.push(to)
+        }
+        turns = next
+    }
+    Line { turns }
+}
+
+/// The same line with its corners cut off.
+priv fn smoothed(l: Line) -> Line {
+    if l.turns.len() < 3u64 { return Line { turns: l.turns.clone() } }
+    let turns: Vec<(i64, i64)> = [l.turns[0u64]]
+    for i in 1..l.turns.len() {
+        let (a, b) = (l.turns[i - 1u64], l.turns[i])
+        turns.push(((a.0 * 3i64 + b.0) / 4i64, (a.1 * 3i64 + b.1) / 4i64))
+        turns.push(((a.0 + b.0 * 3i64) / 4i64, (a.1 + b.1 * 3i64) / 4i64))
+    }
+    turns.push(l.turns[l.turns.len() - 1u64])
+    Line { turns }
+}
+
+/// A tile every step along a line, with how far along it is.
+priv fn walk_line(l: Line) -> Vec<(i64, i64, i64)> {
+    let out: Vec<(i64, i64, i64)> = []
+    let along = 0i64
+    for i in 1..l.turns.len() {
+        let (a, b) = (l.turns[i - 1u64], l.turns[i])
+        let n = std.num.max<i64>(dist(a.0, a.1, b.0, b.1), 1i64)
+        for k in 0..n {
+            out.push((a.0 + (b.0 - a.0) * k / n, a.1 + (b.1 - a.1) * k / n, along))
+            along += 1i64
+        }
+    }
+    out
+}
+
+/// A range: its line, how wide its bare rock is to each side, and where it can be passed.
+priv struct Range { line: Line, wide: i64, passes: Vec<i64> }
+
+/// A range from `a` to `b` with `passes` ways through, evenly spaced.
+priv fn range(p: Plan, a: (i64, i64), b: (i64, i64), wide: i64, passes: i64, salt: u64) -> Range {
+    let long = dist(a.0, a.1, b.0, b.1)
+    let line = crooked(p.seed, p.tile(a.0, a.1), p.tile(b.0, b.1), 24i64, salt)
+    let at: Vec<i64> = []
+    for k in 0..passes { at.push(long * (k * 2i64 + 1i64) / (passes * 2i64) + jitter(p.seed, salt, 90u64 + k.to_u64(), 6i64)) }
+    Range { line, wide, passes: at }
+}
+
+priv fn ranges(p: Plan) -> Vec<Range> {
+    let out: Vec<Range> = []
+    match p.shape {
+        .Range => {
+            out.push(range(p, (jitter(p.seed, 11u64, 1u64, 14i64), -92i64), (jitter(p.seed, 11u64, 2u64, 14i64) + 8i64, 92i64), 4i64, 3i64, 301u64))
+            out.push(range(p, (10i64, -34i64), (58i64, -52i64), 2i64, 0i64, 302u64))
+            out.push(range(p, (-6i64, 36i64), (-44i64, 62i64), 2i64, 0i64, 303u64))
+        }
+        .Valley => {
+            out.push(range(p, (-84i64, 50i64), (-6i64, 56i64), 3i64, 1i64, 311u64))
+            out.push(range(p, (10i64, 52i64), (86i64, 46i64), 3i64, 1i64, 312u64))
+            out.push(range(p, (-86i64, -46i64), (8i64, -56i64), 3i64, 1i64, 313u64))
+            out.push(range(p, (24i64, -54i64), (86i64, -48i64), 3i64, 1i64, 314u64))
+        }
+        .Inland => {
+            for k in 0..4u64 {
+                let (c, s) = turn(450u64 + k * 900u64)
+                out.push(range(p, (c * 40i64 / 1024i64, s * 40i64 / 1024i64), (c * 100i64 / 1024i64, s * 100i64 / 1024i64), 3i64, 1i64, 320u64 + k))
+            }
+        }
+        .Isthmus => {
+            out.push(range(p, (-58i64, -44i64), (-46i64, 34i64), 3i64, 1i64, 331u64))
+            out.push(range(p, (56i64, -34i64), (46i64, 46i64), 3i64, 1i64, 332u64))
+            out.push(range(p, (0i64, -22i64), (0i64, 22i64), 2i64, 1i64, 333u64))
+        }
+        .Isles => {
+            for k in 0..5u64 {
+                let (u, v) = isle(p, k)
+                out.push(range(p, (u - v / 4i64, v + u / 4i64), (u + v / 4i64, v - u / 4i64), 3i64, 0i64, 340u64 + k))
+            }
+        }
+    }
+    out
+}
+
+/// The arms that leave a range at a slant, shorter and thinner than it.
+priv fn forks(p: Plan, r: Range, salt: u64) -> Vec<Range> {
+    let out: Vec<Range> = []
+    let steps = walk_line(r.line)
+    if steps.len() < 70u64 { return out }
+    for k in 0..1u64 + draw_of(p.seed, salt + 5u64, 0u64, 2u64) {
+        let at = std.num.min<u64>(steps.len() * (k * 2u64 + 1u64) / 4u64 + draw_of(p.seed, salt, k, 9u64), steps.len() - 7u64)
+        let (a, b) = (steps[at - 6u64], steps[at + 6u64])
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+        let long = std.num.max<i64>(dist(0i64, 0i64, dx, dy), 1i64)
+        // Forty to seventy degrees off, to one side or the other.
+        let lean = 250u64 + draw_of(p.seed, salt + 1u64, k, 300u64)
+        let (c, s) = turn(if (draw_of(p.seed, salt + 2u64, 0u64, 2u64) + k) % 2u64 == 0u64 { lean } else { 3600u64 - lean })
+        let far = 16i64 + draw_of(p.seed, salt + 3u64, k, 18u64).to_i64()
+        let from = (steps[at].0, steps[at].1)
+        let to = (from.0 + (dx * c - dy * s) / 1024i64 * far / long, from.1 + (dx * s + dy * c) / 1024i64 * far / long)
+        out.push(Range { line: crooked(p.seed, from, to, 24i64, salt + 4u64 + k), wide: std.num.max<i64>(r.wide - 1i64, 1i64), passes: [] })
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Shaped {
+    high: i64
+    wet: bool = false
+    ford: bool = false
+    sand: bool = false
+    wood: bool = false
+    dry: bool = false
+    /// How far it is from the middle of the nearest range, squared, beyond its rock; large when none is near.
+    rock: i64 = 9999
+}
+
+priv fn walks(t: Shaped) -> bool { !t.wet && t.high < CRAG.to_i64() }
+
+priv fn index(x: i64, y: i64) -> u64 { y.to_u64() * USUAL + x.to_u64() }
+
+priv fn within(x: i64, y: i64) -> bool { x >= 0i64 && y >= 0i64 && x < USUAL.to_i64() && y < USUAL.to_i64() }
+
+/// Raises a range on the land: a high core of rock that swells and thins along its length and runs out at both ends,
+/// foothills round it, and the passes left low. A fork swells from where it leaves its range.
+priv fn raise(p: Plan, mut all: Vec<Shaped>, r: Range) {
+    let steps = walk_line(r.line)
+    let long = steps.len().to_i64()
+    let salt = if long > 0i64 { steps[0u64].0 * 193i64 + steps[0u64].1 } else { 0i64 }
+    let reach = r.wide + 9i64
+    for (cx, cy, along) in steps {
+        let passed = false
+        for at in r.passes { if abs(along - at) <= 3i64 { passed = true } }
+        // Whole at both ends of a range there is none of: it narrows over its last quarter.
+        let ends = std.num.min<i64>(along, long - along)
+        let whole = std.num.min<i64>(ends * 100i64 / (long / 4i64 + 1i64), 100i64)
+        let swell = wave(along + salt % 500i64, 3i64, 19u64, p.seed + 31u64, 2i64) + wave(along + salt % 500i64, 7i64, 8u64, p.seed + 33u64, 1i64)
+        let body = (r.wide * whole + 50i64) / 100i64 + swell
+        for dy in (0i64 - reach)..=reach {
+            for dx in (0i64 - reach)..=reach {
+                let (x, y) = (cx + dx, cy + dy)
+                if !within(x, y) { continue }
+                let i = index(x, y)
+                if all[i].wet { continue }
+                let d = isqrt((dx * dx + dy * dy).to_u64()).to_i64()
+                if d > reach { continue }
+                if d < all[i].rock { all[i].rock = d }
+                if passed { continue }
+                let ragged = wave(x, y, 6u64, p.seed + 32u64, 2i64) + wave(x, y, 3u64, p.seed + 34u64, 1i64)
+                let w = body + ragged
+                let h: i64 = if d <= w && whole > 25i64 { std.num.clamp<i64>(7i64 + (w - d) + wave(along + salt % 300i64, 11i64, 9u64, p.seed + 35u64, 2i64), 7i64, PEAK.to_i64()) } else { 2i64 + std.num.max<i64>(std.num.min<i64>(w + 6i64 - d, 4i64), 0i64) }
+                if h > all[i].high { all[i].high = h; all[i].sand = false }
+            }
+        }
+    }
+    // Passes are cut last, so that no neighbouring stretch of the ridge closes them again.
+    for (cx, cy, along) in steps {
+        let passed = false
+        for at in r.passes { if abs(along - at) <= 3i64 { passed = true } }
+        if !passed { continue }
+        for dy in -3i64..=3i64 {
+            for dx in -3i64..=3i64 {
+                let (x, y) = (cx + dx, cy + dy)
+                if !within(x, y) || dx * dx + dy * dy > 10i64 { continue }
+                let i = index(x, y)
+                if all[i].wet { continue }
+                all[i].high = std.num.min<i64>(all[i].high, 3i64)
+                all[i].dry = true
+                all[i].wood = false
+            }
+        }
+    }
+}
+
+/// The coarse squares rivers find their way over.
+priv const CELL: i64 = 4i64
+priv const CELLS: i64 = 48i64
+
+/// For each coarse square, how many squares it is from the water by way of low ground; -1 where there is no way.
+priv fn water_far(all: Vec<Shaped>) -> Vec<i64> {
+    let far: Vec<i64> = Vec.filled<i64>((CELLS * CELLS).to_u64(), -1i64)
+    let queue: Vec<i64> = []
+    for c in 0..(CELLS * CELLS) {
+        if all[index((c % CELLS) * CELL + 2i64, (c / CELLS) * CELL + 2i64)].wet { far[c.to_u64()] = 0i64; queue.push(c) }
+    }
+    let head = 0u64
+    while head < queue.len() {
+        let c = queue[head]
+        head += 1u64
+        for (dx, dy) in [(1i64, 0i64), (0i64, 1i64), (-1i64, 0i64), (0i64, -1i64), (1i64, 1i64), (-1i64, 1i64), (-1i64, -1i64), (1i64, -1i64)] {
+            let (x, y) = (c % CELLS + dx, c / CELLS + dy)
+            if x < 0i64 || y < 0i64 || x >= CELLS || y >= CELLS { continue }
+            let n = y * CELLS + x
+            if far[n.to_u64()] >= 0i64 { continue }
+            if all[index(x * CELL + 2i64, y * CELL + 2i64)].high >= CRAG.to_i64() { continue }
+            far[n.to_u64()] = far[c.to_u64()] + 1i64
+            queue.push(n)
+        }
+    }
+    far
+}
+
+/// The way from a tile down to the water, winding as it goes; empty when there is none worth the name.
+priv fn run_down(p: Plan, far: Vec<i64>, from: (i64, i64), salt: u64) -> Line {
+    let turns: Vec<(i64, i64)> = [from]
+    let (x, y) = (std.num.clamp<i64>(from.0 / CELL, 0i64, CELLS - 1i64), std.num.clamp<i64>(from.1 / CELL, 0i64, CELLS - 1i64))
+    if far[(y * CELLS + x).to_u64()] < 0i64 { return Line { turns: [] } }
+    for step in 0..96u64 {
+        let here = far[(y * CELLS + x).to_u64()]
+        if here == 0i64 { break }
+        // Any of the squares that are nearer the water, not always the straightest.
+        let nearer: Vec<(i64, i64)> = []
+        for (dx, dy) in [(1i64, 0i64), (0i64, 1i64), (-1i64, 0i64), (0i64, -1i64), (1i64, 1i64), (-1i64, 1i64), (-1i64, -1i64), (1i64, -1i64)] {
+            let (nx, ny) = (x + dx, y + dy)
+            if nx < 0i64 || ny < 0i64 || nx >= CELLS || ny >= CELLS { continue }
+            let there = far[(ny * CELLS + nx).to_u64()]
+            if there >= 0i64 && there < here { nearer.push((nx, ny)) }
+        }
+        if nearer.len() == 0u64 { break }
+        let pick = nearer[draw_of(p.seed, salt, step, nearer.len())]
+        x = pick.0
+        y = pick.1
+        turns.push((x * CELL + 2i64 + jitter(p.seed, salt + 1u64, step, 2i64), y * CELL + 2i64 + jitter(p.seed, salt + 2u64, step, 2i64)))
+    }
+    Line { turns }
+}
+
+/// Lays water along a line, widening from `narrow` toward its mouth, with sand banks and a ford every so often.
+priv fn pour(mut all: Vec<Shaped>, l: Line, narrow: i64, widest: i64, between: i64) {
+    for (cx, cy, along) in walk_line(l) {
+        let half = std.num.min<i64>(narrow + along / 40i64, widest)
+        for dy in (-2i64 - half)..=(half + 2i64) {
+            for dx in (-2i64 - half)..=(half + 2i64) {
+                let (x, y) = (cx + dx, cy + dy)
+                if !within(x, y) { continue }
+                let i = index(x, y)
+                let d2 = dx * dx + dy * dy
+                if d2 <= half * half {
+                    if !all[i].ford { all[i] = Shaped { high: 1i64, wet: true, rock: all[i].rock } }
+                } else if d2 <= (half + 1i64) * (half + 1i64) && !all[i].wet && !all[i].ford {
+                    all[i].high = std.num.min<i64>(all[i].high, 2i64)
+                    all[i].sand = true
+                    all[i].wood = false
+                }
+            }
+        }
+    }
+    // Fords, each a narrow band from bank to bank.
+    let steps = walk_line(l)
+    let at = between / 2i64
+    while at + 6i64 < steps.len().to_i64() {
+        let (from, to) = (steps[std.num.max<i64>(at - 5i64, 0i64).to_u64()], steps[(at + 5i64).to_u64()])
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1)
+        let long = std.num.max<i64>(dist(0i64, 0i64, dx, dy), 1i64)
+        let (cx, cy, _) = steps[at.to_u64()]
+        for side in -7i64..=7i64 {
+            for deep in -1i64..=1i64 {
+                let (x, y) = (cx + (0i64 - dy) * side / long + dx * deep / long, cy + dx * side / long + dy * deep / long)
+                if !within(x, y) { continue }
+                let i = index(x, y)
+                if all[i].wet && all[i].high > 0i64 { all[i] = Shaped { high: 2i64, ford: true, rock: all[i].rock } }
+            }
+        }
+        at += between
+    }
+}
+
+/// The bare land of a kind of world, its mountains, rivers, lakes, woods and dry places.
+priv fn land_of(p: Plan) -> Vec<Shaped> {
+    let all: Vec<Shaped> = Vec.with_capacity<Shaped>(USUAL * USUAL)
+    for ty in 0..USUAL.to_i64() {
+        for tx in 0..USUAL.to_i64() {
+            let wx = tx + wave(tx, ty, 15u64, p.seed + 1u64, 5i64)
+            let wy = ty + wave(tx, ty, 15u64, p.seed + 2u64, 5i64)
+            let deep = inland(p, tx, ty)
+            if deep < 0i64 {
+                // The open sea is marked so that no river's ford crosses it.
+                // Small islands stand off the coast.
+                let islet = deep > -14i64 && deep < -2i64 && noise(tx.to_u64(), ty.to_u64(), 9u64, p.seed + 24u64) + noise(tx.to_u64(), ty.to_u64(), 4u64, p.seed + 25u64) > 1570u64 && tx > 3i64 && ty > 3i64 && tx < USUAL.to_i64() - 4i64 && ty < USUAL.to_i64() - 4i64
+                let t: Shaped = if shallows(p, wx, wy) && deep > -30i64 { Shaped { high: 2i64, ford: true } } else if islet { Shaped { high: 2i64 } } else { Shaped { high: 0i64, wet: true } }
+                all.push(t)
+                continue
+            }
+            let relief = rough(wx, wy, 24u64, p.seed + 5u64)
+            let t = Shaped { high: 2i64 }
+            if relief > 610i64 { t.high += std.num.min<i64>((relief - 610i64) / 44i64, 3i64) }
+            // Beaches wide in some places and none in others, where the grass comes down to the water.
+            if deep < 7i64 {
+                t.high = 2i64
+                t.sand = deep < (noise(tx.to_u64(), ty.to_u64(), 19u64, p.seed + 11u64).to_i64() - 330i64) / 90i64
+            }
+            // Great woods that thin at their edges, with clearings in them.
+            let great = rough(wx, wy, 52u64, p.seed + 6u64) + wave(tx, ty, 9u64, p.seed + 7u64, 45i64)
+            let clearing = noise(tx.to_u64(), ty.to_u64(), 8u64, p.seed + 8u64) > 800u64
+            let thinning = great > 550i64 && (mix(tx.to_u64(), ty.to_u64(), p.seed + 9u64) % 50u64).to_i64() < great - 550i64
+            t.wood = !t.sand && !clearing && (great > 590i64 || thinning)
+            t.dry = rough(wx, wy, 30u64, p.seed + 10u64) < 360i64
+            all.push(t)
+        }
+    }
+    let mountains = ranges(p)
+    for k in 0..mountains.len() {
+        raise(p, mut all, mountains[k])
+        for arm in forks(p, mountains[k], 600u64 + k * 7u64) { raise(p, mut all, arm) }
+    }
+    let ways = rivers(p, mut all)
+    lakes(p, mut all, ways)
+    all
+}
+
+/// The great river of a valley and the streams off the ranges; their ways are given back.
+priv fn rivers(p: Plan, mut all: Vec<Shaped>) -> Vec<Line> {
+    let ways: Vec<Line> = []
+    if p.shape == .Valley {
+        // The great river, from one side of the land to the other.
+        let from = p.tile(-100i64, jitter(p.seed, 41u64, 1u64, 18i64))
+        let to = p.tile(100i64, jitter(p.seed, 41u64, 2u64, 18i64))
+        let great = smoothed(smoothed(crooked(p.seed, from, to, 27i64, 401u64)))
+        pour(mut all, great, 3i64, 5i64, 34i64)
+        ways.push(great)
+    }
+    if p.shape == .Isles { return ways }
+    let far = water_far(all)
+    let n = 0u64
+    for r in ranges(p) {
+        let steps = walk_line(r.line)
+        if steps.len() < 30u64 { continue }
+        // Springs on either flank.
+        for k in 0..2u64 {
+            if n >= 6u64 { return ways }
+            let at = steps[steps.len() * (k * 2u64 + 1u64) / 4u64 + draw_of(p.seed, 42u64, n, 8u64)]
+            let side: i64 = if draw_of(p.seed, 43u64, n, 2u64) == 0u64 { 1i64 } else { -1i64 }
+            let from = (at.0 + side * (r.wide + 5i64), at.1 + side * jitter(p.seed, 44u64, n, 5i64))
+            n += 1u64
+            if !within(from.0, from.1) || !walks(all[index(from.0, from.1)]) { continue }
+            let way = run_down(p, far, from, 500u64 + n * 8u64)
+            if way.turns.len() <= 3u64 { continue }
+            let winding = smoothed(smoothed(way))
+            pour(mut all, winding, 1i64, 2i64, 22i64)
+            ways.push(winding)
+        }
+    }
+    ways
+}
+
+/// A lake of about `r` tiles across the short way, longer the other, with bays and points.
+priv fn lake(p: Plan, mut all: Vec<Shaped>, x: i64, y: i64, r: i64, k: u64) {
+    let (c, s) = turn(draw_of(p.seed, 55u64, k, 3600u64))
+    let long = 12i64 + draw_of(p.seed, 56u64, k, 12u64).to_i64()
+    let reach = r * long / 10i64 + 6i64
+    for dy in (0i64 - reach)..=reach {
+        for dx in (0i64 - reach)..=reach {
+            let (ax, ay) = (x + dx, y + dy)
+            if !within(ax, ay) { continue }
+            let i = index(ax, ay)
+            let along = (dx * c + dy * s) / 1024i64 * 10i64 / long
+            let across = (dy * c - dx * s) / 1024i64
+            let d = isqrt((along * along + across * across).to_u64()).to_i64() + wave(ax, ay, 8u64, p.seed + 54u64, 3i64) + wave(ax, ay, 3u64, p.seed + 57u64, 1i64)
+            if all[i].ford || all[i].high >= 4i64 { continue }
+            if d <= r { all[i] = Shaped { high: 1i64, wet: true, rock: all[i].rock } }
+            else if d == r + 1i64 && !all[i].wet && noise(ax.to_u64(), ay.to_u64(), 9u64, p.seed + 58u64) > 420u64 { all[i].sand = true; all[i].wood = false; all[i].high = 2i64 }
+        }
+    }
+}
+
+priv fn lakes(p: Plan, mut all: Vec<Shaped>, ways: Vec<Line>) {
+    // The great ones, where the land has room for them.
+    let great = 1u64 + draw_of(p.seed, 50u64, 0u64, 3u64)
+    let made = 0u64
+    for k in 0..24u64 {
+        if made >= great { break }
+        let x = 30i64 + draw_of(p.seed, 51u64, k, 132u64).to_i64()
+        let y = 30i64 + draw_of(p.seed, 52u64, k, 132u64).to_i64()
+        let r = 6i64 + draw_of(p.seed, 53u64, k, 5u64).to_i64()
+        if inland(p, x, y) < 18i64 || all[index(x, y)].rock < 18i64 { continue }
+        lake(p, mut all, x, y, r, k)
+        // Beside it a smaller one or two.
+        for j in 0..2u64 {
+            let (c, s) = turn(draw_of(p.seed, 59u64, k * 4u64 + j, 3600u64))
+            let (nx, ny) = (x + c * (r + 9i64) / 1024i64, y + s * (r + 9i64) / 1024i64)
+            if j <= draw_of(p.seed, 60u64, k, 2u64) && within(nx, ny) && inland(p, nx, ny) >= 12i64 && all[index(nx, ny)].rock >= 12i64 { lake(p, mut all, nx, ny, 2i64, k * 4u64 + j + 100u64) }
+        }
+        made += 1u64
+    }
+    // Pools where the rivers pass.
+    for w in 0..ways.len() {
+        let steps = walk_line(ways[w])
+        let at = 14u64
+        let n = 0u64
+        while at + 8u64 < steps.len() {
+            let pick = draw_of(p.seed, 61u64, w * 64u64 + n, 100u64)
+            if pick < 40u64 && all[index(steps[at].0, steps[at].1)].rock >= 9i64 { lake(p, mut all, steps[at].0, steps[at].1, 2i64 + (pick % 3u64).to_i64(), w * 64u64 + n + 200u64) }
+            at += 17u64 + pick % 9u64
+            n += 1u64
+        }
+    }
+}
+
+/// No step between two neighbouring tiles is more than one, two on rock, so that the hills can be climbed.
+priv fn ease_slopes(mut all: Vec<Shaped>) {
+    let n = USUAL.to_i64()
+    for pass in 0..2u64 {
+        for i in 0..(USUAL * USUAL) {
+            let at = if pass == 0u64 { i } else { USUAL * USUAL - 1u64 - i }
+            let (x, y) = ((at % USUAL).to_i64(), (at / USUAL).to_i64())
+            let step = if all[at].high >= CRAG.to_i64() { 2i64 } else { 1i64 }
+            let low = all[at].high
+            for (ox, oy) in [(-1i64, 0i64), (0i64, -1i64), (1i64, 0i64), (0i64, 1i64)] {
+                let (ax, ay) = (x + ox, y + oy)
+                if ax < 0i64 || ay < 0i64 || ax >= n || ay >= n { continue }
+                let other = all[(ay * n + ax).to_u64()]
+                // Water lies low beside any shore.
+                let beside = if other.wet { std.num.max<i64>(other.high, 1i64) } else { other.high }
+                if beside + step < low { low = beside + step }
+            }
+            all[at].high = low
+        }
+    }
+}
+
+/// Which tiles one can walk to from `from`.
+priv fn flood(all: Vec<Shaped>, from: (i64, i64)) -> Vec<bool> {
+    let seen: Vec<bool> = Vec.filled<bool>(USUAL * USUAL, false)
+    let queue: Vec<(i64, i64)> = [from]
+    seen[index(from.0, from.1)] = true
+    let head = 0u64
+    while head < queue.len() {
+        let (x, y) = queue[head]
+        head += 1u64
+        for (dx, dy) in [(1i64, 0i64), (0i64, 1i64), (-1i64, 0i64), (0i64, -1i64)] {
+            let (nx, ny) = (x + dx, y + dy)
+            if !within(nx, ny) || seen[index(nx, ny)] || !walks(all[index(nx, ny)]) { continue }
+            seen[index(nx, ny)] = true
+            queue.push((nx, ny))
+        }
+    }
+    seen
+}
+
+/// The largest stretch of land that hangs together.
+priv fn mainland(all: Vec<Shaped>) -> Vec<bool> {
+    let done: Vec<bool> = Vec.filled<bool>(USUAL * USUAL, false)
+    let best: Vec<bool> = []
+    let most = 0u64
+    for y in 0..48i64 {
+        for x in 0..48i64 {
+            let (tx, ty) = (x * 4i64 + 1i64, y * 4i64 + 1i64)
+            if done[index(tx, ty)] || !walks(all[index(tx, ty)]) { continue }
+            let found = flood(all, (tx, ty))
+            let size = 0u64
+            for i in 0..(USUAL * USUAL) { if found[i] { done[i] = true; size += 1u64 } }
+            if size > most { most = size; best = found }
+        }
+    }
+    best
+}
+
+/// Joins every large stretch of land to the largest, by the shortest way between them.
+priv fn join(mut all: Vec<Shaped>, seed: u64) {
+    for _ in 0..5u64 {
+        let main = mainland(all)
+        let done: Vec<bool> = main.clone()
+        let most = 0u64
+        let other: Vec<bool> = []
+        for y in 0..48i64 {
+            for x in 0..48i64 {
+                let (tx, ty) = (x * 4i64 + 1i64, y * 4i64 + 1i64)
+                if done[index(tx, ty)] || !walks(all[index(tx, ty)]) { continue }
+                let found = flood(all, (tx, ty))
+                let size = 0u64
+                for i in 0..(USUAL * USUAL) { if found[i] { done[i] = true; size += 1u64 } }
+                if size > most { most = size; other = found }
+            }
+        }
+        if most < 500u64 { return }
+        let (here, there): (Vec<(i64, i64)>, Vec<(i64, i64)>) = ([], [])
+        for y in 0..48i64 {
+            for x in 0..48i64 {
+                let at = (x * 4i64 + 1i64, y * 4i64 + 1i64)
+                if main[index(at.0, at.1)] { here.push(at) }
+                if other[index(at.0, at.1)] { there.push(at) }
+            }
+        }
+        if here.len() == 0u64 || there.len() == 0u64 { return }
+        let (from, to, least) = (here[0u64], there[0u64], 1000000i64)
+        for a in here {
+            for b in there {
+                let d = (a.0 - b.0) * (a.0 - b.0) + (a.1 - b.1) * (a.1 - b.1)
+                if d < least { from = a; to = b; least = d }
+            }
+        }
+        cut_through(mut all, seed, from, to)
+        ease_slopes(mut all)
+    }
+}
+
+/// Places a town could stand: the whole square of its home mostly dry, low land that hangs together with the rest.
+priv fn homesteads(all: Vec<Shaped>, main: Vec<bool>, most: u64) -> Vec<(i64, i64)> {
+    // Sums of what is in the way, from the corner, so that any square is counted at once.
+    let wide = USUAL + 1u64
+    let sums: Vec<u64> = Vec.filled<u64>(wide * wide, 0u64)
+    for y in 0..USUAL {
+        for x in 0..USUAL {
+            let t = all[y * USUAL + x]
+            let bad: u64 = if t.wet || t.high >= 5i64 { 4u64 } else if t.ford || t.high >= 4i64 { 1u64 } else { 0u64 }
+            sums[(y + 1u64) * wide + x + 1u64] = bad + sums[y * wide + x + 1u64] + sums[(y + 1u64) * wide + x] - sums[y * wide + x]
+        }
+    }
+    let out: Vec<(i64, i64)> = []
+    let r = HOME_STEPS
+    for y in 0..54u64 {
+        for x in 0..54u64 {
+            let (tx, ty) = (x * 3u64 + 16u64, y * 3u64 + 16u64)
+            if tx + r + 4u64 >= USUAL || ty + r + 4u64 >= USUAL || !main[ty * USUAL + tx] { continue }
+            let (x0, y0, x1, y1) = (tx - r, ty - r, tx + r + 1u64, ty + r + 1u64)
+            let bad = sums[y1 * wide + x1] + sums[y0 * wide + x0] - sums[y0 * wide + x1] - sums[y1 * wide + x0]
+            if bad <= most { out.push((tx.to_i64(), ty.to_i64())) }
+        }
+    }
+    out
+}
+
+/// The square of the distance from `at` to the nearest of `others`, leaving out the one at `but`.
+priv fn clearance(at: (i64, i64), others: Vec<(i64, i64)>, but: u64) -> i64 {
+    let least = 1000000i64
+    for k in 0..others.len() {
+        if k == but { continue }
+        let (dx, dy) = (at.0 - others[k].0, at.1 - others[k].1)
+        least = std.num.min<i64>(least, dx * dx + dy * dy)
+    }
+    least
+}
+
+/// `many` of `places`, each as far from the others and from `taken` as can be.
+priv fn spread(places: Vec<(i64, i64)>, many: u64, taken: Vec<(i64, i64)>, seed: u64) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    if places.len() == 0u64 { return out }
+    let all: Vec<(i64, i64)> = taken.clone()
+    for k in 0..many {
+        let best = places[draw_of(seed, 61u64, k, places.len())]
+        let most = -1i64
+        for at in places {
+            let d = if all.len() == 0u64 { dist(at.0, at.1, MID, MID) } else { clearance(at, all, 1000000u64) }
+            if d > most { most = d; best = at }
+        }
+        out.push(best)
+        all.push(best)
+    }
+    // Then each moves where it has more room, while any does.
+    for _ in 0..4u64 {
+        for k in 0..out.len() {
+            let mine = taken.len() + k
+            let room = clearance(out[k], all, mine)
+            for at in places {
+                let there = clearance(at, all, mine)
+                if there > room { room = there; out[k] = at; all[mine] = at }
+            }
+        }
+    }
+    out
+}
+
+/// The same places, each followed by the nearest of those left, so that neighbours in the list are neighbours.
+priv fn chain(places: Vec<(i64, i64)>, first: u64) -> Vec<(i64, i64)> {
+    let left = places.clone()
+    let out: Vec<(i64, i64)> = [left[first]]
+    left[first] = left[left.len() - 1u64]
+    left.truncate(left.len() - 1u64)
+    while left.len() > 0u64 {
+        let last = out[out.len() - 1u64]
+        let best = 0u64
+        for k in 1..left.len() {
+            if dist(last.0, last.1, left[k].0, left[k].1) < dist(last.0, last.1, left[best].0, left[best].1) { best = k }
+        }
+        out.push(left[best])
+        left[best] = left[left.len() - 1u64]
+        left.truncate(left.len() - 1u64)
+    }
+    out
+}
+
+/// A town's home: flat where building needs it, a clearing of uneven outline that keeps what grows at its edge, with
+/// gentle rises round it. Water is filled only where the walls would stand in it.
+priv fn settle_home(mut all: Vec<Shaped>, seed: u64, at: (i64, i64)) {
+    for dy in -22i64..=22i64 {
+        for dx in -22i64..=22i64 {
+            let (x, y) = (at.0 + dx, at.1 + dy)
+            if !within(x, y) { continue }
+            let i = index(x, y)
+            let far = home_far(dx, dy)
+            let flat = 11i64 + wave(x, y, 11u64, seed + 81u64, 5i64) + wave(x, y, 5u64, seed + 82u64, 3i64)
+            if far <= flat {
+                let rise: i64 = if far > 7i64 && noise(x.to_u64(), y.to_u64(), 5u64, seed + 83u64) > 760u64 { 1i64 } else { 0i64 }
+                all[i] = Shaped { high: 2i64 + rise, dry: all[i].dry, wood: all[i].wood && far > flat - 5i64 && (mix(x.to_u64(), y.to_u64(), seed + 84u64) % 5u64).to_i64() < far - flat + 5i64 }
+            } else if !all[i].wet {
+                all[i].high = std.num.min<i64>(all[i].high, 3i64 + (far - flat) / 2i64)
+            }
+        }
+    }
+}
+
+/// A pond with a sandy edge.
+priv fn dig_pond(mut all: Vec<Shaped>, seed: u64, at: (i64, i64)) {
+    for dy in -6i64..=6i64 {
+        for dx in -6i64..=6i64 {
+            let (x, y) = (at.0 + dx, at.1 + dy)
+            if !within(x, y) { continue }
+            let i = index(x, y)
+            let d = dist(at.0, at.1, x, y) + wave(x, y, 4u64, seed + 62u64, 2i64)
+            if d <= 3i64 { all[i] = Shaped { high: 1i64, wet: true } }
+            else if d == 4i64 && !all[i].wet { all[i] = Shaped { high: 2i64, sand: true } }
+        }
+    }
+}
+
+/// Where a town fishes: the nearest water to it, or a pond dug for it.
+priv fn fishing(mut all: Vec<Shaped>, seed: u64, at: (i64, i64), k: u64) -> (i64, i64) {
+    let r = HOME_STEPS.to_i64()
+    let best = (0i64, 0i64)
+    let least = 1000000i64
+    for dy in -23i64..=23i64 {
+        for dx in -23i64..=23i64 {
+            let (x, y) = (at.0 + dx, at.1 + dy)
+            if !within(x, y) || std.num.max<i64>(abs(dx), abs(dy)) <= r + 1i64 || std.num.max<i64>(abs(dx), abs(dy)) > 20i64 || !all[index(x, y)].wet { continue }
+            let d = dx * dx + dy * dy
+            if d < least { least = d; best = (x, y) }
+        }
+    }
+    if least < 1000000i64 { return best }
+    // None near: a pond, on whichever side is free.
+    for turned in 0..8u64 {
+        let (c, s) = turn(draw_of(seed, 63u64, k, 3600u64) + turned * 450u64)
+        let spot = (at.0 + c * 19i64 / 1024i64, at.1 + s * 19i64 / 1024i64)
+        if !within(spot.0, spot.1) || all[index(spot.0, spot.1)].high >= 5i64 { continue }
+        dig_pond(mut all, seed, spot)
+        return spot
+    }
+    at
+}
+
+/// A way cut from one place to another for a town the land had shut in: fords over water, a pass through rock.
+priv fn cut_through(mut all: Vec<Shaped>, seed: u64, from: (i64, i64), to: (i64, i64)) {
+    for (cx, cy, _) in walk_line(crooked(seed, from, to, 22i64, 901u64)) {
+        for dy in -2i64..=2i64 {
+            for dx in -2i64..=2i64 {
+                let (x, y) = (cx + dx, cy + dy)
+                if !within(x, y) { continue }
+                let i = index(x, y)
+                if all[i].wet { all[i] = Shaped { high: 2i64, ford: true } }
+                else if all[i].high > 3i64 { all[i].high = 3i64; all[i].dry = true }
+            }
+        }
+    }
+}
+
+/// Places between towns, as near to one as to another, where what is rich lies.
+priv fn between(all: Vec<Shaped>, main: Vec<bool>, towns: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    for slack in [5i64, 10i64, 20i64] {
+        out.clear()
+        for y in 0..40u64 {
+            for x in 0..40u64 {
+                let at = (x.to_i64() * 4i64 + 18i64, y.to_i64() * 4i64 + 18i64)
+                if !within(at.0, at.1) || !main[index(at.0, at.1)] || all[index(at.0, at.1)].high >= 5i64 { continue }
+                let (first, second) = (1000i64, 1000i64)
+                for t in towns {
+                    let d = dist(at.0, at.1, t.0, t.1)
+                    if d < first { second = first; first = d } else if d < second { second = d }
+                }
+                if first >= 20i64 && second - first <= slack { out.push(at) }
+            }
+        }
+        if out.len() >= 40u64 { break }
+    }
+    out
+}
+
+priv fn ground_of(t: Shaped) -> Ground {
+    if t.wet { .Water }
+    else if t.ford { .Ford }
+    else if t.high >= CRAG.to_i64() { .Rock }
+    else if t.sand { .Sand }
+    else if t.high >= 4i64 { .Hills }
+    else if t.wood { .Wood }
+    else if t.dry { .Dry }
+    else { .Grass }
+}
+
+/// The bare rock cut into squares, the large ones first, though not everywhere the largest that would fit, so that a
+/// range is not a row of like peaks.
+priv fn cover(seed: u64, ground: Vec<Ground>) -> Vec<Peak> {
+    let taken: Vec<bool> = Vec.filled<bool>(USUAL * USUAL, false)
+    let out: Vec<Peak> = []
+    for round in 0..4u64 {
+        let size = 4u64 - round
+        for ty in 0..(USUAL - size) {
+            for tx in 0..(USUAL - size) {
+                if size > 2u64 && mix(tx, ty, seed + 71u64) % 3u64 == 0u64 { continue }
+                let free = true
+                for dy in 0..size {
+                    for dx in 0..size {
+                        let i = (ty + dy) * USUAL + tx + dx
+                        if ground[i] != .Rock || taken[i] { free = false }
+                    }
+                }
+                if !free { continue }
+                for dy in 0..size {
+                    for dx in 0..size { taken[(ty + dy) * USUAL + tx + dx] = true }
+                }
+                out.push(Peak { tx, ty, size })
+            }
+        }
+    }
+    out
+}
+
+pub fn new_land(seed: u64) -> Land {
+    let p = plan(seed)
+    let all = land_of(p)
+    ease_slopes(mut all)
+
+    join(mut all, seed)
+    let main = mainland(all)
+    // Rougher places are taken in too until no two towns crowd each other.
+    let picked: Vec<(i64, i64)> = []
+    for most in [260u64, 520u64, 900u64, 1500u64] {
+        picked = spread(homesteads(all, main, most), TOWNS, [], seed)
+        let least = 1000000i64
+        for k in 0..picked.len() { least = std.num.min<i64>(least, clearance(picked[k], picked, k)) }
+        if picked.len() == TOWNS && least >= 29i64 * 29i64 { break }
+    }
+    let towns = chain(picked, draw_of(seed, 64u64, 0u64, picked.len()))
+    let fish: Vec<(i64, i64)> = []
+    for k in 0..towns.len() { settle_home(mut all, seed, towns[k]) }
+    for k in 0..towns.len() { fish.push(fishing(mut all, seed, towns[k], k)) }
+    let contested = between(all, main, towns)
+    let shrines = spread(contested, SHRINES, [], seed + 1u64)
+    let riches = spread(contested, 6u64, shrines, seed + 2u64)
+    for (sx, sy) in shrines {
+        for dy in -4i64..=4i64 {
+            for dx in -4i64..=4i64 {
+                if dx * dx + dy * dy <= 18i64 && within(sx + dx, sy + dy) { all[index(sx + dx, sy + dy)] = Shaped { high: 2i64 } }
+            }
+        }
+    }
+    // Nobody is shut in, whatever the land did.
+    for round in 0..2u64 {
+        ease_slopes(mut all)
+        let reached = flood(all, towns[0u64])
+        for k in 1..towns.len() {
+            if !reached[index(towns[k].0, towns[k].1)] { cut_through(mut all, seed, towns[k], towns[k - 1u64]) }
+        }
+        for at in shrines { if !reached[index(at.0, at.1)] { cut_through(mut all, seed, at, towns[round]) } }
+    }
+
+    let ground: Vec<Ground> = Vec.with_capacity<Ground>(USUAL * USUAL)
+    let high: Vec<u8> = Vec.with_capacity<u8>(USUAL * USUAL)
+    let lies: Vec<u32> = Vec.with_capacity<u32>(USUAL * USUAL)
+    for t in all {
+        ground.push(ground_of(t))
+        high.push(std.num.clamp<i64>(t.high, 1i64, PEAK.to_i64()).to_u8())
+        lies.push(0u32)
+    }
+    let sites: Vec<Site> = []
+    for k in 0..towns.len() {
+        // You know your own surroundings well and your two neighbours' a little.
+        let sight: u64 = if k == 0u64 { 28u64 } else if k == 1u64 || k == TOWNS - 1u64 { 11u64 } else { 0u64 }
+        sites.push(Site { tx: towns[k].0.to_u64(), ty: towns[k].1.to_u64(), sight })
+    }
+    let held: Vec<(u64, u64)> = [(x.to_u64(), y.to_u64()) for (x, y) in shrines]
+    let peaks = cover(seed, ground)
+    let l = Land { seed, size: USUAL, shape: p.shape, ground, high, items: [], peaks, lies, sites, shrines: held }
+    l.stock_up([(x.to_u64(), y.to_u64()) for (x, y) in fish], [(x.to_u64(), y.to_u64()) for (x, y) in riches])
+    l
+}

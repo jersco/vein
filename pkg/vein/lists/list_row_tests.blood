@@ -1,0 +1,100 @@
+/// `row_with` where there is little room: a long title, long numbers and large text on a narrow phone.
+namespace vein.list_row_tests
+
+enum Msg { Tap, More }
+
+priv struct Long { system: vein.System = vein.System {} }
+
+impl ui.App<Msg> for Long {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            vein.section(mut v, e, "rows", "", "") { mut v =>
+                let inside = e
+                vein.row_with(mut v, e, "a", vein.Row {
+                    title: "Slow-roasted free-range chicken thighs with preserved lemon", picture: .Symbol("fork.knife")
+                    detail: [.Mark("P", e.theme.colors.tint, "1,234 g"), .Mark("C", e.theme.colors.tint, "2,345 g"), .Words("1,250 g")]
+                    value: "12,805 kcal", tap: .Some(.Tap), ends: .Button
+                }) { mut v =>
+                    vein.icon_button(mut v, inside, "again", "Log again", "plus", .More)
+                }
+            }
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+test "no number or word of a row breaks, and its title stops at three lines of large text" {
+    let p = testing.phone_of<Msg>(320, 700)
+    p.text_size(1.35)
+    let app = Long { system: p.system }
+    p.show(mut app)
+    for x in p.problems(mut app) { assert p.check(x.kind != "broken" && x.kind != "cut off", "${x.kind}: ${x.words}: ${x.why}") }
+    // Unlimited, the title takes a column of ten lines.
+    let high = p.rect(testing.By { part: "Slow-roasted" }).h
+    assert p.check(high > 100.0 && high < 240.0, "the row is $high points high")
+}
+
+priv struct Short { system: vein.System = vein.System {} }
+
+impl ui.App<Msg> for Short {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            vein.section(mut v, e, "rows", "", "") { mut v =>
+                vein.row(mut v, e, "a", vein.Row { title: "Alpha", caption: "Two lines", tap: .Some(.Tap) })
+                vein.row(mut v, e, "b", vein.Row { title: "Beta", caption: "Two lines", tap: .Some(.Tap) })
+                vein.row(mut v, e, "c", vein.Row { title: "Gamma", tap: .Some(.Tap) })
+                vein.toggle(mut v, e, "d", "Delta", true, { _on => .More })
+                vein.text(mut v, e, "e", "Words alone", .Body, .Primary)
+                vein.row(mut v, e, "f", vein.Row { title: "Zeta", tap: .Some(.Tap) })
+            }
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+/// How far each row starts below the one before it, the line between them with it (the first row has none): "Words
+/// alone" is counted with the row over it.
+fn steps(mouse: bool) -> str {
+    let p = testing.phone_of<Msg>(400, 700)
+    if mouse { p.mouse() }
+    let app = Short { system: p.system }
+    p.show(mut app)
+    let (a, b, c, d, z) = (p.rect("Alpha, Two lines").y, p.rect("Beta, Two lines").y, p.rect("Gamma").y, p.rect("Delta").y, p.rect("Zeta").y)
+    "${b - a} ${c - b} ${d - c} ${z - d}"
+}
+
+test "with a mouse a row of two lines is as high as one of one; a finger's rows are as they were" {
+    assert steps(true) == "44.0 45.0 45.0 90.0"
+    assert steps(false) == "57.088547 58.088547 52.0 104.0"
+}
+
+const WORDY: str = "Words that go on and on, past the end of one line and past the end of the next, so that the row holds more than anybody reads at a glance and has to be read."
+
+priv struct Wordy { system: vein.System = vein.System {} }
+impl ui.App<Msg> for Wordy {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            vein.section(mut v, e, "rows", "", "") { mut v =>
+                vein.row(mut v, e, "a", vein.Row { title: "Alpha", caption: WORDY })
+                vein.row(mut v, e, "b", vein.Row { title: "Beta" })
+                vein.text(mut v, e, "c", "Para. ${WORDY}", .Body, .Primary)
+                vein.row(mut v, e, "d", vein.Row { title: "Delta" })
+            }
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+test "with a mouse, words that go over more than two lines keep a finger's room" {
+    let p = testing.phone_of<Msg>(400, 700)
+    p.mouse()
+    let app = Wordy { system: p.system }
+    p.show(mut app)
+    let (caption, next, para, last) = (p.rect(WORDY), p.rect("Beta"), p.rect("Para. ${WORDY}"), p.rect("Delta"))
+    // A finger has 10 points over and under a row's words, and 15 over and under words of their own.
+    assert next.y - caption.y - caption.h > 18.0
+    assert last.y - para.y - para.h > 25.0
+}

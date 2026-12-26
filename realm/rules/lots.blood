@@ -1,0 +1,118 @@
+/// What buildings stand on: how many tiles each covers, where one may go, and what that shuts to walkers.
+namespace realm.rules
+
+/// How many tiles a building covers, across and down. The one place that knows.
+pub fn Kind.cells(k: Kind) -> (u64, u64) {
+    match k {
+        .Hall => (4u64, 4u64)
+        .Farm => (3u64, 3u64)
+        .Barracks => (3u64, 3u64)
+        .Stable => (3u64, 3u64)
+        _ => (2u64, 2u64)
+    }
+}
+
+/// The tiles from `x0`, `y0` to `x1`, `y1`, those two included.
+@derive(Copy, Eq)
+pub struct Lot { pub x0: u64, pub y0: u64, pub x1: u64, pub y1: u64 }
+
+/// The lot of a `kind` whose lowest tile is `tx`, `ty`.
+pub fn Kind.lot(k: Kind, tx: u64, ty: u64) -> Lot {
+    let (wide, deep) = k.cells()
+    Lot { x0: tx, y0: ty, x1: tx + wide - 1u64, y1: ty + deep - 1u64 }
+}
+
+/// The lowest tile of a `kind` whose middle is as near as can be to a tile: what a finger on that tile means.
+pub fn Kind.around(k: Kind, tx: u64, ty: u64) -> (u64, u64) {
+    let (wide, deep) = k.cells()
+    (tx.saturating_sub((wide - 1u64) / 2u64), ty.saturating_sub((deep - 1u64) / 2u64))
+}
+
+pub fn Building.lot(b: Building) -> Lot { b.kind.lot(b.tx, b.ty) }
+
+/// A shrine stands on the nine tiles about its own.
+pub fn Shrine.lot(s: Shrine) -> Lot { Lot { x0: s.tx - 1u64, y0: s.ty - 1u64, x1: s.tx + 1u64, y1: s.ty + 1u64 } }
+
+/// Where the town's hall stands: about the town's own tile.
+pub fn Town.hall(t: Town) -> Lot {
+    let (tx, ty) = Kind.Hall.around(t.tx, t.ty)
+    Kind.Hall.lot(tx, ty)
+}
+
+/// The middle tile, or the one before the middle.
+pub fn Lot.middle(l: Lot) -> (u64, u64) { ((l.x0 + l.x1) / 2u64, (l.y0 + l.y1) / 2u64) }
+
+pub fn Lot.tiles(l: Lot) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for y in l.y0..=l.y1 {
+        for x in l.x0..=l.x1 { out.push((x, y)) }
+    }
+    out
+}
+
+/// Whether the two share a tile, or have fewer than `gap` tiles between them.
+pub fn Lot.meets(a: Lot, b: Lot, gap: u64) -> bool {
+    a.x0 <= b.x1 + gap && b.x0 <= a.x1 + gap && a.y0 <= b.y1 + gap && b.y0 <= a.y1 + gap
+}
+
+/// A field is walked over; everything else is walked round, and keeps a tile free all about it for that.
+pub fn Kind.walked_on(k: Kind) -> bool { k == .Farm }
+
+/// Whether a `kind` may go with its lowest tile at `tx`, `ty`: on ground that takes it, inside the line the wall runs
+/// on, and on nothing that stands there. What is walked round leaves a street to the next and to the wall.
+pub fn World.plot(w: World, land: Land, town: u64, kind: Kind, tx: u64, ty: u64) -> bool {
+    if tx >= land.size || ty >= land.size { return false }
+    let lot = kind.lot(tx, ty)
+    if lot.x1 >= land.size || lot.y1 >= land.size { return false }
+    let free: u64 = if kind.walked_on() { 1u64 } else { 2u64 }
+    if w.towns[town].steps(lot.x0, lot.y0) + free > RING || w.towns[town].steps(lot.x1, lot.y1) + free > RING { return false }
+    for y in lot.y0..=lot.y1 {
+        for x in lot.x0..=lot.x1 { if !land.can_build(x, y) { return false } }
+    }
+    for t in w.towns {
+        for b in t.buildings {
+            let gap: u64 = if kind.walked_on() || b.kind.walked_on() { 0u64 } else { 1u64 }
+            if lot.meets(b.lot(), gap) { return false }
+        }
+    }
+    for s in w.shrines { if lot.meets(s.lot(), if kind.walked_on() { 0u64 } else { 1u64 }) { return false } }
+    true
+}
+
+/// The tiles nobody walks on.
+pub fn World.walls(w: World) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for s in w.shrines { for at in s.lot().tiles() { out.push(at) } }
+    for t in w.towns {
+        for b in t.buildings {
+            if b.kind.walked_on() { continue }
+            for at in b.lot().tiles() { out.push(at) }
+        }
+        if t.wall == 0u64 { continue }
+        for (x, y) in t.line() { if !t.gate(x, y) { out.push((x, y)) } }
+    }
+    out
+}
+
+/// Where one stands to go into what is on `lot`: an open tile beside it, the side toward the eye first; its middle when
+/// it is walled in.
+pub fn door(land: Land, walls: Vec<(u64, u64)>, lot: Lot) -> (u64, u64) {
+    let ways: [(i64, i64); 8] = [(0i64, 1i64), (1i64, 0i64), (1i64, 1i64), (-1i64, 1i64), (1i64, -1i64), (-1i64, 0i64), (0i64, -1i64), (-1i64, -1i64)]
+    let (mx, my) = lot.middle()
+    for far in 1..4i64 {
+        for (dx, dy) in ways {
+            let x = if dx > 0i64 { lot.x1.to_i64() + far } else if dx < 0i64 { lot.x0.to_i64() - far } else { mx.to_i64() }
+            let y = if dy > 0i64 { lot.y1.to_i64() + far } else if dy < 0i64 { lot.y0.to_i64() - far } else { my.to_i64() }
+            if x < 0i64 || y < 0i64 || x >= land.size.to_i64() || y >= land.size.to_i64() { continue }
+            let here = (x.to_u64(), y.to_u64())
+            if land.walkable(here.0, here.1) && !among(walls, here) { return here }
+        }
+    }
+    (mx, my)
+}
+
+/// Whether `at` is one of `tiles`.
+pub fn among(tiles: Vec<(u64, u64)>, at: (u64, u64)) -> bool {
+    for t in tiles { if t.0 == at.0 && t.1 == at.1 { return true } }
+    false
+}

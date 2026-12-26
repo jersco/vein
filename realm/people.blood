@@ -1,0 +1,200 @@
+/// The villagers: as many as the rules say, each at what the rules say they do. They go by ways the rules find, round
+/// water and walls.
+namespace realm
+
+/// What a villager is doing, for what is said of them.
+@derive(Copy, Eq)
+pub enum Job { Resting, Gathering(rules.Res) }
+
+@derive(Copy)
+pub struct Person { pub town: u64, pub job: Job }
+
+/// Who a walk is, for each three of them: a villager, someone of a party that is so far behind its front, or nobody to
+/// be asked about.
+@derive(Copy)
+pub enum Walker { Villager(Person), Party(u64, f32), Other }
+
+/// Points a second on foot.
+priv const PACE: f32 = 20.0
+
+/// What a person looks like: a shade of their town's colour, and hair.
+struct Looks { coat: ui.Color, hair: ui.Color }
+
+fn looks(owner: u64, n: u64) -> Looks {
+    let shade = 0.78 + (n % 23u64).to_f32() / 100.0
+    let c = colour(owner)
+    let hair = match (n >> 8u64) % 6u64 {
+        0u64 => ui.Color.srgb(48u8, 36u8, 30u8, 1.0)
+        1u64 => ui.Color.srgb(96u8, 62u8, 40u8, 1.0)
+        2u64 => ui.Color.srgb(212u8, 172u8, 96u8, 1.0)
+        3u64 => ui.Color.srgb(164u8, 80u8, 44u8, 1.0)
+        4u64 => ui.Color.srgb(176u8, 174u8, 170u8, 1.0)
+        _ => ui.Color.srgb(70u8, 48u8, 34u8, 1.0)
+    }
+    Looks { coat: ui.Color { r: c.r * shade, g: c.g * shade, b: c.b * shade, a: 1.0 }, hair }
+}
+
+/// Eighths of a turn from toward +x that a walk over `dx`, `dy` tiles faces.
+fn facing(dx: i64, dy: i64) -> u64 {
+    let ax = if dx < 0i64 { 0i64 - dx } else { dx }
+    let ay = if dy < 0i64 { 0i64 - dy } else { dy }
+    if ay * 1000i64 < ax * 414i64 { return if dx > 0i64 { 0u64 } else { 4u64 } }
+    if ax * 1000i64 < ay * 414i64 { return if dy < 0i64 { 2u64 } else { 6u64 } }
+    if dx > 0i64 { if dy < 0i64 { 1u64 } else { 7u64 } } else { if dy < 0i64 { 3u64 } else { 5u64 } }
+}
+
+/// One villager to be put on the map: where they go from and to, what they do on the way out and on the way home, and
+/// whether they stay and work at `to` instead.
+@derive(Copy)
+priv struct Errand { from: (u64, u64), to: (u64, u64), out: Pose, home: Pose, stays: bool }
+
+/// Where in `World.cuts` a pose's pictures for a side begin, in one layer.
+fn run(layer: u64, pose: Pose, dir: u64) -> u32 { (layer * LAYER + pose.at + dir / (8u64 / pose.sides) * pose.steps).to_u32() }
+
+priv struct Around { walls: Vec<(u64, u64)>, seen: Vec<u8>, frame: Frame }
+
+/// Where a tile is for a person in the lane `lane`.
+priv fn spot(t: Around, at: (u64, u64), lane: (f32, f32)) -> (f32, f32) {
+    let (x, y) = t.frame.place(at.0.to_f32(), at.1.to_f32())
+    (x + lane.0, y + lane.1)
+}
+
+priv fn heading(way: Vec<(u64, u64)>, i: u64) -> u64 {
+    facing(way[i + 1u64].0.to_i64() - way[i].0.to_i64(), way[i + 1u64].1.to_i64() - way[i].1.to_i64())
+}
+
+/// Where one stands to work at `at`, a step to one side and before it, and which side; none when a building is there.
+priv fn beside(t: Around, at: (u64, u64), lane: (f32, f32), n: u64) -> Option<(f32, f32, f32)> {
+    let (x, y) = spot(t, at, lane)
+    let first: f32 = if (n >> 4u64) % 2u64 == 0u64 { -1.0 } else { 1.0 }
+    for side in [first, 0.0 - first] {
+        let (bx, by) = (x + side * 10.0, y + 5.0)
+        if t.frame.tile(bx, by) is .Some(tile) && !rules.among(t.walls, tile) { return .Some((bx, by, side)) }
+    }
+    .None
+}
+
+/// Three walks, one for each layer of a person.
+priv fn walk(mut world: ui.World, l: rules.Land, t: Around, e: Errand, look: Looks, n: u64) {
+    // Each has a lane of their own, so that those on one way do not walk as one: within the quarter of a tile that the
+    // ways keep from what is in them.
+    let lane = ((n % 11u64).to_f32() - 5.0, ((n >> 8u64) % 7u64).to_f32() - 3.0)
+    let done = ((n >> 16u64) % 2000u64).to_f32() / 1000.0
+    let tints = [ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, look.coat, look.hair]
+    if e.stays && beside(t, e.to, lane, n) is .Some((x, y, side)) {
+        let dir: u64 = if side < 0.0 { 2u64 } else { 4u64 }
+        let dir = if e.out == HOE { ((n >> 24u64) % 4u64) * 2u64 } else { dir }
+        let beat: f32 = if e.out == HOE { 0.22 } else { 0.17 }
+        for layer in 0..3u64 {
+            let first = run(layer, e.out, dir)
+            let body = ui.Sprite { cut: world.cuts[first.to_u64()], x, y, tint: tints[layer] }
+            world.walks.push(ui.Walk { sprite: body, to_x: x, to_y: y, secs: 1.0, done, first, steps: e.out.steps.to_u32(), beat, back: .Some(first) })
+        }
+        return
+    }
+    let way = rules.path(l, t.walls.clone(), e.from, e.to)
+    if way.len() < 2u64 { return }
+    let far = 0.0f32
+    for i in 1..way.len() {
+        let (a, b) = (spot(t, way[i - 1u64], lane), spot(t, way[i], lane))
+        far += std.f32.sqrt((b.0 - a.0) * (b.0 - a.0) + (b.1 - a.1) * (b.1 - a.1))
+    }
+    let secs = std.num.max<f32>(far / PACE, 1.0)
+    let (x, y) = spot(t, way[0u64], lane)
+    let (bx, by) = spot(t, way[way.len() - 1u64], lane)
+    for layer in 0..3u64 {
+        let bend = world.bends.len().to_u32()
+        for i in 1..(way.len() - 1u64) {
+            let (px, py) = spot(t, way[i], lane)
+            let dir = heading(way, i)
+            world.bends.push(ui.Bend { x: px, y: py, first: run(layer, e.out, dir), back: run(layer, e.home, (dir + 4u64) % 8u64) })
+        }
+        let dir = heading(way, 0u64)
+        let first = run(layer, e.out, dir)
+        let body = ui.Sprite { cut: world.cuts[first.to_u64()], x, y, tint: tints[layer] }
+        world.walks.push(ui.Walk { sprite: body, to_x: bx, to_y: by, secs, done, first, steps: 6u32, beat: 0.13
+            back: .Some(run(layer, e.home, (dir + 4u64) % 8u64)), bend, bends: (way.len() - 2u64).to_u32() })
+    }
+}
+
+/// Where a town's villagers at a resource stand to work: at their dig, or on the shore beside it.
+priv fn at_dig(l: rules.Land, t: rules.Town, res: rules.Res) -> Option<(u64, u64)> {
+    if res.index() >= t.digs.len() || t.digs[res.index()].tile == rules.NOWHERE { return .None }
+    let tile = t.digs[res.index()].tile
+    let (tx, ty) = (tile % l.size, tile / l.size)
+    if l.walkable(tx, ty) { return .Some((tx, ty)) }
+    for (x, y) in [(tx + 1u64, ty), (tx, ty + 1u64), (tx - 1u64, ty), (tx, ty - 1u64)] {
+        if l.walkable(x, y) { return .Some((x, y)) }
+    }
+    .None
+}
+
+/// Somewhere open near the hall, the same for the same number.
+priv fn nearby(l: rules.Land, walls: Vec<(u64, u64)>, hall: (u64, u64), far: u64, n: u64) -> (u64, u64) {
+    for k in 0..12u64 {
+        let m = rules.mix(n, k, l.seed)
+        let at = (hall.0 + m % (far * 2u64 + 1u64) - far, hall.1 + (m >> 8u64) % (far * 2u64 + 1u64) - far)
+        if l.walkable(at.0, at.1) && !rules.among(walls, at) { return at }
+    }
+    rules.door(l, walls, rules.Lot { x0: hall.0, y0: hall.1, x1: hall.0, y1: hall.1 })
+}
+
+/// Where a town's people take what they bring: the first standing building of a kind, else the hall.
+priv fn store_of(t: rules.Town, kind: rules.Kind) -> rules.Lot {
+    for b in t.buildings { if b.kind == kind && b.ready == 0u64 { return b.lot() } }
+    t.hall()
+}
+
+/// What the `j`th villager at a resource does: some are at it, the others on their way there or home with it.
+priv fn errand(l: rules.Land, walls: Vec<(u64, u64)>, t: rules.Town, res: rules.Res, j: u64, spots: Vec<(u64, u64)>, farms: Vec<rules.Lot>, n: u64) -> Errand {
+    let hall = (t.tx, t.ty)
+    let home_door = rules.door(l, walls, t.hall())
+    if res == .Food {
+        if j < farms.len() * 5u64 {
+            // Each to a part of the field of their own.
+            let (mx, my) = farms[j / 5u64].middle()
+            let farm = (mx + (j % 5u64) % 3u64 - 1u64, my + (j % 5u64) / 2u64 - 1u64)
+            return Errand { from: home_door, to: farm, out: WALK, home: SACK, stays: j % 3u64 != 0u64 }
+        }
+        // Gathering what grows wild.
+        let patch = if spots.len() == 0u64 { nearby(l, walls, hall, 7u64, j / 2u64 + 100u64) } else { spots[0u64] }
+        return Errand { from: home_door, to: patch, out: WALK, home: SACK, stays: j % 3u64 == 1u64 }
+    }
+    let drop = store_of(t, if res == .Wood { .LumberCamp } else { .Quarry })
+    let home = if res == .Wood { LOGS } else { SACK }
+    let to = if spots.len() == 0u64 { nearby(l, walls, hall, 8u64, n) } else { spots[(j / 2u64) % spots.len()] }
+    Errand { from: rules.door(l, walls, drop), to, out: if j % 5u64 < 2u64 { CHOP } else { WALK }, home, stays: j % 5u64 < 2u64 }
+}
+
+/// Puts a town's villagers on the map, and answers who each walk is.
+pub fn add_people(mut world: ui.World, mut people: Vec<Walker>, l: rules.Land, w: rules.World, move seen: Vec<u8>, f: Frame) {
+    let walls = w.walls()
+    let around = Around { walls: walls.clone(), seen, frame: f }
+    for i in 0..w.towns.len() {
+        if around.seen[w.towns[i].ty * l.size + w.towns[i].tx] == 0u8 { continue }
+        let hall = (w.towns[i].tx, w.towns[i].ty)
+        let farms: Vec<rules.Lot> = []
+        for b in w.towns[i].buildings { if b.kind == .Farm && b.ready == 0u64 { farms.push(b.lot()) } }
+        let next = 0u64
+        for res in rules.resources() {
+            let spots: Vec<(u64, u64)> = []
+            if at_dig(l, w.towns[i], res) is .Some(at) { spots.push(at) }
+            for j in 0..w.towns[i].work[res.index()] {
+                let n = rules.mix(next, i, l.seed + 5u64)
+                let e = errand(l, walls, w.towns[i], res, j, spots, farms, n)
+                let before = world.walks.len()
+                walk(mut world, l, around, e, looks(i, n >> 3u64), n)
+                if world.walks.len() > before { people.push(.Villager(Person { town: i, job: .Gathering(res) })) }
+                next += 1u64
+            }
+        }
+        for j in 0..w.towns[i].idle() {
+            let n = rules.mix(next, i, l.seed + 5u64)
+            let e = Errand { from: nearby(l, walls, hall, 3u64, j), to: nearby(l, walls, hall, 4u64, j + 50u64), out: WALK, home: WALK, stays: false }
+            let before = world.walks.len()
+            walk(mut world, l, around, e, looks(i, n >> 3u64), n)
+            if world.walks.len() > before { people.push(.Villager(Person { town: i, job: .Resting })) }
+            next += 1u64
+        }
+    }
+}

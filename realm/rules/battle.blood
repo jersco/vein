@@ -1,0 +1,117 @@
+/// A fight, worked out in rounds with the world's dice, and kept round by round so that it can be shown hours later.
+/// Spearmen stop riders, riders run down archers, archers thin spearmen.
+namespace realm.rules
+
+/// Soldiers of each kind.
+@derive(Copy, Eq, std.Json)
+pub struct Troops { pub spearmen: u64 = 0, pub archers: u64 = 0, pub riders: u64 = 0 }
+
+/// The kinds that fight, in the order they are counted in.
+pub fn soldiery() -> [Unit; 3] { [.Spearman, .Archer, .Rider] }
+
+pub fn Troops.of(t: Troops, u: Unit) -> u64 {
+    match u { .Spearman => t.spearmen, .Archer => t.archers, .Rider => t.riders, _ => 0u64 }
+}
+
+pub fn Troops.with(t: Troops, u: Unit, n: u64) -> Troops {
+    match u {
+        .Spearman => Troops { spearmen: n, ..t }
+        .Archer => Troops { archers: n, ..t }
+        .Rider => Troops { riders: n, ..t }
+        _ => t
+    }
+}
+
+pub fn Troops.total(t: Troops) -> u64 { t.spearmen + t.archers + t.riders }
+
+pub fn Troops.and(a: Troops, b: Troops) -> Troops {
+    Troops { spearmen: a.spearmen + b.spearmen, archers: a.archers + b.archers, riders: a.riders + b.riders }
+}
+
+pub fn Troops.half(t: Troops) -> Troops { Troops { spearmen: t.spearmen / 2u64, archers: t.archers / 2u64, riders: t.riders / 2u64 } }
+
+/// What they can carry home, in whole resources.
+pub fn Troops.carry(t: Troops) -> u64 { t.spearmen * 20u64 + t.archers * 10u64 + t.riders * 40u64 }
+
+/// One exchange: who fell on each side, and what the wall withstands after it.
+@derive(Copy, std.Json)
+pub struct Round { pub attackers_lost: Troops, pub defenders_lost: Troops, pub wall: u64 }
+
+/// What one of a kind deals in a round, and what it takes to fell it.
+priv fn deals(u: Unit) -> u64 { match u { .Rider => 14u64, _ => 10u64 } }
+priv fn takes(u: Unit) -> u64 { match u { .Spearman => 40u64, .Archer => 28u64, _ => 56u64 } }
+priv fn prey(u: Unit) -> Unit { match u { .Spearman => .Rider, .Archer => .Spearman, _ => .Archer } }
+
+/// The most rounds a fight lasts.
+pub const ROUNDS: u64 = 16u64
+
+/// What `side` deals to each kind of `other` in a round, in hundredths: shared among them as they are numbered, two and
+/// a half times as much to the share that is its prey. `scale` is in hundredths too.
+priv fn dealt(side: Troops, other: Troops, scale: u64) -> Vec<u64> {
+    let out: Vec<u64> = [0u64, 0u64, 0u64]
+    let many = other.total()
+    if many == 0u64 { return out }
+    for u in soldiery() {
+        let all = side.of(u) * deals(u) * scale
+        if all == 0u64 { continue }
+        let kinds = soldiery()
+        for k in 0..3u64 {
+            let v = kinds[k]
+            let share = all * other.of(v) / many
+            out[k] += if v == prey(u) { share * 5u64 / 2u64 } else { share }
+        }
+    }
+    out
+}
+
+/// Takes `hurt` hundredths from `side`, keeping what has not yet felled anyone in `sore`. Answers who fell.
+priv fn fell(mut side: Troops, mut sore: Vec<u64>, hurt: Vec<u64>) -> Troops {
+    let fallen = Troops {}
+    let kinds = soldiery()
+    for k in 0..3u64 {
+        let u = kinds[k]
+        sore[k] += hurt[k]
+        let n = std.num.min<u64>(sore[k] / (takes(u) * 100u64), side.of(u))
+        sore[k] -= n * takes(u) * 100u64
+        side = side.with(u, side.of(u) - n)
+        fallen = fallen.with(u, n)
+    }
+    fallen
+}
+
+/// What a fight came to: the rounds, who is left on each side, and what the wall still withstands.
+pub struct Fought { pub rounds: Vec<Round>, pub attackers: Troops, pub defenders: Troops, pub wall: u64 }
+
+/// Fights it out. A standing wall takes what the attackers' spears and horses deal and halves what their arrows do;
+/// the defenders' bows shoot a quarter better from it, their spears and horses deal half. Attackers who have lost two
+/// in three go home.
+pub fn World.fight(mut w: World, attackers: Troops, defenders: Troops, wall: u64) -> Fought {
+    let (att, def, left) = (attackers, defenders, wall)
+    let rounds: Vec<Round> = []
+    let att_sore: Vec<u64> = [0u64, 0u64, 0u64]
+    let def_sore: Vec<u64> = [0u64, 0u64, 0u64]
+    while rounds.len() < ROUNDS && att.total() > 0u64 && (def.total() > 0u64 || left > 0u64) && att.total() * 3u64 > attackers.total() {
+        let up = left > 0u64
+        let att_luck = 80u64 + w.roll(41u64)
+        let def_luck = 80u64 + w.roll(41u64)
+        // Both sides strike at once, as they stood at the round's beginning.
+        let shots = Troops { archers: att.archers }
+        let at_def = dealt(if up { shots } else { att }, def, if up { att_luck / 2u64 } else { att_luck })
+        // From behind a wall the bows shoot better, and spears and horses only reach half as far.
+        let at_att = if up {
+            let over = dealt(Troops { archers: def.archers }, att, def_luck * 5u64 / 4u64)
+            let through = dealt(Troops { archers: 0u64, ..def }, att, def_luck / 2u64)
+            let both: Vec<u64> = [over[0u64] + through[0u64], over[1u64] + through[1u64], over[2u64] + through[2u64]]
+            both
+        } else { dealt(def, att, def_luck) }
+        if up {
+            // With nobody behind it, arrows do nothing to a wall and spears take it down.
+            let blows = (att.spearmen * deals(.Spearman) + att.riders * deals(.Rider)) * att_luck / 100u64
+            left = left.saturating_sub(std.num.max<u64>(blows, 1u64))
+        }
+        let defenders_lost = fell(mut def, mut def_sore, at_def)
+        let attackers_lost = fell(mut att, mut att_sore, at_att)
+        rounds.push(Round { attackers_lost, defenders_lost, wall: left })
+    }
+    Fought { rounds, attackers: att, defenders: def, wall: left }
+}

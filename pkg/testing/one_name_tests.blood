@@ -1,0 +1,121 @@
+/// What a control or an overlay must still do now that it has one name: a button lifted over a sheet's foot is tapped,
+/// a floating foot lies over the body, a ticked box says what it is to be, a card has one head, and a cover takes the
+/// parts of its bar from its body.
+namespace testing.one_name_tests
+
+pub enum Msg { Sheet(vein.SheetTap), Jump, Ticked(bool), Help, Send }
+
+pub struct App { system: vein.System, page: u64 = 0, jumped: u64 = 0, ticked: bool = true, sent: Vec<bool> = [], helped: u64 = 0, floats: f32 = 0.0, spec: bool = false }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg.clone()) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut s: App, msg: Msg) {
+    match msg {
+        .Jump => s.jumped += 1
+        .Ticked(on) => { s.ticked = on; s.sent.push(on) }
+        .Help => s.helped += 1
+        .Sheet(_) | .Send => ()
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    let inside = e
+    v.stack("page", ui.Box { h: .Fill }) { mut v =>
+        if s.page == 0 {
+            v.col("cards", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets { left: 16.0, top: 80.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+            vein.check(mut v, e, "water", "Water the basil", s.ticked, { on => .Ticked(on) })
+            vein.card(mut v, e, "spec", vein.CardSpec { title: "From the spec" }) { mut v =>
+                vein.card_head(mut v, inside, vein.CardSpec { title: "A second title" }) { mut v => vein.button(mut v, inside, "a", "First action", .Help) }
+            }
+            vein.card(mut v, e, "head", vein.CardSpec {}) { mut v =>
+                vein.card_head(mut v, inside, vein.CardSpec { title: "From the head" }) { mut v => vein.button(mut v, inside, "b", "Second action", .Help) }
+            }
+            }
+        } else if s.page == 3 {
+            // One card of either kind under the same thing, to see where its title stands.
+            v.col("one", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets { left: 16.0, top: 80.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+                vein.text(mut v, inside, "over", "Over", .Body, .Primary)
+                let title = vein.CardSpec { title: "A title" }
+                vein.card(mut v, e, "one", if s.spec { title.clone() } else { vein.CardSpec {} }) { mut v =>
+                    if !s.spec { vein.card_head(mut v, inside, title.clone()) { mut _v => () } }
+                    vein.text(mut v, inside, "under", "Under it", .Body, .Primary)
+                }
+            }
+        } else if s.page == 1 {
+            vein.sheet(mut v, e, "chat", true, vein.SheetBar { detent: .Large, floats: s.floats }, { t => .Sheet(t) }) { mut v =>
+                vein.foot(mut v) { mut v =>
+                    v.col("talk", ui.Box {}) { mut v =>
+                        // Lifted over the foot, on the end of what scrolls.
+                        v.col("lift", ui.Box { h: .Fixed(0.0) }) { mut v =>
+                            v.shift(0.0, 0.0 - 60.0)
+                            vein.button(mut v, inside, "jump", "Newest", .Jump)
+                        }
+                        vein.button(mut v, inside, "send", "Send", .Send, vein.ButtonSpec { fill: true })
+                    }
+                }
+                for i in 0..40u64 { vein.text(mut v, inside, "line $i", "Line $i", .Body, .Primary) }
+            }
+        } else {
+            vein.cover(mut v, e, "run", true, vein.SheetBar { kept: true }, { t => .Sheet(t) }) { mut v, move clear =>
+                vein.trailing(mut v) { mut v => vein.icon_button(mut v, inside, "help", "Help", "questionmark", .Help) }
+                v.col("body", ui.Box { h: .Fill, pad: clear }) { mut v => vein.text(mut v, inside, "words", "Running", .Body, .Primary) }
+            }
+        }
+    }
+}
+
+test "one name: a ticked box that is pressed sends false, and an empty one true" {
+    let p = testing.phone<Msg>()
+    let app = App { system: vein.System {} }
+    p.show(mut app)
+    assert p.tap(mut app, "Water the basil") && p.tap(mut app, "Water the basil")
+    assert p.check(app.sent.len() == 2 && !app.sent[0] && app.sent[1], "false, then true")
+}
+
+test "one name: a card has one head, the spec's or the one said in it, both at the same height" {
+    let p = testing.phone<Msg>()
+    let app = App { system: vein.System {} }
+    p.show(mut app)
+    assert p.sees("From the spec") && !p.sees("A second title") && p.sees("First action")
+    assert p.check(p.rect("Second action").y < p.rect("From the head").y + 20.0, "the action stands beside the title")
+    assert p.accessible(mut app)
+}
+
+test "one name: a title stands as high on a card from its spec as from a head said in it" {
+    let at: Vec<f32> = []
+    for spec in [true, false] {
+        let p = testing.phone<Msg>()
+        let app = App { system: vein.System {}, page: 3, spec }
+        p.show(mut app)
+        assert p.settle(mut app)
+        at.push(p.rect("A title").y - p.rect("Over").y)
+    }
+    let off = at[0] - at[1]
+    assert off < 1.0f32 && off > -1.0f32
+}
+
+test "one name: a button lifted over a sheet's foot is tapped, over a foot that floats too" {
+    for floats in [0.0f32, 90.0f32] {
+        let p = testing.phone<Msg>()
+        let app = App { system: vein.System {}, page: 1, floats }
+        p.show(mut app)
+        assert p.settle(mut app)
+        let (jump, send) = (p.rect("Newest"), p.rect("Send"))
+        assert p.check(jump.y + jump.h <= send.y, "it stands over the foot")
+        assert p.tap(mut app, "Newest") && p.check(app.jumped == 1, "and the tap lands on it")
+    }
+}
+
+test "one name: a part said in a cover's body goes into its bar, also into a bar that had nothing" {
+    let p = testing.phone<Msg>()
+    let app = App { system: vein.System {}, page: 2 }
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.check(p.rect("Help").y < p.rect("Running").y && p.rect("Help").y < 200.0, "over the body, at its top")
+    assert p.tap(mut app, "Help") && p.check(app.helped == 1, "and it presses")
+}

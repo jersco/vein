@@ -1,0 +1,54 @@
+/// Finds controls by what VoiceOver says, for tests that use an app the way a person does.
+namespace ui.ios
+
+/// One element as VoiceOver finds it on the screen.
+pub struct Spoken {
+    pub words: str, pub value: str, pub rect: ui.Rect, pub flags: u8
+    /// See `View.way_out`: 1 closes what lies on top, 2 leaves a page.
+    pub way: u8 = 0u8
+    pub id: ui.Id = ui.Id.none()
+    pub role: ui.engine.Role = ui.engine.Role.Group
+    /// Not 0: VoiceOver is told to move here, as to a sheet that came up or back to what opened it. A new number is a
+    /// new move.
+    pub takes: u8 = 0u8
+    /// The one it is inside of, as VoiceOver sees it.
+    pub parent: ui.Id = ui.Id.none()
+    /// Where it is drawn right now, which a spring moves between two draws.
+    pub live: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+priv fn said(t: ui.engine.SemTree, at: u32, len: u32) -> str {
+    let out: Vec<u8> = []
+    for i in at.to_u64()..at.to_u64() + len.to_u64() { out.push(t.bytes[i]) }
+    std.text.from_utf8(out) ?? ""
+}
+
+/// Everything VoiceOver can find in the frame last shown, in reading order.
+pub fn spoken<Msg>(w: ui.Scene<Msg>) -> Vec<Spoken> {
+    let t = w.a11y.curr
+    let out: Vec<Spoken> = []
+    for n in t.nodes {
+        let r = n.bounds
+        let up = n.parent
+        // Bounds are relative to the parent's.
+        while t.find(up) is .Some(i) {
+            r = ui.Rect { x: r.x + t.nodes[i].bounds.x, y: r.y + t.nodes[i].bounds.y, w: r.w, h: r.h }
+            up = t.nodes[i].parent
+        }
+        let live = if w.slab.v.decl.find(n.id) is .Some(i) { w.slab.shown.presented[i.to_u64()] } else { r }
+        out.push(Spoken { words: said(t, n.label_at, n.label_len), value: said(t, n.value_at, n.value_len), rect: r, flags: n.flags, way: n.way, id: n.id, role: n.role, parent: n.parent, takes: n.takes, live })
+    }
+    out
+}
+
+/// Words that are seen and that VoiceOver does not read, as the button they stand on says them: see `View.read_once`.
+/// `parent` is that button.
+pub fn drawn<Msg>(w: ui.Scene<Msg>) -> Vec<Spoken> {
+    let t = w.a11y.curr
+    let out: Vec<Spoken> = []
+    for n in t.drawn { out.push(Spoken { words: said(t, n.label_at, n.label_len), value: "", rect: n.bounds, flags: n.flags, id: n.id, role: n.role, parent: n.parent, live: n.bounds }) }
+    out
+}
+
+/// Whether a page is shown past either end and is springing back: a flick dies down there.
+pub fn springing_back<Msg>(w: ui.Scene<Msg>) -> bool { past_end(w) }

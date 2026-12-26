@@ -1,0 +1,559 @@
+/// The ground as the screen has it: a mesh of the surface in pieces, made near what the camera looks at and let go
+/// behind it, coarser the farther out. `View.mesh` says what is in view; `Ground.look` makes what is missing there,
+/// and `Ground.follow` keeps what it holds true to what is seen and to the season.
+namespace realm
+
+/// Squares along a side of a piece. A square of the finest is half a tile, and of each coarser level twice the last.
+priv const CELLS: u64 = 32u64
+priv const COARSEST: u64 = 5u64
+/// The most pieces one look makes, once something is there to look at meanwhile.
+priv const AT_ONCE: u64 = 6u64
+
+/// The layers, painted in this order: each is also the number of its paint.
+priv const L_GRASS: u64 = 0u64
+priv const L_DRY: u64 = 1u64
+priv const L_WOOD: u64 = 2u64
+priv const L_WORN: u64 = 3u64
+priv const L_SOIL: u64 = 4u64
+priv const L_SAND: u64 = 5u64
+priv const L_ROCK: u64 = 6u64
+priv const L_SNOW: u64 = 7u64
+priv const L_WATER: u64 = 8u64
+priv const L_FOAM: u64 = 9u64
+priv const L_SURF: u64 = 10u64
+priv const L_MIST: u64 = 11u64
+priv const LAYERS: u64 = 12u64
+/// Which picture of `ground.webp` each is painted with, and how many tiles one copy of it covers.
+priv const TEXTURE: [u32; 12] = [0u32, 1u32, 2u32, 3u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32, 8u32, 6u32]
+priv const COPY: [f32; 12] = [7.0, 7.0, 7.0, 5.0, 7.0, 7.0, 7.0, 7.0, 9.0, 3.0, 4.0, 11.0]
+
+/// Ground trodden bare: wholly within `near` tiles of the line from `a` to `b`, not at all past `far`.
+@derive(Copy)
+pub struct Worn { pub ax: f32, pub ay: f32, pub bx: f32, pub by: f32, pub near: f32, pub far: f32 }
+
+/// A piece that is in the mesh, and a number for what it was made of.
+@derive(Copy)
+priv struct Held { level: u64, across: u64, down: u64, made: u64, bytes: u64 }
+
+pub struct Ground {
+    pub surface: Surface
+    /// What `View.mesh` paints, in the world of the map's frame.
+    pub mesh: ui.Mesh
+    pub seed: u64
+    frame: Frame
+    seen: Vec<u8>
+    worn: Vec<Worn>
+    held: Vec<Held>
+    view: Option<ui.MeshView>
+}
+
+priv fn no_frame() -> Frame { Frame { left: 0.0, top: 0.0, wide: 0.0, high: 0.0, size: 0u64 } }
+
+/// The ground of `l`, with nothing of its mesh made yet.
+pub fn Ground.new(l: rules.Land) -> Ground { Ground.over(Surface.new(l), l.seed) }
+
+/// The ground over `surface`.
+pub fn Ground.over(move surface: Surface, seed: u64) -> Ground {
+    Ground { surface, mesh: ui.Mesh.new(0.0, 0.0), seed, frame: no_frame(), seen: [], worn: [], held: [], view: .None }
+}
+
+/// How many pieces the mesh holds, and their bytes as the screen is sent them.
+pub fn Ground.load(g: Ground) -> (u64, u64) {
+    let bytes = 0u64
+    for h in g.held { bytes += h.bytes }
+    (g.held.len(), bytes)
+}
+
+/// No land's ground: what stands where one was taken out, until the next is put there.
+pub fn Ground.none() -> Ground {
+    Ground { surface: Surface.none(), mesh: ui.Mesh.new(0.0, 0.0), seed: 0u64, frame: no_frame(), seen: [], worn: [], held: [], view: .None }
+}
+
+priv fn span(level: u64) -> u64 { 16u64 << level }
+
+/// The number of a piece: the coarser under the finer, and of one size from the far corner toward the eye, so that
+/// what stands higher paints over what is behind it.
+priv fn numbered(level: u64, across: u64, down: u64) -> u32 { (((7u64 - level) << 21u64) + ((across + down) << 10u64) + across).to_u32() }
+
+/// How coarse pieces may be where a point of the world takes `scale` points of the screen: a square keeps some 5 of
+/// them.
+priv fn level_for(scale: f32) -> u64 {
+    let need = 0.25 / std.num.max<f32>(scale, 0.0001)
+    let level = 0u64
+    while level < COARSEST && (1u64 << level).to_f32() < need { level += 1u64 }
+    level
+}
+
+/// The tiles a piece lies on: from where to where, across and down.
+priv fn Ground.tiles(g: Ground, level: u64, across: u64, down: u64) -> (f32, f32, f32, f32) {
+    let side = span(level).to_f32()
+    let low = 0.0 - MARGIN.to_f32() - 0.5
+    let end = g.surface.size.to_f32() + MARGIN.to_f32() - 0.5
+    let (x0, y0) = (low + across.to_f32() * side, low + down.to_f32() * side)
+    (x0, y0, std.num.min<f32>(x0 + side, end), std.num.min<f32>(y0 + side, end))
+}
+
+/// The pieces of `level` that show in `view`, widened on every side by `grow` of its own size.
+priv fn Ground.wanted(g: Ground, view: ui.MeshView, level: u64, grow: f32) -> Vec<(u64, u64)> {
+    let (left, right) = (view.x - view.wide * grow, view.x + view.wide * (1.0 + grow))
+    let (top, bottom) = (view.y - view.high * grow, view.y + view.high * (1.0 + grow))
+    let n = (g.surface.size + 2u64 * MARGIN + span(level) - 1u64) / span(level)
+    let out: Vec<(u64, u64)> = []
+    for down in 0..n {
+        for across in 0..n {
+            let (x0, y0, x1, y1) = g.tiles(level, across, down)
+            // The box of the diamond it covers, with room for what is lifted.
+            if (x0 - y1) * 24.0 - g.frame.left > right || (x1 - y0) * 24.0 - g.frame.left < left { continue }
+            if (x0 + y0) * 12.0 - g.frame.top - 80.0 > bottom || (x1 + y1) * 12.0 - g.frame.top + 16.0 < top { continue }
+            out.push((across, down))
+        }
+    }
+    out
+}
+
+priv fn Ground.holds(g: Ground, level: u64, across: u64, down: u64) -> Option<u64> {
+    for i in 0..g.held.len() {
+        if g.held[i].level == level && g.held[i].across == across && g.held[i].down == down { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether something that `view` shows is still to be made.
+pub fn Ground.lacks(g: Ground, view: ui.MeshView) -> bool {
+    if g.surface.size == 0u64 || g.mesh.paints.len() == 0u64 { return false }
+    let level = level_for(view.scale)
+    for (across, down) in g.wanted(view, level, 0.25) { if g.holds(level, across, down) is .None { return true } }
+    false
+}
+
+/// Makes the pieces that `view` shows and that are not there: all of them when nothing is, a few at a time after. Once
+/// all are there, those left far behind, and those of another size, are let go.
+pub fn Ground.look(mut g: Ground, view: ui.MeshView) {
+    g.view = .Some(view)
+    if g.surface.size == 0u64 || g.mesh.paints.len() == 0u64 { return }
+    let level = level_for(view.scale)
+    let first = g.held.len() == 0u64
+    let made = 0u64
+    let all = true
+    for (across, down) in g.wanted(view, level, 0.25) {
+        if g.holds(level, across, down) is .Some(_) { continue }
+        if !first && made >= AT_ONCE { all = false; break }
+        g.make(level, across, down)
+        made += 1u64
+    }
+    if !all { return }
+    let kept = g.wanted(view, level, 1.0)
+    let held: Vec<Held> = []
+    for h in g.held {
+        if h.level == level && rules.among(kept, (h.across, h.down)) { held.push(h) }
+        else { g.mesh.remove(numbered(h.level, h.across, h.down)) }
+    }
+    g.held = held
+}
+
+/// A number for what a piece is made of that may change: what is seen of it, and what is worn on it.
+priv fn Ground.fingerprint(g: Ground, level: u64, across: u64, down: u64) -> u64 {
+    let (x0, y0, x1, y1) = g.tiles(level, across, down)
+    let size = g.surface.size.to_f32()
+    let (a, b) = (std.num.max<f32>(x0 - 4.0, 0.0).to_u64(), std.num.max<f32>(y0 - 4.0, 0.0).to_u64())
+    let (c, d) = (std.num.clamp<f32>(x1 + 5.0, 0.0, size).to_u64(), std.num.clamp<f32>(y1 + 5.0, 0.0, size).to_u64())
+    let made = 1u64
+    for ty in b..d {
+        for tx in a..c { made = made.wrapping_mul(1099511628211u64) ^ g.seen[ty * g.surface.size + tx].to_u64() }
+    }
+    if level > 1u64 { return made }
+    for w in g.worn {
+        if std.num.max<f32>(w.ax, w.bx) + w.far < x0 || std.num.min<f32>(w.ax, w.bx) - w.far > x1 { continue }
+        if std.num.max<f32>(w.ay, w.by) + w.far < y0 || std.num.min<f32>(w.ay, w.by) - w.far > y1 { continue }
+        made = rules.mix(made, f32.to_bits(w.ax).to_u64() << 32u64 | f32.to_bits(w.ay).to_u64(), f32.to_bits(w.bx).to_u64() << 32u64 | f32.to_bits(w.by).to_u64())
+    }
+    made
+}
+
+priv fn Ground.make(mut g: Ground, level: u64, across: u64, down: u64) {
+    let patches = g.piece(level, across, down)
+    let bytes = 24u64
+    for p in patches { bytes += 16u64 * p.points.len() + 2u64 * p.triangles.len() }
+    let made = Held { level, across, down, made: g.fingerprint(level, across, down), bytes }
+    g.mesh.put(numbered(level, across, down), patches)
+    if g.holds(level, across, down) is .Some(i) { g.held[i] = made } else { g.held.push(made) }
+}
+
+/// Brings the mesh up to the frame `f`, with what is `seen` and `worn` in it, at a time of the year in thousandths.
+/// While the frame stays, only the pieces in which something changed are made again.
+pub fn Ground.follow(mut g: Ground, f: Frame, seen: Vec<u8>, move worn: Vec<Worn>, year: u64) {
+    let stays = g.mesh.paints.len() > 0u64 && g.frame.left == f.left && g.frame.top == f.top && g.frame.wide == f.wide && g.frame.high == f.high
+    g.seen.clear()
+    for k in seen { g.seen.push(k) }
+    g.worn = worn
+    if stays {
+        for i in 0..g.held.len() {
+            let h = g.held[i]
+            if g.fingerprint(h.level, h.across, h.down) != h.made { g.make(h.level, h.across, h.down) }
+        }
+        season(mut g.mesh, year)
+        return
+    }
+    // The world moved under the camera: what was in view is where it was, in the new world's numbers.
+    let view: Option<ui.MeshView> = if g.view is .Some(v) { .Some(ui.MeshView { x: v.x + g.frame.left - f.left, y: v.y + g.frame.top - f.top, ..v }) } else { .None }
+    g.frame = f
+    g.held.clear()
+    g.mesh = ui.Mesh.new(f.wide, f.high)
+    g.mesh.textures = ui.Textures { source: "asset:ground.webp", side: 512u32, across: 3u32, down: 3u32 }
+    for layer in 0..LAYERS { g.mesh.paints.push(ui.Paint { texture: TEXTURE[layer] }) }
+    season(mut g.mesh, year)
+    // The open sea to the edges of the world, under the mist that ends it.
+    g.mesh.put(0u32, [open_water(f, L_WATER), open_water(f, L_MIST)])
+    if view is .Some(v) { g.look(v) }
+}
+
+/// A sheet over the whole world. Its places in the texture are those of the tiles under it on flat ground, so that the
+/// water lies as it does nearer the land.
+priv fn open_water(f: Frame, layer: u64) -> ui.Patch {
+    let (r, g, b) = if layer == L_WATER { depth(9.0) } else { (0.69f32, 0.72f32, 0.74f32) }
+    let points: Vec<ui.Point> = []
+    for (x, y) in [(0.0f32, 0.0f32), (f.wide, 0.0f32), (0.0f32, f.high), (f.wide, f.high)] {
+        let a = (x + f.left) / 24.0
+        let d = (y + f.top) / 12.0
+        points.push(ui.Point { x, y, u: (a + d) / 2.0 / COPY[layer], v: (d - a) / 2.0 / COPY[layer], color: ui.Color { r, g, b, a: 1.0 } })
+    }
+    ui.Patch { paint: layer.to_u32(), points: move points, triangles: [0u16, 1u16, 2u16, 2u16, 1u16, 3u16] }
+}
+
+/// The colour of water `out` tiles from land: green in the shallows, deep blue far out.
+priv fn depth(out: f32) -> (f32, f32, f32) {
+    let at: [f32; 5] = [0.0, 1.0, 2.0, 4.0, 9.0]
+    let red: [f32; 5] = [0.478, 0.392, 0.267, 0.216, 0.180]
+    let green: [f32; 5] = [0.722, 0.667, 0.541, 0.439, 0.369]
+    let blue: [f32; 5] = [0.690, 0.690, 0.651, 0.588, 0.525]
+    for i in 1..5u64 {
+        if out <= at[i] {
+            let t = std.num.clamp<f32>((out - at[i - 1u64]) / (at[i] - at[i - 1u64]), 0.0, 1.0)
+            return (red[i - 1u64] + (red[i] - red[i - 1u64]) * t, green[i - 1u64] + (green[i] - green[i - 1u64]) * t,
+                blue[i - 1u64] + (blue[i] - blue[i - 1u64]) * t)
+        }
+    }
+    (red[4u64], green[4u64], blue[4u64])
+}
+
+/// How hidden tile `tx`, `ty` is: 1 not seen at all, a half barely, 0 wholly seen.
+priv fn Ground.dimness(g: Ground, tx: i64, ty: i64) -> f32 {
+    let size = g.surface.size.to_i64()
+    if tx < 0i64 || ty < 0i64 || tx >= size || ty >= size { return 1.0 }
+    let k = g.seen[(ty * size + tx).to_u64()]
+    if k == 0u8 { 1.0 } else if k == 1u8 { 0.45 } else { 0.0 }
+}
+
+/// The mist at a place: over what is not seen, between the middles of tiles where it ends, and drifting in from the end
+/// of the world. Both are read a long way off where they are, so that no edge of it is straight.
+priv fn Ground.mist(g: Ground, x: f32, y: f32) -> f32 {
+    let (mx, my) = (x + wavy(x, y, 4.0, 61u64) * 1.8 + wavy(x, y, 1.5, 62u64) * 0.6, y + wavy(x, y, 4.0, 63u64) * 1.8 + wavy(x, y, 1.5, 64u64) * 0.6)
+    let (tx, ty) = (std.f32.floor(mx), std.f32.floor(my))
+    let (fx, fy) = (mx - tx, my - ty)
+    let (a, b) = (tx.to_i64(), ty.to_i64())
+    let unseen = (g.dimness(a, b) * (1.0 - fx) + g.dimness(a + 1i64, b) * fx) * (1.0 - fy)
+        + (g.dimness(a, b + 1i64) * (1.0 - fx) + g.dimness(a + 1i64, b + 1i64) * fx) * fy
+    let end = g.surface.size.to_f32() - 0.5
+    let inside = std.num.min<f32>(std.num.min<f32>(x + 0.5, y + 0.5), std.num.min<f32>(end - x, end - y))
+    std.num.max<f32>(unseen, smooth(7.0, -1.0, inside + wavy(x, y, 9.0, 65u64) * 9.0 + wavy(x, y, 3.0, 66u64) * 3.0))
+}
+
+/// How bare the ground is trodden at a place.
+priv fn Ground.trodden(g: Ground, near: Vec<Worn>, x: f32, y: f32) -> f32 {
+    let (x, y) = (x + wavy(x, y, 1.7, 51u64) * 0.6, y + wavy(x, y, 1.7, 52u64) * 0.6)
+    let most = 0.0f32
+    for w in near {
+        let (dx, dy) = (w.bx - w.ax, w.by - w.ay)
+        let long = dx * dx + dy * dy
+        let t = if long > 0.0 { std.num.clamp<f32>(((x - w.ax) * dx + (y - w.ay) * dy) / long, 0.0, 1.0) } else { 0.0 }
+        let (ex, ey) = (x - w.ax - dx * t, y - w.ay - dy * t)
+        let far = ex * ex + ey * ey
+        if far < w.far * w.far { most = std.num.max<f32>(most, 1.0 - smooth(w.near, w.far, std.f32.sqrt(far))) }
+    }
+    most
+}
+
+/// The numbers of a window of tiles, `wide` by `high` of them from `x`, `y`.
+priv struct Window { x: i64, y: i64, wide: u64, high: u64 }
+
+/// Each number with those beside it, one part each side to two of its own.
+priv fn softened(c: Vec<f32>, wide: u64) -> Vec<f32> {
+    let across: Vec<f32> = Vec.with_capacity<f32>(c.len())
+    for i in 0..c.len() {
+        let l = if i % wide == 0u64 { c[i] } else { c[i - 1u64] }
+        let r = if i % wide == wide - 1u64 { c[i] } else { c[i + 1u64] }
+        across.push((l + 2.0 * c[i] + r) / 4.0)
+    }
+    let down: Vec<f32> = Vec.with_capacity<f32>(c.len())
+    for i in 0..c.len() {
+        let u = if i < wide { across[i] } else { across[i - wide] }
+        let d = if i + wide >= c.len() { across[i] } else { across[i + wide] }
+        down.push((u + 2.0 * across[i] + d) / 4.0)
+    }
+    down
+}
+
+/// The numbers for a field that is 1 where the window's tiles are `kind` and 0 elsewhere, pushed until the middle of
+/// every tile still is what the rules say. `rounds` of softening first take the corners and diagonals out of long lines.
+priv fn Surface.field(s: Surface, v: Window, kind: u8, rounds: u64) -> Vec<f32> {
+    let n = v.wide * v.high
+    let of: Vec<f32> = Vec.with_capacity<f32>(n)
+    let any = false
+    let last = s.wide.to_i64() - 1i64
+    for j in 0..v.high {
+        let row = std.num.clamp<i64>(v.y + j.to_i64() + PAD.to_i64(), 0i64, last).to_u64() * s.wide
+        for i in 0..v.wide {
+            let is = s.kinds[row + std.num.clamp<i64>(v.x + i.to_i64() + PAD.to_i64(), 0i64, last).to_u64()] == kind
+            if is { any = true }
+            of.push(if is { 1.0 } else { 0.0 })
+        }
+    }
+    if !any { return of }
+    let c: Vec<f32> = Vec.with_capacity<f32>(n)
+    for x in of { c.push(x) }
+    for _ in 0..rounds { c = softened(c, v.wide) }
+    // Only the tiles beside one of another kind can have gone wrong.
+    let edge: Vec<u64> = []
+    let places: Vec<(f32, f32)> = []
+    for j in 1..(v.high - 1u64) {
+        for i in 1..(v.wide - 1u64) {
+            let at = j * v.wide + i
+            let k = of[at]
+            if of[at - 1u64] != k || of[at + 1u64] != k || of[at - v.wide] != k || of[at + v.wide] != k
+                || of[at - v.wide - 1u64] != k || of[at - v.wide + 1u64] != k || of[at + v.wide - 1u64] != k || of[at + v.wide + 1u64] != k {
+                edge.push(at)
+                let (wx, wy) = warped((v.x + i.to_i64()).to_f32(), (v.y + j.to_i64()).to_f32())
+                places.push((wx - v.x.to_f32(), wy - v.y.to_f32()))
+            }
+        }
+    }
+    for _ in 0..5u64 {
+        for k in 0..edge.len() {
+            let at = edge[k]
+            let n = read(c, v.wide, places[k].0, places[k].1)
+            if of[at] > 0.5 { if n < 0.6 { c[at] = std.num.min<f32>(c[at] + 0.35, 2.2) } }
+            else if n > 0.4 { c[at] = std.num.max<f32>(c[at] - 0.35, -1.2) }
+        }
+    }
+    c
+}
+
+/// How far each layer covers each point of a piece, and what else its points are made of.
+priv struct Points {
+    x: Vec<f32>, y: Vec<f32>, high: Vec<f32>, light: Vec<f32>, out: Vec<f32>, tone: Vec<f32>, waves: Vec<f32>
+    /// One run of numbers a layer, the water's standing for its foam too.
+    cover: Vec<Vec<f32>>
+}
+
+/// The points of a piece, `across` by `down` of them.
+priv fn Ground.points(g: Ground, level: u64, x0: f32, y0: f32, across: u64, down: u64) -> Points {
+    let s = g.surface
+    let apart = 0.5 * (1u64 << level).to_f32()
+    let n = across * down
+    // Heights go one point past the piece on every side, for the light on its edges.
+    let row = across + 2u64
+    let heights: Vec<f32> = Vec.with_capacity<f32>(row * (down + 2u64))
+    for j in 0..(down + 2u64) {
+        for i in 0..row { heights.push(s.height(x0 + (i.to_f32() - 1.0) * apart, y0 + (j.to_f32() - 1.0) * apart)) }
+    }
+    // Near at hand the kinds of ground are fields that curve between tiles; far out a tile's own kind will do.
+    let near = level <= 1u64
+    let v = Window { x: std.f32.floor(x0).to_i64() - 6i64, y: std.f32.floor(y0).to_i64() - 6i64,
+        wide: (apart * across.to_f32()).to_u64() + 14u64, high: (apart * down.to_f32()).to_u64() + 14u64 }
+    let water: Vec<f32> = []
+    let dry: Vec<f32> = []
+    let wood: Vec<f32> = []
+    let soil: Vec<f32> = []
+    let sand: Vec<f32> = []
+    let rock: Vec<f32> = []
+    if near {
+        water = s.field(v, IN_WATER, 2u64)
+        dry = s.field(v, IN_DRY, 0u64)
+        wood = s.field(v, IN_WOOD, 1u64)
+        soil = s.field(v, IN_HILLS, 0u64)
+        sand = s.field(v, IN_SAND, 0u64)
+        rock = s.field(v, IN_ROCK, 0u64)
+    }
+    let worn: Vec<Worn> = []
+    if near {
+        let (x1, y1) = (x0 + apart * across.to_f32(), y0 + apart * down.to_f32())
+        for w in g.worn {
+            if std.num.max<f32>(w.ax, w.bx) + w.far < x0 || std.num.min<f32>(w.ax, w.bx) - w.far > x1 { continue }
+            if std.num.max<f32>(w.ay, w.by) + w.far < y0 || std.num.min<f32>(w.ay, w.by) - w.far > y1 { continue }
+            worn.push(w)
+        }
+    }
+    let p = Points { x: Vec.with_capacity<f32>(n), y: Vec.with_capacity<f32>(n), high: Vec.with_capacity<f32>(n), light: Vec.with_capacity<f32>(n),
+        out: Vec.with_capacity<f32>(n), tone: Vec.with_capacity<f32>(n), waves: Vec.with_capacity<f32>(n), cover: [] }
+    for layer in 0..LAYERS { p.cover.push(Vec.with_capacity<f32>(if layer == L_FOAM || layer == L_SURF || layer == L_GRASS { 0u64 } else { n })) }
+    // Slopes show more from far off, so that ridges and valleys read by light and shade.
+    let relief: f32 = 1.0 + 0.2 * std.num.min<f32>(level.to_f32(), 2.0)
+    for j in 0..down {
+        for i in 0..across {
+            let (x, y) = (x0 + i.to_f32() * apart, y0 + j.to_f32() * apart)
+            let (wx, wy) = warped(x, y)
+            let at = (j + 1u64) * row + i + 1u64
+            let h = heights[at]
+            // Dry ground lies in large loose patches, and meadows turn here and there on their own.
+            let lx = wavy(x, y, 7.0, 31u64) * 3.2 + wavy(x, y, 2.6, 32u64) * 1.2
+            let ly = wavy(x, y, 7.0, 33u64) * 3.2 + wavy(x, y, 2.6, 34u64) * 1.2
+            let (w, patch, trees, hills, beach, stone) = if near {
+                let (a, b) = (wx - v.x.to_f32(), wy - v.y.to_f32())
+                (read(water, v.wide, a, b), read(dry, v.wide, a + lx, b + ly), read(wood, v.wide, a, b),
+                    read(soil, v.wide, a, b), read(sand, v.wide, a, b), read(rock, v.wide, a, b))
+            } else {
+                let k = s.kind_at(wx, wy)
+                (one(k, IN_WATER), one(s.kind_at(wx + lx, wy + ly), IN_DRY), one(k, IN_WOOD), one(k, IN_HILLS), one(k, IN_SAND), one(k, IN_ROCK))
+            }
+            let meadow = smooth(0.1, 0.36, wavy(x, y, 11.0, 41u64) + wavy(x, y, 3.7, 42u64) * 0.5) * 0.7
+            let across_slope = (heights[at + 1u64] - heights[at - 1u64]) / (2.0 * apart)
+            let down_slope = (heights[at + row] - heights[at - row]) / (2.0 * apart)
+            let flat = 1.0 - 0.65 * smooth(0.05, 0.45, w)
+            let shade = std.num.clamp<f32>(1.0 + (0.21 * across_slope + 0.1 * down_slope) * flat * relief, 0.66, 1.3)
+            let steep = std.f32.sqrt(across_slope * across_slope + down_slope * down_slope)
+            let (px, py) = g.frame.place(x, y)
+            p.x.push(x)
+            p.y.push(y)
+            p.high.push(h)
+            p.light.push(shade * (1.0 + wavy(x, y, 8.0, 14u64) * 0.14 + wavy(x, y, 2.6, 15u64) * 0.07))
+            p.out.push(read(s.shore, s.wide, wx + PAD.to_f32(), wy + PAD.to_f32()))
+            p.tone.push(wavy(x, y, 9.0, 43u64) + wavy(x, y, 3.0, 44u64) * 0.4)
+            p.waves.push(smooth(1.3, 2.6, read(s.swell, s.wide, wx + PAD.to_f32(), wy + PAD.to_f32())))
+            p.cover[L_DRY].push(std.num.max<f32>(patch, meadow))
+            p.cover[L_WOOD].push(trees)
+            p.cover[L_WORN].push(if near { g.trodden(worn, x, y) } else { 0.0 })
+            // Scree lies round rock and where hills climb.
+            p.cover[L_SOIL].push(std.num.max<f32>(hills, smooth(3.0, 4.2, h) * 0.9))
+            // Sand lies on the rules' beaches and in a strip round all water; rock shows where it is high or steep.
+            p.cover[L_SAND].push(std.num.max<f32>(beach - 0.08, std.num.clamp<f32>(w * 1.7 - 0.08, 0.0, 1.0)))
+            p.cover[L_ROCK].push(std.num.max<f32>(stone, std.num.max<f32>(smooth(4.2, 5.8, h) * 0.95, smooth(0.9, 1.5, steep) * smooth(2.6, 3.2, h))))
+            // Snow on the tops, and lower where the slope looks away from the sun; it does not hold on what is steep.
+            let snow = if h < 5.0 { 0.0 } else {
+                smooth(5.9, 8.6, h + (1.0 - shade) * 3.0 + wavy(x, y, 5.0, 16u64) * 1.4 + wavy(x, y, 1.7, 17u64) * 0.6) * (1.0 - 0.4 * smooth(1.0, 1.8, steep))
+            }
+            p.cover[L_SNOW].push(snow)
+            p.cover[L_WATER].push(w)
+            p.cover[L_MIST].push(g.mist(x, y))
+        }
+    }
+    p
+}
+
+priv fn one(kind: u8, of: u8) -> f32 { if kind == of { 1.0 } else { 0.0 } }
+
+/// The kind of the tile nearest a place.
+priv fn Surface.kind_at(s: Surface, x: f32, y: f32) -> u8 {
+    let last = (s.wide - 1u64).to_f32()
+    let i = std.num.clamp<f32>(std.f32.floor(x + 0.5) + PAD.to_f32(), 0.0, last).to_u64()
+    let j = std.num.clamp<f32>(std.f32.floor(y + 0.5) + PAD.to_f32(), 0.0, last).to_u64()
+    s.kinds[j * s.wide + i]
+}
+
+/// A point of layer `layer`, the one at `at` of a piece's.
+priv fn Ground.point(g: Ground, p: Points, layer: u64, at: u64) -> ui.Point {
+    let (x, y) = (p.x[at], p.y[at])
+    let (px, py) = g.frame.place(x, y)
+    let of = if layer == L_FOAM || layer == L_SURF { L_WATER } else { layer }
+    let cover: f32 = if layer == L_GRASS { 1.0 } else { std.num.clamp<f32>(p.cover[of][at], 0.0, 1.0) }
+    let light = p.light[at]
+    let color = if layer == L_WATER {
+        let (r, gr, b) = depth(p.out[at])
+        let k = 1.0 + wavy(x, y, 6.0, 18u64) * 0.1
+        ui.Color { r: r * k, g: gr * k, b: b * k, a: cover }
+    } else if layer == L_FOAM || layer == L_SURF { ui.Color { r: 0.9, g: 0.95, b: 0.97, a: cover * p.waves[at] } }
+    else if layer == L_MIST { ui.Color { r: 0.69, g: 0.72, b: 0.74, a: cover } }
+    else if layer == L_SAND {
+        // Darker where it is wet.
+        let wet = smooth(0.18, 0.5, p.cover[L_WATER][at])
+        ui.Color { r: (1.0 - 0.28 * wet) * light, g: (1.0 - 0.3 * wet) * light, b: (1.0 - 0.34 * wet) * light, a: cover }
+    } else if layer == L_SNOW { ui.Color { r: light, g: light, b: light * 1.03, a: cover } }
+    else if layer == L_GRASS || layer == L_DRY {
+        // Here lusher and there paler, over many tiles.
+        let t = p.tone[at]
+        ui.Color { r: light * (1.0 + 0.16 * t), g: light * (1.0 + 0.04 * t), b: light * (1.0 - 0.1 * t), a: cover }
+    } else { ui.Color { r: light, g: light, b: light, a: cover } }
+    ui.Point { x: px, y: py - (p.high[at] - 2.0) * STEP, u: x / COPY[layer], v: y / COPY[layer], color }
+}
+
+/// The patches of one piece: a layer each, over the squares that it covers anywhere.
+priv fn Ground.piece(g: Ground, level: u64, across: u64, down: u64) -> Vec<ui.Patch> {
+    let (x0, y0, x1, y1) = g.tiles(level, across, down)
+    let apart = 0.5 * (1u64 << level).to_f32()
+    let wide = std.num.min<u64>(std.f32.ceil((x1 - x0) / apart).to_u64(), CELLS)
+    let high = std.num.min<u64>(std.f32.ceil((y1 - y0) / apart).to_u64(), CELLS)
+    if wide == 0u64 || high == 0u64 { return [] }
+    let row = wide + 1u64
+    let p = g.points(level, x0, y0, row, high + 1u64)
+    let patches: Vec<ui.Patch> = []
+    let places: Vec<u16> = Vec.with_capacity<u16>(row * (high + 1u64))
+    for layer in 0..LAYERS {
+        let of = if layer == L_FOAM || layer == L_SURF { L_WATER } else { layer }
+        // What a layer needs to show at all: the edge of one with an edge of its own is at a half.
+        let least: f32 = if layer == L_SNOW { 0.25 } else if of == L_WATER { 0.4 } else if layer == L_WORN { 0.2 } else { 0.02 }
+        let points: Vec<ui.Point> = []
+        let triangles: Vec<u16> = []
+        places.clear()
+        for _ in 0..(row * (high + 1u64)) { places.push(65535u16) }
+        for j in 0..high {
+            for i in 0..wide {
+                let at = j * row + i
+                let square = [at, at + 1u64, at + row, at + row + 1u64]
+                let most: f32 = 0.0
+                let (dark, deep, shore) = (true, true, false)
+                for c in square {
+                    most = std.num.max<f32>(most, if layer == L_GRASS { 1.0 } else { p.cover[of][c] })
+                    if p.cover[L_MIST][c] < 1.0 { dark = false }
+                    if p.cover[L_WATER][c] < 0.85 || p.out[c] < 1.0 { deep = false }
+                    if p.cover[L_WATER][c] < 0.95 { shore = true }
+                }
+                // Nothing under what nobody has seen but the mist, nothing under open water but water, and foam only at
+                // a shore.
+                if most <= least || (dark && layer != L_MIST) || (deep && layer < L_WATER) || ((layer == L_FOAM || layer == L_SURF) && !shore) { continue }
+                let here: [u16; 4] = [0u16, 0u16, 0u16, 0u16]
+                for k in 0..4u64 {
+                    let c = square[k]
+                    if places[c] == 65535u16 {
+                        places[c] = points.len().to_u16()
+                        points.push(g.point(p, layer, c))
+                    }
+                    here[k] = places[c]
+                }
+                for k in [here[0u64], here[1u64], here[2u64], here[2u64], here[1u64], here[3u64]] { triangles.push(k) }
+            }
+        }
+        if triangles.len() > 0u64 { patches.push(ui.Patch { paint: layer.to_u32(), points: move points, triangles: move triangles }) }
+    }
+    patches
+}
+
+/// Between the value for one quarter's middle in `of` and the next's.
+priv fn through_year(of: [f32; 4], from: u64, far: f32) -> f32 { of[from] + (of[(from + 1u64) % 4u64] - of[from]) * far }
+
+priv fn paint_of(layer: u64) -> ui.Paint { ui.Paint { texture: TEXTURE[layer] } }
+
+/// Sets the paints for a time of the year, in thousandths of it from the first day of spring. No point is sent again.
+priv fn season(mut m: ui.Mesh, year: u64) {
+    // In the middle of spring, summer, autumn and winter.
+    let snow: [f32; 4] = [-0.2, -0.3, -0.1, 0.24]
+    let red: [f32; 4] = [0.98, 1.0, 1.14, 0.93]
+    let green: [f32; 4] = [1.04, 1.0, 0.96, 0.95]
+    let blue: [f32; 4] = [0.96, 1.0, 0.8, 1.02]
+    let since = (year % 1000u64 + 875u64) % 1000u64
+    let (from, far) = (since / 250u64, (since % 250u64).to_f32() / 250.0)
+    let tint = ui.Color { r: through_year(red, from, far), g: through_year(green, from, far), b: through_year(blue, from, far), a: 1.0 }
+    let plain = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    m.paints[L_GRASS] = ui.Paint { tint, vary: 0.45, ..paint_of(L_GRASS) }
+    m.paints[L_DRY] = ui.Paint { tint, soft: 0.24, ragged: 0.75, cover: 0.02, vary: 0.4, ..paint_of(L_DRY) }
+    m.paints[L_WOOD] = ui.Paint { tint, soft: 0.16, ragged: 0.9, cover: 0.04, vary: 0.35, ..paint_of(L_WOOD) }
+    m.paints[L_WORN] = ui.Paint { tint: ui.Color { r: 1.08, g: 1.02, b: 0.9, a: 0.85 }, soft: 0.3, ragged: 0.8, vary: 0.3, ..paint_of(L_WORN) }
+    m.paints[L_SOIL] = ui.Paint { soft: 0.16, ragged: 0.8, cover: 0.05, vary: 0.4, ..paint_of(L_SOIL) }
+    m.paints[L_SAND] = ui.Paint { soft: 0.07, ragged: 0.45, vary: 0.3, ..paint_of(L_SAND) }
+    m.paints[L_ROCK] = ui.Paint { soft: 0.1, ragged: 0.9, vary: 0.4, ..paint_of(L_ROCK) }
+    m.paints[L_SNOW] = ui.Paint { soft: 0.09, ragged: 0.6, cover: through_year(snow, from, far), vary: 0.3, ..paint_of(L_SNOW) }
+    m.paints[L_WATER] = ui.Paint { soft: 0.02, ragged: 0.06, cover: -0.02, drift_x: -0.008, drift_y: 0.006, vary: 0.35, ..paint_of(L_WATER) }
+    // A line of foam on the edge, and a fainter one a little out: each texture drifts, so that they come and go.
+    m.paints[L_FOAM] = ui.Paint { tint: ui.Color { a: 0.7, ..plain }, soft: 0.03, ragged: 0.12, cover: 0.02, band: 0.04, drift_x: 0.025, drift_y: 0.015, ..paint_of(L_FOAM) }
+    m.paints[L_SURF] = ui.Paint { tint: ui.Color { a: 0.25, ..plain }, soft: 0.03, ragged: 0.18, cover: -0.2, band: 0.03, drift_x: -0.014, drift_y: 0.022, ..paint_of(L_SURF) }
+    // The mist lies as its points say.
+    m.paints[L_MIST] = paint_of(L_MIST)
+}

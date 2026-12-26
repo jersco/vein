@@ -1,0 +1,272 @@
+/// The towns of a world and what they hold. Time is in seconds since the world began; a store is counted when it is read,
+/// so that a world nobody looks at costs nothing.
+namespace realm.rules
+
+pub const HOUR: u64 = 3600u64
+pub const DAY: u64 = 86400u64
+/// The parts one of a resource is counted in: a second of one an hour, with room for a quarter more.
+pub const PART: u64 = 14400u64
+
+@derive(Copy, Eq, std.Json)
+pub enum Res { Wood, Food, Stone, Gold }
+
+pub fn Res.index(r: Res) -> u64 { match r { .Wood => 0u64, .Food => 1u64, .Stone => 2u64, .Gold => 3u64 } }
+pub fn resources() -> [Res; 4] { [.Wood, .Food, .Stone, .Gold] }
+
+@derive(Copy, Eq, std.Json)
+pub enum Kind { Hall, House, Farm, LumberCamp, Quarry, Storehouse, Barracks, Stable }
+
+@derive(Copy, Eq, std.Json)
+pub enum Unit { Villager, Scout, Spearman, Archer, Rider, Cart }
+
+pub fn Unit.index(u: Unit) -> u64 { match u { .Villager => 0u64, .Scout => 1u64, .Spearman => 2u64, .Archer => 3u64, .Rider => 4u64, .Cart => 5u64 } }
+pub fn units() -> [Unit; 6] { [.Villager, .Scout, .Spearman, .Archer, .Rider, .Cart] }
+
+/// Whether a unit fights, and so eats.
+pub fn Unit.soldier(u: Unit) -> bool { u == .Spearman || u == .Archer || u == .Rider }
+
+/// What something costs, in whole resources.
+@derive(Copy, Eq)
+pub struct Price { pub wood: u64 = 0, pub food: u64 = 0, pub stone: u64 = 0, pub gold: u64 = 0, pub secs: u64 }
+
+pub fn Price.of(p: Price, r: Res) -> u64 { match r { .Wood => p.wood, .Food => p.food, .Stone => p.stone, .Gold => p.gold } }
+
+/// What a building costs; for the hall, what its next level costs from `level`.
+pub fn building_price(k: Kind, level: u64) -> Price {
+    match k {
+        .Hall => match level {
+            1u64 => Price { wood: 500u64, stone: 250u64, secs: 8u64 * HOUR }
+            2u64 => Price { wood: 1500u64, stone: 750u64, secs: 24u64 * HOUR }
+            _ => Price { wood: 4000u64, stone: 2000u64, secs: 48u64 * HOUR }
+        }
+        .House => Price { wood: 50u64, secs: HOUR }
+        .Farm => Price { wood: 60u64, secs: 2u64 * HOUR }
+        .LumberCamp => Price { wood: 80u64, secs: 2u64 * HOUR }
+        .Quarry => Price { wood: 100u64, secs: 3u64 * HOUR }
+        .Storehouse => Price { wood: 120u64, stone: 60u64, secs: 3u64 * HOUR }
+        .Barracks => Price { wood: 200u64, stone: 100u64, secs: 4u64 * HOUR }
+        .Stable => Price { wood: 300u64, stone: 200u64, secs: 8u64 * HOUR }
+    }
+}
+
+pub fn unit_price(u: Unit) -> Price {
+    match u {
+        .Villager => Price { food: 50u64, secs: 1200u64 }
+        .Scout => Price { food: 40u64, secs: 1200u64 }
+        .Spearman => Price { food: 60u64, wood: 20u64, secs: 2400u64 }
+        .Archer => Price { food: 30u64, wood: 40u64, secs: 2700u64 }
+        .Rider => Price { food: 80u64, gold: 40u64, secs: 5400u64 }
+        .Cart => Price { wood: 80u64, secs: HOUR }
+    }
+}
+
+/// The building that trains a unit.
+pub fn Unit.trained_at(u: Unit) -> Kind {
+    match u { .Spearman => .Barracks, .Archer => .Barracks, .Rider => .Stable, _ => .Hall }
+}
+
+/// A building on its tile. `ready` is the second it is finished, or 0 once it stands.
+@derive(Copy, std.Json)
+pub struct Building { pub kind: Kind, pub tx: u64, pub ty: u64, pub ready: u64 = 0 }
+
+/// A unit being trained, done at `done`.
+@derive(Copy, std.Json)
+pub struct Queued { pub unit: Unit, pub done: u64 }
+
+@derive(std.Json)
+pub struct Town {
+    pub name: str
+    pub bot: bool
+    pub tx: u64
+    pub ty: u64
+    /// Wood, food, stone and gold, in parts, as they were at `since`.
+    pub stock: Vec<u64>
+    pub since: u64
+    pub level: u64 = 1
+    pub villagers: u64
+    /// How many villagers work at each resource.
+    pub work: Vec<u64>
+    /// How many there are of each unit but villagers, by `Unit.index`.
+    pub army: Vec<u64>
+    pub buildings: Vec<Building>
+    pub queue: Vec<Queued>
+    /// When the last soldier left for hunger.
+    pub left: u64 = 0
+    /// When the hall's next level is done, or 0.
+    pub raising: u64 = 0
+    /// When a computer neighbour last looked at it.
+    pub thought: u64 = 0
+    /// Soldiers and carts that are out on the road.
+    pub marching: u64 = 0
+    pub carting: u64 = 0
+    /// The level of its wall, when the next is done or 0, and what was knocked off it and when.
+    pub wall: u64 = 0
+    pub walling: u64 = 0
+    pub hit: u64 = 0
+    pub hit_at: u64 = 0
+    /// Goods it has given and been given in trade, and the seconds it has held shrines that it holds no longer.
+    pub traded: u64 = 0
+    pub honour: u64 = 0
+    /// What its villagers at each resource are at, by `Res.index`.
+    pub digs: Vec<Dig> = []
+}
+
+/// Something that happened in a town, to be told. Only a person's town is told.
+@derive(Copy, Eq, std.Json)
+pub enum What {
+    Built(Kind), Trained(Unit), Left(Unit), Walled(u64)
+    /// Who came, and the fight's number.
+    Attacked(u64, u64)
+    /// Whom your soldiers went against, and the fight's number.
+    Raided(u64, u64)
+    /// Soldiers home again, and what they bring.
+    Returned(u64, u64)
+    /// Your soldiers took a shrine nobody held.
+    Holds(u64)
+    Traded(u64), Declined(u64)
+}
+
+@derive(Copy, std.Json)
+pub struct News { pub at: u64, pub town: u64, pub what: What }
+
+@derive(std.Json)
+pub struct World {
+    /// What a saved world is made of: one saved by other rules is let go of, and another begun.
+    pub rules: u64
+    pub seed: u64
+    pub now: u64 = 0
+    pub towns: Vec<Town>
+    /// The latest first is last; no more than `NEWS`.
+    pub news: Vec<News>
+    /// The orders already taken, so that one sent twice counts once.
+    pub taken: Vec<u64>
+    /// Dice rolled so far.
+    pub rolls: u64 = 0
+    pub parties: Vec<Party> = []
+    pub parties_made: u64 = 0
+    /// The fights, the latest last; no more than `REPORTS`.
+    pub reports: Vec<Report> = []
+    pub reports_made: u64 = 0
+    pub shrines: Vec<Shrine> = []
+    /// The second the season ends.
+    pub ends: u64 = SEASON
+    /// What has become of the land's tiles, in the order of their tiles, and the nights that have passed over them.
+    pub patches: Vec<Patch> = []
+    pub dawns: u64 = 0
+}
+
+pub const NEWS: u64 = 40u64
+/// Raised when a saved world can no longer be played.
+pub const RULES: u64 = 2u64
+
+priv fn zeros(n: u64) -> Vec<u64> {
+    let v: Vec<u64> = Vec.with_capacity<u64>(n)
+    for _ in 0..n { v.push(0u64) }
+    v
+}
+
+priv const NAMES: [str; 10] = ["Eastford", "Ashby", "Brookmere", "Cray", "Dunholm", "Elmstead", "Fernleigh", "Gorse", "Harrowby", "Iverley"]
+
+/// A new town as PLAN.md has it: a hall, six villagers, a scout, and a little of everything.
+priv fn new_town(i: u64, site: Site, bot: bool) -> Town {
+    let stock: Vec<u64> = []
+    for amount in [200u64, 200u64, 100u64, 50u64] { stock.push(amount * PART) }
+    let work = zeros(4u64)
+    let army = zeros(6u64)
+    army[Unit.Scout.index()] = 1u64
+    let buildings: Vec<Building> = []
+    let (tx, ty) = Kind.Hall.around(site.tx, site.ty)
+    buildings.push(Building { kind: .Hall, tx, ty })
+    Town { name: NAMES[i].clone(), bot, tx: site.tx, ty: site.ty, stock, since: 0u64, villagers: 6u64, work, army, buildings, queue: [] }
+}
+
+/// A world at its first second: the town at the first site is a person's, the others are computer neighbours.
+pub fn new_world(land: Land) -> World {
+    let towns: Vec<Town> = []
+    for i in 0..land.sites.len() { towns.push(new_town(i, land.sites[i], i != 0u64)) }
+    let shrines: Vec<Shrine> = []
+    for (tx, ty) in land.shrines { shrines.push(Shrine { tx, ty }) }
+    World { rules: RULES, seed: land.seed, towns, news: [], taken: [], shrines }
+}
+
+/// The next roll of the world's dice, under `bound`.
+pub fn World.roll(mut w: World, bound: u64) -> u64 {
+    w.rolls += 1u64
+    mix(w.seed, w.rolls, 41u64) % bound
+}
+
+pub fn Town.standing(t: Town, k: Kind) -> u64 {
+    let n = 0u64
+    for b in t.buildings { if b.kind == k && b.ready == 0u64 { n += 1u64 } }
+    n
+}
+
+pub fn Town.building(t: Town) -> u64 {
+    let n = 0u64
+    for b in t.buildings { if b.ready > 0u64 { n += 1u64 } }
+    n
+}
+
+/// How many people there is room for.
+pub fn Town.room(t: Town) -> u64 { 10u64 * t.level + 5u64 * t.standing(.House) }
+
+/// Everyone there is or is being trained.
+pub fn Town.people(t: Town) -> u64 {
+    let n = t.villagers + t.queue.len() + t.marching + t.carting
+    for i in 1..6u64 { n += t.army[i] }
+    n
+}
+
+pub fn Town.soldiers(t: Town) -> u64 { t.army[2u64] + t.army[3u64] + t.army[4u64] }
+
+/// The soldiers at home.
+pub fn Town.garrison(t: Town) -> Troops { Troops { spearmen: t.army[2u64], archers: t.army[3u64], riders: t.army[4u64] } }
+
+pub fn Town.idle(t: Town) -> u64 {
+    let busy = t.work[0u64] + t.work[1u64] + t.work[2u64] + t.work[3u64]
+    t.villagers.saturating_sub(busy)
+}
+
+/// How fast a store grows, in parts a second: what is taken from the land and grown in the fields, less what the
+/// soldiers eat.
+pub fn Town.rate(t: Town, r: Res) -> i64 {
+    let taken = t.taken(r).to_i64()
+    if r != .Food { return taken }
+    // Five to a farm work its field.
+    let farmed = std.num.min<u64>(t.work[r.index()], 5u64 * t.standing(.Farm))
+    // Those on the road eat from home.
+    taken + (farmed * a_second(FARM_AN_HOUR)).to_i64() - ((t.soldiers() + t.marching) * 4u64).to_i64()
+}
+
+/// What a town has of a resource at `at`, in whole ones.
+pub fn Town.has(t: Town, r: Res, at: u64) -> u64 { t.parts(r, at) / PART }
+
+pub fn Town.parts(t: Town, r: Res, at: u64) -> u64 {
+    let passed = at.saturating_sub(t.since).to_i64()
+    let v = t.stock[r.index()].to_i64() + t.rate(r) * passed
+    if v < 0i64 { 0u64 } else { v.to_u64() }
+}
+
+/// Counts the stores up to `at`, before anything that changes how fast they grow.
+fn Town.settle(mut t: Town, at: u64) {
+    if at <= t.since { return }
+    let passed = at - t.since
+    for r in resources() {
+        let v = t.parts(r, at)
+        t.stock[r.index()] = v
+        // What came in from the land is gone from it.
+        if r.index() < t.digs.len() && t.digs[r.index()].tile != NOWHERE {
+            t.digs[r.index()].left = t.digs[r.index()].left.saturating_sub(t.taken(r) * passed)
+        }
+    }
+    t.since = at
+}
+
+fn World.tell(mut w: World, town: u64, what: What) {
+    if w.towns[town].bot { return }
+    w.news.push(News { at: w.now, town, what })
+    while w.news.len() > NEWS {
+        for i in 1..w.news.len() { w.news[i - 1u64] = w.news[i] }
+        w.news.truncate(w.news.len() - 1u64)
+    }
+}

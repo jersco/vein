@@ -1,0 +1,513 @@
+/// Many small pictures cut from one sheet, stood in a world and drawn in one go under a camera: a game's map, a
+/// board, a plan with thousands of things on it. They are not boxes: nothing lays them out, and the frame that paints
+/// them takes only those in view. docs/design/sprites.md says how it works.
+namespace ui
+
+/// The picture sprites are cut from: what `View.picture` would take, its size in pixels, and how many of the world's
+/// points one of its pixels covers. Pieces need two clear pixels between them.
+pub struct Sheet { pub source: str, pub wide: u32, pub high: u32, pub px: f32 }
+
+/// A piece of the sheet, in its pixels, and the point of the piece that stands where a sprite is put.
+@derive(Copy, Eq)
+pub struct Cut { pub x: u16, pub y: u16, pub w: u16, pub h: u16, pub foot_x: i16, pub foot_y: i16 }
+
+@derive(Copy)
+pub struct Sprite {
+    pub cut: ui.Cut
+    /// Where it stands, in the world's points.
+    pub x: f32
+    pub y: f32
+    /// How far above where it stands it is drawn: on a hill, in a jump. What covers what goes by `y` all the same.
+    pub lift: f32 = 0.0
+    /// Lies on the ground: under everything that stands.
+    pub flat: bool = false
+    /// Multiplied into its colours: a player's colour on a grey coat.
+    pub tint: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    /// Gives its own light: the world's `light` leaves it as it is.
+    pub glows: bool = false
+}
+
+/// A sprite on its way from where it stands to `to`, flipping through pieces as it goes. The engine moves it, so that
+/// `draw` need not run for that.
+@derive(Copy)
+pub struct Walk {
+    pub sprite: ui.Sprite
+    pub to_x: f32
+    pub to_y: f32
+    /// How far above its end it is drawn there, as `sprite.lift` above its start; on the way, in between.
+    pub to_lift: f32 = 0.0
+    /// Seconds the whole way takes, and the share of it gone when `draw` said this.
+    pub secs: f32
+    pub done: f32 = 0.0
+    /// The pieces it flips through: `steps` of `World.cuts` from `first`, each shown `beat` seconds. Once there it
+    /// stands as `sprite.cut` again.
+    pub first: u32
+    pub steps: u32
+    pub beat: f32 = 0.1
+    /// The pieces for the way back, as many as `first`'s. With them it goes to and fro for ever.
+    pub back: Option<u32> = .None
+    /// Where the way bends, when it is not straight: `bends` of `World.bends` from `bend`. It goes through them all at
+    /// one pace, `secs` for the whole of it.
+    pub bend: u32 = 0
+    pub bends: u32 = 0
+}
+
+/// A bend in a walk's way, and the pieces for the leg that begins here: `first` going, `back` coming, as a walk's own
+/// are for its first leg.
+@derive(Copy)
+pub struct Bend { pub x: f32, pub y: f32, pub lift: f32 = 0.0, pub first: u32, pub back: u32 = 0 }
+
+/// A finger tapped a world at `x`, `y` of it. `sprite` and `walk` name the frontmost thing that stands there, by its
+/// place in `World.sprites` or `World.walks`; the ground is never named, and one of the two at most.
+@derive(Copy)
+pub struct Tap { pub x: f32, pub y: f32, pub sprite: Option<u64> = .None, pub walk: Option<u64> = .None }
+
+/// What stands where. Keep it in your state and change it when something changes: `View.sprites` takes a copy.
+pub struct World {
+    /// Its size in points. Give the camera the same: `View.zoom_by_fingers(..., wide: .., high: ..)`.
+    pub wide: f32
+    pub high: f32
+    pub sprites: Vec<ui.Sprite> = []
+    pub walks: Vec<ui.Walk> = []
+    pub cuts: Vec<ui.Cut> = []
+    /// The bends of the walks that have any.
+    pub bends: Vec<ui.Bend> = []
+}
+
+/// A box that shows `world` under `camera`, its middle in the box's middle until the fingers move it. Put it inside the
+/// container that `camera` belongs to. `light` is multiplied into all that does not glow: dusk is a colour here, and
+/// costs nothing but a paint. Gives where a finger tapped the world, in the draw that hears of it.
+pub fn View.sprites<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, sheet: ui.Sheet, world: ui.World, camera: ui.Zoom,
+    light: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }) -> Option<ui.Tap> {
+    v.rect(key, b)
+    let .Some(node) = ui.last_scoped_node(v) else { return .None }
+    let id = v.decl.id[node.to_u64()]
+    let image = ui.ImageId { raw: SHEET | (sheet.source.hash() & 0xFFFFFFFu64).to_u32() }
+    let at = ui.engine.WorldAt.of(node, sheet, world, camera, light, v.now_ns)
+    v.decl.worlds.push(move at)
+    v.decl.images.push(ui.engine.ImageAt { node, image })
+    let .Some(r) = v.pan_request else { return .None }
+    if r.id != id || r.how != .Any { return .None }
+    v.pan_request = .None
+    v.request_consumed = true
+    let n = v.decl.worlds.len()
+    .Some(v.decl.worlds[n - 1u64].hit(r.event.x, r.event.y))
+}
+
+/// The `ImageId` of a sheet: a picture, as `View.picture` names one, whose pieces come with their places in it.
+const SHEET: u32 = PICTURE | (3u32 << 28u32)
+
+/// A finger tapped at `x`, `y` of the box. When a world is in front there, the point of the world it was on, and the
+/// world's box.
+fn Scene.tapped_world<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> Option<ui.PanRequest> {
+    let n = w.slab.v.decl.worlds.len()
+    for k in 0..n {
+        let at = n - 1u64 - k
+        let i = w.slab.v.decl.worlds[at].node.to_u64()
+        // A mesh takes no finger: what stands under it has it.
+        if w.slab.v.decl.worlds[at].mesh is .Some(_) || i >= w.slab.shown.id.len() || !w.slab.shown.holds(i, x, y) { continue }
+        // Something painted over it has the tap. What it stands in does not.
+        if w.covered(i, x, y) { return .None }
+        let rect = w.slab.shown.presented[i]
+        let (ox, oy) = w.slab.v.decl.worlds[at].origin(rect)
+        let scale = w.slab.v.decl.worlds[at].scale
+        let event = ui.PanEvent { kind: ui.DragKind.End, x: (x - ox) / scale, y: (y - oy) / scale, rect }
+        return .Some(ui.PanRequest { id: w.slab.shown.id[i], how: .Any, event })
+    }
+    .None
+}
+
+namespace ui.engine
+
+/// What one `View.sprites` declared, in painting order, and where its camera is in the frame being painted.
+pub struct WorldAt {
+    node: u32
+    /// The picture's name, and its size in pixels.
+    source: str
+    sheet_w: f32
+    sheet_h: f32
+    px: f32
+    wide: f32
+    high: f32
+    /// The ground, by `y`, then what stands, by `y`.
+    sprites: Vec<ui.Sprite>
+    /// The place of each in `World.sprites`.
+    places: Vec<u32>
+    flats: u64
+    walks: Vec<ui.Walk>
+    cuts: Vec<ui.Cut>
+    bends: Vec<ui.Bend>
+    /// Where the walkers are in the frame being painted, back to front, and which of `walks` each is. From one frame
+    /// to the next they are nearly in order already. Painting allocates nothing, so both are full from the start.
+    now: Vec<ui.Sprite>
+    order: Vec<u32>
+    /// How far any piece reaches left, right, up and down of where it stands.
+    reach: [f32; 4]
+    light: ui.Color
+    of: ui.Zoom
+    drawn_ns: u64
+    scale: f32 = 1.0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    t_ns: u64 = 0
+    /// Of `View.mesh`, which has no sprites: the mesh it shows.
+    mesh: Option<ui.engine.MeshAt> = .None
+}
+
+fn WorldAt.of(node: u32, sheet: ui.Sheet, world: ui.World, camera: ui.Zoom, light: ui.Color, now_ns: u64) -> ui.engine.WorldAt {
+    let order: Vec<(bool, f32, u32)> = Vec.with_capacity<(bool, f32, u32)>(world.sprites.len())
+    let flats: u64 = 0
+    let reach = [0.0f32, 0.0, 0.0, 0.0]
+    for i in 0..world.sprites.len() {
+        let s = world.sprites[i]
+        if s.flat { flats += 1u64 }
+        order.push((!s.flat, s.y, i.to_u32()))
+    }
+    let ordered = true
+    for i in 1..order.len() { if sprite_before(order[i], order[i - 1u64]) { ordered = false; break } }
+    // The ground first, then what stands, each by `y`; those level with each other keep their order.
+    if !ordered { order.sort_by({ a, b => if sprite_before(a, b) { std.Ordering.Less } else { std.Ordering.Greater } }) }
+    let sprites: Vec<ui.Sprite> = Vec.with_capacity<ui.Sprite>(order.len())
+    let places: Vec<u32> = Vec.with_capacity<u32>(order.len())
+    for (_, _, i) in order {
+        sprites.push(world.sprites[i.to_u64()])
+        places.push(i)
+    }
+    for s in world.sprites {
+        sprite_widen(mut reach, s.cut, sheet.px)
+        sprite_raise(mut reach, s.cut, sheet.px, s.lift)
+    }
+    for c in world.cuts { sprite_widen(mut reach, c, sheet.px) }
+    let walks: Vec<ui.Walk> = Vec.with_capacity<ui.Walk>(world.walks.len())
+    let (low, high) = (0.0f32, 0.0f32)
+    for w in world.walks {
+        sprite_widen(mut reach, w.sprite.cut, sheet.px)
+        low = std.num.min<f32>(low, std.num.min<f32>(w.sprite.lift, w.to_lift))
+        high = std.num.max<f32>(high, std.num.max<f32>(w.sprite.lift, w.to_lift))
+        walks.push(w)
+    }
+    for b in world.bends {
+        low = std.num.min<f32>(low, b.lift)
+        high = std.num.max<f32>(high, b.lift)
+    }
+    // A walker may show any of the cuts, at any height of its way.
+    for c in world.cuts {
+        sprite_raise(mut reach, c, sheet.px, low)
+        sprite_raise(mut reach, c, sheet.px, high)
+    }
+    for w in world.walks {
+        sprite_raise(mut reach, w.sprite.cut, sheet.px, low)
+        sprite_raise(mut reach, w.sprite.cut, sheet.px, high)
+    }
+    let cuts: Vec<ui.Cut> = Vec.with_capacity<ui.Cut>(world.cuts.len())
+    for c in world.cuts { cuts.push(c) }
+    let bends: Vec<ui.Bend> = Vec.with_capacity<ui.Bend>(world.bends.len())
+    for b in world.bends { bends.push(b) }
+    let order: Vec<u32> = Vec.with_capacity<u32>(walks.len())
+    for i in 0..walks.len() { order.push(i.to_u32()) }
+    let at = WorldAt {
+        node, source: sheet.source.clone(), sheet_w: sheet.wide.to_f32(), sheet_h: sheet.high.to_f32(), px: sheet.px
+        wide: world.wide, high: world.high, sprites, places, flats, walks, cuts, bends, now: Vec.with_capacity<ui.Sprite>(order.len()), order
+        reach, light, of: camera, drawn_ns: now_ns, t_ns: now_ns
+    }
+    // In order once here, where time is no matter, so that each frame has little to move.
+    let ys: Vec<(f32, u32)> = Vec.with_capacity<(f32, u32)>(at.order.len())
+    for i in 0..at.walks.len() { ys.push((at.walker(at.walks[i]).y, i.to_u32())) }
+    ys.sort_by({ a, b => if a.0 < b.0 || a.0 == b.0 && a.1 < b.1 { std.Ordering.Less } else { std.Ordering.Greater } })
+    for k in 0..ys.len() { at.order[k] = ys[k].1 }
+    for i in at.order { at.now.push(at.walker(at.walks[i.to_u64()])) }
+    at
+}
+
+priv fn sprite_before(a: (bool, f32, u32), b: (bool, f32, u32)) -> bool {
+    if a.0 != b.0 { !a.0 } else if a.1 != b.1 { a.1 < b.1 } else { a.2 < b.2 }
+}
+
+/// Widens `reach` for a piece drawn `lift` above where it stands.
+priv fn sprite_raise(mut reach: [f32; 4], c: ui.Cut, px: f32, lift: f32) {
+    reach[2u64] = std.num.max<f32>(reach[2u64], c.foot_y.to_f32() * px + lift)
+    reach[3u64] = std.num.max<f32>(reach[3u64], (c.h.to_f32() - c.foot_y.to_f32()) * px - lift)
+}
+
+priv fn sprite_widen(mut reach: [f32; 4], c: ui.Cut, px: f32) {
+    reach[0u64] = std.num.max<f32>(reach[0u64], c.foot_x.to_f32() * px)
+    reach[1u64] = std.num.max<f32>(reach[1u64], (c.w.to_f32() - c.foot_x.to_f32()) * px)
+    reach[2u64] = std.num.max<f32>(reach[2u64], c.foot_y.to_f32() * px)
+    reach[3u64] = std.num.max<f32>(reach[3u64], (c.h.to_f32() - c.foot_y.to_f32()) * px)
+}
+
+/// The images of a kept subtree, from the `from`th on and its world with each that shows one, shown again with its first
+/// node, the `first`th, now the `base`th.
+fn append_images(src: ui.engine.Decl, from: u64, first: u64, base: u64, mut dst: ui.engine.Decl) {
+    for i in from..src.images.len() {
+        let s = src.images[i]
+        let node = shifted_index(s.node, first, base)
+        dst.images.push(ui.engine.ImageAt { node, ..s })
+        if (s.image.raw & ui.SHEET) != ui.SHEET { continue }
+        for w in src.worlds { if w.node == s.node { dst.worlds.push(w.moved(node)); break } }
+    }
+}
+
+/// A copy of a world, at another node.
+fn WorldAt.moved(w: ui.engine.WorldAt, node: u32) -> ui.engine.WorldAt {
+    let sprites: Vec<ui.Sprite> = Vec.with_capacity<ui.Sprite>(w.sprites.len())
+    for s in w.sprites { sprites.push(s) }
+    let places: Vec<u32> = Vec.with_capacity<u32>(w.places.len())
+    for p in w.places { places.push(p) }
+    let walks: Vec<ui.Walk> = Vec.with_capacity<ui.Walk>(w.walks.len())
+    for s in w.walks { walks.push(s) }
+    let cuts: Vec<ui.Cut> = Vec.with_capacity<ui.Cut>(w.cuts.len())
+    for s in w.cuts { cuts.push(s) }
+    let bends: Vec<ui.Bend> = Vec.with_capacity<ui.Bend>(w.bends.len())
+    for s in w.bends { bends.push(s) }
+    let now: Vec<ui.Sprite> = Vec.with_capacity<ui.Sprite>(walks.len())
+    for s in w.now { now.push(s) }
+    let order: Vec<u32> = Vec.with_capacity<u32>(walks.len())
+    for i in w.order { order.push(i) }
+    WorldAt {
+        node, source: w.source.clone(), sheet_w: w.sheet_w, sheet_h: w.sheet_h, px: w.px, wide: w.wide, high: w.high
+        sprites, places, flats: w.flats, walks, cuts, bends, now, order, reach: w.reach, light: w.light, of: w.of, drawn_ns: w.drawn_ns
+        // A mesh holds its subtree from being kept, so it is never moved.
+        scale: w.scale, x: w.x, y: w.y, t_ns: w.t_ns
+    }
+}
+
+/// Puts the cameras where their numbers are at `t_ns`, and the walkers where they have got to.
+@budget(max_heap_allocs: 0)
+fn place_worlds(mut d: ui.engine.Decl, book: ui.engine.SpringBook, t_ns: u64) {
+    for w in mut d.worlds {
+        if book.value(w.of.scale.id, t_ns) is .Some(s) { w.scale = std.num.max<f32>(s, 0.01) }
+        if book.value(w.of.x.id, t_ns) is .Some(x) { w.x = x }
+        if book.value(w.of.y.id, t_ns) is .Some(y) { w.y = y }
+        w.t_ns = t_ns
+        w.step()
+    }
+}
+
+/// The walkers as they stand at `t_ns`, back to front. Those level with each other keep their order.
+@budget(max_heap_allocs: 0)
+priv fn WorldAt.step(mut w: ui.engine.WorldAt) {
+    for k in 0..w.now.len() {
+        let i = w.order[k]
+        let s = w.walker(w.walks[i.to_u64()])
+        let j = k
+        while j > 0u64 && w.now[j - 1u64].y > s.y {
+            w.now[j] = w.now[j - 1u64]
+            w.order[j] = w.order[j - 1u64]
+            j -= 1u64
+        }
+        w.now[j] = s
+        w.order[j] = i
+    }
+}
+
+/// The most images painting this takes, for the frame to make room.
+fn WorldAt.most(w: ui.engine.WorldAt) -> u64 { w.sprites.len() + w.walks.len() + if w.mesh is .Some(m) { m.pieces.len() } else { 0u64 } }
+
+/// Where the world's own 0, 0 is on screen when its box is `rect`.
+@budget(max_heap_allocs: 0)
+fn WorldAt.origin(w: ui.engine.WorldAt, rect: ui.Rect) -> (f32, f32) {
+    (rect.x + rect.w / 2.0 + w.x - w.wide / 2.0 * w.scale, rect.y + rect.h / 2.0 + w.y - w.high / 2.0 * w.scale)
+}
+
+/// Whether something walks where it can be seen, on a `w` by `h` screen, so that another frame is worth painting.
+@budget(max_heap_allocs: 0)
+fn Decl.walking_seen(d: ui.engine.Decl, s: ui.engine.Shown, t_ns: u64, w: f32, h: f32) -> bool {
+    for world in d.worlds {
+        let i = world.node.to_u64()
+        if d.seen(s, i, w, h) && world.walking_in(s.presented[i], t_ns) { return true }
+    }
+    false
+}
+
+/// Whether a walk still under way crosses the part of the world that `rect` shows.
+@budget(max_heap_allocs: 0)
+priv fn WorldAt.walking_in(w: ui.engine.WorldAt, rect: ui.Rect, t_ns: u64) -> bool {
+    let k = w.scale
+    let (ox, oy) = w.origin(rect)
+    let (left, right) = ((rect.x - ox) / k - w.reach[1u64], (rect.x + rect.w - ox) / k + w.reach[0u64])
+    let (top, bottom) = ((rect.y - oy) / k - w.reach[3u64], (rect.y + rect.h - oy) / k + w.reach[2u64])
+    let since = t_ns.saturating_sub(w.drawn_ns).to_f64() / 1.0e9
+    for walk in w.walks {
+        if walk.back is .None && walk.done.to_f64() + since / std.num.max<f64>(walk.secs.to_f64(), 0.001) >= 1.0 { continue }
+        let (ax, ay) = (walk.sprite.x, walk.sprite.y)
+        let (x0, x1) = (std.num.min<f32>(ax, walk.to_x), std.num.max<f32>(ax, walk.to_x))
+        let (y0, y1) = (std.num.min<f32>(ay, walk.to_y), std.num.max<f32>(ay, walk.to_y))
+        for i in 0..w.bends_of(walk) {
+            let t = w.bends[walk.bend.to_u64() + i]
+            x0 = std.num.min<f32>(x0, t.x)
+            x1 = std.num.max<f32>(x1, t.x)
+            y0 = std.num.min<f32>(y0, t.y)
+            y1 = std.num.max<f32>(y1, t.y)
+        }
+        if x1 >= left && x0 <= right && y1 >= top && y0 <= bottom { return true }
+    }
+    false
+}
+
+/// How many bends a walk has: none when it names more than the world holds.
+@budget(max_heap_allocs: 0)
+priv fn WorldAt.bends_of(w: ui.engine.WorldAt, walk: ui.Walk) -> u64 {
+    let n = walk.bends.to_u64()
+    if walk.bend.to_u64() + n <= w.bends.len() { n } else { 0u64 }
+}
+
+/// The leg of a walk that `share` of the whole way is on: its ends, the share of the leg gone, and its pieces.
+@derive(Copy)
+priv struct Leg { ax: f32, ay: f32, bx: f32, by: f32, al: f32, bl: f32, f: f32, first: u32, back: u32 }
+
+@budget(max_heap_allocs: 0)
+priv fn WorldAt.leg(w: ui.engine.WorldAt, walk: ui.Walk, share: f32) -> Leg {
+    let back = walk.back ?? walk.first
+    let whole = Leg { ax: walk.sprite.x, ay: walk.sprite.y, bx: walk.to_x, by: walk.to_y, al: walk.sprite.lift, bl: walk.to_lift, f: share, first: walk.first, back }
+    let n = w.bends_of(walk)
+    if n == 0u64 { return whole }
+    let from = walk.bend.to_u64()
+    let total = 0.0f32
+    let (x, y) = (walk.sprite.x, walk.sprite.y)
+    for i in 0..=n {
+        let (bx, by) = if i < n { (w.bends[from + i].x, w.bends[from + i].y) } else { (walk.to_x, walk.to_y) }
+        total += std.f32.sqrt((bx - x) * (bx - x) + (by - y) * (by - y))
+        x = bx
+        y = by
+    }
+    let left = share * total
+    let leg = whole
+    for i in 0..=n {
+        let (bx, by) = if i < n { (w.bends[from + i].x, w.bends[from + i].y) } else { (walk.to_x, walk.to_y) }
+        let long = std.f32.sqrt((bx - leg.ax) * (bx - leg.ax) + (by - leg.ay) * (by - leg.ay))
+        leg.bx = bx
+        leg.by = by
+        leg.bl = if i < n { w.bends[from + i].lift } else { walk.to_lift }
+        if left <= long || i == n {
+            leg.f = if long > 0.0 { std.num.min<f32>(left / long, 1.0) } else { 1.0 }
+            break
+        }
+        left -= long
+        leg.ax = bx
+        leg.ay = by
+        leg.al = leg.bl
+        leg.first = w.bends[from + i].first
+        leg.back = w.bends[from + i].back
+    }
+    leg
+}
+
+/// Where a walker is at `t_ns`, and the piece that shows it.
+@budget(max_heap_allocs: 0)
+priv fn WorldAt.walker(w: ui.engine.WorldAt, walk: ui.Walk) -> ui.Sprite {
+    let secs = std.num.max<f64>(walk.secs.to_f64(), 0.001)
+    let now = w.t_ns.to_f64() / 1.0e9
+    let (share, returning, there): (f64, bool, bool) = if walk.back is .Some(_) {
+        // To and fro goes by the engine's clock, so that a new draw moves nobody.
+        let turns = now / secs + walk.done.to_f64()
+        let part = turns - std.f64.floor(turns / 2.0) * 2.0
+        if part < 1.0 { (part, false, false) } else { (2.0 - part, true, false) }
+    } else {
+        let gone = walk.done.to_f64() + w.t_ns.saturating_sub(w.drawn_ns).to_f64() / 1.0e9 / secs
+        if gone < 1.0 { (gone, false, false) } else { (1.0, false, true) }
+    }
+    let s = walk.sprite
+    let leg = w.leg(walk, share.to_f32())
+    let cut = if !there && walk.steps > 0u32 {
+        let beat = std.num.max<f64>(walk.beat.to_f64(), 0.001)
+        let step = (std.f64.floor(now / beat) - std.f64.floor(now / beat / walk.steps.to_f64()) * walk.steps.to_f64()).to_u64()
+        let at = (if returning { leg.back } else { leg.first }).to_u64() + step
+        if at < w.cuts.len() { w.cuts[at] } else { s.cut }
+    } else { s.cut }
+    ui.Sprite { cut, x: leg.ax + (leg.bx - leg.ax) * leg.f, y: leg.ay + (leg.by - leg.ay) * leg.f, lift: leg.al + (leg.bl - leg.al) * leg.f, tint: s.tint, glows: s.glows }
+}
+
+/// The first of `from`..`to` that stands at `y` or lower.
+@budget(max_heap_allocs: 0)
+priv fn sprite_first_at(sprites: Vec<ui.Sprite>, from: u64, to: u64, y: f32) -> u64 {
+    let (lo, hi) = (from, to)
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if sprites[mid].y < y { lo = mid + 1u64 } else { hi = mid }
+    }
+    lo
+}
+
+/// What stands at `x`, `y` of the world, the frontmost first. The box of a piece is taken as wide as the narrower side
+/// of where it stands, so that a shadow to one side of it takes no finger.
+fn WorldAt.hit(w: ui.engine.WorldAt, x: f32, y: f32) -> ui.Tap {
+    let tap = ui.Tap { x, y }
+    let front = 0.0f32 - std.f32.MAX
+    for i in sprite_first_at(w.sprites, w.flats, w.sprites.len(), y - w.reach[3u64])..w.sprites.len() {
+        let s = w.sprites[i]
+        if s.y > y + w.reach[2u64] { break }
+        if s.y > front && sprite_holds(s, w.px, x, y) {
+            front = s.y
+            tap.sprite = .Some(w.places[i].to_u64())
+        }
+    }
+    for i in 0..w.walks.len() {
+        let s = w.walker(w.walks[i])
+        if s.y > front && sprite_holds(s, w.px, x, y) {
+            front = s.y
+            tap.sprite = .None
+            tap.walk = .Some(i)
+        }
+    }
+    tap
+}
+
+priv fn sprite_holds(s: ui.Sprite, px: f32, x: f32, y: f32) -> bool {
+    let c = s.cut
+    let half = std.num.min<f32>(c.foot_x.to_f32(), c.w.to_f32() - c.foot_x.to_f32()) * px
+    let under = std.num.min<f32>((c.h.to_f32() - c.foot_y.to_f32()) * px, 6.0)
+    let foot = s.y - s.lift
+    std.f32.abs(x - s.x) <= half && y >= foot - c.foot_y.to_f32() * px && y <= foot + under
+}
+
+/// Every sprite of `w` that shows in `rect` cut by `clip`, back to front, as copies of `base` with their own places.
+fn WorldAt.paint(w: ui.engine.WorldAt, rect: ui.Rect, clip: ui.Rect, base: ui.engine.ImageInst, mut out: Vec<ui.engine.ImageInst>) {
+    let k = w.scale
+    if !(k > 0.0) { return }
+    let (ox, oy) = w.origin(rect)
+    let seen = ui.engine.clip_to(clip, rect)
+    if !(seen.w > 0.0 && seen.h > 0.0) { return }
+    if w.mesh is .Some(m) { m.paint(seen, ox, oy, k, w.light, base, mut out); return }
+    // The part of the world in view, widened by what a piece may stick out from where it stands.
+    let left = (seen.x - ox) / k - w.reach[1u64]
+    let right = (seen.x + seen.w - ox) / k + w.reach[0u64]
+    let top = (seen.y - oy) / k - w.reach[3u64]
+    let bottom = (seen.y + seen.h - oy) / k + w.reach[2u64]
+    let brush = SpriteBrush { ox, oy, k: k * w.px, per: k, sheet_w: w.sheet_w, sheet_h: w.sheet_h, light: ui.tint_of(w.light), alpha: base.tint, base }
+    let i = sprite_first_at(w.sprites, 0u64, w.flats, top)
+    while i < w.flats && w.sprites[i].y <= bottom {
+        let s = w.sprites[i]
+        if s.x >= left && s.x <= right { brush.put(s, mut out) }
+        i += 1u64
+    }
+    let n = w.sprites.len()
+    let next = sprite_first_at(w.sprites, w.flats, n, top)
+    let j = sprite_first_at(w.now, 0u64, w.now.len(), top)
+    loop {
+        let standing = next < n && w.sprites[next].y <= bottom
+        if j < w.now.len() && w.now[j].y <= bottom && (!standing || w.now[j].y < w.sprites[next].y) {
+            let s = w.now[j]
+            if s.x >= left && s.x <= right { brush.put(s, mut out) }
+            j += 1u64
+        } else if standing {
+            let s = w.sprites[next]
+            if s.x >= left && s.x <= right { brush.put(s, mut out) }
+            next += 1u64
+        } else { break }
+    }
+}
+
+@derive(Copy)
+priv struct SpriteBrush { ox: f32, oy: f32, k: f32, per: f32, sheet_w: f32, sheet_h: f32, light: simd<f16, 4>, alpha: simd<f16, 4>, base: ui.engine.ImageInst }
+
+@budget(max_heap_allocs: 0)
+priv fn SpriteBrush.put(b: SpriteBrush, s: ui.Sprite, mut out: Vec<ui.engine.ImageInst>) {
+    let c = s.cut
+    let rect = std.simd.f32x4.from_array([b.ox + s.x * b.per - c.foot_x.to_f32() * b.k, b.oy + (s.y - s.lift) * b.per - c.foot_y.to_f32() * b.k, c.w.to_f32() * b.k, c.h.to_f32() * b.k])
+    let u = c.x.to_f32() / b.sheet_w
+    let v = c.y.to_f32() / b.sheet_h
+    let uv = std.simd.f32x4.from_array([u, v, u + c.w.to_f32() / b.sheet_w, v + c.h.to_f32() / b.sheet_h])
+    let tint = ui.tint_of(s.tint) * b.alpha * (if s.glows { std.simd.f16x4.from_array([1.0f32.to_f16(), 1.0f32.to_f16(), 1.0f32.to_f16(), 1.0f32.to_f16()]) } else { b.light })
+    out.push(ui.engine.ImageInst { rect, uv, tint, ..b.base })
+}

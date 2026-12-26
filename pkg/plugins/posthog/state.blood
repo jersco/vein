@@ -1,0 +1,109 @@
+/// What a client holds: what was kept from the last time, what the phone has answered, and what is on the way.
+namespace posthog
+
+/// Where the state is kept, in the app's own files.
+const FILE: str = "posthog-state.json"
+
+/// What outlives the app's process. It is written each time it changes.
+@derive(std.Json)
+struct Kept {
+    anonymous: str = ""
+    distinct: str = ""
+    identified: bool = false
+    /// `identify`, `alias` or `group` was called, so what the person does makes a person in PostHog.
+    person: bool = false
+    opted_out: bool = false
+    /// What `register` was given.
+    supers: Vec<posthog.Prop> = []
+    /// The groups the person is in: the kind as the name, the key as JSON.
+    groups: Vec<posthog.Prop> = []
+    /// What the flags are told about the person and about the groups.
+    person_props: Vec<posthog.Prop> = []
+    group_props: Vec<posthog.Prop> = []
+    /// The person and properties last sent as "$set", not to send them again.
+    last_set: str = ""
+    flags: Vec<posthog.Known> = []
+    /// The request the flags came with, and when, as the server said them.
+    flags_request: str = ""
+    flags_at: str = ""
+    flags_errors: bool = false
+    /// The flag answers already told as "$feature_flag_called".
+    told: Vec<str> = []
+    session: str = ""
+    session_start: u64 = 0
+    session_last: u64 = 0
+    /// The app's version and build when it last ran, for "Application Updated".
+    version: str = ""
+    build: str = ""
+}
+
+/// What a call of the app asks for. Before the phone has answered it waits.
+enum Todo {
+    Capture { name: str, props: Vec<posthog.Prop> }
+    Screen { name: str, props: Vec<posthog.Prop> }
+    Exception { name: str, error: native.Error, props: Vec<posthog.Prop> }
+    Identify { id: str, set: Vec<posthog.Prop>, set_once: Vec<posthog.Prop> }
+    Alias(str)
+    Group { kind: str, key: str, props: Vec<posthog.Prop> }
+    Register(Vec<posthog.Prop>)
+    Unregister(str)
+    Reset
+    Reload
+    Read(str)
+    Flush
+}
+
+/// The batch that is on the way to the server.
+struct Sending {
+    id: u64
+    entries: Vec<report.Entry>
+    /// The rest of a batch that was too large as one.
+    rest: Vec<report.Entry>
+    session: posthog.Session
+}
+
+struct Session { id: str = "", start: u64 = 0, last: u64 = 0 }
+
+/// The calls whose answers are ours: by their ids, so that the app's own of the same plugins reach the app.
+struct Calls { saved: u64 = 0, seed: u64 = 0, about: u64 = 0, device: u64 = 0, locale: u64 = 0, zone: u64 = 0, allowed: u64 = 0, flags: u64 = 0 }
+
+/// The client's own memory. It has nothing for an app.
+pub struct State {
+    priv started: bool = false
+    priv ready: bool = false
+    /// A development build or a test: nothing is captured and nothing sent.
+    priv quiet: bool = false
+    priv calls: posthog.Calls = posthog.Calls {}
+    /// What the app's calls asked before the phone had answered.
+    priv waiting: Vec<posthog.Todo> = []
+    /// A batch `report` gave before we were ready.
+    priv held: Vec<report.Entry> = []
+    /// What `opt_in` or `opt_out` was last called with.
+    priv choice: Option<bool> = .None
+    priv kept: posthog.Kept = posthog.Kept {}
+    priv loaded: bool = false
+    priv dice: secure.Dice = secure.Dice.unset()
+    priv about: Option<application.About> = .None
+    priv device: Option<device.About> = .None
+    priv locale: Option<application.Locale> = .None
+    priv allowed: Option<bool> = .None
+    priv zone: str = ""
+    priv screen: str = ""
+    priv sending: Option<posthog.Sending> = .None
+    /// Goes up when the person or their groups change: flags asked for before are not theirs.
+    priv epoch: u64 = 0
+    priv flags_epoch: u64 = 0
+    /// Flags are asked for again once the request on the way is answered. With the anonymous id after `identify`.
+    priv again: bool = false
+    priv linking: bool = false
+    priv writes: Vec<u64> = []
+    priv away: bool = false
+}
+
+fn State.new() -> posthog.State { posthog.State {} }
+fn State.known(s: posthog.State, key: str) -> Option<posthog.Known> {
+    for i in 0u64..s.kept.flags.len() { if s.kept.flags[i].key == key { return .Some(s.kept.flags[i].clone()) } }
+    .None
+}
+
+fn State.out(s: posthog.State) -> bool { s.kept.opted_out }

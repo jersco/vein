@@ -1,0 +1,265 @@
+/// Which literals `vein dev` can tell a running app, the copy that reads them, and what a save changed.
+namespace tool.live
+
+fn declared() -> str {
+    """
+    pub fn View.text<Msg>(mut v: ui.View<Msg>, key: str, text: str) {}
+    pub fn View.said<Msg>(v: ui.View<Msg>, id: u64, move d: str) -> str { d }
+    pub fn View.col<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {}
+    pub fn Insets.all(pt: f32) -> Insets { Insets {} }
+    pub fn Color.srgb(r: u8, g: u8, b: u8, a: f32) -> Color { Color {} }
+    pub fn title<Msg>(mut v: ui.View<Msg>, key: str, text: str) {}
+    pub fn screen<Msg>(mut v: ui.View<Msg>, bar: Bar, body: |mut ui.View<Msg>| -> ()) {}
+    pub fn View.canvas<Msg>(mut v: ui.View<Msg>, key: str, size: Size, paint: |mut ui.canvas.Ctx, ui.Time| -> ()) {}
+    pub fn Ctx.dot(mut c: ui.canvas.Ctx, r: f32) {}
+    pub struct Box { gap: f32 = 0.0, pad: Insets, name: str = "" }
+    pub struct Bar { title: str, key: str = "" }
+    """
+}
+
+fn test_reader() -> Reader { reader([declared()]) }
+
+/// The number of the `k`th literal of `draw` in the first file.
+fn n(k: u64) -> u64 { numbers([Lit { tok: 0, view: "v", unit: "draw" } for _ in 0..k + 1u64], 0u64)[k] }
+
+fn copy_of(app: str) -> str { test_reader().copies([("app.blood", app.clone())])[0].clone() }
+
+/// The words sent for this save, or "compile".
+fn asked(before: str, now: str) -> str {
+    match test_reader().change([("app.blood", before.clone())], [("app.blood", now.clone())]) {
+        .Send(words) => words.replace("\u{1f}", " | "),
+        .Compile => "compile",
+    }
+}
+
+test "words and numbers are read through the view" {
+    let app = """
+    fn draw(mut v: ui.View<Msg>) {
+        v.col("all", ui.Box { gap: 8.0, pad: ui.Insets.all(-16.0), name: "n" }) { mut v =>
+            v.text("a", "Today")
+            vein.title(mut v, "t", "Hello \\"you\\"")
+            vein.screen(mut v, vein.Bar { title: "Days", key: "d" }) { mut inner =>
+                inner.text("b", "In here")
+                paint(inner, ui.Color.srgb(0xff, 2, 3, 0.5), .Fixed(24.0))
+            }
+        }
+    }
+    """
+    let out = copy_of(app)
+    for want in [
+        "gap: v.num(${n(0)}, 8.0), pad: ui.Insets.all(-v.num(${n(1)}, 16.0)), name: \"n\"",
+        "v.col(\"all\",", "v.text(\"a\", v.said(${n(2)}, \"Today\"))",
+        "vein.title(mut v, \"t\", v.said(${n(3)}, \"Hello \\\"you\\\"\"))",
+        "title: v.said(${n(4)}, \"Days\"), key: \"d\"",
+        "inner.text(\"b\", inner.said(${n(5)}, \"In here\"))",
+        ".Fixed(inner.num(",
+    ] { assert out.contains(want) }
+    // Nothing moves to another line.
+    assert out.split("\n").len() == app.split("\n").len()
+}
+
+test "a closure that is given no view has nothing read through its argument" {
+    let app = """
+    fn draw(mut v: ui.View<Msg>) {
+        v.col("all", ui.Box { gap: 8.0 }) { mut v =>
+            v.canvas("c", size(10.0)) { mut g, t => g.dot(4.0) }
+            mine(mut v, "a") { mut g => g.dot(5.0) }
+            v.col("in", ui.Box { gap: 2.0 }) { mut w => w.text("k", "Here") }
+        }
+    }
+    fn mine(mut v: ui.View<Msg>, key: str, paint: |mut ui.canvas.Ctx| -> ()) {}
+    """
+    let out = copy_of(app)
+    assert !out.contains("g.num(") && out.contains("g.dot(4.0)") && out.contains("g.dot(5.0)")
+    assert out.contains("w.said(") && out.contains("gap: v.num(")
+}
+
+test "a literal more or less renumbers only the function that has it" {
+    let app = "fn draw(mut v: ui.View<Msg>) {\n    v.text(\"a\", \"One\")\n}\nfn foot(mut v: ui.View<Msg>) {\n    v.text(\"b\", \"Two\")\n}\n"
+    let more = app.replace("v.text(\"a\", \"One\")", "v.text(\"z\", \"New\")\n    v.text(\"a\", \"One\")")
+    let line = copy_of(app).split("\n")[4].clone()
+    assert line.contains("v.said(") && copy_of(more).contains(line)
+}
+
+test "a string over two lines is one string, and stays as written" {
+    let app = "fn draw(mut v: ui.View<Msg>) {\n    v.text(\"a\", \"one\nv.text(2.0)\")\n    v.text(\"b\", \"Today\")\n}\n"
+    let out = copy_of(app)
+    assert out.contains("\"one\nv.text(2.0)\"") && out.contains("v.said(${n(0)}, \"Today\")")
+    assert asked(app, app.replace("Today", "Now")) == "${n(0)} | Now"
+}
+
+test "what is looked up or read elsewhere stays as written" {
+    for app in [
+        "const NAME: str = \"Today\"",
+        "struct App { title: str = \"Today\" }",
+        "fn on(mut s: App, msg: Msg) { s.say(\"Today\"); log.text(\"a\", \"Today\") }",
+        "fn draw(mut v: ui.View<Msg>) { match x { \"Today\" => (), _ => () } }",
+        "fn draw(mut v: ui.View<Msg>) { if x is .Some(\"Today\") {} }",
+        "fn draw(mut v: ui.View<Msg>) { match x { .Text(\"Today\") => (), _ => () } }",
+        "fn draw(mut v: ui.View<Msg>) { v.send(.Open(\"Today\", 2)) }",
+        "fn draw(mut v: ui.View<Msg>) { v.text(\"Today\", \"$$n left\"); let a = \"Today\"; if a == \"Today\" {} }",
+        "fn draw(mut v: ui.View<Msg>) { v.text(\"a\", \"$$$$5\"); v.text(\"b\", r\"c:\\x\"); v.text(\"c\", \"$$name\") }",
+        "fn draw(mut v: ui.View<Msg>) { rows.map { r => r.title(\"a\", \"Today\") } }",
+        "fn draw(mut v: ui.View<Msg>) { let n = 2.0 * 8.0; v.scroll_to(\"a\", 3) }",
+        "fn draw(mut v: ui.View<Msg>) { ui.Insets.all(2.0f32); ui.Insets.all(1.5e3); for i in 0..10 {} }",
+        "fn mine(title: str) {}\nfn title(n: u32, words: str) {}\nfn draw(mut v: ui.View<Msg>) { other(\"Today\") }",
+    ] { assert copy_of(app.clone()) == app }
+}
+
+test "only a save that changed literals can be told" {
+    let app = "fn draw(mut v: ui.View<Msg>) {\n    v.col(\"all\", ui.Box { gap: 8.0 }) { mut v => v.text(\"a\", \"Today\") }\n}\n"
+    assert asked(app, app) == ""
+    assert asked(app, app.replace("Today", "To\\nnight").replace("8.0", "1_2.5")) == "${n(0)} | 12.5 | ${n(1)} | To\nnight"
+    // A comment moves nothing.
+    assert asked(app, "// now\n$app") == ""
+    // A key, more code, a string that reads something or may say less than it shows, a number the compiler may refuse,
+    // and lines joined or split are for the compiler.
+    for now in [
+        app.replace("\"a\"", "\"b\""),
+        app.replace("v.text(\"a\", \"Today\")", "v.text(\"a\", \"Today\"); v.text(\"b\", \"x\")"),
+        app.replace("Today", "$$n days"),
+        app.replace("Today", "$$$$5"),
+        app.replace("Today", "\\u{41}"),
+        app.replace("Today", "Tod\\qay"),
+        app.replace("8.0", "8"),
+        app.replace("8.0", "8.0f32"),
+        app.replace("8.0", "-8.0"),
+        app.replace("\n    v.col", " v.col"),
+        app.replace("\"Today\")", "\"Today)"),
+    ] { assert asked(app, now.clone()) == "compile" }
+    assert test_reader().change([("app.blood", app.clone())], []) is .Compile
+    assert test_reader().change([("app.blood", app.clone())], [("other.blood", app.clone())]) is .Compile
+}
+
+test "what only looks like a comment or a string is read as Blood reads it" {
+    let app = "fn draw(mut v: ui.View<Msg>) { let q = '\"'; let s = r#\"say \"hi\" // x\"#; v.text(\"a\", \"// no comment\") }\n"
+    assert asked(app, app.replace("// no", "// a")) == "${n(0)} | // a comment"
+    assert asked(app, app.replace("// x", "// y")) == "compile"
+    assert asked(app, app.replace("'\"'", "'x'")) == "compile"
+}
+
+// Random edits of all the framework's code
+
+fn blood_files(top: str) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    let todo: Vec<str> = [top.clone()]
+    while todo.len() > 0 {
+        let at = todo.pop() ?? ""
+        for f in std.sys.Fs.list(at) ?? [] {
+            if f.name.starts_with(".") { continue }
+            if f.kind is .Dir { todo.push("$at/${f.name}") } else if f.name.ends_with(".blood") { found.push("$at/${f.name}") }
+        }
+    }
+    found.sort()
+    found
+}
+
+/// Where the first byte that `want` picks is, from a random start on.
+fn find_from(mut rng: std.rand.Rng, code: str, want: |u8| -> bool) -> u64 {
+    let start = rng.below(code.len())
+    for i in start..code.len() { if want(code.byte(i)) { return i } }
+    start
+}
+
+fn spliced(code: str, from: u64, to: u64, put: str) -> str {
+    let a = from
+    let b = std.num.min<u64>(to, code.len())
+    while !code.is_char_boundary(a) { a -= 1 }
+    while b < code.len() && !code.is_char_boundary(b) { b += 1 }
+    "${code[0..a]}$put${code[b..]}"
+}
+
+const PUT: [str; 24] = ["x", "1", "0", "9", ".", "\"", "'", "\\", "$$", "{", "}", "(", ")", ",", "//", "/*", " ", "\n", "-", "_", "#", ":", "é", "=>"]
+
+/// One small edit, mostly at or in a literal.
+fn edited(mut rng: std.rand.Rng, code: str) -> str {
+    match rng.below(9) {
+        0 | 1 | 2 => {
+            let at = find_from(mut rng, code, { c => std.text.is_ascii_digit(c) })
+            spliced(code, at, at + 1u64, "${rng.below(10)}")
+        },
+        3 | 4 => {
+            // Just inside a string, when the quote found opens one.
+            let at = find_from(mut rng, code, { c => c == '"' })
+            spliced(code, at + 1u64, at + 1u64, PUT[rng.below(PUT.len())])
+        },
+        5 => { let at = rng.below(code.len()); spliced(code, at, at, PUT[rng.below(PUT.len())]) },
+        6 => { let at = rng.below(code.len()); spliced(code, at, at + 1u64 + rng.below(3), "") },
+        7 => {
+            let lines = code.split("\n")
+            let at = rng.below(lines.len())
+            lines.insert(at, lines[at].clone()) ?? ()
+            std.text.join(lines, "\n")
+        },
+        _ => {
+            let at = find_from(mut rng, code, { c => c == '\n' })
+            spliced(code, at, at + 1u64, " ")
+        },
+    }
+}
+
+/// Whether the copy of `now`, which is what would be compiled, is the copy of the code on screen with just the told
+/// values in place: the same pieces, apart from literals read by a number that was sent with what they now say.
+fn agrees(r: Reader, path: str, before: str, now: str, words: str) -> bool {
+    let old = r.copies([(path.clone(), before.clone())])[0].clone()
+    let new = r.copies([(path.clone(), now.clone())])[0].clone()
+    let told: Map<str, str> = Map.new()
+    let parts = if words == "" { [] } else { words.split("\u{1f}") }
+    let i: u64 = 0
+    while i + 1u64 < parts.len() { told.insert(parts[i].clone(), parts[i + 1u64].clone()); i += 2 }
+    let x = lex(old)
+    let y = lex(new)
+    if x.len() != y.len() { return false }
+    let differing: u64 = 0
+    for k in 0..x.len() {
+        if x[k].gap != y[k].gap || x[k].kind != y[k].kind { return false }
+        let a = old[x[k].at..x[k].end].clone()
+        let b = new[y[k].at..y[k].end].clone()
+        if a == b { continue }
+        // `view.said(ID, literal)` or `view.num(ID, literal)`.
+        if k < 4u64 { return false }
+        let id = new[y[k - 2u64].at..y[k - 2u64].end].clone()
+        let how = new[y[k - 4u64].at..y[k - 4u64].end].clone()
+        if how != "said" && how != "num" { return false }
+        let .Some(value_told) = told.lookup(id) else { return false }
+        // What a literal without escapes or separators says needs no reading.
+        let plain = if y[k].kind == .Text { b[1..b.len() - 1u64].clone() } else { b.replace("_", "") }
+        if !b.contains("\\") && !b.starts_with("0x") && value_told != plain { return false }
+        differing += 1
+    }
+    differing == told.len()
+}
+
+test "no random edit of the framework's code is told anything its compile would not give" {
+    provide { std.sys.SystemFs } {
+        let framework: Vec<str> = []
+        for top in ["pkg/ui", "pkg/vein"] { for f in blood_files(top.clone()) { framework.push(std.sys.Fs.read_text(f)?) } }
+        let r = reader(framework)
+        let files: Vec<str> = []
+        for top in ["pkg", "gallery", "templates"] { for f in blood_files(top.clone()) { files.push(f.clone()) } }
+        let rng = std.rand.seeded(1)
+        let told: u64 = 0
+        let changed: u64 = 0
+        for path in files {
+            let code = std.sys.Fs.read_text(path)?
+            if code.len() == 0 { continue }
+            for _ in 0..4u64 {
+                let now = edited(mut rng, code)
+                if r.change([(path.clone(), code.clone())], [(path.clone(), now.clone())]) is .Send(words) {
+                    let right = agrees(r, path.clone(), code.clone(), now.clone(), words.clone())
+                    if !right { dbg(path.clone()) }
+                    assert right
+                    told += 1
+                    if words != "" { changed += 1 }
+                }
+            }
+        }
+        dbg("${files.len()} files, $told saves told, $changed with a new value")
+        assert files.len() > 100u64 && changed > 30u64
+    }
+}
+
+test "a call of dbg is one outside strings and comments" {
+    assert calls_dbg("fn a() { dbg(1) }") && calls_dbg("fn a() { let x = std.dbg (1) }") && calls_dbg("dbg(1)")
+    assert !calls_dbg("// dbg(1)\nfn a() { let s = \"dbg(2)\" }") && !calls_dbg("fn a(y: Y) { y.dbg(3) }") && !calls_dbg("fn dbg(x: u64) {}")
+}

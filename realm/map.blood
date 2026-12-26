@@ -1,0 +1,460 @@
+/// The world as pictures: what stands on the ground, the light and the mist. ground.blood draws the ground itself and
+/// people.blood walks on it.
+namespace realm
+
+pub fn sheet() -> ui.Sheet { ui.Sheet { source: "asset:sheet.webp", wide: SHEET_WIDE, high: SHEET_HIGH, px: SHEET_PX } }
+
+/// The part of the land the map shows, in the points of the whole land laid flat: a tile is a diamond 48 wide and 24
+/// high.
+@derive(Copy)
+pub struct Frame { pub left: f32, pub top: f32, pub wide: f32, pub high: f32, pub size: u64 }
+
+fn flat_x(tx: f32, ty: f32) -> f32 { (tx - ty) * 24.0 }
+fn flat_y(tx: f32, ty: f32) -> f32 { (tx + ty) * 12.0 }
+
+/// Where the middle of tile `tx`, `ty` is in the world.
+pub fn Frame.place(f: Frame, tx: f32, ty: f32) -> (f32, f32) { (flat_x(tx, ty) - f.left, flat_y(tx, ty) - f.top) }
+
+/// The tile under the point `x`, `y` of the world, if there is one.
+pub fn Frame.tile(f: Frame, x: f32, y: f32) -> Option<(u64, u64)> {
+    let a = (x + f.left) / 24.0
+    let b = (y + f.top) / 12.0
+    let tx = std.f32.floor((a + b) / 2.0 + 0.5)
+    let ty = std.f32.floor((b - a) / 2.0 + 0.5)
+    if tx < 0.0 || ty < 0.0 || tx >= f.size.to_f32() || ty >= f.size.to_f32() { return .None }
+    .Some((tx.to_u64(), ty.to_u64()))
+}
+
+/// How clearly each tile is seen, 0 to 4; all of it when the fog is lifted.
+pub fn sights(l: rules.Land, all: bool) -> Vec<u8> {
+    let seen: Vec<u8> = Vec.with_capacity<u8>(l.size * l.size)
+    for ty in 0..l.size {
+        for tx in 0..l.size { seen.push((if all { 4u64 } else { l.seen(tx, ty) }).to_u8()) }
+    }
+    seen
+}
+
+/// Lifts the mist from the ground round a shrine.
+priv fn lit(mut seen: Vec<u8>, size: u64, at: (u64, u64)) {
+    for ty in at.1.saturating_sub(rules.WATCH)..std.num.min<u64>(at.1 + rules.WATCH + 1u64, size) {
+        for tx in at.0.saturating_sub(rules.WATCH)..std.num.min<u64>(at.0 + rules.WATCH + 1u64, size) {
+            let d = rules.far_sq(tx, ty, at.0, at.1)
+            let clear: u8 = if d <= 25u64 { 4u8 } else if d <= rules.WATCH * rules.WATCH { 2u8 } else { 0u8 }
+            if clear > seen[ty * size + tx] { seen[ty * size + tx] = clear }
+        }
+    }
+}
+
+/// What has been seen, with room round it for the mist. The camera cannot leave it.
+pub fn frame(seen: Vec<u8>, size: u64) -> Frame {
+    let (left, top, right, bottom) = (std.f32.MAX, std.f32.MAX, 0.0f32 - std.f32.MAX, 0.0f32 - std.f32.MAX)
+    for ty in 0..size {
+        for tx in 0..size {
+            if seen[ty * size + tx] == 0u8 { continue }
+            let (x, y) = (flat_x(tx.to_f32(), ty.to_f32()), flat_y(tx.to_f32(), ty.to_f32()))
+            left = std.num.min<f32>(left, x)
+            top = std.num.min<f32>(top, y)
+            right = std.num.max<f32>(right, x)
+            bottom = std.num.max<f32>(bottom, y)
+        }
+    }
+    Frame { left: left - 120.0, top: top - 170.0, wide: right - left + 240.0, high: bottom - top + 270.0, size }
+}
+
+/// What a sprite of the map is, for a finger on it.
+@derive(Copy)
+pub enum Stand {
+    /// Light, mist and ground: nothing to tap.
+    Air
+    /// A tree, a rock or whatever else the land holds, by its tile.
+    Wild(u64)
+    /// A town, and which of its buildings.
+    Building(u64, u64)
+    /// Someone on guard, and a piece of wall, by their town.
+    Soldier(u64), Wall(u64)
+    /// A shrine, by its number.
+    Shrine(u64)
+}
+
+pub struct Map {
+    pub world: ui.World
+    pub frame: Frame
+    /// How clearly each tile is seen on it, 0 to 4.
+    pub seen: Vec<u8>
+    /// The land under them.
+    pub under: Ground
+    /// The sprites before this one lie on the ground.
+    pub ground: u64
+    /// What each sprite after the ground is, in their order.
+    pub stands: Vec<Stand>
+    /// Who each walker is: a person is three walks, body, coat and hair.
+    pub walkers: Vec<Walker>
+}
+
+/// A town's colour. The ten are far apart to eyes that do not tell red from green as well.
+pub fn colour(owner: u64) -> ui.Color {
+    match owner {
+        0u64 => ui.Color.srgb(90u8, 140u8, 196u8, 1.0)
+        1u64 => ui.Color.srgb(214u8, 118u8, 44u8, 1.0)
+        2u64 => ui.Color.srgb(140u8, 66u8, 130u8, 1.0)
+        3u64 => ui.Color.srgb(236u8, 204u8, 64u8, 1.0)
+        4u64 => ui.Color.srgb(236u8, 230u8, 212u8, 1.0)
+        5u64 => ui.Color.srgb(50u8, 52u8, 64u8, 1.0)
+        6u64 => ui.Color.srgb(184u8, 52u8, 48u8, 1.0)
+        7u64 => ui.Color.srgb(58u8, 150u8, 120u8, 1.0)
+        8u64 => ui.Color.srgb(226u8, 150u8, 170u8, 1.0)
+        _ => ui.Color.srgb(130u8, 96u8, 62u8, 1.0)
+    }
+}
+
+/// What is barely seen stands faintly.
+fn dim(seen: u64) -> ui.Color {
+    let k: f32 = if seen == 1u64 { 0.65 } else { 1.0 }
+    ui.Color { r: 1.0, g: 1.0, b: 1.0, a: k }
+}
+
+/// The neighbours of a tile, sides and corners.
+priv const AROUND: [(i64, i64); 8] = [(1i64, 0i64), (0i64, 1i64), (-1i64, 0i64), (0i64, -1i64), (1i64, 1i64), (-1i64, 1i64), (-1i64, -1i64), (1i64, -1i64)]
+
+// How what lies flat is ordered: a shadow is ordered `SHADOW_DROP` down the world and lifted back up by as much, and a
+// field by `FIELD_DROP`: less far, so that the shadows of what stands beside it lie over it.
+pub const SHADOW_DROP: f32 = 96.0
+const FIELD_DROP: f32 = 36.0
+
+/// The shadow of what stands at `x`, `y`. It lies on the ground, under all that stands, and is faint by night.
+fn cast_shadow(mut shadows: Vec<ui.Sprite>, cut: ui.Cut, x: f32, y: f32, night: f32) {
+    let tint = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 - 0.6 * night }
+    shadows.push(ui.Sprite { cut, x, y: y + SHADOW_DROP, lift: SHADOW_DROP, flat: true, tint })
+}
+
+/// One thing that stands, and what lies with it.
+struct Standing { y: f32, order: u64, what: Stand, sprite: ui.Sprite }
+
+fn put(mut all: Vec<Standing>, what: Stand, sprite: ui.Sprite) {
+    let order = all.len()
+    all.push(Standing { y: sprite.y, order, what, sprite })
+}
+
+priv fn wild(mut all: Vec<Standing>, mut shadows: Vec<ui.Sprite>, l: rules.Land, w: rules.World, seen: Vec<u8>, f: Frame, night: f32, clear: Option<(u64, u64)>) {
+    // Nothing grows where a wall stands.
+    let cleared: Vec<(u64, u64)> = []
+    for t in w.towns { if t.wall > 0u64 { for at in t.line() { cleared.push(at) } } }
+    // Trees are darker than the ground they stand on by night, so that the wood reads as a wood.
+    let shade = 1.0 - 0.3 * night
+    for it in l.items {
+        let tile = it.ty * l.size + it.tx
+        // What has become of it is drawn from the world, below.
+        if w.patch_at(tile) is .Some(_) { continue }
+        thing(mut all, mut shadows, l, tile, it.what, .Stands, seen, f, shade, night, cleared, clear)
+    }
+    for p in w.patches {
+        if p.stage != .Bare { thing(mut all, mut shadows, l, p.tile, p.what, p.stage, seen, f, shade, night, cleared, clear) }
+    }
+}
+
+/// One thing on a tile. Stumps, saplings, pits, deer and fish are stand-ins until they have pictures of their own.
+priv fn thing(mut all: Vec<Standing>, mut shadows: Vec<ui.Sprite>, l: rules.Land, tile: u64, what: rules.Wild, stage: rules.Stage, seen: Vec<u8>, f: Frame, shade: f32, night: f32, cleared: Vec<(u64, u64)>, clear: Option<(u64, u64)>) {
+    let (tx, ty) = (tile % l.size, tile / l.size)
+    let k = seen[tile].to_u64()
+    if k == 0u64 || rules.among(cleared, (tx, ty)) { return }
+    let tree = what == .Tree && stage == .Stands
+    if tree && clear is .Some((cx, cy)) && rules.far_sq(tx, ty, cx, cy) <= 49u64 { return }
+    let (x, y) = f.place(tx.to_f32(), ty.to_f32())
+    let n = rules.mix(tx, ty, l.seed + 1u64)
+    let tint = dim(k)
+    // Trees stand a little off their tile's middle, so that a wood is not a grid.
+    let (jx, jy) = if what == .Tree { ((n % 17u64).to_f32() - 8.0, ((n >> 8u64) % 9u64).to_f32() - 4.0) }
+        else { ((n % 29u64).to_f32() - 14.0, ((n >> 8u64) % 15u64).to_f32() - 7.0) }
+    let cut = match what { .Tree => tree_cut(n), .Gold => gold_cut(n), .Berries => bush_cut(n), _ => stone_cut(n) }
+    let cut = if stage == .Stands { cut } else { stone_cut(n) }
+    let hue = match stage {
+        .Young => ui.Color { r: 0.45, g: 0.75, b: 0.35, a: tint.a }
+        .Spent => if what == .Tree { ui.Color { r: 0.6, g: 0.45, b: 0.3, a: tint.a } } else { ui.Color { r: 0.5, g: 0.5, b: 0.5, a: tint.a } }
+        .Pit => ui.Color { r: 0.4, g: 0.36, b: 0.32, a: tint.a }
+        _ => match what {
+            .Tree => ui.Color { r: shade, g: shade, b: shade, a: tint.a }
+            .Berries => ui.Color { r: 1.0, g: 0.72, b: 0.8, a: tint.a }
+            .Game => ui.Color { r: 0.8, g: 0.6, b: 0.4, a: tint.a }
+            // Shapes under the water.
+            .Fish => ui.Color { r: 0.25, g: 0.45, b: 0.55, a: 0.35 * tint.a }
+            _ => tint
+        }
+    }
+    if tree { cast_shadow(mut shadows, tree_shadow_cut(n), x + jx, y + jy, night) }
+    put(mut all, .Wild(tile), ui.Sprite { cut, x: x + jx, y: y + jy, tint: hue })
+}
+
+/// The pictures of a building: itself, its part in the town's colour, its lit windows and its shadow.
+struct Pieces { cut: ui.Cut, own: Option<ui.Cut>, lit: Option<ui.Cut>, shadow: Option<ui.Cut> }
+
+/// How a building looks in a town whose hall has `level`: three ages, and houses four ways, `n` choosing.
+priv fn pieces(b: rules.Building, level: u64, n: u64) -> Pieces {
+    if b.ready > 0u64 {
+        // A building site, half up.
+        let (cells, _) = b.kind.cells()
+        let at = (cells - 1u64) * 3u64 + 1u64
+        return Pieces { cut: site_look_cut(at), own: .None, lit: .None, shadow: .None }
+    }
+    let age = std.num.min<u64>(std.num.max<u64>(level, 1u64), 3u64) - 1u64
+    let house = age * 4u64 + n % 4u64
+    match b.kind {
+        .Hall => Pieces { cut: hall_aged_look(age), own: .Some(hall_aged_own(age)), lit: .Some(hall_aged_lit(age)), shadow: .Some(hall_aged_shadow(age)) }
+        .House => Pieces { cut: house_aged_look(house), own: .Some(house_aged_own(house)), lit: .Some(house_aged_lit(house)), shadow: .Some(house_aged_shadow(house)) }
+        .Farm => Pieces { cut: farm_cut(), own: .None, lit: .None, shadow: .None }
+        .LumberCamp => Pieces { cut: camp_aged_look(age), own: .Some(camp_aged_own(age)), lit: .None, shadow: .Some(camp_aged_shadow(age)) }
+        .Quarry => Pieces { cut: quarry_aged_look(age), own: .Some(quarry_aged_own(age)), lit: .None, shadow: .Some(quarry_aged_shadow(age)) }
+        .Storehouse => Pieces { cut: store_aged_look(age), own: .Some(store_aged_own(age)), lit: .None, shadow: .Some(store_aged_shadow(age)) }
+        .Barracks => Pieces { cut: barracks_aged_look(age), own: .Some(barracks_aged_own(age)), lit: .Some(barracks_aged_lit(age)), shadow: .Some(barracks_aged_shadow(age)) }
+        .Stable => Pieces { cut: stable_aged_look(age), own: .Some(stable_aged_own(age)), lit: .None, shadow: .Some(stable_aged_shadow(age)) }
+    }
+}
+
+priv fn buildings(mut all: Vec<Standing>, mut shadows: Vec<ui.Sprite>, mut fields: Vec<ui.Sprite>, w: rules.World, seen: Vec<u8>, f: Frame, lamps: f32) {
+    for t in 0..w.towns.len() {
+        for k in 0..w.towns[t].buildings.len() {
+            let b = w.towns[t].buildings[k]
+            let lot = b.lot()
+            let (mx, my) = lot.middle()
+            let sight = seen[my * f.size + mx].to_u64()
+            if sight == 0u64 { continue }
+            // A building's foot is the middle of what it stands on.
+            let (x, y) = f.place((lot.x0 + lot.x1).to_f32() / 2.0, (lot.y0 + lot.y1).to_f32() / 2.0)
+            let tint = dim(sight)
+            let Pieces { cut, own, lit, shadow } = pieces(b, w.towns[t].level, rules.mix(b.tx, b.ty, 5u64))
+            // A field lies on the ground: people walk over it.
+            if b.kind == .Farm && b.ready == 0u64 { fields.push(ui.Sprite { cut, x, y: y + FIELD_DROP, lift: FIELD_DROP, flat: true, tint }); continue }
+            if shadow is .Some(cast) { cast_shadow(mut shadows, cast, x, y, lamps) }
+            if lamps > 0.0 && lit is .Some(_) {
+                // The light their windows throw on the ground, before the walls that stand in it.
+                put(mut all, .Air, ui.Sprite { cut: pool_cut(), x, y: y - 0.5, tint: ui.Color { r: 1.0, g: 1.0, b: 1.0, a: lamps }, glows: true })
+            }
+            put(mut all, .Building(t, k), ui.Sprite { cut, x, y, tint })
+            if own is .Some(coat) {
+                let c = colour(t)
+                put(mut all, .Building(t, k), ui.Sprite { cut: coat, x, y, tint: ui.Color { a: tint.a, ..c } })
+            }
+            if lamps > 0.0 && lit is .Some(window) {
+                put(mut all, .Building(t, k), ui.Sprite { cut: window, x, y, tint: ui.Color { r: 1.0, g: 1.0, b: 1.0, a: lamps }, glows: true })
+            }
+        }
+    }
+}
+
+/// A shrine, the banner of its holder and its fire by night, and those who hold it round about.
+priv fn shrine(mut all: Vec<Standing>, mut shadows: Vec<ui.Sprite>, cuts: Vec<ui.Cut>, l: rules.Land, s: rules.Shrine, k: u64, guard: rules.Troops, walls: Vec<(u64, u64)>, seen: Vec<u8>, f: Frame, lamps: f32) {
+    let sight = seen[s.ty * l.size + s.tx].to_u64()
+    if sight == 0u64 { return }
+    let (x, y) = f.place(s.tx.to_f32(), s.ty.to_f32())
+    let tint = dim(sight)
+    if lamps > 0.0 { put(mut all, .Air, ui.Sprite { cut: pool_cut(), x, y: y - 0.5, tint: ui.Color { r: 1.0, g: 1.0, b: 1.0, a: lamps }, glows: true }) }
+    cast_shadow(mut shadows, shrine_shadow_cut(), x, y, lamps)
+    put(mut all, .Shrine(k), ui.Sprite { cut: shrine_cut(), x, y, tint })
+    if s.holder is .Some(t) { put(mut all, .Shrine(k), ui.Sprite { cut: shrine_own_cut(), x, y, tint: ui.Color { a: tint.a, ..colour(t) } }) }
+    if lamps > 0.0 { put(mut all, .Shrine(k), ui.Sprite { cut: shrine_lit_cut(), x, y, tint: ui.Color { r: 1.0, g: 1.0, b: 1.0, a: lamps }, glows: true }) }
+    if s.holder is .Some(t) { muster(mut all, cuts, l, .Shrine(k), t, guard, (s.tx, s.ty), 1u64, walls, seen, f) }
+}
+
+/// The mountains: a painted piece on each square of bare rock, under snow in winter.
+priv fn mountains(mut all: Vec<Standing>, mut shadows: Vec<ui.Sprite>, l: rules.Land, seen: Vec<u8>, f: Frame, night: f32, winter: bool) {
+    for p in l.peaks {
+        let sight = seen[(p.ty + p.size / 2u64) * l.size + p.tx + p.size / 2u64].to_u64()
+        if sight == 0u64 { continue }
+        let half = (p.size - 1u64).to_f32() / 2.0
+        let (x, y) = f.place(p.tx.to_f32() + half, p.ty.to_f32() + half)
+        let n = rules.mix(p.tx, p.ty, l.seed + 3u64)
+        let (cut, shadow) = if p.size == 1u64 {
+            (if winter { foothill_snow_cut(n) } else { foothill_cut(n) }, foothill_shadow_cut(n))
+        } else {
+            let k = (p.size - 2u64) * 2u64 + n % 2u64
+            (if winter { peak_snow_cut(k) } else { peak_cut(k) }, peak_shadow_cut(k))
+        }
+        cast_shadow(mut shadows, shadow, x, y, night)
+        put(mut all, .Air, ui.Sprite { cut, x, y, tint: dim(sight) })
+    }
+}
+
+/// What grows here and there of itself, and nobody gathers: tufts in the meadows, a bush now and then, reeds by the
+/// water. None on what is built on.
+priv fn growth(mut all: Vec<Standing>, mut flats: Vec<ui.Sprite>, l: rules.Land, w: rules.World, seen: Vec<u8>, f: Frame, night: f32) {
+    let lots: Vec<rules.Lot> = []
+    for t in w.towns { for b in t.buildings { lots.push(b.lot()) } }
+    let shade = 1.0 - 0.3 * night
+    for ty in 0..l.size {
+        for tx in 0..l.size {
+            let n = rules.mix(tx, ty, l.seed + 23u64)
+            if n % 7u64 != 0u64 { continue }
+            let sight = seen[ty * l.size + tx].to_u64()
+            if sight == 0u64 { continue }
+            let ground = l.at(tx, ty)
+            if ground != .Grass && ground != .Dry && ground != .Sand { continue }
+            let built = for lot in lots { if tx >= lot.x0 && tx <= lot.x1 && ty >= lot.y0 && ty <= lot.y1 { break true } } else { false }
+            if built { continue }
+            let (x, y) = f.place(tx.to_f32() + ((n >> 8u64) % 90u64).to_f32() / 100.0 - 0.45, ty.to_f32() + ((n >> 16u64) % 90u64).to_f32() / 100.0 - 0.45)
+            let tint = dim(sight)
+            if ground == .Sand {
+                let wet = for (dx, dy) in AROUND {
+                    let (a, b) = (tx.to_i64() + dx, ty.to_i64() + dy)
+                    if a >= 0i64 && b >= 0i64 && a < l.size.to_i64() && b < l.size.to_i64() && l.at(a.to_u64(), b.to_u64()) == .Water { break true }
+                } else { false }
+                if wet { put(mut all, .Air, ui.Sprite { cut: reeds_cut(), x, y, tint: ui.Color { r: shade, g: shade, b: shade, a: tint.a } }) }
+            } else if (n >> 24u64) % 11u64 == 0u64 {
+                put(mut all, .Air, ui.Sprite { cut: bush_cut(n >> 32u64), x, y, tint: ui.Color { r: shade, g: shade, b: shade, a: tint.a } })
+            } else {
+                // Darker than the straw it is painted with: a tuft, not a scratch.
+                flats.push(ui.Sprite { cut: tufts_cut(n >> 32u64), x, y, flat: true, tint: ui.Color { r: 0.74, g: 0.86, b: 0.58, a: 0.85 * tint.a } })
+            }
+        }
+    }
+}
+
+/// Where feet have worn the ground bare: round what is built, and from each door to the hall.
+priv fn paths(w: rules.World, seen: Vec<u8>, size: u64) -> Vec<Worn> {
+    let out: Vec<Worn> = []
+    for t in w.towns {
+        let hall: Option<(f32, f32)> = for b in t.buildings {
+            if b.kind == .Hall { let lot = b.lot(); break .Some(((lot.x0 + lot.x1).to_f32() / 2.0, (lot.y0 + lot.y1).to_f32() / 2.0)) }
+        } else { .None }
+        for b in t.buildings {
+            let lot = b.lot()
+            let (mx, my) = lot.middle()
+            if seen[my * size + mx] == 0u8 { continue }
+            let (x, y) = ((lot.x0 + lot.x1).to_f32() / 2.0, (lot.y0 + lot.y1).to_f32() / 2.0)
+            let half = (lot.x1 - lot.x0 + 1u64).to_f32() / 2.0
+            if b.kind != .Farm { out.push(Worn { ax: x, ay: y, bx: x, by: y, near: half * 0.8, far: half + 1.1 }) }
+            // Out of the door, and then straight for the hall's.
+            if b.kind != .Hall && hall is .Some((hx, hy)) {
+                out.push(Worn { ax: x, ay: y + half * 0.8, bx: x, by: y + half + 0.6, near: 0.14, far: 0.65 })
+                out.push(Worn { ax: x, ay: y + half + 0.6, bx: hx, by: hy + 2.0, near: 0.12, far: 0.6 })
+            }
+        }
+    }
+    out
+}
+
+/// Where the puffs of a bank lie, from its middle.
+priv const BANK: [(f32, f32); 3] = [(0.0, 0.0), (52.0, -14.0), (26.0, 16.0)]
+
+/// Mist lying where what is known ends, and here and there beyond, so that a finger that wanders finds drifting cloud
+/// and not a blank.
+priv fn mist(mut all: Vec<Standing>, l: rules.Land, seen: Vec<u8>, f: Frame) {
+    for ty in 0..l.size {
+        for tx in 0..l.size {
+            let n = rules.mix(tx, ty, l.seed + 11u64)
+            let here = seen[ty * l.size + tx]
+            if here > 1u8 || n % 2u64 != 0u64 { continue }
+            let near = here == 1u8
+            for (dx, dy) in AROUND {
+                let (x, y) = (tx.to_i64() + dx * 2i64, ty.to_i64() + dy * 2i64)
+                if x >= 0i64 && y >= 0i64 && x < l.size.to_i64() && y < l.size.to_i64() && seen[y.to_u64() * l.size + x.to_u64()] != 0u8 { near = true }
+            }
+            if !near && (n >> 8u64) % 40u64 != 0u64 { continue }
+            let (x, y) = f.place(tx.to_f32(), ty.to_f32())
+            if x < 0.0 || y < 0.0 || x > f.wide || y > f.high { continue }
+            // Far out, a few together make a bank of cloud; one alone is a smudge.
+            let (puffs, a) = if near { (1u64, 0.6f32) } else { (3u64, 0.35f32) }
+            for i in 0..puffs {
+                let (dx, dy) = BANK[i]
+                // Turned about for every other bank, so that they are not one stamp.
+                let dx = if (n >> 16u64) % 2u64 == 0u64 { dx } else { 0.0 - dx }
+                put(mut all, .Air, ui.Sprite { cut: mist_cut((n >> 4u64) + i), x: x + dx, y: y + dy, tint: ui.Color { r: 1.0, g: 1.0, b: 1.0, a } })
+            }
+        }
+    }
+}
+
+/// How the map is to be shown: how lit the windows are, 0 to 1; with the fog lifted; how fast time goes; and the fight
+/// being watched.
+@derive(Copy)
+pub struct Show { pub lamps: f32 = 0.0, pub all: bool = false, pub speed: u64 = 1, pub watch: Option<Watch> = .None }
+
+/// The map as it is drawn, on the surface of its land.
+pub fn draw_map(l: rules.Land, move under: Ground, w: rules.World, show: Show) -> Map {
+    let (lamps, all) = (show.lamps, show.all)
+    let seen = sights(l, all)
+    // The report of a watched fight, and where its attackers came to and from. No mist lies over a fight that is shown,
+    // however far the eye steps back, and no tree stands between the eye and those marching in.
+    let fought: Option<u64> = if show.watch is .Some(watch) { report_at(w, watch.report) } else { .None }
+    let clearing: Option<(u64, u64)> = if fought is .Some(k) {
+        let (gate, out) = gate_of(w, w.reports[k])
+        for ty in 0..l.size {
+            for tx in 0..l.size { if rules.far_sq(tx, ty, gate.0, gate.1) <= 484u64 { seen[ty * l.size + tx] = 4u8 } }
+        }
+        .Some(((gate.0.to_i64() + out.0 * 2i64).to_u64(), (gate.1.to_i64() + out.1 * 2i64).to_u64()))
+    } else { .None }
+    // A shrine that is held is seen. The frame has room for every shrine from the start, so that taking one does not
+    // move the map under the eye.
+    let room = seen.clone()
+    for s in w.shrines {
+        lit(mut room, l.size, (s.tx, s.ty))
+        if s.holder is .Some(h) && h == 0u64 { lit(mut seen, l.size, (s.tx, s.ty)) }
+    }
+    let f = frame(room, l.size)
+    let standing: Vec<Standing> = []
+    let shadows: Vec<ui.Sprite> = []
+    let fields: Vec<ui.Sprite> = []
+    let cuts: Vec<ui.Cut> = []
+    people_cuts(mut cuts)
+    let walls = w.walls()
+    // The year runs with the season, from the first day of spring.
+    let year = (w.now % rules.SEASON) * 1000u64 / rules.SEASON
+    let flats: Vec<ui.Sprite> = []
+    mountains(mut standing, mut shadows, l, seen, f, lamps, year >= 750u64)
+    growth(mut standing, mut flats, l, w, seen, f, lamps)
+    wild(mut standing, mut shadows, l, w, seen, f, lamps, clearing)
+    buildings(mut standing, mut shadows, mut fields, w, seen, f, lamps)
+    for i in 0..w.towns.len() {
+        let t = w.towns[i]
+        if fought is .Some(k) && w.reports[k].defender == i && w.reports[k].shrine is .None {
+            // As it stood when they came, and the gate down once it was broken.
+            let r = w.reports[k]
+            let played = std.num.min<u64>(if show.watch is .Some(watch) { watch.round } else { 0u64 }, r.rounds.len())
+            let down = r.wall_level > 0u64 && (if played == 0u64 { r.wall } else { r.rounds[played - 1u64].wall }) == 0u64
+            wall(mut standing, mut shadows, l, t, i, r.wall_level, if down { .Some(gate_of(w, r).0) } else { .None }, seen, f, lamps)
+        } else {
+            wall(mut standing, mut shadows, l, t, i, t.wall, .None, seen, f, lamps)
+            muster(mut standing, cuts, l, .Soldier(i), i, t.garrison(), (t.tx, t.ty), 2u64, walls, seen, f)
+        }
+    }
+    for k in 0..w.shrines.len() {
+        // A fight at it draws its own.
+        let fighting = if fought is .Some(r) { if w.reports[r].shrine is .Some(at) { at == k } else { false } } else { false }
+        shrine(mut standing, mut shadows, cuts, l, w.shrines[k], k, if fighting { rules.Troops {} } else { w.shrines[k].guard }, walls, seen, f, lamps)
+    }
+    mist(mut standing, l, seen, f)
+    let world = ui.World { wide: f.wide, high: f.high, cuts }
+    let walkers: Vec<Walker> = []
+    let after: Vec<u8> = Vec.with_capacity<u8>(seen.len())
+    let shown: Vec<u8> = Vec.with_capacity<u8>(seen.len())
+    for s in seen { after.push(s); shown.push(s) }
+    add_people(mut world, mut walkers, l, w, move after, f)
+    if show.watch is .Some(watch) { battle(mut world, mut standing, mut walkers, w, watch, f) }
+    else { road(mut world, mut walkers, l, w, seen, f, show.speed) }
+    standing.sort_by({ a, b => if a.y < b.y || a.y == b.y && a.order < b.order { std.Ordering.Less } else { std.Ordering.Greater } })
+    under.follow(f, shown, paths(w, shown, l.size), year)
+    let ground = under.surface
+    let sprites = lying(ground, f, move shadows, move fields, move flats)
+    let flat = sprites.len()
+    let stands: Vec<Stand> = Vec.with_capacity<Stand>(standing.len())
+    for s in standing {
+        stands.push(s.what)
+        sprites.push(ground.stood(f, s.sprite, 0.0))
+    }
+    world.sprites = sprites
+    for i in 0..world.walks.len() {
+        let walk = world.walks[i]
+        world.walks[i].sprite = ground.stood(f, walk.sprite, 0.0)
+        world.walks[i].to_lift = ground.lift_at(f, walk.to_x, walk.to_y)
+    }
+    for i in 0..world.bends.len() { world.bends[i].lift = ground.lift_at(f, world.bends[i].x, world.bends[i].y) }
+    Map { world, frame: f, seen: shown, under, ground: flat, stands, walkers }
+}
+
+/// What lies on the ground, fields, tufts and shadows, back to front: the engine takes such sprites as they come.
+priv fn lying(ground: Surface, f: Frame, move shadows: Vec<ui.Sprite>, move fields: Vec<ui.Sprite>, move flats: Vec<ui.Sprite>) -> Vec<ui.Sprite> {
+    let out: Vec<ui.Sprite> = Vec.with_capacity<ui.Sprite>(shadows.len() + fields.len() + flats.len())
+    for p in flats { out.push(ground.stood(f, p, 0.0)) }
+    for p in shadows { out.push(ground.stood(f, p, SHADOW_DROP)) }
+    for p in fields { out.push(ground.stood(f, p, FIELD_DROP)) }
+    out.sort_by({ a, b => if a.y < b.y { std.Ordering.Less } else if a.y > b.y { std.Ordering.Greater } else { std.Ordering.Equal } })
+    out
+}
