@@ -1,0 +1,77 @@
+/// `vein check`: finds mistakes without building anything.
+namespace tool
+
+/// What `vein check` asks Blood about one app, each with the name of the store for it: the app, then its widgets and its
+/// share screen, which are programs of their own.
+pub fn Project.checks(p: Project, a: App) -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = [(a.entry(), "check-${a.name}")]
+    for part in ["widget", "share"] {
+        if p.pack("${a.name}.$part") is .Some(_) { all.push(("${a.name}.$part.bridge", "check-${a.name}.$part")) }
+    }
+    all
+}
+
+/// Checks the app `name`, or every app when `name` is empty, and says what is wrong. False when something is.
+pub fn Project.check(p: Project, name: str) -> bool needs { Mac } fails { Stop } {
+    let fine = true
+    for a in p.apps { if name == "" || a.name == name { p.make_room(a)? } }
+    // Checking an app passes over what it does not call. This does not.
+    if name == "" {
+        let r = p.ask_kept(["check"], "check")
+        if !r.ok { fine = false; p.say_wrong("Everything, called or not", r.words()) }
+    }
+    for a in p.apps {
+        if name != "" && a.name != name { continue }
+        let asks = p.checks(a)
+        let answered = p.answers(asks)
+        for i in 0..answered.len() {
+            let r = answered[i]
+            if !r.ok { fine = false; p.say_wrong(a.title(), r.words()) } else if i == 0u64 { say("${green("✓")} ${a.title()}") }
+        }
+        // The stores of an app go together: a new answer about the app, a new one about each.
+        if !exists(p.path(".vein/db/${asks[0].1}")) { for (_, store) in asks { remove(p.path(".vein/db/$store")) } }
+    }
+    if name != "" { let _ = p.app(name)? }
+    if !p.check_words(name)? { fine = false }
+    // What the plugins declare against their Swift, Kotlin and JavaScript, and against what tests name.
+    let wrong: Vec<str> = []
+    for a in p.apps {
+        if !fine || name != "" && a.name != name { continue }
+        p.check_settings(a)?
+        let t = p.declared(a)?
+        p.write_typed(a, t)?
+        for w in p.unanswered(a, t, ["swift", "kotlin", "js"])? { if !has(wrong, w) { wrong.push(w.clone()) } }
+        let folders: Vec<str> = [a.folder.clone()]
+        if p.share_screen(a) is .Some(s) { folders.push(s.folder.clone()) }
+        for d in t.plugins { folders.push(d.folder.clone()) }
+        for w in p.wrong_fakes(a, t, folders)? { if !has(wrong, w) { wrong.push(w.clone()) } }
+    }
+    for w in wrong { say("${red("✗")} $w") }
+    // Shortcuts that cannot work. The app runs all the same, so this does not fail the check.
+    let keys: Vec<str> = []
+    for a in p.apps {
+        if name != "" && a.name != name { continue }
+        for w in p.key_warnings(a)? { if !has(keys, w) { keys.push(w.clone()) } }
+    }
+    for w in keys { say(yellow(w)) }
+    fine && wrong.len() == 0
+}
+
+/// Blood's answers about `asks` (what, and the store for it), in their order, all worked out at once: each is a process
+/// of its own. The first is the app's, and the only one whose time says whether its store has become slow.
+pub fn Project.answers(p: Project, asks: [(str, str)]) -> Vec<Ran> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
+    let (what, store) = asks[asks.len() - 1]
+    if asks.len() == 1u64 { return [p.ask_kept(["check", what.clone()], store)] }
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: true }
+    try {
+        let job = std.sys.spawn_io(command([p.blood(), "check", what.clone(), "--db", ".vein/db/$store"], p.root, p.env(false)), how)?
+        let all = p.answers(asks[0..asks.len() - 1])
+        all.push(ran(std.sys.IoChild.close(move job)?))
+        all
+    } catch { std.sys.IoError { kind, .. } => [Ran { ok: false, out: "", err: kind.message() }] }
+}
+
+fn Project.say_wrong(p: Project, who: str, words: str) needs { std.sys.Stdio } {
+    say("${red("✗")} $who\n${p.short(words)}")
+    say_moved(words)
+}

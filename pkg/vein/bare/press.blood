@@ -1,0 +1,62 @@
+/// A press with nothing of Vein's look on it: what `vein.pressable` is made of.
+namespace vein.bare
+
+/// What a press does besides being pressed. `give` is how much of its size it loses under a finger, `dim` how faint it
+/// is while disabled. `on` makes it one that is chosen or not, as a filter is, and a screen reader says so. With `lit`
+/// its ground fills with that color under a finger and fades once it is up.
+pub struct PressSpec { pub give: f32 = 0.0, pub dim: f32 = 1.0, pub on: Option<bool> = .None, pub lit: Option<ui.Color> = .None }
+
+/// Anything that can be pressed, drawn by you: touch, mouse, keyboard, the focus ring and what a screen reader says
+/// come with it. `words` is what a screen reader says; what you write inside that is in them is not said twice, and
+/// buttons inside work by themselves. `b` is the box around what you draw, as high as its content unless it says
+/// otherwise; `b.style` is the ground that is pressed, which the focus ring follows and the mouse tints.
+///
+/// ```blood
+/// let ground = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x222222u32, 1.0)), radius: 4.0 })
+/// vein.bare.press(mut v, e, "go", "Start the run", ui.Box { pad: ui.Insets.all(12.0), style: ground }, .Start) { mut v, move s =>
+///     vein.span(mut v, e, "label", if s.pressed { "GO!" } else { "Start the run" }, .Headline, .White)
+/// }
+/// ```
+@inline
+pub fn press<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, b: ui.Box, move msg: Msg, spec: PressSpec = PressSpec {}, body: |mut ui.View<Msg>, move State| -> ()) {
+    let fade = v.style(ui.Style { opacity: if e.is_disabled() { spec.dim } else { 1.0 }, pad: ui.Insets.zero() })
+    v.stack(key, ui.Box { w: b.w, h: b.h, style: fade }) { mut v =>
+        let s = pressing(mut v, e, words, b.style, spec.on, spec.lit, move msg)
+        let down = s.press
+        v.col("in", ui.Box { style: ui.StyleId.none(), ..b }) { mut v =>
+            v.read_once()
+            body(mut v, s)
+        }
+        v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 1.0 - spec.give }])
+    }
+}
+
+/// Declares what is pressed, under what is drawn, and says how it is.
+priv fn pressing<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, ground: ui.StyleId, on: Option<bool>, lit: Option<ui.Color>, move msg: Msg) -> State {
+    let id = v.scope_id().child("press")
+    let off = e.is_disabled()
+    let held = !off && e.held == id
+    let down = v.live("down", if held { 1.0 } else { 0.0 }, e.theme.motion.touch)
+    stop_box(mut v, e, "press", words, ground, move msg)
+    light(mut v, lit, down, off)
+    if on is .Some(chosen) { v.describe(if chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "") }
+    State { on: on ?? false, pressed: held, focused: e.key_focus == id, disabled: off, busy: e.busy, at: down, press: down, lift: down, id }
+}
+
+/// What is pressed, all of the box, under what is drawn. A ground with a color is tinted under the mouse.
+priv fn stop_box<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, ground: ui.StyleId, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let look = v.lookup_style(ground)
+    let bg = match look.bg {
+        .Some(own) => e.under_mouse(own, e.hovered(mut v, id))
+        .None => ui.Color.clear()
+    }
+    let face = v.style(e.ringed(ui.Style { font: e.unseen().font, bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), pad: ui.Insets.zero(), transition: .Snap, ..look }))
+    vein.press_box(mut v, key, words, .Fill, .Fill, face, e.is_disabled(), move msg)
+}
+
+/// The ground just declared fills with `lit` under a finger.
+priv fn light<Msg>(mut v: ui.View<Msg>, lit: Option<ui.Color>, down: ui.Slide, off: bool) {
+    if off { return }
+    if lit is .Some(full) { v.follow_last(down, [ui.Stop { at: 0.0, fill: .Some(full.with_alpha(0.0)) }, ui.Stop { at: 1.0, fill: .Some(full) }]) }
+}

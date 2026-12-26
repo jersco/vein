@@ -1,0 +1,70 @@
+/// Where the phone goes while the app is away: a walk, a run, a drive, a delivery.
+///
+/// ```blood
+/// .Start => { let _ = trip.ask(mut cmds) }
+/// .Go => { let _ = trip.watch(mut cmds, trip.Watch { meters: 20.0, title: "Recording your walk" }) }
+/// .Stop => trip.unwatch(mut cmds)
+/// .Trip(.Moved { place, job }) => { s.path.push(place); native.done(mut cmds, job) }
+/// ```
+///
+/// It needs the location only while the app is in use: begin it while the app is on screen, and it goes on when the
+/// person leaves. An iPhone shows its location mark and Android a notification for as long as it watches. What wakes the
+/// app runs `update` without drawing: say `native.done(cmds, job)` when you have finished.
+///
+/// A restart of the phone ends it, and on Android an update of the app too. To go on by itself after one, the app needs
+/// the location at all times, which comes with `geofence` and its `ask`:
+///
+/// - With it, Android goes on once the phone has started or the update is in, and an iPhone once it has moved a few
+///   hundred meters.
+/// - Without it, nothing goes on by itself. An iPhone goes on when the person opens the app. On Android call `watch`
+///   again as the app starts, if the trip is still on: it replaces the one that runs.
+namespace trip
+
+/// How `watch` watches where the phone is.
+@derive(native.Data)
+pub struct Watch {
+    /// Says where the phone is whenever it has moved about this far.
+    pub meters: f64 = 50.0
+    /// Android shows a notification for as long as it watches. These are its words.
+    pub title: str = "Using your location"
+    pub body: str = ""
+}
+
+@derive(native.Events)
+pub enum Event {
+    /// Whether this device can watch: `.TurnedOff` where the phone's location is switched off.
+    Here(native.Here)
+    /// From `access` and `ask`. `.Partly` is only about where the phone is, not exactly.
+    Access(native.Access)
+    /// Where the phone is now, after `watch`.
+    Moved { place: location.Place, job: u64 }
+    Failed(native.Error)
+}
+
+@derive(native.Calls)
+pub enum Call {
+    /// Answered with `Here`.
+    Here
+    /// Answered with `Access`.
+    Access
+    /// Answered with `Access`.
+    Ask
+    @native.Calls(silent: true)
+    Watch { how: Watch }
+    @native.Calls(silent: true)
+    Unwatch
+}
+
+/// Asks whether this device can watch where it goes, answered with `Here`.
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Here) }
+/// Whether the app may use the location, without asking the person. Answered with `Access`.
+pub fn access<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Access) }
+/// Asks for the location while the app is in use, and answers `Access`.
+pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Ask) }
+/// Sends `Moved` as the phone moves, on screen or not, until `unwatch`. It takes a lot of battery. There is one trip at
+/// a time: another `watch` takes its place.
+pub fn watch<Msg>(mut c: ui.Cmds<Msg>, how: Watch = Watch {}) -> u64 { native.send(mut c, Call.Watch { how: how.clone() }) }
+/// Ends the trip, also one begun before the app was last started.
+pub fn unwatch<Msg>(mut c: ui.Cmds<Msg>) { let _ = native.send(mut c, Call.Unwatch) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

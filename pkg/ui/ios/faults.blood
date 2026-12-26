@@ -1,0 +1,183 @@
+/// What a test needs to tell whether everything stays in its place: what is painted outside its card or off the
+/// side of the screen, and which words lie on other words.
+namespace ui.ios
+
+/// Something out of its place.
+pub struct Fault {
+    /// "sticks out" or "on top of each other".
+    pub kind: str
+    pub words: str
+    pub why: str
+}
+
+/// Words on the screen: their node, and the part of them that shows.
+priv struct Shows {
+    node: u64
+    part: ui.Rect
+    words: str
+}
+
+priv fn words_of(decl: ui.engine.Decl, i: u64) -> str {
+    let from = decl.text_at[i].to_u64()
+    let bytes: Vec<u8> = []
+    for k in from..from + decl.text_len[i].to_u64() { bytes.push(decl.bytes[k]) }
+    std.text.from_utf8(bytes) ?? ""
+}
+
+/// True when `i` or something it is in was drawn elsewhere than layout put it, on purpose.
+priv fn moved(decl: ui.engine.Decl, i: u64) -> bool {
+    loop (n: u32 = i.to_u32()) {
+        if n == ui.NO_NODE { break false }
+        for s in decl.shifts { if s.node == n && (s.dx != 0.0 || s.dy != 0.0) { return true } }
+        for z in decl.zooms { if z.node == n { return true } }
+        for t in decl.turns { if t.node == n { return true } }
+        continue(decl.parent[n.to_u64()])
+    }
+}
+
+/// True when `p` cuts off a strip wider than itself that is slid under a finger, as `vein.side_scroll` does: what is
+/// past its edge is not painted, so it is out of nobody's place.
+priv fn slides(decl: ui.engine.Decl, at: [ui.Rect], st: ui.Style, p: u32) -> bool {
+    if !st.clip_children { return false }
+    for s in decl.shifts {
+        let k = s.node.to_u64()
+        if decl.parent[k] == p && at[k].w > at[p.to_u64()].w + 1.0 { return true }
+    }
+    false
+}
+
+/// Whether a finger can drag `node` sideways. What lies in a strip wider than it, as in `vein.scroll_row`, is out of
+/// sight until the strip is dragged, and so out of nobody's place.
+priv fn panned<Msg>(w: ui.Scene<Msg>, node: u32) -> bool {
+    for p in w.slab.v.pans { if p.node == node && p.how is .Sideways { return true } }
+    false
+}
+
+/// A box whose ground hides what is under it, or at least shows where it ends.
+priv fn is_card(st: ui.Style, at_least: f32) -> bool {
+    (st.bg is .Some(c) && c.a >= at_least) || st.gradient is .Some(_)
+}
+
+priv fn past(a: ui.Rect, b: ui.Rect) -> (f32, str) {
+    let right = a.x + a.w - b.x - b.w
+    let left = b.x - a.x
+    let below = a.y + a.h - b.y - b.h
+    let above = b.y - a.y
+    if right > 1.5 && right >= left { (right, "to the right") }
+    else if left > 1.5 { (left, "to the left") }
+    else if below > 1.5 { (below, "below") }
+    else if above > 1.5 { (above, "above") }
+    else { (0.0, "") }
+}
+
+/// What is painted outside the card it is in, or off the side of a screen `wide` points across, and the words
+/// that lie on other words. What scrolls, floats or was moved on purpose is left out.
+pub fn faults<Msg>(w: ui.Scene<Msg>, wide: f32) -> Vec<Fault> {
+    let out: Vec<Fault> = []
+    let decl = w.slab.v.decl
+    let shown = w.slab.shown
+    let n = std.num.min<u64>(decl.len(), shown.presented.len())
+    let drawn: Vec<bool> = []
+    for i in 0..n { drawn.push(decl.text_len[i] != 0u32 && decl.kind[i] is ui.engine.Kind.Text | ui.engine.Kind.Button | ui.engine.Kind.Icon) }
+    for c in decl.canvases { if c.node.to_u64() < n { drawn[c.node.to_u64()] = true } }
+    let words: Vec<Shows> = []
+    for i in 0..n {
+        if !drawn[i] { continue }
+        let at = shown.presented[i]
+        let part = ui.engine.clip_to(shown.clip[i], at)
+        if part.w < 1.0 || part.h < 1.0 || shown.alpha[i] < 0.05 || at.w < 2.0 { continue }
+        let text = decl.kind[i] is ui.engine.Kind.Text | ui.engine.Kind.Button
+        // Words of no size are a name for a screen reader alone.
+        if text && 13.0 * decl.font[i].effective_scale() < 1.0 { continue }
+        // As are words in no color, such as the whole paragraph behind its painted words.
+        if text && shown.style[i].color is .Some(ink) && ink.a < 0.02 { continue }
+        let said = if text { words_of(decl, i) } else if decl.kind[i] is ui.engine.Kind.Icon { words_of(decl, i) } else { "a drawing at ${at.x.to_i32()}, ${at.y.to_i32()}" }
+        if text && said.trim() != "" {
+            let st = shown.style[i]
+            let pad = if st.pad.specified || !(decl.kind[i] is ui.engine.Kind.Button) { st.pad } else { ui.Insets.xy(ui.engine.BUTTON_PAD_X, ui.engine.BUTTON_PAD_Y) }
+            let inner = ui.Rect { x: at.x + pad.left, y: at.y + pad.top, w: ui.nonneg_f32(at.w - pad.left - pad.right), h: ui.nonneg_f32(at.h - pad.top - pad.bottom) }
+            words.push(Shows { node: i, part: ui.engine.clip_to(shown.clip[i], inner), words: said.clone() })
+        }
+        if moved(decl, i) || shown.style[i].overlay { continue }
+        // The card it is in, unless what it is in scrolls or floats.
+        let (card, floats) = loop (p: u32 = decl.parent[i], under: u64 = i) {
+            if p == ui.NO_NODE { break (ui.NO_NODE, false) }
+            let k = p.to_u64()
+            if shown.presented[under].w > shown.presented[k].w + 1.0 && panned(w, p) { break (ui.NO_NODE, true) }
+            if decl.kind[k] is ui.engine.Kind.Scroll | ui.engine.Kind.List { at: _ } { break (ui.NO_NODE, false) }
+            if slides(decl, shown.presented, shown.style[k], p) { break (ui.NO_NODE, true) }
+            if is_card(shown.style[k], 0.02) { break (p, false) }
+            if shown.style[k].overlay { break (ui.NO_NODE, true) }
+            continue(decl.parent[k], k)
+        }
+        if floats { continue }
+        if card != ui.NO_NODE {
+            let (by, way) = past(at, shown.presented[card.to_u64()])
+            if by > 0.0 { out.push(Fault { kind: "sticks out", words: said.clone(), why: "it goes ${by.to_i32()} points $way of its card" }) }
+        }
+        let off = std.num.max<f32>(at.x + at.w - wide, 0.0 - at.x)
+        if off > 1.5 && card == ui.NO_NODE { out.push(Fault { kind: "sticks out", words: said.clone(), why: "it goes ${off.to_i32()} points off the side of the screen" }) }
+    }
+    for a in 0..words.len() {
+        for b in a + 1..words.len() {
+            let (i, j) = (words[a].node, words[b].node)
+            if j < decl.end[i].to_u64() { continue }
+            let both = ui.engine.clip_to(words[a].part, words[b].part)
+            if both.w <= 1.5 || both.h <= 2.5 { continue }
+            // One lies on top of the other on purpose when a ground between them hides the lower one.
+            let (x, y) = (both.x + both.w * 0.5, both.y + both.h * 0.5)
+            let hidden = false
+            for k in i + 1..=j {
+                if k <= i && i < decl.end[k].to_u64() { continue }
+                if is_card(shown.style[k], 0.6) && shown.alpha[k] > 0.5 && ui.engine.clip_to(shown.clip[k], shown.presented[k]).contains(x, y) { hidden = true; break }
+            }
+            if !hidden { out.push(Fault { kind: "on top of each other", words: words[a].words.clone(), why: "it lies on \"${words[b].words}\"" }) }
+        }
+    }
+    out
+}
+
+/// Words, signs and controls that stand over the page, in a layer (`View.present`), and do not lie wholly in `room`,
+/// the part of the window that can be seen and touched: nobody can read or reach those. What is in a box that scrolls
+/// is judged by that box, and what a box cuts off without scrolling is found too. A catcher as large as the window is
+/// left out, which takes the taps beside a panel.
+pub fn outside<Msg>(w: ui.Scene<Msg>, room: ui.Rect) -> Vec<Fault> {
+    let out: Vec<Fault> = []
+    let decl = w.slab.v.decl
+    let shown = w.slab.shown
+    let n = std.num.min<u64>(decl.len(), shown.presented.len())
+    if n == 0 { return out }
+    // The first root is the page.
+    let from = decl.end[0].to_u64()
+    for i in from..n {
+        if decl.text_len[i] == 0u32 || !(decl.kind[i] is ui.engine.Kind.Text | ui.engine.Kind.Button | ui.engine.Kind.Icon) { continue }
+        let at = shown.presented[i]
+        if shown.alpha[i] < 0.05 || at.w < 2.0 || at.h < 2.0 { continue }
+        let button = decl.kind[i] is ui.engine.Kind.Button
+        if button && at.w >= room.w - 1.0 && at.h >= room.h * 0.5 { continue }
+        if 13.0 * decl.font[i].effective_scale() < 1.0 { continue }
+        let said = words_of(decl, i)
+        if said.trim() == "" { continue }
+        let (box, scrolls) = loop (p: u32 = decl.parent[i]) {
+            if p == ui.NO_NODE { break (at, false) }
+            let k = p.to_u64()
+            if decl.kind[k] is ui.engine.Kind.Scroll | ui.engine.Kind.List { at: _ } {
+                // One may go on under the clock and the home bar, as a sheet's body does, as far as its padding there
+                // lets the first and the last of it be scrolled clear.
+                let r = shown.presented[k]
+                let pad = decl.pad_of(k)
+                let page = shown.presented[0]
+                let top = std.num.min<f32>(std.num.max<f32>(room.y - std.num.max<f32>(r.y, page.y), 0.0), pad.top)
+                let foot = std.num.min<f32>(std.num.max<f32>(std.num.min<f32>(r.y + r.h, page.y + page.h) - room.y - room.h, 0.0), pad.bottom)
+                break (ui.Rect { x: r.x, y: r.y + top, w: r.w, h: r.h - top - foot }, true)
+            }
+            continue(decl.parent[k])
+        }
+        let (by, way) = past(box, room)
+        if by > 0.0 { out.push(Fault { kind: "off the window", words: said.clone(), why: "it goes ${by.to_i32()} points $way of what can be seen" }); continue }
+        if scrolls { continue }
+        let seen = ui.engine.clip_to(shown.clip[i], at)
+        if at.w - seen.w > 1.5 || at.h - seen.h > 1.5 { out.push(Fault { kind: "off the window", words: said.clone(), why: "it is cut by the panel it is in, which does not scroll" }) }
+    }
+    out
+}

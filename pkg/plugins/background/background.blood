@@ -1,0 +1,61 @@
+/// Work while the app is not on screen: now and then, and finishing what was begun. Downloads and uploads that go on
+/// without the app are the package `transfers`.
+///
+/// What wakes the app runs `update` without drawing. An event with a `job` wants `native.done(cmds, job)` when its work
+/// is finished; an app that asks the phone for nothing in that `update` is finished already.
+namespace background
+
+@derive(native.Data)
+pub struct Schedule {
+    /// The least time between two runs, in minutes, and never under 15. The phone decides when, and may wait hours.
+    pub every: f64 = 60.0
+    /// The run may take minutes, not half a minute. An iPhone then picks a quiet time, usually at night on the charger.
+    pub long: bool = false
+    /// Only with a connection. On iPhone this counts only for a long one.
+    pub network: bool = false
+    /// Only while charging. On iPhone this counts only for a long one.
+    pub charging: bool = false
+}
+
+@derive(native.Events)
+pub enum Event {
+    /// Whether the phone runs a `schedule` here, after `here`: `.TurnedOff` where the person turned background
+    /// refresh off, `.NoneHere` in a browser and on the iPhone simulator.
+    Here(native.Here)
+    /// The scheduled time has come.
+    Due { job: u64 }
+    /// `hold` took.
+    Held
+    /// The time `hold` gave is up: put away what matters now.
+    Expiring
+    Failed(native.Error)
+}
+
+@derive(native.Calls)
+pub enum Call {
+    /// Answered with `Here`.
+    Here
+    @native.Calls(silent: true)
+    Schedule { schedule: Schedule }
+    @native.Calls(silent: true)
+    Unschedule
+    /// Answered with `Held`, and with `Expiring` when the time is up.
+    @native.Calls(stays: true)
+    Hold
+}
+
+/// Asks whether a `schedule` runs here, answered with `Here`.
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Here) }
+/// Runs the app now and then from here on, also after a restart of the phone. There is one schedule: asking again with
+/// the same one changes nothing, so it can be asked for at every start.
+pub fn schedule<Msg>(mut c: ui.Cmds<Msg>, s: Schedule) -> u64 { native.send(mut c, Call.Schedule { schedule: s.clone() }) }
+/// Stops the runs that `schedule` asked for.
+pub fn unschedule<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Unschedule) }
+
+/// Keeps the app running after it leaves the screen, to finish what it has begun: about half a minute on iPhone, a few
+/// minutes on Android. Let go with `finish` as soon as you have finished.
+pub fn hold<Msg>(mut c: ui.Cmds<Msg>) -> u64 { native.send(mut c, Call.Hold) }
+/// Lets go of the `hold` with this id.
+pub fn finish<Msg>(mut c: ui.Cmds<Msg>, id: u64) { native.stop(mut c, id) }
+
+pub fn heard(mut r: native.Reply) -> Option<Event> { native.heard(mut r) }

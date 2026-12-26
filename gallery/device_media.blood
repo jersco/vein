@@ -1,0 +1,382 @@
+/// The Device tab's rows for the screen, pictures and going out to other apps. `device.blood` calls them.
+namespace gallery
+
+pub enum MediaAct {
+    Turn(bool), Dim, Undim, Bars(bool), Protect(bool), WatchCapture
+    TakePhoto, Film, Flip, Keep, Mail, Text, Print, Pdf
+    NoteStart, NoteFinish, NoteCancel, NotePlay, NoteHold(bool)
+    Sense(motion.Sensor)
+    Angles
+    Voices, Slowly
+    Place, Handset, Cell, Address, ThisApp
+    Tune, Hold(bool), TuneLoops(bool), TuneQuiet(bool), Sort
+    Scan, Live
+    ReadWords(str)
+    ReadCodes(str)
+    Crop, Cut(photos.CropTap)
+}
+pub enum MediaHeard { Screen(screen.Event), Library(library.Event), Compose(compose.Event), Printing(printing.Event), Player(player.Event), Scanner(scanner.Event), Live(livephoto.Event), Recorder(recorder.Event), Ocr(ocr.Event), Codes(barcodes.Event) }
+
+pub struct MediaRows {
+    wide: bool = false, dim: bool = false, bare: bool = false, guarded: bool = false, watching: bool = false
+    screen: screen.Here = screen.Here {}
+    post: compose.Here = compose.Here {}
+    light: str = "", seen: str = "", kept: str = "", sent: str = "", paper: str = "", printed: str = ""
+    /// How many voices there are to read with, or "" before asking.
+    voices: str = ""
+    /// The call that plays the tune, or 0.
+    tune: u64 = 0, held: bool = false, looped: bool = false, quiet: bool = false, at: str = ""
+    scans: bool = false, scanned: str = ""
+    /// Whether pictures can be read, what came of the last one, and its lines.
+    reads: bool = false, read_as: str = "", read: Vec<str> = []
+    /// What the codes in the last picture say.
+    codes: str = ""
+    lives: bool = false, live: str = "", still: str = "", motion: str = ""
+    place: str = "", handset: str = "", cell: str = "", address: str = "", this_app: str = ""
+    /// Whether the camera app was opened for a video or a photo, and what came of the video.
+    filming: bool = false, film: str = "", taking: bool = false
+    /// Whether the picture is being saved.
+    keeping: bool = false
+    /// Whether pictures and videos are being chosen, and what came of it.
+    sorting: bool = false, chosen: str = ""
+    /// The voice note: whether it records, whether there is one, and what its row says.
+    recording: bool = false, resting: bool = false, noted: bool = false, note: str = ""
+    /// The crop screen, and the size in pixels of the picture picked last.
+    crop: photos.Cropper = photos.Cropper {}, across: i64 = 0, down: i64 = 0
+    senses: motion.Here = motion.Here {}
+    /// The call that reads a sensor now, or 0.
+    sensing: u64 = 0, sensor: motion.Sensor = .Accelerometer, value: str = ""
+    /// The call that reads the angles now, or 0, and what it said last.
+    angling: u64 = 0, angles: str = ""
+}
+
+pub fn media_heard(mut r: native.Reply) -> Option<MediaHeard> {
+    if screen.heard(mut r) is .Some(e) { return .Some(.Screen(e)) }
+    if library.heard(mut r) is .Some(e) { return .Some(.Library(e)) }
+    if compose.heard(mut r) is .Some(e) { return .Some(.Compose(e)) }
+    if printing.heard(mut r) is .Some(e) { return .Some(.Printing(e)) }
+    if player.heard(mut r) is .Some(e) { return .Some(.Player(e)) }
+    if scanner.heard(mut r) is .Some(e) { return .Some(.Scanner(e)) }
+    if ocr.heard(mut r) is .Some(e) { return .Some(.Ocr(e)) }
+    if barcodes.heard(mut r) is .Some(e) { return .Some(.Codes(e)) }
+    if livephoto.heard(mut r) is .Some(e) { return .Some(.Live(e)) }
+    if recorder.heard(mut r) is .Some(e) { return .Some(.Recorder(e)) }
+    .None
+}
+
+/// Asks what this device can do, so that only rows that work are shown.
+pub fn media_start(mut c: ui.Cmds<Msg>) {
+    let _ = screen.here(mut c)
+    let _ = compose.here(mut c)
+    let _ = motion.here(mut c)
+    let _ = scanner.here(mut c)
+    let _ = ocr.here(mut c)
+    let _ = livephoto.here(mut c)
+}
+
+/// `photo` is the picture picked in the Data rows.
+pub fn MediaRows.act(mut m: MediaRows, a: MediaAct, photo: str, mut c: ui.Cmds<Msg>) {
+    match a {
+        .Turn(on) => { m.wide = on; let _ = screen.lock(mut c, if on { .Landscape } else { .Any }) }
+        .Dim => { m.dim = true; let _ = screen.set_brightness(mut c, 0.3); let _ = screen.brightness(mut c) }
+        .Undim => { m.dim = false; let _ = screen.restore_brightness(mut c); let _ = screen.brightness(mut c) }
+        .Bars(on) => { m.bare = on; let _ = screen.status_bar(mut c, .Auto, on); let _ = screen.bottom_bar(mut c, .Auto, on) }
+        .Protect(on) => { m.guarded = on; let _ = screen.protect(mut c, on) }
+        .WatchCapture => if !m.watching { m.watching = true; m.seen = "Watching"; let _ = screen.watch_capture(mut c) }
+        .TakePhoto => { m.taking = true; let _ = camera.take(mut c) }
+        .Film => { m.filming = true; let _ = camera.take_video(mut c, 10) }
+        .NoteHold(on) => { m.resting = on; if on { m.note = "Paused"; recorder.pause(mut c) } else { m.note = "Listening"; recorder.resume(mut c) } }
+        .NoteStart => { m.recording = true; m.resting = false; m.note = "Listening"; let _ = recorder.start(mut c, "tmp:note.m4a") }
+        .NoteFinish => recorder.finish(mut c)
+        .NoteCancel => { m.recording = false; m.noted = false; m.note = "Thrown away"; recorder.cancel(mut c) }
+        .NotePlay => { let _ = sound.play(mut c, "tmp:note.m4a") }
+        .Flip => if photo != "" { let _ = photos.edit(mut c, photo, photos.Edit { turn: 90.0, longest: 800 }) }
+        .Crop => m.crop.open(photos.Photo { path: photo.clone(), width: m.across, height: m.down })
+        .Cut(t) => m.crop.follow(t, mut c)
+        .Keep => if photo != "" { m.keeping = true; let _ = photos.save(mut c, photo) }
+        .Mail => { let _ = compose.mail(mut c, compose.Mail { subject: "Hello from Blood", body: "Sent from the Gallery." }) }
+        .Text => { let _ = compose.message(mut c, compose.Message { body: "Hello from Blood" }) }
+        .Print => { let _ = printing.page(mut c, PAGE) }
+        .Pdf => { let _ = printing.pdf(mut c, PAGE, "tmp:gallery.pdf") }
+        .Voices => { let _ = sound.voices(mut c) }
+        .Tune => {
+            if m.tune != 0 { player.cancel(mut c, m.tune); m.tune = 0; m.at = "" } else {
+                m.held = false
+                m.tune = player.play(mut c, player.Track { source: "asset:tune.wav", title: "A tune from the Gallery", artist: "Vein", artwork: "asset:hills.jpg",
+                    volume: if m.quiet { 0.3 } else { 1.0 }, loops: m.looped })
+            }
+        }
+        .Hold(on) => if m.tune != 0 { if on { player.pause(mut c, m.tune) } else { player.resume(mut c, m.tune) } }
+        .TuneLoops(on) => { m.looped = on; player.set_loops(mut c, m.tune, on) }
+        .TuneQuiet(on) => { m.quiet = on; player.set_volume(mut c, m.tune, if on { 0.3 } else { 1.0 }) }
+        .Sort => { m.sorting = true; let _ = photos.pick(mut c, 0, .Both) }
+        .Scan => { let _ = scanner.scan(mut c, 0) }
+        .Live => { let _ = livephoto.pick(mut c) }
+        // The sample says what it is written in; a picture of the person's own is read in the phone's languages.
+        .ReadWords(path) => {
+            m.read = []; m.read_as = "Reading"
+            let _ = ocr.read(mut c, path, if path.starts_with("asset:") { ["ja", "en"] } else { [] })
+        }
+        .ReadCodes(path) => { m.codes = "Reading"; let _ = barcodes.read(mut c, path) }
+        .Place => { let _ = application.locale(mut c) }
+        .Handset => { let _ = device.about(mut c) }
+        .ThisApp => { let _ = application.about(mut c) }
+        .Cell => { let _ = cellular.about(mut c) }
+        .Address => { let _ = device.network_address(mut c) }
+        .Slowly => { let _ = sound.speak(mut c, "Hello from Blood, said slowly.", sound.Voice { language: "en-US", rate: 0.6 }) }
+        // A second tap on the one that reads stops it.
+        .Angles => {
+            if m.angling != 0 { motion.unwatch(mut c, m.angling); m.angling = 0; m.angles = "" } else { m.angles = "…"; m.angling = motion.watch_attitude(mut c, 5.0) }
+        }
+        .Sense(sensor) => {
+            if m.sensing != 0 { motion.unwatch(mut c, m.sensing) }
+            if m.sensing != 0 && m.sensor == sensor { m.sensing = 0; m.value = "" } else { m.sensor = sensor; m.value = "…"; m.sensing = motion.sense(mut c, sensor, 5.0) }
+        }
+    }
+}
+
+fn kind_name(kind: native.BarcodeKind) -> str {
+    match kind {
+        .Qr => "QR"
+        .Ean13 => "EAN-13"
+        .Ean8 => "EAN-8"
+        .UpcE => "UPC-E"
+        .Code39 => "Code 39"
+        .Code128 => "Code 128"
+        .Pdf417 => "PDF417"
+        .Aztec => "Aztec"
+        .DataMatrix => "Data Matrix"
+    }
+}
+
+const PAGE: str = "<h1>Hello from Blood</h1><p>Printed from the Gallery.</p>"
+
+pub fn MediaRows.hear(mut m: MediaRows, h: MediaHeard) {
+    match h {
+        .Screen(e) => match e {
+            .Here(x) => m.screen = x
+            .Brightness(x) => m.light = "${(x * 100.0 + 0.5).to_i64()}%"
+            .Screenshot => m.seen = "You took a screenshot"
+            .Recording(on) => if on { m.seen = "The screen is being recorded" }
+            .Failed(e) => gallery.sorry(mut m.seen, e)
+        }
+        .Library(_) => ()
+        .Recorder(e) => match e {
+            // One may still be on its way after the recording was paused, and does not take the place of "Paused".
+            .At { seconds, .. } => if !m.resting { m.note = clock(seconds) }
+            .Recorded(_) => { m.recording = false; m.noted = true; m.note = "Kept" }
+            .Failed(x) => { m.recording = false; gallery.sorry(mut m.note, x) }
+            _ => ()
+        }
+        .Compose(e) => match e {
+            .Here(x) => m.post = x
+            .Done(o) => m.sent = match o { .Sent => "Sent", .Saved => "Saved", .Cancelled => "Not sent", .Unknown => "Opened" }
+            .Failed(e) => gallery.sorry(mut m.sent, e)
+        }
+        .Player(e) => match e {
+            .At { seconds, length, playing } => { m.at = "${clock(seconds)} of ${clock(length)}"; m.held = !playing }
+            .Ended => { m.tune = 0; m.at = "Played" }
+            .Failed(e) => { m.tune = 0; gallery.sorry(mut m.at, e) }
+            _ => ()
+        }
+        .Scanner(e) => match e {
+            .Here(x) => m.scans = x == .Yes
+            .Pages(all) => m.scanned = gallery.counted(all.len(), "page")
+            .Failed(e) => gallery.sorry(mut m.scanned, e)
+        }
+        .Ocr(e) => match e {
+            .Here(x) => m.reads = x == .Yes
+            .Read(page) => {
+                m.read = page.lines.map { l => l.text.clone() }
+                m.read_as = gallery.counted(m.read.len(), "line")
+            }
+            .Failed(e) => gallery.sorry(mut m.read_as, e)
+        }
+        .Codes(e) => match e {
+            .Codes(found) => m.codes = if found.len() == 0 { "No code" } else { std.text.join(found.map { c => "${kind_name(c.kind)} ${c.text}" }, ", ") }
+            .Failed(e) => gallery.sorry(mut m.codes, e)
+        }
+        .Live(e) => match e {
+            .Here(x) => m.lives = x == .Yes
+            .Picked { still, video } => { m.still = still.clone(); m.motion = video.clone(); m.live = "Press it" }
+            .Failed(e) => gallery.sorry(mut m.live, e)
+        }
+        .Printing(e) => match e {
+            .Printed(yes) => m.printed = if yes { "Printed" } else { "Not printed" }
+            .Made { pages, .. } => m.paper = "A PDF of ${gallery.counted(pages.to_u64(), "page")}"
+            .Failed(e) => gallery.sorry(mut m.paper, e)
+        }
+    }
+}
+
+pub fn MediaRows.felt(mut m: MediaRows, e: motion.Event) {
+    match e {
+        .Here(x) => m.senses = x
+        .Reading { x, y, z, .. } => m.value = "${one(x)} ${one(y)} ${one(z)}"
+        .Pressure { hpa, .. } => m.value = "${one(hpa)} hPa"
+        .Light(lux) => m.value = "${one(lux)} lux"
+        .Attitude { pitch, roll, yaw } => m.angles = "${degree(pitch)} ${degree(roll)} ${degree(yaw)}"
+        _ => ()
+    }
+}
+
+/// A sensor that will not read says why on the row whose `call` it was, and the next tap asks again. A call of
+/// neither row is "Tilt"'s, whose row is `tilt`.
+pub fn MediaRows.unfelt(mut m: MediaRows, call: u64, e: native.Error, mut tilt: str) {
+    if call == m.angling { m.angling = 0; gallery.sorry(mut m.angles, e) }
+    else if call == m.sensing { m.sensing = 0; gallery.sorry(mut m.value, e) }
+    else { gallery.sorry(mut tilt, e) }
+}
+
+/// What the pickers and the cropper gave. Whether it answered `Keep`, so that the rest goes to the Data rows.
+pub fn MediaRows.pictured(mut m: MediaRows, e: photos.Event) -> bool {
+    if m.sorting {
+        m.sorting = false
+        match e {
+            .Picked(all) => m.chosen = told_of(all)
+            .Failed(x) => gallery.sorry(mut m.chosen, x)
+            .Saved(_) => ()
+        }
+        return true
+    }
+    if e is .Failed(_) { m.crop.failed() }
+    if e is .Picked(all) && all.len() > 0 { m.across = all[0].width; m.down = all[0].height; let _ = m.crop.cut(all) }
+    if !m.keeping { return false }
+    match e {
+        .Saved(_) => m.kept = "Saved"
+        .Failed(x) => gallery.sorry(mut m.kept, x)
+        .Picked(_) => return false
+    }
+    m.keeping = false
+    true
+}
+
+/// How many were chosen, and what the first one is: "2 chosen, video/mp4, 250 kB, 12 s".
+priv fn told_of(all: Vec<photos.Photo>) -> str {
+    if all.len() == 0 { return "" }
+    let first = all[0]
+    "${all.len()} chosen, ${first.mime}, ${(first.size + 500) / 1000} kB${if first.length > 0.0 { ", ${(first.length + 0.5).to_i64()} s" } else { "" }}"
+}
+
+pub fn MediaRows.listed(mut m: MediaRows, all: Vec<sound.Speaker>) { m.voices = gallery.counted(all.len(), "voice") }
+
+pub fn MediaRows.told(mut m: MediaRows, e: application.Event) {
+    if e is .Locale(l) { m.place = "${std.text.join(l.languages.clone(), ", ")}; ${l.currency} ${if l.hours24 { "24" } else { "12" }}h" }
+    if e is .About(x) { m.this_app = "${x.name} ${x.version}" }
+}
+
+pub fn MediaRows.handled(mut m: MediaRows, d: device.About) {
+    m.handset = "${if d.tablet { "Tablet" } else { "Phone" }}, ${(d.memory + 500_000_000) / 1_000_000_000} GB, ${gallery.counted(d.cores.to_u64(), "core")}"
+}
+
+pub fn MediaRows.addressed(mut m: MediaRows, at: str) { m.address = if at == "" { "None" } else { at.clone() } }
+
+pub fn MediaRows.celled(mut m: MediaRows, e: cellular.Event) {
+    match e {
+        .About(x) => m.cell = if x.generation == "" { "None told" } else { "${x.generation} ${x.carrier}" }
+        .Failed(x) => gallery.sorry(mut m.cell, x)
+    }
+}
+
+priv fn clock(seconds: f64) -> str {
+    let n = (seconds + 0.5).to_i64()
+    "${n / 60}:${if n % 60 < 10 { "0" } else { "" }}${n % 60}"
+}
+
+/// Radians as whole degrees.
+priv fn degree(x: f64) -> str {
+    let n = (std.f64.abs(x) * 57.29578 + 0.5).to_i64()
+    "${if x < 0.0 && n > 0 { "-" } else { "" }}$n°"
+}
+
+/// One decimal.
+priv fn one(x: f64) -> str {
+    let n = (std.f64.abs(x) * 10.0 + 0.5).to_i64()
+    "${if x < 0.0 && n > 0 { "-" } else { "" }}${n / 10}.${n % 10}"
+}
+
+priv fn row(mut v: ui.View<Msg>, e: vein.Env, m: MediaRows, has: native.Here, label: str, sensor: motion.Sensor) {
+    if has == .Yes { ask(mut v, e, label, if m.sensor == sensor { m.value } else { "" }, .Media(.Sense(sensor))) }
+}
+
+/// The rows. Those for what this device lacks are left out.
+pub fn App.media_rows(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let m = s.device.more
+    vein.section(mut v, e, "screen", "Screen", "") { mut v =>
+        if m.screen.turn == .Yes { vein.toggle(mut v, e, "wide", "Turn it sideways", m.wide) { on => .Act(.Media(.Turn(on))) } }
+        if m.screen.brightness == .Yes { ask(mut v, e, if m.dim { "Undim" } else { "Dim" }, m.light, .Media(if m.dim { .Undim } else { .Dim })) }
+        if m.screen.status_bar == .Yes { vein.toggle(mut v, e, "bare", "Hide the system bars", m.bare) { on => .Act(.Media(.Bars(on))) } }
+        if m.screen.protect == .Yes { vein.toggle(mut v, e, "guard", "No screenshots", m.guarded) { on => .Act(.Media(.Protect(on))) } }
+        if m.screen.screenshots == .Yes { ask(mut v, e, "Watch for screenshots", m.seen, .Media(.WatchCapture)) }
+    }
+    let h = m.senses
+    if h.accelerometer == .Yes || h.gyroscope == .Yes || h.magnetometer == .Yes || h.barometer == .Yes || h.light == .Yes || h.angles == .Yes {
+        vein.section(mut v, e, "senses", "Sensors", "") { mut v =>
+            row(mut v, e, m, h.accelerometer, "Accelerometer", .Accelerometer)
+            row(mut v, e, m, h.gyroscope, "Gyroscope", .Gyroscope)
+            row(mut v, e, m, h.magnetometer, "Magnetometer", .Magnetometer)
+            row(mut v, e, m, h.barometer, "Barometer", .Barometer)
+            row(mut v, e, m, h.light, "Light", .Light)
+            if h.angles == .Yes { ask(mut v, e, "Pitch, roll, yaw", m.angles, .Media(.Angles)) }
+        }
+    }
+    vein.section(mut v, e, "voice", "Read aloud", "") { mut v =>
+        ask(mut v, e, "Read it slowly", "", .Media(.Slowly))
+        ask(mut v, e, "Voices", m.voices, .Media(.Voices))
+    }
+    vein.section(mut v, e, "note", "Voice note", "") { mut v =>
+        ask(mut v, e, if m.recording { "Stop and keep it" } else { "Record a note" }, m.note, .Media(if m.recording { .NoteFinish } else { .NoteStart }))
+        if m.recording {
+            ask(mut v, e, if m.resting { "Resume the note" } else { "Pause the note" }, "", .Media(.NoteHold(!m.resting)))
+            ask(mut v, e, "Throw it away", "", .Media(.NoteCancel))
+        }
+        if m.noted && !m.recording { ask(mut v, e, "Play the note", "", .Media(.NotePlay)) }
+    }
+    vein.section(mut v, e, "long", "Long listening", "It plays on when you leave the app, with buttons on the lock screen.") { mut v =>
+        ask(mut v, e, if m.tune == 0 { "Play a tune" } else { "Stop the tune" }, m.at, .Media(.Tune))
+        if m.tune != 0 {
+            ask(mut v, e, if m.held { "Resume" } else { "Pause" }, "", .Media(.Hold(!m.held)))
+            vein.toggle(mut v, e, "tune-loops", "Play it round", m.looped) { on => .Act(.Media(.TuneLoops(on))) }
+            vein.toggle(mut v, e, "tune-quiet", "Play it quieter", m.quiet) { on => .Act(.Media(.TuneQuiet(on))) }
+        }
+    }
+    vein.section(mut v, e, "handset", "This device", "") { mut v =>
+        ask(mut v, e, "Language and place", m.place, .Media(.Place))
+        ask(mut v, e, "What it is", m.handset, .Media(.Handset))
+        ask(mut v, e, "Mobile network", m.cell, .Media(.Cell))
+        ask(mut v, e, "Network address", m.address, .Media(.Address))
+        ask(mut v, e, "This app", m.this_app, .Media(.ThisApp))
+    }
+    if m.reads {
+        vein.section(mut v, e, "words", "Words in a picture", "") { mut v =>
+            vein.picture(mut v, e, "sample", "asset:words.png", "A sample to read", 280.0, 105.0, vein.PictureSpec { fit: .Contain })
+            ask(mut v, e, "Read the sample", if s.device.photo.starts_with("tmp:") { "" } else { m.read_as }, .Media(.ReadWords("asset:words.png")))
+            if s.device.photo.starts_with("tmp:") { ask(mut v, e, "Read the photo", m.read_as, .Media(.ReadWords(s.device.photo.clone()))) }
+            for i in 0..m.read.len() { vein.row(mut v, e, "read$i", vein.Row { title: m.read[i].clone() }) }
+        }
+    }
+    vein.section(mut v, e, "codes", "Codes in a picture", "") { mut v =>
+        vein.picture(mut v, e, "code", "asset:code.png", "A bar code to read", 280.0, 130.0, vein.PictureSpec { fit: .Contain })
+        ask(mut v, e, "Read the sample's code", if s.device.photo.starts_with("tmp:") { "" } else { m.codes }, .Media(.ReadCodes("asset:code.png")))
+        if s.device.photo.starts_with("tmp:") { ask(mut v, e, "Read the photo's codes", m.codes, .Media(.ReadCodes(s.device.photo.clone()))) }
+    }
+    vein.section(mut v, e, "out", "Out and about", "") { mut v =>
+        ask(mut v, e, "Pick pictures or videos", m.chosen, .Media(.Sort))
+        if s.device.photo.starts_with("tmp:") {
+            ask(mut v, e, "Turn the photo", "", .Media(.Flip))
+            ask(mut v, e, "Crop the photo", "", .Media(.Crop))
+            ask(mut v, e, "Save it to Photos", m.kept, .Media(.Keep))
+        }
+        if m.scans { ask(mut v, e, "Scan a document", m.scanned, .Media(.Scan)) }
+        if m.lives {
+            ask(mut v, e, "Pick a Live Photo", m.live, .Media(.Live))
+            if m.still != "" { livephoto.photo(mut v, "live", m.still, m.motion, .Fill, .Fixed(220.0), e.theme.shape.card) }
+        }
+        if m.post.mail == .Yes { ask(mut v, e, "Write an email", m.sent, .Media(.Mail)) }
+        if m.post.message == .Yes { ask(mut v, e, "Write a message", "", .Media(.Text)) }
+        ask(mut v, e, "Take a photo", "", .Media(.TakePhoto))
+        ask(mut v, e, "Record a video", m.film, .Media(.Film))
+        ask(mut v, e, "Print a page", m.printed, .Media(.Print))
+        ask(mut v, e, "Make a PDF", m.paper, .Media(.Pdf))
+    }
+}

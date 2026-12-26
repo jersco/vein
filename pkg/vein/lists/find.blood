@@ -1,0 +1,134 @@
+/// Finding a row from a search: what is typed, the field for it, and the shade a found row wears for a moment.
+namespace vein
+
+/// Where the shade of a found row stands.
+@derive(Copy, Eq)
+pub enum Flash {
+    Dark
+    /// Shaded for the jump of this number.
+    Lit(u64)
+    /// That jump has been shown: it is not shaded again.
+    Done(u64)
+}
+
+/// `jump` is the row's `Row.flash`, and `since` the seconds gone by since it last changed.
+pub fn flash_step(phase: Flash, jump: u64, since: f32) -> Flash {
+    if jump == 0 { return .Dark }
+    match phase {
+        .Lit(n) => if n != jump { .Lit(jump) } else if since > 1.4 { .Done(jump) } else { phase }
+        .Done(n) => if n != jump { .Lit(jump) } else { phase }
+        .Dark => .Lit(jump)
+    }
+}
+
+/// The shade a found row wears for a moment, and the scroll that brings it into view. It takes no room.
+priv fn shaded<Msg>(mut v: ui.View<Msg>, e: Env, flash: u64) {
+    let seen = v.slide("flash.seen", 0.0)
+    let going = v.slide("flash.going", 0.0)
+    // The phase is kept as two numbers: whether it is shaded, and for which jump.
+    let n = seen.x.to_u64()
+    let was: Flash = if n == 0 { .Dark } else if going.x > 0.5 { .Lit(n) } else { .Done(n) }
+    // A new jump starts its own clock at once.
+    let lit = flash_step(was, flash, 0.0)
+    let long = waited(mut v, "flash.t.$flash", lit == Flash.Lit(flash), 1.4)
+    let phase = flash_step(lit, flash, if long { 2.0 } else { 0.0 })
+    let on = phase == Flash.Lit(flash)
+    v.slide_set(seen, flash.to_f32())
+    v.slide_set(going, if on { 1.0 } else { 0.0 })
+    let shade = glide(mut v, "flash.shade", 0.0, if on { 1.0 } else { 0.0 }, e.theme.motion.settle)
+    if !(shade > 0.005) && !on { return }
+    let tint = e.color(.Tint)
+    let st = v.style(ui.Style { bg: .Some(tint.with_alpha(0.13 * ui.clamp01(shade))), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
+    v.rect("shade", ui.Box { h: .Fill, style: st })
+    v.decorative()
+    // A finger on the page is in charge of it.
+    // The first moment of it brings the row into view, which is drawn in every frame.
+    if on && !waited(mut v, "flash.going.$flash", on, 0.6) && e.held.is_none() {
+        v.keep_drawing()
+        let margin = e.theme.space.group * 3.0
+        // Neither is followed: it is drawn in every frame here, and afterwards nothing is made of where the page is.
+        let off = v.top_in_scroll(margin, false) - margin
+        if std.f32.abs(off) > 1.0 {
+            // With Reduce Motion on there is no way there, only being there.
+            let rate = if v.springs.pref is .Full { 12.0 } else { 30.0 }
+            let _ = v.autoscroll(off * rate, false)
+        }
+    }
+}
+
+/// The search field of a sidebar: compact, with the signs of `shortcut` at its end where there is a mouse, until
+/// something is typed, and a button that clears it after. `asked` goes up each time the app's shortcut wants it to take the keyboard. Escape
+/// clears it.
+pub fn find_field<Msg>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, asked: u64, send: |move str| -> Msg, shortcut: str = "cmd+k") {
+    let e = around.tuned(.Search)
+    let h = e.pt(e.theme.size.search_h)
+    let c = e.theme.colors
+    let base = e.outlined(ui.Style { bg: .Some(e.of(c.field)), pad: ui.Insets.zero() }, e.theme.shape.control)
+    let st = v.style(if c.field_edge is .Some(edge) { ui.Style { border_w: e.theme.shape.line, border: .Some(e.of(edge)), ..base } } else { base })
+    v.stack(key, ui.Box { h: .Fixed(h), style: st }) { mut v =>
+        let body = e.pt(e.theme.text.body)
+        let lead = e.theme.space.group + e.pt(e.theme.text.body * 1.23)
+        // A finger cannot press the shortcut, so its signs would only take room from the words.
+        let signs = value == "" && e.look.mouse
+        let trail = e.theme.space.group * (if signs || value != "" { 2.0 } else { 0.5 })
+        let typed = e.type_at(body, ui.FACE_REGULAR, .Left)
+        let fit = hint_fit(mut v, e, hint, value, typed, v.room(ui.Size { w: v.width(), h }).w - lead - trail)
+        let words = v.style(ui.Style { font: typed.sized_by(fit), color: .Some(e.color(if value == "" { .Tertiary } else { .Primary })), caret_ink: .Some(e.color(.Tint)), bg: .Some(ui.Color.clear()), corners: e.corners(e.theme.shape.control), radius: e.theme.shape.control, pad: ui.Insets { left: lead, right: trail, ..centered(0.0, h, body * e.theme.text.scale) } })
+        // A new field takes the keyboard, so a new key is how it is asked to.
+        v.row_ix(asked, ui.Box { h: .Fill }) { mut v =>
+            v.field("field", hint, value, ui.FieldSpec { h: .Fixed(h), style: words }) { move x => send(move x) }
+            if asked > 0 { v.takes_focus() }
+            if value != "" { v.on_key(.Escape, ui.Mods {}, send("")) }
+        }
+        v.row("glass", ui.Box { h: .Fill, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(e.theme.space.group * 0.5, 0.0) }) }) { mut v =>
+            v.decorative()
+            v.system_symbol("icon", "magnifyingglass", e.pt(e.theme.text.body * 1.23), e.pt(e.theme.text.body), ui.FACE_REGULAR, .Color { color: e.color(.Secondary) })
+        }
+        let end = v.style(ui.Style { pad: ui.Insets.xy(e.theme.space.group * 0.5, 0.0) })
+        v.row("end", ui.Box { h: .Fill, align: .Center, justify: .End, style: end }) { mut v =>
+            if signs {
+                v.decorative()
+                let st = v.style(ui.Style { font: e.type_at(e.pt(e.theme.text.caption2), ui.FACE_REGULAR, .Right), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+                v.text_box("keys", chord_words(shortcut), .Hug, .Hug, st)
+            } else if value != "" {
+                v.stack("clear", ui.Box.fixed(std.num.max<f32>(h - 8.0, e.theme.size.touch), h)) { mut v =>
+                    v.keeps_focus()
+                    v.button_box("action", e.say("Clear text"), .Fill, .Fill, v.style(e.unseen()), send(""))
+                    v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        v.system_symbol("icon", "xmark.circle.fill", e.pt(16.0), e.pt(14.0), ui.FACE_REGULAR, .Color { color: e.color(.Secondary) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Where a search of the settings stands. Keep one in your app, `find: vein.Find = vein.Find {}`.
+pub struct Find {
+    /// What is typed.
+    pub words: str = ""
+    /// The key of the row that was jumped to.
+    pub row: str = ""
+    /// Goes up with each jump, so that the row is shaded again.
+    pub jumps: u64 = 0
+}
+
+/// Goes to the row `key`, which `flash` then shades.
+pub fn Find.jump(mut f: Find, key: str) {
+    f.row = key.clone()
+    f.words = ""
+    f.jumps += 1
+}
+
+/// What to put in `Row.flash` or `Cell.flash` for the row `key`.
+pub fn Find.flash(f: Find, key: str) -> u64 { if f.row == key { f.jumps } else { 0 } }
+
+/// Whether `words` are all in `text`, ignoring case.
+pub fn found(text: str, words: str) -> bool { words != "" && has_words(std.text.lower(text), std.text.split(std.text.lower(words), " ")) }
+
+/// Whether every one of `words` is in `low`, all of them in small letters already.
+priv fn has_words(low: str, words: [str]) -> bool {
+    for word in words { if word != "" && !low.contains(word) { return false } }
+    true
+}

@@ -1,0 +1,122 @@
+/// `vein.bare.press` drawn with plain boxes and words: all it does comes from the behaviour.
+namespace testing.bare_press_tests
+
+@derive(Eq)
+pub enum Msg { Go, Sweet, Inner }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    went: u64 = 0
+    sweet: bool = false
+    inner: u64 = 0
+    off: bool = false
+    busy: bool = false
+    mirrored: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Go => s.went += 1
+            .Sweet => s.sweet = !s.sweet
+            .Inner => s.inner += 1
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {}).disabled(s.off).loading(s.busy)
+    let way = v.style(ui.Style { direction: if s.mirrored { .RightToLeft } else { .LeftToRight } })
+    v.col("page", ui.Box { h: .Fill, gap: 24.0, style: way }) { mut v =>
+        let ground = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x2244aau32, 1.0)), radius: 4.0 })
+        let how = vein.bare.PressSpec { give: 0.1, dim: 0.5 }
+        vein.bare.press(mut v, e, "go", "Start the run", ui.Box { pad: ui.Insets.all(12.0), style: ground }, .Go, how) { mut v, move state =>
+            let told = if state.disabled { "Off" } else if state.pressed { "Down" } else if state.focused { "Keyboard" } else { "Ready" }
+            vein.text(mut v, e, "told", told, .Body, .Primary)
+            if state.busy { vein.text(mut v, e, "busy", "Waiting", .Body, .Primary) }
+            if state.hovered(mut v) { vein.text(mut v, e, "over", "Under the mouse", .Body, .Primary) }
+            vein.text(mut v, e, "said", "Start the run", .Body, .Primary)
+            vein.button(mut v, e.disabled(false), "inner", "Share", .Inner)
+        }
+        vein.bare.press(mut v, e, "sweet", "Sweet", ui.Box {}, .Sweet, vein.bare.PressSpec { on: .Some(s.sweet) }) { mut v, move state =>
+            vein.text(mut v, e, "told", if state.on { "Yes" } else { "No" }, .Body, .Primary)
+        }
+    }
+}
+
+fn ready() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    (move p, move app)
+}
+
+test "a finger presses it, and the block is told while it is down" {
+    let (p, app) = ready()
+    // In the middle of its width: it gives a little under the finger, and its very edge would leave it.
+    let at = p.rect("Start the run")
+    p.finger_down(mut app, at.x + at.w * 0.5, at.y + 20.0)
+    assert p.sees("Down")
+    p.lift(mut app)
+    assert p.sees("Ready")
+    assert p.equals(app.went, 1u64, "went")
+    assert p.tap(mut app, "Share")
+    assert p.equals(app.inner, 1u64, "inner") && p.equals(app.went, 1u64, "went")
+}
+
+test "the keyboard reaches it and presses it" {
+    let (p, app) = ready()
+    assert p.key(mut app, "tab")
+    assert p.sees("Keyboard")
+    assert p.key(mut app, "space")
+    assert p.key(mut app, "enter")
+    assert p.equals(app.went, 2u64, "went")
+}
+
+test "a screen reader hears its words once, and the button inside by itself" {
+    let (p, app) = ready()
+    assert p.check(p.find("Start the run") is .Some(_), p.words())
+    assert p.equals(p.find_all("Start the run").len(), 1u64, "said once")
+    assert p.check(p.find("Share") is .Some(_), "the button inside")
+}
+
+test "disabled and waiting it takes no press and says so" {
+    let (p, app) = ready()
+    app.off = true
+    p.show(mut app)
+    assert p.disabled("Start the run")
+    assert p.sees("Off")
+    let _ = p.tap(mut app, "Start the run")
+    assert p.equals(app.went, 0u64, "went")
+    app.off = false
+    app.busy = true
+    p.show(mut app)
+    assert p.sees("Waiting") && p.disabled("Start the run")
+}
+
+test "one that is on or off says which" {
+    let (p, app) = ready()
+    assert p.check(!p.chosen("Sweet"), "not chosen")
+    assert p.tap(mut app, "Sweet")
+    assert p.chosen("Sweet") && p.sees("Yes")
+}
+
+test "only a block that asks hears of the mouse" {
+    let (p, app) = ready()
+    p.mouse()
+    p.show(mut app)
+    let at = p.rect("Start the run")
+    p.hover(mut app, at.x + 4.0, at.y + 4.0)
+    assert p.sees("Under the mouse")
+}
+
+test "right to left and with less motion it presses the same" {
+    let (p, app) = ready()
+    app.mirrored = true
+    p.less_motion()
+    p.show(mut app)
+    assert p.tap(mut app, "Start the run")
+    assert p.equals(app.went, 1u64, "went")
+}

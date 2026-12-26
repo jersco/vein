@@ -1,0 +1,187 @@
+/// News of what comes into view: `View.on_visible`. The engine looks at each frame it paints, so `draw` never runs for
+/// it, and tells the app at the next tick.
+namespace ui
+
+/// `mods` 1: the app left the screen. 0: it is back. Hosts send it.
+pub const EV_AWAY: u32 = 272u32
+
+const NO_GONE: u32 = 4294967295u32
+
+/// What `View.on_visible` asks for, kept in the declaration. `seen` and `gone` count among the draw's messages.
+@derive(Copy)
+struct WatchAt { node: u32, seen: u32, gone: u32, of: u64, share: f32, after: f32 }
+
+struct Watched<Msg> {
+    id: ui.Id
+    of: u64
+    seen: u32
+    left: u32
+    /// When it came into view, or 0 while it is not.
+    since: u64 = 0
+    /// The app heard that it is seen, and not yet that it is gone.
+    told: bool = false
+    /// The app is to hear the other of the two now.
+    tell: bool = false
+    /// No draw declares it any more.
+    dropped: bool = false
+    pass: u64 = 0
+    /// What to say when it goes, from the draw in which it was seen: that draw's message is about what was seen.
+    gone: Option<Msg> = .None
+}
+
+pub struct Watching<Msg> {
+    list: Vec<Watched<Msg>> = []
+    pass: u64 = 0
+    /// The earliest moment at which an `after` runs out, or 0.
+    due_ns: u64 = 0
+    /// The app is not on screen: nothing is in view.
+    away: bool = false
+}
+
+/// What `View.on_visible` watches for. Only `seen` has to be given.
+pub struct Visible<Msg> {
+    /// Sent once the node has been seen.
+    pub seen: Msg
+    /// How much of it has to show, or of what it scrolls in when it is larger than that; 0.0 is any of it.
+    pub share: f32 = 0.5
+    /// How many seconds it has to have shown.
+    pub after: f32 = 0.0
+    /// Sent when it is no longer seen, once `seen` has been.
+    pub gone: Option<Msg> = .None
+    /// Which thing it shows, where one place shows one after another: the old one is gone and the new one not yet seen.
+    pub of: u64 = 0u64
+}
+
+/// Watches the last node: `seen` is sent once it has been seen, `gone` when it no longer is.
+///
+/// It is gone when it is scrolled out, under a sheet or another page, no longer declared, or the app leaves the screen;
+/// seen again, `seen` is sent again. A row is told apart by its identity, so give rows keys (`vein.list` does).
+///
+/// ```blood
+/// v.text_box("title", post.title, .Fill, .Hug, st)
+/// v.on_visible(seen: .Seen(post.id), after: 1.0)
+/// ```
+pub fn View.on_visible<Msg>(mut v: ui.View<Msg>, move how: ui.Visible<Msg>) {
+    let .Some(node) = ui.last_scoped_node(v) else { return }
+    // A memo would replay the box without asking.
+    v.memo.recording = .None
+    v.memo_poisoned = true
+    let at = v.msgs.len().to_u32()
+    v.msgs.push(move how.seen)
+    let left = NO_GONE
+    if move how.gone is .Some(m) {
+        left = v.msgs.len().to_u32()
+        v.msgs.push(move m)
+    }
+    v.decl.watches.push(ui.WatchAt { node, seen: at, gone: left, of: how.of, share: ui.clamp01(how.share), after: ui.nonneg_f32(how.after) })
+}
+
+/// Looks which watched nodes the last frame shows. True when the app is to hear of one: `watch_tick` tells it.
+pub fn Scene.look_watched<Msg>(mut w: ui.Scene<Msg>) -> bool {
+    // An app that watches nothing pays for this line only.
+    if w.slab.v.decl.watches.len() == 0 && w.seeing.list.len() == 0 { return false }
+    w.seeing.pass += 1
+    w.seeing.due_ns = 0
+    let pass = w.seeing.pass
+    let now = std.num.max<u64>(w.now_ns, 1u64)
+    let screen = ui.Rect { x: 0.0, y: 0.0, w: w.slab.v.vw, h: w.slab.v.vh }
+    // What is behind the last layer that takes every finger is not in view.
+    let top: u64 = 0
+    if w.slab.v.decl.has_overlay {
+        for k in 0..std.num.min<u64>(w.slab.v.decl.len(), w.slab.shown.alpha.len()) {
+            if ui.engine.is_modal_backdrop(w.slab.v.decl, k) && w.slab.shown.alpha[k] > 0.0 { top = k }
+        }
+    }
+    let news = false
+    for n in 0..w.slab.v.decl.watches.len() {
+        let a = w.slab.v.decl.watches[n]
+        let i = a.node.to_u64()
+        if i >= w.slab.shown.alpha.len() { continue }
+        let id = w.slab.v.decl.id[i]
+        let shows = !w.seeing.away && !(i < top && w.slab.v.decl.end[i].to_u64() <= top) && in_view(w, i, a.share, screen)
+        let found = for k in 0..w.seeing.list.len() {
+            if w.seeing.list[k].id == id && w.seeing.list[k].of == a.of { break Option<u64>.Some(k) }
+        } else { Option<u64>.None }
+        let k = found ?? w.seeing.list.len()
+        if found is .None {
+            if !shows { continue }
+            w.seeing.list.push(ui.Watched<Msg> { id, of: a.of, seen: a.seen, left: a.gone })
+        }
+        w.seeing.list[k].pass = pass
+        w.seeing.list[k].seen = a.seen
+        w.seeing.list[k].left = a.gone
+        if !shows { w.seeing.list[k].since = 0 } else if w.seeing.list[k].since == 0 { w.seeing.list[k].since = now }
+        if w.seeing.list[k].told {
+            w.seeing.list[k].tell = !shows
+        } else if shows {
+            let due = w.seeing.list[k].since + (a.after.to_f64() * 1_000_000_000.0).to_u64()
+            w.seeing.list[k].tell = now >= due
+            if now < due && (w.seeing.due_ns == 0 || due < w.seeing.due_ns) { w.seeing.due_ns = due }
+        } else {
+            w.seeing.list[k].tell = false
+        }
+        if w.seeing.list[k].tell { news = true }
+    }
+    for k in 0..w.seeing.list.len() {
+        if w.seeing.list[k].pass == pass { continue }
+        w.seeing.list[k].dropped = true
+        w.seeing.list[k].tell = w.seeing.list[k].told
+        if w.seeing.list[k].told { news = true }
+    }
+    if !news { w.seeing.list.retain { e => !e.dropped && (e.since != 0 || e.told) } }
+    news
+}
+
+priv fn in_view<Msg>(w: ui.Scene<Msg>, i: u64, share: f32, screen: ui.Rect) -> bool {
+    if w.slab.v.decl.is_inert(i) || !(w.slab.shown.alpha[i] > 0.0) { return false }
+    let at = w.slab.shown.presented[i]
+    let room = ui.engine.clip_to(w.slab.shown.clip[i], screen)
+    let part = ui.engine.clip_to(screen, w.slab.shown.seen(i))
+    if !(part.w > 0.0 && part.h > 0.0) { return false }
+    let whole = std.num.min<f32>(at.w, room.w) * std.num.min<f32>(at.h, room.h)
+    part.w * part.h >= share * whole - 0.5
+}
+
+/// Tells the app what came into view and what went: what went first, so that one video stops before the next plays.
+pub fn watch_tick<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A) {
+    if !w.look_watched() { return }
+    let gones: Vec<Msg> = []
+    let seens: Vec<Msg> = []
+    let block = w.routing.current
+    for k in 0..w.seeing.list.len() {
+        if !w.seeing.list[k].tell { continue }
+        w.seeing.list[k].tell = false
+        if w.seeing.list[k].told {
+            w.seeing.list[k].told = false
+            w.seeing.list[k].since = 0
+            if w.seeing.list[k].gone is .Some(m) { gones.push(m.clone()) }
+            w.seeing.list[k].gone = .None
+        } else if block is .Some(b) {
+            let at = w.seeing.list[k].seen.to_u64()
+            let left = w.seeing.list[k].left
+            if at >= w.bindings[b].msgs.len() { continue }
+            seens.push(w.bindings[b].msgs[at].clone())
+            if left != NO_GONE && left.to_u64() < w.bindings[b].msgs.len() { w.seeing.list[k].gone = .Some(w.bindings[b].msgs[left.to_u64()].clone()) }
+            w.seeing.list[k].told = true
+        }
+    }
+    w.seeing.list.retain { e => !e.dropped }
+    for m in move gones { ui.dispatch(mut w, mut app, m) }
+    for m in move seens { ui.dispatch(mut w, mut app, m) }
+}
+
+/// The host's word that the app left the screen, or is back.
+pub fn watch_away<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, away: bool) {
+    w.seeing.away = away
+    // Nothing more is drawn while it is away, so what is gone is told now.
+    if away { ui.watch_tick(mut w, mut app) } else { w.repaint() }
+}
+
+/// A scope's messages moved: its watches point at them where they are now.
+fn shift_watches(mut d: ui.engine.Decl, start_nodes: u64, base: u32) {
+    for k in 0..d.watches.len() {
+        if d.watches[k].node.to_u64() < start_nodes { continue }
+        d.watches[k].seen += base
+        if d.watches[k].gone != NO_GONE { d.watches[k].gone += base }
+    }
+}

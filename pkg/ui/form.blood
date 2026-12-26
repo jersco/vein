@@ -1,0 +1,508 @@
+/// What a form is, in one place: which fields a sending button sends, what Return does on each, when a field tells
+/// what is wrong with it, and which values nobody is to read. A component declares its fields and buttons; the app
+/// says nothing about their order.
+namespace ui
+
+/// What a field holds. It picks the keyboard, its capital letters and spelling help, what the system offers to fill
+/// in, and what a browser's `autocomplete` says.
+@derive(Copy, Eq)
+pub enum Content {
+    /// Any words: a capital where a sentence starts, and spelling help.
+    Text
+    /// A person's whole name, or one of its two parts.
+    Name, GivenName, FamilyName
+    Email, Username
+    /// The password somebody already has, which the system offers to fill in, and a new one, for which it offers a
+    /// strong one and to keep it. Both are drawn as dots.
+    Password, NewPassword
+    /// Digits sent by message: the phone offers the ones that just came.
+    Code
+    Phone
+    Street, Street2, City, Region, PostalCode, Country
+    CardName, CardNumber
+    /// Month and year, such as 08/29.
+    CardExpiry
+    /// The digits on the back of a card. Drawn as dots.
+    CardCode
+    Number, Decimal, Url
+    /// Its Return key says Search, and it is part of no form.
+    Search
+    /// How much of something: a number, which may be a fraction such as "1 1/2".
+    Amount
+}
+
+/// What a button that sends a form does: the Return key of the form's last field says it, and presses the button.
+@derive(Copy, Eq)
+pub enum Sends { No, Go, Send, Done }
+
+/// What the engine keeps about a field: whether it is to tell what is wrong now, and whether a password is shown.
+@derive(Copy)
+pub struct FieldState { pub tells: bool = false, pub shown: bool = false }
+
+/// Whether the text is drawn as dots, and a screen reader is not told it.
+pub fn Content.hidden(c: ui.Content) -> bool { c is .Password | .NewPassword | .CardCode }
+
+/// Its number for a host, in the order they are written.
+pub fn Content.code(c: ui.Content) -> u16 {
+    match c {
+        .Text => 0, .Name => 1, .GivenName => 2, .FamilyName => 3, .Email => 4, .Username => 5, .Password => 6, .NewPassword => 7
+        .Code => 8, .Phone => 9, .Street => 10, .Street2 => 11, .City => 12, .Region => 13, .PostalCode => 14, .Country => 15
+        .CardName => 16, .CardNumber => 17, .CardExpiry => 18, .CardCode => 19, .Number => 20, .Decimal => 21, .Url => 22
+        .Search => 23, .Amount => 24
+    }
+}
+
+/// Whether nothing but the app and the system's fill-in may read the value: not `vein do`, not a log.
+pub fn Content.private(c: ui.Content) -> bool { c.hidden() || c is .Code | .CardNumber }
+
+/// The button declared next, or in the box declared next, sends the form it is in: the fields before it on its page or
+/// sheet, and those after it when no other such button follows them. While one of them is at fault
+/// (`View.wrong_field`) a press sends nothing. A button that takes no press still says so, and then Return does
+/// nothing. Call it for `.No` too: it does nothing.
+pub fn View.sends<Msg>(mut v: ui.View<Msg>, kind: ui.Sends) {
+    if !(kind is .No) { form_part(mut v, .Sends(kind)) }
+}
+
+/// A button that shows or hides what the password field `field` holds. It sends no message: the engine keeps whether
+/// it is shown, and `View.field_state` says so.
+pub fn View.reveals<Msg>(mut v: ui.View<Msg>, key: str, label: str, field: ui.Id, style: ui.StyleId) {
+    form_part(mut v, .Reveals(field))
+    v.silent_button(key, label, style)
+}
+
+/// Sets whether the field `id` tells its fault, or with `turn` shows or hides what it holds.
+fn View.keep_field<Msg>(mut v: View<Msg>, id: ui.Id, tells: bool, turn: bool) {
+    for e in mut v.simple_fields.entries {
+        if e.id != id.bits { continue }
+        if turn { e.kept.shown = !e.kept.shown } else { e.kept.tells = tells }
+    }
+}
+
+/// What is declared next takes lines of its own, as a text editor does: Return never leads to it, and the field
+/// before it does not send the form past it.
+pub fn View.takes_lines<Msg>(mut v: ui.View<Msg>) { form_part(mut v, .Lines) }
+
+/// What is wrong with the field declared last. The engine says when it is time to tell (`View.field_state`), reads it
+/// out then, and lets no form with such a field be sent. Say only what can be worked out from the app's own data:
+/// what a server refused can't be typed away, so it goes into the page as words of its own and stops nothing.
+pub fn View.wrong_field<Msg>(mut v: ui.View<Msg>, words: str) {
+    if words == "" || v.fields.len() == 0 { return }
+    let at = v.decl.bytes.len().to_u32()
+    std.buf.push_str(mut v.decl.bytes.items, words)
+    let last = v.fields.len() - 1
+    v.fields[last].wrong_at = at
+    v.fields[last].wrong_len = words.len().to_u32()
+    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+}
+
+/// What is kept about the field `id`, for the component that draws it.
+pub fn View.field_state<Msg>(v: ui.View<Msg>, id: ui.Id) -> ui.FieldState {
+    for e in v.simple_fields.entries { if e.id == id.bits { return e.kept } }
+    ui.FieldState {}
+}
+
+priv fn form_part<Msg>(mut v: ui.View<Msg>, part: ui.engine.FormPart) {
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark { node: v.decl.len().to_u32(), part: .Some(part), flags: 0u8, value_at: 0u32, value_len: 0u32 })
+    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+}
+
+namespace ui.engine
+
+/// What a node is to a form.
+@derive(Copy)
+pub enum FormPart {
+    Sends(ui.Sends)
+    Reveals(ui.Id)
+    Lines
+    /// The node is a field drawn as dots, and its real text is `len` bytes of `Decl.bytes` from `at`.
+    Hidden { at: u32, len: u32 }
+}
+
+/// A field of the declaration. `value_at` is where its real text is in `Decl.bytes`, `value_len` bytes of it: the
+/// node's own text for all but a hidden one.
+@derive(Copy)
+pub struct FieldBinding {
+    node: u32
+    id: ui.Id
+    selection: ui.FieldSelection
+    text_rev: u64
+    first_stop: u32
+    stop_count: u32
+    kind: ui.authority.FieldKind
+    value_at: u32 = 0
+    value_len: u32 = 0
+    read_only: bool = false
+    editor: Option<EditorTarget> = .None
+    holds: ui.Content = .Text
+    wrong_at: u32 = 0
+    wrong_len: u32 = 0
+}
+
+/// The most bytes of private values kept to be struck out of what a tool reads. Past it the oldest go.
+priv const MOST_PRIVATE: u64 = 4096
+
+/// A value a private field has held. `shortest` is how little of its start the field has held too, as it was deleted:
+/// every length in between is struck with it, so that deleting keeps one of these and not one a letter.
+priv struct PrivateValue { field: u64, value: str, shortest: u64 }
+
+/// What the window keeps about its forms between draws.
+pub struct Forms {
+    /// The field with the keyboard after the last event.
+    typing: ui.Id = ui.Id.none()
+    /// A field at fault that is to get the keyboard, after a send that could not go.
+    focus: ui.Id = ui.Id.none()
+    /// Set until the host has heard that a form went, which is all a browser asks before it offers to keep it.
+    sent: bool = false
+    /// A field of the form that went, until it has left the screen: see `surface.FORM_GONE`.
+    going: ui.Id = ui.Id.none()
+    /// What private fields have held, the oldest first: see `private_values`.
+    private: Vec<PrivateValue> = []
+    /// A tool can ask what the screen holds, so `private` is kept: see `note_for_tools`.
+    noting: bool = false
+    /// The field the system is filling in, which may be edited without the keyboard while that lasts.
+    filling: ui.Id = ui.Id.none()
+}
+
+/// The root of the sheet or menu that `node` is in, or 0 for the page: a form is all on one of them.
+priv fn screen_of(d: Decl, node: u64) -> u64 {
+    loop (at: u64 = node) {
+        let slot = d.style[at].to_u64()
+        if slot < d.styles.len() && d.styles[slot].overlay { break at }
+        let up = d.parent[at]
+        if up == ui.NO_NODE { break 0u64 } else { continue(up.to_u64()) }
+    }
+}
+
+/// The node of the button that sends the field at `node`, and what it does: the first sending button after it on its
+/// screen, else the last one before it, as with Save in a sheet's header.
+priv fn sender_of(d: Decl, node: u64) -> Option<(u32, ui.Sends)> {
+    let screen = screen_of(d, node)
+    let before: Option<(u32, ui.Sends)> = .None
+    for m in d.marks {
+        let .Some(part) = m.part else { continue }
+        let .Sends(kind) = part else { continue }
+        if screen_of(d, m.node.to_u64()) != screen { continue }
+        if m.node.to_u64() > node { return .Some((m.node, kind)) }
+        before = .Some((m.node, kind))
+    }
+    before
+}
+
+/// Whether node `k` is the node at `from` or inside it.
+priv fn under(d: Decl, from: u32, k: u32) -> bool { from.to_u64() < d.len() && from <= k && k < d.end[from.to_u64()] }
+
+/// The buttons that send although no field leads to them, such as a second one under the same fields. Empty for a
+/// screen without fields. For an audit.
+pub fn idle_senders<Msg>(w: ui.Scene<Msg>) -> Vec<ui.Id> {
+    let idle: Vec<ui.Id> = []
+    let d = w.slab.v.decl
+    if w.slab.v.fields.len() == 0 { return idle }
+    for m in d.marks {
+        let .Some(part) = m.part else { continue }
+        if !(part is .Sends(_)) { continue }
+        let reached = false
+        for f in w.slab.v.fields {
+            if sender_of(d, f.node.to_u64()) is .Some((node, _)) && node == m.node { reached = true }
+        }
+        if reached { continue }
+        for k in m.node.to_u64()..d.end[m.node.to_u64()].to_u64() {
+            if w.control(d.id[k]) is .Some(_) { idle.push(d.id[k]); break }
+        }
+    }
+    idle
+}
+
+/// What Return does on a field: its keyboard's key says it.
+@derive(Copy)
+pub enum Ahead {
+    Close
+    Search
+    Next(ui.Id)
+    /// The button at this node is pressed.
+    Send(u32, ui.Sends)
+}
+
+/// The key's number for a host: 0 done, 1 next, 2 go, 3 send, 4 search.
+pub fn Ahead.key(a: Ahead) -> u16 {
+    match a {
+        .Close => 0
+        .Search => 4
+        .Next(_) => 1
+        .Send(_, kind) => match kind { .Go => 2, .Send => 3, _ => 0 }
+    }
+}
+
+/// Whether Return goes from field to field through `f`.
+priv fn chained<Msg>(w: ui.Scene<Msg>, f: FieldBinding) -> bool {
+    f.kind is .SingleLine && !f.read_only && !(f.holds is .Search) && !w.keeps_typing(f.id)
+}
+
+/// What Return does on `f`, one of `fields` of `d`.
+priv fn ahead_in<Msg>(w: ui.Scene<Msg>, d: Decl, fields: [FieldBinding], f: FieldBinding) -> Ahead {
+    if f.holds is .Search { return .Search }
+    if !chained(w, f) { return .Close }
+    let .Some((sender, kind)) = sender_of(d, f.node.to_u64()) else { return .Close }
+    let screen = screen_of(d, f.node.to_u64())
+    let next: Option<FieldBinding> = .None
+    for g in fields {
+        if g.node <= f.node || !chained(w, g) || screen_of(d, g.node.to_u64()) != screen { continue }
+        if !(sender_of(d, g.node.to_u64()) is .Some((node, _)) && node == sender) { continue }
+        if next is .Some(nearest) && nearest.node < g.node { continue }
+        next = .Some(g)
+    }
+    if next is .Some(g) { return .Next(g.id) }
+    for m in d.marks {
+        let .Some(part) = m.part else { continue }
+        if !(part is .Lines) || m.node <= f.node || screen_of(d, m.node.to_u64()) != screen { continue }
+        if sender_of(d, m.node.to_u64()) is .Some((node, _)) && node == sender { return .Close }
+    }
+    .Send(sender, kind)
+}
+
+/// What Return does on the field `id`.
+pub fn ahead<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> Ahead {
+    let .Some(f) = current_field(w, id) else { return .Close }
+    if w.staged { ahead_in(w, w.draft.decl, w.draft.fields.view_of(), f) } else { ahead_in(w, w.slab.v.decl, w.slab.v.fields.view_of(), f) }
+}
+
+/// The fields of the form that the focused field `id` is in, in order, `id` among them. A field of no form is alone.
+pub fn form_of<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> Vec<FieldBinding> {
+    let form: Vec<FieldBinding> = []
+    let .Some(f) = current_field(w, id) else { return form }
+    let d = w.slab.v.decl
+    let sender = if chained(w, f) { sender_of(d, f.node.to_u64()) } else { Option<(u32, ui.Sends)>.None }
+    let .Some((button, _)) = sender else { form.push(f); return form }
+    for g in w.slab.v.fields {
+        if !chained(w, g) || !(sender_of(d, g.node.to_u64()) is .Some((node, _)) && node == button) { continue }
+        let at = form.len()
+        form.push(g)
+        while at > 0 && form[at - 1].node > g.node { form[at] = form[at - 1]; at -= 1; form[at] = g }
+    }
+    form
+}
+
+/// Where the name of the field at `node` is in `Decl.bytes`.
+pub fn field_name(d: Decl, node: u32) -> (u32, u32) {
+    for m in d.marks { if m.node == node && m.field_label is .Some(name) { return name } }
+    (0, 0)
+}
+
+/// Whether the person has typed in `id` and it does not tell its fault yet.
+priv fn untold<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> bool {
+    for e in w.slab.v.simple_fields.entries { if e.id == id.bits { return e.typed && !e.kept.tells } }
+    for e in w.draft.simple_fields.entries { if e.id == id.bits { return e.typed && !e.kept.tells } }
+    false
+}
+
+/// Has a screen reader say what is wrong with `f`.
+priv fn say_fault<Msg>(mut w: ui.Scene<Msg>, f: FieldBinding) {
+    if f.wrong_len == 0 { return }
+    let bytes: [u8] = w.slab.v.decl.bytes.view_of()
+    let from = f.wrong_at.to_u64()
+    let words = std.text.from_utf8_lossy(bytes[from..from + f.wrong_len.to_u64()])
+    w.a11y.news.push(News { words, urgent: false })
+}
+
+/// Whether the node at `node` is the button that shows a password: a button with no message, pressed all the same.
+fn shows_password(d: Decl, node: u64) -> bool {
+    // The marks are in the order of their nodes. This is asked of every node that is routed, on every frame.
+    let lo: u64 = 0
+    let hi = d.marks.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if d.marks[mid].node.to_u64() < node { lo = mid + 1 } else { hi = mid }
+    }
+    while lo < d.marks.len() && d.marks[lo].node.to_u64() == node {
+        if d.marks[lo].part is .Some(.Reveals(_)) { return true }
+        lo += 1
+    }
+    false
+}
+
+/// A press on the button `id`: whether its message may go. The button that shows a password only turns that. With a
+/// field at fault no form goes: each of its fields tells from now on, and the first gets the keyboard.
+fn form_press<Msg>(mut w: ui.Scene<Msg>, id: ui.Id) -> bool {
+    let .Some(node) = w.slab.v.decl.find(id) else { return true }
+    let reveals = ui.Id.none()
+    let sends: Option<u32> = .None
+    for m in w.slab.v.decl.marks {
+        let .Some(part) = m.part else { continue }
+        if !under(w.slab.v.decl, m.node, node) { continue }
+        match part { .Reveals(field) => { reveals = field }, .Sends(_) => { sends = .Some(m.node) }, _ => () }
+    }
+    if !reveals.is_none() {
+        // The entries are with whichever view drew last.
+        w.slab.v.keep_field(reveals, false, true)
+        w.draft.keep_field(reveals, false, true)
+        w.invalidate()
+        return false
+    }
+    let .Some(mark) = sends else { return true }
+    let mine: Vec<FieldBinding> = []
+    for f in w.slab.v.fields {
+        if f.read_only || !(sender_of(w.slab.v.decl, f.node.to_u64()) is .Some((button, _)) && button == mark) { continue }
+        mine.push(f)
+    }
+    let first: Option<FieldBinding> = .None
+    for f in mine {
+        if f.wrong_len > 0 && !(first is .Some(earliest) && earliest.node < f.node) { first = .Some(f) }
+    }
+    let .Some(f) = first else {
+        if mine.len() > 0 {
+            w.forms.sent = true
+            w.forms.going = mine[0].id
+        }
+        return true
+    }
+    for g in mine {
+        w.slab.v.keep_field(g.id, true, false)
+        w.draft.keep_field(g.id, true, false)
+    }
+    w.forms.focus = f.id
+    say_fault(mut w, f)
+    w.invalidate()
+    false
+}
+
+/// Return on the focused field. `.None` when the field leads nowhere, so that Return is as anywhere. Otherwise the
+/// keyboard has moved on, or the message of the form's button comes back, if the button takes a press and the form
+/// has no fault.
+fn press_return<Msg: std.Clone>(mut w: ui.Scene<Msg>) -> Option<Option<Msg>> {
+    let .Some(f) = focused_single_field(w) else { return .None }
+    match ahead(w, f.id) {
+        .Close | .Search => .None
+        .Next(to) => {
+            ui.run_effect(mut w, ui.Effect<Msg>.Focus { key: to })
+            .Some(Option<Msg>.None)
+        }
+        .Send(mark, kind) => {
+            let msg: Option<Msg> = .None
+            // The first control of what is marked. A button that takes no press is none.
+            let end = w.slab.v.decl.end[mark.to_u64()].to_u64()
+            for k in mark.to_u64()..end {
+                if w.control(w.slab.v.decl.id[k]) is .Some(pick) { msg = ui.take_pick_msg(mut w, pick); break }
+            }
+            if msg is .Some(_) && !(kind is .Send) {
+                let _ = ui.focus_button(mut w.eph, ui.Id.none())
+                w.repaint()
+            }
+            .Some(move msg)
+        }
+    }
+}
+
+/// Whether Return on the focused field goes on through a form, so that a host is not to close the keyboard itself.
+pub fn leads_on<Msg>(w: ui.Scene<Msg>) -> bool {
+    let .Some(f) = focused_single_field(w) else { return false }
+    ahead(w, f.id) is .Next(_) | .Send(_, _)
+}
+
+/// After every event: a field that was typed in and has been left tells its fault, a field at fault gets the keyboard
+/// after a send that could not go, and what private fields hold is noted.
+fn follow_form<Msg>(mut w: ui.Scene<Msg>) {
+    w.forms.filling = ui.Id.none()
+    let now = if focused_single_field(w) is .Some(f) { f.id } else { ui.Id.none() }
+    if now != w.forms.typing {
+        let left = w.forms.typing
+        w.forms.typing = now
+        if !left.is_none() && untold(w, left) && current_field(w, left) is .Some(f) && f.wrong_len > 0 {
+            w.slab.v.keep_field(left, true, false)
+            w.draft.keep_field(left, true, false)
+            say_fault(mut w, f)
+            w.invalidate()
+        }
+    }
+    let to = w.forms.focus
+    if !to.is_none() {
+        w.forms.focus = ui.Id.none()
+        ui.run_effect(mut w, ui.Effect<Msg>.Focus { key: to })
+        // The field may stand off the screen, where asking for the keyboard is not enough: go there as Tab does.
+        if w.slab.v.decl.find(to) is .Some(node) { let _ = ui.tab_take(mut w, node.to_u64()) }
+    }
+}
+
+/// Says that a tool can ask what the screen holds, as in a `vein dev` build and on a test's phone. A build for people
+/// never says it, and keeps no password past its field.
+pub fn note_for_tools<Msg>(mut w: ui.Scene<Msg>, on: bool = true) { w.forms.noting = on }
+
+/// Notes what the private fields of the declaration hold, so that it can be struck out of what a tool reads even
+/// after the fields are gone.
+fn note_private<Msg>(mut w: ui.Scene<Msg>) {
+    if !w.forms.noting { return }
+    for f in w.slab.v.fields {
+        // Under three bytes nothing is struck.
+        if !f.holds.private() || f.value_len < 3 { continue }
+        let bytes: [u8] = w.slab.v.decl.bytes.view_of()
+        let from = f.value_at.to_u64()
+        note_held(mut w.forms.private, f.id.bits, std.text.from_utf8_lossy(bytes[from..from + f.value_len.to_u64()]))
+    }
+}
+
+priv fn note_held(mut all: Vec<PrivateValue>, field: u64, move value: str) {
+    let typed_on: Option<u64> = .None
+    let deleted: Option<u64> = .None
+    for i in 0..all.len() {
+        let had = all[i].value.len()
+        if value.len() >= all[i].shortest && all[i].value.starts_with(value.clone()) { return }
+        if all[i].field != field { continue }
+        if value.starts_with(all[i].value.clone()) { typed_on = .Some(i) }
+        else if value.len() < had && all[i].value.starts_with(value.clone()) { deleted = .Some(i) }
+    }
+    if deleted is .Some(i) {
+        all[i].shortest = value.len()
+        return
+    }
+    let shortest = value.len()
+    if typed_on is .Some(i) {
+        // Typed on: what this field held a frame ago is struck with what it holds now. What was deleted to stays.
+        if all[i].shortest < all[i].value.len() { shortest = all[i].shortest }
+        let _ = (try all.remove(i)).ok()
+    }
+    let bytes = value.len()
+    for held in all { bytes += held.value.len() }
+    while bytes > MOST_PRIVATE && all.len() > 0 {
+        bytes -= all[0].value.len()
+        let _ = (try all.remove(0)).ok()
+    }
+    all.push(PrivateValue { field, value: move value, shortest })
+}
+
+/// The fields declared now that hold what no tool is to keep: see `Content.private`.
+pub fn private_fields<Msg>(w: ui.Scene<Msg>) -> Vec<ui.Id> {
+    let out: Vec<ui.Id> = []
+    for field in w.slab.v.fields { if field.holds.private() { out.push(field.id) } }
+    out
+}
+
+/// What private fields have held while the app ran, for `drive.wire.struck`, which `vein do` and logs go through:
+/// one to a line, how little of the value's start was held, a space, the value.
+pub fn private_values<Msg>(w: ui.Scene<Msg>) -> str {
+    let out: Vec<str> = []
+    for held in w.forms.private { out.push("${held.shortest} ${held.value}") }
+    std.text.join(out, "\n")
+}
+
+/// Puts `text` in place of what the field `field` holds, whether it has the keyboard or not, as the system's fill-in
+/// does.
+fn field_fill<Msg>(mut w: ui.Scene<Msg>, field: ui.Id, text: str) -> Option<PendingField> {
+    let .Some(f) = current_field(w, field) else { return .None }
+    if !(f.kind is .SingleLine) || f.read_only { return .None }
+    w.forms.filling = field
+    let clean = ui.field_single_line(text)
+    let op = if clean.len == 0 { ui.FieldOperation.Backspace } else { ui.FieldOperation.Type }
+    .Some(field_change_at(w, field, op, move clean, ui.FieldSelection { anchor: 0, caret: f.value_len.to_u64() }, f.text_rev))
+}
+
+/// Dots for `value`, one to each of what a person calls a letter, so that the caret keeps its place among them.
+pub fn dots(value: str) -> str {
+    let out: str = ""
+    let all = std.bytes.of_str(value)
+    let bytes: [u8] = all.view_of()
+    let at: u64 = 0
+    while at < bytes.len {
+        out.push("•")
+        let next = ui.next_utf8_cluster(bytes, at, bytes.len)
+        at = if next > at { next } else { at + 1 }
+    }
+    out
+}

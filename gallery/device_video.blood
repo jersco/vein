@@ -1,0 +1,68 @@
+/// The Device tab's rows for `compress`: choose a video, make it small enough to send, and stop it. `device.blood` calls
+/// them.
+namespace gallery
+
+pub enum VideoAct { Choose, Stop }
+
+pub struct VideoRows {
+    /// Whether this device can make one.
+    can: bool = false
+    /// Whether the picker is open for a video to make smaller.
+    choosing: bool = false
+    /// The call that makes one now, or 0.
+    making: u64 = 0, done: f64 = 0.0, told: str = ""
+    /// The one that was made, or "".
+    small: str = ""
+}
+
+pub fn video_start(mut c: ui.Cmds<Msg>) { let _ = compress.here(mut c) }
+
+pub fn VideoRows.act(mut m: VideoRows, a: VideoAct, mut c: ui.Cmds<Msg>) {
+    match a {
+        .Choose => { m.choosing = true; m.told = ""; let _ = photos.pick(mut c, 1, .Videos) }
+        .Stop => { compress.cancel(mut c, m.making); m.making = 0; m.told = "Stopped" }
+    }
+}
+
+/// The video that was chosen is made smaller: at most 8 MB, and its first minute. False for what another row asked.
+pub fn VideoRows.pictured(mut m: VideoRows, e: photos.Event, mut c: ui.Cmds<Msg>) -> bool {
+    if !m.choosing { return false }
+    m.choosing = false
+    match e {
+        .Picked(all) => if all.len() > 0 {
+            m.small = ""
+            m.done = 0.0
+            m.told = "Making it"
+            m.making = compress.video(mut c, all[0].path.clone(), 8_000_000, 60.0)
+        }
+        .Failed(x) => gallery.sorry(mut m.told, x)
+        .Saved(_) => ()
+    }
+    true
+}
+
+pub fn VideoRows.hear(mut m: VideoRows, h: compress.Event) {
+    match h {
+        .Progress(value) => m.done = value
+        .Made(video) => {
+            m.making = 0
+            m.small = video.path.clone()
+            m.told = "${(video.size + 500) / 1000} kB, ${video.width} × ${video.height}, ${(video.length + 0.5).to_i64()} s"
+        }
+        .TooLong => { m.making = 0; m.told = "Too long: trim it first" }
+        .Here(x) => m.can = x == .Yes
+        .Failed(why) => { m.making = 0; gallery.sorry(mut m.told, why) }
+    }
+}
+
+pub fn App.video_rows(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let m = s.device.films
+    if !m.can { return }
+    vein.section(mut v, e, "smaller", "A smaller video", "An MP4 of at most 8 MB: the first minute of the video you choose.") { mut v =>
+        if m.making == 0 { ask(mut v, e, "Choose a video", m.told, .Video(.Choose)) } else {
+            vein.progress_view(mut v, e, "made", "Making it smaller", m.done.to_f32())
+            ask(mut v, e, "Stop", "", .Video(.Stop))
+        }
+        if m.small != "" { video.view(mut v, "small", m.small, video.Spec {}, .Fill, .Fixed(220.0), e.theme.shape.card) { _ev => .None } }
+    }
+}

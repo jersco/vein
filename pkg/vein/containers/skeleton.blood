@@ -1,0 +1,101 @@
+namespace vein
+
+/// A row on its way: a picture and two lines that breathe, as high and as far in as a `row`. Put several in a
+/// `section` where the rows will be.
+///
+/// ```blood
+/// vein.section(mut v, e, "coming", "", "") { mut v => for i in 0..3 { vein.skeleton_row(mut v, e, "coming $i") } }
+/// ```
+@inline
+pub fn skeleton_row<Msg>(mut v: ui.View<Msg>, around: Env, key: str, picture: bool = true) {
+    let e = around.tuned(.Skeleton)
+    inset(mut v, e, key, 0.0, e.space(.Item)) { mut v =>
+        v.stack("row", ui.Box { w: .Fill }) { mut v =>
+            ghost_head(mut v, e, picture, e.pt(40.0))
+            loading_said(mut v, e)
+        }
+    }
+}
+
+/// A `card` on its way: the shape of its head and `lines` of text that breathe on a card's ground.
+///
+/// ```blood
+/// if s.plan is .None { vein.skeleton_card(mut v, e, "plan") }
+/// ```
+pub fn skeleton_card<Msg>(mut v: ui.View<Msg>, around: Env, key: str, lines: u64 = 2) {
+    let e = around.tuned(.Skeleton)
+    let ground = v.style(e.card_ground(v))
+    v.stack(key, ui.Box { w: .Fill, style: ground, pad: ui.Insets.all(e.space(.Group)) }) { mut v => v.col("shape", ui.Box { w: .Fill, gap: e.space(.Item) }) { mut v =>
+        ghost_head(mut v, e, true, e.pt(32.0))
+        for i in 0..lines {
+            // The last line of a text is rarely full.
+            v.row_ix(i, ui.Box { w: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: if i + 1 == lines { e.space(.Alone) * 2.0 } else { 0.0 }, bottom: 0.0 } }) { mut v => placeholder(mut v, e, "line", .Fill, e.pt(12.0)) }
+        }
+    }
+        loading_said(mut v, e)
+    }
+}
+
+/// What a screen reader hears of a shape, which has no words of its own.
+fn loading_said<Msg>(mut v: ui.View<Msg>, e: Env) {
+    v.text_box("said", e.say("Loading"), .Fill, .Fill, v.style(ui.Style { font: silent() }))
+}
+
+/// A picture of `size` points and two lines beside it.
+priv fn ghost_head<Msg>(mut v: ui.View<Msg>, e: Env, picture: bool, size: f32) {
+    v.row("head", ui.Box { w: .Fill, align: .Center, gap: e.space(.Item) }) { mut v =>
+        if picture { placeholder(mut v, e, "picture", .Fixed(size), size) }
+        v.col("words", ui.Box { w: .Fill, gap: e.space(.Near) }) { mut v =>
+            let room = v.room(ui.Size { w: v.width(), h: 0.0 }).w
+            placeholder(mut v, e, "title", .Fixed(std.num.min<f32>(room * 0.7, e.pt(180.0))), e.pt(14.0))
+            placeholder(mut v, e, "detail", .Fixed(std.num.min<f32>(room * 0.45, e.pt(120.0))), e.pt(11.0))
+        }
+    }
+}
+
+/// Half a breath of what is still loading.
+const BREATH: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.55, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.55, bounce: 0.0 } }
+
+/// Breathes in and out: 0 to 1 and back. It is only painted, so `draw` runs once each half breath and the page stays
+/// free while it waits. `.None` with Reduce Motion, where nothing breathes.
+priv fn breath<Msg>(mut v: ui.View<Msg>, name: str) -> Option<ui.Slide> {
+    if !(v.springs.pref is .Full) { return .None }
+    let was = v.slide(name, 0.0)
+    let at = v.live(name, if was.x == was.to { 1.0 - was.to } else { was.to }, BREATH)
+    // For ever, so only while it can be seen.
+    v.draw_when_there(at, true)
+    .Some(at)
+}
+
+priv const BREATHING: [ui.Stop; 2] = [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, opacity: 0.45 }]
+
+/// Grey lines that breathe where text will be, while it loads.
+pub fn skeleton<Msg>(mut v: ui.View<Msg>, around: Env, key: str, lines: u64) {
+    let e = around.tuned(.Skeleton)
+    let row = e
+    inset(mut v, row, key, 0.0, 15.0) { mut v =>
+        let c = e.of(e.theme.colors.track)
+        // A grey line has no words: what is heard is a text laid over them.
+        v.stack("shape", ui.Box { w: .Fill }) { mut v =>
+            v.col("lines", ui.Box { gap: e.space(.Near) }) { mut v =>
+                if breath(mut v, "breath") is .Some(at) { v.follow(at, BREATHING) }
+                for i in 0..lines {
+                    let st = v.style(ui.Style { bg: .Some(c), corners: e.corners(e.theme.shape.skeleton), radius: e.theme.shape.skeleton, transition: .Snap, pad: ui.Insets.zero() })
+                    // The last line of a text is rarely full.
+                    v.row_ix(i, ui.Box { h: .Fixed(e.pt(13.0)), pad: ui.Insets { left: 0.0, top: 0.0, right: if i + 1 == lines { 110.0 } else { 0.0 }, bottom: 0.0 } }) { mut v => v.rect("ink", ui.Box { h: .Fill, style: st }) }
+                }
+            }
+            loading_said(mut v, e)
+        }
+    }
+}
+
+/// One gray bar that breathes where a word, a number or a picture will be, `w` by `h`, for a placeholder in the shape of
+/// what is on its way.
+pub fn placeholder<Msg>(mut v: ui.View<Msg>, around: Env, key: str, w: ui.Sizing, h: f32) {
+    let e = around.tuned(.Skeleton)
+    let at = breath(mut v, "$key.breath")
+    v.rect(key, ui.Box { w, h: .Fixed(h), style: v.style(ui.Style { bg: .Some(e.of(e.theme.colors.track)), corners: e.corners(e.theme.shape.skeleton), radius: e.theme.shape.skeleton, transition: .Snap, pad: ui.Insets.zero() }) })
+    if at is .Some(at) { v.follow_last(at, BREATHING) }
+    v.decorative()
+}

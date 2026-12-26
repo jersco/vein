@@ -1,0 +1,229 @@
+/// The two recipes of docs/components.md, "A track of your own, and things to carry": they have to stay ones that work.
+/// Everything they use is public, as in an app.
+namespace testing.recipe_tests
+
+@derive(Eq)
+pub enum Msg { Price(u64, u64), Over(Option<u64>), Moved(u64, u64) }
+
+pub struct App {
+    system: vein.System
+    low: u64 = 20
+    high: u64 = 80
+    /// The box each thing is in, and the one the finger is over.
+    boxes: Vec<u64>
+    over: Option<u64> = .None
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg.clone()) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut s: App, msg: Msg) {
+    match msg {
+        .Price(low, high) => { s.low = low; s.high = high }
+        .Over(box) => s.over = box
+        .Moved(thing, box) => { s.boxes[thing] = box; s.over = .None }
+    }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.col("page", ui.Box { w: .Fill, pad: ui.Insets.all(16.0), gap: 16.0 }) { mut v =>
+        price_range(mut v, e, s.low, s.high, 100, { low, high => .Price(low, high) })
+        sorting(mut v, e, ["To do", "Done"], ["Apples", "Bread"], s.boxes, s.over, { box => .Over(box) }, { thing, box => .Moved(thing, box) })
+    }
+}
+
+// The first recipe.
+
+/// Two thumbs on one line, for a range from 0 to `most`.
+pub fn price_range<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, low: u64, high: u64, most: u64, send: |u64, u64| -> Msg) {
+    v.stack("range", ui.Box { w: .Fill, h: .Fixed(44.0) }) { mut v =>
+        // How far a thumb can go: the room less its own width.
+        let span = std.num.max<f32>(v.room().w - 44.0, 1.0)
+        let at = span / most.to_f32()
+        // A finger or a mouse takes the nearer thumb. A page still scrolls up and down under it.
+        if v.pan(.Sideways) is .Some(ev) {
+            let n = (ui.clamp01((ev.x - ev.rect.x - 22.0) / span) * most.to_f32() + 0.5).to_u64()
+            v.answer(if n < low || (n <= high && n - low < high - n) { send(n, high) } else { send(low, n) })
+        }
+        v.col("line", ui.Box { w: .Fill, h: .Fill, justify: .Center, pad: ui.Insets.xy(22.0, 0.0) }) { mut v =>
+            // A tap beside the thumbs brings the nearer one. On a thumb, its own button is on top and nothing moves.
+            let tapped = false
+            v.on_shared_drag({ ev =>
+                if !(ev.kind is .End) || std.f32.abs(ev.dx) >= 8.0 || std.f32.abs(ev.dy) >= 8.0 { .None } else {
+                    let n = (ui.clamp01((ev.x - ev.rect.x - 22.0) / span) * most.to_f32() + 0.5).to_u64()
+                    if n == low || n == high { .None } else {
+                        tapped = true
+                        .Some(if n < low || (n <= high && n - low < high - n) { send(n, high) } else { send(low, n) })
+                    }
+                }
+            })
+            if tapped { v.feel(.Tick) }
+            vein.shape(mut v, "all", .Fill, .Fixed(4.0), e.color(.Tertiary), .Capsule, 2.0)
+        }
+        v.col("chosen", ui.Box {}) { mut v =>
+            v.shift(22.0 + low.to_f32() * at, 20.0)
+            vein.shape(mut v, "part", .Fixed((high - low).to_f32() * at), .Fixed(4.0), e.color(.Tint), .Capsule, 2.0)
+        }
+        // The arrow keys and a screen reader move a thumb by one, and no further than the other.
+        let same = send(low, high)
+        thumb(mut v, e, "Lowest", low, low.to_f32() * at, same.clone(), send(if low > 0 { low - 1 } else { 0 }, high), send(std.num.min<u64>(low + 1, high), high))
+        thumb(mut v, e, "Highest", high, high.to_f32() * at, same, send(low, if high > low { high - 1 } else { low }), send(low, std.num.min<u64>(high + 1, most)))
+    }
+}
+
+fn thumb<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, value: u64, x: f32, move press: Msg, move less: Msg, move more: Msg) {
+    v.stack(words, ui.Box { w: .Fixed(44.0), h: .Fixed(44.0) }) { mut v =>
+        v.shift(x, 0.0)
+        v.col("dot", ui.Box { pad: ui.Insets.all(10.0) }) { mut v => vein.shape(mut v, "in", .Fixed(24.0), .Fixed(24.0), e.color(.Primary), .Circle, 12.0) }
+        let bare = ui.Color.clear()
+        // Its words are for a screen reader: at size 0 they are not painted.
+        let unseen = ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(bare), hover_bg: .Some(bare), pressed_bg: .Some(bare), focus_ink: .Some(e.color(.Tint)), corners: .Circle }
+        v.button_box("hit", words, .Fill, .Fill, v.style(unseen), move press)
+        v.describe(0u8, "$value")
+        v.adjusts(move less, move more)
+    }
+}
+
+// The second recipe.
+
+/// Things in boxes. Drag one into another box, or press it to send it to the next one.
+pub fn sorting<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, boxes: [str], things: [str], inside: Vec<u64>, over: Option<u64>, lit: |Option<u64>| -> Msg, moved: |u64, u64| -> Msg) {
+    v.col("boxes", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        let places: Vec<ui.Id> = [v.scope_id().child(boxes[b]) for b in 0..boxes.len()]
+        for b in 0..boxes.len() {
+            let ground = if over == .Some(b) { e.color(.Tint).with_alpha(0.25) } else { e.color(.Tertiary).with_alpha(0.12) }
+            let plate = v.style(ui.Style { bg: .Some(ground), radius: 12.0, corners: .Rounded })
+            v.wrap_row(boxes[b], ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.all(12.0), style: plate }) { mut v =>
+                vein.span(mut v, e, "title", boxes[b], .Headline, .Primary)
+                for n in 0..things.len() {
+                    if inside[n] != b { continue }
+                    v.stack(things[n], ui.Box { w: .Hug }) { mut v =>
+                        // The thing goes where the finger goes, over what is around it.
+                        let x = v.slide("x", 0.0)
+                        let y = v.slide("y", 0.0)
+                        v.shift(x.x, y.x)
+                        if v.pan(.Any) is .Some(ev) {
+                            let to: Option<u64> = .None
+                            for i in 0..places.len() { if v.where_is(places[i], ui.Rect.zero()).contains(ev.x, ev.y) { to = .Some(i) } }
+                            if ev.kind is .End | .Cancel {
+                                v.slide_to(x, 0.0, ui.motion.SETTLE)
+                                v.slide_to(y, 0.0, ui.motion.SETTLE)
+                                if ev.kind is .End && to is .Some(i) { v.answer(moved(n, i)) } else { v.answer(lit(.None)) }
+                            } else {
+                                v.slide_hold(x, ev.dx, ev.vx)
+                                v.slide_hold(y, ev.dy, ev.vy)
+                                v.answer(lit(to))
+                            }
+                        }
+                        // A screen reader is offered every other box by name.
+                        for i in 0..boxes.len() { if i != b { v.spoken_action("Move ${things[n]} to ${boxes[i]}", moved(n, i)) } }
+                        v.col("above", ui.Box { w: .Hug, style: v.style(ui.Style { overlay: x.x != 0.0 || y.x != 0.0 }) }) { mut v =>
+                            vein.chip(mut v, e, "chip", things[n], false, moved(n, (b + 1) % boxes.len()))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn start() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, boxes: [0u64, 0u64] }
+    p.show(mut app)
+    (p, app)
+}
+
+test "recipe: a range is set by the nearer thumb, by finger, by the arrows and by a screen reader" {
+    let (p, app) = start()
+    let (low, high) = (p.rect("Lowest"), p.rect("Highest"))
+    assert p.drag_by(mut app, "Lowest", 40.0, 0.0)
+    assert app.low > 20 && app.high == 80
+    assert p.drag_by(mut app, "Highest", -40.0, 0.0)
+    assert app.high < 80
+    // Past the other one, that one is taken along.
+    assert p.drag_by(mut app, "Lowest", 400.0, 0.0)
+    assert app.low <= app.high && app.high == 100
+    assert low.x < high.x
+    let was = app.low
+    assert p.less(mut app, "Lowest")
+    assert p.equals(app.low, was - 1, "a screen reader takes it down by one")
+    assert p.tap(mut app, "Lowest")
+    assert p.equals(app.low, was - 1, "a press does not move it")
+    assert p.key(mut app, "right")
+    assert p.equals(app.low, was, "and the arrows move the thumb that was pressed")
+}
+
+/// A finger down and up again at `x`, and whether it ticked.
+priv fn tap_at(mut p: testing.Phone<Msg>, mut app: App, x: f32) -> bool {
+    let at = p.rect("Lowest")
+    p.finger_down(mut app, x, at.y + at.h * 0.5)
+    p.lift(mut app)
+    let ticks = false
+    for _ in 0..6 {
+        if (ui.ios.requests(mut p.w, p.kept.touch, false) & 64u32) != 0u32 { ticks = true }
+        p.frame(mut app)
+    }
+    let _ = p.settle(mut app)
+    ticks
+}
+
+test "recipe: a tap on a range's track brings the nearer thumb, and one on a thumb does nothing" {
+    let (p, app) = start()
+    let low = p.rect("Lowest")
+    let one = (p.rect("Highest").x - low.x) / 60.0
+    let zero = low.x + 22.0 - 20.0 * one
+    assert p.check(tap_at(mut p, mut app, zero + 40.0 * one), "a tick for a tap")
+    assert p.equals(app.low, 40u64, "the nearer thumb is the low one")
+    assert p.equals(app.high, 80u64)
+    assert p.check(tap_at(mut p, mut app, zero + 65.0 * one), "a tick")
+    assert p.equals(app.high, 65u64, "and here the high one")
+    assert p.check(!tap_at(mut p, mut app, zero + 65.0 * one + 6.0), "no tick on a thumb")
+    assert p.equals(app.high, 65u64, "a tap on a thumb moves nothing")
+    assert p.equals(app.low, 40u64)
+}
+
+test "recipe: a thing is carried into another box, pressed there, or sent by name" {
+    let (p, app) = start()
+    assert p.drag(mut app, "Apples", "Done")
+    assert p.equals(app.boxes[0], 1u64, "it landed where it was let go")
+    assert app.over == .None
+    assert p.tap(mut app, "Apples")
+    assert p.equals(app.boxes[0], 0u64, "a press sends it on")
+    assert p.activate(mut app, "Move Bread to Done")
+    assert p.equals(app.boxes[1], 1u64)
+    // Let go nowhere, it goes back.
+    assert p.drag_by(mut app, "Apples", 0.0, 500.0)
+    assert p.equals(app.boxes[0], 0u64, "outside every box it stays")
+}
+
+test "recipe: both fit a phone 320 wide with large words" {
+    let (p, app) = start()
+    p.text_size(1.35)
+    p.resize(mut app, 320, 640)
+    for name in ["Lowest", "Highest", "Apples", "Bread"] {
+        let at = p.rect(name)
+        assert at.x >= 0.0 && at.right() <= 320.0
+    }
+    let (apples, bread) = (p.rect("Apples"), p.rect("Bread"))
+    assert apples.y != bread.y || bread.x - apples.right() < 20.0
+}
+
+test "recipe: a mouse drags both, and the keyboard alone moves a thing" {
+    let (p, app) = start()
+    p.mouse()
+    p.show(mut app)
+    assert p.drag_by(mut app, "Lowest", 40.0, 0.0)
+    assert app.low > 20
+    assert p.drag(mut app, "Apples", "Done")
+    assert p.equals(app.boxes[0], 1u64)
+    let (q, other) = start()
+    for _ in 0..3 { assert q.key(mut other, "tab") }
+    assert q.key(mut other, "enter")
+    assert q.equals(other.boxes[0], 1u64, "apples after three stops: the spoken actions are none")
+    assert q.equals(other.boxes[1], 0u64)
+}

@@ -1,0 +1,203 @@
+/// Selecting words of a `markdown` across its rows. A finger that holds still selects a word and drags on from it, a
+/// mouse drags; a key over the selection copies it. Code and tables keep their own keys and scrolling.
+namespace vein
+
+/// What is selected: from the word it began on, in row `from_row`, to where the finger went.
+@derive(Copy)
+priv struct MdSelection {
+    /// 0 nothing, 1 the finger is down and its row is not yet found, 2 it is selecting, 3 it is selected.
+    state: u8 = 0
+    from_row: u64 = 0
+    from_at: u64 = 0
+    from_end: u64 = 0
+    to_row: u64 = 0
+    to_at: u64 = 0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// The `markdown` itself, which keeps it for all its rows.
+    root: ui.Id = ui.Id.none()
+}
+
+priv const MD_SELECT: str = "md.sel"
+
+priv fn md_selection<Msg>(mut v: ui.View<Msg>, e: Env) -> MdSelection {
+    let k = v.kept(MD_SELECT, 8)
+    let s = MdSelection { state: k[0].to_u8(), from_row: k[1].to_u64(), from_at: k[2].to_u64(), from_end: k[3].to_u64(), to_row: k[4].to_u64(), to_at: k[5].to_u64(), x: k[6], y: k[7], root: v.scope_id() }
+    v.keep(MD_SELECT, move k)
+    // A mouse selects as it drags; a finger first holds still, so that it can still scroll.
+    if v.pan(if e.look.mouse { .Any } else { .Hold }) is .Some(ev) {
+        match ev.kind {
+            .Start => {
+                s = MdSelection { state: 1, x: if e.look.mouse { ev.x - ev.dx } else { ev.x }, y: if e.look.mouse { ev.y - ev.dy } else { ev.y }, root: s.root }
+                v.feel(.Tick)
+                v.keep_drawing()
+            }
+            .Move => if s.state == 2 { s.x = ev.x; s.y = ev.y }
+            .End | .Cancel => s.state = if s.state == 2 { 3 } else { 0 }
+        }
+        md_select_keep(mut v, s)
+    }
+    s
+}
+
+priv fn md_select_keep<Msg>(mut v: ui.View<Msg>, s: MdSelection) {
+    v.keep_at(s.root, MD_SELECT, [s.state.to_f32(), s.from_row.to_f64().to_f32(), s.from_at.to_f64().to_f32(), s.from_end.to_f64().to_f32(), s.to_row.to_f64().to_f32(), s.to_at.to_f64().to_f32(), s.x, s.y])
+}
+
+/// The two ends, first and last, each a row and a byte of its words.
+priv fn md_span(s: MdSelection) -> ((u64, u64), (u64, u64)) {
+    if s.to_row < s.from_row || (s.to_row == s.from_row && s.to_at < s.from_at) { return ((s.to_row, s.to_at), (s.from_row, s.from_end)) }
+    if s.to_row > s.from_row || s.to_at > s.from_end { return ((s.from_row, s.from_at), (s.to_row, s.to_at)) }
+    ((s.from_row, s.from_at), (s.from_row, s.from_end))
+}
+
+/// Whether a row that has no words of its own to color lies inside the selection.
+priv fn md_within(s: MdSelection, i: u64) -> bool {
+    if s.state < 2 { return false }
+    let (a, b) = md_span(s)
+    i > a.0 && i < b.0
+}
+
+/// The byte of the row's words under a point `x`, `y` from the text's corner.
+priv fn md_hit<Msg>(mut v: ui.View<Msg>, lines: Vec<Vec<Piece>>, bits: Vec<Bit>, high: f32, gap: f32, x: f32, y: f32) -> u64 {
+    if lines.len() == 0 { return 0 }
+    let n = std.num.min<u64>((std.num.max<f32>(y, 0.0) / (high + gap)).to_u64(), lines.len() - 1)
+    let count = lines[n].len()
+    for j in 0..count {
+        let p = lines[n][j].clone()
+        if x < p.x + p.width || j + 1 == count {
+            if x <= p.x { return p.from }
+            let font = bits[p.bit].font
+            let at: u64 = 0
+            while at < p.words.len() {
+                let next = std.text.next_grapheme(p.words, at)
+                let before = v.measure_text(p.words[..at].clone(), font)
+                let after = v.measure_text(p.words[..next].clone(), font)
+                if x < p.x + (before + after) * 0.5 { break }
+                at = next
+            }
+            return p.from + at
+        }
+    }
+    0
+}
+
+/// The word around a byte of `words`: what a finger that holds still takes.
+priv fn md_word(words: str, at: u64) -> (u64, u64) {
+    let a = std.num.min<u64>(at, words.len())
+    let b = a
+    while a > 0 && words.byte(a - 1) != ' ' && words.byte(a - 1) != '\n' { a -= 1 }
+    while b < words.len() && words.byte(b) != ' ' && words.byte(b) != '\n' { b += 1 }
+    (a, b)
+}
+
+/// Takes this row's part in selecting and returns the stretch of its words to color. `of` is the box of its words.
+priv fn md_marks<Msg>(mut v: ui.View<Msg>, e: Env, sel: MdSelection, i: u64, of: ui.Id, lines: Vec<Vec<Piece>>, bits: Vec<Bit>, high: f32, gap: f32, words: str) -> Vec<(u64, u64)> {
+    let s = sel
+    let none: Vec<(u64, u64)> = []
+    if s.state == 1 || s.state == 2 {
+        let r = v.where_is(of, ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+        if r.w <= 0.0 { v.keep_drawing() }
+        else if s.y >= r.y && s.y < r.y + r.h {
+            let at = md_hit(mut v, lines, bits, high, gap, s.x - r.x, s.y - r.y)
+            if s.state == 1 {
+                let (a, b) = if e.look.mouse { (at, at) } else { md_word(words, at) }
+                s = MdSelection { state: 2, from_row: i, from_at: a, from_end: b, to_row: i, to_at: b, ..s }
+                md_select_keep(mut v, s)
+                v.keep_drawing()
+            } else if s.to_row != i || s.to_at != at {
+                s.to_row = i
+                s.to_at = at
+                md_select_keep(mut v, s)
+                v.keep_drawing()
+            }
+        }
+    } else if s.state == 0 { v.unwhere(of) }
+    if s.state < 2 { return none }
+    let (a, b) = md_span(s)
+    if i < a.0 || i > b.0 { return none }
+    let from: u64 = if i == a.0 { a.1 } else { 0 }
+    let to: u64 = if i == b.0 { b.1 } else { words.len() }
+    if from < to { return [(from, to)] }
+    none
+}
+
+/// The selected words, a line for each row. Code and tables between the ends come whole.
+priv fn md_selected(e: Env, d: markdown.Document, set: MdSet, spec: MarkdownSpec, sel: MdSelection) -> str {
+    let (a, b) = md_span(sel)
+    let out = ""
+    for i in a.0..std.num.min<u64>(b.0 + 1, d.rows.len()) {
+        let row = d.rows[i].clone()
+        let block = d.block(row.path)
+        let words = ""
+        if row.shows == .Text {
+            let all = md_words(md_of_block(e, d, row, block, set, spec).bits)
+            let from: u64 = if i == a.0 { std.num.min<u64>(a.1, all.len()) } else { 0 }
+            let to: u64 = if i == b.0 { std.num.min<u64>(b.1, all.len()) } else { all.len() }
+            if from < to { words = all[all.floor_char_boundary(from)..all.floor_char_boundary(to)].clone() }
+        } else if i > a.0 && i < b.0 && row.shows == .Code {
+            let at: u64 = 0
+            for n in 0..row.to {
+                let end = md_line_end(block.text, at)
+                if n >= row.from { if n > row.from { words.push("\n") }; words.push(block.text[at..end]) }
+                at = end + 1
+            }
+        } else if i > a.0 && i < b.0 && row.shows == .Table {
+            for r in row.from..row.to {
+                if r > row.from { words.push("\n") }
+                for c in 0..block.kids[r].kids.len() {
+                    if c > 0 { words.push("\t") }
+                    words.push(markdown.words_of(block.kids[r].kids[c].spans))
+                }
+            }
+        }
+        if words != "" {
+            if out != "" { out.push("\n") }
+            out.push(words)
+        }
+    }
+    out
+}
+
+/// The keys that copy a selection and let it go, under the row where it ends and over everything.
+priv fn md_copy_pill<Msg>(mut v: ui.View<Msg>, e: Env, d: markdown.Document, set: MdSet, spec: MarkdownSpec, sel: MdSelection, i: u64, of: ui.Id, send: |move MarkdownEvent| -> Msg) {
+    if sel.state != 3 { return }
+    let (a, b) = md_span(sel)
+    if b.0 != i || a == b { return }
+    let r = v.where_is(of, ui.Rect.zero())
+    if r.w <= 0.0 { return }
+    let words = md_selected(e, d, set, spec, sel)
+    let _ = v.present("pill", ui.Layer { open: true, holds: .Nothing, kept: true }) { mut v, move at =>
+        let room = e.over_room(ui.Size { w: at.window.w, h: at.window.h })
+        let high = e.pt(44.0)
+        let keys = kept_in(room, r.x, r.y + r.h + 6.0, e.pt(150.0), high)
+        let wide = keys.w
+        v.col("place", ui.Box { h: .Hug, pad: ui.Insets { left: keys.x, top: keys.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let st = v.style(e.keyed(ui.Style { bg: .Some(e.of(e.theme.colors.panel)), border: .Some(e.of(e.theme.colors.line)), border_w: 1.0, radius: e.theme.shape.inner, pad: ui.Insets.zero() }, e.theme.shape.inner, high))
+            v.row("keys", ui.Box { w: .Fixed(wide), h: .Fixed(high), align: .Center, style: st }) { mut v =>
+                v.stack("copy", ui.Box { w: .Fill, h: .Fixed(high) }) { mut v =>
+                    v.button_box("go", e.say("Copy"), .Fill, .Fill, v.style(e.unseen()), send(.Copy { words, key: "md.selection" }))
+                    v.row("word", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        v.text("w", e.say("Copy"), v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(.Tint)), pad: ui.Insets.zero() }))
+                    }
+                }
+                if e.held == v.scope_id().child("x").child("close") {
+                    md_select_keep(mut v, MdSelection { root: sel.root })
+                    v.keep_drawing()
+                }
+                v.stack("x", ui.Box.fixed(high, high)) { mut v =>
+                    v.button_box("close", e.say("Close"), .Fill, .Fill, v.style(e.unseen()), send(.Selected("")))
+                    v.row("mark", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.decorative(); image(mut v, e, "x", "xmark", e.theme.text.footnote, .Secondary) }
+                }
+            }
+        }
+    }
+}
+
+/// Command C copies what is selected.
+priv fn md_copy_keys<Msg>(mut v: ui.View<Msg>, e: Env, d: markdown.Document, set: MdSet, spec: MarkdownSpec, sel: MdSelection, send: |move MarkdownEvent| -> Msg) {
+    if sel.state != 3 { return }
+    let words = md_selected(e, d, set, spec, sel)
+    if words != "" { v.on_key(.Char('c'), ui.Mods { cmd: true }, send(.Copy { words, key: "md.selection" })) }
+}

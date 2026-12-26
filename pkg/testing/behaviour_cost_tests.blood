@@ -1,0 +1,98 @@
+/// How often `draw` runs for one use of a control. A control keeps these numbers when its behaviour moves into
+/// `vein.bare`, so that no component got slower by being cut in two.
+namespace testing.behaviour_cost_tests
+
+@derive(Eq)
+pub enum Msg { Press, Wifi(bool), Done(bool), Volume(f32) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    wifi: bool = false
+    done: bool = false
+    volume: f32 = 0.5
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Press => {}
+            .Wifi(n) => s.wifi = n
+            .Done(n) => s.done = n
+            .Volume(n) => s.volume = n
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.col("page", ui.Box { h: .Fill, gap: 24.0 }) { mut v =>
+        vein.button(mut v, e, "press", "Press", .Press)
+        vein.toggle(mut v, e, "wifi", "Wi-Fi", s.wifi) { on => .Wifi(on) }
+        vein.check(mut v, e, "done", "Done", s.done) { on => .Done(on) }
+        vein.slider(mut v, e, "volume", "Volume", s.volume, { to => .Volume(to) }, vein.Range { step: 0.1 })
+    }
+}
+
+fn ready() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    p.exactly()
+    (move p, move app)
+}
+
+fn spent(mut p: testing.Phone<Msg>, mut app: App, before: ui.Work, what: str) -> str {
+    let _ = p.settle(mut app)
+    let w = p.work().since(before)
+    "$what ${w.draws()}"
+}
+
+test "what draw costs for one use of each control" {
+    let (p, app) = ready()
+    let got: Vec<str> = []
+
+    let before = p.work()
+    assert p.tap(mut app, "Press")
+    got.push(spent(mut p, mut app, before, "button tap"))
+
+    let before = p.work()
+    assert p.tap(mut app, "Wi-Fi")
+    got.push(spent(mut p, mut app, before, "toggle tap"))
+
+    let track = p.rect("Wi-Fi")
+    let (x, y) = (track.x + track.w - 40.0, track.y + track.h / 2.0)
+    let before = p.work()
+    p.finger_down(mut app, x, y)
+    p.move_to(mut app, x - 60.0, y, 0.3)
+    p.lift(mut app)
+    got.push(spent(mut p, mut app, before, "toggle drag"))
+
+    let before = p.work()
+    assert p.tap(mut app, "Done")
+    got.push(spent(mut p, mut app, before, "check tap"))
+
+    let bar = p.rect("Volume")
+    let before = p.work()
+    p.finger_down(mut app, bar.x + bar.w / 2.0, bar.y + bar.h / 2.0)
+    p.move_to(mut app, bar.x + bar.w * 0.9, bar.y + bar.h / 2.0, 0.3)
+    p.lift(mut app)
+    got.push(spent(mut p, mut app, before, "slider drag"))
+
+    let before = p.work()
+    assert p.less(mut app, "Volume")
+    got.push(spent(mut p, mut app, before, "slider step"))
+
+    p.mouse()
+    let _ = p.settle(mut app)
+    let at = p.rect("Press")
+    let before = p.work()
+    p.hover(mut app, at.x + at.w / 2.0, at.y + at.h / 2.0)
+    p.hover(mut app, at.x + at.w / 2.0 + 2.0, at.y + at.h / 2.0)
+    got.push(spent(mut p, mut app, before, "hover"))
+
+    let all = std.text.join(got, ", ")
+    assert p.check(all == "button tap 1, toggle tap 1, toggle drag 6, check tap 1, slider drag 13, slider step 1, hover 0", all)
+}

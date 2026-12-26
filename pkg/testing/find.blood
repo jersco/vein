@@ -1,0 +1,361 @@
+/// Finding things on the screen, and saying what was there when something is not found.
+namespace testing
+
+/// Something on the screen. `value` is what a slider or switch is set to.
+pub struct Found {
+    pub words: str, pub value: str, pub rect: ui.Rect, pub chosen: bool
+    pub role: ui.engine.Role = ui.engine.Role.Group
+    pub disabled: bool = false
+    way: u8 = 0u8
+    text_view: u64 = 0
+    id: ui.Id = ui.Id.none()
+    parent: ui.Id = ui.Id.none()
+}
+
+fn Found.dup(f: Found) -> Found {
+    Found { words: f.words.clone(), value: f.value.clone(), rect: f.rect, chosen: f.chosen, role: f.role, disabled: f.disabled, way: f.way, text_view: f.text_view, id: f.id, parent: f.parent }
+}
+
+/// Which thing is meant. Words alone are enough for most; this says more when several things have the same.
+///
+/// ```blood
+/// assert p.tap(mut app, testing.button("Delete").near("Buy milk"))
+/// assert p.tap(mut app, testing.containing("milk").below("Today"))
+/// assert p.tap(mut app, testing.words("Edit").nth(1))
+/// ```
+pub struct By {
+    exact: str = ""
+    part: str = ""
+    kind: Option<ui.engine.Role> = .None
+    /// Not 0: a button that is this way out.
+    way: u8 = 0u8
+    place: Option<u64> = .None
+    within: str = ""
+    beside: str = ""
+    under: str = ""
+    /// Also what only a screen reader can reach, such as the actions of a row that is closed.
+    spoken: bool = false
+}
+
+/// The thing with exactly these words.
+pub fn words(all: str) -> By { By { exact: all.clone() } }
+/// Anything whose words have `part` in them, in small or capital letters.
+pub fn containing(part: str) -> By { By { part: part.clone() } }
+/// Anything that is a button, a switch, a heading and so on: `testing.role(.Switch)`.
+pub fn role(r: ui.engine.Role) -> By { By { kind: .Some(r) } }
+pub fn button(all: str) -> By { By { exact: all.clone(), kind: .Some(.Button) } }
+pub fn switch(all: str) -> By { By { exact: all.clone(), kind: .Some(.Switch) } }
+pub fn heading(all: str) -> By { By { exact: all.clone(), kind: .Some(.Heading) } }
+
+/// Only what is inside the thing with these words: a dialog, a card, or the section or row they are the title of:
+/// `testing.words("Delete").inside("Items")`.
+pub fn By.inside(move b: By, outer: str) -> By { b.within = outer.clone(); b }
+/// The one closest to the thing with these words.
+pub fn By.near(move b: By, other: str) -> By { b.beside = other.clone(); b }
+/// The first one under the thing with these words.
+pub fn By.below(move b: By, other: str) -> By { b.under = other.clone(); b }
+/// The first is 0, counted from the top.
+pub fn By.nth(move b: By, i: u64) -> By { b.place = .Some(i); b }
+
+/// What actions take: the words, or a `By`.
+pub trait Target { fn by(s: Self) -> testing.By }
+impl testing.Target for str { fn by(s: Self) -> testing.By { testing.words(s) } }
+impl testing.Target for testing.By {
+    fn by(s: Self) -> testing.By { testing.By { exact: s.exact.clone(), part: s.part.clone(), kind: s.kind, way: s.way, place: s.place, within: s.within.clone(), beside: s.beside.clone(), under: s.under.clone(), spoken: s.spoken } }
+}
+
+fn By.say(b: By) -> str {
+    let out = if b.exact != "" { "\"${b.exact}\"" } else if b.part != "" { "something with \"${b.part}\" in it" } else { "something" }
+    if b.kind is .Some(k) { out.push(" (a ${drive.kind_word(k)})") }
+    if b.within != "" { out.push(" inside \"${b.within}\"") }
+    if b.beside != "" { out.push(" near \"${b.beside}\"") }
+    if b.under != "" { out.push(" below \"${b.under}\"") }
+    if b.place is .Some(i) { out.push(", number ${i}") }
+    out
+}
+
+/// Everything on the screen that has words, from the top.
+pub fn Phone.all<Msg>(p: Phone<Msg>) -> Vec<Found> { drive.found(p.w).map { f => seen(f) } }
+
+priv fn seen(f: drive.Found) -> Found {
+    Found { words: f.words.clone(), value: f.value.clone(), rect: f.rect, chosen: f.chosen, role: f.role, disabled: f.disabled, way: f.way, text_view: f.text_view, id: f.id, parent: f.parent }
+}
+
+fn By.want(b: By) -> drive.Want {
+    drive.Want { exact: b.exact.clone(), part: b.part.clone(), kind: b.kind, way: b.way, place: b.place, within: b.within.clone(), beside: b.beside.clone(), under: b.under.clone(), spoken: b.spoken }
+}
+
+/// What is on the screen, a line each. Print it when a test does not find something.
+pub fn Phone.words<Msg>(p: Phone<Msg>) -> str { std.text.join(p.all().map { f => if f.value == "" { f.words.clone() } else { "${f.words}: ${f.value}" } }, "\n") }
+
+/// All that `on` could mean, from the top.
+pub fn Phone.find_all<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> Vec<Found> {
+    let want = T.by(on).want()
+    let all = drive.seen(p.w)
+    drive.matching(p.w, all, want).map { i => seen(all[i]) }
+}
+
+/// The one `on` means: the last on the screen, which is the one in front, unless `on` says otherwise.
+pub fn Phone.find<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> Option<Found> {
+    let want = T.by(on).want()
+    let all = drive.seen(p.w)
+    let matches = drive.matching(p.w, all, want)
+    if drive.picked(all, matches, want) is .Some(i) { return .Some(seen(all[i])) }
+    .None
+}
+
+/// How many times a screen reader was told `words` so far, by `View.announce` in the app or in a component.
+///
+/// ```blood
+/// assert p.tap(mut app, "Save") && p.heard("Saved") == 1
+/// ```
+pub fn Phone.heard<Msg>(p: Phone<Msg>, words: str) -> u64 {
+    let n: u64 = 0
+    for told in p.w.a11y.news { if told.words == words { n += 1 } }
+    n
+}
+
+pub fn Phone.sees<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> bool {
+    if p.find(T.by(on)) is .Some(_) { p.checked("sees", T.by(on)); return true }
+    p.missing("sees", T.by(on))
+    false
+}
+/// That something is not there. Says so when it is, which `!sees` cannot.
+pub fn Phone.gone<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> bool {
+    if p.find(T.by(on)) is .None { p.checked("gone", T.by(on)); return true }
+    let by = T.by(on)
+    let at = p.find(T.by(on))
+    p.note("still there: ${by.say()}\nOn the screen:\n${p.tree(if at is .Some(f) { f.words.clone() } else { "" })}")
+    false
+}
+/// Whether a tab, a row or one of several choices is the chosen one, or a switch or checkbox is on.
+pub fn Phone.chosen<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> bool {
+    if p.find(T.by(on)) is .Some(f) {
+        if f.chosen { return true }
+        p.note("not chosen: \"${f.words}\"\nOn the screen:\n${p.tree(f.words.clone())}")
+    } else { p.missing("chosen", T.by(on)) }
+    false
+}
+/// Whether what the field `on` holds contains `words`, such as the lines of an editor. A test that plays
+/// in a real app checks it there too, against what the system's own view has told the app. A secure field is not read.
+pub fn Phone.contains<Msg, T: testing.Target>(p: Phone<Msg>, on: T, words: str) -> bool {
+    let .Some(f) = p.find(T.by(on)) else { p.missing("contains", T.by(on)); return false }
+    if !f.value.contains(words) {
+        p.note("contains: \"${f.words}\" holds \"${f.value}\", not \"$words\"")
+        return false
+    }
+    p.record("contains", [f.words.clone(), p.after(f), words.clone()])
+    true
+}
+pub fn Phone.value<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> str { if p.find(T.by(on)) is .Some(f) { f.value.clone() } else { "" } }
+pub fn Phone.disabled<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> bool { p.find(T.by(on)) is .Some(f) && f.disabled }
+/// Where it is on the screen, in points. Asked for what is not there, the test fails: whether something is there is
+/// asked with `sees` and `gone`. Words inside something that is pressed are not there on their own, as to a finger and
+/// a screen reader: ask for the thing.
+pub fn Phone.rect<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> ui.Rect {
+    if p.find(T.by(on)) is .Some(f) { return f.rect }
+    p.missing("rect", T.by(on))
+    p.note("rect: ${p.instead(T.by(on))}")
+    // A test that went on with a rectangle of nothing would pass on nothing.
+    assert false
+    ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+/// What to ask for where `rect` has nothing to give.
+fn Phone.instead<Msg>(p: Phone<Msg>, by: By) -> str {
+    let wanted = if by.exact != "" { by.exact.clone() } else { by.part.clone() }
+    if p.shown && wanted != "" {
+        for t in ui.ios.letterings(p.w) {
+            if t.points < 1.0 || t.words != wanted { continue }
+            // The smallest thing they are drawn in.
+            let (x, y) = (t.rect.x + t.rect.w * 0.5, t.rect.y + t.rect.h * 0.5)
+            let of = ""
+            let least: f32 = 0.0
+            for f in p.all() {
+                if !f.rect.contains(x, y) || of != "" && f.rect.w * f.rect.h >= least { continue }
+                of = f.words.clone()
+                least = f.rect.w * f.rect.h
+            }
+            if of != "" && of != wanted { return "\"$wanted\" is drawn, as part of \"$of\", which is one thing to a finger and a screen reader. Ask for \"$of\"." }
+        }
+    }
+    let heard = By { exact: by.exact.clone(), part: by.part.clone(), kind: by.kind, spoken: true }
+    if !by.spoken && p.find(heard) is .Some(f) { return "only a screen reader is told of \"${f.words}\", as something to do with the thing it is on. Ask for that thing." }
+    "there is no rectangle to give. To ask whether something is there, ask sees or gone."
+}
+
+/// The background of what `on` names: of the first box drawn where it is that has one. `None` when nothing fills
+/// it, as under a painter that drew the part itself.
+pub fn Phone.fill<Msg, T: testing.Target>(p: Phone<Msg>, on: T) -> Option<ui.Color> {
+    let at = p.rect(on)
+    let d = p.w.slab.v.decl
+    for i in 0..d.len() {
+        if i >= p.w.slab.shown.presented.len() { break }
+        let r = p.w.slab.shown.presented[i]
+        if std.f32.abs(r.x - at.x) > 0.5 || std.f32.abs(r.y - at.y) > 0.5 || std.f32.abs(r.w - at.w) > 0.5 || std.f32.abs(r.h - at.h) > 0.5 { continue }
+        let slot = d.style[i].to_u64()
+        if slot < d.styles.len() && d.styles[slot].bg is .Some(c) && c.a > 0.0 { return .Some(c) }
+    }
+    .None
+}
+
+/// What the runtime has to say about painters that drew nothing, once. See `Scene.take_painter_note`.
+pub fn Phone.painter_note<Msg>(mut p: Phone<Msg>) -> Option<str> { p.w.take_painter_note() }
+
+fn Phone.checked<Msg>(p: Phone<Msg>, what: str, by: By) {
+    if by.exact != "" { p.record(what, ["exact", by.exact.clone()]) }
+    else if by.part != "" { p.record(what, ["part", by.part.clone()]) }
+}
+
+/// A line in the test's output, which is shown when the test fails.
+fn say_failed(words: str) { let _ = dbg("✗ ${words}") }
+
+/// The same, saying which phone it was when a test runs on several.
+fn Phone.note<Msg>(p: Phone<Msg>, words: str) {
+    say_failed(if p.name == "" { words.clone() } else { "[${p.name}] ${words}" })
+    p.send_steps()
+}
+
+/// How many letters have to change to make one of the two the other.
+priv fn distance(a: str, b: str) -> u64 {
+    let x: Vec<std.text.Char> = []
+    for c in a.chars() { x.push(std.text.lower_char(c)) }
+    let y: Vec<std.text.Char> = []
+    for c in b.chars() { y.push(std.text.lower_char(c)) }
+    if x.len() > 80 || y.len() > 80 { return 80 }
+    let row: Vec<u64> = []
+    for j in 0..=y.len() { row.push(j) }
+    for i in 1..=x.len() {
+        let corner = row[0]
+        row[0] = i
+        for j in 1..=y.len() {
+            let keep = corner + (if x[i - 1] == y[j - 1] { 0u64 } else { 1u64 })
+            corner = row[j]
+            row[j] = std.num.min<u64>(keep, std.num.min<u64>(row[j] + 1, row[j - 1] + 1))
+        }
+    }
+    row[y.len()]
+}
+
+/// Says that `by` was not found, what came closest and what was there.
+fn Phone.missing<Msg>(p: Phone<Msg>, action: str, by: By) {
+    if !p.shown { p.note("${action}: nothing has been drawn yet. Do something first, or call p.show(mut app)."); return }
+    let all = p.all()
+    let out = "${action}: nothing on the screen is ${by.say()}."
+    for anchor in [by.within.clone(), by.beside.clone(), by.under.clone()] { if anchor != "" && !all.any({ f => f.words == anchor }) { out.push(" There is no \"${anchor}\" either.") } }
+    let wanted = if by.exact != "" { by.exact.clone() } else { by.part.clone() }
+    let near = ""
+    if wanted != "" {
+        let best = ""
+        let least: u64 = 1000
+        let low = drive.lower(wanted)
+        for f in all {
+            let d = if drive.lower(f.words) == low { 0u64 } else if drive.lower(f.words).contains(low) || low.contains(drive.lower(f.words)) { 1u64 } else { distance(wanted, f.words) }
+            if d < least { least = d; best = f.words.clone() }
+        }
+        if best != "" && least * 2 <= std.num.max<u64>(wanted.len(), 4u64) {
+            if best == wanted { for f in all { if f.words == best { out.push("\nThere is \"${best}\", a ${drive.kind_word(f.role)}."); break } } }
+            else { out.push("\nClosest: \"${best}\"") }
+            near = best.clone()
+        }
+    }
+    out.push("\nOn the screen:\n${p.tree(near)}")
+    p.note(out)
+}
+
+/// What is on the screen as a tree: a line for each thing with words, set in under what it is grouped with. Print it
+/// while writing a test, with `dbg`. A failure shows it by itself.
+pub fn Phone.screen<Msg>(p: Phone<Msg>) -> str { p.tree("") }
+
+fn Phone.tree<Msg>(p: Phone<Msg>, mark: str) -> str {
+    let all = p.all()
+    if all.len() == 0 { return "  nothing with words" }
+    let tree = ui.ios.spoken(p.w)
+    // How many things with words each group holds. A group is worth a level when it holds some but not all.
+    let ups: Vec<Vec<ui.Id>> = []
+    for f in all {
+        let chain: Vec<ui.Id> = []
+        let up = f.parent
+        for _ in 0..64 {
+            if up.is_none() { break }
+            chain.push(up)
+            let next = ui.Id.none()
+            for k in 0..tree.len() { if tree[k].id == up { next = tree[k].parent; break } }
+            up = next
+        }
+        ups.push(chain)
+    }
+    let groups: Vec<Vec<ui.Id>> = []
+    let least: u64 = 100
+    for i in 0..all.len() {
+        let levels: Vec<ui.Id> = []
+        let before: u64 = 0
+        for up in ups[i] {
+            let held: u64 = 0
+            for chain in ups { for x in chain { if x == up { held += 1; break } } }
+            // A wrapper around the same things as the one inside it says nothing more.
+            if held > 1 && held < all.len() && held != before { levels.push(up) }
+            before = held
+        }
+        least = std.num.min<u64>(least, levels.len())
+        groups.push(levels)
+    }
+    let out = ""
+    let last: Vec<ui.Id> = []
+    for i in 0..all.len() {
+        if i == 80 { out.push("\n  … and ${all.len() - i} more"); break }
+        let levels: Vec<ui.Id> = []
+        for up in groups[i] { levels.push(up) }
+        // A rule between two groups that lie side by side, which the depth alone does not tell apart.
+        if i > 0 && levels.len() > 0 && last.len() == levels.len() && last[0] != levels[0] { out.push("\n") }
+        let f = all[i].dup()
+        out.push(if i == 0 { "  " } else { "\n  " })
+        for _ in 0..std.num.min<u64>(levels.len() - least, 8) { out.push("  ") }
+        out.push("${f.words}${if f.value == "" { "" } else { ": ${f.value}" }}  (${drive.kind_word(f.role)}${if f.disabled { ", disabled" } else { "" }}${if f.chosen { ", chosen" } else { "" }} at ${f.rect.x.to_i32()}, ${f.rect.y.to_i32()}${if p.on_screen(f.rect) { "" } else { ", off the screen" }})")
+        if mark != "" && f.words == mark { out.push("  <-- closest") }
+        last = levels
+    }
+    out
+}
+
+/// That two things are the same, said as a failure: what was expected, what there was, and the screen.
+/// `assert p.equals(app.water, 50, "water")`.
+pub fn Phone.equals<Msg, T: std.Eq + std.Show>(p: Phone<Msg>, got: T, want: T, what: str = "") -> bool {
+    if got == want { return true }
+    p.note("${if what == "" { "" } else { "${what}: " }}expected ${want}, got ${got}\nOn the screen:\n${p.tree("")}")
+    false
+}
+
+/// Any other condition, with words for what it means: `assert p.check(app.log.len() > 0, "the meal was logged")`.
+pub fn Phone.check<Msg>(p: Phone<Msg>, ok: bool, why: str) -> bool {
+    if ok { return true }
+    p.note("not so: ${why}\nOn the screen:\n${p.tree("")}")
+    false
+}
+
+fn Phone.on_screen<Msg>(p: Phone<Msg>, r: ui.Rect) -> bool {
+    let (x, y) = drive.middle(r)
+    r.w > 0.0 && r.h > 0.0 && x >= 0.0 && y >= 0.0 && x <= p.wide.to_f32() && y <= p.down().to_f32()
+}
+
+/// Finds `on` for an action. Something that is still on its way is waited for, and so is one that moves.
+fn Phone.locate<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, action: str, by: By) -> Option<Found> {
+    p.ready(mut app)
+    let until = p.w.now_ns + 5_000_000_000
+    loop {
+        let found = p.find(testing.By.by(by))
+        if found is .Some(f) && p.on_screen(f.rect) {
+            if !p.lively { return .Some(f.dup()) }
+            // A person does not tap a button that is still flying in.
+            let was = f.rect
+            p.frame(mut app)
+            if p.find(testing.By.by(by)) is .Some(g) && drive.apart(was, g.rect) < 0.04 { return .Some(g.dup()) }
+        }
+        if p.w.now_ns >= until || !p.expecting() {
+            if found is .Some(f) { p.note("${action}: ${by.say()} is off the screen, at ${f.rect.x.to_i32()}, ${f.rect.y.to_i32()}. Use scroll_to first.") }
+            else { p.missing(action, testing.By.by(by)) }
+            return .None
+        }
+        p.next(mut app, until)
+    }
+}

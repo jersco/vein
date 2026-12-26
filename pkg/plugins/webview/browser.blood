@@ -1,0 +1,428 @@
+/// The app's own browser: a page with its bars, over the app, ready made.
+///
+/// ```blood
+/// pub struct App { browser: webview.Browser = webview.Browser {} }           // keep it in the app
+/// .Read => s.browser.open("https://blood-lang.org")                   // open an address
+/// webview.browser(mut v, e, s.browser) { move t => .Browser(t) }               // once, in the screen
+/// .Browser(t) => s.browser.follow(t, mut cmds)                        // in `update`
+/// ```
+///
+/// The bar at its head always names the host the page came from, never only what the page calls itself. It is pulled
+/// away by that bar, never by the page, so that scrolling a page cannot close it.
+namespace webview
+
+/// How a browser comes up: over the whole window from below, as a sheet, or as a page from the side.
+@derive(Copy, Eq)
+pub enum Shown { Cover, Sheet, Page }
+
+/// A browser and where it is. Keep one in your app and hand it every `BrowserTap`.
+pub struct Browser {
+    pub open: bool = false
+    pub shown: Shown = .Cover
+    /// What its pages may do.
+    pub rules: Rules = Rules {}
+    /// Tapping the address lets the person change it.
+    pub edit_address: bool = false
+    /// The address asked for.
+    pub url: str = ""
+    /// Where the page is now.
+    pub page: Page = Page {}
+    pub trouble: Option<Trouble> = .None
+    /// Its bars are out of the way, as the page was scrolled down.
+    pub tucked: bool = false
+    menu: bool = false
+    finding: bool = false
+    editing: bool = false
+    typed: str = ""
+    elsewhere: bool = false
+    /// Goes up with every opening, so that each is a new page with no history of the last.
+    visit: u64 = 0
+}
+
+/// What happened in a browser. Give it to `Browser.follow`.
+pub enum BrowserTap {
+    Close
+    Back
+    Forward
+    Reload
+    Stop
+    Retry
+    Menu
+    Chose(Option<u64>)
+    Edit
+    Typed(str)
+    Go
+    Next
+    Done
+    Page(Event)
+}
+
+/// Opens the browser at `url`. "example.com" is taken as "https://example.com".
+pub fn Browser.open(mut b: Browser, url: str) {
+    let at = address(url)
+    b.open = true
+    b.visit += 1
+    b.url = at.clone()
+    // The page tells its own address once it is there.
+    b.page = Page { loading: true }
+    b.trouble = .None
+    b.tucked = false
+    b.menu = false
+    b.finding = false
+    b.editing = false
+    b.elsewhere = false
+    if judge(b.rules, at) is .Refused { b.refuse(at) }
+}
+
+/// What someone typed, as an address.
+pub fn address(words: str) -> str {
+    let w = words.trim().clone()
+    let kind = scheme_of(w)
+    // "localhost:3000" reads as a kind of its own; it is a host and its port.
+    if kind != "" && kind != "localhost" && !kind.contains(".") { return w }
+    "https://$w"
+}
+
+/// Where the browser is: the page's address once one is there, else the one asked for.
+pub fn Browser.address_now(b: Browser) -> str { if b.page.url == "" { b.url.clone() } else { b.page.url.clone() } }
+
+/// Only an address of the web can be handed to the system's browser.
+priv fn Browser.can_leave(b: Browser) -> bool {
+    let scheme = scheme_of(b.address_now())
+    scheme == "http" || scheme == "https"
+}
+
+/// The rules as the host code compares them.
+priv fn plain(rules: Rules) -> Rules { Rules { hosts: [host_name(h) for h in rules.hosts], private: rules.private, camera: rules.camera, location: rules.location, swipes: rules.swipes } }
+
+/// The name the page inside is told things by.
+pub fn Browser.name(b: Browser) -> str { "browser ${b.visit}" }
+
+priv fn Browser.refuse(mut b: Browser, url: str) {
+    b.trouble = .Some(Trouble { cause: .Refused, words: "", url: url.clone() })
+    b.page.loading = false
+}
+
+/// Does what was tapped, and takes in what the page tells.
+///
+/// ```blood
+/// .Browser(t) => s.browser.follow(t, mut cmds)
+/// ```
+pub fn Browser.follow<Msg>(mut b: Browser, t: BrowserTap, mut cmds: ui.Cmds<Msg>) {
+    let name = b.name()
+    match t {
+        .Close => b.open = false
+        .Back => { b.trouble = .None; b.elsewhere = false; tell(mut cmds, name, .Back) }
+        .Forward => { b.trouble = .None; b.elsewhere = false; tell(mut cmds, name, .Forward) }
+        .Reload => { b.trouble = .None; b.elsewhere = false; tell(mut cmds, name, .Reload) }
+        .Stop => { b.page.loading = false; tell(mut cmds, name, .Stop) }
+        .Retry => {
+            if b.trouble is .Some(t) {
+                let url = t.url.clone()
+                b.trouble = .None
+                b.page.loading = true
+                tell(mut cmds, name, .Go(url))
+            }
+        }
+        .Menu => b.menu = true
+        .Chose(which) => {
+            b.menu = false
+            if which is .Some(i) {
+                if i == 0 { let _ = share.link(mut cmds, b.address_now()) }
+                else if i == 1 { clipboard.copy(mut cmds, b.address_now()) }
+                else if i == 2 && b.can_leave() { tell(mut cmds, name, .Outside(b.address_now())) }
+                else { b.finding = true; b.editing = false; b.typed = ""; b.tucked = false }
+            }
+        }
+        .Edit => { b.editing = true; b.finding = false; b.typed = b.address_now() }
+        .Typed(words) => b.typed = words.clone()
+        .Go => {
+            b.editing = false
+            let at = address(b.typed)
+            if judge(b.rules, at) is .Refused { b.refuse(at) }
+            else {
+                b.trouble = .None
+                b.elsewhere = false
+                b.page.loading = true
+                tell(mut cmds, name, .Go(at))
+            }
+        }
+        .Next => if b.typed != "" { tell(mut cmds, name, .Find(b.typed.clone())) }
+        .Done => {
+            if b.finding { tell(mut cmds, name, .Unfind) }
+            b.finding = false
+            b.editing = false
+        }
+        .Page(e) => b.hear(e)
+    }
+}
+
+priv fn Browser.hear(mut b: Browser, e: Event) {
+    match e {
+        .Changed(page) => {
+            // A new loading is a new page, and the last one's troubles are over.
+            if page.loading && !b.page.loading { b.trouble = .None }
+            b.page = page.clone()
+        }
+        .Broke(t) => { b.trouble = .Some(t.clone()); b.page.loading = false; b.tucked = false }
+        .Scrolled(down) => b.tucked = down && !b.finding && !b.editing
+        // The very first address was not for this browser: it has gone to the system's, and there is nothing to show.
+        .Left(_) => if b.page.url == "" { b.open = false }
+        // The address it could not show is where the browser is now, for its bar and for "Open it".
+        .Elsewhere(link) => {
+            b.elsewhere = true
+            b.page.url = link.clone()
+            b.page.title = ""
+            b.page.secure = false
+            b.page.loading = false
+        }
+        _ => {}
+    }
+}
+
+/// Draws the browser over the app. Call it once, in the screen; where does not matter.
+///
+/// ```blood
+/// webview.browser(mut v, e, s.browser) { move t => .Browser(t) }
+/// ```
+pub fn browser<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: vein.Env, b: Browser, send: |move BrowserTap| -> Msg) {
+    let e = around.tuned(.Sheet)
+    let calm = e.look.calm
+    let layer = ui.Layer { open: b.open, motion: e.theme.motion.sheet, here: true, fades: calm }
+    let taps = [send(BrowserTap.Close), send(BrowserTap.Back), send(BrowserTap.Forward), send(BrowserTap.Reload), send(BrowserTap.Stop),
+        send(BrowserTap.Retry), send(BrowserTap.Menu), send(BrowserTap.Edit), send(BrowserTap.Go), send(BrowserTap.Next), send(BrowserTap.Done)]
+    let .Some(over_screen) = v.open_layer("webview.browser", layer) else { return }
+    let at = over_screen.stands
+    let screen = at.window
+    let safe = e.look.safe
+    let sideways = b.shown is .Page
+    let gap = if b.shown is .Sheet { safe.top + e.theme.size.sheet_top } else { 0.0 }
+    let far = if sideways { screen.w } else { screen.h - gap }
+    // One number for how much of it is there, which a finger on the bar moves without `draw`.
+    let up = v.live("up", far, e.theme.motion.sheet, if at.shown.x < 1.0 { 0.0 } else { far })
+    v.leaves(up, 0.0)
+    if b.shown is .Sheet && !calm {
+        v.rect("dim", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(e.shade(1.0)), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() }) })
+        v.follow_last(up, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: far }])
+        v.decorative()
+    }
+    let ground = e.of(e.theme.colors.background)
+    let r: f32 = if b.shown is .Sheet { e.theme.shape.sheet } else { 0.0 }
+    v.col("place", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: gap, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ground), corners: e.corners(r), radius: r, clip_children: true, transition: .Snap, pad: ui.Insets.zero() })
+        v.col("panel", ui.Box { h: .Fill, style: st }) { mut v =>
+            if calm { v.follow(up, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: far }]) }
+            else if sideways { v.follow(up, [ui.Stop { at: 0.0, x: screen.w }, ui.Stop { at: far }]) }
+            else { v.follow(up, [ui.Stop { at: 0.0, y: far }, ui.Stop { at: far }]) }
+            v.describe_dialog()
+            let wide = screen.w >= 700.0
+            v.col("head", ui.Box {}) { mut v =>
+                // Pulled down, or to the side for a page, by the bar alone.
+                let way: ui.Pan = if sideways { .Right } else { .Down }
+                if v.drag(up, way, -1.0, [0.0, far], e.theme.motion.sheet, 0.4, 0.2, false, true, false) is .Some(.LetGo { rest: to }) {
+                    if to == 0.0 { v.answer(taps[0].clone()) }
+                }
+                v.col("clear", ui.Box { pad: ui.Insets { left: safe.left, top: if b.shown is .Sheet { 6.0 } else { safe.top }, right: safe.right, bottom: 0.0 } }) { mut v =>
+                    // The line that says how far the page is lies along the foot of the bar, on its hairline, and takes
+                    // no room of its own: nothing moves as it comes and goes.
+                    v.stack("top", ui.Box {}) { mut v =>
+                        head(mut v, e, b, wide, screen.w - safe.left - safe.right, taps, { move t => send(t) })
+                        if b.page.loading { v.col("line", ui.Box { h: .Fill, justify: .End }) { mut v => progress(mut v, e, b.page.progress, screen.w - safe.left - safe.right) } }
+                    }
+                }
+                hairline(mut v, e, "under")
+            }
+            // The page, and what stands over it when there is no page to show.
+            v.stack("page", ui.Box { h: .Fill }) { mut v =>
+                let what: View = .Page { name: b.name(), url: b.url.clone(), rules: plain(b.rules), refused: native.never_opened_schemes() }
+                native.show(mut v, b.name(), what, .Fill, .Fill, 0.0) { x => .Some(send(.Page(x))) }
+                if b.trouble is .Some(t) { sorry(mut v, e, t, taps[5].clone()) }
+                else if b.elsewhere { elsewhere(mut v, e, b, taps[2].clone(), { move t => send(t) }) }
+                else if b.page.slow && b.page.loading { waiting(mut v, e) }
+            }
+            v.col("foot", ui.Box {}) { mut v =>
+                if b.finding || (!wide && !b.tucked) { hairline(mut v, e, "over") }
+                v.col("clear", ui.Box { pad: ui.Insets { left: safe.left, top: 0.0, right: safe.right, bottom: safe.bottom } }) { mut v =>
+                    if b.finding { finder(mut v, e, b, taps, { move t => send(t) }) }
+                    else if !wide && !b.tucked {
+                        v.row("tools", ui.Box { h: .Fixed(52.0), align: .Center, pad: ui.Insets.xy(e.theme.space.margin - 2.0, 0.0) }) { mut v =>
+                            ways(mut v, e, b, taps)
+                            vein.spacer(mut v)
+                            vein.icon_button(mut v, e.in_bar(), "menu", "More", "ellipsis", taps[6].clone())
+                        }
+                    }
+                }
+            }
+            // The way back goes by steps: out of the find bar or the address, a page back, and only then out of the
+            // browser.
+            if b.finding || b.editing { v.on_back(taps[10].clone()) }
+            else if b.page.back && !b.elsewhere { v.on_back(taps[1].clone()) }
+            // The keys of a browser, on a computer.
+            v.key(ui.KeyIn.Char { ch: 114u32 }, ui.Mods { cmd: true }, taps[3].clone())
+            v.key(ui.KeyIn.Char { ch: 91u32 }, ui.Mods { cmd: true }, taps[1].clone())
+            v.key(ui.KeyIn.Char { ch: 93u32 }, ui.Mods { cmd: true }, taps[2].clone())
+        }
+    }
+    if b.menu { more(mut v, e, b, gap, { move t => send(t) }) }
+    if v.close_layer(move over_screen) is .Some(how) && !(how is .Outside) { v.answer(taps[0].clone()) }
+}
+
+/// The menu, open at its button.
+priv fn more<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, b: Browser, gap: f32, send: |move BrowserTap| -> Msg) {
+    let actions: Vec<vein.Action> = [vein.Action { words: "Share", symbol: "square.and.arrow.up" }, vein.Action { words: "Copy link", symbol: "doc.on.doc" }]
+    if b.can_leave() { actions.push(vein.Action { words: "Open in ${if b.page.browser == "" { "the browser" } else { b.page.browser.clone() }}", symbol: "arrow.up.right.square" }) }
+    actions.push(vein.Action { words: "Find in page", symbol: "magnifyingglass" })
+    let screen = ui.Size { w: v.width(), h: v.height() }
+    // Its button is at the end of the foot, or of the head in a wide window.
+    let from = if screen.w >= 700.0 { ui.Rect { x: screen.w - 56.0, y: gap + e.look.safe.top, w: 44.0, h: 44.0 } }
+        else { ui.Rect { x: screen.w - 56.0, y: screen.h - e.look.safe.bottom - 48.0, w: 44.0, h: 44.0 } }
+    vein.menu(mut v, e, "webview.menu", actions, .Some(from)) { i => send(.Chose(i)) }
+}
+
+/// Back and forward, lively only when there is somewhere to go.
+priv fn ways<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, b: Browser, taps: [Msg; 11]) {
+    vein.bar_group(mut v, e.in_bar(), "ways", 2) { mut v, move on =>
+        vein.bar_item(mut v, on.disabled(!b.page.back), "back", "Back", "chevron.backward", taps[1].clone())
+        vein.bar_item(mut v, on.disabled(!b.page.forward), "forward", "Forward", "chevron.forward", taps[2].clone())
+    }
+}
+
+/// The bar at the head: Close, and the address on a plate of its own with reload or stop at its end.
+priv fn head<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, b: Browser, wide: bool, across: f32, taps: [Msg; 11], send: |move BrowserTap| -> Msg) {
+    let t = e.theme.text
+    let side = e.theme.size.icon_button
+    let edge = e.theme.space.margin - 2.0
+    let small = b.tucked && !b.editing
+    let host = host_of(b.address_now())
+    let name = if host.starts_with("www.") { host[4..].clone() } else { host.clone() }
+    // Only what a page was read from says it is safe: nothing is said of one still on its way.
+    let secure = b.page.secure && scheme_of(b.page.url) == "https"
+    let open = !secure && scheme_of(b.page.url) == "http"
+    let quiet = e.type_at(e.pt(t.caption), ui.FACE_REGULAR, .Left)
+    let font = e.type_at(e.pt(if small { t.caption } else { t.headline }), ui.FACE_SEMIBOLD, .Left)
+    v.row("bar", ui.Box { h: .Fixed(if small { 30.0 } else { side + 14.0 }), align: .Center, gap: 8.0, pad: ui.Insets.xy(edge, 0.0), justify: if small { .Center } else { .Start } }) { mut v =>
+        if !small {
+            vein.icon_button(mut v, e.in_bar(), "close", "Close", "xmark", taps[0].clone())
+            if wide { ways(mut v, e, b, taps) }
+        }
+        if b.editing {
+            v.col("typing", ui.Box { w: .Fill }) { mut v =>
+                vein.field(mut v, e, "address", vein.FieldOptions { hint: "Address", holds: .Url }, b.typed) { move x => send(.Typed(move x)) }
+                v.takes_focus()
+                v.key(.Enter, ui.Mods {}, taps[8].clone())
+            }
+            vein.button(mut v, e, "go", "Go", taps[8].clone(), vein.ButtonSpec { style: .Prominent, size: .Small })
+            vein.icon_button(mut v, e.in_bar(), "cancel", "Cancel", "xmark.circle", taps[10].clone())
+        } else {
+            let plate = if small { v.style(ui.Style { transition: .Snap, pad: ui.Insets.zero() }) }
+                else { v.style(ui.Style { bg: .Some(e.of(e.theme.colors.field)), corners: e.corners(e.theme.shape.inner), radius: e.theme.shape.inner, border_w: 1.0, border: .Some(e.of(e.theme.colors.outline)), transition: .Snap, pad: ui.Insets.zero() }) }
+            v.col("plate", ui.Box { w: if small { .Hug } else { .Fill }, h: .Fixed(if small { 30.0 } else { side }), justify: .Center, style: plate }) { mut v =>
+                v.row("in", ui.Box { w: if small { .Hug } else { .Fill }, align: .Center, gap: 6.0, pad: ui.Insets { left: if small { 0.0 } else { 12.0 }, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    let taken: f32 = 0.0
+                    if secure {
+                        v.system_symbol("lock", "lock.fill", e.pt(14.0), e.pt(11.0), ui.FACE_SEMIBOLD, .Color { color: e.color(.Secondary) })
+                        v.decorative()
+                        taken = e.pt(14.0) + 6.0
+                    } else if open {
+                        v.text("open", "Not secure", v.style(ui.Style { font: quiet, color: .Some(e.color(.Red)), pad: ui.Insets.zero() }))
+                        taken = v.measure_text("Not secure", quiet) + 6.0
+                    }
+                    // What room the name has: a long one is cut at its start, as its end is who it is.
+                    let beside = if wide { 4.0 * side + 24.0 } else { side + 8.0 }
+                    let room = across - 2.0 * edge - beside - 12.0 - side - 6.0 - taken
+                    let words = ending(mut v, name, font, if small { across - 2.0 * edge - taken } else { room })
+                    v.col("name", ui.Box { w: if small { .Hug } else { .Fill } }) { mut v =>
+                        v.text("words", words, v.style(ui.Style { font, color: .Some(e.color(.Primary)), pad: ui.Insets.zero() }))
+                        v.describe(0u8, if secure { "secure connection" } else if open { "not secure" } else { "" })
+                        if b.edit_address && !small { v.on_click(taps[7].clone()) }
+                    }
+                    if !small {
+                        if b.page.loading { vein.icon_button(mut v, e, "stop", "Stop loading", "xmark", taps[4].clone()) }
+                        else { vein.icon_button(mut v, e, "reload", "Reload", "arrow.clockwise", taps[3].clone()) }
+                    }
+                }
+            }
+        }
+        if wide && !small { vein.icon_button(mut v, e.in_bar(), "menu", "More", "ellipsis", taps[6].clone()) }
+    }
+}
+
+/// As much of the end of `words` as `room` holds, with "…" for what is cut. A host is plain letters by now.
+priv fn ending<Msg>(mut v: ui.View<Msg>, words: str, font: ui.Font, room: f32) -> str {
+    if v.measure_text(words, font) <= room { return words.clone() }
+    for i in 1..words.len() {
+        let cut = "…${words[i..]}"
+        if v.measure_text(cut, font) <= room { return cut }
+    }
+    "…"
+}
+
+/// The pulse line, thinner than a progress view's, from edge to edge.
+priv fn progress<Msg>(mut v: ui.View<Msg>, e: vein.Env, value: f64, wide: f32) {
+    let line = vein.Pulse { pitch: 5.0, width: 1.5, rest: 3.0, crest: 7.0, reach: 3.0 }
+    let (ink, off) = (e.accent(), e.of(e.theme.colors.tick))
+    let at = std.num.max<f64>(value, 0.08).to_f32()
+    v.canvas_static("pulse", ui.Size { w: wide, h: 7.0 }) { mut g => line.draw(mut g, line.width * 0.5, wide - line.width, 7.0, line, 0, ink, off, ink) }
+    // A new value on its way runs no `draw`: the line follows it.
+    v.follow_last(v.live("to", at, e.theme.motion.reflow), [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0 }])
+    v.describe(0u8, "Loading")
+}
+
+/// What parts a bar from a page, which may be of any color.
+priv fn hairline<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str) {
+    v.rect(key, ui.Box { h: .Fixed(e.theme.shape.line), style: v.style(ui.Style { bg: .Some(e.of(e.theme.colors.outline)), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() }) })
+}
+
+/// Said over a page that is long in coming.
+priv fn waiting<Msg>(mut v: ui.View<Msg>, e: vein.Env) {
+    v.col("slow", ui.Box { align: .Center, pad: ui.Insets.all(16.0) }) { mut v =>
+        v.text("words", "Still loading…", v.style(ui.Style { font: e.type_at(e.pt(e.theme.text.footnote), ui.FACE_REGULAR, .Center), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() }))
+    }
+}
+
+/// Find in page, or nothing to type in.
+priv fn finder<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, b: Browser, taps: [Msg; 11], send: |move BrowserTap| -> Msg) {
+    v.row("find", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(e.theme.space.margin, 6.0) }) { mut v =>
+        v.col("words", ui.Box { w: .Fill }) { mut v =>
+            // Return goes to the next match too. The binding is on the box around the field, symbol and all.
+            v.key(.Enter, ui.Mods {}, taps[9].clone())
+            vein.field(mut v, e, "find", vein.FieldOptions { hint: "Find in page", symbol: "magnifyingglass" }, b.typed) { move x => send(.Typed(move x)) }
+            v.takes_focus()
+        }
+        vein.button(mut v, e, "next", "Next", taps[9].clone(), vein.ButtonSpec { style: .Bordered, size: .Small })
+        vein.icon_button(mut v, e, "done", "Done", "xmark", taps[10].clone())
+    }
+}
+
+/// Our own page for one that could not be shown.
+priv fn sorry<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, t: Trouble, retry: Msg) {
+    let title = match t.cause {
+        .Offline => "No connection"
+        .NotFound => "Page not found"
+        .Certificate => "This connection is not safe"
+        .Refused => "This address cannot be opened"
+        .Other => "The page did not load"
+    }
+    let detail = match t.cause {
+        .Offline => "Check that you are online, and try again."
+        .NotFound => "There is no page at ${host_of(t.url)} by this address. Check how it is written."
+        .Certificate => "${host_of(t.url)} could not prove who it is, so nothing was loaded."
+        .Refused => "Only web addresses are opened here."
+        .Other => t.words.clone()
+    }
+    let ground = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background)), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
+    v.col("sorry", ui.Box { h: .Fill, style: ground, justify: .Center, pad: ui.Insets.all(24.0), gap: 12.0 }) { mut v =>
+        vein.content_unavailable(mut v, e, "words", title, if t.cause is .Certificate { "exclamationmark.triangle" } else { "exclamationmark.circle" }, detail)
+        if !(t.cause is .Refused) { v.row("again", ui.Box { justify: .Center }) { mut v => vein.button(mut v, e, "retry", "Try again", retry.clone(), vein.ButtonSpec { style: .Prominent }) } }
+    }
+}
+
+/// The web shows no other site inside a page of its own.
+priv fn elsewhere<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, b: Browser, close: Msg, send: |move BrowserTap| -> Msg) {
+    let ground = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background)), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
+    let go = send(.Chose(.Some(2)))
+    v.col("elsewhere", ui.Box { h: .Fill, style: ground, justify: .Center, pad: ui.Insets.all(24.0), gap: 12.0 }) { mut v =>
+        vein.content_unavailable(mut v, e, "words", "Opens in its own tab", "arrow.up.right.square", "A browser shows ${host_of(b.address_now())} only in a tab of its own.")
+        v.row("open", ui.Box { justify: .Center }) { mut v => vein.button(mut v, e, "open", "Open it", go.clone(), vein.ButtonSpec { style: .Prominent }) }
+    }
+}

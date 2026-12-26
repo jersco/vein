@@ -1,0 +1,121 @@
+/// `vein do` on an app with pages: what `open_address` does, and `scroll_to` for what is not built yet.
+namespace testing.drive_address_tests
+
+enum Msg { Went(Place), Picked(u64) }
+
+/// Three pages with addresses. An address that leads nowhere shows the first, as the Gallery's does.
+@derive(Eq)
+enum Place { First, Second, Spaced, Lost(vein.Link) }
+
+impl vein.Address for Place {
+    fn address(p: Self) -> vein.Link {
+        match p { .First => vein.link([]), .Second => vein.link(["two"]), .Spaced => vein.link(["a b"]), .Lost(l) => l.clone() }
+    }
+    fn place(a: vein.At) -> Self {
+        if a.is("") { return .First }
+        if a.is("two") { return .Second }
+        if a.is("a b") { return .Spaced }
+        .Lost(a.link())
+    }
+}
+
+/// The first page holds a list far longer than the screen. Without `said`, no page has an address.
+struct Pages { said: bool = true, at: Place = .First, picked: u64 = 0 }
+
+impl ui.App<Msg> for Pages {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = vein.System {}.env(vein.Theme {})
+        if s.said { vein.addresses(mut v, s.at.clone()) { a => .Went(Place.place(a)) } }
+        vein.screen(mut v, e, "page", vein.Bar { title: "Rows" }) { mut v =>
+            if s.at == .First { v.lazy("rows", 200, 44.0) { mut v, i => vein.button(mut v, e, "row", "Row $i", .Picked(i)) } }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Went(place) => s.at = if place is .Lost(_) { .First } else { place.clone() }
+            .Picked(i) => s.picked = i
+        }
+    }
+}
+
+/// Sends one action and runs frames until it is answered: `["ok", words]` or `["no", why]`.
+priv fn ask(mut p: testing.Phone<Msg>, mut app: Pages, action: drive.wire.Action) -> Vec<str> {
+    let line = std.bytes.of_str(drive.wire.request(action.clone()))
+    let ev = ui.engine.HostEvent { kind: drive.wire.EV_DRIVE, mods: 0u32, a: 7, b: 0, t_ns: p.w.now_ns }
+    let step = drive.step(p.w, mut p.kept, ev, line, [], { => "" })
+    for _ in 0..3000 {
+        for event in step.feed {
+            drive.before(p.w, mut p.kept, event.0, std.bytes.of_str(event.1))
+            let _ = p.happen(mut app, event.0, std.bytes.of_str(event.1))
+        }
+        if step.replies.len() > 0 {
+            let answer = drive.wire.Answer.read(step.replies[0].1)
+            return match answer {
+                .Some(.Done { said }) => ["ok", said.clone()],
+                .Some(.No { why }) => ["no", why.clone()],
+                _ => ["something else"],
+            }
+        }
+        p.frame(mut app)
+        let tick = ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0u32, a: 0, b: 0, t_ns: p.w.now_ns }
+        step = drive.step(p.w, mut p.kept, tick, [], [], { => "" })
+    }
+    ["never answered"]
+}
+
+priv fn opened(mut p: testing.Phone<Msg>, mut app: Pages, path: str) -> Vec<str> {
+    let .Some(t) = drive.wire.tool("open_address") else { return ["no such tool"] }
+    match drive.wire.action_of(t.clone(), [path.clone()]) { .Ok(a) => ask(mut p, mut app, a.clone()), .Err(why) => ["no", why.clone()] }
+}
+
+priv fn start(said: bool) -> (testing.Phone<Msg>, Pages) {
+    let p = testing.phone<Msg>()
+    let app = Pages { said }
+    p.show(mut app)
+    p.w.watching = true
+    (p, app)
+}
+
+test "open_address goes to the page, and back to the first" {
+    let (p, app) = start(true)
+    assert p.equals(opened(mut p, mut app, "/two"), ["ok", "opened /two"], "reply")
+    assert app.at == .Second
+    assert p.equals(opened(mut p, mut app, "/"), ["ok", "opened /"], "reply for the first")
+    assert app.at == .First
+}
+
+test "open_address takes an address as a person types it" {
+    let (p, app) = start(true)
+    assert p.equals(opened(mut p, mut app, "/a b"), ["ok", "opened /a b"], "reply")
+    assert app.at == .Spaced
+    assert p.equals(opened(mut p, mut app, "/two/?from=mail"), ["ok", "opened /two/?from=mail"], "a query and a slash")
+    assert app.at == .Second
+}
+
+test "open_address says so when the app has no such page" {
+    let (p, app) = start(true)
+    let r = opened(mut p, mut app, "/nowhere")
+    assert p.equals(r, ["no", "The app has no page at /nowhere, or sends you elsewhere: it stands at /."], "reply")
+}
+
+test "open_address says so when no page has an address" {
+    let (p, app) = start(false)
+    let r = opened(mut p, mut app, "/two")
+    assert p.equals(r, ["no", "The app gives its pages no addresses (`vein.addresses`), so there is none at /two."], "reply")
+}
+
+test "scroll_to looks for what is further down than what is built" {
+    let (p, app) = start(true)
+    assert !p.sees("Row 150")
+    let .Some(t) = drive.wire.tool("tap") else { assert false; return }
+    let .Ok(tap) = drive.wire.action_of(t.clone(), ["Row 150", "", "", "", ""]) else { assert false; return }
+    let refused = ask(mut p, mut app, tap.clone())
+    assert p.equals(refused[0], "no", "tap far down")
+    assert refused[1].contains("`scroll_to`")
+    let .Some(s) = drive.wire.tool("scroll_to") else { assert false; return }
+    let .Ok(scroll) = drive.wire.action_of(s.clone(), ["Row 150", "", "", ""]) else { assert false; return }
+    let found = ask(mut p, mut app, scroll.clone())
+    assert p.equals(found, ["ok", "button \"Row 150\" is in view"], "scroll_to")
+    assert p.equals(ask(mut p, mut app, tap.clone())[0], "ok", "tap then")
+    assert p.equals(app.picked, 150u64, "picked")
+}
