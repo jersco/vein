@@ -1,0 +1,108 @@
+/// A field that is typed in, with nothing of Vein's look on it: what `vein.text_field` and `vein.field` are made of.
+namespace vein.bare
+
+/// What a field holds (the keyboard it gets, and what the phone or browser fills in) and what is wrong with it, as a
+/// plain function of your data says it: "" while nothing is. `part` is the key of the field inside its box, for one that
+/// must keep a key of its own; left out it is the box's.
+pub struct FieldSpec { pub holds: ui.Content = .Text, pub wrong: str = "", pub part: str = "" }
+
+/// What the block of a `field` is told. It reads as a `State` does: what is so is a `bool`.
+pub struct Field {
+    /// It is typed in.
+    pub focused: bool = false
+    /// It is time to say what is wrong: somebody has typed there and left, or has tried to send.
+    pub invalid: bool = false
+    pub disabled: bool = false
+    /// A password that is shown as it is written.
+    pub shown: bool = false
+    /// The field, wherever in the box `input` is said.
+    id: ui.Id
+    box: ui.Id
+    part: str
+    holds: ui.Content
+    wrong: str
+}
+
+/// A field drawn by you: what is typed, the keyboard it gets, Return going on to the next field of a form, a button
+/// with `sends:` waiting while it is wrong, and its name for a screen reader, tied to what you write around it. Your
+/// block draws the label, the box and the message, and says where the text is with `f.input`. `b` is the box around all
+/// of it, and `v.caret(key)` and `v.claim_keys(key, ..)` find the field in it.
+///
+/// ```blood
+/// vein.bare.field(mut v, e, "email", ui.Box { gap: 4.0 }, vein.bare.FieldSpec { holds: .Email, wrong: email_wrong(s.email) }) { mut v, move f =>
+///     vein.span(mut v, e, "label", "Email", .Footnote, .Secondary)
+///     let look = v.style(ui.Style { bg: .Some(if f.focused { white } else { grey }), pad: ui.Insets.xy(12.0, 12.0) })
+///     f.input(mut v, e, "Email", "", s.email, ui.FieldSpec { h: .Fixed(44.0), style: look }) { move x => .Email(move x) }
+///     if f.invalid { vein.span(mut v, e, "wrong", email_wrong(s.email), .Footnote, .Red) }
+/// }
+/// ```
+@inline
+pub fn field<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, spec: FieldSpec = FieldSpec {}, body: |mut ui.View<Msg>, move Field| -> ()) {
+    v.col(key, b) { mut v =>
+        let part: str = if spec.part == "" { key.clone() } else { spec.part.clone() }
+        let f = fielding(mut v, e, part, spec)
+        let (id, from) = (f.id, v.node_count())
+        body(mut v, f)
+        input_said(mut v, id, from, key)
+    }
+}
+
+/// Says how the field is.
+priv fn fielding<Msg>(mut v: ui.View<Msg>, e: vein.Env, part: str, spec: FieldSpec) -> Field {
+    let box = v.scope_id()
+    let id = box.child(part)
+    let off = e.is_disabled()
+    let state = v.field_state(id)
+    Field { focused: !off && e.focused == id, invalid: spec.wrong != "" && state.tells, disabled: off, shown: state.shown, id, box, part: part.clone(), holds: spec.holds, wrong: spec.wrong.clone() }
+}
+
+/// Fails a test, and says it on the console, when the block of a field never said where its text is.
+priv fn input_said<Msg>(mut v: ui.View<Msg>, id: ui.Id, from: u64, key: str) {
+    for i in from..v.node_count() { if v.decl.id[i] == id { return } }
+    v.mistake("vein.bare.field \"$key\" has no text in it: its block must call f.input.")
+}
+
+/// The text of the field, where this is called: typed into, or while it is disabled shown as it is. `name` is what a
+/// screen reader calls it, and must be said; `hint` is shown in grey while it is empty; `look` is how high it is and the
+/// style of its box and words. `send` gets the whole new text on every change.
+///
+/// ```blood
+/// f.input(mut v, e, "Email", "you@example.org", s.email, ui.FieldSpec { h: .Fixed(44.0), style: look }) { move x => .Email(move x) }
+/// ```
+pub fn Field.input<Msg>(f: Field, mut v: ui.View<Msg>, e: vein.Env, name: str, hint: str, value: str, look: ui.FieldSpec, send: |move str| -> Msg) {
+    if name == "" && hint == "" { v.mistake("A field of vein.bare was given no name: a screen reader cannot say what it is. Say it in f.input.") }
+    // It is the box's own field, however deep in it this is said.
+    v.open_as(f.box)
+    if f.disabled {
+        let held: str = if f.holds.hidden() && value != "" { "••••••" } else { value.clone() }
+        let h = match look.h {
+            .Fixed(pt) => pt
+            _ => e.theme.size.field_h
+        }
+        vein.resting(mut v, f.part, name, hint, held, h, look.style)
+    } else {
+        v.field(f.part, hint, value, ui.FieldSpec { holds: f.holds, ..look }) { move x => send(move x) }
+        v.name_field(name)
+        v.wrong_field(f.wrong)
+    }
+    v.close_as()
+}
+
+/// Makes the box this is called in the button that shows a password as it is written, and hides it again. Draw what it
+/// looks like beside it: `f.shown` says which it is.
+///
+/// ```blood
+/// f.reveal(mut v, e)
+/// ```
+pub fn Field.reveal<Msg>(f: Field, mut v: ui.View<Msg>, e: vein.Env) {
+    if f.disabled { return }
+    v.keeps_focus()
+    v.reveals("reveal", e.say(if f.shown { "Hide password" } else { "Show password" }), f.id, v.style(e.unseen()))
+}
+
+/// The field, for `View.field_state` and `View.takes_focus`.
+///
+/// ```blood
+/// let id = f.field()
+/// ```
+pub fn Field.field(f: Field) -> ui.Id { f.id }

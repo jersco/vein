@@ -1,0 +1,97 @@
+/// How long a frame takes with a very long list. A busy computer makes it fail, so `vein test` leaves it out;
+/// `vein test gallery --slow` runs it.
+namespace gallery.gallery_tests
+
+/// The event a screen reader sends to press the control with these words.
+priv fn Phone.press_event(p: Phone, words: str) -> Option<ui.engine.HostEvent> {
+    let found: Option<ui.Id> = .None
+    for s in ui.ios.spoken(p.w) { if s.words == words { found = .Some(s.id) } }
+    let .Some(id) = found else { return .None }
+    let bits = id.bits
+    .Some(ui.engine.HostEvent { kind: ui.engine.EV_A11Y_ACTION, mods: ui.engine.A11Y_ACT_PRESS, a: half(bits), b: half(bits >> 32u64), t_ns: p.w.now_ns })
+}
+priv fn half(x: u64) -> i32 {
+    let low = (x & 0xFFFFFFFFu64).to_i64()
+    (if low >= 2147483648 { low - 4294967296 } else { low }).to_i32()
+}
+priv fn Phone.first_row(p: Phone) -> str { for x in ui.ios.spoken(p.w) { if x.rect.y > 150.0 && x.rect.w > 1.5 && x.words != "" { return x.words.clone() } }; "" }
+
+priv fn median(all: [u64]) -> u64 {
+    let ns: Vec<u64> = [x for x in all]
+    ns.sort()
+    ns[ns.len() / 2] / 1000
+}
+
+/// The middle, the worst but five in a hundred and the worst, in microseconds.
+priv fn spread(mut ns: Vec<u64>) -> str {
+    ns.sort()
+    "${ns[ns.len() / 2] / 1000}/${ns[ns.len() * 95 / 100] / 1000}/${ns[ns.len() - 1] / 1000}"
+}
+
+/// Times one scroll step or one step of a drag, with everything the host does for it but painting. It fails, with
+/// every number, when a median frame does not fit in a 120th of a second. To see them, set the limit to 0 and run
+/// `vein test gallery --slow`.
+test "list: frame times with a hundred thousand rows" {
+    let report = ""
+    let medians: Vec<u64> = []
+    for name in ["Big list", "100,000 rows"] {
+        let p = Phone.new()
+        if name == "Big list" { assert p.open_list(name) && p.tap("Jump") } else { assert p.tap("Lists") && p.tap(name) }
+        p.w.prefer(.Full)
+        p.rest()
+        let scroll: Vec<u64> = []
+        for k in 0..600 {
+            let t = std.perf.now_ns()
+            // Fast: 12 points a frame is 1,440 a second.
+            p.w.now_ns += 8_333_333
+            let ev = ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: (20u32 << 16) | 400u32, a: 0, b: 0 - 12 * 16, t_ns: p.w.now_ns }
+            ui.ios.route(mut p.w, mut p.app, ev)
+            p.frame()
+            scroll.push(std.perf.now_ns() - t)
+        }
+        medians.push(median(scroll))
+        report = "$report $name scroll ${spread(mut scroll)} ${p.first_row()};"
+        if name != "Big list" { continue }
+        let y = 300.0
+        let from = ((380u64 << 14) | 300u64).to_u32()
+        p.touch(ui.engine.EV_DOWN, 380.0, y)
+        p.step_pan(ui.PAN_BEGIN, from, 380.0, y + 10.0)
+        assert p.w.is_panning()
+        let drag: Vec<u64> = []
+        for k in 0..600u64 {
+            // Down past several rows and back, then held by the bottom edge, where the list scrolls under it.
+            let at = if k < 400 { y + 10.0 + std.f32.sin(k.to_f32() * 0.05) * 150.0 } else { 770.0 }
+            let t = std.perf.now_ns()
+            p.w.now_ns += 8_333_333
+            ui.ios.route(mut p.w, mut p.app, ui.engine.HostEvent { kind: ui.EV_PAN, mods: (ui.PAN_MOVE << 28) | from, a: 380 * 16, b: (at * 16.0).to_i32(), t_ns: p.w.now_ns })
+            p.frame()
+            drag.push(std.perf.now_ns() - t)
+        }
+        medians.push(median(drag))
+        report = "$report $name drag ${spread(mut drag)} ${p.first_row()};"
+    }
+    // A change to the data: the rows close up over one that left, and every frame of that is timed.
+    let q = Phone.new()
+    let t0 = std.perf.now_ns()
+    assert q.open_list("Big list")
+    let opened = (std.perf.now_ns() - t0) / 1000
+    q.w.prefer(.Full)
+    q.rest()
+    let first: Vec<u64> = []
+    let after: Vec<u64> = []
+    for _ in 0..20 {
+        let .Some(ev) = q.press_event("Delete") else { assert false; return }
+        let t = std.perf.now_ns()
+        ui.ios.route(mut q.w, mut q.app, ev)
+        q.frame()
+        first.push(std.perf.now_ns() - t)
+        for _ in 0..30 {
+            let u = std.perf.now_ns()
+            q.frame()
+            after.push(std.perf.now_ns() - u)
+        }
+    }
+    medians.push(median(after))
+    report = "$report delete ${spread(mut first)} then ${spread(mut after)} open $opened left ${q.app.lists.big.len()};"
+    for m in medians { if m > 8_333 { std.test.fail_msg("us, median/95th/worst:$report") } }
+}

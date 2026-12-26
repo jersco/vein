@@ -1,0 +1,236 @@
+/// One of several with nothing drawn: what `vein.picker`'s segments are made of, and tab bars of your own can be.
+namespace vein.bare
+
+/// `drawn: true` runs `draw` while the thumb moves, for one that `c.place` draws; without it `c.thumb` moves it with
+/// none. `dim` is how faint it all is while disabled.
+pub struct ChooseSpec { pub drawn: bool = false, pub dim: f32 = 1.0 }
+
+/// The several places of a `vein.bare.choose`, handed to your block: place each with `c.option`, what moves under the
+/// chosen one with `c.thumb`, and say with `c.swipe` or `c.sweep` what a finger that slides does.
+@derive(Copy)
+pub struct Choice {
+    /// How many there are.
+    pub count: u64
+    /// The one your app has chosen.
+    pub chosen: u64
+    /// A finger, the mouse or a key holds one of them.
+    pub pressed: bool
+    pub disabled: bool
+    /// Waiting: see `Env.loading`.
+    pub busy: bool
+    /// The thumb's place among them, 0 at the first. While a finger drags, `grip` is what is added to it until the thumb
+    /// has caught up.
+    pub at: ui.Slide
+    pub grip: ui.Slide
+    /// The box of the behaviour, under which each option is told apart.
+    id: ui.Id
+    /// Where the view holds the message of the first place; the others follow it.
+    first: u32
+    drawn: bool
+    /// The springs that take the thumb to the chosen place and to a finger.
+    slide: ui.motion.Token
+    follow: ui.motion.Token
+}
+
+/// One of `count` choices, `chosen` by your app, of which `send` gets the index. Your block draws all of it: put what
+/// you like in the box `b`, and each place with `c.option`.
+///
+/// ```blood
+/// vein.bare.choose(mut v, e, "pace", ui.Box { h: .Fixed(40.0) }, 3, s.pace, { i => .Pace(i) }) { mut v, move c =>
+///     c.swipe(mut v)
+///     v.row("thumb", ui.Box { h: .Fill }) { mut v =>
+///         v.col("box", ui.Box { w: .Fixed(100.0), h: .Fill, style: blue }) { mut v => c.thumb(mut v, 100.0) }
+///     }
+///     v.row("all", ui.Box { h: .Fill }) { mut v =>
+///         for i in 0..3 {
+///             c.option(mut v, e, i, paces[i], ui.Box { w: .Fixed(100.0), h: .Fill, align: .Center, justify: .Center }) { mut v, move s =>
+///                 vein.span(mut v, e, "label", paces[i], .Body, if s.on { .White } else { .Primary })
+///             }
+///         }
+///     }
+/// }
+/// ```
+@inline
+pub fn choose<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, count: u64, chosen: u64, send: |u64| -> Msg, spec: ChooseSpec = ChooseSpec {}, body: |mut ui.View<Msg>, move Choice| -> ()) {
+    let fade = v.style(ui.Style { opacity: if e.is_disabled() { spec.dim } else { 1.0 }, pad: ui.Insets.zero() })
+    let msgs: Vec<Msg> = [send(i) for i in 0..count]
+    v.stack("${key}.all", ui.Box { w: b.w, h: b.h, style: fade }) { mut v =>
+        v.stack(key, b) { mut v =>
+            let c = choosing(mut v, e, chosen, move msgs, spec)
+            body(mut v, c)
+        }
+    }
+}
+
+/// Keeps the messages and says where the thumb is, on its way to the chosen place unless a finger has it.
+priv fn choosing<Msg>(mut v: ui.View<Msg>, e: vein.Env, chosen: u64, move msgs: Vec<Msg>, spec: ChooseSpec) -> Choice {
+    let id = v.scope_id()
+    let count = msgs.len()
+    let first = v.msgs.len().to_u32()
+    for m in move msgs { let _ = v.hold_msg(m) }
+    let at = place_slide(mut v, "at", chosen.to_f32(), !spec.drawn)
+    let grip = place_slide(mut v, "grip", 0.0, !spec.drawn)
+    // Asked for in every draw, or it would be forgotten between two moves of the finger.
+    if !v.slide("finger", 0.0).held { v.slide_to(at, chosen.to_f32(), e.theme.motion.slide) }
+    let pressed = false
+    for i in 0..count { if e.held == option_id(id, i) { pressed = true } }
+    Choice { count, chosen, pressed, disabled: e.is_disabled(), busy: e.busy, at, grip, id, first, drawn: spec.drawn, slide: e.theme.motion.slide, follow: e.theme.motion.follow }
+}
+
+/// The slide `name`. A `live` one is only followed: moving it runs no `draw`.
+priv fn place_slide<Msg>(mut v: ui.View<Msg>, name: str, start: f32, live: bool) -> ui.Slide {
+    let s = v.slide(name, start)
+    // Asked for where it is already going, so that asking changes nothing.
+    if live { v.live(name, s.to, ui.motion.SETTLE) } else { s }
+}
+
+priv fn option_id(of: ui.Id, i: u64) -> ui.Id { of.index(i).child("choice") }
+
+/// The nearest whole place to `x` out of 0 to `last`.
+priv fn nearest(x: f32, last: f32) -> f32 { std.f32.floor(std.num.max<f32>(0.0, std.num.min<f32>(x, last)) + 0.5) }
+
+fn Choice.last(c: Choice) -> f32 { if c.count > 0 { (c.count - 1).to_f32() } else { 0.0 } }
+
+/// Where a finger that slides the thumb is, in places. It is held while there is one.
+priv fn finger_of<Msg>(c: Choice, mut v: ui.View<Msg>) -> ui.Slide {
+    v.open_as(c.id)
+    let finger = v.slide("finger", 0.0)
+    v.close_as()
+    v.slide_now(finger)
+}
+
+/// Where the thumb is, in places: between two of them while it moves. In a `draw` that runs as it moves, so with
+/// `drawn: true` for all but a finger.
+///
+/// ```blood
+/// let x = c.place(mut v) * wide
+/// ```
+pub fn Choice.place<Msg>(c: Choice, mut v: ui.View<Msg>) -> f32 {
+    let at = v.slide_now(c.at)
+    if !finger_of(c, mut v).held { return at.x }
+    std.num.max<f32>(-0.08, std.num.min<f32>(at.x + v.slide_now(c.grip).x, c.last() + 0.08))
+}
+
+/// A finger carries the thumb.
+///
+/// ```blood
+/// let big = c.lifted(mut v)
+/// ```
+pub fn Choice.lifted<Msg>(c: Choice, mut v: ui.View<Msg>) -> bool { finger_of(c, mut v).held }
+
+/// The place that looks chosen: the chosen one, and while a finger drags the thumb the one under it.
+///
+/// ```blood
+/// let shown = c.lit(mut v)
+/// ```
+pub fn Choice.lit<Msg>(c: Choice, mut v: ui.View<Msg>) -> u64 {
+    let finger = finger_of(c, mut v)
+    if finger.held { nearest(finger.x, c.last()).to_u64() } else { c.chosen }
+}
+
+/// Place `i`, which a screen reader says as `words`: a press of all of the box `b`, with your drawing in it. `s.on` is
+/// for the one that looks chosen. `b.style` is what the press itself draws, and the focus ring follows it.
+///
+/// ```blood
+/// c.option(mut v, e, 0, "Easy", ui.Box.fixed(80.0, 40.0)) { mut v, move s => easy(mut v, s.on) }
+/// ```
+@inline
+pub fn Choice.option<Msg>(c: Choice, mut v: ui.View<Msg>, e: vein.Env, i: u64, words: str, b: ui.Box, body: |mut ui.View<Msg>, move State| -> ()) {
+    // The press and your drawing lie one over the other, each the whole box.
+    v.stack_ix(i, ui.Box { style: ui.StyleId.none(), ..b }) { mut v =>
+        let s = option_press(c, mut v, e, i, words, b.style)
+        v.stack("in", ui.Box { style: ui.StyleId.none(), ..b }) { mut v =>
+            v.read_once()
+            body(mut v, s)
+        }
+    }
+}
+
+/// Declares what is pressed at place `i`, and says how it is.
+priv fn option_press<Msg>(c: Choice, mut v: ui.View<Msg>, e: vein.Env, i: u64, words: str, look: ui.StyleId) -> State {
+    let id = option_id(c.id, i)
+    let off = e.is_disabled()
+    let held = !off && e.held == id
+    let down = v.live("down", if held { 1.0 } else { 0.0 }, e.theme.motion.touch)
+    let face = if look == ui.StyleId.none() { v.style(e.ringed(e.unseen())) } else {
+        let own = v.lookup_style(look)
+        v.style(e.ringed(own))
+    }
+    let lit = c.lit(mut v)
+    v.open_as(c.id.index(i))
+    if off {
+        v.text_box("choice", words, .Fill, .Fill, face)
+        v.describe_disabled()
+    } else {
+        v.button_held("choice", words, .Fill, .Fill, face, c.first + i.to_u32())
+    }
+    v.describe(if i == c.chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    v.close_as()
+    State { on: i == lit, pressed: held, focused: e.key_focus == id, disabled: off, busy: e.busy, value: i.to_f32(), at: c.at, press: down, lift: down, id }
+}
+
+/// The box this is called in is what moves under the chosen place: declared at the first one, `step` points from one
+/// place to the next. It follows the finger and slides to what your app chose.
+///
+/// ```blood
+/// c.thumb(mut v, 80.0)
+/// ```
+pub fn Choice.thumb<Msg>(c: Choice, mut v: ui.View<Msg>, step: f32) {
+    let way = if v.rtl() { 0.0 - step } else { step }
+    if c.drawn { v.shift(c.place(mut v) * way, 0.0); return }
+    for of in [c.at, c.grip] { v.follow(of, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, x: way }]) }
+}
+
+/// The box this is called in holds the places side by side and nothing else: a finger that slides over it takes the
+/// thumb along, and lets it settle on the nearest place, which `send` gets.
+///
+/// ```blood
+/// c.swipe(mut v)
+/// ```
+pub fn Choice.swipe<Msg>(c: Choice, mut v: ui.View<Msg>) {
+    if c.disabled || c.count == 0 { return }
+    let Option.Some(ev) = v.pan(.Sideways) else { return }
+    let last = c.last()
+    let finger = finger_of(c, mut v)
+    let held = finger.held
+    let at = v.slide_now(c.at)
+    let grip = v.slide_now(c.grip)
+    let x = if held { c.place(mut v) } else { at.x }
+    let speed = if held { at.v + grip.v } else { at.v }
+    let wide = std.num.max<f32>(ev.rect.w, 1.0)
+    let along = (ev.x - ev.rect.x) / wide
+    let raw = (if v.rtl() { 1.0 - along } else { along }) * c.count.to_f32() - 0.5
+    let pace = ev.vx / wide * c.count.to_f32() * (if v.rtl() { -1.0 } else { 1.0 })
+    if nearest(raw, last) != (if held { nearest(finger.x, last) } else { c.chosen.to_f32() }) { v.feel(.Tick) }
+    if !held { v.slide_set(grip, x - raw); v.slide_to(grip, 0.0, c.follow) }
+    if !(ev.kind is .End | .Cancel) {
+        v.slide_hold(finger, raw, pace)
+        // What only follows it cannot be held to the ends by the sum, as `place` does.
+        v.slide_hold(at, if c.drawn { raw } else { std.num.max<f32>(-0.08, std.num.min<f32>(raw, last + 0.08)) }, pace)
+        return
+    }
+    let to = if ev.kind is .End { nearest(raw, last) } else { c.chosen.to_f32() }
+    v.slide_set(finger, 0.0)
+    v.slide_set(grip, 0.0)
+    v.slide_hold(at, x, speed)
+    v.slide_to(at, to, c.slide)
+    if ev.kind is .End && to.to_u64() != c.chosen { v.answer_held(c.first + to.to_u64().to_u32()) }
+}
+
+/// The box this is called in holds the places side by side: a finger that slides onto one chooses it at once, as over
+/// stars or swatches.
+///
+/// ```blood
+/// c.sweep(mut v)
+/// ```
+pub fn Choice.sweep<Msg>(c: Choice, mut v: ui.View<Msg>) {
+    if c.disabled || c.count == 0 { return }
+    let Option.Some(ev) = v.pan(.Sideways) else { return }
+    if ev.kind is .Cancel { return }
+    let along = (ev.x - ev.rect.x) / std.num.max<f32>(ev.rect.w, 1.0)
+    let from = if v.rtl() { 1.0 - along } else { along }
+    let i = std.num.min<f32>(ui.nonneg_f32(from * c.count.to_f32()), c.last()).to_u64()
+    if i == c.chosen { return }
+    v.feel(.Tick)
+    v.answer_held(c.first + i.to_u32())
+}

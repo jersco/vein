@@ -1,0 +1,64 @@
+/// What keeps `vein check` quick: each question a store of its own, forgotten once it answers slowly.
+namespace tool.stores_tests
+
+/// A package of two programs in `.vein/`, with vein's own compiler.
+priv fn two_programs(at: str) -> tool.Project needs { tool.Mac } fails { tool.Stop } {
+    let home = tool.here()
+    let root = "$home/.vein/test-stores/$at"
+    tool.remove(root)
+    tool.write("$root/package.blood", "Package {\n    name: \"two\"\n}\n")?
+    tool.write("$root/one.blood", "namespace two.one\n\nfn main() {}\n")?
+    tool.write("$root/other.blood", "namespace two.other\n\nfn main() {}\n")?
+    tool.Project { home, root: root.clone(), pkg: "../../../pkg", apps: [], packs: [] }
+}
+
+priv fn ask(p: tool.Project, what: str, store: str) -> tool.Ran needs { tool.Mac } { p.ask_kept(["check", what.clone()], store) }
+
+test "what is asked about one program does not make Blood forget what it knows of another" {
+    provide { std.sys.Host } {
+        let p = two_programs("asked")?
+        assert ask(p, "two.one", "check-one").ok
+        // Only an answer from nothing is written down anew.
+        tool.write(p.path(".vein/db/check-one.ms"), "7")?
+        assert ask(p, "two.other", "check-other").ok && ask(p, "two.one", "check-one").ok
+        assert tool.read_text(p.path(".vein/db/check-one.ms"))? == "7"
+    }
+}
+
+test "Blood's profile is read and not shown" {
+    provide { std.sys.Host } {
+        let p = two_programs("profile")?
+        tool.write(p.path("wrong.blood"), "namespace two.wrong\n\nfn main() { zz_missing() }\n")?
+        let r = ask(p, "two.wrong", "check-wrong")
+        assert !r.ok && r.words().contains("zz_missing") && !r.words().contains("\"profile\"")
+        tool.remove(p.path("wrong.blood"))
+        assert ask(p, "two.one", "check-one").ok && tool.exists(p.path(".vein/db/check-one.ms"))
+    }
+}
+
+test "programs asked about at once each say their own answer, in the order asked" {
+    provide { std.sys.Host } {
+        let p = two_programs("at-once")?
+        let said = p.answers([("two.one", "check-one"), ("two.nothing", "check-none"), ("two.other", "check-other")])
+        assert said.len() == 3u64 && said[0].ok && !said[1].ok && said[2].ok
+    }
+}
+
+/// Whether the store is still there after an answer that took `ms`.
+priv fn kept_after(p: tool.Project, ms: u64, fresh: bool, stale: bool) -> bool needs { tool.Mac } fails { tool.Stop } {
+    let store = ".vein/db/check-one"
+    tool.write(p.path("$store/answer"), "x")?
+    p.judge(store, ms, fresh, stale)
+    tool.exists(p.path(store))
+}
+
+test "a store whose answers have become slow is thrown away, and a quick one is kept" {
+    provide { std.sys.Host } {
+        let p = two_programs("slow")?
+        // From nothing, then on top of that: up to half as long is quick enough, and so is anything within 3 s.
+        assert kept_after(p, 20000, true, false)? && kept_after(p, 9000, false, true)? && !kept_after(p, 11000, false, true)?
+        assert kept_after(p, 4000, true, false)? && kept_after(p, 2900, false, true)?
+        // What was remembered and said again tells nothing.
+        assert kept_after(p, 50000, false, false)? && !kept_after(p, 3100, false, true)?
+    }
+}

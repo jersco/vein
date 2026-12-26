@@ -1,0 +1,150 @@
+/// How things stand on a page: under each other, beside each other, a side beside a main part, and a few more. Each
+/// takes a step of the scale (`vein.Gap`), never a number, and goes by the room it is given, not by the device.
+/// `v.row`, `v.col`, `v.wrap_row` and `v.spacer` are the engine's plain parts under these.
+namespace vein
+
+/// Things under each other, `gap` apart. A group inside is a column with a smaller step.
+///
+/// ```blood
+/// vein.column(mut v, e, "head", .Lines) { mut v =>
+///     vein.span(mut v, e, "weight", "182.4 lb", .LargeTitle, .Primary)
+///     vein.span(mut v, e, "about", "Trend weight", .Subheadline, .Secondary)
+/// }
+/// ```
+@inline
+pub fn column<Msg>(mut v: ui.View<Msg>, e: Env, key: str, gap: Gap, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { gap: e.space(gap) }) { mut v => body(mut v) }
+}
+
+/// Where the things of a `beside` stand against each other, top to bottom.
+@derive(Copy, Eq)
+pub enum OnLine { Center, Baseline, Top }
+
+/// What a `beside` does with what does not fit even once its words have given way.
+@derive(Copy, Eq)
+pub enum WhenFull {
+    /// It goes on to the next line.
+    Wrap
+    /// Everything stands one over the other.
+    Stack
+}
+
+/// How a `beside` is put together.
+@derive(Copy)
+pub struct Beside {
+    pub gap: Gap = .Near
+    pub line: OnLine = .Center
+    pub full: WhenFull = .Wrap
+}
+
+/// Things side by side, centred on each other, `gap` apart. When there is no room their words give way, the longest
+/// first, and no word is broken; what still does not fit goes to the next line.
+///
+/// With a `spacer` in it, or a column of words, it never wraps: what comes after stands at the far end and keeps its
+/// width, what comes before gives way down to two lines, and after that the two stand one over the other, the value
+/// under its words.
+///
+/// ```blood
+/// vein.beside(mut v, e, "total", .Near) { mut v =>
+///     vein.span(mut v, e, "what", "Eaten today", .Body, .Primary)
+///     vein.spacer(mut v)
+///     vein.span(mut v, e, "how_much", "2,140 kcal", .Body, .Secondary)
+/// }
+/// ```
+@inline
+pub fn beside<Msg>(mut v: ui.View<Msg>, e: Env, key: str, gap: Gap, body: |mut ui.View<Msg>| -> ()) {
+    beside_with(mut v, e, key, Beside { gap }, { mut v => body(mut v) })
+}
+
+/// `beside` on a shared baseline or along the top, or one that stacks when full instead of wrapping.
+///
+/// ```blood
+/// vein.beside_with(mut v, e, "figure", vein.Beside { gap: .Tight, line: .Baseline }) { mut v =>
+///     vein.span(mut v, e, "n", "1,847", .LargeTitle, .Primary)
+///     vein.span(mut v, e, "unit", "kcal", .Footnote, .Secondary)
+/// }
+/// ```
+@inline
+pub fn beside_with<Msg>(mut v: ui.View<Msg>, e: Env, key: str, spec: Beside, body: |mut ui.View<Msg>| -> ()) {
+    let align = match spec.line { .Center => ui.Align.Center, .Baseline => ui.Align.Baseline, .Top => ui.Align.Start }
+    let full = match spec.full { .Wrap => ui.RowFull.Wrap, .Stack => ui.RowFull.Stack }
+    v.row(key, ui.Box { gap: e.space(spec.gap), align, full }) { mut v => body(mut v) }
+}
+
+/// A box with `pad` inside and no ground. With a ground it is a `card`.
+///
+/// ```blood
+/// vein.padded(mut v, e, "note", .Group) { mut v => vein.text(mut v, e, "t", "Nothing here yet.", .Body, .Secondary) }
+/// ```
+@inline
+pub fn padded<Msg>(mut v: ui.View<Msg>, e: Env, key: str, pad: Gap, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { pad: ui.Insets.all(e.space(pad)) }) { mut v => body(mut v) }
+}
+
+/// In the middle of what is there, both ways: an empty state, a spinner.
+///
+/// ```blood
+/// vein.middle(mut v, e, "wait") { mut v => vein.activity(mut v, e, "spin") }
+/// ```
+@inline
+pub fn middle<Msg>(mut v: ui.View<Msg>, _e: Env, key: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => body(mut v) }
+}
+
+/// As wide as there is room, and `wide_by_high` times as wide as it is high: a picture, a video, a map.
+///
+/// ```blood
+/// vein.framed(mut v, e, "cover", 16.0 / 9.0) { mut v => v.col("map", ui.Box.fill()) { mut _v => () } }
+/// ```
+@inline
+pub fn framed<Msg>(mut v: ui.View<Msg>, _e: Env, key: str, wide_by_high: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box {}) { mut v =>
+        let wide = v.room(ui.Size { w: v.width(), h: 0.0 }).w
+        let ratio = if wide_by_high > 0.0 { wide_by_high } else { 1.0 }
+        v.stack("frame", ui.Box { h: .Fixed(ui.nonneg_f32(wide / ratio)) }) { mut v => body(mut v) }
+    }
+}
+
+/// A side beside a main part. `side` and `least` are points at the standard text size.
+@derive(Copy)
+pub struct Aside {
+    /// How wide the side is.
+    pub side: f32 = 320.0
+    /// The narrowest the main part may get before the two stand one over the other.
+    pub least: f32 = 360.0
+    pub gap: Gap = .Part
+    /// Stacked, the side goes under the main part and not over it.
+    pub side_under: bool = false
+}
+
+/// A side at the start and a main part beside it, each a column of its own. Where the main part would get too narrow
+/// they stand one over the other.
+///
+/// ```blood
+/// vein.aside(mut v, e, "page", vein.Aside {}, { mut v =>
+///     vein.text(mut v, e, "filters", "Filters", .Headline, .Primary)
+/// }) { mut v =>
+///     vein.text(mut v, e, "results", "12 results", .Body, .Primary)
+/// }
+/// ```
+@inline
+pub fn aside<Msg>(mut v: ui.View<Msg>, e: Env, key: str, spec: Aside, side: |mut ui.View<Msg>| -> (), main: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box {}) { mut v =>
+        let wide = v.room(ui.Size { w: v.width(), h: 0.0 }).w
+        let gap = e.space(spec.gap)
+        let side_w = e.pt(spec.side)
+        let inside = e.space(.Item)
+        let halves = wide >= side_w + gap + e.pt(spec.least)
+        let holder = if halves { v.open_row("halves", ui.Box { gap, align: .Start }) } else { v.open_col("halves", ui.Box { gap }) }
+        // Each is written once, as an `@inline` part needs: only their order changes.
+        for place in 0..2u64 {
+            if (place == 0u64) == (halves || !spec.side_under) {
+                let beside = if halves { ui.Box { w: .Fixed(side_w), gap: inside } } else { ui.Box { gap: inside } }
+                v.col("side", beside) { mut v => side(mut v) }
+            } else {
+                v.col("main", ui.Box { gap: inside }) { mut v => main(mut v) }
+            }
+        }
+        v.end(holder)
+    }
+}

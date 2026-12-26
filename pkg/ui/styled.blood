@@ -1,0 +1,422 @@
+/// Looks for stretches of the words in the phone's editor for many lines, edits the editor types itself, and what is
+/// selected in it. The words stay plain: only how they are drawn changes. `vein.styled_editor` is built on this. Each
+/// call is for the editor declared under `key`, as `View.caret`'s are.
+namespace ui
+
+@derive(Copy, Eq)
+pub enum TextFace { Regular, Bold, Italic, BoldItalic, Mono }
+
+/// How the words from byte `from` to before byte `to` are drawn.
+@derive(Copy)
+pub struct TextRun {
+    pub from: u64
+    pub to: u64
+    pub face: ui.TextFace = .Regular
+    /// Times the editor's size.
+    pub size: f32 = 1.0
+    /// `.None` is the editor's own color.
+    pub ink: Option<ui.Color> = .None
+    pub struck: bool = false
+    pub underline: bool = false
+    /// A plate behind the words, as code in a line has.
+    pub plate: bool = false
+}
+
+/// `words` in place of bytes `from` to `to`, typed by the editor itself so that its undo holds them, and then `select`
+/// selected, in bytes of the words as they are then. Two equal numbers there are the caret.
+pub struct TextEdit {
+    pub from: u64
+    pub to: u64
+    pub words: str
+    pub select: (u64, u64)
+    /// The editor takes back its last change instead; the rest is not read.
+    pub undo: bool = false
+}
+
+/// What one editor shows and what its host has of it.
+struct EditorLook {
+    id: u64
+    /// The key the app declared it under.
+    top: u64
+    words: str = ""
+    runs: Vec<ui.TextRun> = []
+    look: u64 = 0
+    /// Counts the changes; 0 while there are no runs yet.
+    gen: u64 = 0
+    sent_words: str = ""
+    sent_runs: Vec<ui.TextRun> = []
+    sent: u64 = 0
+    edit: Option<ui.TextEdit> = .None
+    serial: u64 = 0
+    selected: Option<(u64, u64)> = .None
+    /// How many of the host's reports of its words the app has had, and how many it had at the last draw, whose words a
+    /// frame holds. A host sends what it says ahead of the frame, so a frame may go out between the two.
+    heard: u64 = 0
+    drawn: u64 = 0
+    /// Asked about the selection, and declared, in this draw.
+    asked: bool = false
+    live: bool = true
+}
+
+/// What a host is sent for an editor, its places counted in UTF-16 units as iOS, Android and browsers count.
+pub struct EditorSend {
+    /// The number of these looks, and of those they change: 0 changes nothing that was there.
+    pub gen: u64
+    pub base: u64
+    /// The stretch whose looks `runs` replaces.
+    pub from: u64
+    pub to: u64
+    pub runs: Vec<ui.TextRun>
+    pub edit: Option<ui.TextEdit>
+    /// A number for each edit, so that one is typed once.
+    pub serial: u64
+    /// Whether to say what is selected.
+    pub selects: bool
+    /// How many of the host's reports of its words the app has had. Words and edits are changes to what the host said
+    /// last among those: a host that has said more since moves an edit past what was typed, or drops it where both
+    /// touch the same place, and leaves words that are older than its own.
+    pub heard: u64
+}
+
+/// Draws the words of the editor under `key` as `style` says. It is given the words and a stretch of them from the
+/// start of a paragraph to the end of one, and returns the runs in that stretch, in order and none over another. It is
+/// asked only for the paragraphs that changed and for those after them that come out different, and for all of the
+/// words when `look` is another number, as when the app turns dark. Call it in every draw, after declaring the editor.
+///
+/// ```blood
+/// v.style_editor("code", s.code, look, { words, from, to => colored(words, from, to) })
+/// ```
+pub fn View.style_editor<Msg>(mut v: ui.View<Msg>, key: str, words: str, look: u64, style: |str, u64, u64| -> Vec<ui.TextRun>) {
+    let .Some(i) = look_of(mut v, key) else { return }
+    if v.native_over.talk.looks[i].gen > 0 && v.native_over.talk.looks[i].look == look && v.native_over.talk.looks[i].words == words { return }
+    let fresh = v.native_over.talk.looks[i].gen == 0 || v.native_over.talk.looks[i].look != look
+    let runs = if fresh { merged(clipped(style(words, 0, words.len()), 0, words.len(), 0)) }
+        else { restyled(v.native_over.talk.looks[i].words, v.native_over.talk.looks[i].runs, words, style) }
+    v.native_over.talk.looks[i].words = words.clone()
+    v.native_over.talk.looks[i].runs = runs
+    v.native_over.talk.looks[i].look = look
+    v.native_over.talk.looks[i].gen += 1
+}
+
+/// Has the editor under `key` type `edit` itself. It is typed when the call first appears or `edit` changes, so it may
+/// stand in your state until the words come back. Call it after declaring the editor.
+///
+/// ```blood
+/// v.edit_editor("note", s.edit)
+/// ```
+pub fn View.edit_editor<Msg>(mut v: ui.View<Msg>, key: str, edit: Option<ui.TextEdit>) {
+    let .Some(i) = look_of(mut v, key) else { return }
+    if same_edit(v.native_over.talk.looks[i].edit, edit) { return }
+    if edit is .Some(_) { v.native_over.talk.looks[i].serial += 1 }
+    v.native_over.talk.looks[i].edit = owned_edit(edit)
+}
+
+/// What is selected in the editor under `key`, from one byte of its words to before another; two equal numbers are the
+/// caret. It stays when the keyboard goes, so that a button can act on it, and is `.None` until the editor has said
+/// it. Only an editor that is asked about draws the app again as its selection moves.
+///
+/// ```blood
+/// if v.selected("note") is .Some((from, to)) { bar(mut v, s.note, from, to) }
+/// ```
+pub fn View.selected<Msg>(mut v: ui.View<Msg>, key: str) -> Option<(u64, u64)> {
+    if look_of(mut v, key) is .Some(i) {
+        v.native_over.talk.looks[i].asked = true
+        return v.native_over.talk.looks[i].selected
+    }
+    // Asked before the editor is declared, as for what it says in this draw: what it had in the last.
+    let top = v.scope_id().child(key).bits
+    for i in 0..v.native_over.talk.looks.len() {
+        if v.native_over.talk.looks[i].top == top {
+            v.native_over.talk.looks[i].asked = true
+            v.native_over.talk.looks[i].live = true
+            return v.native_over.talk.looks[i].selected
+        }
+    }
+    .None
+}
+
+priv fn look_of<Msg>(mut v: ui.View<Msg>, key: str) -> Option<u64> {
+    let .Some((id, native)) = field_under(v, key) else { return .None }
+    if !native { return .None }
+    for i in 0..v.native_over.talk.looks.len() { if v.native_over.talk.looks[i].id == id { v.native_over.talk.looks[i].live = true; return .Some(i) } }
+    v.native_over.talk.looks.push(EditorLook { id, top: v.scope_id().child(key).bits })
+    .Some(v.native_over.talk.looks.len() - 1)
+}
+
+/// An editor not declared in the draw before is gone, and with it what its host had.
+fn begin_looks(mut looks: Vec<EditorLook>) {
+    looks.retain { l => l.live }
+    for i in 0..looks.len() {
+        looks[i].live = false
+        looks[i].asked = false
+        looks[i].drawn = looks[i].heard
+    }
+}
+
+/// What the editor `id` is to be sent with `words`, if it was ever styled, asked about or given an edit.
+pub fn Scene.editor_send<Msg>(w: ui.Scene<Msg>, id: u64) -> Option<ui.EditorSend> {
+    for i in 0..w.slab.v.native_over.talk.looks.len() {
+        if w.slab.v.native_over.talk.looks[i].id != id { continue }
+        return .Some(sending(w.slab.v.native_over.talk.looks[i]))
+    }
+    .None
+}
+
+/// The looks went out with the frame.
+pub fn Scene.looks_sent<Msg>(mut w: ui.Scene<Msg>) {
+    note_sent(mut w.slab.v.native_over.talk.looks)
+    note_sent(mut w.draft.native_over.talk.looks)
+}
+
+priv fn note_sent(mut looks: Vec<EditorLook>) {
+    for i in 0..looks.len() {
+        if looks[i].sent == looks[i].gen { continue }
+        looks[i].sent_words = looks[i].words.clone()
+        looks[i].sent_runs = looks[i].runs.clone()
+        looks[i].sent = looks[i].gen
+    }
+}
+
+/// The app is about to have what editor `id` said of its words: the frames it draws from now say so. One is drawn even
+/// if the app does nothing with them, for the editor to take back what the app did not.
+fn Scene.editor_heard<Msg>(mut w: ui.Scene<Msg>, id: u64) {
+    for i in 0..w.slab.v.native_over.talk.looks.len() {
+        if w.slab.v.native_over.talk.looks[i].id != id { continue }
+        w.slab.v.native_over.talk.looks[i].heard += 1
+        w.invalidate()
+    }
+    for i in 0..w.draft.native_over.talk.looks.len() { if w.draft.native_over.talk.looks[i].id == id { w.draft.native_over.talk.looks[i].heard += 1 } }
+}
+
+/// The host of editor `id` missed some looks, or lost them, and needs them all. They go under a new number: the next
+/// frame may still hold the words the host had, and it would not look at a number it has seen.
+pub fn Scene.editor_restyle<Msg>(mut w: ui.Scene<Msg>, id: u64) {
+    for i in 0..w.slab.v.native_over.talk.looks.len() {
+        if w.slab.v.native_over.talk.looks[i].id != id { continue }
+        send_all(mut w.slab.v.native_over.talk.looks, i)
+        w.invalidate()
+    }
+    for i in 0..w.draft.native_over.talk.looks.len() { if w.draft.native_over.talk.looks[i].id == id { send_all(mut w.draft.native_over.talk.looks, i) } }
+}
+
+priv fn send_all(mut looks: Vec<EditorLook>, i: u64) {
+    if looks[i].gen > 0 { looks[i].gen += 1 }
+    looks[i].sent = 0
+    looks[i].sent_words = ""
+    looks[i].sent_runs.clear()
+}
+
+/// The editor `id` says what is selected: from `from` to `to` UTF-16 units into `words`.
+pub fn Scene.editor_selected<Msg>(mut w: ui.Scene<Msg>, id: u64, words: str, from: u64, to: u64) {
+    let now = (byte_of_utf16(words, from), byte_of_utf16(words, to))
+    for i in 0..w.slab.v.native_over.talk.looks.len() {
+        if w.slab.v.native_over.talk.looks[i].id != id { continue }
+        let was = w.slab.v.native_over.talk.looks[i].selected
+        if was is .Some(at) { if at == now { return } }
+        w.slab.v.native_over.talk.looks[i].selected = .Some(now)
+        let asked = w.slab.v.native_over.talk.looks[i].asked
+        for j in 0..w.draft.native_over.talk.looks.len() {
+            if w.draft.native_over.talk.looks[j].id == id { w.draft.native_over.talk.looks[j].selected = .Some(now) }
+        }
+        if asked { w.invalidate() }
+    }
+}
+
+priv fn sending(l: EditorLook) -> ui.EditorSend {
+    let n = l.words.len()
+    // The stretch in which the words or their looks are not what the host has.
+    let from: u64 = 0
+    let to = n
+    if l.sent > 0 {
+        let (head, tail) = common(l.sent_words, l.words)
+        let delta = n.to_i64() - l.sent_words.len().to_i64()
+        let same_head: u64 = 0
+        while same_head < l.runs.len() && same_head < l.sent_runs.len() && same_run(l.sent_runs[same_head], l.runs[same_head], 0) && l.runs[same_head].to <= head { same_head += 1 }
+        let same_tail: u64 = 0
+        while same_tail < l.runs.len() - same_head && same_tail < l.sent_runs.len() - same_head {
+            let a = l.sent_runs[l.sent_runs.len() - 1 - same_tail]
+            let b = l.runs[l.runs.len() - 1 - same_tail]
+            if b.from < n - tail || !same_run(a, b, delta) { break }
+            same_tail += 1
+        }
+        from = head
+        to = n - tail
+        if same_head + same_tail < l.runs.len() {
+            from = std.num.min<u64>(from, l.runs[same_head].from)
+            to = std.num.max<u64>(to, l.runs[l.runs.len() - 1 - same_tail].to)
+        }
+        if same_head + same_tail < l.sent_runs.len() {
+            // Before the typing nothing has moved: a look that went from the line above is found where it was.
+            let gone = l.sent_runs[same_head].from
+            from = std.num.min<u64>(from, if gone < head { gone } else { moved(gone, delta, head) })
+            to = std.num.max<u64>(to, moved(l.sent_runs[l.sent_runs.len() - 1 - same_tail].to, delta, head))
+        }
+        from = line_start_at(l.words, std.num.min<u64>(from, n))
+        to = line_end_at(l.words, std.num.min<u64>(to, n))
+        if l.sent == l.gen { from = 0; to = 0 }
+    }
+    let count = Units {}
+    let start = count.of(l.words, from)
+    let runs: Vec<ui.TextRun> = []
+    for r in clipped(l.runs, from, to, 0) {
+        let a = count.of(l.words, r.from)
+        let b = count.of(l.words, r.to)
+        runs.push(TextRun { from: a, to: b, face: r.face, size: r.size, ink: r.ink, struck: r.struck, underline: r.underline, plate: r.plate })
+    }
+    let end = count.of(l.words, to)
+    let edit: Option<ui.TextEdit> = if l.edit is .Some(e) { .Some(counted(l.words, e)) } else { .None }
+    ui.EditorSend { gen: l.gen, base: l.sent, from: start, to: end, runs, edit, serial: l.serial, selects: l.asked, heard: l.drawn }
+}
+
+/// An edit of `words` with its places in UTF-16 units; `select` counts in the words as they are after it.
+priv fn counted(words: str, e: ui.TextEdit) -> ui.TextEdit {
+    let from = whole_before(words, e.from)
+    let to = whole_before(words, std.num.max<u64>(e.to, from))
+    let after = ""
+    after.push(words[0..from])
+    after.push(e.words)
+    after.push(words[to..words.len()])
+    ui.TextEdit { from: utf16_before(words, from), to: utf16_before(words, to), words: e.words.clone(), select: (utf16_before(after, e.select.0), utf16_before(after, e.select.1)), undo: e.undo }
+}
+
+/// UTF-16 units before a byte, for places asked for in order.
+priv struct Units { at: u64 = 0, units: u64 = 0 }
+
+priv fn Units.of(mut c: Units, words: str, at: u64) -> u64 {
+    if at < c.at { c.at = 0; c.units = 0 }
+    let end = std.num.min<u64>(at, words.len())
+    for i in c.at..end {
+        let b = words.byte(i)
+        if (b & 0xC0u8) != 0x80u8 { c.units += if b >= 0xF0u8 { 2 } else { 1 } }
+    }
+    c.at = end
+    c.units
+}
+
+/// The runs of `now`, asking `style` only about what differs from `words` and their `runs`.
+priv fn restyled(words: str, runs: Vec<ui.TextRun>, now: str, style: |str, u64, u64| -> Vec<ui.TextRun>) -> Vec<ui.TextRun> {
+    let n = now.len()
+    let (head, tail) = common(words, now)
+    let delta = n.to_i64() - words.len().to_i64()
+    let from = paragraph_start(now, head)
+    let to = paragraph_end(now, n - tail)
+    let out = clipped(runs, 0, from, 0)
+    for r in clipped(style(now, from, to), from, to, 0) { out.push(r) }
+    // What follows may mean something else now, as after a fence that opens code: carry on while it comes out
+    // different, in ever longer stretches.
+    let step: u64 = 1
+    while to < n {
+        let next = paragraph_end(now, std.num.min<u64>(to + step, n))
+        let made = merged(clipped(style(now, to, next), to, next, 0))
+        let was_from = moved(to, 0 - delta, head)
+        let was = merged(clipped(runs, was_from, moved(next, 0 - delta, head), delta))
+        if same_runs(made, was) { break }
+        for r in made { out.push(r) }
+        to = next
+        step *= 2
+    }
+    for r in clipped(runs, moved(to, 0 - delta, head), words.len(), delta) { out.push(r) }
+    merged(out)
+}
+
+/// `at` moved by `delta`, and not before `least`.
+priv fn moved(at: u64, delta: i64, least: u64) -> u64 {
+    let x = at.to_i64() + delta
+    if x < least.to_i64() { least } else { x.to_u64() }
+}
+
+/// How many bytes two texts share at their start, and then at their end.
+priv fn common(a: str, b: str) -> (u64, u64) {
+    let most = std.num.min<u64>(a.len(), b.len())
+    let head: u64 = 0
+    while head < most && a.byte(head) == b.byte(head) { head += 1 }
+    head = whole_before(b, head)
+    let tail: u64 = 0
+    while tail < most - head && a.byte(a.len() - 1 - tail) == b.byte(b.len() - 1 - tail) { tail += 1 }
+    // Not from the middle of a letter.
+    while tail > 0 && (b.byte(b.len() - tail) & 0xC0u8) == 0x80u8 { tail -= 1 }
+    (head, tail)
+}
+
+/// Where the paragraph that byte `at` is in begins: after the last empty line before it.
+priv fn paragraph_start(words: str, at: u64) -> u64 {
+    let i = std.num.min<u64>(at, words.len())
+    while i > 0 {
+        if i >= 2 && words.byte(i - 1) == '\n' && words.byte(i - 2) == '\n' { return i }
+        i -= 1
+    }
+    0
+}
+
+/// Where the paragraph at byte `at` ends: after the empty line that follows it, or at the end.
+priv fn paragraph_end(words: str, at: u64) -> u64 {
+    let n = words.len()
+    let i = std.num.min<u64>(at, n)
+    while i + 1 < n {
+        if words.byte(i) == '\n' && words.byte(i + 1) == '\n' { return i + 2 }
+        i += 1
+    }
+    n
+}
+
+priv fn line_start_at(words: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && words.byte(i - 1) != '\n' { i -= 1 }
+    i
+}
+
+priv fn line_end_at(words: str, at: u64) -> u64 {
+    let i = at
+    while i < words.len() && words.byte(i) != '\n' { i += 1 }
+    std.num.min<u64>(i + 1, words.len())
+}
+
+/// The parts of `runs` between bytes `from` and `to`, then moved by `delta`.
+priv fn clipped(runs: Vec<ui.TextRun>, from: u64, to: u64, delta: i64) -> Vec<ui.TextRun> {
+    let out: Vec<ui.TextRun> = []
+    for r in runs {
+        let a = std.num.max<u64>(r.from, from)
+        let b = std.num.min<u64>(r.to, to)
+        if b <= a { continue }
+        out.push(TextRun { from: moved(a, delta, 0), to: moved(b, delta, 0), face: r.face, size: r.size, ink: r.ink, struck: r.struck, underline: r.underline, plate: r.plate })
+    }
+    out
+}
+
+/// Runs that touch and look alike as one.
+priv fn merged(runs: Vec<ui.TextRun>) -> Vec<ui.TextRun> {
+    let out: Vec<ui.TextRun> = []
+    for r in runs {
+        let n = out.len()
+        if n > 0 && out[n - 1].to == r.from && same_look(out[n - 1], r) { out[n - 1].to = r.to } else { out.push(r) }
+    }
+    out
+}
+
+priv fn same_look(a: ui.TextRun, b: ui.TextRun) -> bool {
+    a.face == b.face && a.size == b.size && a.ink == b.ink && a.struck == b.struck && a.underline == b.underline && a.plate == b.plate
+}
+
+/// Whether `b` is `a` moved by `delta` bytes.
+priv fn same_run(a: ui.TextRun, b: ui.TextRun, delta: i64) -> bool {
+    a.from.to_i64() + delta == b.from.to_i64() && a.to.to_i64() + delta == b.to.to_i64() && same_look(a, b)
+}
+
+priv fn same_runs(a: Vec<ui.TextRun>, b: Vec<ui.TextRun>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if !same_run(a[i], b[i], 0) { return false } }
+    true
+}
+
+/// A copy that borrows nothing, so that what the view keeps is the view's.
+priv fn owned_edit(edit: Option<ui.TextEdit>) -> Option<ui.TextEdit> from {} {
+    if edit is .Some(e) { .Some(ui.TextEdit { from: e.from, to: e.to, words: e.words.clone(), select: e.select, undo: e.undo }) } else { .None }
+}
+
+priv fn same_edit(a: Option<ui.TextEdit>, b: Option<ui.TextEdit>) -> bool {
+    match (a, b) {
+        (.Some(x), .Some(y)) => x.from == y.from && x.to == y.to && x.words == y.words && x.select == y.select && x.undo == y.undo
+        (.None, .None) => true
+        _ => false
+    }
+}

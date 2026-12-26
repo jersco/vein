@@ -1,0 +1,113 @@
+/// The share screen, an app's folder share/: what stops a build, and what is compiled and started for it.
+namespace tool.share_tests
+
+const RECEIVE: str = ", Dep { name: \"receive\" }"
+
+/// A project in `.vein/` with the app "toy" and a share screen in it that has `theirs` as deps. "torch" is a plugin of
+/// its own that does not say it can be in a share screen.
+priv fn project(at: str, app_json: str, ours: str, name: str, theirs: str) -> tool.Project needs { tool.Mac } fails { tool.Stop } {
+    let home = tool.here()
+    let root = "$home/.vein/test-share/$at"
+    tool.remove(root)
+    let base = "Dep { name: \"ui\", allow_ffi: true }, Dep { name: \"vein\", allow_ffi: true }, Dep { name: \"native\", allow_ffi: true }"
+    let files = [
+        ("toy/package.blood", "Package { name: \"toy\", deps: [$base$ours] }\n"),
+        ("toy/app.json", app_json.clone()),
+        ("toy/app.blood", tool.read_text("$home/templates/blank/app.blood")?.replace("blank", "toy")),
+        ("toy/share/package.blood", "Package { name: \"$name\", deps: [$base$theirs] }\n"),
+        ("torch/package.blood", "Package { name: \"torch\" }\n"),
+        ("torch/plugin.json", "{\"config\": [\"glow\"]}"),
+    ]
+    for i in 0..files.len() { tool.write("$root/${files[i].0}", std.bytes.of_str(files[i].1).view_of())? }
+    let p = tool.Project { home, root: root.clone(), pkg: "../../../pkg", apps: [], packs: [] }
+    p.look()?
+    p
+}
+
+const TAKES: str = "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\", \"receives\": [\"link\"]}"
+
+priv fn refused(p: tool.Project) -> str needs { tool.Mac } {
+    try { p.check_share(p.app("toy")?)?; "" } catch { tool.Stop { words, .. } => words.clone() }
+}
+
+test "a share screen that cannot work stops the build, saying what to change" {
+    provide { std.sys.Host } {
+        let p = project("good", TAKES, RECEIVE, "toy.share", RECEIVE)?
+        assert refused(p) == ""
+        tool.remove(p.root)
+        let p = project("named", TAKES, RECEIVE, "toyshare", RECEIVE)?
+        assert refused(p).contains("its name is \"toy.share\", not \"toyshare\"")
+        tool.remove(p.root)
+        let p = project("unasked", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\"}", RECEIVE, "toy.share", RECEIVE)?
+        assert refused(p).contains("\"receives\"")
+        tool.remove(p.root)
+        let p = project("whole", TAKES, RECEIVE, "toy.share", "$RECEIVE, Dep { name: \"toy\" }")?
+        assert refused(p).contains("would put the whole app into the share sheet")
+        tool.remove(p.root)
+        let p = project("deaf", TAKES, RECEIVE, "toy.share", "")?
+        assert refused(p).contains("Dep { name: \"receive\" }")
+        tool.remove(p.root)
+        let p = project("more", TAKES, RECEIVE, "toy.share", "$RECEIVE, Dep { name: \"haptics\" }")?
+        assert refused(p).contains("haptics, which the app does not use")
+        tool.remove(p.root)
+        let p = project("apart", TAKES, "$RECEIVE, Dep { name: \"torch\" }", "toy.share", "$RECEIVE, Dep { name: \"torch\" }")?
+        assert refused(p).contains("torch cannot be in a share screen")
+        tool.remove(p.root)
+    }
+}
+
+test "the app and its share screen are one program off Apple, and `--share` compiles and opens the screen alone" {
+    provide { std.sys.Host } {
+        let p = project("entry", TAKES, RECEIVE, "toy.share", RECEIVE)?
+        let a = p.app("toy")?
+        assert p.entry(a) == "toy.bridge" && p.whole_entry(a) == "toy.whole.bridge"
+        assert p.shared_page("http://localhost:1/") == "http://localhost:1/"
+        p.drive = true
+        assert p.whole_entry(a) == "toy.whole.driven"
+        p.sharing = .Some("a b&é")
+        assert p.entry(a) == "toy.share.driven" && p.whole_entry(a) == "toy.share.driven"
+        assert p.shared_page("http://localhost:1/") == "http://localhost:1/?vein-share=%61%20%62%26%c3%a9"
+        // The extension's own build step asks for the screen by its own name.
+        let screen = p.share_screen(a) ?? a.clone()
+        assert p.entry(screen) == "toy.share.driven"
+        tool.remove(p.root)
+    }
+}
+
+// Blood exports only what is under a package's own name. Under another one, the library of an app with share/ was empty.
+test "the program of both is named as its code is" {
+    provide { std.sys.Host } {
+        let p = project("both", TAKES, RECEIVE, "toy.share", RECEIVE)?
+        let a = p.app("toy")?
+        p.bridge(a)?
+        for drive in [false, true] {
+            p.drive = drive
+            let name = p.whole_entry(a)
+            let at = ".vein/bridge/toy.whole${if drive { ".driven" } else { "" }}"
+            assert tool.read_text(p.path("$at/package.blood"))?.contains("name: \"$name\"")
+            assert tool.read_text(p.path("$at/bridge.blood"))?.contains("namespace $name\n")
+        }
+        tool.remove(p.root)
+    }
+}
+
+// Android makes a provider only in the app's own process: a plugin that needs one stopped the share screen at its start.
+test "a share screen starts only the early plugins that can be in one" {
+    let plugins: Vec<tool.Plugin> = [
+        tool.Plugin { name: "taken".clone(), folder: "a".clone(), info: tool.parse("{\"js\": \"a.js\", \"kotlin\": \"A.kt\", \"early\": true, \"share_screen\": true}", "it")? },
+        tool.Plugin { name: "crashes".clone(), folder: "b".clone(), info: tool.parse("{\"js\": \"b.js\", \"kotlin\": \"B.kt\", \"early\": true}", "it")? },
+    ]
+    let kotlin = tool.made_kotlin(tool.Typed {}, [], tool.early_kotlin(plugins.clone()), [])
+    assert kotlin.contains("val early = listOf<String>(\"taken\", \"crashes\")\n") && kotlin.contains("val earlyInShare = listOf<String>(\"taken\")\n")
+    let script = tool.plugin_script(plugins)
+    assert script.contains("declared[\"taken\"]), { early: true, share: true })") && script.contains("declared[\"crashes\"]), { early: true })")
+}
+
+test "a share screen has an activity of its own on Android, which takes what is shared in the app's place" {
+    let (filters, sheet) = tool.android_share(["link"], false)
+    assert filters.contains("android.intent.action.SEND") && sheet == ""
+    let (filters, sheet) = tool.android_share(["link"], true)
+    assert filters == "" && sheet.contains("blood.BloodShareActivity") && sheet.contains("android:process=\":share\"") && sheet.contains("android.intent.action.SEND")
+    let start = std.text.join(tool.android_opening("com.example.toy", ["-VEIN_SHARE", "it's here"]), " ")
+    assert start == "shell am start -n com.example.toy/blood.BloodActivity -a android.intent.action.SEND --es android.intent.extra.TEXT 'it'\\''s here'"
+}

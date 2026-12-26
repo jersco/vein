@@ -1,0 +1,80 @@
+/// One drawing for the first picture, and one for a return: what a host says just before the size is said with
+/// `ui.ios.LATER`, so that the size's frame is the only one.
+namespace testing.return_tests
+
+pub enum Msg { InView, OutOfView }
+
+pub struct App {
+    /// What happened, in the order it happened.
+    log: Vec<str> = []
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        v.col("app", ui.Box.fill()) { mut v =>
+            v.button("item", "Item", .InView)
+            v.on_visible(seen: .InView, gone: .Some(.OutOfView))
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .InView => s.log.push("seen")
+            .OutOfView => s.log.push("gone")
+        }
+    }
+}
+
+fn says(mut p: testing.Phone<Msg>, mut app: App, kind: u32, mods: u32, a: i32, b: i32) {
+    let _ = p.happen(mut app, ui.engine.HostEvent { kind, mods, a, b, t_ns: p.w.now_ns }, [])
+}
+
+/// The size, as every host says it: the last thing before the frame.
+fn sizes(mut p: testing.Phone<Msg>, mut app: App) { says(mut p, mut app, ui.engine.EV_RESIZE, 0, 402 * 16, 874 * 16) }
+
+test "a start draws once: the settings, that the app is here, a browser's address, the size" {
+    let p = testing.phone<Msg>()
+    p.exactly()
+    let app = App {}
+    let before = p.work()
+    says(mut p, mut app, ui.ios.EV_TRAITS, 4, 1000, 0)
+    says(mut p, mut app, ui.EV_AWAY, ui.ios.LATER, 0, 0)
+    let path = std.bytes.of_str("/")
+    let _ = p.happen(mut app, p.event(ui.EV_ADDRESS, ui.ios.LATER, 0, ui.AT_LOAD), path.view_of())
+    sizes(mut p, mut app)
+    assert p.check(p.work().since(before).frames == 1, "frames before the first picture: ${p.work().since(before).frames}")
+}
+
+test "a change of code draws once: the finger is taken away, the settings, the size" {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    // A finger rests on the button, so that taking it away changes the picture.
+    assert p.touch(mut app, "Item")
+    p.wait(mut app, 0.3)
+    p.exactly()
+    let before = p.work()
+    says(mut p, mut app, ui.touch.EV_TOUCH, ui.touch.CANCEL | ui.ios.LATER, 0, 0)
+    says(mut p, mut app, ui.ios.EV_TRAITS, 4, 1000, 0)
+    assert p.check(p.work().since(before).frames == 0, "before the size: ${p.work().since(before).frames} frames")
+    sizes(mut p, mut app)
+    assert p.check(p.work().since(before).frames == 1, "one picture: ${p.work().since(before).frames} frames")
+    p.lift(mut app)
+    assert p.check(app.log.len() == 1, "the finger that was taken away pressed: ${app.log.len()}")
+}
+
+test "coming back draws once, and the app hears that it was away and is back" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App {}
+    let _ = p.settle(mut app)
+    p.exactly()
+    assert p.check(app.log.len() == 1 && app.log[0] == "seen", "shown: ${app.log.len()}")
+    says(mut p, mut app, ui.EV_AWAY, 1, 0, 0)
+    assert p.check(app.log.len() == 2 && app.log[1] == "gone", "away: ${app.log.len()}")
+    let before = p.work()
+    says(mut p, mut app, ui.EV_AWAY, ui.ios.LATER, 0, 0)
+    assert p.check(p.work().since(before).frames == 0, "back, before the size: ${p.work().since(before).frames} frames")
+    sizes(mut p, mut app)
+    assert p.check(p.work().since(before).frames == 1, "a fresh picture, once: ${p.work().since(before).frames} frames")
+    p.frame(mut app)
+    assert p.check(app.log.len() == 3 && app.log[2] == "seen", "back: ${app.log.len()}")
+}

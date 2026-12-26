@@ -1,0 +1,88 @@
+/// The widths the host has said are there for every word a frame asks about, however many.
+namespace ui.measure_tests
+
+/// A host where every byte is 10 points wide, which no guess comes to.
+layer TenWide: ui.engine.MeasureTextHost {
+    fn measure(_handle: u64, text: [u8], _size_pt: f32, _face: u16) -> f32 { text.len().to_f64().to_f32() * 10.0 }
+}
+
+test "a page with thousands of words gets the host's width for every one, not a guess that breaks its lines" {
+    provide { TenWide } {
+        let cache = ui.engine.TextMeasureCache.empty()
+        cache.sync_host(ui.engine.HostText { handle: 1u64, fallback_adv: 7.8 })
+        let words: Vec<str> = []
+        for i in 0..3000u64 { words.push("Step $i") }
+        // A frame asks for every word, and what it did not have is measured before it is drawn again.
+        cache.advance_frame()
+        for i in 0..words.len() { let _ = cache.lookup_or_queue(words[i], 22.0, 1.0, 0u16) }
+        let _ = cache.resolve_pending()
+        for frame in 0..2u64 {
+            cache.advance_frame()
+            let guessed = 0u64
+            for i in 0..words.len() {
+                let (wide, missed) = cache.lookup_or_queue(words[i], 22.0, 1.0, 0u16)
+                if missed || wide != words[i].len().to_f64().to_f32() * 10.0 { guessed += 1 }
+            }
+            assert guessed == 0u64
+            let _ = cache.resolve_pending()
+        }
+    }
+}
+
+/// Forty texts a long way down a page or a long way to the right, each as wide as it likes, or in a box of the
+/// width given for it.
+pub struct Far { down: f32 = 0.0, right: f32 = 0.0, wide: Vec<f32> = [] }
+
+impl ui.App<u64> for Far {
+    fn draw(s: Self, mut v: ui.View<u64>) {
+        v.scroll("page", ui.Box.fill()) { mut v =>
+            v.rect("above", ui.Box.fixed(1.0, s.down))
+            for i in 0..40u64 {
+                v.row_ix(i, ui.Box {}) { mut v =>
+                    v.rect("before", ui.Box.fixed(s.right + 0.1, 1.0))
+                    let words = "heading ${i * 1234567u64}"
+                    let w = if s.wide.len() == 0 { ui.Sizing.Hug } else { ui.Sizing.Fixed { pt: s.wide[i] } }
+                    v.text_box("words", words, w, ui.Sizing.Hug, ui.StyleId.none())
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: u64, mut _cmds: ui.Cmds<u64>) {}
+}
+
+/// Where each of the forty texts stands, on a screen wide enough for any of them on one line.
+priv fn placed(down: f32, right: f32, move wide: Vec<f32>) -> Vec<ui.Rect> {
+    let w = ui.Scene.open<u64>(256, 402.0, 874.0)
+    let shell = ui.Window.headless(.Light)
+    let _ = w.step(Far { down, right, wide }, mut shell, ui.OutlineText {})
+    let d = w.slab.v.decl
+    let out: Vec<ui.Rect> = []
+    for i in 0..d.len() {
+        if d.kind[i] is ui.engine.Kind.Text { out.push(w.slab.shown.laid[i]) }
+    }
+    out
+}
+
+/// How many stand on more than one line with a box exactly as wide as they are by themselves, and the last one.
+priv fn broken(down: f32, right: f32) -> (u64, ui.Rect) {
+    let free = placed(0.0, 0.0, [])
+    let wide: Vec<f32> = []
+    for i in 0..free.len() { wide.push(free[i].w) }
+    let tight = placed(down, right, wide)
+    let lines = 0u64
+    for i in 0..tight.len() {
+        if tight[i].h > free[i].h + 0.5 || tight[i].w != free[i].w { lines += 1 }
+    }
+    (lines + 40u64.saturating_sub(tight.len()), tight[tight.len() - 1])
+}
+
+test "a text exactly as wide as its box stays on one line however far down or right it is" {
+    let (near, _) = broken(0.0, 0.0)
+    assert near == 0u64
+    let (down, low) = broken(70000.0, 0.0)
+    assert down == 0u64 && low.y > 65536.0
+    let (right, far) = broken(0.0, 70000.0)
+    assert right == 0u64 && far.x > 65536.0
+    let (both, _) = broken(1000000.0, 1000000.0)
+    assert both == 0u64
+}

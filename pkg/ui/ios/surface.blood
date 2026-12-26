@@ -1,0 +1,532 @@
+/// What a window keeps between frames. The app loop (`app_loop`) drives it; the three WindowHost calls of `present`
+/// borrow the native surface only while they run, and nothing native escapes into draw.
+namespace ui.ios
+
+pub struct Surface<Msg> {
+    window: ui.Scene<Msg>
+    shell: ui.Window
+    kept: ui.ios.Kept = ui.ios.Kept {}
+}
+
+/// What the app loop and `present` remember from one frame to the next, beside the window itself.
+pub struct Kept {
+    /// The control a screen reader was last told has the focus.
+    last_a11y_focus: ui.Id = ui.Id.none()
+    /// What was typed in and the surface height when the app loop last looked, and whether it could be seen.
+    revealed: ui.Id = ui.Id.none()
+    revealed_h: f32 = 0.0
+    revealed_w: f32 = 0.0
+    typed_seen: bool = false
+    /// The finger on the screen and a page it flicked.
+    touch: ui.touch.Touch = ui.touch.Touch {}
+    /// For what a `vein dev` build keeps with the window: the `std.hot` box of `drive`'s player, or 0.
+    tool: u64 = 0
+}
+
+/// A window of no size yet: the host's first event says how large it is.
+pub fn Surface.new<Msg>(capacity: u64, theme: ui.tokens.Theme) -> Surface<Msg> {
+    let window = ui.Scene.open<Msg>(capacity, 1.0, 1.0)
+    // Android, as theirs does: Escape leaves the focus of a pressed control unseen.
+    window.escape_keeps_pointer_focus = android()
+    Surface<Msg> { window: move window, shell: ui.Window.headless(theme) }
+}
+
+/// Android is built for Linux, and the iPhone for macOS.
+priv fn android() -> bool { std.os.target_os() == 0u8 }
+
+/// The system input session moved its caret or selection: `a` and `b` are the UTF-16 ends.
+pub const EV_SELECT: u32 = 256u32
+/// The system appearance or safe area changed. `mods` is
+/// `dark | keyboard << 1 | more << 2 | calm << 3 | mouse << 4 | screen_reader << 5 | system_bar << 6 | left << 8 | right << 16`,
+/// `a` is the text scale in thousandths and `b` is `bottom << 16 | top`, with the insets in whole points. With `more`
+/// another event follows at once, such as the new size, and only that one is drawn.
+pub const EV_TRAITS: u32 = 257u32
+/// One of the app's font families: `a` is `family_key` of its name, `mods & 0xFFFF` its place in `"fonts"`. Sent before
+/// `EV_TRAITS`, with `LATER`.
+pub const EV_FAMILY: u32 = 262u32
+
+/// What a family's name is known by: FNV-1a without its top bit, so that it fits in an event. The hosts compute the same.
+pub fn family_key(name: [u8]) -> u32 {
+    let h: u64 = 0x811C9DC5u64
+    for i in 0..name.len() { h = ((h ^ name[i].to_u64()) * 0x01000193u64) & 0xFFFFFFFFu64 }
+    (h & 0x7FFFFFFFu64).to_u32()
+}
+
+/// Which family is at which place.
+@derive(Copy)
+pub struct Families { pub keys: [u32; 12] = [0u32; 12] }
+
+pub fn Families.follow(mut f: Families, ev: ui.engine.HostEvent) {
+    if ev.kind != EV_FAMILY { return }
+    let k = (ev.mods & 0xFFFF).to_u64()
+    if k < ui.FONT_FAMILIES { f.keys[k] = ev.a.to_u32() }
+}
+
+pub fn Families.place(f: Families, key: u32) -> Option<u8> {
+    for k in 0u64..ui.FONT_FAMILIES { if f.keys[k] == key { return .Some(k.to_u8()) } }
+    .None
+}
+
+/// A picture arrived in slot `mods`, `a` by `b` pixels, or 0 by 0 when it could not be loaded.
+pub const EV_PICTURE: u32 = 259u32
+
+/// The system settings a view should follow. Multiply font sizes by `text_scale`. Blood draws edge to
+/// edge: keep controls inside `safe`, clear of the status bar and home indicator.
+@derive(Copy, Eq)
+pub struct Look {
+    pub dark: bool = false
+    pub text_scale: f32 = 1.0
+    pub safe: ui.Insets = ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
+    /// Whether the on-screen keyboard is up. The view already ends at its top edge, also while it moves.
+    pub keyboard: bool = false
+    /// Someone asked their phone for less motion. Components mind that by themselves; this is for what an app moves on its
+    /// own, such as pages that turn by themselves.
+    pub calm: bool = false
+    /// The pointer is a mouse or trackpad, as on a Mac or in a desktop browser. Controls can be drawn smaller for it.
+    pub mouse: bool = false
+    /// A screen reader is on: what would leave by itself should wait to be put away. An iPhone or iPad says so for
+    /// VoiceOver and Switch Control, a Mac for VoiceOver, Android for TalkBack and whatever else explores by touch, and
+    /// each says so again when it is switched. A browser cannot know: it is false there.
+    pub screen_reader: bool = false
+    /// The system has a bar of its own all over `safe.bottom`, with its buttons or its gesture line, as Android does:
+    /// what floats at the foot stands clear of it. An iPhone's home indicator is a thin line that may be come closer to.
+    pub system_bar: bool = false
+}
+
+pub fn Look.theme(l: Look) -> ui.tokens.Theme { if l.dark { .Dark } else { .Light } }
+
+/// The look an `EV_TRAITS` event carries.
+pub fn Look.of(ev: ui.engine.HostEvent) -> Option<Look> {
+    if ev.kind != EV_TRAITS { return .None }
+    let edges = ev.b.to_u32()
+    .Some(Look {
+        dark: (ev.mods & 1) == 1
+        keyboard: (ev.mods & 2) == 2
+        calm: (ev.mods & 8) == 8
+        mouse: (ev.mods & 16) == 16
+        screen_reader: (ev.mods & 32) == 32
+        system_bar: (ev.mods & 64) == 64
+        text_scale: ev.a.to_f32() / 1000.0
+        safe: ui.Insets {
+            left: ((ev.mods >> 8) & 0xFF).to_f32(), top: (edges & 0xFFFF).to_f32()
+            right: ((ev.mods >> 16) & 0xFF).to_f32(), bottom: (edges >> 16).to_f32()
+        }
+    })
+}
+
+/// Where the control `ev` pressed is on screen, so a menu can open next to it.
+pub fn pressed_rect<Msg>(w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> Option<ui.Rect> {
+    if pressed_hit(w, ev) is .Some((_, r)) { .Some(r) } else { .None }
+}
+
+/// The control `ev` pressed with a finger or through VoiceOver, and where it is on screen.
+pub fn pressed_hit<Msg>(w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> Option<(ui.Id, ui.Rect)> {
+    if ev.kind == ui.engine.EV_A11Y_ACTION {
+        let id = ui.engine.a11y_event_id(ev)
+        for h in w.slab.out.hits { if h.id == id { return .Some((id, w.slab.shown.presented[h.node.to_u64()])) } }
+        return .None
+    }
+    if ev.kind != ui.engine.EV_DOWN { return .None }
+    let x = ev.a.to_f32() / 16.0
+    let y = ev.b.to_f32() / 16.0
+    let hits = w.slab.out.hits.len()
+    for k in 0..hits {
+        let h = w.slab.out.hits[hits - 1 - k]
+        if h.kind is .Scroll { continue }
+        let r = w.slab.shown.presented[h.node.to_u64()]
+        if x >= r.x && x < r.right() && y >= r.y && y < r.bottom() { return .Some((h.id, r)) }
+    }
+    .None
+}
+
+/// Whether the control `id` is on a page that scrolls. What stands over a page, such as a tab bar, is not on it.
+pub fn on_a_page<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> bool {
+    let .Some(at) = w.slab.out.hits.find({ h => h.id == id && !(h.kind is .Scroll) }) else { return false }
+    let node = at.node.to_u64()
+    for h in w.slab.out.hits {
+        let page = h.node.to_u64()
+        if h.kind is .Scroll && page <= node && node < w.slab.v.decl.end[page].to_u64() { return true }
+    }
+    false
+}
+
+/// Whether a finger at `x`, `y` is on a control that no page scrolling at `at_x`, `at_y` holds: a tab bar over the page, a
+/// sheet's button, another column.
+priv fn off_the_page<Msg>(w: ui.Scene<Msg>, x: f32, y: f32, at_x: f32, at_y: f32) -> bool {
+    let down = ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0u32, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: w.now_ns }
+    let .Some((id, _)) = pressed_hit(w, down) else { return false }
+    let .Some(control) = w.slab.out.hits.find({ h => h.id == id && !(h.kind is .Scroll) }) else { return false }
+    let node = control.node.to_u64()
+    for h in w.slab.out.hits {
+        let page = h.node.to_u64()
+        if h.kind is .Scroll && page <= node && node < w.slab.v.decl.end[page].to_u64() && w.slab.shown.presented[page].contains(at_x, at_y) { return false }
+    }
+    true
+}
+
+/// A finger scroll. `mods` packs the touch position in whole points as `x << 16 | y`.
+priv fn pan_of(ev: ui.engine.HostEvent) -> ui.Input {
+    .Pan { x: (ev.mods >> 16).to_f32(), y: (ev.mods & 0xFFFF).to_f32(), dx: 0.0 - ev.a.to_f32() / 16.0, dy: 0.0 - ev.b.to_f32() / 16.0 }
+}
+
+/// Replaces the focused field's text with the input session's and sends the field's message.
+/// `text` is always the whole field, so the app never has to merge it with the old value.
+pub fn type_text<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, text: str) {
+    let .Some((f, _at, len)) = editor(w) else { return }
+    if len == 0 && text.len() == 0 { return }
+    let _ = ui.engine.sync_field_eph(mut w, f.id, ui.FieldSelection { anchor: 0, caret: len.to_u64() })
+    if text.len() == 0 { w.input(mut app, .Key { key: .Backspace }) } else { w.input(mut app, .Commit { text: text.clone() }) }
+}
+
+/// Whether a scroll is shown past either end and is springing back.
+priv fn past_end<Msg>(w: ui.Scene<Msg>) -> bool {
+    for s in w.eph.scroll {
+        if std.f32.abs(s.y.at(w.now_ns).x - s.y.seg.target) > 0.5 { return true }
+    }
+    false
+}
+
+
+/// What the system filled into the field that `ev` names.
+pub fn fill<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.engine.HostEvent, text: str) {
+    w.input(mut app, .Fill { id: ui.engine.a11y_event_id(ev), text: text.clone() })
+}
+
+/// A cancelled press must never turn into a release over the original button.
+pub fn cancel<Msg>(mut w: ui.Scene<Msg>) {
+    if w.eph.press_to(ui.Id.none()) { w.pending = w.pending.join(.Paint) }
+}
+
+/// Added to `mods` of an answer or a picture: another event is about to follow, so there is nothing to draw yet.
+/// The host asks for a frame at the next refresh, and that one draws all that came in between.
+pub const LATER: u32 = 0x10000u32
+
+/// Whether this event leaves the drawing to the next one.
+pub fn later(ev: ui.engine.HostEvent, answer: u32) -> bool {
+    (ev.kind == EV_TRAITS && (ev.mods & 4) == 4) || ((ev.kind == EV_FAMILY || ev.kind == ui.EV_LOCALE || ev.kind == ui.EV_AWAY || ev.kind == ui.EV_ADDRESS) && (ev.mods & LATER) == LATER) || ((ev.kind == answer || ev.kind == EV_PICTURE) && (ev.mods & LATER) == LATER)
+}
+
+/// In `mods` of `EV_KEY`: the key belongs to the text unless the app has it bound, as a browser's arrows and backspace
+/// do while one types.
+pub const IF_BOUND: u32 = 32
+/// In `mods` of `EV_KEY` with Return: nobody pressed it, the keyboard was put away. A browser says so this way.
+pub const PUT_AWAY: u32 = 64
+/// In `requests`: the app had that key bound, so whoever else would take it does not.
+pub const TOOK_KEY: u32 = 16
+/// In `requests`: the way back is a step of the app's own (`View.on_back`), so a host sends it as the key `UI_KEY_BACK`.
+pub const HAS_BACK: u32 = 1 << 24
+/// In `requests`: what `ui.EV_CARRY` said is held would be taken where it is.
+pub const TAKES_DROP: u32 = 1 << 26
+/// In `requests`: the history has something for the host to do, which `blood_ios_address` tells.
+pub const HAS_ADDRESS: u32 = 1 << 25
+/// A list is open at a caret: a way back closes it, and Android has to hear it before the keyboard does.
+pub const HAS_LIST: u32 = 1 << 27
+/// In `requests`, once: a form was sent. A browser offers to keep what was typed from this alone.
+pub const FORM_SENT: u32 = 1 << 28
+/// In `requests`, once: a form that was sent has left the screen, so the phone may offer to keep what was typed. Not
+/// before: while it stands there, what was sent may have been refused.
+pub const FORM_GONE: u32 = 1 << 29
+/// In `mods` of `EV_COMMIT`: the system filled the field whose id is `a` and `b`, low half first.
+pub const FILL: u32 = 1
+/// In `way` of an `A11yNode`: it is a field of the input session and not of the tree.
+pub const EDITOR: u32 = 0xFFFF_FFFF
+
+/// Whether the app has the key of `ev` bound at this moment. A browser loses only those of its own.
+pub fn takes_key<Msg>(w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> bool {
+    ev.kind == ui.engine.EV_KEY && ev.a > 0 && w.has_binding(ui.engine.mac_key(ev.a), ui.engine.mac_mods(ev.mods))
+}
+
+pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.engine.HostEvent) {
+    w.note_key(ev)
+    if w.drops_repeat(ev) { return }
+    if ev.kind == ui.engine.EV_KEY && (ev.mods & IF_BOUND) != 0 && !takes_key(w, ev) { return }
+    // Only the look of a press, which `vein.System` follows.
+    if ev.kind == ui.touch.EV_LIGHT { return }
+    // Only a question of the finger rules.
+    if ev.kind == ui.touch.EV_CATCH {
+        w.elsewhere = off_the_page(w, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, (ev.mods >> 16).to_f32(), (ev.mods & 0xFFFF).to_f32())
+        return
+    }
+    if ev.kind == EV_SELECT { select(mut w, ev.a, ev.b); return }
+    if ev.kind == ui.engine.EV_KEY && (ev.mods & PUT_AWAY) != 0 { w.done_typing(); return }
+    if ev.kind == EV_TRAITS || ev.kind == ui.EV_LOCALE { w.invalidate(); return }
+    if ev.kind == EV_FAMILY { if ev.a.to_u32() == ui.engine.INTER_KEY { w.inter_at(ev.mods & 0xFFFF) }; return }
+    if ev.kind == ui.EV_AWAY {
+        ui.watch_away(mut w, mut app, ev.mods == 1u32)
+        ui.hover_tick(mut w, mut app)
+        if (ev.mods & 1u32) == 0u32 { w.pictures.came_back() }
+        return
+    }
+    if ev.kind == EV_PICTURE { w.pictures.arrived(ev.mods & 0xFFFF, ev.a.to_u32(), ev.b.to_u32(), w.now_ns); w.learn_shape(ev.mods & 0xFFFF); w.repaint(); return }
+    if !ui.engine.route_event_tick(ev, mut w, mut app) { return }
+    w.felt = .None
+    w.glides = false
+    w.elsewhere = false
+    if ev.kind == ui.EV_PAN { ui.pan_event(mut w, mut app, ev); return }
+    if ev.kind == ui.EV_PINCH { ui.pinch_event(mut w, mut app, ev); return }
+    if ev.kind == ui.engine.EV_TICK { ui.pan_tick(mut w, mut app, ev.t_ns); ui.list_tick(mut w, mut app); ui.watch_tick(mut w, mut app); ui.hover_tick(mut w, mut app) }
+    // A picture's next try: the frame asks for it.
+    if ev.kind == ui.engine.EV_TICK && w.pictures.due_ns != 0 && w.now_ns >= w.pictures.due_ns { w.pictures.due_ns = 0; w.repaint() }
+    if ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP {
+        if ui.zoom_tap(mut w, ev) is .Some(r) { ui.world_tapped(mut w, mut app, r) }
+    }
+    // A press beside an open swipe row only closes it.
+    if ev.kind == ui.engine.EV_DOWN && w.press_away(ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0) { return }
+    // EV_BLUR decodes to Input.Cancel below; clearing grip early would suppress DragKind.Cancel.
+    if ev.kind == ui.engine.EV_RESIZE || ev.kind == ui.engine.EV_SCROLL {
+        if w.is_dragging() {
+            w.input(mut app, .Cancel)
+            if w.quit { return }
+        } else {
+            cancel(mut w)
+        }
+    }
+    if ev.kind == ui.engine.EV_TICK && ev.t_ns < w.now_ns { return }
+    if ev.kind == ui.engine.EV_SCROLL { w.input(mut app, pan_of(ev)); return }
+    if ev.kind == ui.engine.EV_KEY && w.turns_list(ui.engine.mac_key(ev.a), ui.engine.mac_mods(ev.mods)) { return }
+    if ev.input(w.eph.pointer_x, w.eph.pointer_y) is .Some(input) {
+        if ev.kind == ui.engine.EV_DOWN { w.eph.finger = (ev.mods & ui.touch.MOUSE) == 0 }
+        // A Return an open list takes does not end the typing.
+        let listed = w.claims_keys(w.eph.focus)
+        let leads = ev.kind == ui.engine.EV_KEY && ui.engine.leads_on(w)
+        // Nor does one on a button, after which a form may give a field the keyboard to show its fault.
+        let typed = ev.kind == ui.engine.EV_KEY && editor(w) is .Some(_)
+        w.input(mut app, input)
+        if ev.kind == ui.engine.EV_MOVE { ui.hover_move(mut w, mut app, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0) }
+        if ev.kind == ui.engine.EV_KEY && ev.a == ui.tokens.KEY_ENTER.to_i32() && typed && !listed && !leads && editor(w) is .Some(_) { w.done_typing() }
+        if ev.kind == ui.engine.EV_UP { w.end_claim() }
+    }
+}
+
+/// The byte offset of UTF-16 offset `units` in `bytes[at..at + len]`.
+priv fn byte_at(bytes: [u8], at: u64, len: u64, units: i32) -> u64 {
+    let left = units
+    let p = at
+    while p < at + len && left > 0 {
+        let (cp, step) = ui.utf8_scalar(bytes, p, at + len)
+        left -= if cp >= 0x10000u32 { 2 } else { 1 }
+        p += step
+    }
+    p - at
+}
+
+/// The focused editable single-line field and its text span in the declared bytes.
+priv fn editor<Msg>(w: ui.Scene<Msg>) -> Option<(ui.engine.FieldBinding, u32, u32)> {
+    let .Some(f) = ui.engine.current_field(w, w.eph.focus) else { return .None }
+    if !(f.kind is .SingleLine) || f.read_only { return .None }
+    let .Some(span) = ui.engine.current_span(w, f.id) else { return .None }
+    .Some((f, span.0, span.1))
+}
+
+priv fn select<Msg>(mut w: ui.Scene<Msg>, anchor: i32, caret: i32) {
+    let .Some((f, at, len)) = editor(w) else { return }
+    let bytes: [u8] = w.slab.v.decl.bytes.view_of()
+    let sel = ui.FieldSelection {
+        anchor: byte_at(bytes, at.to_u64(), len.to_u64(), anchor)
+        caret: byte_at(bytes, at.to_u64(), len.to_u64(), caret)
+    }
+    if ui.engine.sync_field_eph(mut w, f.id, sel) { w.pending = w.pending.join(.Paint) }
+}
+
+/// Hands the host the focused field's text and selection, also while it is scrolled out of view, and the other fields
+/// of its form, so that the system can fill them all. Their nodes are not of the tree, which `way` says. `extra` is
+/// what the field holds (`ui.Content.code`), the word on its Return key times 32, and 32768 on the one with the
+/// keyboard. A field that is not on screen has no area.
+priv fn push_editor<Msg>(w: ui.Scene<Msg>, handle: u64) needs { ui.WindowHost } {
+    let .Some((f, at, len)) = editor(w) else { return }
+    let bytes: [u8] = w.slab.v.decl.bytes.view_of()
+    let sel = ui.engine.input_selection(w, f.id, f)
+    let lo = ui.edit_utf16(bytes, at.to_u64(), len.to_u64(), sel.anchor)
+    let hi = ui.edit_utf16(bytes, at.to_u64(), len.to_u64(), sel.caret)
+    let cursor: [ui.ImeCursor; 1] = [ui.ImeCursor.at(ui.Rect.zero(), lo, hi)]
+    let _ = ui.WindowHost.set_ime_cursor(handle, cursor)
+    let nodes: Vec<ui.engine.A11yNode> = []
+    for g in ui.engine.form_of(w, f.id) {
+        let .Some((from, long)) = ui.engine.current_span(w, g.id) else { continue }
+        let i = g.node.to_u64()
+        let r = if w.slab.shown.alpha[i] > 0.0 { ui.engine.clip_to(w.slab.shown.clip[i], w.slab.shown.presented[i]) } else { ui.Rect.zero() }
+        let (label_at, label_len) = ui.engine.field_name(w.slab.v.decl, g.node)
+        let keys = g.holds.code() | (ui.engine.ahead(w, g.id).key() << 5) | (if g.id == f.id { 32768u16 } else { 0u16 })
+        nodes.push(ui.engine.A11yNode {
+            id: g.id.bits, parent: 0, x: r.x, y: r.y, w: r.w, h: r.h, label_at, label_len, value_at: from, value_len: long
+            pos_in_set: 0, set_size: 0, role: ui.engine.Role.TextField.raw(), flags: 0, extra: keys, way: EDITOR
+        })
+    }
+    let removed: [u64; 0] = []
+    let _ = ui.WindowHost.a11y_update(handle, nodes.view_of(), removed, bytes, f.id.bits, 0)
+}
+
+/// The outermost thing that scrolls around `parent`, or none. A scroll area has no words of its own, so it is not among
+/// the nodes; Android is told this way what to scroll when TalkBack gets to the last thing on screen.
+priv fn scroller<Msg>(w: ui.Scene<Msg>, parent: ui.Id) -> ui.Id {
+    let at = parent
+    let found = ui.Id.none()
+    while !at.is_none() {
+        let .Some(sem) = w.a11y.node(at) else { break }
+        if sem.role is .ScrollView | .List { found = sem.id }
+        at = sem.parent
+    }
+    found
+}
+
+/// The semantic tree uses parent-relative presentation coordinates. UIKit needs
+/// clipped presentation coordinates, including on paint-only scroll frames.
+pub fn visible<Msg>(w: ui.Scene<Msg>, mut nodes: Vec<ui.engine.A11yNode>) {
+    nodes.clear()
+    let acts = Offers.of(w)
+    // In the order they are read, which is the tree's.
+    for k in 0..w.a11y.curr.nodes.len() {
+        let sem = w.a11y.curr.nodes[k]
+        if sem.role is .Action { continue }
+        let .Some(at) = w.slab.v.decl.find(sem.id) else { continue }
+        let i = at.to_u64()
+        if sem.label_len > 0 && w.slab.shown.alpha[i] > 0.0 {
+            let r = ui.engine.clip_to(w.slab.shown.clip[i], w.slab.shown.presented[i])
+            if r.w > 0.0 && r.h > 0.0 {
+                let wire = sem.to_abi(sem.label_at, sem.value_at)
+                // 4 in `extra`: a password that is drawn as dots, which Android says of its nodes as of its own fields.
+                let dots = sem.role is .TextField && ui.engine.current_field(w, sem.id) is .Some(f) && f.holds.hidden() && !w.slab.v.field_state(sem.id).shown
+                nodes.push(ui.engine.A11yNode { parent: scroller(w, sem.parent).bits, x: r.x, y: r.y, w: r.w, h: r.h, extra: wire.extra | (if dots { 4u16 } else { 0u16 }), ..wire })
+                if acts.first.len() > 0 { offer(w, mut acts, k, r, mut nodes) }
+            }
+        }
+    }
+    // One whose part has nothing to stand on is a button, or nobody could reach it.
+    for n in 0..acts.all.len() {
+        if acts.offered[n] { continue }
+        let act = w.a11y.curr.nodes[acts.all[n]]
+        let .Some(at) = w.slab.v.decl.find(act.id) else { continue }
+        let r = w.slab.shown.presented[at.to_u64()]
+        nodes.push(ui.engine.A11yNode { parent: scroller(w, act.parent).bits, x: r.x, y: r.y, w: r.w, h: r.h, role: ui.engine.Role.Button.raw(), ..act.to_abi(act.label_at, act.value_at) })
+    }
+}
+
+/// What can be done by name (`View.spoken_action`) in the tree: `all` of them, and as lists those of each node, from
+/// `first[node]` on by `next`. Those of the whole screen are under the last `first`. Empty where there are none.
+priv struct Offers { all: Vec<u64>, offered: Vec<bool>, first: Vec<u64>, next: Vec<u64> }
+
+const NO_ACT: u64 = 18446744073709551615u64
+
+priv fn Offers.of<Msg>(w: ui.Scene<Msg>) -> Offers {
+    let out = Offers { all: [], offered: [], first: [], next: [] }
+    let n = w.a11y.curr.nodes.len()
+    for k in 0..n { if w.a11y.curr.nodes[k].role is .Action { out.all.push(k) } }
+    if out.all.len() == 0 { return out }
+    for _ in 0..n + 1 { out.first.push(NO_ACT) }
+    for _ in out.all { out.offered.push(false); out.next.push(NO_ACT) }
+    // From the last, so that each list is in the order they were declared.
+    for j in 0..out.all.len() {
+        let a = out.all.len() - 1 - j
+        let owner = w.a11y.curr.find(w.a11y.curr.nodes[out.all[a]].parent) ?? n
+        out.next[a] = out.first[owner]
+        out.first[owner] = a
+    }
+    out
+}
+
+/// Tells after node `k`, seen at `r`, what can be done with it: what is its own, and what is of a part it is in.
+priv fn offer<Msg>(w: ui.Scene<Msg>, mut acts: Offers, k: u64, r: ui.Rect, mut nodes: Vec<ui.engine.A11yNode>) {
+    let id = w.a11y.curr.nodes[k].id
+    let names: Vec<u64> = []
+    let at = k
+    loop {
+        let a = acts.first[at]
+        while a != NO_ACT {
+            let act = w.a11y.curr.nodes[acts.all[a]]
+            acts.offered[a] = true
+            // Said once, where a part and what it is in both have it.
+            if !names.contains(act.label) {
+                names.push(act.label)
+                // Right after what offers it, with that as its parent.
+                nodes.push(ui.engine.A11yNode { parent: id.bits, x: r.x, y: r.y, w: r.w, h: r.h, ..act.to_abi(act.label_at, act.value_at) })
+            }
+            a = acts.next[a]
+        }
+        if at == w.a11y.curr.nodes.len() { break }
+        // And up: after the outermost node comes the whole screen.
+        at = w.a11y.curr.find(w.a11y.curr.nodes[at].parent) ?? w.a11y.curr.nodes.len()
+    }
+}
+
+/// One step of the engine, with the text measured by the window `handle`.
+pub fn step<A: ui.App<Msg>, Msg>(mut w: ui.Scene<Msg>, app: A, mut shell: ui.Window, handle: u64) -> ui.engine.FrameKind needs { ui.WindowHost } {
+    // Android breaks a path or a link after its punctuation; CoreText does that by itself.
+    w.step_host_text(app, mut shell, ui.engine.HostText { handle, path_breaks: android() })
+}
+
+/// Gives the window `handle` what the last steps made: the drawing, what a screen reader hears, the field being typed in.
+pub fn present<Msg>(mut w: ui.Scene<Msg>, mut shell: ui.Window, mut kept: ui.ios.Kept, handle: u64) needs { ui.WindowHost } {
+    ui.tell_notes(mut w, handle)
+    ui.tell_news(mut w, handle)
+    visible(w, mut shell.a11y_nodes)
+    shell.a11y_removed.clear()
+    let cur_focus = w.eph.focus
+    let focus_changed = cur_focus != kept.last_a11y_focus
+    if ui.WindowHost.a11y_update(handle, shell.a11y_nodes.view_of(), shell.a11y_removed.view_of(),
+        w.a11y.curr.bytes.view_of(), cur_focus.bits, ui.engine.shell_flag(focus_changed)) == 1u64 {
+        kept.last_a11y_focus = cur_focus
+    }
+    push_editor(w, handle)
+    shell.core.sync_moving_run_loose(w.wants_frame_now())
+    if w.pictures.show(w.slab.v.decl, mut shell.core.fb.images, w.now_ns) { w.repaint() }
+    let fb = shell.core.fb
+    let frame_text: [u8] = if fb.text.len() > 0u64 { fb.text.view_of() } else { w.slab.v.decl.bytes.view_of() }
+    let _ = ui.WindowHost.present_frame(handle, fb.quads.view_of(), fb.tris.view_of(), fb.icons.view_of(),
+        fb.runs.view_of(), frame_text, fb.strokes.view_of(), fb.images.view_of(),
+        fb.clips.view_of(), w.take_work_bits(), 0)
+    shell.core.restore_auto_loose()
+}
+
+/// Whether a finger at this place comes down on a text field.
+pub fn on_field<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> bool {
+    let .Some(p) = w.pick(.Control, x, y) else { return false }
+    ui.engine.current_field(w, ui.Id { bits: p.target.owner.key }) is .Some(_)
+}
+
+/// What the finger rules need to know of the window: see `ui.touch`.
+pub fn seen<Msg>(w: ui.Scene<Msg>) -> ui.touch.Seen {
+    ui.touch.Seen { grabbed: w.is_dragging() && !ui.shares_drag(w), panning: w.is_panning(), sideways: w.pans_a_list(), glides: w.glides, pinching: w.is_pinching(), past_end: past_end(w), typing: editor(w) is .Some(_), elsewhere: w.elsewhere }
+}
+
+const SOON_NS: u64 = 50_000_000
+/// How long before a timer is due the host should wake, so that the refresh it fires on is not late.
+const EARLY_NS: u64 = 30_000_000
+
+/// Milliseconds until the host should ask for a screen refresh again for the app's next timer, or 0 when none waits.
+/// Until then, unless `requests` asks for the next refresh, it stops them and sets one timer of its own. `now_ns` is
+/// the time of the event just handled.
+pub fn wait_ms<Msg>(w: ui.Scene<Msg>, now_ns: u64) -> u32 {
+    let .Some(due) = w.next_deadline_ns() else { return 0 }
+    let now = std.num.max<u64>(w.now_ns, now_ns)
+    let left = if due > now + EARLY_NS { due - now - EARLY_NS } else { 0u64 }
+    // At least 1, and short enough for every host's timer.
+    let ms = std.num.min<u64>(left / 1_000_000u64 + 1u64, 2_000_000_000u64)
+    ms.to_u32()
+}
+
+/// What is asked of the host. Low bits: draw at the next refresh, open the keyboard, save, the finger did more than tap,
+/// the key was one the app has bound (`TOOK_KEY`, which `app_loop` adds), a pan has it, and what it should feel. The 16 bits
+/// above are the active editor's UTF-8 budget, where zero closes the input session, and above them
+/// `HAS_BACK`.
+pub fn requests<Msg>(mut w: ui.Scene<Msg>, touch: ui.touch.Touch, dirty: bool) -> u32 {
+    // A timer that is nearly due keeps the screen's refreshes coming, so that it fires on time.
+    let soon = match w.next_deadline_ns() { .Some(due) => due <= w.now_ns || due - w.now_ns <= SOON_NS, .None => false }
+    let flags: u32 = if w.wants_frame_now() || touch.wants_frame() || soon { 1 } else { 0 }
+    // Room for a long line while an editable field has the focus.
+    if editor(w) is .Some(_) { flags = flags | 2 | (0xFFFF << 8) }
+    if dirty { flags = flags | 4 }
+    if touch.went_far() { flags = flags | 8 }
+    if w.is_panning() { flags = flags | 32 }
+    if w.takes_back() { flags = flags | HAS_BACK }
+    if w.lists_open() { flags = flags | HAS_LIST }
+    if w.history.has_news() { flags = flags | HAS_ADDRESS }
+    if w.takes_held() { flags = flags | TAKES_DROP }
+    if w.forms.sent { flags = flags | FORM_SENT; w.forms.sent = false }
+    if !w.forms.going.is_none() && ui.engine.current_field(w, w.forms.going) is .None {
+        flags = flags | FORM_GONE
+        w.forms.going = ui.Id.none()
+    }
+    match w.felt { .Some(.Tick) => flags = flags | 64, .Some(.Knock) => flags = flags | 128, .None => () }
+    if touch.knocks() { flags = flags | 128 }
+    flags
+}

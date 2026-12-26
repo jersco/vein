@@ -1,0 +1,171 @@
+/// A line that does not fit is set smaller, down to what its font allows, before it is wrapped or cut
+/// (`ui.Font.shrinks`).
+namespace vein.foundation.shrink_tests
+
+enum Msg { Widen }
+
+priv struct App { system: vein.System = vein.System {}, wide: bool = false }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        let body = e.font(.Body)
+        v.col("page", ui.Box { gap: 8.0 }) { mut v =>
+            let figure = v.style(ui.Style { font: body.shrinks(0.7) })
+            let prose = v.style(ui.Style { font: body })
+            let wide = v.measure_text("12,345,678", body)
+            v.row("shrinks", ui.Box {}) { mut v => v.text_box("a", "12,345,678", .Fixed(wide * 0.8), .Hug, figure) }
+            v.row("too_far", ui.Box {}) { mut v => v.text_box("b", "12,345,678", .Fixed(wide * 0.5), .Hug, figure, 1) }
+            v.row("stays", ui.Box {}) { mut v => v.text_box("c", "12,345,678", .Fixed(wide * 0.8), .Hug, prose, 1) }
+            // Two equal parts: the one that fits takes the size of the one that does not.
+            v.row("equals", ui.Box {}) { mut v =>
+                v.one_size()
+                v.text_box("d", "Plan", .Fixed(wide), .Hug, figure)
+                v.text_box("e", "Groceries and more", .Fixed(v.measure_text("Groceries and more", body) * 0.75), .Hug, figure)
+            }
+            // Its room springs from four fifths of the line to more than all of it.
+            let room = v.spring("room", if s.wide { 1.2 } else { 0.8 }, e.theme.motion.slide)
+            v.row("moves", ui.Box {}) { mut v => v.text_box("f", "12,345,678", .Fixed(wide * room), .Hug, figure) }
+            v.button("widen", "Widen", .Widen)
+        }
+    }
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.wide = true }
+}
+
+priv fn sizes(p: testing.Phone<Msg>) -> Vec<(str, f32)> {
+    let out: Vec<(str, f32)> = []
+    for t in ui.ios.letterings(p.w) { out.push((t.words.clone(), t.points)) }
+    out
+}
+
+test "a line shrinks to fit, as far as its font allows, and words beside their equals take one size" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    let at = sizes(p)
+    let body = at[2].1
+    assert p.check(at[0].1 < body && at[0].1 >= body * 0.75 - 0.01, "a line a fifth too long is ${at[0].1} points of $body")
+    assert p.check(std.f32.abs(at[1].1 - body * 0.7) < 0.3, "one twice too long stops at 0.7, not ${at[1].1}")
+    assert p.check(at[2].1 == body, "a font that does not shrink keeps its size")
+    assert p.check(std.f32.abs(at[3].1 - at[4].1) < 0.01 && at[4].1 < body, "equals are ${at[3].1} and ${at[4].1}")
+}
+
+test "a line that shrank holds its size while its room is on its way, and takes the size that fits once it stands" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.animations()
+    p.show(mut app)
+    let at = sizes(p)
+    let (body, small) = (at[2].1, at[5].1)
+    assert p.check(small < body, "four fifths of its room, and it is $small points")
+    p.tap(mut app, "Widen")
+    for _ in 0..12 {
+        p.frame(mut app)
+        let now = sizes(p)[5].1
+        assert p.check(now == small, "on its way it is $now points, not $small")
+    }
+    p.settle(mut app)
+    assert p.check(sizes(p)[5].1 == body, "standing, it is ${sizes(p)[5].1} points of $body")
+}
+
+/// A figure in a box whose width the engine animates, without drawing again.
+priv struct Sized { system: vein.System = vein.System {}, wide: bool = false }
+
+impl ui.App<Msg> for Sized {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let body = ui.Font.body()
+        let wide = v.measure_text("12,345,678", body)
+        v.col("page", ui.Box { gap: 8.0 }) { mut v =>
+            v.text("full", "Full size", v.style(ui.Style { font: body }))
+            v.col("sized", ui.Box { w: .Fixed(wide * if s.wide { 1.2 } else { 0.8 }) }) { mut v =>
+                v.spring_size()
+                v.text_box("figure", "12,345,678", .Fill, .Hug, v.style(ui.Style { font: body.shrinks(0.7) }), 1)
+            }
+            v.button("widen", "Widen", .Widen)
+        }
+    }
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.wide = true }
+}
+
+/// The points `words` are drawn at.
+priv fn points(p: testing.Phone<Msg>, words: str) -> f32 {
+    for t in ui.ios.letterings(p.w) { if t.words == words { return t.points } }
+    0.0
+}
+
+test "a line whose box grew with an animation takes the size that fits once it stands" {
+    let p = testing.phone<Msg>()
+    let app = Sized { system: p.system }
+    p.animations()
+    p.show(mut app)
+    let full = points(p, "Full size")
+    assert p.check(points(p, "12,345,678") < full, "it starts at ${points(p, "12,345,678")} points")
+    p.tap(mut app, "Widen")
+    p.settle(mut app)
+    assert p.check(points(p, "12,345,678") == full, "standing, it is ${points(p, "12,345,678")} points of $full")
+}
+
+/// More lines set smaller than half of what the window has room for.
+priv struct Many {}
+
+impl ui.App<Msg> for Many {
+    fn draw(_s: Self, mut v: ui.View<Msg>) {
+        let body = ui.Font.body()
+        let wide = v.measure_text("12,345,678", body)
+        let figure = v.style(ui.Style { font: body.shrinks(0.7) })
+        v.scroll("page", ui.Box {}) { mut v =>
+            for i in 0..300 { v.text_box("f${i}", "12,345,678", .Fixed(wide * 0.8), .Hug, figure, 1) }
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+test "a page of hundreds of figures that shrank keeps all their sizes without allocating" {
+    let p = testing.phone<Msg>()
+    let app = Many {}
+    p.show(mut app)
+    assert p.check(points(p, "12,345,678") < ui.Font.body().effective_pt(), "they shrank")
+}
+
+/// Words in boxes too narrow for one of them.
+priv struct Narrow {}
+
+impl ui.App<Msg> for Narrow {
+    fn draw(_s: Self, mut v: ui.View<Msg>) {
+        let body = ui.Font.body()
+        let plain = v.style(ui.Style { font: body })
+        let small = v.style(ui.Style { font: body.shrinks(0.85) })
+        let word = v.measure_text("Expenditure", body)
+        v.col("page", ui.Box { gap: 8.0 }) { mut v =>
+            v.text_box("one", "Line", .Hug, .Hug, plain)
+            v.text_box("label", "EXPENDITURE", .Fixed(word * 0.6), .Hug, plain)
+            v.text_box("shrinks", "Expenditure", .Fixed(word * 0.6), .Hug, small)
+            v.text_box("few", "Total expenditure today", .Fixed(word * 0.6), .Hug, plain)
+            v.text_box("between", "Plan and save", .Fixed(word * 0.6), .Hug, plain)
+            v.text_box("sentence", "Read it all at vein.example/expenditure/by/week", .Fixed(word), .Hug, plain)
+            v.text_box("address", "vein.example/expenditure/by/week", .Fixed(word), .Hug, plain)
+            v.text_box("unspaced", "今日の記録はここに表示されます", .Fixed(word * 0.6), .Hug, plain)
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+/// The height of the box `words` got.
+priv fn high(p: testing.Phone<Msg>, words: str) -> f32 {
+    for t in ui.ios.letterings(p.w) { if t.words == words { return t.rect.h } }
+    0.0
+}
+
+test "a label with a word too long for it keeps one line and is cut, where a sentence wraps" {
+    let p = testing.phone<Msg>()
+    let app = Narrow {}
+    p.show(mut app)
+    let line = high(p, "Line")
+    assert p.check(high(p, "EXPENDITURE") == line, "one word takes ${high(p, "EXPENDITURE")} points, a line is $line")
+    assert p.check(high(p, "Expenditure") == line, "one that may shrink takes ${high(p, "Expenditure")} points, a line is $line")
+    assert p.check(high(p, "Total expenditure today") == line, "a few words take ${high(p, "Total expenditure today")} points")
+    assert p.check(high(p, "Plan and save") > line * 1.5, "words that each fit go on to the next line")
+    assert p.check(high(p, "Read it all at vein.example/expenditure/by/week") > line * 2.5, "a sentence wraps, and breaks its long address")
+    assert p.check(high(p, "vein.example/expenditure/by/week") > line * 1.5, "an address on its own is no word, and wraps")
+    assert p.check(high(p, "今日の記録はここに表示されます") > line * 1.5, "writing without spaces wraps between its letters")
+}

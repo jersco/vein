@@ -1,0 +1,150 @@
+/// `vein.bare.choose` drawn with plain words: three places with a thumb under the chosen one, and five a finger sweeps.
+namespace testing.bare_choose_tests
+
+pub enum Msg { Pace(u64), Stars(u64) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    pace: u64 = 0
+    stars: u64 = 0
+    sends: u64 = 0
+    off: bool = false
+    mirrored: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        s.sends += 1
+        match msg {
+            .Pace(i) => s.pace = i
+            .Stars(i) => s.stars = i
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv const PACES: [str; 3] = ["Slow", "Steady", "Fast"]
+priv const STARS: [str; 5] = ["One", "Two", "Three", "Four", "Five"]
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {}).disabled(s.off)
+    let way = v.style(ui.Style { direction: if s.mirrored { .RightToLeft } else { .LeftToRight } })
+    v.col("page", ui.Box { h: .Fill, gap: 24.0, style: way }) { mut v =>
+        vein.bare.choose(mut v, e, "pace", ui.Box { w: .Fixed(300.0), h: .Fixed(44.0) }, 3, s.pace, { i => .Pace(i) }) { mut v, move c =>
+            c.swipe(mut v)
+            v.row("under", ui.Box { h: .Fill }) { mut v =>
+                v.col("thumb", ui.Box { w: .Fixed(100.0), h: .Fill, justify: .End }) { mut v =>
+                    c.thumb(mut v, 100.0)
+                    vein.text(mut v, e, "t", "T", .Caption, .Primary)
+                }
+            }
+            v.row("all", ui.Box { h: .Fill }) { mut v =>
+                for i in 0u64..3u64 {
+                    c.option(mut v, e, i, PACES[i], ui.Box { w: .Fixed(100.0), h: .Fill }) { mut v, move state =>
+                        vein.text(mut v, e, "w", if state.on { "[${PACES[i]}]" } else { PACES[i].clone() }, .Body, .Primary)
+                    }
+                }
+            }
+        }
+        vein.bare.choose(mut v, e, "stars", ui.Box { w: .Fixed(250.0), h: .Fixed(44.0) }, 5, s.stars, { i => .Stars(i) }) { mut v, move c =>
+            c.sweep(mut v)
+            v.row("all", ui.Box { h: .Fill }) { mut v =>
+                for i in 0u64..5u64 {
+                    c.option(mut v, e, i, STARS[i], ui.Box { w: .Fixed(50.0), h: .Fill }) { mut v, move state =>
+                        vein.text(mut v, e, "w", if state.on { "o" } else { "·" }, .Body, .Primary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn ready() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+fn drawn(p: testing.Phone<Msg>, words: str) -> bool {
+    for t in ui.ios.letterings(p.w) { if t.words == words { return true } }
+    false
+}
+
+/// Where `words` are drawn, also where they are part of something that is read as one.
+fn drawn_at(p: testing.Phone<Msg>, words: str) -> f32 {
+    for t in ui.ios.letterings(p.w) { if t.words == words { return t.rect.x } }
+    assert false
+    0.0
+}
+
+test "a press chooses, the thumb goes there, and a screen reader hears which is chosen" {
+    let (p, app) = ready()
+    let start = drawn_at(p, "T")
+    assert p.tap(mut app, "Fast")
+    let _ = p.settle(mut app)
+    assert p.equals(app.pace, 2u64, "chosen")
+    assert p.check(std.f32.abs(drawn_at(p, "T") - start - 200.0) < 2.0, "the thumb went ${drawn_at(p, "T") - start}")
+    assert p.check(drawn(p, "[Fast]") && drawn(p, "Slow"), "only the chosen one is marked")
+}
+
+test "a finger takes the thumb along, the place under it looks chosen, and letting go chooses" {
+    let (p, app) = ready()
+    let start = drawn_at(p, "T")
+    let line = p.rect("Slow")
+    let y = line.y + line.h * 0.5
+    p.finger_down(mut app, line.x + 50.0, y)
+    p.move_to(mut app, line.x + 250.0, y, 0.4)
+    assert p.check(drawn(p, "[Fast]"), "the one under the finger looks chosen")
+    assert p.equals(app.pace, 0u64, "not yet chosen")
+    assert p.check(std.f32.abs(drawn_at(p, "T") - start - 200.0) < 8.0, "the thumb is under the finger: ${drawn_at(p, "T") - start}")
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.equals(app.pace, 2u64, "chosen on letting go")
+    assert p.equals(app.sends, 1u64, "told once")
+}
+
+test "a finger that sweeps chooses as it goes" {
+    let (p, app) = ready()
+    let first = p.rect("One")
+    let y = first.y + first.h * 0.5
+    p.finger_down(mut app, first.x + 10.0, y)
+    p.move_to(mut app, first.x + 130.0, y, 0.4)
+    assert p.equals(app.stars, 2u64, "chosen while down")
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.equals(app.stars, 2u64, "and stays")
+}
+
+test "disabled takes neither press nor finger" {
+    let (p, app) = ready()
+    app.off = true
+    p.show(mut app)
+    assert p.disabled("Fast")
+    let line = p.rect("Slow")
+    p.finger_down(mut app, line.x + 50.0, line.y + line.h * 0.5)
+    p.move_to(mut app, line.x + 250.0, line.y + line.h * 0.5, 0.4)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.equals(app.pace, 0u64, "nothing chosen")
+}
+
+test "right to left the first place and the thumb are on the right" {
+    let (p, app) = ready()
+    app.mirrored = true
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    let start = drawn_at(p, "T")
+    let first = p.rect("Slow")
+    let last = p.rect("Fast")
+    assert p.check(first.x > last.x, "the first is on the right")
+    let y = first.y + first.h * 0.5
+    p.finger_down(mut app, first.x + 50.0, y)
+    p.move_to(mut app, last.x + 50.0, y, 0.4)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.equals(app.pace, 2u64, "the finger went left to the last")
+    assert p.check(std.f32.abs(start - drawn_at(p, "T") - 200.0) < 2.0, "the thumb went left ${start - drawn_at(p, "T")}")
+}
