@@ -1,0 +1,92 @@
+/// The Device tab's rows for `health`: the steps, and behind a switch that is off at first, what writes: a made-up meal
+/// that is kept, changed and removed again. `device.blood` calls them.
+namespace gallery
+
+pub enum HealthAct { Ask, Writing(bool), AddSteps, Meal, Bigger, Remove, News(bool) }
+
+pub struct HealthRows {
+    steps: str = "", week: Vec<health.Value> = [], note: str = ""
+    writing: bool = false, watched: bool = false, news: bool = false
+    kcal: f64 = 420.0, at: f64 = 0.0, kept: str = "", heard: str = ""
+}
+
+pub fn HealthRows.act(mut h: HealthRows, a: HealthAct, now: f64, mut c: ui.Cmds<Msg>) {
+    match a {
+        .Ask => { let _ = health.ask(mut c, [.Steps, .HeartRate, .Weight], [], false) }
+        .Writing(on) => {
+            h.writing = on
+            if on { let _ = health.ask(mut c, [.Steps, .HeartRate, .Weight], [.Steps, .Calories, .Protein], false) }
+        }
+        .AddSteps => { let _ = health.save(mut c, .Steps, 500.0) }
+        .Meal => {
+            if h.at == 0.0 { h.at = now - 60.0 }
+            h.keep(now, true, mut c)
+        }
+        .Bigger => { if h.at > 0.0 { h.kcal += 100.0; h.keep(now, true, mut c) } }
+        .Remove => { h.at = 0.0; h.kcal = 420.0; h.keep(now, false, mut c) }
+        .News(on) => {
+            h.news = on
+            h.heard = ""
+            let _ = if on { health.wake_on(mut c, [.Steps, .Weight]) } else { health.wake_on(mut c, []) }
+        }
+    }
+}
+
+/// Says what the Gallery has of the last week's food: the test meal, or nothing.
+priv fn HealthRows.keep(h: HealthRows, now: f64, with: bool, mut c: ui.Cmds<Msg>) {
+    let meals: Vec<health.Record> = []
+    if with {
+        meals.push(health.Record { id: "test-meal", at: h.at, name: "Gallery test meal", values: [
+            health.Amount { kind: .Calories, value: h.kcal }, health.Amount { kind: .Protein, value: 20.0 },
+        ] })
+    }
+    let _ = health.sync(mut c, now - 7.0 * 86_400.0, now + 1.0, [.Calories, .Protein], meals)
+}
+
+pub fn HealthRows.hear(mut h: HealthRows, e: health.Event, mut c: ui.Cmds<Msg>) {
+    match e {
+        .Asked => {
+            h.note = ""
+            h.read(mut c)
+            if !h.watched { let _ = health.watch(mut c, .Steps) }
+            h.watched = true
+        }
+        // Saving reads again, and what was said of the saving stays.
+        .Today { value, .. } => h.steps = whole(value)
+        .Daily { days, .. } => {
+            h.week = days.clone()
+            widgets.publish(mut c, "steps", std.text.join([whole(x.value) for x in days], ","))
+        }
+        .Changed(_) => h.read(mut c)
+        .Saved(_) => h.note = "Saved to Health"
+        .Synced { written, removed, refused } => h.kept = if refused.len() > 0 { "Not allowed to write food" } else { "Wrote ${written}, removed ${removed}" }
+        .News { job, .. } => {
+            h.heard = "Something new in Health"
+            native.done(mut c, job)
+        }
+        .Failed(why) => gallery.sorry(mut h.note, why)
+        _ => ()
+    }
+}
+
+priv fn HealthRows.read(_h: HealthRows, mut c: ui.Cmds<Msg>) {
+    let _ = health.today(mut c, .Steps)
+    let _ = health.daily(mut c, .Steps, 7)
+}
+
+pub fn App.health_rows(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let h = s.device.body
+    vein.section(mut v, e, "health", "Health", "What is written here is made up. Remove it when you have seen it in Health.") { mut v =>
+        vein.row(mut v, e, "steps", vein.Row { title: "Steps today", value: if h.steps == "" { "–" } else { h.steps.clone() } })
+        ask(mut v, e, "Allow Health", h.note, .Health(.Ask))
+        vein.toggle(mut v, e, "writing", "Let the Gallery write", h.writing) { on => .Act(.Health(.Writing(on))) }
+        if h.writing {
+            ask(mut v, e, "Add 500 steps", h.note, .Health(.AddSteps))
+            ask(mut v, e, "Keep a test meal", h.kept, .Health(.Meal))
+            ask(mut v, e, "Make the meal bigger", "${whole(h.kcal)} kcal", .Health(.Bigger))
+            ask(mut v, e, "Remove the test meal", "", .Health(.Remove))
+        }
+        vein.toggle(mut v, e, "news", "Wake me for new steps and weights", h.news) { on => .Act(.Health(.News(on))) }
+        if h.heard != "" { vein.row(mut v, e, "heard", vein.Row { title: "News", value: h.heard.clone() }) }
+    }
+}

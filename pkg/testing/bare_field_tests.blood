@@ -1,0 +1,116 @@
+/// `vein.bare.field` drawn with plain boxes and words: what is typed, what is wrong and a form's button, from the
+/// behaviour alone.
+namespace testing.bare_field_tests
+
+pub enum Msg { Email(str), Secret(str), Send }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    email: str = ""
+    secret: str = ""
+    sent: u64 = 0
+    off: bool = false
+    mirrored: bool = false
+    lost: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Email(x) => s.email = x.clone()
+            .Secret(x) => s.secret = x.clone()
+            .Send => s.sent += 1
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn wrong(email: str) -> str { if email.len() > 0 && !email.contains("@") { "An email has an @" } else { "" } }
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {}).disabled(s.off)
+    let way = v.style(ui.Style { direction: if s.mirrored { .RightToLeft } else { .LeftToRight } })
+    v.col("page", ui.Box { h: .Fill, gap: 24.0, style: way }) { mut v =>
+        let says = wrong(s.email)
+        vein.bare.field(mut v, e, "email", ui.Box { gap: 4.0 }, vein.bare.FieldSpec { holds: .Email, wrong: says.clone() }) { mut v, move f =>
+            vein.text(mut v, e, "told", if f.disabled { "Off" } else if f.focused { "Typing" } else { "Ready" }, .Body, .Primary)
+            v.stack("box", ui.Box { h: .Fixed(44.0) }) { mut v =>
+                f.input(mut v, e, "Your email", "name@place", s.email, ui.FieldSpec { h: .Fixed(44.0) }) { move x => .Email(move x) }
+            }
+            if f.invalid { vein.text(mut v, e, "wrong", says, .Body, .Primary) }
+        }
+        vein.bare.field(mut v, e, "secret", ui.Box { gap: 4.0 }, vein.bare.FieldSpec { holds: .Password }) { mut v, move f =>
+            f.input(mut v, e, "Password", "", s.secret, ui.FieldSpec { h: .Fixed(44.0) }) { move x => .Secret(move x) }
+            v.col("eye", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0) }) { mut v =>
+                f.reveal(mut v, e)
+                vein.text(mut v, e, "eye", if f.shown { "open" } else { "shut" }, .Body, .Primary)
+            }
+        }
+        vein.button(mut v, e, "go", "Sign in", .Send, vein.ButtonSpec { sends: .Go })
+        if s.lost {
+            vein.bare.field(mut v, e, "lost", ui.Box {}) { mut v, move _f => vein.text(mut v, e, "t", "No field here", .Body, .Primary) }
+        }
+    }
+}
+
+fn ready() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    (move p, move app)
+}
+
+test "what is typed is sent, and the block is told the field is typed in" {
+    let (p, app) = ready()
+    assert p.sees("Ready")
+    assert p.type(mut app, "Your email", "ada@example.org")
+    assert p.equals(app.email.clone(), "ada@example.org", "email")
+    assert p.sees("Typing")
+    assert p.equals(p.value("Your email"), "ada@example.org", "a screen reader reads it")
+}
+
+test "what is wrong is told once it was left, and the button waits" {
+    let (p, app) = ready()
+    assert p.type(mut app, "Your email", "ada")
+    assert p.check(p.gone("An email has an @"), "not while it is typed")
+    assert p.type(mut app, "Password", "x")
+    assert p.sees("An email has an @")
+    assert p.tap(mut app, "Sign in")
+    assert p.equals(app.sent, 0u64, "sent")
+    assert p.type(mut app, "Your email", "ada@example.org")
+    assert p.check(p.gone("An email has an @"), "right again")
+    assert p.tap(mut app, "Sign in")
+    assert p.equals(app.sent, 1u64, "sent")
+}
+
+test "a password can be shown" {
+    let (p, app) = ready()
+    assert p.type(mut app, "Password", "hunter2")
+    assert p.sees("shut")
+    assert p.tap(mut app, "Show password")
+    assert p.sees("open")
+    assert p.find("Hide password") is .Some(_)
+}
+
+test "disabled it shows what it holds and takes nothing, and right to left it types the same" {
+    let (p, app) = ready()
+    app.email = "ada@example.org"
+    app.off = true
+    p.show(mut app)
+    assert p.sees("Off")
+    assert p.disabled("Your email")
+    app.off = false
+    app.mirrored = true
+    p.show(mut app)
+    assert p.type(mut app, "Your email", "bo@example.org")
+    assert p.equals(app.email.clone(), "bo@example.org", "email")
+}
+
+test "a field whose block has no text in it is said" {
+    let p = testing.phone<Msg>()
+    p.forgiving = true
+    let app = App { system: p.system, lost: true }
+    p.show(mut app)
+    assert p.mistake().contains("vein.bare.field \"lost\" has no text in it")
+}

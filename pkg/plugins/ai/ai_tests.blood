@@ -1,0 +1,110 @@
+namespace ai.ai_tests
+
+/// How much it matters.
+@derive(native.Data, ai.Answer)
+pub enum Care { Little, Much }
+
+@derive(native.Data, ai.Answer)
+pub struct Step { pub words: str }
+
+@derive(native.Data, ai.Answer)
+pub struct Recipe {
+    /// Its name, in a few words.
+    pub title: str = ""
+    pub minutes: i64 = 0
+    pub care: Care = .Little
+    pub steps: Vec<Step> = []
+    pub tip: Option<str> = .None
+}
+
+test "a struct is described field by field, and what comes back is read into it" {
+    let shape = Recipe.shape(.None)
+    assert shape.contains("\"of\":\"ai.ai_tests.Recipe\"") && shape.contains("\"doc\":\"Its name, in a few words.\"")
+    assert shape.contains("\"name\":\"steps\",\"type\":\"[ai.ai_tests.Step]\"") && shape.contains("\"name\":\"tip\",\"type\":\"text?\"")
+    let soup = Recipe { title: "Soup", minutes: 20, care: .Much, steps: [Step { words: "Boil" }], tip: .Some("Salt") }
+    let .Some(.Filled(bytes)) = ai.heard(mut native.reply(ai.filled(soup))) else { assert false; return }
+    let got = ai.read<Recipe>(bytes)
+    assert got.title == "Soup" && got.minutes == 20 && got.care is .Much && got.steps.len() == 1u64 && got.steps[0].words == "Boil"
+    let .Some(tip) = got.tip else { assert false; return }
+    assert tip == "Salt"
+}
+
+test "asking sends the words, and filling sends the shape" {
+    let c = ui.Cmds<bool>.new()
+    let _ = ai.write(mut c, "Name a soup")
+    let _ = ai.fill<Recipe, bool>(mut c, "A quick soup")
+    assert c.calls.len() == 2 && c.calls[0].name == "ai.write" && c.calls[1].name == "ai.fill"
+}
+
+/// The same lines as docs/device.md.
+struct Kitchen { there: native.Here = .NoneHere, said: str = "", recipe: Recipe = Recipe {}, asking: u64 = 0 }
+enum Msg { Start, Ask(str), Cook(str), Stop, Ai(ai.Event) }
+
+fn Kitchen.update(mut s: Kitchen, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Start => { let _ = ai.here(mut cmds) }
+        .Ask(words) => s.asking = ai.write(mut cmds, words, "Answer in two sentences.")
+        .Cook(words) => s.asking = ai.fill<Recipe, Msg>(mut cmds, words)
+        .Stop => ai.cancel(mut cmds, s.asking)
+        .Ai(e) => match e {
+            .Here(a) => s.there = a
+            .Writing(words) => s.said = words.clone()
+            .Done(words) => s.said = words.clone()
+            .Filled(packed) => s.recipe = ai.read<Recipe>(packed)
+            .Refused(why) => s.said = why.clone()
+            .TooLong => s.said = "Ask with less."
+            .RateLimited => s.said = "Try again in a moment."
+            .Failed(x) => s.said = x.words.clone()
+        }
+    }
+}
+
+test "the documented app keeps what the model says" {
+    let k = Kitchen {}
+    let c = ui.Cmds<Msg>.new()
+    k.update(.Cook("soup"), mut c)
+    k.update(.Ai(ai.filled(Recipe { title: "Soup" })), mut c)
+    k.update(.Ai(.Here(.NotYet)), mut c)
+    assert k.recipe.title == "Soup" && k.there == .NotYet && c.calls[0].name == "ai.fill"
+}
+
+/// What Kotlin sends when Android's model has answered a `fill`.
+fn wrote(said: str) -> ai.Event {
+    let body = native.Args.new().text(Recipe.shape(.None)).text(said).packed()
+    let .Some(e) = ai.heard(mut native.Answer { plugin: "ai", event: "written", body }.reply()) else { return .TooLong }
+    e
+}
+
+test "what Android's model wrote is taken when all of it fits" {
+    let said = "```json\n{\"title\": \"Soup\", \"minutes\": 20, \"care\": \"Much\", \"steps\": [{\"words\": \"Boil\"}]}\n```"
+    let .Filled(bytes) = wrote(said) else { assert false; return }
+    let got = ai.read<Recipe>(bytes)
+    assert got.title == "Soup" && got.minutes == 20 && got.care is .Much && got.steps.len() == 1u64 && got.steps[0].words == "Boil"
+    assert got.tip is .None
+}
+
+test "what does not fit the struct is a failure that says where" {
+    let whole = "{\"title\": \"Soup\", \"minutes\": 20, \"care\": \"Much\", \"steps\": []"
+    let tries: Vec<(str, str)> = [
+        ("Here is your recipe: $whole}", "did not answer with JSON"),
+        ("$whole} Enjoy!", "did not answer with JSON"),
+        ("$whole, \"extra\": 1}", "has extra, which was not asked for"),
+        ("$whole, \"title\": \"Stew\"}", "has title twice"),
+        ("{\"title\": \"Soup\", \"minutes\": \"20\", \"care\": \"Much\", \"steps\": []}", "answer.minutes is not a whole number"),
+        ("{\"title\": \"Soup\", \"minutes\": 2.5, \"care\": \"Much\", \"steps\": []}", "answer.minutes is not a whole number"),
+        ("{\"title\": \"Soup\", \"minutes\": 20, \"care\": \"Medium\", \"steps\": []}", "answer.care is none of the choices"),
+        ("{\"title\": \"Soup\", \"minutes\": 20, \"care\": \"Much\", \"steps\": [{}]}", "answer.steps[0] has no words"),
+        ("{\"title\": null, \"minutes\": 20, \"care\": \"Much\", \"steps\": []}", "answer.title is not text"),
+        ("{\"title\": \"Soup\", \"minutes\": 20, \"care\": \"Much\"}", "answer has no steps"),
+        ("[1, 2]", "answer is not an object"),
+    ]
+    let wrong: Vec<str> = []
+    for t in tries {
+        let said: str = match wrote(t.0) {
+            .Failed(x) => x.words.clone()
+            _ => "it was taken"
+        }
+        if !said.contains(t.1) { wrong.push("${t.1}: $said") }
+    }
+    if wrong.len() > 0u64 { std.test.fail_msg(std.text.join(wrong, "; ")) }
+}

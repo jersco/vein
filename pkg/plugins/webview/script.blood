@@ -1,0 +1,174 @@
+/// What runs in a page for `perform` and `read`. It is here, once, and each host is handed it with the call.
+namespace webview
+
+/// A function of one step, as `Step.asking` writes it, of whether the time is up and, from a host that takes a long
+/// answer in pieces, of how many letters it has had. It answers with text: the JSON of
+/// what it found, or of what was wrong with the step; or with null for "not yet, ask again", which it never does once
+/// the time is up. It uses nothing but the page's own `window`.
+priv const SCRIPT: str = r#"((step, late, from) => {
+if (document.readyState === 'loading' && !late) return null
+try {
+    let room = 500000, cut = false
+    const take = (value, most) => {
+        let text = String(value ?? '')
+        const n = Math.max(0, Math.min(most, room))
+        if (text.length > n) { cut = true; text = text.slice(0, n) }
+        room -= text.length
+        return text
+    }
+    const seen = (el) => {
+        const r = el.getBoundingClientRect()
+        return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'
+    }
+    const describe = (el) => {
+        const r = el.getBoundingClientRect()
+        const words = take((el.innerText ?? el.textContent ?? '').trim(), 200000)
+        const value = el.type === 'password' ? '' : el.type === 'checkbox' || el.type === 'radio' ? (el.checked ? 'on' : '') : el.matches('input, textarea, select') ? el.value : ''
+        const attributes = [...el.attributes].slice(0, 40).map((a) => {
+            const whole = (a.name === 'href' || a.name === 'src') && typeof el[a.name] === 'string'
+            return { name: take(a.name, 100), value: take(whole ? el[a.name] : a.value, 4000) }
+        })
+        return { words, value: take(value, 10000), attributes, x: r.x, y: r.y, width: r.width, height: r.height, seen: seen(el) }
+    }
+    const answer = (found, more) => {
+        const list = []
+        for (const el of found) {
+            if (list.length === 200 || room <= 0) { cut = true; break }
+            list.push(el.nodeType ? describe(el) : el)
+        }
+        return JSON.stringify({ url: location.href, title: take(document.title, 1000), found: list, cut, more })
+    }
+    const label = (el) => [el.textContent.trim(), el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.getAttribute('alt'), el.getAttribute('title'), el.type === 'submit' || el.type === 'button' ? el.value : ''].filter(Boolean).join(' ')
+    const find = () => {
+        const { css, words } = step
+        if (!css && !words) return []
+        const all = [...document.querySelectorAll(css || 'body *:not(script, style, noscript, template)')]
+        if (!words) return all
+        const wanted = [...new Set(words.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])]
+        if (!wanted.length) return []
+        let best = 0.6, kept = []
+        for (const el of all) {
+            const text = label(el).toLowerCase()
+            const share = wanted.filter((w) => text.includes(w)).length / wanted.length
+            if (share > best) { best = share; kept = [] }
+            if (share >= best) kept.push([el, text.length])
+        }
+        // Only the innermost: whatever is around one of them holds the words through it.
+        const around = new Set()
+        for (const [el] of kept) for (let p = el.parentElement; p && !around.has(p); p = p.parentElement) around.add(p)
+        return kept.filter(([el]) => !around.has(el)).sort((a, b) => a[1] - b[1]).map(([el]) => el)
+    }
+    // Not `scrollIntoView`, which also scrolls whatever the page's frame is in.
+    const reveal = (el) => {
+        for (let box = el.parentElement; box && box !== document.body && box !== document.documentElement; box = box.parentElement) {
+            if (box.scrollHeight <= box.clientHeight || !/auto|scroll/.test(getComputedStyle(box).overflowY)) continue
+            const a = el.getBoundingClientRect()
+            box.scrollTop += a.top - box.getBoundingClientRect().top - (box.clientHeight - a.height) / 2
+        }
+        const a = el.getBoundingClientRect()
+        // Sideways only when its start is out of view: a page a little wider than its view keeps its left edge.
+        const aside = a.left < 0 || (a.right > innerWidth && a.left > innerWidth / 2)
+        scrollBy({ left: aside ? a.left : 0, top: a.top - Math.max(0, innerHeight - a.height) / 2, behavior: 'instant' })
+    }
+    const changed = (el) => { for (const kind of ['input', 'change']) el.dispatchEvent(new Event(kind, { bubbles: true })) }
+    const option = (list) => [...list.options].find((o) => o.value === step.text || o.label.trim() === step.text)
+    // The first one of these that can be seen, once there is one.
+    const act = (found, done) => {
+        const el = found.find(seen)
+        if (!el) return late ? answer([]) : null
+        reveal(el)
+        return done(el)
+    }
+    const main = () => {
+        const skip = 'nav, footer, aside, dialog, script, style, noscript, template, svg, button, select, label, body > header, [hidden], [aria-hidden="true"], [role="navigation"], [role="banner"], [role="contentinfo"], [role="complementary"], [role="dialog"]'
+        const largest = [...document.querySelectorAll('article, main, [role="main"]')].sort((a, b) => b.textContent.length - a.textContent.length)[0]
+        const from = largest && largest.textContent.trim().length > 200 ? largest : document.body
+        const out = []
+        const walk = (el) => {
+            if (el !== from && el.matches(skip)) return
+            const style = getComputedStyle(el)
+            if (style.display === 'none' || style.visibility === 'hidden') return
+            const block = !style.display.startsWith('inline') && style.display !== 'contents'
+            if (block) out.push('\n')
+            for (const child of el.childNodes) {
+                if (child.nodeType === 3) out.push(child.nodeValue.replace(/\s+/g, ' '))
+                else if (child.nodeType === 1) walk(child)
+            }
+            if (block) out.push('\n')
+        }
+        if (from) walk(from)
+        const words = out.join('').replace(/[ \t]*\n\s*/g, '\n').replace(/ {2,}/g, ' ').trim()
+        const size = document.documentElement
+        return { words: take(words, 200000), value: '', attributes: [], x: 0, y: 0, width: size.scrollWidth, height: size.scrollHeight, seen: true }
+    }
+    const field = (el) => el.control ?? el
+    switch (step.act) {
+        case 'find': return answer(find())
+        case 'text': return answer([main()])
+        case 'wait': { const found = find(); return found.length || late ? answer(found) : null }
+        // Told before the tap, which may take it away.
+        case 'click': return act(find(), (el) => { const said = answer([el]); el.click ? el.click() : el.dispatchEvent(new MouseEvent('click', { bubbles: true })); return said })
+        case 'type': return act(find().map(field).filter((el) => el.isContentEditable || el.matches('textarea, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=file])')), (el) => {
+            el.focus({ preventScroll: true })
+            if (el.isContentEditable) el.textContent = step.text
+            else Object.getOwnPropertyDescriptor((el.matches('textarea') ? HTMLTextAreaElement : HTMLInputElement).prototype, 'value').set.call(el, step.text)
+            changed(el)
+            return answer([el])
+        })
+        case 'choose': return act(find().map(field).filter((el) => el.matches('select') && option(el)), (el) => {
+            el.value = option(el).value
+            changed(el)
+            return answer([el])
+        })
+        case 'scroll': return act(find(), (el) => answer([el]))
+        case 'mark': {
+            const found = find().filter(seen)
+            if (!found.length) return late ? answer([]) : null
+            if (window.Highlight) {
+                let mark = CSS.highlights.get('vein-mark')
+                if (!mark) {
+                    CSS.highlights.set('vein-mark', mark = new Highlight())
+                    // A sheet made in script, which no content policy of a page refuses.
+                    const sheet = new CSSStyleSheet()
+                    sheet.replaceSync('::highlight(vein-mark) { background-color: #ffd54a; color: #000 }')
+                    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]
+                }
+                for (const el of found) { const range = document.createRange(); range.selectNodeContents(el); mark.add(range) }
+            }
+            return answer(found)
+        }
+        case 'unmark': window.CSS?.highlights?.get('vein-mark')?.clear(); return answer([])
+        case 'run': {
+            // Not every host waits for a promise: the script is started once and asked after until it has settled. What
+            // holds it is the page's, so a page that was left for another starts it again.
+            const runs = window.__veinRuns ??= {}
+            let run = runs[step.name]
+            if (!run) {
+                // Pieces of one answer are never joined to another's.
+                if (from) throw new Error('The page was left before the whole answer was read.')
+                run = runs[step.name] = {}
+                Promise.resolve().then(step.body)
+                    .then((v) => { run.words = typeof v === 'string' ? v : JSON.stringify(v) ?? '' })
+                    .catch((e) => { run.error = String(e?.message ?? e) })
+            }
+            if (run.words === undefined && run.error === undefined && !late) return null
+            if (run.words === undefined) {
+                delete runs[step.name]
+                throw new Error(run.error ?? 'The script did not answer in time.')
+            }
+            // A script's answer is the app's own, often a file: it comes whole or not at all, outside the page's budget.
+            const n = run.words.length
+            if (n > 8000000) {
+                delete runs[step.name]
+                throw new Error(`A script answered ${n} letters, and 8000000 is the most.`)
+            }
+            const words = from === undefined ? run.words : run.words.slice(from, from + 1000000)
+            const more = from !== undefined && from + words.length < n
+            if (!more) delete runs[step.name]
+            return answer([{ words, value: '', attributes: [], x: 0, y: 0, width: 0, height: 0, seen: false }], more || undefined)
+        }
+    }
+} catch (e) {
+    return JSON.stringify({ error: String(e?.message ?? e) })
+}
+})"#

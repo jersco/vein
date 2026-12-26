@@ -1,0 +1,118 @@
+/// Boxes that the app paints: the box says which painter and what it is doing, and `App.paint` draws it once the
+/// frame is laid out. Nothing here stores a function, so a value that names a painter is plain data.
+namespace ui
+
+/// What `App.paint` is asked to draw: which painter, how large the box came out, what the part in it is doing, and the
+/// colors it has right now.
+@derive(Copy)
+pub struct Painted {
+    /// The number the theme or the call gave. Yours to choose; 0 is never asked for.
+    pub painter: u32 = 0u32
+    /// Which kind of part it is, as whoever declared the box numbers them. `vein` uses `vein.PartKind`.
+    pub part: u32 = 0u32
+    /// The size of the box in points.
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    /// How far it is on and pressed in, each from 0 to 1 and animated.
+    pub on: f32 = 0.0
+    pub press: f32 = 0.0
+    /// The painter adds to the part and keeps what the theme draws of it, instead of drawing all of its background.
+    pub over: bool = false
+    /// Where the finger came down on the control, in points from its left and top edge.
+    pub touch_x: f32 = 0.0
+    pub touch_y: f32 = 0.0
+    /// Which one, among several.
+    pub index: u64 = 0u64
+    pub hovered: bool = false
+    pub disabled: bool = false
+    pub loading: bool = false
+    /// How dark it is where the box is, from 0 to 1. The colors below are already for that.
+    pub night: f32 = 0.0
+    pub tint: ui.Color = ui.Color.clear()
+    pub on_tint: ui.Color = ui.Color.clear()
+    /// The color of text, and of text that matters less.
+    pub ink: ui.Color = ui.Color.clear()
+    pub faint: ui.Color = ui.Color.clear()
+    /// What the part itself is filled with when it is not painted.
+    pub fill: ui.Color = ui.Color.clear()
+    /// What it lies on.
+    pub surface: ui.Color = ui.Color.clear()
+    pub outline: ui.Color = ui.Color.clear()
+    /// The corner radius the theme has for it.
+    pub radius: f32 = 0.0
+}
+
+/// One box waiting for its strokes.
+@derive(Copy)
+struct PaintedAt {
+    node: u32
+    rec: u32
+    /// The box's own style, which it keeps unless the painter draws.
+    plain: u32
+    what: ui.Painted
+}
+
+/// Has `App.paint` draw on the box that is open right now, under what is declared inside it, at the size it is laid
+/// out at (`p.w` and `p.h` are filled in from that). Style the box as it should look without a painter: once the
+/// painter answers that it drew, the box's background, border and shadow are taken away (unless `p.over`).
+pub fn View.painted<Msg>(mut v: ui.View<Msg>, p: ui.Painted) {
+    let n = v.open.len()
+    if n == 0u64 || p.painter == 0u32 { return }
+    let node = v.open[n - 1u64]
+    if node.to_u64() >= v.decl.len() { return }
+    let rec = v.decl.canvases.len().to_u32()
+    v.decl.canvases.push(ui.canvas.Rec { node, from: 0u32, to: 0u32, live: true, overlay: decl_node_overlay(v.decl, node.to_u64()) })
+    v.painted_boxes.push(PaintedAt { node, rec, plain: v.decl.style[node.to_u64()].to_u64().to_u32(), what: p })
+}
+
+/// The style a painted box is left with: everything in `s` but what the painter draws instead.
+priv fn painted_over(s: ui.Style) -> ui.Style {
+    ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), border_w: 0.0, border: .None, shadow_alpha: 0.0, gradient: .None, ..s }
+}
+
+/// Asks `paint` for the strokes of every painted box, at the size `laid` gave it. Painting again, after a new layout,
+/// replaces what was painted before. True if a painter drew nothing for a box, which then has its ordinary look.
+fn paint_boxes<Msg>(mut v: ui.View<Msg>, laid: ui.engine.Laid, paint: |mut ui.canvas.Ctx, ui.Painted| -> bool) -> bool {
+    let declined = false
+    if v.painted_boxes.len() == 0u64 { return false }
+    if v.painted_from is .Some(from) {
+        v.decl.strokes.truncate(from)
+        v.decl.canvas_clip.truncate(from)
+        v.decl.drift.truncate(from)
+    } else {
+        v.painted_from = .Some(v.decl.strokes.len())
+    }
+    for i in 0..v.painted_boxes.len() {
+        let at = v.painted_boxes[i]
+        let node = at.node.to_u64()
+        if node >= laid.target.len() || at.rec.to_u64() >= v.decl.canvases.len() { continue }
+        let r = laid.target[node]
+        let what = ui.Painted { w: r.w, h: r.h, ..at.what }
+        v.ready_ctx(r.w, r.h, v.now_ns)
+        let drew = paint(mut v.kept_ctx[0], what)
+        let style = at.plain.to_u64()
+        if !drew {
+            declined = true
+            v.decl.style[node] = at.plain
+        } else if !what.over && style < v.decl.styles.len() {
+            let under = painted_over(v.decl.styles[style])
+            v.decl.style[node] = v.decl.intern_style(ui.engine.NO_SLOT, under)
+        }
+        let from = v.decl.strokes.len().to_u32()
+        let drifts = false
+        let follows = false
+        for k in 0..std.num.min<u64>(v.kept_ctx[0].n, ui.canvas.CTX_STROKES) {
+            v.decl.strokes.push(v.kept_ctx[0].strokes[k])
+            v.decl.canvas_clip.push(v.kept_ctx[0].clips[k])
+            v.decl.drift.push(v.kept_ctx[0].drifts[k])
+            if v.kept_ctx[0].drifts[k].by_time() { drifts = true }
+            if v.kept_ctx[0].drifts[k].by_number() { follows = true }
+        }
+        let rec = at.rec.to_u64()
+        v.decl.canvases[rec].from = from
+        v.decl.canvases[rec].to = v.decl.strokes.len().to_u32()
+        v.decl.canvases[rec].drifts = drifts
+        v.decl.canvases[rec].follows = follows
+    }
+    declined
+}

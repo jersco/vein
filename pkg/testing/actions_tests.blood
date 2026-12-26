@@ -1,0 +1,396 @@
+/// What a row or a held thing can do, by keyboard alone: one stop, its menu, a choice, Escape, and where the keyboard is
+/// afterwards. See `pkg/ui/actions.blood`.
+namespace testing.actions_tests
+
+pub enum Msg { Open(u64), Pin(u64), Delete(u64), Copy(u64), Menu(ui.Rect), Listed(vein.ListEvent) }
+
+pub struct App {
+    system: vein.System
+    /// What the rows are called; a deleted one leaves.
+    rows: Vec<u64>
+    said: str = ""
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg.clone()) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.update(mut s: App, msg: Msg) {
+    match msg {
+        .Open(n) => s.said = "open $n"
+        .Pin(n) => s.said = "pin $n"
+        .Copy(n) => s.said = "copy $n"
+        .Delete(n) => { s.said = "delete $n"; s.rows.retain { r => r != n } }
+        .Menu(_) => s.said = "menu"
+        .Listed(_) => {}
+    }
+}
+
+/// Swipe rows of words alone, nothing in them to press.
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.col("page", ui.Box { w: .Fill, pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+        vein.button(mut v, e, "first", "First", .Open(0))
+        for k in 0..s.rows.len() {
+            let n = s.rows[k]
+            vein.swipe_row(mut v, e, "row$n", [
+                vein.RowAction { words: "Pin", symbol: "pin", swipe: .Leading, msg: .Pin(n) },
+                vein.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(n) },
+            ]) { mut v => vein.text(mut v, e, "words", "Note $n", .Body, .Primary) }
+        }
+        vein.button(mut v, e, "last", "Last", .Open(9))
+    }
+}
+
+priv fn start() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, rows: [1u64, 2u64, 3u64] }
+    p.show(mut app)
+    (p, app)
+}
+
+test "actions: a row is one stop, Return opens its menu, arrows and Return choose, Escape leaves" {
+    let (p, app) = start()
+    // First, row 1, row 2, row 3, Last: one each.
+    for _ in 0..2 { assert p.key(mut app, "tab") }
+    assert p.key(mut app, "enter")
+    assert p.sees("Pin") && p.sees("Delete")
+    assert p.key(mut app, "escape")
+    assert p.gone("Delete")
+    // The keyboard is back on the row: the same key opens it again.
+    assert p.key(mut app, "enter")
+    assert p.sees("Delete")
+    assert p.key(mut app, "enter")
+    assert p.equals(app.said, "pin 1", "the first line has the keyboard")
+    assert p.gone("Delete")
+    // Back on the row, and the other two keys ask too.
+    assert p.key(mut app, "shift+f10")
+    assert p.key(mut app, "down")
+    assert p.key(mut app, "enter")
+    assert p.equals(app.said, "delete 1", "the arrows go down the menu")
+    // Its row is gone, and the keyboard is on the next one, not nowhere.
+    assert p.key(mut app, "ctrl+enter")
+    assert p.sees("Pin")
+    assert p.key(mut app, "enter")
+    assert p.equals(app.said, "pin 2", "after a delete the next row has the keyboard")
+}
+
+test "actions: a screen reader hears no second button, and a finger's tap on a row asks for nothing" {
+    let (p, app) = start()
+    assert p.gone("Actions")
+    let at = p.rect("Note 1")
+    p.tap_at(mut app, at.x + 4.0, at.y + at.h / 2.0)
+    assert p.gone("Delete") && app.said == ""
+}
+
+/// A list whose rows have no press of their own, a context menu inside a swipe row, and a button of one's own that is held.
+pub struct Deep { system: vein.System, kept: Vec<u64>, menu: bool = false, said: str = "" }
+
+impl ui.App<Msg> for Deep {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg.clone()) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn Deep.update(mut s: Deep, msg: Msg) {
+    match msg {
+        .Listed(.Delete { row, key: _ }) => { let gone = s.kept[row]; s.kept.retain { n => n != gone }; s.said = "delete $row" }
+        .Listed(.Action { row, key: _, id }) => s.said = "action $id on $row"
+        .Menu(_) => s.menu = true
+        .Copy(n) => s.said = "copy $n"
+        .Pin(n) => s.said = "pin $n"
+        .Delete(n) => s.said = "delete $n"
+        _ => {}
+    }
+}
+
+pub fn Deep.screen(s: Deep, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+        vein.button(mut v, e, "first", "First", .Open(0))
+        vein.swipe_row(mut v, e, "both", [
+            vein.RowAction { words: "Pin", symbol: "pin", swipe: .Leading, msg: .Pin(7) },
+            vein.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(7) },
+        ]) { mut v =>
+            vein.context_menu(mut v, e, "held", [vein.RowAction { words: "Copy", symbol: "doc.on.doc", msg: .Copy(7) }, vein.RowAction { words: "Pin", symbol: "pin", msg: .Pin(8) }]) { mut v =>
+                vein.text(mut v, e, "words", "Both", .Body, .Primary)
+            }
+        }
+        vein.on_hold(mut v, "own", { at => .Menu(at) }) { mut v => vein.button(mut v, e, "b", "Own", .Open(1)) }
+        if s.menu { vein.text(mut v, e, "up", "my menu", .Body, .Primary) }
+        v.col("room", ui.Box { w: .Fill, h: .Fixed(320.0) }) { mut v =>
+            let spec = vein.ListSpec { count: s.kept.len(), tap: false, delete: true, reorder: .Handle }
+            vein.list(mut v, e, "list", spec, { i => s.kept[i] }, { x => .Listed(x) }) { mut v, r =>
+                if r.part is .Row { vein.cell(mut v, e, "row", vein.Cell {}) { mut v => vein.text(mut v, e, "words", "Line ${s.kept[r.row]}", .Body, .Primary) } }
+            }
+        }
+    }
+}
+
+priv fn deep() -> (testing.Phone<Msg>, Deep) {
+    let p = testing.phone<Msg>()
+    let app = Deep { system: p.system, kept: [1u64, 2u64, 3u64] }
+    p.show(mut app)
+    (p, app)
+}
+
+test "actions: a menu inside a swipe row shows its own lines first, then the row's, none twice" {
+    let (p, app) = deep()
+    for _ in 0..2 { assert p.key(mut app, "tab") }
+    assert p.key(mut app, "enter")
+    assert p.sees("Copy") && p.sees("Delete")
+    assert p.rect("Copy").y < p.rect("Pin").y && p.rect("Pin").y < p.rect("Delete").y
+    assert p.find_all("Pin").len() == 1
+    assert p.key(mut app, "down")
+    assert p.key(mut app, "enter")
+    assert p.equals(app.said, "pin 8", "the menu's own Pin, not the row's")
+    assert p.gone("Copy")
+}
+
+test "actions: the key that asks for a menu holds a button of one's own" {
+    let (p, app) = deep()
+    for _ in 0..3 { assert p.key(mut app, "tab") }
+    assert p.key(mut app, "shift+f10")
+    assert p.sees("my menu") && app.said == ""
+}
+
+test "actions: a list row is one stop, its menu has delete and the moves, and after a delete the next row has the keyboard" {
+    let (p, app) = deep()
+    for _ in 0..4 { assert p.key(mut app, "tab") }
+    assert p.key(mut app, "enter")
+    assert p.sees("Delete") && p.sees("Move down") && !p.sees("Move up")
+    // The menu starts past Delete, on the first line that takes nothing away.
+    assert p.key(mut app, "up")
+    assert p.key(mut app, "enter")
+    assert p.equals(app.said, "delete 0", "the first line of the first row's menu")
+    p.wait(mut app, 1.0)
+    assert p.sees("Line 2") && p.gone("Line 1")
+    assert p.key(mut app, "enter")
+    assert p.sees("Delete") && p.sees("Move down")
+    assert p.key(mut app, "escape")
+    assert p.gone("Move down")
+}
+
+/// One button with no box around it, as the root of a layer is.
+pub struct Bare { pressed: u64 = 0 }
+
+impl ui.App<Msg> for Bare {
+    fn draw(s: Self, mut v: ui.View<Msg>) { v.button("only", "Only", .Open(0)) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.pressed += 1 }
+}
+
+test "actions: the key asks nothing of a button with no box around it, and the app goes on" {
+    let p = testing.phone<Msg>()
+    let app = Bare {}
+    p.show(mut app)
+    assert p.key(mut app, "tab")
+    assert p.key(mut app, "shift+f10")
+    assert p.key(mut app, "enter")
+    assert p.check(app.pressed == 1, "the button still presses")
+}
+
+/// One line that the arrow keys walk, and a button after it with no box around it, as the root of a layer is.
+pub struct Lone { said: u64 = 0 }
+
+impl ui.App<Msg> for Lone {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        v.col("lines", ui.Box { w: .Fill }) { mut v =>
+            v.arrow_keys()
+            v.button("only", "Only line", .Open(2))
+        }
+        v.button("after", "After", .Open(1))
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { if msg is .Open(n) { s.said = n } }
+}
+
+test "actions: the arrow keys find nothing else to go to, and the app goes on" {
+    let p = testing.phone<Msg>()
+    let app = Lone {}
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.key(mut app, "tab")
+    assert p.key(mut app, "down")
+    assert p.key(mut app, "up")
+    assert p.key(mut app, "enter")
+    assert p.equals(app.said, 2u64, "the line kept the keyboard")
+}
+
+/// A menu around something small with words after it, once with actions and once with none, so with no stop.
+pub struct Beside { system: vein.System }
+
+impl ui.App<Msg> for Beside {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        let inside = e
+        v.col("page", ui.Box { w: .Fill, pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+            v.row("with", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                vein.context_menu(mut v, e, "a", [vein.RowAction { words: "Copy", symbol: "doc.on.doc", msg: .Copy(1) }]) { mut v => vein.span(mut v, inside, "words", "Held", .Body, .Primary) }
+                vein.span(mut v, e, "after", "After one", .Body, .Primary)
+            }
+            v.row("without", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                vein.context_menu(mut v, e, "b", []) { mut v => vein.span(mut v, inside, "words", "Held", .Body, .Primary) }
+                vein.span(mut v, e, "after", "After two", .Body, .Primary)
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+test "actions: a menu's keyboard stop takes no room" {
+    let p = testing.phone<Msg>()
+    let app = Beside { system: vein.System {} }
+    p.show(mut app)
+    assert p.settle(mut app)
+    let (with, without) = (p.rect("After one"), p.rect("After two"))
+    assert p.equals(with.x + with.w, without.x + without.w, "what stands after it ends where it did")
+}
+
+/// A held button whose action opens nothing, a sheet that a tap opens later, and menus whose first line destroys.
+pub struct Later { system: vein.System, open: bool = false, said: str = "" }
+
+impl ui.App<Msg> for Later {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.update(msg.clone()) }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn Later.update(mut s: Later, msg: Msg) {
+    match msg {
+        .Open(_) => s.open = true
+        .Pin(_) => s.said = "kept"
+        .Copy(n) => s.said = "copy $n"
+        .Delete(n) => s.said = "delete $n"
+        .Menu(_) => s.said = "menu"
+        .Listed(_) => {}
+    }
+}
+
+pub fn Later.screen(s: Later, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    let inside = e
+    v.col("page", ui.Box { w: .Fill, pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v =>
+        vein.on_hold(mut v, "held", { r => .Menu(r) }) { mut v => vein.button(mut v, inside, "inner", "Inner", .Copy(1)) }
+        vein.button(mut v, e, "clear", "Clear all", .Open(1))
+        vein.context_menu(mut v, e, "both", [
+            vein.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(7) },
+            vein.RowAction { words: "Copy", symbol: "doc.on.doc", msg: .Copy(7) },
+        ]) { mut v => vein.text(mut v, inside, "words", "Both", .Body, .Primary) }
+        vein.context_menu(mut v, e, "one", [vein.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete(8) }]) { mut v => vein.text(mut v, inside, "words", "Only", .Body, .Primary) }
+        vein.sheet(mut v, e, "sheet", s.open, vein.SheetBar { title: "Clear", detent: .Large }, { _t => .Pin(0) }) { mut v =>
+            vein.button(mut v, inside, "all", "Remove everything", .Delete(0), vein.ButtonSpec { role: .Destructive })
+            vein.button(mut v, inside, "keep", "Keep", .Pin(1))
+        }
+    }
+}
+
+priv fn later() -> (testing.Phone<Msg>, Later) {
+    let p = testing.phone<Msg>()
+    let app = Later { system: p.system }
+    p.show(mut app)
+    (p, app)
+}
+
+/// The words of what has the keyboard, "" for nothing.
+priv fn focused(p: testing.Phone<Msg>) -> str {
+    for s in ui.ios.spoken(p.w) { if s.id == p.w.eph.focus { return s.words.clone() } }
+    ""
+}
+
+test "actions: a key that asked for what opens no menu gives nothing later the keyboard" {
+    let (p, app) = later()
+    assert p.key(mut app, "tab")
+    assert p.key(mut app, "shift+f10")
+    assert p.equals(app.said, "menu", "the held button was asked, and opens no menu")
+    assert p.tap(mut app, "Clear all")
+    assert p.sees("Remove everything")
+    assert p.settle(mut app)
+    // Much later the keyboard is nowhere, as after a native view had it.
+    ui.drop_focus(mut p.w)
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.equals(focused(p), "", "nothing was asked of this sheet, so nothing in it gets the keyboard")
+    assert p.key(mut app, "enter")
+    assert p.equals(app.said, "menu", "Return presses nothing in a sheet that a finger opened")
+}
+
+test "actions: a menu's keyboard starts on a line that takes nothing away" {
+    let (p, app) = later()
+    // Inner, Clear all, Both, Only.
+    for _ in 0..3 { assert p.key(mut app, "tab") }
+    assert p.key(mut app, "enter")
+    assert p.key(mut app, "enter")
+    assert p.equals(app.said, "copy 7", "past Delete, the first line")
+    assert p.settle(mut app)
+    assert p.key(mut app, "tab")
+    app.said = ""
+    assert p.key(mut app, "enter")
+    assert p.sees("Delete")
+    assert p.key(mut app, "enter")
+    assert p.equals(app.said, "", "a menu of Delete alone waits to be walked to")
+}
+
+/// A key that goes down and stays there, as a host that says nothing of repeats sends it.
+priv fn down(mut p: testing.Phone<Msg>, mut app: App, mods: u32, code: i32) {
+    p.send(mut app, ui.engine.EV_KEY, mods, code, 0)
+    p.show(mut app)
+}
+
+test "actions: a held Return opens the menu and presses nothing in it" {
+    let (p, app) = start()
+    for _ in 0..2 { assert p.key(mut app, "tab") }
+    let enter = ui.tokens.KEY_ENTER.to_i32()
+    down(mut p, mut app, 0u32, enter)
+    // Still down: no key-up came between.
+    down(mut p, mut app, 0u32, enter)
+    assert p.sees("Delete")
+    assert p.check(app.said == "", "the held Return chose nothing: ${app.said}")
+    // A host that says a press is a repeat is believed.
+    p.send(mut app, ui.engine.EV_KEY_UP, 0u32, 0, 0)
+    down(mut p, mut app, 16u32, enter)
+    assert p.check(app.said == "" && app.rows.len() == 3, "nothing was chosen: ${app.said}")
+    p.send(mut app, ui.engine.EV_KEY_UP, 0u32, enter, 0)
+    // The arrows still repeat, and a press of its own chooses.
+    down(mut p, mut app, 16u32, 0xF701)
+    assert p.key(mut app, "enter")
+    assert p.equals(app.said, "delete 1", "the arrow moved down, and Return chose")
+}
+
+test "actions: a finger does not press what is only said to a screen reader" {
+    let (p, app) = start()
+    assert !p.tap(mut app, testing.By { exact: "Delete", spoken: true, place: .Some(0) })
+    assert p.check(app.said == "" && app.rows.len() == 3, "and opens nothing under it")
+    assert p.activate(mut app, testing.By { exact: "Delete", spoken: true, place: .Some(0) })
+    assert p.equals(app.said, "delete 1", "a screen reader does")
+}
+
+test "actions: a held Space opens the menu and presses nothing in it" {
+    let (p, app) = start()
+    for _ in 0..2 { assert p.key(mut app, "tab") }
+    down(mut p, mut app, 0u32, 32)
+    down(mut p, mut app, 0u32, 32)
+    assert p.sees("Delete")
+    assert p.check(app.said == "", "nothing was chosen: ${app.said}")
+}
+
+/// A field and a button with no box around them, as the root of a layer is.
+pub struct Rootless { said: u64 = 0 }
+
+impl ui.App<Msg> for Rootless {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        v.field("name", "Name", "", ui.FieldSpec {}) { move x => .Open(x.len()) }
+        v.takes_focus()
+        v.button("after", "After", .Open(1))
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { if msg is .Open(n) { s.said = n } }
+}
+
+test "actions: a field and a button with no box around them take the keyboard and a press" {
+    let p = testing.phone<Msg>()
+    let app = Rootless {}
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.tap(mut app, "After")
+    assert p.check(app.said == 1u64, "the app goes on")
+}

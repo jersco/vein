@@ -1,0 +1,167 @@
+/// `vein.bare.toggle` drawn with plain boxes, and `vein.toggle_with`: a thumb of one's own on Vein's switch.
+namespace testing.bare_toggle_tests
+
+pub enum Msg { Wifi(bool), Own(bool), Painted(bool) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    wifi: bool = false
+    own: bool = false
+    painted: bool = false
+    changes: u64 = 0
+    off: bool = false
+    mirrored: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Wifi(n) => { s.wifi = n; s.changes += 1 }
+            .Own(n) => s.own = n
+            .Painted(n) => s.painted = n
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// A square that says `words`: something to find where a thumb is.
+priv fn knob<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str) {
+    v.col("face", ui.Box.fixed(28.0, 28.0)) { mut v => vein.text(mut v, e, "w", words, .Body, .Primary) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {}).disabled(s.off)
+    let way = v.style(ui.Style { direction: if s.mirrored { .RightToLeft } else { .LeftToRight } })
+    v.col("page", ui.Box { h: .Fill, gap: 24.0, style: way }) { mut v =>
+        vein.bare.toggle(mut v, e, "wifi", "Wi-Fi", ui.Box {}, s.wifi, { on => .Wifi(on) }) { mut v, move state =>
+            v.col("track", ui.Box { w: .Fixed(52.0), h: .Fixed(32.0), pad: ui.Insets.all(2.0) }) { mut v =>
+                state.swipe(mut v)
+                v.col("thumb", ui.Box.fixed(28.0, 28.0)) { mut v =>
+                    state.thumb(mut v)
+                    knob(mut v, e, "K")
+                }
+            }
+        }
+        vein.toggle_with(mut v, e, "own", "Sound", s.own, { on => .Own(on) }, [.Thumb]) { mut v, move state =>
+            vein.toggle_look(mut v, e, state)
+            vein.text(mut v, e, "mine", if state.part is .Thumb { "Mine" } else { "Wrong" }, .Caption, .Primary)
+        }
+        vein.bare.toggle(mut v, e, "painted", "Painted", ui.Box {}, s.painted, { on => .Painted(on) }, vein.bare.ToggleSpec { drawn: true, travel: 40.0 }) { mut v, move state =>
+            v.col("track", ui.Box { w: .Fixed(72.0), h: .Fixed(32.0) }) { mut v =>
+                state.swipe(mut v)
+                v.col("thumb", ui.Box.fixed(28.0, 28.0)) { mut v =>
+                    state.thumb(mut v)
+                    knob(mut v, e, "P")
+                }
+            }
+        }
+    }
+}
+
+fn ready() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+/// Drags what says `words` by `by` points.
+fn drag(mut p: testing.Phone<Msg>, mut app: App, words: str, by: f32) {
+    let at = p.rect(words)
+    let (x, y) = (at.x + 8.0, at.y + 8.0)
+    p.finger_down(mut app, x, y)
+    p.move_to(mut app, x + by, y, 0.3)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+}
+
+test "a press, a key and a drag send what it is to be, and the thumb goes there" {
+    let (p, app) = ready()
+    let off = p.rect("K").x
+    assert p.tap(mut app, "Wi-Fi")
+    let _ = p.settle(mut app)
+    assert p.equals(app.wifi, true, "on")
+    assert p.check(p.rect("K").x - off > 19.0 && p.rect("K").x - off < 21.0, "the thumb went ${p.rect("K").x - off}")
+    drag(mut p, mut app, "K", -30.0)
+    assert p.equals(app.wifi, false, "dragged off")
+    assert p.equals(app.changes, 2u64, "changes")
+    drag(mut p, mut app, "K", -30.0)
+    assert p.equals(app.changes, 2u64, "dragged to where it was")
+    drag(mut p, mut app, "K", 30.0)
+    assert p.equals(app.wifi, true, "dragged on")
+}
+
+test "the keyboard reaches a toggle and turns it over" {
+    let (p, app) = ready()
+    assert p.key(mut app, "tab")
+    assert p.key(mut app, "space")
+    assert p.equals(app.wifi, true, "on by space")
+    assert p.key(mut app, "enter")
+    assert p.equals(app.wifi, false, "off by enter")
+}
+
+test "a screen reader hears a switch and its setting, and a disabled one takes nothing" {
+    let (p, app) = ready()
+    assert p.check(p.words().contains("Wi-Fi"), p.words())
+    assert !p.chosen("Wi-Fi")
+    assert p.tap(mut app, "Wi-Fi")
+    assert p.chosen("Wi-Fi")
+    app.off = true
+    p.show(mut app)
+    assert p.disabled("Wi-Fi")
+    drag(mut p, mut app, "K", -30.0)
+    assert p.equals(app.wifi, true, "as it was")
+}
+
+test "right to left the thumb and the finger go the other way" {
+    let (p, app) = ready()
+    app.mirrored = true
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    let off = p.rect("K").x
+    assert p.tap(mut app, "Wi-Fi")
+    let _ = p.settle(mut app)
+    assert p.check(off - p.rect("K").x > 19.0 && off - p.rect("K").x < 21.0, "a press: the thumb went ${p.rect("K").x - off}")
+    drag(mut p, mut app, "K", 30.0)
+    assert p.equals(app.wifi, false, "dragged toward the right is off")
+    drag(mut p, mut app, "K", -30.0)
+    assert p.equals(app.wifi, true, "dragged toward the left is on")
+}
+
+test "with less motion the thumb is there at once" {
+    let (p, app) = ready()
+    p.less_motion()
+    let _ = p.settle(mut app)
+    let off = p.rect("K").x
+    assert p.tap(mut app, "Wi-Fi")
+    p.frame(mut app)
+    assert p.check(p.rect("K").x - off > 19.0, "the thumb went ${p.rect("K").x - off}")
+}
+
+test "drawn while it moves, a finger moves it and lets go the same" {
+    let (p, app) = ready()
+    let off = p.rect("P").x
+    drag(mut p, mut app, "P", 50.0)
+    assert p.equals(app.painted, true, "on")
+    assert p.check(p.rect("P").x - off > 39.0 && p.rect("P").x - off < 41.0, "the thumb went ${p.rect("P").x - off}")
+}
+
+/// Where `words` are drawn, also where they are part of something that is read as one.
+fn drawn_at(p: testing.Phone<Msg>, words: str) -> f32 {
+    for t in ui.ios.letterings(p.w) { if t.words == words { return t.rect.x } }
+    assert false
+    0.0
+}
+
+test "a thumb of one's own stands on Vein's switch, and the switch works as ever" {
+    let (p, app) = ready()
+    let track = p.rect("Sound")
+    let off = drawn_at(p, "Mine")
+    assert p.check(off > track.x + track.w * 0.5, "at the end of the row")
+    assert p.tap(mut app, "Sound")
+    let _ = p.settle(mut app)
+    assert p.equals(app.own, true, "on")
+    assert p.check(drawn_at(p, "Mine") > off + 10.0, "the thumb of one's own went along: ${drawn_at(p, "Mine") - off}")
+}

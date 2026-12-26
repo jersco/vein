@@ -1,0 +1,329 @@
+/// Writes down what is done to the app, by a finger, a mouse or `vein do`, as steps a test can take: each thing by
+/// its words and its place among others with the same words, never by where it is. `vein do record` turns the steps
+/// into a Blood test.
+namespace drive
+
+/// How long a finger rests before it is a hold, and how far it may wander and still be a tap, in points.
+const HOLD_NS: u64 = 450_000_000u64
+const WANDER: f32 = 10.0
+
+const VEILED: str = "The name of what was used here holds a secret, and is not written."
+
+/// A finger that is down, and what lay under it when it came down.
+struct Held {
+    finger: u32
+    x: f32, y: f32, t_ns: u64
+    /// When it first went further than a tap does, else 0.
+    moved_ns: u64 = 0
+    /// What lay under it: its words, "" for nothing that has any, and which of those words.
+    words: str = "", nth: drive.wire.Nth = .Front
+    /// It lies in something that scrolls, so a finger that moves up or down only scrolls it.
+    scrolls: bool = false
+    /// It is a text field: a second press on it changes nothing.
+    field: bool = false
+    /// A second finger joined: the gesture is not one a step can say.
+    two: bool = false
+    /// Its name holds a secret, so no step says it.
+    veiled: bool = false
+}
+
+/// What one of the phone's own fields holds by now. A secret one's words are never taken.
+pub struct Spelled { key: u64, words: str, nth: drive.wire.Nth, value: str, secret: bool, rect: ui.Rect }
+
+/// A field by what it is called and where it stands. Of a secure one it says that what it held is secret even once the
+/// app shows it, as "show password" does; of a written one, which step holds its words.
+pub struct Field { words: str, rect: ui.Rect, at: u64 = 0 }
+
+/// One recording: the steps so far.
+pub struct Tape {
+    on: bool = false
+    steps: Vec<drive.wire.Recorded> = []
+    held: Option<drive.Held> = .None
+    /// The field someone is typing into.
+    typing: ui.Id = ui.Id.none()
+    /// The same for one of the phone's own fields, which say what they hold.
+    system: Option<drive.Spelled> = .None
+    scrolled: bool = false
+    /// The screen's width and height as recording began, which is how the test starts.
+    wide: f32 = 0.0
+    high: f32 = 0.0
+    /// Every field that was secure at any time in this recording, and every field whose words a step holds.
+    shy: Vec<drive.Field> = []
+    filled: Vec<drive.Field> = []
+}
+
+priv fn did(action: drive.wire.Action) -> drive.wire.Recorded { .Did { action: action.clone() } }
+priv fn note_of(words: str) -> drive.wire.Recorded { .Note { words: words.clone() } }
+priv fn aim(words: str, nth: drive.wire.Nth) -> drive.wire.Aim { drive.wire.Aim { words: words.clone(), nth: nth.clone() } }
+priv fn tap_of(words: str, nth: drive.wire.Nth) -> drive.wire.Recorded { did(.Tap { at: aim(words, nth), times: 1u64 }) }
+
+/// Whether the last step kept is already a tap on this.
+priv fn drive.Tape.tapped(t: drive.Tape, words: str, nth: drive.wire.Nth) -> bool {
+    if t.steps.len() == 0 { return false }
+    match t.steps[t.steps.len() - 1] {
+        .Did { action: .Tap { at, .. } } => at.words == words && at.nth == nth,
+        _ => false,
+    }
+}
+
+fn interactive(r: ui.engine.Role) -> bool { r is .Button || r is .Switch || r is .Radio || r is .Checkbox || r is .TextField || r is .ListItem }
+
+/// The thing a finger at `x`, `y` is on: a control before plain words, then the smallest. `but` leaves out the words
+/// of what is being dragged, which lies under the finger all the way.
+fn under<Msg>(w: ui.Scene<Msg>, all: Vec<drive.Found>, x: f32, y: f32, but: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_control = false
+    let best_area: f32 = 0.0
+    for i in 0..all.len() {
+        let r = all[i].rect
+        if !r.contains(x, y) || r.w <= 1.5 || r.h <= 1.5 || (but != "" && all[i].words == but) { continue }
+        if drive.reach(w, all[i]).covered { continue }
+        let control = interactive(all[i].role)
+        let area = r.w * r.h
+        if best is .Some(_) && (best_control && !control || best_control == control && area > best_area) { continue }
+        best = .Some(i)
+        best_control = control
+        best_area = area
+    }
+    best
+}
+
+/// Which of the things with these words `at` is, counted from the top. The front one is what words alone mean.
+fn place_of<Msg>(w: ui.Scene<Msg>, all: Vec<drive.Found>, at: u64) -> drive.wire.Nth {
+    let which = drive.matching(w, all, drive.Want { exact: all[at].words.clone() })
+    if which.len() < 2 { return .Front }
+    for i in 0..which.len() - 1 { if which[i] == at { return .Top { n: i } } }
+    .Front
+}
+
+/// Remembers the fields on the screen now that hold what no file is to keep, such as a password or a card's number.
+fn drive.Tape.look<Msg>(mut t: drive.Tape, w: ui.Scene<Msg>) {
+    let private = ui.engine.private_fields(w)
+    if private.len() == 0 { return }
+    for f in drive.found(w) {
+        if !private.contains(f.id) { continue }
+        let known = false
+        for had in t.shy { if had.words == f.words && had.rect.x == f.rect.x && had.rect.y == f.rect.y { known = true } }
+        if !known { t.shy.push(drive.Field { words: f.words.clone(), rect: f.rect }) }
+    }
+}
+
+/// Whether a field is one that was secure: it goes by the same words, in whatever language, or it stands where one did.
+fn drive.Tape.was_secure(t: drive.Tape, f: drive.Field) -> bool {
+    let (x, y) = drive.middle(f.rect)
+    for had in t.shy {
+        let (hx, hy) = drive.middle(had.rect)
+        if (had.words != "" && had.words == f.words) || had.rect.contains(x, y) || f.rect.contains(hx, hy) { return true }
+    }
+    false
+}
+
+/// Takes back the words of every field that was secure, also one that was shown before it was hidden.
+fn drive.Tape.cover(mut t: drive.Tape) {
+    for i in 0..t.filled.len() {
+        let f = drive.Field { words: t.filled[i].words.clone(), rect: t.filled[i].rect, at: t.filled[i].at }
+        let kept: drive.wire.Recorded = .Secret { field: f.words.clone() }
+        if t.was_secure(f) { t.steps[f.at] = kept }
+    }
+}
+
+/// Writes down what was typed, once something else is done: the field, then all it holds.
+fn drive.Tape.flush<Msg>(mut t: drive.Tape, w: ui.Scene<Msg>) {
+    if t.system.take() is .Some(f) { t.wrote(f.words.clone(), f.nth.clone(), f.value.clone(), f.secret, f.rect) }
+    if t.typing.is_none() { return }
+    let all = drive.found(w)
+    for i in 0..all.len() {
+        if all[i].id != t.typing || !(all[i].role is .TextField) { continue }
+        let value = all[i].value.clone()
+        let secret = drive.wire.private_field(all[i].words.clone(), value.clone(), ui.engine.private_fields(w).contains(all[i].id))
+        t.wrote(all[i].words.clone(), place_of(w, all, i), value, secret, all[i].rect)
+        break
+    }
+    t.typing = ui.Id.none()
+}
+
+/// The steps of a filled field: a tap on it, then what it holds, or that a secret is to be given.
+fn drive.Tape.wrote(mut t: drive.Tape, words: str, nth: drive.wire.Nth, value: str, secret: bool, rect: ui.Rect) {
+    if !t.tapped(words, nth) { t.steps.push(tap_of(words, nth)) }
+    if !secret { t.filled.push(drive.Field { words: words.clone(), rect, at: t.steps.len() }) }
+    let kept: drive.wire.Recorded = if secret { .Secret { field: words.clone() } } else { did(.Write { text: value.clone() }) }
+    t.steps.push(kept)
+}
+
+/// The phone's own fields (a long or a growing one) take their keys themselves and tell the app what
+/// they hold. The last they said is what is written down.
+fn drive.Tape.told<Msg>(mut t: drive.Tape, w: ui.Scene<Msg>, ev: ui.engine.HostEvent, bytes: [u8]) {
+    let r = native.Reply.read(native.id_of(ev.a, ev.b), bytes)
+    if r.plugin != "view" || r.event != "text" { return }
+    let all = drive.found(w)
+    for i in 0..all.len() {
+        if all[i].text_view != r.id { continue }
+        let other = t.system is .Some(f) && f.key != r.id
+        if other || !t.typing.is_none() { t.flush(w) }
+        let value = r.text()
+        let words = all[i].words.clone()
+        let secret = drive.wire.private_field(words, value, false)
+        t.system = .Some(drive.Spelled { key: r.id, words, nth: place_of(w, all, i), value: if secret { "" } else { value }, secret, rect: all[i].rect })
+        return
+    }
+}
+
+/// A step that means a thing on the screen: what was typed first, and a scroll to it when the screen was scrolled.
+fn drive.Tape.on_thing(mut t: drive.Tape, step: drive.wire.Recorded, words: str, nth: drive.wire.Nth) {
+    if t.scrolled { t.steps.push(did(.Scroll { at: .Some(aim(words, nth)), way: .None })); t.scrolled = false }
+    t.steps.push(step.clone())
+}
+
+fn drive.Tape.lifted<Msg>(mut t: drive.Tape, w: ui.Scene<Msg>, h: drive.Held, x: f32, y: f32, now: u64) {
+    if h.two { t.steps.push(note_of("Two fingers did something here, which is not recorded.")); return }
+    if h.veiled { t.steps.push(note_of(VEILED)) }
+    let (dx, dy) = (x - h.x, y - h.y)
+    let (wide, high) = (std.f32.abs(dx), std.f32.abs(dy))
+    if h.moved_ns == 0 {
+        let held = now - h.t_ns
+        if h.words == "" { t.steps.push(did(.TapAt { x: h.x.to_i32().to_f64(), y: h.y.to_i32().to_f64() })) }
+        else if held >= HOLD_NS {
+            let seconds = ((held + 50_000_000u64) / 100_000_000u64).to_f64() / 10.0
+            t.on_thing(did(.Hold { at: aim(h.words, h.nth), seconds }), h.words, h.nth)
+        } else {
+            if h.field && t.tapped(h.words, h.nth) { return }
+            t.on_thing(tap_of(h.words, h.nth), h.words, h.nth)
+        }
+    } else if h.words != "" && h.moved_ns - h.t_ns >= HOLD_NS {
+        // Held, then moved: something was carried somewhere.
+        let all = drive.found(w)
+        if under(w, all, x, y, h.words.clone()) is .Some(i) && drive.wire.safe_words(all[i].words) == all[i].words {
+            let onto: drive.wire.Spot = .Thing { at: aim(all[i].words, place_of(w, all, i)) }
+            t.on_thing(did(.Drag { from: aim(h.words, h.nth), to: onto, hold: true }), h.words, h.nth)
+        } else { t.steps.push(note_of("\"${h.words}\" was carried somewhere that has no words, which is not recorded.")) }
+    } else if h.words != "" && (wide > high || !h.scrolls) {
+        let way: drive.wire.Way = if wide > high { if dx < 0.0 { .Left } else { .Right } } else if dy < 0.0 { .Up } else { .Down }
+        t.on_thing(did(.Swipe { at: .Some(aim(h.words, h.nth)), way, far: 120.0 }), h.words, h.nth)
+    } else { t.scrolled = true }
+}
+
+fn drive.Tape.finger<Msg>(mut t: drive.Tape, w: ui.Scene<Msg>, ev: ui.engine.HostEvent) {
+    let phase = ev.mods & 7u32
+    let finger = ev.mods >> 8
+    let x = ev.a.to_f32() / 16.0
+    let y = ev.b.to_f32() / 16.0
+    let had: Option<drive.Held> = .None
+    if t.held is .Some(h) { had = .Some(drive.Held { finger: h.finger, x: h.x, y: h.y, t_ns: h.t_ns, moved_ns: h.moved_ns, words: h.words.clone(), nth: h.nth.clone(), scrolls: h.scrolls, field: h.field, two: h.two, veiled: h.veiled }) }
+    if phase == ui.touch.DOWN {
+        if had is .Some(h) && h.finger != finger {
+            let held = h
+            held.two = true
+            t.held = .Some(held)
+            return
+        }
+        // What was typed is read before this press changes anything.
+        t.flush(w)
+        let down = drive.Held { finger, x, y, t_ns: ev.t_ns }
+        let all = drive.found(w)
+        if under(w, all, x, y, "") is .Some(i) {
+            down.veiled = drive.wire.safe_words(all[i].words) != all[i].words
+            down.words = if down.veiled { "" } else { all[i].words.clone() }
+            down.nth = place_of(w, all, i)
+            down.scrolls = drive.reach(w, all[i]).scroll is .Some(_)
+            down.field = all[i].role is .TextField
+        }
+        t.held = .Some(down)
+    } else if had is .Some(h) && h.finger == finger {
+        let held = h
+        if held.moved_ns == 0 && (std.f32.abs(x - held.x) > WANDER || std.f32.abs(y - held.y) > WANDER) { held.moved_ns = ev.t_ns }
+        if phase == ui.touch.MOVE { t.held = .Some(held); return }
+        t.held = .None
+        if phase == ui.touch.UP { t.lifted(w, held, x, y, ev.t_ns) }
+    }
+}
+
+/// The name `key` takes for this code, if it is one a test would press rather than type.
+fn key_name(code: i32, mods: u32) -> Option<str> {
+    let name = ""
+    for k in ["enter", "escape", "tab", "space", "backspace", "delete", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"] {
+        if drive.key_of(k) is .Ok(had) && had.0 == code { name = k.clone() }
+    }
+    // With cmd or ctrl a letter is a shortcut. Without, it is typing.
+    let shortcut = (mods & 9u32) != 0u32
+    if name == "" && shortcut && code > 32 && code < 127 { name.push_scalar(code.to_u32()) }
+    if name == "" || (!shortcut && !(name == "enter" || name == "escape" || name == "tab")) { return .None }
+    let out = "${if (mods & 1u32) != 0u32 { "cmd+" } else { "" }}${if (mods & 8u32) != 0u32 { "ctrl+" } else { "" }}${if (mods & 4u32) != 0u32 { "opt+" } else { "" }}${if (mods & 2u32) != 0u32 { "shift+" } else { "" }}"
+    out.push(name)
+    .Some(out)
+}
+
+/// Takes note of one event, before the app has had it: the screen still shows what was acted on.
+pub fn drive.Tape.hear<Msg>(mut t: drive.Tape, w: ui.Scene<Msg>, ev: ui.engine.HostEvent, text: [u8]) {
+    if !t.on { return }
+    t.look(w)
+    if ev.kind == ui.touch.EV_TOUCH { if (ev.mods & ui.touch.HOVER) == 0u32 { t.finger(w, ev) } }
+    else if ev.kind == ui.touch.EV_WHEEL { t.scrolled = true }
+    else if ev.kind == native.EV_NATIVE { t.told(w, ev, text) }
+    else if ev.kind == ui.engine.EV_COMMIT {
+        // What the system fills in names its field, which need not be the one with the keyboard.
+        let filled = (ev.mods & ui.ios.FILL) != 0u32
+        let to = if filled { ui.Id { bits: ev.a.to_u32().to_u64() | (ev.b.to_u32().to_u64() << 32u64) } } else { w.focused() }
+        if to != t.typing && !t.typing.is_none() { t.flush(w) }
+        if !to.is_none() { t.typing = to }
+    }
+    else if ev.kind == ui.engine.EV_KEY {
+        if ev.a == drive.KEY_BACK { t.flush(w); t.steps.push(did(.Back)) }
+        else if key_name(ev.a, ev.mods) is .Some(name) { t.flush(w); t.steps.push(did(.Key { keys: name.clone() })) }
+        else if !w.focused().is_none() { t.typing = w.focused() }
+    } else if ev.kind == ui.EV_ADDRESS && (ev.b == ui.AT_LINK || ev.b == ui.AT_PATH) {
+        t.flush(w)
+        // A link to set a new password, or to sign in, holds its secret in itself.
+        let url = std.text.from_utf8_slice(text) ?? ""
+        let safe = drive.wire.hide_line(url.clone())
+        if safe != url { t.steps.push(note_of("The address below had a secret in it, written here as \"hidden\". Give the test one of its own.")) }
+        t.steps.push(did(.Open { url: safe }))
+    } else if ev.kind == ui.engine.EV_A11Y_ACTION && ev.mods == ui.engine.A11Y_ACT_PRESS {
+        t.flush(w)
+        let all = drive.found(w)
+        for i in 0..all.len() {
+            let low = (all[i].id.bits & 0xFFFFFFFFu64).to_u32()
+            if low != ev.a.to_u32() || (all[i].id.bits >> 32u64).to_u32() != ev.b.to_u32() { continue }
+            let pressed: drive.wire.Recorded = if all[i].way != 0u8 { did(.Back) }
+                else if drive.wire.safe_words(all[i].words) != all[i].words { note_of(VEILED) }
+                else { did(.Press { at: aim(all[i].words, place_of(w, all, i)) }) }
+            t.steps.push(pressed)
+            break
+        }
+    }
+}
+
+/// The player turned the phone: no finger did, so it is said. A turn by hand is not noticed.
+pub fn drive.Tape.turned<Msg>(mut t: drive.Tape, w: ui.Scene<Msg>) {
+    if !t.on { return }
+    t.flush(w)
+    t.steps.push(did(.Turn))
+}
+
+/// What `record` asks for: to start, to check that words are on the screen, or to stop, which gives the screen's size
+/// and the steps.
+pub fn drive.Tape.ask<Msg>(mut t: drive.Tape, w: ui.Scene<Msg>, way: drive.wire.Recording, dark: bool) -> drive.wire.Answer {
+    if way is .Start {
+        let (wide, high) = drive.screen_size(w)
+        t = drive.Tape { on: true, wide, high }
+        t.look(w)
+        return .Done { said: "recording" }
+    }
+    if !t.on { return .No { why: "Nothing is being recorded. `record start` comes first." } }
+    t.look(w)
+    t.flush(w)
+    if way is .Check { words } {
+        if words == "" { return .No { why: "Say which words have to be on the screen." } }
+        if drive.wire.safe_words(words) != words { return .No { why: "Those words hold a secret, which a test is not to keep. Check for other words." } }
+        let all = drive.seen(w)
+        let there = false
+        for f in all { if f.words == words { there = true } }
+        if !there { return .No { why: "\"$words\" is not on the screen as it is written. Run `see` for the words that are." } }
+        t.steps.push(.Check { words: words.clone() })
+        return .Done { said: "noted: the test checks that \"$words\" is on the screen" }
+    }
+    t.cover()
+    let (wide, high) = (t.wide, t.high)
+    let steps = t.steps.clone()
+    t = drive.Tape {}
+    .Steps { wide: std.num.max<f32>(wide, 0.0).to_u64(), high: std.num.max<f32>(high, 0.0).to_u64(), dark, steps }
+}

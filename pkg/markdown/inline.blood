@@ -1,0 +1,537 @@
+/// The spans of a block's words: code, emphasis, links, images and the rest, as CommonMark matches them.
+namespace markdown
+
+priv const NONE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+/// A span in the line of spans being made, which emphasis and links later take runs out of.
+struct Node {
+    span: Span
+    prev: u64
+    next: u64
+    /// How many spans are inside each other in this one.
+    deep: u64 = 0
+}
+
+/// A run of `*`, `_` or `~` that may open or close.
+struct Delim {
+    node: u64
+    mark: u8
+    count: u64
+    length: u64
+    opens: bool
+    closes: bool
+    prev: u64
+    next: u64
+}
+
+/// A `[` or `![` that a `]` may answer.
+@derive(Copy)
+struct Bracket {
+    node: u64
+    delim: u64
+    at: u64
+    image: bool
+    /// Another `[` came after it.
+    nested: bool = false
+}
+
+struct Words {
+    nodes: Vec<Node> = []
+    head: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    tail: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    delims: Vec<Delim> = []
+    last_delim: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    brackets: Vec<Bracket> = []
+    /// A `[` that began before this cannot be a link: a link holds no link.
+    no_links_before: u64 = 0
+    /// Where each run of backticks of each length stands, and how many of them are behind.
+    ticks: Vec<Vec<u64>> = []
+    passed: Vec<u64> = []
+    /// An end that was looked for and is not there.
+    no_comment: bool = false
+    no_question: bool = false
+    no_declaration: bool = false
+    no_cdata: bool = false
+    /// What references have added to the addresses, which is kept in bounds.
+    expanded: u64 = 0
+}
+
+/// The spans of `text`, with where each came from in the whole text.
+fn read_inline(text: str, segments: Vec<Segment>, references: Vec<Reference>, footnotes: Vec<Reference>, options: Options) -> Vec<Span> {
+    let w = Words {}
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        let c = text.byte(i)
+        if c == '\n' { i = line_break(mut w, text, i) }
+        else if c == '\\' { i = backslash(mut w, text, i) }
+        else if c == '`' { i = code_span(mut w, text, i) }
+        else if c == '*' || c == '_' || (c == '~' && options.strike) { i = delimiter(mut w, text, i) }
+        else if c == '[' {
+            let node = add_text(mut w, "[", i, i + 1)
+            open_bracket(mut w, node, i + 1, false)
+            i += 1
+        } else if c == '!' && i + 1 < n && text.byte(i + 1) == '[' {
+            let node = add_text(mut w, "![", i, i + 2)
+            open_bracket(mut w, node, i + 2, true)
+            i += 2
+        } else if c == ']' { i = close_bracket(mut w, text, i, references, footnotes) }
+        else if c == '<' { i = angle(mut w, text, i) }
+        else if c == '&' {
+            let (words, len) = entity(text, i)
+            if len > 0 { let _ = add_text(mut w, words, i, i + len); i += len }
+            else { let _ = add_text(mut w, "&", i, i + 1); i += 1 }
+        } else {
+            let j = i + 1
+            while j < n {
+                let d = text.byte(j)
+                if d == '\n' || d == '\\' || d == '`' || d == '*' || d == '_' || d == '[' || d == ']' || d == '!' || d == '<' || d == '&' || (d == '~' && options.strike) { break }
+                j += 1
+            }
+            let _ = add_text(mut w, text[i..j].clone(), i, j)
+            i = j
+        }
+    }
+    emphasis(mut w, NONE)
+    let spans = take_run(mut w, w.head, NONE)
+    if options.autolinks { link_bare(mut spans) }
+    place(mut spans, segments)
+    spans
+}
+
+/// Says where each span is in the whole text, from where it is in the block's words.
+fn place(mut spans: Vec<Span>, segments: Vec<Segment>) {
+    for i in 0..spans.len() {
+        let from = source_at(segments, spans[i].from)
+        let to = if spans[i].to > spans[i].from { source_at(segments, spans[i].to - 1) + 1 } else { from }
+        spans[i].from = from
+        spans[i].to = to
+        place(mut spans[i].kids, segments)
+    }
+}
+
+fn add_node(mut w: Words, move span: Span, deep: u64 = 0) -> u64 {
+    let at = w.nodes.len()
+    let prev = w.tail
+    w.nodes.push(Node { span, prev, next: NONE, deep })
+    if prev == NONE { w.head = at } else { w.nodes[prev].next = at }
+    w.tail = at
+    at
+}
+
+fn add_text(mut w: Words, move words: str, from: u64, to: u64) -> u64 { add_node(mut w, Span { kind: .Text(words), from, to }) }
+
+fn unlink(mut w: Words, at: u64) {
+    let (p, n) = (w.nodes[at].prev, w.nodes[at].next)
+    if p == NONE { w.head = n } else { w.nodes[p].next = n }
+    if n == NONE { w.tail = p } else { w.nodes[n].prev = p }
+}
+
+/// How deep the spans from `from` up to `to` go.
+fn run_depth(w: Words, from: u64, to: u64) -> u64 {
+    let at = from
+    let deep: u64 = 0
+    while at != NONE && at != to {
+        if w.nodes[at].deep > deep { deep = w.nodes[at].deep }
+        at = w.nodes[at].next
+    }
+    deep
+}
+
+/// Takes the spans from node `from` up to `to` out of the line, plain words next to each other as one.
+fn take_run(mut w: Words, from: u64, to: u64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let at = from
+    while at != NONE && at != to {
+        let next = w.nodes[at].next
+        let span = std.mem.replace(mut w.nodes[at].span, Span { kind: .Soft, from: 0, to: 0 })
+        unlink(mut w, at)
+        push_joined(mut out, move span)
+        at = next
+    }
+    out
+}
+
+/// Adds a span, to the one before when both are words just as the text has them.
+fn push_joined(mut out: Vec<Span>, move span: Span) {
+    if span.kind is .Text(t) {
+        if t == "" { return }
+        if out.len() > 0 {
+            let last = out.len() - 1
+            if out[last].to == span.from && out[last].kind is .Text(have) {
+                if have.len() == out[last].to - out[last].from && t.len() == span.to - span.from {
+                    // Taken out and put back, so that a long stretch of words is not copied for each piece.
+                    let old = std.mem.replace(mut out[last].kind, .Soft)
+                    if move old is .Text(both) { both.push(t); out[last].kind = .Text(both) }
+                    out[last].to = span.to
+                    return
+                }
+            }
+        }
+    }
+    out.push(move span)
+}
+
+fn line_break(mut w: Words, s: str, i: u64) -> u64 {
+    let hard = false
+    let from = i
+    if w.tail != NONE {
+        let t = w.tail
+        let kept: Option<str> = if w.nodes[t].span.kind is .Text(words) {
+            if words.ends_with(" ") {
+                let n = words.len()
+                while n > 0 && words.byte(n - 1) == ' ' { n -= 1 }
+                .Some(words[..n].clone())
+            } else { .None }
+        } else { .None }
+        if kept is .Some(k) {
+            let spaces = w.nodes[t].span.to - w.nodes[t].span.from - k.len()
+            hard = spaces >= 2
+            w.nodes[t].span.to -= spaces
+            from -= spaces
+            w.nodes[t].span.kind = .Text(k.clone())
+        }
+    }
+    let j = i + 1
+    while j < s.len() && (s.byte(j) == ' ' || s.byte(j) == '\t') { j += 1 }
+    let _ = add_node(mut w, Span { kind: if hard { .Hard } else { .Soft }, from, to: j })
+    j
+}
+
+fn backslash(mut w: Words, s: str, i: u64) -> u64 {
+    if i + 1 < s.len() && s.byte(i + 1) == '\n' {
+        let j = i + 2
+        while j < s.len() && (s.byte(j) == ' ' || s.byte(j) == '\t') { j += 1 }
+        let _ = add_node(mut w, Span { kind: .Hard, from: i, to: j })
+        return j
+    }
+    if i + 1 < s.len() && is_punct_ascii(s.byte(i + 1)) {
+        let _ = add_text(mut w, s[i + 1..i + 2].clone(), i, i + 2)
+        return i + 2
+    }
+    let _ = add_text(mut w, "\\", i, i + 1)
+    i + 1
+}
+
+/// Longer runs of backticks than this never close a code span.
+priv const MOST_TICKS: u64 = 64
+
+fn code_span(mut w: Words, s: str, i: u64) -> u64 {
+    let n = run_of(s, i, '`')
+    if n <= MOST_TICKS {
+        if w.ticks.len() == 0 { find_ticks(mut w, s) }
+        let at = w.passed[n]
+        while at < w.ticks[n].len() && w.ticks[n][at] < i + n { at += 1 }
+        w.passed[n] = at
+        if at < w.ticks[n].len() {
+            let close = w.ticks[n][at]
+            let words = ""
+            let done = i + n
+            for k in i + n..close {
+                if s.byte(k) == '\n' { words.push(s[done..k]); words.push(" "); done = k + 1 }
+            }
+            words.push(s[done..close])
+            let len = words.len()
+            if len >= 2 && words.byte(0) == ' ' && words.byte(len - 1) == ' ' && run_of(words, 0, ' ') < len {
+                words = words[1..len - 1].clone()
+            }
+            let _ = add_node(mut w, Span { kind: .Code(words), from: i, to: close + n })
+            return close + n
+        }
+    }
+    let _ = add_text(mut w, s[i..i + n].clone(), i, i + n)
+    i + n
+}
+
+fn find_ticks(mut w: Words, s: str) {
+    for _ in 0..MOST_TICKS + 1 { w.ticks.push([]); w.passed.push(0) }
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '`' { i += 1; continue }
+        let n = run_of(s, i, '`')
+        if n <= MOST_TICKS { w.ticks[n].push(i) }
+        i += n
+    }
+}
+
+/// The scalar before byte `i`; a line end when there is none.
+fn scalar_before(s: str, i: u64) -> u32 {
+    if i == 0 { return 10 }
+    let k = i - 1
+    while k > 0 && (s.byte(k) & 0xC0) == 0x80 { k -= 1 }
+    std.text.decode_char(s, k).c
+}
+
+fn delimiter(mut w: Words, s: str, i: u64) -> u64 {
+    let mark = s.byte(i)
+    let n = run_of(s, i, mark)
+    let node = add_text(mut w, s[i..i + n].clone(), i, i + n)
+    if mark == '~' && n > 2 { return i + n }
+    let before = scalar_before(s, i)
+    let after: u32 = if i + n < s.len() { std.text.decode_char(s, i + n).c } else { 10 }
+    let space_after = is_space_char(after)
+    let space_before = is_space_char(before)
+    let punct_after = is_punct(after)
+    let punct_before = is_punct(before)
+    let left = !space_after && (!punct_after || space_before || punct_before)
+    let right = !space_before && (!punct_before || space_after || punct_after)
+    let opens = if mark == '_' { left && (!right || punct_before) } else { left }
+    let closes = if mark == '_' { right && (!left || punct_after) } else { right }
+    if !opens && !closes { return i + n }
+    let at = w.delims.len()
+    let prev = w.last_delim
+    w.delims.push(Delim { node, mark, count: n, length: n, opens, closes, prev, next: NONE })
+    if prev != NONE { w.delims[prev].next = at }
+    w.last_delim = at
+    i + n
+}
+
+fn drop_delim(mut w: Words, at: u64) {
+    let (p, n) = (w.delims[at].prev, w.delims[at].next)
+    if p != NONE { w.delims[p].next = n }
+    if n == NONE { w.last_delim = p } else { w.delims[n].prev = p }
+}
+
+/// Matches the runs above delimiter `bottom` into emphasis, strong words and struck words.
+fn emphasis(mut w: Words, bottom: u64) {
+    if w.last_delim == NONE || w.last_delim == bottom { return }
+    // Below these no opener is found for a closer of that byte, side and length.
+    let floors: [u64; 18] = [bottom, bottom, bottom, bottom, bottom, bottom, bottom, bottom, bottom, bottom, bottom, bottom, bottom, bottom, bottom, bottom, bottom, bottom]
+    let closer = w.last_delim
+    while w.delims[closer].prev != NONE && w.delims[closer].prev != bottom { closer = w.delims[closer].prev }
+    while closer != NONE {
+        if !w.delims[closer].closes { closer = w.delims[closer].next; continue }
+        let mark = w.delims[closer].mark
+        let kind: u64 = if mark == '*' { 0 } else if mark == '_' { 1 } else { 2 }
+        let slot = kind * 6 + (if w.delims[closer].opens { 3 } else { 0 }) + w.delims[closer].length % 3
+        let opener = w.delims[closer].prev
+        let found = false
+        while opener != NONE && opener != bottom && opener != floors[slot] {
+            if w.delims[opener].mark == mark && w.delims[opener].opens {
+                let odd = mark != '~' && (w.delims[closer].opens || w.delims[opener].closes) && w.delims[closer].length % 3 != 0
+                    && (w.delims[opener].length + w.delims[closer].length) % 3 == 0
+                if !odd && (mark != '~' || w.delims[opener].count == w.delims[closer].count) { found = true; break }
+            }
+            opener = w.delims[opener].prev
+        }
+        if !found {
+            floors[slot] = w.delims[closer].prev
+            let next = w.delims[closer].next
+            if !w.delims[closer].opens { drop_delim(mut w, closer) }
+            closer = next
+            continue
+        }
+        let used: u64 = if mark == '~' { w.delims[closer].count } else if w.delims[closer].count >= 2 && w.delims[opener].count >= 2 { 2 } else { 1 }
+        let first = w.delims[opener].node
+        let last = w.delims[closer].node
+        let deep = run_depth(w, w.nodes[first].next, last) + 1
+        if deep > DEEPEST { closer = w.delims[closer].next; continue }
+        w.delims[opener].count -= used
+        w.delims[closer].count -= used
+        let kept_open = w.delims[opener].count
+        let kept_close = w.delims[closer].count
+        let from = w.nodes[first].span.from + kept_open
+        let to = w.nodes[last].span.from + used
+        w.nodes[first].span.to = from
+        w.nodes[first].span.kind = .Text(run_text(mark, kept_open))
+        w.nodes[last].span.from = to
+        w.nodes[last].span.kind = .Text(run_text(mark, kept_close))
+        let kids = take_run(mut w, w.nodes[first].next, last)
+        let what: Inline = if mark == '~' { .Strike } else if used == 2 { .Strong } else { .Emphasis }
+        // Between the two runs.
+        let at = w.nodes.len()
+        w.nodes.push(Node { span: Span { kind: what, from, to, kids }, prev: first, next: last, deep })
+        w.nodes[first].next = at
+        w.nodes[last].prev = at
+        // Runs between the two matched nothing.
+        let between = w.delims[closer].prev
+        while between != opener && between != NONE { let p = w.delims[between].prev; drop_delim(mut w, between); between = p }
+        if kept_open == 0 { unlink(mut w, first); drop_delim(mut w, opener) }
+        if kept_close == 0 {
+            let next = w.delims[closer].next
+            unlink(mut w, last)
+            drop_delim(mut w, closer)
+            closer = next
+        }
+    }
+    while w.last_delim != NONE && w.last_delim != bottom { drop_delim(mut w, w.last_delim) }
+}
+
+fn run_text(mark: u8, n: u64) -> str {
+    let out = ""
+    for _ in 0..n { out.push_scalar(mark.to_u32()) }
+    out
+}
+
+fn open_bracket(mut w: Words, node: u64, at: u64, image: bool) {
+    if w.brackets.len() > 0 { let top = w.brackets.len() - 1; w.brackets[top].nested = true }
+    // Deeper than this a `]` answers none of them.
+    if w.brackets.len() >= 1_000 { return }
+    w.brackets.push(Bracket { node, delim: w.last_delim, at, image })
+}
+
+fn reference_to(references: Vec<Reference>, label: str) -> Option<u64> {
+    for i in 0..references.len() { if references[i].label == label { return .Some(i) } }
+    .None
+}
+
+fn close_bracket(mut w: Words, s: str, i: u64, references: Vec<Reference>, footnotes: Vec<Reference>) -> u64 {
+    let after = i + 1
+    let n = s.len()
+    if w.brackets.len() == 0 { let _ = add_text(mut w, "]", i, after); return after }
+    let open = w.brackets[w.brackets.len() - 1]
+    w.brackets.truncate(w.brackets.len() - 1)
+    if !open.image && open.at <= w.no_links_before { let _ = add_text(mut w, "]", i, after); return after }
+    let to = ""
+    let title = ""
+    let end = after
+    let linked = false
+    // `[words](address "title")`
+    if after < n && s.byte(after) == '(' {
+        let k = skip_space(s, after + 1)
+        let (found, past, address) = destination(s, k)
+        let k2 = if found { past } else { k }
+        let k3 = skip_space(s, k2)
+        let name = ""
+        if k3 > k2 {
+            let (titled, past_title, words) = title_at(s, k3)
+            if titled { name = words; k3 = skip_space(s, past_title) }
+        }
+        if k3 < n && s.byte(k3) == ')' {
+            linked = true
+            to = if found { address } else { "" }
+            title = name
+            end = k3 + 1
+        }
+    }
+    // `[words][label]`, `[words][]` and `[words]`
+    if !linked {
+        let len = label_length(s, after)
+        let label = ""
+        if len > 2 { label = s[after + 1..after + len - 1].clone() }
+        else if !open.nested && i - open.at <= 1_000 { label = s[open.at..i].clone() }
+        if label != "" && references.len() > 0 {
+            if reference_to(references, folded(label)) is .Some(r) {
+                w.expanded += references[r].to.len() + references[r].title.len()
+                if w.expanded <= 100_000 {
+                    linked = true
+                    to = references[r].to.clone()
+                    title = references[r].title.clone()
+                    end = after + len
+                }
+            }
+        }
+    }
+    if linked && run_depth(w, w.nodes[open.node].next, NONE) + 1 <= DEEPEST {
+        emphasis(mut w, open.delim)
+        let deep = run_depth(w, w.nodes[open.node].next, NONE) + 1
+        let kids = take_run(mut w, w.nodes[open.node].next, NONE)
+        let from = w.nodes[open.node].span.from
+        unlink(mut w, open.node)
+        let what: Inline = if open.image { .Image { to, title } } else { .Link { to, title } }
+        let _ = add_node(mut w, Span { kind: what, from, to: end, kids }, deep)
+        if !open.image { w.no_links_before = open.at }
+        return end
+    }
+    // `[^label]`
+    if footnotes.len() > 0 && !open.image && i > open.at + 1 && s.byte(open.at) == '^' && i - open.at <= 200 {
+        let label = folded(s[open.at + 1..i])
+        if reference_to(footnotes, label) is .Some(_) {
+            while w.last_delim != NONE && w.last_delim != open.delim { drop_delim(mut w, w.last_delim) }
+            let _ = take_run(mut w, w.nodes[open.node].next, NONE)
+            let from = w.nodes[open.node].span.from
+            unlink(mut w, open.node)
+            let _ = add_node(mut w, Span { kind: .FootnoteRef(label), from, to: after })
+            return after
+        }
+    }
+    let _ = add_text(mut w, "]", i, after)
+    after
+}
+
+fn angle(mut w: Words, s: str, i: u64) -> u64 {
+    let (len, words, to) = angle_link(s, i)
+    if len > 0 {
+        let inner = Span { kind: .Text(words), from: i + 1, to: i + len - 1 }
+        let _ = add_node(mut w, Span { kind: .Link { to, title: "" }, from: i, to: i + len, kids: [inner] }, 1)
+        return i + len
+    }
+    let size = html_length(mut w, s, i)
+    if size > 0 {
+        let _ = add_node(mut w, Span { kind: .Html(s[i..i + size].clone()), from: i, to: i + size })
+        return i + size
+    }
+    let _ = add_text(mut w, "<", i, i + 1)
+    i + 1
+}
+
+/// The bytes of a tag, comment, instruction, declaration or CDATA at `i`, or 0.
+fn html_length(mut w: Words, s: str, i: u64) -> u64 {
+    let rest: view str = s[i..]
+    if rest.starts_with("<!-->") { return 5 }
+    if rest.starts_with("<!--->") { return 6 }
+    if rest.starts_with("<!--") {
+        if w.no_comment { return 0 }
+        let n = until(rest, "-->", 4)
+        if n == 0 { w.no_comment = true }
+        return n
+    }
+    if rest.starts_with("<?") {
+        if w.no_question { return 0 }
+        let n = until(rest, "?>", 2)
+        if n == 0 { w.no_question = true }
+        return n
+    }
+    if rest.starts_with("<![CDATA[") {
+        if w.no_cdata { return 0 }
+        let n = until(rest, "]]>", 9)
+        if n == 0 { w.no_cdata = true }
+        return n
+    }
+    if rest.len() > 2 && rest.byte(1) == '!' && std.text.is_ascii_alpha(rest.byte(2)) {
+        if w.no_declaration { return 0 }
+        let n = until(rest, ">", 2)
+        if n == 0 { w.no_declaration = true }
+        return n
+    }
+    tag_length(s, i)
+}
+
+/// The length of `s` through the first `end` at or after `from`, or 0.
+fn until(s: str, end: str, from: u64) -> u64 {
+    try { s.find_from(end, from)? + end.len() } catch { NotFound {} => 0 }
+}
+
+/// Makes links of the bare addresses in the words that are not in a link already.
+fn link_bare(mut spans: Vec<Span>) {
+    let any = false
+    for s in spans {
+        if s.kind is .Text(t) { if t.contains("@") || t.contains("www.") || t.contains("://") { any = true } }
+    }
+    if any {
+        let out: Vec<Span> = []
+        let old = std.mem.take(mut spans)
+        for s in move old { split_bare(mut out, move s) }
+        spans = out
+    }
+    for i in 0..spans.len() {
+        match spans[i].kind {
+            .Emphasis | .Strong | .Strike => link_bare(mut spans[i].kids)
+            _ => {}
+        }
+    }
+}
+
+fn split_bare(mut out: Vec<Span>, move s: Span) {
+    let words = if s.kind is .Text(t) { t.clone() } else { out.push(move s); return }
+    let links = bare_links(words)
+    if links.len() == 0 || words.len() != s.to - s.from { out.push(move s); return }
+    let done: u64 = 0
+    for l in links {
+        if l.from > done { out.push(Span { kind: .Text(words[done..l.from].clone()), from: s.from + done, to: s.from + l.from }) }
+        let inner = Span { kind: .Text(words[l.from..l.to].clone()), from: s.from + l.from, to: s.from + l.to }
+        out.push(Span { kind: .Link { to: l.go.clone(), title: "" }, from: s.from + l.from, to: s.from + l.to, kids: [inner] })
+        done = l.to
+    }
+    if done < words.len() { out.push(Span { kind: .Text(words[done..].clone()), from: s.from + done, to: s.to }) }
+}

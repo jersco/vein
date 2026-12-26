@@ -1,0 +1,284 @@
+/// A form: where Return goes and what it sends, when a fault is told, what the system fills in, and what no tool reads
+/// back.
+namespace testing.form_tests
+
+pub enum Msg { Email(str), Password(str), Card(str), Send }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    email: str = ""
+    password: str = ""
+    card: str = ""
+    sends: u64 = 0
+    /// The button is off from the first send on, as while a server is asked.
+    once: bool = false
+    busy: bool = false
+    /// A second button that sends stands above the fields.
+    above: bool = false
+    /// The server says yes to the next send, and the form leaves the screen.
+    accepts: bool = false
+    signed_in: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        if s.signed_in { vein.text(mut v, e, "in", "Signed in", .Body, .Primary); return }
+        v.col("page", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            if s.above { vein.button(mut v, e, "also", "Also send", .Send, vein.ButtonSpec { sends: .Go }) }
+            let wrong = if s.email.contains("@") { "" } else { "Enter your email address" }
+            vein.field(mut v, e, "email", vein.FieldOptions { name: "Email", holds: .Email, wrong }, s.email) { move x => .Email(move x) }
+            vein.field(mut v, e, "password", vein.FieldOptions { name: "Password", holds: .Password }, s.password) { move x => .Password(move x) }
+            vein.field(mut v, e, "card", vein.FieldOptions { name: "Card number", holds: .CardNumber }, s.card) { move x => .Card(move x) }
+            vein.button(mut v, e, "send", "Sign in", .Send, vein.ButtonSpec { sends: .Go, disabled: s.busy })
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Email(x) => s.email = x.clone(),
+            .Password(x) => s.password = x.clone(),
+            .Card(x) => s.card = x.clone(),
+            .Send => {
+                s.sends += 1
+                if s.once { s.busy = true }
+                s.signed_in = s.accepts
+            }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn field(name: str) -> testing.By { testing.By { exact: name.clone(), kind: .Some(.TextField) } }
+
+priv fn typing(p: testing.Phone<Msg>) -> ui.Content { ui.engine.current_field(p.w, p.w.eph.focus).map { move f => f.holds } ?? .Text }
+
+priv fn filled(mut p: testing.Phone<Msg>, mut app: App) {
+    assert p.autofill(mut app, "Email", "anna@example.com")
+    assert p.autofill(mut app, "Password", "hunter22")
+    assert p.autofill(mut app, "Card number", "4242424242424242")
+}
+
+test "Return goes to the next field, and on the last one sends" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    assert p.tap(mut app, field("Email"))
+    assert ui.engine.ahead(p.w, p.w.eph.focus) is .Next(_)
+    p.write(mut app, "anna@example.com")
+    p.enter(mut app)
+    assert typing(p) is .Password
+    p.write(mut app, "hunter22")
+    p.enter(mut app)
+    assert typing(p) is .CardNumber
+    assert ui.engine.ahead(p.w, p.w.eph.focus) is .Send(_, kind) && kind is .Go
+    p.write(mut app, "4242424242424242")
+    p.enter(mut app)
+    assert p.check(app.sends == 1, "one send")
+    assert p.check(p.w.eph.focus.is_none(), "the keyboard is put away")
+}
+
+test "a button that is off takes no Return, and Return and a tap send one message" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, once: true }
+    filled(mut p, mut app)
+    assert p.tap(mut app, field("Card number"))
+    p.enter(mut app)
+    assert p.tap(mut app, testing.button("Sign in"))
+    assert p.check(app.sends == 1, "one send")
+    assert p.tap(mut app, field("Card number"))
+    p.enter(mut app)
+    assert p.check(app.sends == 1 && typing(p) is .CardNumber, "the keyboard stays")
+}
+
+test "a fault is told when the person leaves a field, and goes while they correct it" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    assert p.tap(mut app, field("Email"))
+    p.write(mut app, "anna")
+    assert !p.sees("Enter your email address")
+    assert p.tap(mut app, field("Password"))
+    assert p.sees("Enter your email address")
+    assert p.tap(mut app, field("Email"))
+    p.write(mut app, "ann")
+    assert !p.sees("Enter your email address")
+}
+
+test "sending a form with a fault sends nothing, shows it, goes to its field and says it" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    assert !p.sees("Enter your email address")
+    assert p.tap(mut app, testing.button("Sign in"))
+    assert p.check(app.sends == 0, "nothing is sent")
+    assert p.sees("Enter your email address")
+    assert typing(p) is .Email
+    assert p.heard("Enter your email address") > 0
+}
+
+test "Return on the button the keyboard walked to goes to the field at fault" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    assert p.tap(mut app, field("Card number"))
+    assert p.key(mut app, "tab")
+    assert p.check(!p.typing(), "the button has the keyboard")
+    assert p.key(mut app, "return")
+    assert p.check(app.sends == 0 && typing(p) is .Email, "the field at fault has the keyboard")
+}
+
+/// A sheet longer than the screen, sent by the button in its bar.
+struct Long { system: vein.System = vein.System {}, weight: str = "", sends: u64 = 0 }
+
+impl ui.App<Msg> for Long {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.sheet(mut v, e, "new", true, vein.SheetBar { title: "New food", done: "Save", sends: true, detent: .Large }, { _t => .Send }) { mut v =>
+            v.col("body", ui.Box { gap: 8.0 }) { mut v =>
+                let wrong = if s.weight == "" { "Enter a weight" } else { "" }
+                vein.field(mut v, e, "weight", vein.FieldOptions { name: "Weight", wrong }, s.weight) { move x => .Email(move x) }
+                for i in 0..30u64 { v.col_ix(i, ui.Box { h: .Fixed(60.0) }) { mut v => vein.text(mut v, e, "row", "Row ${i}", .Body, .Primary) } }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg { .Email(x) => s.weight = x.clone(), .Send => s.sends += 1, _ => {} }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a sheet whose bar sends goes to the field at fault, and scrolls to it" {
+    let p = testing.phone<Msg>()
+    let app = Long { system: p.system }
+    p.show(mut app)
+    p.scroll(mut app, 2000.0)
+    assert p.check(p.rect(field("Weight")).y < 0.0, "the field is off the screen")
+    assert p.tap(mut app, testing.button("Save"))
+    p.wait(mut app, 1.0)
+    assert p.check(app.sends == 0, "nothing is sent")
+    assert p.check(!p.w.eph.focus.is_none(), "a field has the keyboard")
+    let at = p.rect(field("Weight")).y
+    assert p.check(at > p.rect(testing.button("Save")).y + 20.0, "the field at fault is in view, under the bar: ${at.to_i64()}")
+    p.write(mut app, "40")
+    assert p.check(app.weight == "40", "it is the field at fault that is typed in")
+    assert p.tap(mut app, testing.button("Save")) && p.check(app.sends == 1, "sent")
+}
+
+test "what the system fills in lands in fields that do not have the keyboard" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    filled(mut p, mut app)
+    assert p.check(app.email == "anna@example.com" && app.password == "hunter22", "both filled")
+    assert p.tap(mut app, testing.button("Sign in"))
+    assert p.check(app.sends == 1, "one send")
+}
+
+test "the phone is asked to keep a password only once the form that was sent has gone" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    filled(mut p, mut app)
+    assert p.tap(mut app, testing.button("Sign in"))
+    // `going` is let go of as the host is told `FORM_GONE`: see `ui.ios.requests`.
+    assert p.check(!p.w.forms.going.is_none(), "not told while it stands there: it may be refused")
+    app.accepts = true
+    assert p.tap(mut app, testing.button("Sign in"))
+    assert p.sees("Signed in")
+    assert p.check(p.w.forms.going.is_none(), "gone, so told")
+}
+
+test "a password shows as dots until it is asked for, and showing it sends nothing" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    filled(mut p, mut app)
+    assert p.value(field("Password")) == "••••••••"
+    assert p.tap(mut app, testing.button("Show password"))
+    assert p.value(field("Password")) == "hunter22"
+    assert p.check(app.sends == 0 && app.password == "hunter22", "nothing changed")
+    assert p.tap(mut app, testing.button("Hide password"))
+    assert p.value(field("Password")) == "••••••••"
+}
+
+test "a phone is told which field is a password, until the eye shows it" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    assert p.tap(mut app, field("Password"))
+    assert said_password(p) == ["Password"]
+    p.write(mut app, "hunter22")
+    assert said_password(p) == ["Password"]
+    assert p.tap(mut app, testing.button("Show password"))
+    assert said_password(p).len() == 0
+}
+
+/// The names of the fields a phone is told are passwords.
+priv fn said_password(p: testing.Phone<Msg>) -> Vec<str> {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    ui.ios.visible(p.w, mut nodes)
+    let out: Vec<str> = []
+    for f in drive.found(p.w) {
+        for i in 0..nodes.len() { if nodes[i].id == f.id.bits && (nodes[i].extra & 4u16) != 0u16 { out.push(f.words.clone()) } }
+    }
+    out
+}
+
+test "no tool reads a password or a card's number back" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    assert p.tap(mut app, field("Password"))
+    p.write(mut app, "hunter22")
+    assert p.tap(mut app, field("Card number"))
+    p.write(mut app, "4242424242424242")
+    let seen = drive.listing(p.w, false, false).line()
+    assert !seen.contains("hunter22") && !seen.contains("4242424242424242")
+    for s in p.steps { assert !s.words.contains("hunter22") && !s.words.contains("4242424242424242") }
+    let private = ui.engine.private_values(p.w)
+    let state = drive.wire.struck("{\"password\":\"hunter22\",\"card\":\"4242424242424242\"}", private)
+    assert state == "{\"password\":\"••••\",\"card\":\"••••\"}"
+    // Typed on, its start is not kept beside it.
+    assert private.split("\n").len() == 2
+}
+
+test "an app that no tool can ask keeps nothing of a password" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    // A build for people, which never says a tool can ask.
+    ui.engine.note_for_tools(mut p.w, false)
+    assert p.tap(mut app, field("Password"))
+    p.write(mut app, "hunter22")
+    assert ui.engine.private_values(p.w) == ""
+}
+
+test "a password typed after kilobytes of earlier ones is still struck" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    assert p.tap(mut app, field("Password"))
+    for n in 100..200 { p.write(mut app, "${n}-an-earlier-password-of-about-sixty-bytes-in-all-0123456789") }
+    p.write(mut app, "hunter22")
+    assert drive.wire.struck("is hunter22 here", ui.engine.private_values(p.w)) == "is •••• here"
+}
+
+test "a password deleted letter by letter is struck at every length, and kept once" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    assert p.tap(mut app, field("Password"))
+    let long = "Zq7-Vx9-Lm2-Pk4-Rt6-Wy8-Bn3-Cd5-Fg1-Hj0-Sa2-De4-Qu6-Io8-Mn9!"
+    assert long.len() == 60
+    for n in 0..long.len() - 2 { p.write(mut app, long[0..long.len() - n].clone()) }
+    let private = ui.engine.private_values(p.w)
+    assert private.split("\n").len() == 1
+    for n in [3u64, 4, 30, long.len()] { assert drive.wire.struck("a ${long[0..n]}!", private) == "a ••••!" }
+    // Typed on again after deleting, what was deleted to is still struck.
+    p.write(mut app, "Zq7 again")
+    assert drive.wire.struck("Zq7-Vx9 and Zq7 again", ui.engine.private_values(p.w)) == "•••• and ••••"
+}
+
+test "two secrets that lie over each other are covered together" {
+    assert drive.wire.struck("x abcdefghi y", "6 abcdef\n6 defghi") == "x •••• y"
+}
+
+test "a password with a quote in it is also struck where the state writes it" {
+    assert drive.wire.struck("{\"p\":\"a\\\"b\\\\c\"}", "5 a\"b\\c") == "{\"p\":\"••••\"}"
+}
+
+test "the audit finds a button that no field leads to" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, above: true }
+    let kinds: Vec<str> = []
+    for x in p.problems(mut app) { kinds.push(x.kind.clone()) }
+    assert p.check(kinds.contains("never sends"), "reported")
+}

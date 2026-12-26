@@ -1,0 +1,174 @@
+/// Where the cards of a `grid` go: columns, rows, and cells of any span, packed in the order the cards are in.
+namespace board
+
+/// How many columns a grid has.
+@derive(Copy)
+pub enum Columns {
+    /// As many of `theme.size.card_min` points as fit, and at least two.
+    Auto
+    Count(u64)
+    /// As many as fit that are at least this many points wide, and at least one.
+    Least(f32)
+}
+
+/// How tall a row is.
+@derive(Copy)
+pub enum Row {
+    /// As tall as the tallest of the cards in it. A card of two rows is as tall as both with the gap between them, and
+    /// makes them taller only when what is on it needs that.
+    Content
+    /// This many points.
+    Fixed(f32)
+    /// As tall as a column is wide.
+    Square
+}
+
+/// How a grid lays its cards out. Left out, it is Vein's page of cards: halves and wide ones.
+///
+/// ```blood
+/// board.Layout { columns: .Count(4), row: .Square }
+/// ```
+///
+/// A card takes `Card.across` columns and `Card.down` rows. One wider than the grid is as wide as the grid. They are
+/// placed in the order of `cards`, which is also the order of VoiceOver, of the keys and of `Move`.
+@derive(Copy)
+pub struct Layout {
+    pub columns: board.Columns = .Auto
+    /// Points between cards, across and down. `.None` is `theme.size.card_gap`.
+    pub gap: Option<f32> = .None
+    pub row: board.Row = .Content
+    /// A card with nothing beside it to the end of its row takes that room too, except while the page is arranged.
+    pub stretch: bool = true
+    /// A small card later in the order fills a hole that an earlier, wider one left. Off, no card stands before the one
+    /// that comes before it.
+    pub fill: bool = true
+}
+
+/// A card's place in the grid.
+@derive(Copy)
+struct Spot { x: f32, y: f32, w: f32, h: f32 }
+
+fn Spot.mid(s: Spot) -> (f32, f32) { (s.x + s.w * 0.5, s.y + s.h * 0.5) }
+
+struct Laid { at: Vec<Spot>, tall: f32 }
+
+/// The columns and the space of one draw.
+@derive(Copy)
+struct Plan {
+    cols: u64
+    /// The width of a column.
+    cw: f32
+    gap: f32
+    row: board.Row
+    /// Lone cards take the rest of their rows.
+    stretch: bool
+    fill: bool
+    /// Right to left: the first column is the one at the right.
+    mirrored: bool
+}
+
+fn Plan.width(p: Plan) -> f32 { p.cols.to_f32() * p.cw + (p.cols - 1).to_f32() * p.gap }
+
+fn Plan.span_w(p: Plan, across: u64) -> f32 { across.to_f32() * p.cw + (across - 1).to_f32() * p.gap }
+
+fn columns_of(c: board.Columns, wide: f32, gap: f32, card_min: f32) -> u64 {
+    match c {
+        .Auto => std.num.max<u64>(((wide + gap) / (card_min + gap)).to_u64(), 2)
+        .Count(n) => std.num.max<u64>(n, 1)
+        .Least(least) => std.num.max<u64>(((wide + gap) / (std.num.max<f32>(least, 1.0) + gap)).to_u64(), 1)
+    }
+}
+
+/// Whether `across` by `down` cells from row `r`, column `c`, are free.
+priv fn free_at(taken: Vec<bool>, cols: u64, r: u64, c: u64, across: u64, down: u64) -> bool {
+    if c + across > cols { return false }
+    for y in r..r + down {
+        for x in c..c + across {
+            let at = y * cols + x
+            if at < taken.len() && taken[at] { return false }
+        }
+    }
+    true
+}
+
+/// The cards of `order`, each `across[i]` by `down[i]` cells, in their places. `tall` is how tall what is on each is.
+fn pack(order: Vec<u64>, across: Vec<u64>, down: Vec<u64>, tall: Vec<f32>, plan: Plan) -> Laid {
+    let n = across.len()
+    let cols = plan.cols
+    let taken: Vec<bool> = []
+    let rows_of: Vec<u64> = [0u64 for _ in 0..n]
+    let cols_of: Vec<u64> = [0u64 for _ in 0..n]
+    // Every row above `low` is full.
+    let low = 0u64
+    let next = 0u64
+    let high = 0u64
+    for i in order {
+        let (a, d) = (across[i], down[i])
+        let at = if plan.fill { low * cols } else { next }
+        while !free_at(taken, cols, at / cols, at % cols, a, d) { at += 1 }
+        let (r, c) = (at / cols, at % cols)
+        while taken.len() < (r + d) * cols { taken.push(false) }
+        for y in r..r + d { for x in c..c + a { taken[y * cols + x] = true } }
+        rows_of[i] = r
+        cols_of[i] = c
+        next = at + a
+        high = std.num.max<u64>(high, r + d)
+        loop (row: u64 = low) {
+            let full = (row + 1) * cols <= taken.len() && free_cells(taken, row * cols, (row + 1) * cols) == 0
+            if full { continue(row + 1) }
+            low = row
+            break
+        }
+    }
+    let rows: Vec<f32> = [match plan.row { .Fixed(h) => h, .Square => plan.cw, .Content => 0.0 } for _ in 0..high]
+    if plan.row is .Content {
+        for i in order { if down[i] == 1 { rows[rows_of[i]] = std.num.max<f32>(rows[rows_of[i]], tall[i]) } }
+        // Those of several rows make them taller only when they have to: the empty ones first, else the last.
+        for i in order {
+            if down[i] == 1 { continue }
+            let (r, d) = (rows_of[i], down[i])
+            let have = (d - 1).to_f32() * plan.gap
+            let empty = 0u64
+            for y in r..r + d { have += rows[y]; if rows[y] <= 0.0 { empty += 1 } }
+            let short = tall[i] - have
+            if short <= 0.0 { continue }
+            if empty == 0 { rows[r + d - 1] += short }
+            else { for y in r..r + d { if rows[y] <= 0.0 { rows[y] = short / empty.to_f32() } } }
+        }
+    }
+    let tops: Vec<f32> = []
+    let y: f32 = 0.0
+    for r in 0..high { tops.push(y); y += rows[r] + plan.gap }
+    let at: Vec<Spot> = [Spot { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } for _ in 0..n]
+    for i in order {
+        let (r, c, a, d) = (rows_of[i], cols_of[i], across[i], down[i])
+        // Nothing beside it to the end of its row.
+        if plan.stretch && d == 1 && c + a < cols && free_cells(taken, r * cols + c + a, (r + 1) * cols) == cols - c - a { a = cols - c }
+        let h = (d - 1).to_f32() * plan.gap
+        for k in r..r + d { h += rows[k] }
+        let w = plan.span_w(a)
+        let x = c.to_f32() * (plan.cw + plan.gap)
+        at[i] = Spot { x: if plan.mirrored { plan.width() - x - w } else { x }, y: tops[r], w, h }
+    }
+    Laid { at, tall: std.num.max<f32>(y - plan.gap, 0.0) }
+}
+
+priv fn free_cells(taken: Vec<bool>, from: u64, to: u64) -> u64 {
+    let free = 0u64
+    for k in from..to { if k >= taken.len() || !taken[k] { free += 1 } }
+    free
+}
+
+/// The cards' places when `held` is put at place `k` among the others.
+fn with_at(n: u64, held: u64, k: u64) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..n {
+        if i == held { continue }
+        if order.len() == k { order.push(held) }
+        order.push(i)
+    }
+    if order.len() < n { order.push(held) }
+    order
+}
+
+fn order_of(n: u64) -> Vec<u64> { [i for i in 0..n] }

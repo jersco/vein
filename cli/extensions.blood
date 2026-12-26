@@ -1,0 +1,77 @@
+/// The other programs inside an app, such as its widgets: each is a target of its own that the app carries.
+namespace tool
+
+/// Adds the target `side` and has the app `owner` build it and carry it.
+fn Xcode.carried(mut x: Xcode, owner: str, side: str, what: str, phases: Vec<str>, configs: str, mut targets: Vec<str>, mut products: Vec<str>, mut app_phases: Vec<str>, mut after: Vec<str>) {
+    let made = x.target(side, "app-extension", phases, configs, [])
+    targets.push(made.0.clone())
+    x.named.insert(side.clone(), made.0.clone())
+    products.push(made.1.clone())
+    let proxy = x.add("proxy $side", "PBXContainerItemProxy", make([("containerPortal", text("PROJECT")), ("proxyType", text("1")), ("remoteGlobalIDString", text(made.0)), ("remoteInfo", text(side))]))
+    after.push(x.add("needs $side", "PBXTargetDependency", make([("target", text(made.0)), ("targetProxy", text(proxy))])))
+    let put = x.built(owner, made.1, make([("ATTRIBUTES", texts(["RemoveHeadersOnCopy"]))]))
+    app_phases.push(x.phase(owner, "PBXCopyFilesBuildPhase", [put], make([("dstPath", text("")), ("dstSubfolderSpec", text("13")), ("name", text("Embed $what"))])))
+}
+
+const RECEIVES: [str; 5] = ["text", "link", "image", "video", "file"]
+
+/// `"receives"` in app.json: what people can share into the app.
+pub fn receives(config: Data) -> Vec<str> fails { Stop } {
+    let all = config.words("receives")
+    for k in all {
+        let known = false
+        for i in 0..RECEIVES.len() { if k == RECEIVES[i] { known = true } }
+        if !known { fail Stop { words: "\"receives\" in app.json takes \"text\", \"link\", \"image\", \"video\" and \"file\": not \"$k\"." } }
+    }
+    all
+}
+
+/// The same in the web manifest: a form the browser sends to the app's service worker, which `screen` says opens the
+/// share screen.
+pub fn share_target(kinds: Vec<str>, screen: bool) -> Data {
+    let accept: Vec<str> = []
+    if has(kinds, "image") { accept.push("image/*") }
+    if has(kinds, "video") { accept.push("video/*") }
+    if has(kinds, "file") { accept = ["*/*"] }
+    let params = make([("text", text("text")), ("url", text("url"))])
+    if accept.len() > 0 { params.set("files", .List([make([("name", text("files")), ("accept", texts(accept))])])) }
+    make([("action", text(if screen { "./share-target?screen" } else { "./share-target" })), ("method", text("POST")), ("enctype", text("multipart/form-data")), ("params", params)])
+}
+
+/// The same for Android: what goes on the app's own activity, and, with a share screen, the activity it has beside it.
+/// That one has a process of its own: see BloodShareActivity.
+pub fn android_share(kinds: Vec<str>, screen: bool) -> (str, str) {
+    let filters = share_filters(kinds)
+    if !screen { return (filters, "") }
+    ("", "    <activity android:name=\"blood.BloodShareActivity\" android:exported=\"true\" android:process=\":share\" android:taskAffinity=\"\" android:excludeFromRecents=\"true\" android:theme=\"@style/BloodShare\" android:windowSoftInputMode=\"adjustResize\" android:configChanges=\"orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|fontScale|density|locale|layoutDirection|colorMode\">$filters</activity>\n")
+}
+
+/// The adb command that opens the app. What `vein dev --share` gives the share screen arrives as another app would
+/// share it.
+pub fn android_opening(bundle: str, args: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["shell", "am", "start", "-n", "$bundle/blood.BloodActivity"]
+    for i in 1..args.len() {
+        if args[i - 1] != "-VEIN_SHARE" { continue }
+        for x in ["-a", "android.intent.action.SEND", "--es", "android.intent.extra.TEXT"] { out.push(x.clone()) }
+        out.push(android_word(args[i]))
+    }
+    out
+}
+
+/// The intent filters that offer an app for these kinds.
+pub fn share_filters(kinds: Vec<str>) -> str {
+    let one: Vec<str> = []
+    let many: Vec<str> = []
+    for k in kinds {
+        let mime = if k == "text" || k == "link" { "text/plain" } else if k == "image" { "image/*" } else if k == "video" { "video/*" } else { "*/*" }
+        if !one.any({ x => x.ends_with("\"$mime\"/>") }) {
+            one.push("<data android:mimeType=\"$mime\"/>")
+            if mime != "text/plain" { many.push("<data android:mimeType=\"$mime\"/>") }
+        }
+    }
+    let out = ""
+    for f in [("SEND", std.text.join(one, "")), ("SEND_MULTIPLE", std.text.join(many, ""))] {
+        if f.1 != "" { out.push("<intent-filter><action android:name=\"android.intent.action.${f.0}\"/><category android:name=\"android.intent.category.DEFAULT\"/>${f.1}</intent-filter>") }
+    }
+    out
+}

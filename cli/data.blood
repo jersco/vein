@@ -1,0 +1,178 @@
+/// JSON in, and JSON or Apple's property lists out.
+namespace tool
+
+pub enum Data { Null, Flag(bool), Number(str), Text(str), List(Vec<Data>), Dict(Vec<Field>) }
+pub struct Field { key: str, value: Data }
+
+pub fn text(s: str) -> Data { .Text(s.clone()) }
+pub fn texts(items: Vec<str>) -> Data { .List(items.map { s => text(s) }) }
+pub fn dict() -> Data { .Dict([]) }
+
+fn from_json(v: std.json.Value) -> Data {
+    match v {
+        .Null => .Null,
+        .Bool(value) => .Flag(value),
+        .Number(_) => .Number(v.encode()),
+        .Str(value) => .Text(value.clone()),
+        .List { .. } => {
+            let items: Vec<Data> = []
+            for i in 0..v.len() { if v.at_view(i) is .Some(x) { items.push(from_json(x)) } }
+            .List(items)
+        },
+        .Object { keys, values } => {
+            let fields: Vec<Field> = []
+            for i in 0..keys.len() { fields.push(Field { key: keys[i].clone(), value: from_json(values[i]) }) }
+            .Dict(fields)
+        },
+    }
+}
+
+/// `what` is named when the JSON has a mistake.
+pub fn parse(json: str, what: str) -> Data fails { Stop } {
+    try { from_json(std.json.Value.parse(json)?) } catch { std.json.Bad { .. } => fail Stop { words: "$what is not valid JSON." } }
+}
+
+pub fn Data.get(d: Data, key: str) -> Option<Data> {
+    if d is .Dict(fields) { for f in fields { if f.key == key { return .Some(f.value.clone()) } } }
+    .None
+}
+
+pub fn Data.has(d: Data, key: str) -> bool { d.get(key) is .Some(_) }
+pub fn Data.fields(d: Data) -> Vec<Field> { if d is .Dict(fields) { fields.clone() } else { [] } }
+pub fn Data.items(d: Data) -> Vec<Data> { if d is .List(items) { items.clone() } else { [] } }
+/// What is in `key`, or an empty list or dictionary to go on with.
+pub fn Data.at(d: Data, key: str) -> Data { d.get(key) ?? .Null }
+
+pub fn Data.str_or(d: Data, other: str) -> str {
+    match d { .Text(s) => s.clone(), .Number(n) => n.clone(), _ => other.clone() }
+}
+
+pub fn Data.word(d: Data, key: str, other: str) -> str { d.at(key).str_or(other) }
+pub fn Data.flag(d: Data, key: str) -> bool { d.at(key) is .Flag(true) }
+pub fn Data.words(d: Data, key: str) -> Vec<str> { d.at(key).items().map { x => x.str_or("") } }
+
+pub fn Data.set(mut d: Data, key: str, move value: Data) {
+    let fields = d.fields()
+    let found = false
+    for f in mut fields { if f.key == key { f.value = value.clone(); found = true } }
+    if !found { fields.push(Field { key: key.clone(), value: value.clone() }) }
+    d = .Dict(fields)
+}
+
+pub fn Data.drop(mut d: Data, key: str) { d = .Dict(d.fields().filter { f => f.key != key }.map { f => Field { key: f.key.clone(), value: f.value.clone() } }) }
+
+/// Adds the fields of `more`, which win.
+pub fn Data.merge(mut d: Data, more: Data) { for f in more.fields() { d.set(f.key, f.value.clone()) } }
+
+/// The same, except that a list adds what it does not have to the one that is there.
+pub fn Data.join(mut d: Data, more: Data) {
+    for f in more.fields() {
+        if d.at(f.key) is .List(had) && f.value is .List(add) {
+            let all = had.clone()
+            for x in add { if !all.any({ y => y.json() == x.json() }) { all.push(x.clone()) } }
+            d.set(f.key, .List(all))
+        } else { d.set(f.key, f.value.clone()) }
+    }
+}
+
+// JSON
+
+pub fn quoted(s: str) -> str { std.json.Value.Str { value: s.clone() }.encode() }
+
+pub fn Data.json(d: Data) -> str { let out = ""; put_json(d, "", false, mut out); out }
+/// With a line for each thing, for people.
+pub fn Data.pretty(d: Data) -> str { let out = ""; put_json(d, "\n", true, mut out); out.push("\n"); out }
+
+fn put_json(d: Data, line: str, spaced: bool, mut out: str) {
+    let inner = if spaced { "$line  " } else { "" }
+    match d {
+        .Null => out.push("null"),
+        .Flag(x) => out.push(if x { "true" } else { "false" }),
+        .Number(n) => out.push(n),
+        .Text(s) => out.push(quoted(s)),
+        .List(items) => {
+            // Short lists of plain values read best on one line.
+            let plain = !items.any { x => x is .List(_) | .Dict(_) }
+            out.push("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push(if spaced && plain { ", " } else { "," }) }
+                if !plain { out.push(inner) }
+                put_json(items[i], inner, spaced, mut out)
+            }
+            if items.len() > 0 && !plain { out.push(line) }
+            out.push("]")
+        },
+        .Dict(fields) => {
+            out.push("{")
+            for i in 0..fields.len() {
+                if i > 0 { out.push(",") }
+                out.push(inner)
+                out.push(quoted(fields[i].key))
+                out.push(if spaced { ": " } else { ":" })
+                put_json(fields[i].value, inner, spaced, mut out)
+            }
+            if fields.len() > 0 { out.push(line) }
+            out.push("}")
+        },
+    }
+}
+
+// Property lists
+
+pub fn escaped(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+/// The property list Info.plist files and entitlements are.
+pub fn Data.plist(d: Data) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n"
+    put_plist(d, "", mut out)
+    out.push("</plist>\n")
+    out
+}
+
+fn put_plist(d: Data, tab: str, mut out: str) {
+    out.push(tab)
+    match d {
+        .Null => out.push("<string></string>\n"),
+        .Flag(x) => out.push(if x { "<true/>\n" } else { "<false/>\n" }),
+        .Number(n) => out.push(if n.contains(".") { "<real>$n</real>\n" } else { "<integer>$n</integer>\n" }),
+        .Text(s) => out.push("<string>${escaped(s)}</string>\n"),
+        .List(items) => {
+            if items.len() == 0 { out.push("<array/>\n"); return }
+            out.push("<array>\n")
+            for x in items { put_plist(x, "$tab\t", mut out) }
+            out.push("$tab</array>\n")
+        },
+        .Dict(all) => {
+            if all.len() == 0 { out.push("<dict/>\n"); return }
+            let fields = all.clone()
+            fields.sort_by { a, b => a.key.cmp(b.key) }
+            out.push("<dict>\n")
+            for f in fields {
+                out.push("$tab\t<key>${escaped(f.key)}</key>\n")
+                put_plist(f.value, "$tab\t", mut out)
+            }
+            out.push("$tab</dict>\n")
+        },
+    }
+}
+
+/// The older kind of property list, which Xcode keeps projects in.
+pub fn Data.project(d: Data, depth: u64) -> str {
+    match d {
+        .Dict(fields) => {
+            let parts = fields.map { f => "${word(f.key)} = ${f.value.project(depth + 1)};${if depth < 2 { "\n" } else { "" }}" }
+            "{${std.text.join(parts, " ")}}"
+        },
+        .List(items) => "(${std.text.join(items.map { x => x.project(depth) }, ", ")})",
+        .Text(s) => word(s),
+        .Number(n) => n.clone(),
+        .Flag(x) => if x { "YES" } else { "NO" },
+        .Null => word(""),
+    }
+}
+
+fn word(s: str) -> str {
+    let plain = s != ""
+    for i in 0..s.len() { let c = s.byte(i); if !std.text.is_ascii_alnum(c) && c != '_' && c != '.' && c != '/' { plain = false } }
+    if plain { s.clone() } else { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\"" }
+}

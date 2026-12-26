@@ -1,0 +1,78 @@
+/// The ring round the stop the keyboard is on: one pass, over what the encoder has drawn of the stop's own scroll area.
+namespace ui.engine
+
+priv const RING_OUTSET: f32 = 3.5
+priv const RING_W: f32 = 2.0
+
+/// The end of the scroll area or clipped box `stop` is in. The ring is drawn there: over what stands beside the stop,
+/// and under whatever lies over the whole area.
+@budget(max_heap_allocs: 0)
+fn ring_end(decl: ui.engine.Decl, shown: ui.engine.Shown, stop: u64) -> u64 {
+    let up = decl.parent[stop]
+    while up != ui.NO_NODE {
+        let k = up.to_u64()
+        if shown.kind[k] is .Scroll | .List { .. } || shown.style[k].clip_children { return decl.end[k].to_u64() }
+        up = decl.parent[k]
+    }
+    std.u64.MAX
+}
+
+/// The stop's own `focus_ink`, or else that of the nearest box round it that says one, or the theme's accent.
+@budget(max_heap_allocs: 0)
+priv fn ring_ink(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.tokens.Theme, stop: u64) -> ui.Color {
+    if shown.style[stop].focus_ink is .Some(own) { return own }
+    let up = decl.parent[stop]
+    while up != ui.NO_NODE {
+        if shown.style[up.to_u64()].focus_ink is .Some(c) && c.a > 0.0 { return c }
+        up = decl.parent[up.to_u64()]
+    }
+    theme_palette(theme).accent
+}
+
+/// How far outside the stop one edge of the ring lies, edges given as distances growing outwards. Where what clips
+/// the stop is nearer than that, the ring comes in to the clip's edge, inside the stop if it must: nothing cuts it off.
+@inline
+@budget(max_heap_allocs: 0)
+priv fn ring_room(edge: f32, clip: f32) -> f32 { std.num.min<f32>(RING_OUTSET, clip - edge) }
+
+/// A corner of the ring, round its stop's: `x` and `y` are how far out its two edges lie. Flush with a rounded clip it
+/// takes the clip's curve.
+@inline
+@budget(max_heap_allocs: 0)
+priv fn ring_corner(own: f32, x: f32, y: f32, held: f32) -> f32 {
+    std.num.max<f32>(own + std.num.min<f32>(x, y), if x < 0.5 && y < 0.5 { held } else { 0.0 })
+}
+
+/// The keyboard's ring round the focused stop, following its corners.
+@budget(max_heap_allocs: 0)
+fn emit_ring(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, mut bands: DrawBands, mut fb: FrameBuffers) {
+    let at = shown.presented[i]
+    if !(at.w > 0.0 && at.h > 0.0) { return }
+    let ink = ring_ink(decl, shown, theme, i)
+    if !(ink.a > 0.0) { return }
+    let clip = safe_clip(shown.clip[i])
+    let clip_r = shown.clip_radii_at(i)
+    // The window holds the ring as a clip does.
+    let view = shown.presented[0u64]
+    let cut = !ui.engine.is_no_clip(clip)
+    let x0 = if cut { std.num.max<f32>(clip.x, view.x) } else { view.x }
+    let y0 = if cut { std.num.max<f32>(clip.y, view.y) } else { view.y }
+    let x1 = if cut { std.num.min<f32>(clip.right(), view.right()) } else { view.right() }
+    let y1 = if cut { std.num.min<f32>(clip.bottom(), view.bottom()) } else { view.bottom() }
+    let (l, t) = (ring_room(-at.x, -x0), ring_room(-at.y, -y0))
+    let (r, b) = (ring_room(at.right(), x1), ring_room(at.bottom(), y1))
+    let round = ui.Rect.new(at.x - l, at.y - t, at.w + l + r, at.h + t + b)
+    let (radii, squircle) = resolve_corners(shown.style[i], at)
+    // A corner flush with a rounded clip takes the clip's curve.
+    let tl = ring_corner(radii[0u64], l, t, clip_r[0u64])
+    let tr = ring_corner(radii[1u64], r, t, clip_r[1u64])
+    let br = ring_corner(radii[2u64], r, b, clip_r[2u64])
+    let bl = ring_corner(radii[3u64], l, b, clip_r[3u64])
+    if !(round.w > 0.0 && round.h > 0.0) { return }
+    turn_mark(mut bands.pen, shown, i, mut fb)
+    let flags = (if squircle { ui.engine.QUAD_SQUIRCLE } else { 0u32 })
+        | quad_band_flags(mut bands, shown.style[i].overlay, round, clip, shown.alpha[i] > 0.0)
+    let q = ui.engine.quad(round, clip, ui.engine.QUAD_RECT, flags, tl, RING_W, ui.Color.clear(), ink, 0.0, 0.0, 0.0, shown.alpha[i])
+        .with_radii(tl, tr, br, bl)
+    fb.quads.push(apply_quad_clip(q, clip, clip_r, mut fb))
+}

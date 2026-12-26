@@ -1,0 +1,77 @@
+/// The Device tab's rows for contacts, the calendar, reminders and pasted pictures. `device.blood` calls them.
+namespace gallery
+
+pub enum PeopleAct { Pick, All, Add, WholeDay, ReadDay, Remove, Remind, PastePicture, CopyPicture }
+
+pub struct PeopleRows { all: bool = false, reminds: bool = false, reminding: bool = false, person: str = "", everyone: str = "", event: str = "", made: str = "", reminder: str = "", picture: str = "" }
+
+priv const WHEN: f64 = 1_798_800_000.0
+
+priv fn appointment(made: str, whole: bool) -> calendar.Appointment {
+    calendar.Appointment { title: "Try Blood", from: WHEN, to: WHEN + 3600.0, all_day: whole, alarms: [60i64], id: made.clone() }
+}
+
+pub fn people_start(mut c: ui.Cmds<Msg>) {
+    let _ = contacts.here(mut c)
+    let _ = calendar.here(mut c)
+}
+
+pub fn PeopleRows.act(mut m: PeopleRows, a: PeopleAct, photo: str, mut c: ui.Cmds<Msg>) {
+    match a {
+        .Pick => { let _ = contacts.pick(mut c) }
+        .All => { let _ = contacts.all(mut c) }
+        .Add => { m.reminding = false; let _ = calendar.add(mut c, appointment("", false)) }
+        .WholeDay => { m.reminding = false; let _ = calendar.change(mut c, appointment(m.made, true)) }
+        .ReadDay => { m.reminding = false; let _ = calendar.agenda(mut c, WHEN - 86400.0, WHEN + 86400.0) }
+        .Remove => { m.reminding = false; let _ = calendar.remove(mut c, m.made) }
+        .Remind => { m.reminding = true; let _ = calendar.remind(mut c, calendar.Reminder { title: "Try Blood" }) }
+        .PastePicture => { let _ = clipboard.paste_picture(mut c) }
+        .CopyPicture => clipboard.copy_picture(mut c, photo)
+    }
+}
+
+pub fn PeopleRows.contact(mut m: PeopleRows, h: contacts.Event) {
+    match h {
+        .Here(there) => m.all = there == .Yes
+        .Picked(p) => m.person = if p.phones.len() > 0 { "${p.name}, ${p.phones[0].label} ${p.phones[0].number}" } else { p.name.clone() }
+        .All(found) => m.everyone = gallery.counted(found.len(), "contact")
+        .Access(_) => ()
+        .Failed(e) => gallery.sorry(mut m.person, e)
+    }
+}
+
+pub fn PeopleRows.date(mut m: PeopleRows, h: calendar.Event) {
+    match h {
+        .Here(there) => m.reminds = there.reminders == .Yes
+        .Added(id) => { if !m.reminding { m.made = id.clone() }; m.dated("Added") }
+        .Changed(_) => m.dated("Changed")
+        .Removed(_) => { m.made = ""; m.dated("Removed") }
+        .Agenda(found) => for a in found { if a.id == m.made { m.dated("${a.title}, ${if a.all_day { "all day" } else { "timed" }}, ${gallery.counted(a.alarms.len(), "alarm")}") } }
+        .Access(_) | .Reminders(_) | .Completed(_) => ()
+        .Failed(e) => if !e.cancelled() { m.dated(e.words.clone()) }
+    }
+}
+
+/// An answer does not say what was asked for, so it goes to the row that asked last.
+priv fn PeopleRows.dated(mut m: PeopleRows, answer: str) {
+    if m.reminding { m.reminder = answer.clone() } else { m.event = answer.clone() }
+}
+
+/// The rows. Those for what this device lacks are left out.
+pub fn App.people_rows(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let m = s.device.people
+    vein.section(mut v, e, "people", "People", "") { mut v =>
+        ask(mut v, e, "Pick a contact", m.person, .People(.Pick))
+        if m.all { ask(mut v, e, "Read all contacts", m.everyone, .People(.All)) }
+        ask(mut v, e, "Add to calendar", m.event, .People(.Add))
+        if m.made != "" {
+            ask(mut v, e, "Make it a whole day", "", .People(.WholeDay))
+            ask(mut v, e, "Read that day", "", .People(.ReadDay))
+            ask(mut v, e, "Take it out again", "", .People(.Remove))
+        }
+        if m.reminds { ask(mut v, e, "Add a reminder", m.reminder, .People(.Remind)) }
+        ask(mut v, e, "Paste a picture", "", .People(.PastePicture))
+        if m.picture != "" { vein.cell(mut v, e, "pasted", vein.Cell {}) { mut v => vein.picture(mut v, e, "pasted", m.picture, "The pasted picture", 200.0, 200.0, vein.PictureSpec {}) } }
+        if s.device.photo.starts_with("tmp:") { ask(mut v, e, "Copy the picked photo", "", .People(.CopyPicture)) }
+    }
+}

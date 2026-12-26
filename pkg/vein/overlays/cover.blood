@@ -1,0 +1,89 @@
+/// A page over the whole window.
+namespace vein
+
+/// SwiftUI's `fullScreenCover`: it comes up from the bottom, over the whole window, from wherever it is asked for
+/// (`View.present`), and stands there until `open` turns false. At its head is the bar of a sheet: `bar.cancel`, the
+/// title and `bar.done`, or a cross when there is none of them. There is no tap beside it and no pull down, as a finger
+/// in it may be scrolling a list or zooming a photo. One with `bar.kept` is left only by its own buttons; with nothing
+/// else in `bar` it has no bar at all, and `body` is the whole of it.
+///
+/// `body` fills the window, also under the bar and the screen's own edges, and is told in points what of it to keep
+/// clear of them. A list or a `form` in it sees to that by itself.
+///
+/// ```blood
+/// vein.cover(mut v, e, "run", s.running, vein.SheetBar { title: "Intervals", cancel: "End" }, { t => .Run(t) }) { mut v, move clear =>
+///     v.col("page", ui.Box { h: .Fill, pad: clear }) { mut v => clock(mut v, e) }
+/// }
+/// ```
+///
+/// A `leading` or `trailing` said in the body goes into the bar, as into a sheet's.
+///
+/// Behind it, once it is all the way up, nothing is drawn. For someone who asked for less motion it fades.
+@inline
+pub fn cover<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, bar: SheetBar, send: |SheetTap| -> Msg, body: |mut ui.View<Msg>, move ui.Insets| -> ()) {
+    let bare = bar.kept && bar.title == "" && bar.cancel == "" && bar.done == "" && !bar.back
+    let e = around.tuned(.Sheet)
+    let calm = e.look.calm
+    let layer = ui.Layer { open, motion: e.theme.motion.sheet, kept: bar.kept, here: true, fades: calm }
+    let taps = [send(t) for t in [SheetTap.Dismiss, SheetTap.Done]]
+    let .Some(over_page) = v.open_layer(key, layer) else { return }
+    let at = over_page.stands
+    let safe = e.look.safe
+    let ground = e.of(e.theme.colors.background)
+    // On its way it is a card: a sheet's corners, which straighten as it arrives, its edge and shadow, and the page
+    // dimmed under it. All the way up none of that is left. For less motion it only fades.
+    let r: f32 = if calm { 0.0 } else { e.theme.shape.sheet }
+    let shadow = e.theme.shadows.panel
+    let st = v.style(e.ringed(ui.Style { overlay: true, blocks_input: true, bg: .Some(ground), corners: e.corners(r), radius: r, clip_children: true, shadow_blur: shadow.blur, shadow_dy: shadow.dy, shadow_alpha: shadow.alpha, transition: .Snap, pad: ui.Insets.zero() }))
+    let (round, square): (Option<f32>, Option<f32>) = (.Some(r), .Some(0.0))
+    if !calm {
+        let shade = v.style(ui.Style { bg: .Some(e.shade(1.0)), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
+        v.rect("dim", ui.Box { h: .Fill, style: shade })
+        v.follow_last(at.shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 0.999 }, ui.Stop { at: 1.0, opacity: 0.0 }])
+        v.decorative()
+    }
+    v.stack("panel", ui.Box { h: .Fill, style: st }) { mut v =>
+        if calm { v.follow(at.shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }]) }
+        else { v.follow(at.shown, [ui.Stop { at: 0.0, y: at.window.h, radius: round }, ui.Stop { at: 1.0, radius: square }]) }
+        // All the way up, it is all there is to see.
+        v.page_follows(at.shown, [ui.Stop { at: 0.0 }, ui.Stop { at: 0.999 }, ui.Stop { at: 1.0, opacity: 0.0 }])
+        v.describe_dialog()
+        // How high the bar is, with a title under it or not. A bare one has a bar only for parts said in it, which is known
+        // once the body is drawn: it is as last found.
+        let high = if bare { 0.0 } else { e.sheet_bar_h() }
+        let top = v.room_at(v.scope_id().child("top"), ui.Size { w: 0.0, h: safe.top + high }).h
+        let clear = ui.Insets { left: safe.left, top: std.num.max<f32>(safe.top, top), right: safe.right, bottom: safe.bottom }
+        let was = v.on_sheet
+        v.on_sheet = -1.0
+        v.host_parts([.Leading, .Trailing], true, e.space(.Tight), 0.0)
+        // Words in the bar need a ground once the body runs under them.
+        let gone = v.scroll_past("main", false, std.num.max<f32>(safe.top, top) + 1.0)
+        v.stack("main", ui.Box { h: .Fill }) { mut v => body(mut v, move clear) }
+        if !bare || v.has_part(.Leading) || v.has_part(.Trailing) {
+            // Words in the bar need a ground to be read on. A bar of buttons leaves the body to be seen. The edge stands
+            // beside the bar and not in it: it reaches further down, and the bar is measured.
+            if bar.title != "" { v.col("edge", ui.Box { h: .Fill }) { mut v => under_edge(mut v, e, "in", EdgeAt { side: .Top, ground, solid: std.num.max<f32>(top - e.sheet_row() * 0.5, 0.0), fade: e.edge_fade(), bar: top, since: .Some(EdgeSince { of: gone }) }) } }
+            v.col("top", ui.Box {}) { mut v =>
+                // Over the body, and still what a screen reader comes to first.
+                v.reads_first()
+                v.col("things", ui.Box { pad: ui.Insets { left: 0.0, top: safe.top, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    sheet_bar(mut v, e, bar, { t => taps[if t is .Done { 1u64 } else { 0u64 }].clone() }, { mut v, move _e => v.place_part(.Leading) }, { mut v, move _e => v.place_part(.Trailing) })
+                }
+            }
+        }
+        v.parts_done()
+        v.on_sheet = was
+        // The hairline edge, over all that is in it, which is gone by the time the corners are square.
+        if !calm && e.theme.shape.outline > 0.0 {
+            v.col("edge_line", ui.Box { h: .Fill }) { mut v =>
+                let line = v.style(e.outlined(ui.Style { bg: .Some(ui.Color.clear()), transition: .Snap, pad: ui.Insets.zero() }, r))
+                v.rect("line", ui.Box { h: .Fill, style: line })
+                let near: Option<f32> = .Some(r * 0.15)
+                v.follow_last(at.shown, [ui.Stop { at: 0.0, radius: round }, ui.Stop { at: 0.85, radius: near }, ui.Stop { at: 1.0, radius: square, opacity: 0.0 }])
+                v.decorative()
+            }
+        }
+    }
+    // A touch beside it, while it is on its way, does not leave it: it has no outside.
+    if v.close_layer(move over_page) is .Some(how) && !(how is .Outside) { v.answer(taps[0].clone()) }
+}

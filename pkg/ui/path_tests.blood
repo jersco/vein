@@ -1,0 +1,73 @@
+/// Filling shapes of any outline.
+namespace ui.path_tests
+
+/// The area `p` is filled with, and how many triangles that took.
+priv fn filled(p: ui.canvas.Path) -> (f32, u64) {
+    let g = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 200.0, 200.0), 0u64)
+    g.fill(p, ui.Color.from_rgb(0x000000u32, 1.0))
+    assert g.missed() == 0
+    let all: f32 = 0.0
+    for i in 0..g.tri_len() {
+        let t = g.tri_at(i)
+        let (a, b, c) = (std.simd.f32x2.to_array(t.a), std.simd.f32x2.to_array(t.b), std.simd.f32x2.to_array(t.c))
+        all += ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() * 0.5
+    }
+    (all, g.tri_len())
+}
+
+priv fn near(a: f32, b: f32, by: f32) -> bool { (a - b).abs() <= by }
+
+test "a round shape is filled from its middle" {
+    let (area, n) = filled(ui.canvas.Path.oval(100.0, 100.0, 100.0, 60.0))
+    assert near(area, 4712.4, 20.0) && n < 60
+    // The same outline the other way round.
+    let back = ui.canvas.Path {}
+    let p = ui.canvas.Path.oval(100.0, 100.0, 100.0, 60.0)
+    for i in 0..p.points.len() { back.points.push(p.points[p.points.len() - 1 - i]) }
+    assert near(filled(back).0, area, 0.1)
+}
+
+test "a shape with bays is filled without covering them" {
+    // An E, then a C drawn the other way.
+    let e = ui.canvas.Path.at(0.0, 0.0).line(60.0, 0.0).line(60.0, 20.0).line(20.0, 20.0).line(20.0, 40.0).line(50.0, 40.0).line(50.0, 60.0).line(20.0, 60.0).line(20.0, 80.0).line(60.0, 80.0).line(60.0, 100.0).line(0.0, 100.0)
+    let (area, n) = filled(e)
+    assert near(area, 4200.0, 0.1) && n == 10
+    let c = ui.canvas.Path.at(0.0, 0.0).line(0.0, 90.0).line(60.0, 90.0).line(60.0, 60.0).line(30.0, 60.0).line(30.0, 30.0).line(60.0, 30.0).line(60.0, 0.0)
+    assert near(filled(c).0, 4500.0, 0.1)
+}
+
+test "a curve stays where it should, and nothing comes of a line" {
+    let half = ui.canvas.Path.at(0.0, 50.0).curve(0.0, 22.386, 22.386, 0.0, 50.0, 0.0).curve(77.614, 0.0, 100.0, 22.386, 100.0, 50.0)
+    assert near(filled(half).0, 3927.0, 12.0)
+    assert filled(ui.canvas.Path.at(0.0, 0.0).line(10.0, 10.0)).1 == 0 && filled(ui.canvas.Path.at(0.0, 0.0).line(10.0, 10.0).line(20.0, 20.0)).1 == 0
+    assert near(filled(ui.canvas.Path.oval(0.0, 0.0, 10.0, 10.0).map { q => ui.canvas.Pt { x: q.x * 2.0 + 100.0, y: q.y + 50.0 } }).0, 157.0, 6.0)
+}
+
+test "holes are left open, whichever way round they were drawn" {
+    let back = ui.canvas.Path.at(20.0, 60.0).line(40.0, 60.0).line(40.0, 80.0).line(20.0, 80.0)
+    let square = ui.canvas.Path.at(0.0, 0.0).line(100.0, 0.0).line(100.0, 100.0).line(0.0, 100.0)
+    let two = square.clone().cut(ui.canvas.Path.at(60.0, 20.0).line(60.0, 40.0).line(80.0, 40.0).line(80.0, 20.0)).cut(back)
+    assert near(filled(two).0, 9200.0, 0.2)
+    // A face: an oval with two eyes, moved with them.
+    let face = ui.canvas.Path.oval(50.0, 50.0, 80.0, 60.0).cut(ui.canvas.Path.oval(40.0, 45.0, 8.0, 14.0)).cut(ui.canvas.Path.oval(60.0, 45.0, 8.0, 14.0))
+    let (area, n) = filled(face.map { q => ui.canvas.Pt { x: q.x * 2.0, y: q.y * 2.0 } })
+    assert near(area, 4.0 * (3769.9 - 2.0 * 87.96), 90.0) && n < 100
+}
+
+test "a hole over the edge takes a bite" {
+    let square = ui.canvas.Path.at(0.0, 0.0).line(100.0, 0.0).line(100.0, 100.0).line(0.0, 100.0)
+    // Over a side, over a corner, both ways round, and one that is not there at all.
+    let side = ui.canvas.Path.at(90.0, 40.0).line(120.0, 40.0).line(120.0, 60.0).line(90.0, 60.0)
+    let corner = ui.canvas.Path.at(-10.0, 90.0).line(-10.0, 110.0).line(20.0, 110.0).line(20.0, 90.0)
+    let away = ui.canvas.Path.at(200.0, 40.0).line(220.0, 40.0).line(220.0, 60.0)
+    assert near(filled(square.clone().cut(side.clone())).0, 9800.0, 0.1)
+    assert near(filled(square.clone().cut(corner.clone())).0, 9800.0, 0.1)
+    assert near(filled(square.clone().cut(side).cut(corner).cut(ui.canvas.Path.oval(50.0, 50.0, 20.0, 20.0)).cut(away)).0, 9600.0 - 314.0, 8.0)
+    // Its own way round, starting anywhere.
+    for k in 0..12u64 {
+        let turned = ui.canvas.Path {}
+        let eye = ui.canvas.Path.oval(100.0, 50.0, 20.0, 20.0)
+        for i in 0..eye.points.len() { turned.points.push(eye.points[(i + k) % eye.points.len()]) }
+        assert near(filled(square.clone().cut(turned)).0, 10000.0 - 157.0, 6.0)
+    }
+}
