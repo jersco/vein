@@ -449,6 +449,10 @@ A folder is read at every build, and `vein dev` watches it: a saved word, code, 
 `assets/` there reaches the running app as one saved in the app does. What is compiled is a copy in `.vein/plugins`, so
 edit the folder, not the copy.
 
+A folder brings its parts: the packages inside it named after it, such as `life.ways` inside `life`. Add the folder, then
+the part by its name: `vein add ../life`, `vein add life.ways`. Its apps and other packages inside it stay behind, and
+one from git brings none of them.
+
 Then use it as `example/app.blood` does: `native.send` in `update`, `confetti.heard(mut r)` in `App.heard`, and
 `native.show` in a screen.
 

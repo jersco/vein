@@ -213,7 +213,7 @@ pub fn Project.look(mut p: Project) needs { Mac } fails { Stop } {
         p.packs.push(Pack { name: pack.name.clone(), folder, deps: pack.deps.clone() })
     }
     for k in p.copies()? { p.packs.push(k.clone()) }
-    p.add_fakes()
+    p.add_inside()
     p.tell_apart()?
     write(p.path("workspace.blood"), "Workspace { members: [${std.text.join(p.members().map { m => "\"$m\"" }, ", ")}] }\n")?
     // What package.lock holds, fetched.
@@ -257,17 +257,19 @@ pub fn Project.look(mut p: Project) needs { Mac } fails { Stop } {
     p.drop_old_copy()
 }
 
-/// A plugin added from a folder brings its fake with it: the package in its folder "fake", for the app's tests. Blood
-/// leaves packages inside a fetched one behind, so one from git brings none.
-fn Project.add_fakes(mut p: Project) needs { std.sys.Fs } {
+/// A plugin added from a folder brings the packages inside it that belong to it, its parts and its fake: they are what
+/// its copy holds. Blood leaves packages inside a fetched one behind, so one from git brings none.
+fn Project.add_inside(mut p: Project) needs { std.sys.Fs } {
     let found: Vec<Pack> = []
     for k in p.packs {
         if k.source == "" { continue }
-        let folder = join(k.folder, "fake")
-        if !exists(p.path(join(folder, "package.blood"))) { continue }
-        let text = std.sys.Fs.read(p.path(join(folder, "package.blood"))) ?? []
-        let pack = read_pack(std.text.from_utf8_lossy(text), folder)
-        found.push(Pack { name: pack.name.clone(), folder, deps: pack.deps.clone(), source: k.source.clone() })
+        for f in walk(p.path(k.folder)) {
+            if !f.ends_with("/package.blood") { continue }
+            let folder = join(k.folder, folder_of(f))
+            let text = std.sys.Fs.read(p.path(join(folder, "package.blood"))) ?? []
+            let pack = read_pack(std.text.from_utf8_lossy(text), folder)
+            found.push(Pack { name: pack.name.clone(), folder, deps: pack.deps.clone(), source: k.source.clone() })
+        }
     }
     for k in found { p.packs.push(k.clone()) }
 }

@@ -86,3 +86,31 @@ test "a folder of the app that a package's name takes, and a link out of a packa
         tool.remove(p.root)
     }
 }
+
+test "a folder added brings its parts, the packages in it named after it, and neither its apps nor others" {
+    provide { std.sys.Host } {
+        let home = tool.here()
+        let at = "$home/.vein/test-assets/parts"
+        tool.remove(at)
+        for f in [
+            ("app/toy/package.blood", "Package { name: \"toy\", deps: [Dep { name: \"leaf\" }, Dep { name: \"leaf.ways\" }] }\n"),
+            ("app/toy/app.json", "{\"name\": \"Toy\", \"bundle\": \"com.example.toy\", \"plugins\": {\"leaf\": \"../../leaf\"}}"),
+            ("leaf/package.blood", "Package { name: \"leaf\" }\n"),
+            ("leaf/ways/package.blood", "Package { name: \"leaf.ways\" }\n"),
+            ("leaf/ways/ways.blood", "namespace leaf.ways\n"),
+            ("leaf/example/package.blood", "Package { name: \"leaf.example\" }\n"),
+            ("leaf/example/app.json", "{}"),
+            ("leaf/other/package.blood", "Package { name: \"other\" }\n"),
+        ] { tool.write("$at/${f.0}", std.bytes.of_str(f.1).view_of())? }
+        let p = tool.Project { home, root: "$at/app", pkg: "../../../../pkg", apps: [], packs: [] }
+        p.look()?
+        assert p.pack("leaf.ways") is .Some(k) && k.folder == ".vein/plugins/leaf/ways"
+        assert p.pack("leaf.example") is .None && p.pack("other") is .None
+        assert tool.exists("$at/app/.vein/plugins/leaf/ways/ways.blood") && !tool.exists("$at/app/.vein/plugins/leaf/example")
+        // Its own folder says where to add it from.
+        let said = try { p.add_folder(p.app("toy")?, "$at/leaf/ways")?; "" } catch { tool.Stop { words, .. } => words.clone() }
+        assert said == "leaf.ways is a part of leaf and comes with it: vein add $at/leaf, then: vein add leaf.ways"
+        p.drop_plugin(p.app("toy")?, "leaf")?
+        assert !tool.read_text("$at/app/toy/package.blood")?.contains("leaf")
+    }
+}

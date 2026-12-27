@@ -4,6 +4,11 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+### A folder added brings its parts
+
+- `vein add ../life` brings the packages inside the folder that are named after it, such as `life.ways`, and
+  `vein add life.ways` then adds one. `vein dev` takes what is saved in them like the rest of the folder.
+
 ### A package from a folder outside, while `vein dev` runs
 
 - A save in a package added with `vein add ../it` reaches the app like a save in the app: words and numbers at once,

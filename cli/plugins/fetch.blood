@@ -501,11 +501,20 @@ pub fn Project.add_folder(mut p: Project, a: App, path: str) needs { Mac } fails
     if !is_dir(at) { fail Stop { words: "There is no folder $path." } }
     if !exists("$at/package.blood") { fail Stop { words: "$path has no package.blood, so it is not a plugin. Make one with: vein new plugin NAME" } }
     let name = read_pack(read_text("$at/package.blood")?, "").name
-    if wrong_name(name) != "" { fail Stop { words: "The package in $path is called \"$name\", which is not a name a plugin can have." } }
+    if !name.contains(".") && wrong_name(name) != "" { fail Stop { words: "The package in $path is called \"$name\", which is not a name a plugin can have." } }
     let top = full(p.root)
     if at == top { fail Stop { words: "That is this project itself." } }
     // Inside the project Blood finds it by name.
     if "$at/".starts_with("$top/") { p.add(a, [name])?; return }
+    // A part of another package comes with that one's folder.
+    if name.contains(".") {
+        let whole = before(name, ".")
+        let typed = path.clone()
+        while typed.ends_with("/") { typed = typed[0..typed.len() - 1].clone() }
+        let above = std.sys.Fs.read("${folder_of(at)}/package.blood") ?? []
+        let how = if read_pack(std.text.from_utf8_lossy(above), "").name == whole { "vein add ${folder_of(typed)}" } else { "add the folder of $whole" }
+        fail Stop { words: "$name is a part of $whole and comes with it: $how, then: vein add $name" }
+    }
     p.free_name(a, name, at)?
     if wishes(read_text(p.path(a.path("package.blood")))?).any({ w => w.name == name }) { say("${a.title()} already uses $name."); return }
     let back = p.snapshot(a)?
@@ -526,13 +535,28 @@ pub fn Project.add_folder(mut p: Project, a: App, path: str) needs { Mac } fails
         p.resolve_swift(a)?
     } catch { Stop { words } => { p.restore(back)?; remove(p.path("$COPIES/$name")); fail Stop { words } } }
     say("${green("Added $name")} from $path. vein takes what is in that folder at every build.")
+    for k in p.packs { if k.folder.starts_with("$COPIES/$name/") && !k.name.ends_with(".fake") { say("It also brings ${k.name}: vein add ${k.name}") } }
     p.say_use(name)
 }
 
 // Copies of folders outside the project
 
+/// Whether the folder holds a part of the package `name`: one called name.something, that is no app and no project of its
+/// own. `vein add ../life` brings life.ways with it.
+fn a_part(folder: str, name: str) -> bool needs { std.sys.Fs } {
+    if !exists("$folder/package.blood") || exists("$folder/app.json") || exists("$folder/workspace.blood") { return false }
+    let text = std.sys.Fs.read("$folder/package.blood") ?? []
+    read_pack(std.text.from_utf8_lossy(text), folder).name.starts_with("$name.")
+}
+
+/// Whether the folder at `path` in the plugin `name`, which lies at `folder`, belongs to it: any folder but a package or
+/// project of its own, such as an example app. Its parts and its fake do: the app may name the first, its tests the other.
+pub fn belongs(folder: str, path: str, name: str) -> bool needs { std.sys.Fs } {
+    path == "fake" || !exists("$folder/package.blood") && !exists("$folder/workspace.blood") || a_part(folder, name)
+}
+
 /// Every file of the plugin in `from`, without what is not part of it: hidden things, what was built, and packages of
-/// their own inside it, such as its example app. Its fake is part of it: the app's tests may name it.
+/// their own inside it.
 pub fn files_of(from: str, name: str) -> Vec<str> needs { std.sys.Fs } fails { Stop } {
     let found: Vec<str> = []
     let todo: Vec<str> = [""]
@@ -543,7 +567,7 @@ pub fn files_of(from: str, name: str) -> Vec<str> needs { std.sys.Fs } fails { S
             let path = join(at, f.name)
             if f.kind is .Symlink { fail Stop { words: "$name: $path is a link, which could lead out of the plugin's folder." } }
             if f.kind is .Dir {
-                if path == "fake" || !exists("$from/$path/package.blood") && !exists("$from/$path/workspace.blood") { todo.push(path) }
+                if belongs("$from/$path", path, name) { todo.push(path) }
             } else if path != "workspace.blood" { found.push(path) }
         }
     }
@@ -592,7 +616,11 @@ pub fn Project.drop_plugin(mut p: Project, a: App, name: str) needs { Mac } fail
     } else {
         write(file, without_dep(read_text(file)?, name) ?? fail Stop { words: "${a.title()} does not use $name." })?
     }
-    // Its fake, which the app's tests may name, goes with it.
+    // Its parts and its fake, which the app and its tests may name, go with it.
+    for w in wishes(read_text(file)?) {
+        if !(p.pack(w.name) is .Some(k) && k.folder.starts_with("$COPIES/$name/")) { continue }
+        if without_dep(read_text(file)?, w.name) is .Some(less) { write(file, less)? }
+    }
     if without_dep(read_text(file)?, "$name.fake") is .Some(less) { write(file, less)? }
     let plugins = a.config.at("plugins")
     if plugins.has(name) {
