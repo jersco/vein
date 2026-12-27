@@ -33,6 +33,10 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
   code, shaders, shader parts and files of its `assets/` as fast as the app's own. Until now they were read only when
   `vein dev` started.
 
+### Less work in every picture
+
+- A screen of many strokes, and a door that draws many things, take less of the processor each time they are drawn.
+
 ### A zoom that does not swing
 
 - What is zoomed goes there as one movement, and not as three springs for its size and its place. They came apart where

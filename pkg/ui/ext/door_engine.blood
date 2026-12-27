@@ -84,6 +84,8 @@ struct DoorCall { op: u32, id: u64, data: Vec<u8> }
 struct DoorBook {
     shaders: Vec<u64> = []
     held: Vec<u64> = []
+    /// Where in `held` the next name is looked for first (`finds`).
+    next: u64 = 0
     /// Bytes a draw named without bringing them, under a name the window did not hold: it held them under another, as
     /// records and indices are, or kept records and `written` ones. `View.held` brings these from then on.
     twice: Vec<u64> = []
@@ -385,11 +387,13 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
         }
     }
     let kept: Vec<u64> = []
+    let next: u64 = 0
     for h in book.held {
-        if holds(named, h) { kept.push(h) }
+        if finds(named, h, mut next) { kept.push(h) }
         else { calls.push(ui.engine.DoorCall { op: OP_KEEP, id: h, data: [] }) }
     }
     book.held = kept
+    book.next = 0u64
     let due: u64 = 0
     let frame = std.bytes.Bytes.with_capacity(4u64 + places.len() * 176u64)
     frame.push_u32_le(places.len().to_u32())
@@ -440,7 +444,7 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
                     sent.push(i)
                     let data: Vec<u8> = Vec.with_capacity<u8>(size)
                     if draw.wrote { data.append_copy(draw.now) } else { data.append_copy(draw.records.bytes) }
-                    if !holds(book.held, records) { book.held.push(records) }
+                    if !finds(book.held, records, mut book.next) { book.held.push(records) }
                     calls.push(ui.engine.DoorCall { op: OP_KEEP, id: records, data })
                 }
             } else {
@@ -506,7 +510,7 @@ fn DoorBook.heard(mut book: ui.engine.DoorBook, said: u64) -> bool {
 /// Has the window hold the bytes of `k` under `name`, and answers that name: 0 for none.
 priv fn keep(k: ui.Kept, op: u32, name: u64, mut book: ui.engine.DoorBook, mut calls: Vec<ui.engine.DoorCall>) -> u64 {
     if k.nothing() { return 0u64 }
-    if holds(book.held, name) { return name }
+    if finds(book.held, name, mut book.next) { return name }
     if k.file != "" {
         book.held.push(name)
         calls.push(ui.engine.DoorCall { op: if op == OP_INDICES { OP_FILE_INDICES } else { OP_FILE }, id: name, data: bytes_of(k.file) })
@@ -529,6 +533,17 @@ priv fn DoorBook.bring(mut book: ui.engine.DoorBook, hash: u64) {
 
 priv fn holds(list: Vec<u64>, x: u64) -> bool {
     for h in list { if h == x { return true } }
+    false
+}
+
+/// `holds`, looked for from `next` on, which is then behind it: one frame names the same as the last in the same order.
+@budget(max_heap_allocs: 0)
+priv fn finds(list: Vec<u64>, x: u64, mut next: u64) -> bool {
+    let n = list.len()
+    for k in 0..n {
+        let i = (next + k) % n
+        if list[i] == x { next = i + 1u64; return true }
+    }
     false
 }
 
