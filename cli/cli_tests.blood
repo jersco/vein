@@ -304,6 +304,59 @@ test "code the check refuses is not tested: the tests would take far longer to s
     }
 }
 
+test "a test that does not compile is named as failed, and the others run" {
+    let why = "[check] rejected type_mismatch: expected `u64`, found `str` (a.tests.seven) at a/a_tests.blood:2:29 (expr 3)\n --> a/a_tests.blood:2:29"
+    assert tool.only_tests_refused("$why\nerror: 1 definition(s) refused")
+    // Refused code of the app stops it all, and so does what does not load.
+    assert !tool.only_tests_refused(why.replace("a_tests.blood", "a.blood")) && !tool.only_tests_refused("$why\n${why.replace("a_tests", "a")}")
+    assert !tool.only_tests_refused("[load] rejected unbound_name: a.nothing at a/a_tests.blood:2:1") && !tool.only_tests_refused("no such name")
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live } {
+        let at = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/vein-one-refused-${std.sys.Process.pid()}"
+        let _ = tool.run(["mkdir", "-p", "$at/.toolchain/blood-${tool.BLOOD}", "$at/pack"])
+        // A Blood that refuses one of two tests, to the check and to the run.
+        let blood = tool.compiler(at.clone())
+        assert try {
+            tool.write(blood.clone(), "#!/bin/sh\nif [ \"$1\" = check ]; then cat why; exit 1; fi\ncat report\nexit 2\n")?
+            tool.write("$at/why", "$why\nerror: 1 definition(s) refused\n")?
+            let json = why.replace("\n", "\\n")
+            tool.write("$at/report", "{\"choices\":[{\"name\":\"a.tests.good\",\"refusal\":\"\",\"observation\":{\"stop\":\"Complete\"}},{\"name\":\"a.tests.seven\",\"refusal\":\"$json\",\"observation\":null}],\"ok\":false}")?
+            tool.write("$at/pack/a_tests.blood", "test \"good\" { }\ntest \"seven\" { }\n")?
+            let _ = tool.run(["chmod", "+x", blood.clone()])
+            let p = tool.Project { home: at.clone(), root: at.clone(), pkg: ".vein/pkg", apps: [], packs: [] }
+            let ran = p.run_suite("pack", ["pack/a_tests.blood"], tool.Wanted {})?
+            assert ran is .Some(said) && said.0.problem == "" && said.0.cases.len() == 2
+            if ran is .Some(said) {
+                assert said.0.cases[0].name == "good" && !said.0.cases[0].failed
+                assert said.0.cases[1].name == "seven" && said.0.cases[1].failed && said.0.cases[1].detail == why
+            }
+            true
+        } catch { tool.Stop { .. } => false }
+        tool.remove(at)
+    }
+}
+
+test "an app's folder is tested with the packages inside it" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio } {
+        let at = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/vein-inner-${std.sys.Process.pid()}"
+        let _ = tool.run(["mkdir", "-p", "$at/rules", "$at/editor/parts", "$at/bare"])
+        assert try {
+            for f in ["app_tests", "rules/rules_tests", "editor/app_tests", "editor/parts/parts_tests"] { tool.write("$at/$f.blood", "test \"a\" { }\n")? }
+            let none = tool.parse("{}", "app.json")?
+            let p = tool.Project { home: "$at/home", root: at.clone(), pkg: ".vein/pkg", apps: [
+                tool.App { name: "game", folder: "", config: none.clone() }, tool.App { name: "editor", folder: "editor", config: none }],
+                packs: [tool.Pack { name: "game", folder: "", deps: [] }, tool.Pack { name: "game.rules", folder: "rules", deps: [] },
+                    tool.Pack { name: "editor", folder: "editor", deps: [] }, tool.Pack { name: "editor.parts", folder: "editor/parts", deps: [] }] }
+            let all: Vec<str> = ["", "rules", "editor", "editor/parts"]
+            for said in ["game", "."] { assert p.asked_folders(said.clone(), all.clone()) == ["", "rules"] }
+            assert p.asked_folders("editor", all.clone()) == ["editor", "editor/parts"]
+            assert p.asked_folders("rules/", all.clone()) == ["rules"] && p.asked_folders("game.rules", all.clone()) == ["rules"]
+            assert p.asked_folders("bare", all.clone()).len() == 0
+            true
+        } catch { tool.Stop { .. } => false }
+        tool.remove(at)
+    }
+}
+
 test "words that no file shows are looked for in every test before saying that none has them" {
     provide { std.sys.Host, std.os.Libc, std.os.KqueueSys, tool.Inotify } {
         let at = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/vein-words-${std.sys.Process.pid()}"

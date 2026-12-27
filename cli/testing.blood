@@ -357,6 +357,44 @@ fn Project.wanted_files(p: Project, folder: str, how: Wanted) -> Vec<str> needs 
 /// The store of a package's tests (`ask_kept`): some tests by name are another question than all of them.
 fn test_store(folder: str, how: Wanted) -> str { "test-$folder${if how.only.len() > 0 { "-some" } else { "" }}" }
 
+/// Whether all that the check refused is in test files: Blood then runs the other tests and names the refused ones. Not
+/// so for what does not load, such as an unknown name or a missing bracket: Blood runs nothing then.
+pub fn only_tests_refused(said: str) -> bool {
+    let found = false
+    for l in said.lines() {
+        if l.starts_with("[load] ") { return false }
+        if !l.starts_with("[") || !l.contains("] rejected ") { continue }
+        // "[check] rejected type_mismatch: ... (a.tests.seven) at a/a_tests.blood:6:29 (expr 3)"
+        let at = l.split(" at ")
+        if at.len() < 2u64 || !at[at.len() - 1u64].split(":")[0].ends_with("_tests.blood") { return false }
+        found = true
+    }
+    found
+}
+
+/// The folders that `vein test WHAT` runs, `what` being a package by its name or a folder, out of `all`, those that have
+/// tests. An app's folder comes with the packages inside it, but for those that are an app or in one.
+pub fn Project.asked_folders(p: Project, what: str, all: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let folder = if p.pack(what) is .Some(k) { k.folder.clone() } else { what.clone() }
+    while folder.ends_with("/") { folder = folder[0..folder.len() - 1u64].clone() }
+    if folder == "." { folder = "" }
+    let app = p.apps.any({ a => a.folder == folder })
+    let found: Vec<str> = []
+    if folder == "cli" || p.test_files(folder).len() > 0 { found.push(folder.clone()) }
+    // `pkg` holds packages: all of theirs.
+    if found.len() == 0 || app {
+        let under = if folder == "" { "" } else { "$folder/" }
+        for f in all {
+            if f == folder || !f.starts_with(under) { continue }
+            if app && p.apps.any({ a => a.folder != folder && a.folder.starts_with(under) && "$f/".starts_with("${a.folder}/") }) { continue }
+            found.push(f.clone())
+        }
+    }
+    // What vein asks of an app's controls is a test too, written beside the widgets' bridge.
+    for a in p.apps { let check = "$BRIDGES/${a.name}.widget"; if a.folder == folder && p.test_files(check).len() > 0 { found.push(check) } }
+    found
+}
+
 /// Runs the tests in `files` of one package. `.None` when `-k` matches none of them.
 pub fn Project.run_suite(p: Project, folder: str, files: Vec<str>, how: Wanted) -> Option<(Suite, str)> needs { Mac } fails { Stop } {
     let named = if folder.starts_with("$BRIDGES/") { "${name_of(folder)}: its controls" } else { folder.clone() }
@@ -371,7 +409,8 @@ pub fn Project.run_suite(p: Project, folder: str, files: Vec<str>, how: Wanted) 
     let looked: Vec<str> = ["check"]
     for x in files { looked.push(x.clone()) }
     let c = p.ask_kept(looked, store)
-    if !c.ok { suite.problem = c.words(); return .Some((suite, "")) }
+    // A test that does not compile does not stop the others.
+    if !c.ok && !only_tests_refused(c.words()) { suite.problem = c.words(); return .Some((suite, "")) }
     let frames: Vec<str> = []
     let counted: Vec<TestFile> = []
     for x in files { counted.push(p.test_file(folder, x)?) }
@@ -400,6 +439,8 @@ pub fn Project.run_suite(p: Project, folder: str, files: Vec<str>, how: Wanted) 
         if suite.problem != "" { break }
     }
     suite.ms = (std.sys.Clock.now() - began) / 1_000_000u64
+    // Refused code that no test reaches must not look like tests that passed.
+    if !c.ok && suite.problem == "" && how.only.len() == 0 && !suite.cases.any({ x => x.detail.contains("] rejected ") }) { suite.problem = c.words() }
     if suite.cases.len() == 0 && suite.problem == "" { return .None }
     .Some((suite, std.text.join(frames, "\n")))
 }

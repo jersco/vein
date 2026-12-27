@@ -2,7 +2,9 @@
 
 A test uses your app the way a person does. It runs without a screen or a simulator, and time passes only when the test
 says so. A run takes milliseconds once compiled; the first `vein test` of an app compiles it and takes about half a
-minute, and a run after that a few seconds. `vein test` runs every `*_tests.blood` file of the app. A file that ends in
+minute, and a run after that a few seconds. `vein test` runs every `*_tests.blood` file of the app and of the packages
+in its folder, and `vein test notes` those of the app `notes`. A test that does not compile is named as failed, with the
+compiler's words, and the others run; an unknown name or a missing bracket still stops them all. A file that ends in
 `_slow_tests.blood`, such as a benchmark that a busy computer fails, runs only with `vein test --slow`.
 
 ```blood

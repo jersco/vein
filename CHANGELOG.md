@@ -4,6 +4,13 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+### Tests
+
+- A test that does not compile no longer stops the other tests of its package: `vein test` runs them and names that one
+  as failed, with its file, line and the compiler's words. An unknown name or a missing bracket still stops them all.
+- `vein test NAME` of an app runs the tests of the packages in its folder too, and so does `vein test .`. It ran only
+  those beside app.json.
+
 ### Quick reload
 
 - A changed title of `vein.button`, and words and numbers given to other parts called as `vein.NAME(…)` that share a
