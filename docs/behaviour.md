@@ -521,7 +521,7 @@ vein.bare.layer(mut v, e, "sorts", s.sorting, .Some(.Sorted), vein.bare.LayerSpe
 **One on another.** A menu in a sheet, a question over a sheet: a touch outside, Escape, Back and Dismiss close the one
 on top, and the keyboard goes back one step.
 
-**Pulling it away.** `p.pull(mut v)` says which box a finger takes it by: down at the foot and over the whole window. `p.covers(mut v)` in that box keeps a tap there from what scrolls under it, for a head the body goes under.
+**Pulling it away.** `p.pull(mut v)` says which box a finger takes it by: down at the foot and over the whole window. `p.covers(mut v)` in that box keeps a tap there from what scrolls under it, for a head the body goes under; a finger there leaves the keyboard up.
 A list in that box takes the finger in turns with it: the list scrolls to its top and then the panel comes, without
 lifting.
 

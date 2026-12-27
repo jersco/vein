@@ -1,0 +1,91 @@
+/// The columns of a `split_view` and the edge of a sidebar, left to right and right to left: where they stand and which
+/// way a drag takes them.
+namespace testing.split_rtl_tests
+
+pub enum Msg { Split(vein.SplitTap), Side(vein.SidebarTap), Row }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    rtl: bool = false
+    sidebar: bool = false
+    side: vein.Sidebar = vein.Sidebar {}
+    path: vein.Split<u64> = vein.Split {}
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        let way = v.style(ui.Style { direction: if s.rtl { .RightToLeft } else { .LeftToRight }, pad: ui.Insets.zero() })
+        v.col("all", ui.Box { w: .Fill, h: .Fill, style: way }) { mut v =>
+            if s.sidebar {
+                let places: Vec<vein.SidebarItem> = [vein.SidebarItem { words: "Inbox" }, vein.SidebarItem { words: "Sent" }]
+                vein.sidebar_view(mut v, e, "side", places, s.side, vein.SidebarSpec {}, { t => .Side(t) }) { mut v, move part =>
+                    if part is .Page(_) { v.button_box("row", "The page", .Fill, .Fixed(44.0), v.style(ui.Style {}), .Row) }
+                }
+            } else {
+                vein.split_view(mut v, e, "split", s.path, vein.SplitSpec {}, { t => .Split(t) }) { mut v, move _e, column =>
+                    v.button_box("row", if column == 0 { "The list" } else { "The rest" }, .Fill, .Fixed(44.0), v.style(ui.Style {}), .Row)
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Split(t) => s.path.follow(t)
+            .Side(t) => s.side.follow(t)
+            .Row => {}
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn shown(mut p: testing.Phone<Msg>, rtl: bool, sidebar: bool) -> App {
+    p.mouse()
+    let app = App { system: p.system, rtl, sidebar }
+    p.show(mut app)
+    p.settle(mut app)
+    app
+}
+
+/// Takes the edge at `x` and pulls it `by` points across.
+priv fn drag_edge(mut p: testing.Phone<Msg>, mut app: App, x: f32, by: f32) {
+    p.finger_down(mut app, x, 500.0)
+    p.move_to(mut app, x + by * 0.5, 500.0)
+    p.move_to(mut app, x + by, 500.0)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+}
+
+priv fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 2.0 }
+
+/// What a drag of 60 points comes to, less the few before it counts as one.
+priv fn dragged(by: f32) -> bool { by > 45.0 && by < 62.0 }
+
+test "split: the list stands first in the way of reading, and its edge follows the mouse" {
+    for rtl in [false, true] {
+        let p = testing.phone_of<Msg>(900, 700)
+        let app = shown(mut p, rtl, false)
+        let (list, rest) = (p.rect("The list"), p.rect("The rest"))
+        assert p.check((list.x > rest.x) == rtl, "right to left $rtl: the list at ${list.x}, the rest at ${rest.x}")
+        assert p.check(near(if rtl { list.x + list.w } else { list.x }, if rtl { 900.0 } else { 0.0 }), "right to left $rtl: the list from ${list.x}, ${list.w} wide")
+        let way: f32 = if rtl { 0.0 - 1.0 } else { 1.0 }
+        drag_edge(mut p, mut app, if rtl { list.x } else { list.x + list.w }, 60.0 * way)
+        let now = p.rect("The list")
+        assert p.check(dragged(now.w - list.w), "right to left $rtl: ${list.w} became ${now.w}")
+        let beside = p.rect("The rest")
+        assert p.check(near(beside.w, rest.w - (now.w - list.w)), "right to left $rtl: beside it ${rest.w} became ${beside.w}")
+    }
+}
+
+test "split: a sidebar stands first in the way of reading, and its edge follows the mouse" {
+    for rtl in [false, true] {
+        let p = testing.phone_of<Msg>(900, 700)
+        let app = shown(mut p, rtl, true)
+        let (row, page) = (p.rect("Sent"), p.rect("The page"))
+        assert p.check((row.x > page.x) == rtl, "right to left $rtl: the sidebar at ${row.x}, the page at ${page.x}")
+        let way: f32 = if rtl { 0.0 - 1.0 } else { 1.0 }
+        drag_edge(mut p, mut app, if rtl { page.x + page.w } else { page.x }, 60.0 * way)
+        let now = p.rect("Sent")
+        assert p.check(dragged(now.w - row.w), "right to left $rtl: ${row.w} became ${now.w}")
+    }
+}

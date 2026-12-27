@@ -154,6 +154,8 @@ vein.screen(mut v, e, "today", vein.Bar { title: "Today", subtitle: "Friday" }) 
 | `bar_chip` | A button around anything you draw |
 | `button`, small | A word, such as "Edit" |
 
+In a bar a `button` has the corners of the keys beside it, so a sheet's Done matches its way back.
+
 - `screen` is a page with only a title, and `navigation` adds
   what `Bar` does by itself: `back`, `action`, and `refresh` for a page that is pulled down.
 - `large: false` keeps the title small, and `scrolls: false` gives the body the room under the bar, for a map or a chat.
@@ -1162,6 +1164,10 @@ Two blocks that go together. `vein.state_tile` is a square that your closure dra
 over it: a ring while it is `.Going`, a key to try again when it `.Failed`, and a cross when it can be removed.
 `vein.viewer` shows one of several things over the whole window: a swipe goes to the next, two fingers look closer, and a
 pull down leaves. Neither knows about pictures or uploading: your closures draw, and your app says how far each got.
+
+A `scroll_row` takes the height you give it, and what is in it is touched and shown in a band at least 44 points high
+about that. So give a row of chips their own height, `e.pt(e.theme.size.chip_h)`: it then stands as far from a search
+field over it as anything else on the page does, and a finger still has its 44 points.
 
 A strip of photos being sent is a row of tiles and a viewer after it:
 

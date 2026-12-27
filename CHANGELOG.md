@@ -4,6 +4,20 @@ The newest first. Until 1.0, a middle number that goes up may ask for changes in
 
 ## Unreleased
 
+## 0.4.8
+
+### Headers, corners and spacing
+
+- A sheet's head (`vein.bare.layer`'s `covers`) is made of `View.covers`: a mouse or a finger moving over it no longer
+  runs `draw`. In a container that called `View.keeps_focus`, a finger on a `View.covers` box leaves the keyboard.
+- A `button` in a bar, such as a sheet's Cancel and Done, has the corners of the keys beside it. It had those of a
+  button on the page. An app's own `only(.Button, ...)` radius still holds.
+- A `scroll_row` may be as high as what shows in it: what is touched and seen stands a finger high about that. Give a
+  row of chips `e.pt(e.theme.size.chip_h)` and it stands as far from the field over it as the parts of a page stand
+  from each other. A row given 44 looks as before.
+- Right to left, a drag on the edge of a `split_view`'s column or of a sidebar goes the way the finger does. It went
+  the other way.
+
 ## 0.4.7
 
 ### To change in your app

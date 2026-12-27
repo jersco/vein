@@ -8264,8 +8264,11 @@ pub fn page_dots<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, at: f32)
 the screen, or in a card, a box, a sheet or a column to its inner edge, where an end with more beyond it fades
 (`Theme.edge`).
 
+The row takes `height` of the page. What is in it is touched, and shows, in a band a finger high about that where
+`height` is less, so a row of chips given their own height stands as far from what is over it as anything else does.
+
 ```blood
-vein.scroll_row(mut v, e, "chips", 44.0, 8.0) { mut v =>
+vein.scroll_row(mut v, e, "chips", e.pt(e.theme.size.chip_h), 8.0) { mut v =>
     for name in names { vein.chip(mut v, e, name, name, false, .Pick) }
 }
 ```

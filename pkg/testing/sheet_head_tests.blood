@@ -1,0 +1,87 @@
+/// A sheet's head, which the body scrolls under: what a finger and a mouse get from it, and what a move there costs.
+namespace testing.sheet_head_tests
+
+pub enum Msg { Sheet(vein.SheetTap), Words(str), Pick }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    open: bool = true
+    words: str = ""
+    picks: u64 = 0
+    leaves: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.screen(mut v, e, "page", vein.Bar { title: "Page", large: false }) { mut v => vein.text(mut v, e, "under", "Behind", .Body, .Primary) }
+        vein.sheet(mut v, e, "sheet", s.open, vein.SheetBar { title: "Plan", detent: .Large }, { t => .Sheet(t) }) { mut v =>
+            vein.text_field(mut v, e, "name", "Name", s.words) { move x => .Words(move x) }
+            for i in 0..30u64 { vein.button(mut v, e, "b$i", "Pick $i", .Pick) }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Sheet(_t) => { s.open = false; s.leaves += 1 }
+            .Words(x) => s.words = x.clone()
+            .Pick => s.picks += 1
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn shown() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    p.safe_area(59, 34)
+    p.animations()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    (p, app)
+}
+
+test "sheet head: a tap on it leaves the keyboard where it is and presses nothing under it" {
+    let (p, app) = shown()
+    assert p.tap(mut app, "Name") && p.typing()
+    let head = p.rect("Plan")
+    p.tap_at(mut app, head.x + head.w * 0.5, head.y + head.h * 0.5)
+    let _ = p.settle(mut app)
+    assert p.check(p.typing(), "the keyboard left the field")
+    p.scroll(mut app, 200.0)
+    let _ = p.settle(mut app)
+    p.tap_at(mut app, 120.0, head.y + head.h * 0.5)
+    let _ = p.settle(mut app)
+    assert p.check(app.picks == 0, "a button under the head was pressed ${app.picks} times")
+}
+
+test "sheet head: a pull by it takes the sheet away, and a mouse over it costs no draw" {
+    let (p, app) = shown()
+    let head = p.rect("Plan")
+    let (x, y) = (head.x + head.w * 0.5, head.y + head.h * 0.5)
+    p.hover(mut app, x, y)
+    let still = p.work()
+    p.hover(mut app, x + 30.0, y + 4.0)
+    assert p.check(p.work().since(still).draws() == 0, "${p.work().since(still).draws()} draws as the mouse moved over the head")
+    p.finger_down(mut app, x, y)
+    p.move_to(mut app, x, y + 40.0)
+    let before = p.work()
+    p.move_to(mut app, x, y + 200.0)
+    // The one is the pull's own: the cover under the finger adds none.
+    assert p.check(p.work().since(before).draws() <= 1, "${p.work().since(before).draws()} draws on the way down")
+    p.move_to(mut app, x, y + 600.0)
+    p.lift(mut app)
+    p.settle(mut app)
+    assert p.check(app.leaves == 1, "pulled away ${app.leaves} times")
+}
+
+test "sheet head: the Tab key passes it by" {
+    let (p, app) = shown()
+    for _ in 0..8 {
+        assert p.key(mut app, "tab")
+        p.wait(mut app, 0.3)
+        let .Some(node) = p.w.slab.v.decl.find(p.w.focused()) else { continue }
+        let at = p.w.slab.shown.presented[node.to_u64()]
+        let head = p.rect("Plan")
+        assert p.check(!(at.y <= head.y && at.y + at.h >= head.y + head.h && at.w > 300.0 && at.h < 120.0), "the Tab key stopped on the head: ${at.x}, ${at.y}, ${at.w} by ${at.h}")
+    }
+}

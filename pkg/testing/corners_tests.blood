@@ -1,0 +1,171 @@
+/// The corners and the room around the parts of a page, measured as one: what starts and ends on the margin, how far
+/// apart what is stacked stands, and which corners are which.
+namespace testing.corners_tests
+
+pub enum Msg { Tab(u64), Words(str), Chip(u64), Pick(u64), Go, Sheet(vein.SheetTap) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    sheet: bool = false
+    chip: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        let tabs = [vein.Tab { words: "Today", symbol: "sun.max" }, vein.Tab { words: "Log", symbol: "list.bullet" }, vein.Tab { words: "Plan", symbol: "leaf" }]
+        vein.tab_view(mut v, e, "tabs", tabs, 0, { i => .Tab(i) }) { mut v =>
+            vein.navigation(mut v, e, "nav", vein.Bar { title: "Pantry", action: "plus", action_words: "Add" }, { _t => .Go }) { mut v =>
+                vein.search_field(mut v, e, "search", "Search", "", { move x => .Words(move x) })
+                vein.scroll_row(mut v, e, "chips", e.pt(e.theme.size.chip_h), 8.0) { mut v =>
+                    for i in 0..5u64 { vein.chip(mut v, e, "c$i", "Filter $i", i == s.chip, .Chip(i)) }
+                }
+                vein.card(mut v, e, "new", vein.CardSpec { title: "New" }) { mut v =>
+                    vein.text_field(mut v, e, "name", "Name", "") { move x => .Words(move x) }
+                }
+                vein.card(mut v, e, "old", vein.CardSpec { title: "Old" }) { mut v => vein.text(mut v, e, "all", "Flour and rice", .Body, .Primary) }
+                vein.picker(mut v, e, "pick", ["Day", "Week", "Year"], 1, { i => .Pick(i) })
+                // A card cuts the row in it, at its sides and where it ends.
+                vein.card(mut v, e, "kinds", vein.CardSpec { title: "Kinds" }) { mut v =>
+                    vein.scroll_row(mut v, e, "row", e.pt(e.theme.size.chip_h), 8.0) { mut v =>
+                        for i in 0..6u64 { vein.chip(mut v, e, "k$i", "Kind $i", 10u64 + i == s.chip, .Chip(10u64 + i)) }
+                    }
+                }
+            }
+        }
+        vein.sheet(mut v, e, "sheet", s.sheet, vein.SheetBar { title: "Plan", back: true, done: "Done", detent: .Large }, { t => .Sheet(t) }) { mut v =>
+            vein.text(mut v, e, "body", "Nothing yet", .Body, .Primary)
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Chip(i) => s.chip = i
+            .Sheet(_t) => s.sheet = false
+            _ => {}
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn shown(wide: i32, sheet: bool) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone_of<Msg>(wide, 874)
+    p.safe_area(59, 34)
+    let app = App { system: p.system, sheet }
+    p.show(mut app)
+    p.settle(mut app)
+    (p, app)
+}
+
+@derive(Copy)
+struct Ground { at: ui.Rect, round: f32 }
+
+/// The box with a ground and corners of its own that holds `r` and is drawn over the others that do, of those at least
+/// `least` high.
+priv fn around(p: testing.Phone<Msg>, r: ui.Rect, least: f32 = 0.0) -> Ground {
+    let found = Ground { at: ui.Rect.new(0.0, 0.0, 100_000.0, 100_000.0), round: 0.0 - 1.0 }
+    for i in 0..p.w.slab.shown.style.len() {
+        let q = p.w.slab.shown.presented[i]
+        let st = p.w.slab.shown.style[i]
+        if p.w.slab.shown.alpha[i] < 0.5 || !(st.radius > 0.0) || q.h < least { continue }
+        let filled = st.bg is .Some(c) && c.a > 0.02
+        if !filled && !(st.border_w > 0.0) { continue }
+        if q.x > r.x + 0.5 || q.y > r.y + 0.5 || q.x + q.w < r.x + r.w - 0.5 || q.y + q.h < r.y + r.h - 0.5 { continue }
+        found = Ground { at: q, round: st.radius }
+    }
+    found
+}
+
+/// What shows of a control that is touched over more than it shows: the ground in the middle of it.
+priv fn face(p: testing.Phone<Msg>, words: str) -> Ground {
+    let r = p.rect(words)
+    around(p, ui.Rect.new(r.x + r.w * 0.5 - 1.0, r.y + r.h * 0.5 - 1.0, 2.0, 2.0))
+}
+
+priv fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.6 }
+
+test "corners: what is stacked on a page starts and ends on the margin lines" {
+    for wide in [402i32, 1024i32] {
+        let (p, _app) = shown(wide, false)
+        let title = p.rect("Pantry")
+        let search = around(p, p.rect("Search")).at
+        let (left, right) = (search.x, search.x + search.w)
+        let new = around(p, p.rect("New")).at
+        let old = around(p, p.rect("Old")).at
+        let track = around(p, p.rect("Day"), 46.0).at
+        assert p.check(near(title.x, left), "$wide: the title at ${title.x}, the field at $left")
+        assert p.check(near(face(p, "Filter 0").at.x, left), "$wide: the chips at ${face(p, "Filter 0").at.x}, the field at $left")
+        for at in [new, old, track] { assert p.check(near(at.x, left) && near(at.x + at.w, right), "$wide: ${at.x} to ${at.x + at.w}, the field $left to $right") }
+        let add = face(p, "Add").at
+        assert p.check(near(add.x + add.w, right), "$wide: the header's key ends at ${add.x + add.w}, the field at $right")
+        if wide < 600 {
+            let bar = around(p, p.rect("Today")).at
+            assert p.check(near(bar.x, left) && near(bar.x + bar.w, right), "$wide: the tab bar ${bar.x} to ${bar.x + bar.w}")
+        }
+    }
+}
+
+test "corners: a row of chips under a field stands as far from it as a card does from the next" {
+    let (p, _app) = shown(402, false)
+    let search = around(p, p.rect("Search")).at
+    let chip = face(p, "Filter 1").at
+    let new = around(p, p.rect("New")).at
+    let old = around(p, p.rect("Old")).at
+    let gap = vein.Theme {}.space.item
+    let under_field = chip.y - (search.y + search.h)
+    assert p.check(near(under_field, gap), "$under_field under the field, $gap between parts")
+    assert p.check(near(old.y - (new.y + new.h), gap), "${old.y - (new.y + new.h)} between the cards")
+    let track = around(p, p.rect("Day"), 46.0).at
+    assert p.check(near(track.y - (old.y + old.h), gap), "${track.y - (old.y + old.h)} over the picker")
+}
+
+test "corners: a chip is touched a finger high though its row is only as high as it is" {
+    let (p, app) = shown(402, false)
+    let chip = face(p, "Filter 1").at
+    p.tap_at(mut app, chip.x + chip.w * 0.5, chip.y - 4.0)
+    p.settle(mut app)
+    assert p.check(app.chip == 1, "chosen ${app.chip} after a tap over the second")
+    let third = face(p, "Filter 2").at
+    p.tap_at(mut app, third.x + third.w * 0.5, third.y + third.h + 4.0)
+    p.settle(mut app)
+    assert p.check(app.chip == 2, "chosen ${app.chip} after a tap under the third")
+    let kind = face(p, "Kind 1").at
+    p.tap_at(mut app, kind.x + kind.w * 0.5, kind.y - 4.0)
+    p.settle(mut app)
+    assert p.check(app.chip == 11, "chosen ${app.chip} after a tap over a chip in a card")
+}
+
+test "corners: nothing cuts a chip's ring or its lip in a card, though its row is only as high as it is" {
+    let (p, _app) = shown(402, false)
+    let chip = face(p, "Kind 1").at
+    let cuts: u64 = 0
+    for i in 0..p.w.slab.shown.style.len() {
+        let r = p.w.slab.shown.presented[i]
+        // What cuts the row: it holds the chip, and is no higher than a finger and a little.
+        if !p.w.slab.shown.style[i].clip_children || r.h > 60.0 || r.y > chip.y + 1.0 || r.y + r.h < chip.y + chip.h - 1.0 { continue }
+        cuts += 1
+        assert p.check(r.y <= chip.y - 4.0 && r.y + r.h >= chip.y + chip.h + 4.0, "cut from ${r.y} to ${r.y + r.h}, the chip ${chip.y} to ${chip.y + chip.h}")
+    }
+    assert p.check(cuts == 1, "$cuts boxes cut the row")
+}
+
+test "corners: one rank has one radius, and what is set into another is rounded by that less the room between them" {
+    let shape = vein.Theme {}.shape
+    let (p, _app) = shown(402, false)
+    for (what, at) in [("the search field", around(p, p.rect("Search"))), ("a chip", face(p, "Filter 1")), ("a field in a card", around(p, p.rect("Name"))), ("the picker", around(p, p.rect("Day"), 46.0))] {
+        assert p.check(near(at.round, shape.control), "$what is rounded ${at.round}")
+    }
+    for name in ["New", "Old"] { assert p.check(near(around(p, p.rect(name)).round, shape.card), "a card is rounded ${around(p, p.rect(name)).round}") }
+    let (track, thumb) = (around(p, p.rect("Day"), 46.0), face(p, "Week"))
+    let room = thumb.at.y - track.at.y
+    assert p.check(near(thumb.round, track.round - room), "the picker's plate is rounded ${thumb.round}, $room inside ${track.round}")
+    let bar = around(p, p.rect("Today"))
+    assert p.check(near(bar.round, shape.bar), "the tab bar is rounded ${bar.round}")
+    // A key of a header is one of a bar's, four points in.
+    assert p.check(near(face(p, "Add").round, shape.bar - 4.0), "the header's key is rounded ${face(p, "Add").round}")
+}
+
+test "corners: a sheet's Done is rounded as the key beside it is" {
+    let (p, _app) = shown(402, true)
+    let (back, done) = (face(p, "Back"), face(p, "Done"))
+    assert p.check(near(back.round, done.round), "Back ${back.round}, Done ${done.round}")
+}
