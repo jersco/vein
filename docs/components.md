@@ -2012,7 +2012,8 @@ In a test, `p.act(mut app, "A photo", "Like")` does what a screen reader does th
 
 A mouse or a pen over a box, and the keys while it has the keyboard, are read the same way, with no message of your
 app's: `v.hover()` returns where the pointer is (a finger never hovers), `v.take_keys()` makes the box a stop of the Tab
-key and returns Left, Right, Home, End and Escape, and `v.has_keys()` says whether it has the keyboard. `v.hover` takes
+key and returns Left, Right, Home, End and Escape, and `v.has_keys()` says whether it has the keyboard. Inside what
+`zoom_by_fingers` zooms, a pointer at rest is told again when that has moved under it. `v.hover` takes
 `View.follow` slides or `v.quiet_within` where `draw` should not run at every move. `pkg/ui/ext/hover.blood` has the rest.
 
 Two fingers pinch and turn with `pan(.Pinch)`. `scale` is how many times as far apart they are as when it began, `turn`
@@ -2112,6 +2113,9 @@ let camera = v.zoom_by_fingers(3.0, false, 0.4, wide, high)
 let answer = v.door("world", ui.Box.fill(), ui.Door { draws: [move draw], camera: .Some(camera), wide, high, taps: true })
 if answer.tap is .Some(tap) { v.answer(.Tapped(tap.x, tap.y)) }
 ```
+
+`tap.mods` are the keys held, as in any tap. For a mouse that moves the ground from its edges, as in a strategy game,
+see [behaviour.md](behaviour.md#with-a-mouse-keys-or-a-screen-reader).
 
 The camera's `at` opens it on a point of the world, and `bounds: .Diamond` keeps the middle of the screen on a
 diamond of land. A `tilt` of so many degrees sees the world as ground from above and to one side, which two fingers

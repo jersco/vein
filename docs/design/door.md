@@ -49,7 +49,8 @@ let _ = v.door("colours", ui.Box.fill(), ui.Door { draws: [move draw], moving: 3
   them, so a `draw` that changes nothing in them costs their names.
 - `ui.Kept.asset("hull.vertices")` is a file of the app's `assets/` folder in the same places: see below.
 - `ui.Door` is the draws and how the box behaves: a `camera` (`View.zoom_by_fingers`) with the size of its world, how
-  many frames a second it is `moving`, whether `draw` is to `follow` what is in view, whether it `taps`.
+  many frames a second it is `moving`, whether `draw` is to `follow` what is in view, whether it `taps`. A tap comes
+  with `mods`, the keys held.
 - `View.door(key, box, door)` answers what is in view (with `follow`; of ground that is turned, the box round all that
   shows, and `turn`) and the point of the world that was tapped.
 

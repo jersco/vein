@@ -375,6 +375,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     NSMutableDictionary<NSNumber *, NSNumber *> *_grew; // and as it is now, where that differs
     uint32_t _fresh;           // a slot with a frame that is not on screen yet
     NSTimer *_due;             // wakes the screen's refreshes for the app's next timer
+    BOOL _behind;              // another app is in front: `ui.ios.EV_TRAITS`
 #if TARGET_OS_MACCATALYST
     BOOL _waited;              // the first picture has waited for what the window's buttons cover
     id _modifiers;             // AppKit's word of the modifiers, until the view goes
@@ -438,6 +439,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     watchSaved();
     // Before `suspend:`, which stops events: keys that come up while another app is in front are never said.
     [nc addObserver:self selector:@selector(letKeysGo:) name:@"BloodLeft" object:nil];
+    [nc addObserver:self selector:@selector(keysBack:) name:@"BloodBack" object:nil];
 #if TARGET_OS_MACCATALYST
     [mac_workspace() addObserver:self forKeyPath:@"voiceOverEnabled" options:0 context:NULL];
     [self hearModifiers];
@@ -730,7 +732,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     BOOL voiceOver = UIAccessibilityIsVoiceOverRunning();
 #endif
     uint32_t reader = voiceOver || UIAccessibilityIsSwitchControlRunning() ? 32 : 0;
-    [self send:Traits mods:(uint32_t)dark | (uint32_t)keyboard << 1 | (uint32_t)UIAccessibilityIsReduceMotionEnabled() << 3 | mouse | reader | more | left << 8 | right << 16
+    [self send:Traits mods:(uint32_t)dark | (uint32_t)keyboard << 1 | (uint32_t)UIAccessibilityIsReduceMotionEnabled() << 3 | mouse | reader | (uint32_t)_behind << 7 | more | left << 8 | right << 16
              a:(int32_t)lrint(scale * 1000) b:(int32_t)(bottom << 16 | top) text:nil];
 }
 

@@ -1,6 +1,7 @@
 /// Keys that move and turn tilted ground for as long as they are held, as a game's do: `View.zoom_by_fingers` with a
 /// `tilt`. W, A, S and D and the arrows move it, Q and E (or Shift with an arrow) turn it, and Shift with a letter goes
-/// faster. It picks up speed and runs out, frame by frame, without `draw`.
+/// faster. It picks up speed and runs out, frame by frame, without `draw`. A mouse that rests at an edge of the box does
+/// the same, where that is asked for (`MouseHand.edges`).
 ///
 /// The letters are places on the keyboard, so a French one drives with Z, Q, S and D: beside what a letter key typed, a
 /// host says in `b` of `EV_KEY` and `EV_KEY_UP` which letter a US keyboard has where that key is, 0 where it cannot tell.
@@ -27,11 +28,21 @@ priv const RUNS_OUT: f32 = 0.10
 /// A key counts as down at least this long, so that one tapped between two refreshes, as a tool or a test sends it,
 /// still moves a step.
 priv const TAP_NS: u64 = 100000000u64
+/// How close to an edge a mouse moves it, and the seconds it rests there first: crossing the edge does nothing.
+priv const BRINK: f32 = 12.0
+priv const RESTS: f32 = 0.09
 
 /// The keys that are down, those of them that have come up and wait for `until`, how fast they have it going (points of
 /// the screen and degrees a second), as of `t_ns`; and the place of the key that was said last.
 @derive(Copy)
-struct Drive { keys: u32 = 0u32, up: u32 = 0u32, until: u64 = 0u64, fast: bool = false, vx: f32 = 0.0, vy: f32 = 0.0, spin: f32 = 0.0, t_ns: u64 = 0u64, place: i32 = 0 }
+struct Drive { keys: u32 = 0u32, up: u32 = 0u32, until: u64 = 0u64, fast: bool = false, vx: f32 = 0.0, vy: f32 = 0.0, spin: f32 = 0.0, t_ns: u64 = 0u64, place: i32 = 0
+    /// Since when a mouse is at an edge, or 0.
+    edge_ns: u64 = 0u64 }
+
+/// What is kept about zoomed ground from one event to the next: what drives it, how it lay under the pointer at the last
+/// refresh (`hover.blood`), and whether another window is in front.
+@derive(Copy)
+struct Ground { drive: ui.Drive = ui.Drive {}, tracked: Option<ui.Tracked> = .None, behind: bool = false }
 
 /// `key` by where it is, when it is a letter and the host said its place.
 priv fn placed(key: ui.KeyIn, place: i32) -> ui.KeyIn {
@@ -52,11 +63,11 @@ priv fn driven_by(key: ui.KeyIn, shift: bool) -> u32 {
 
 /// `key` went down over ground that turns. False when it drives nothing.
 fn Scene.drives<Msg>(mut w: ui.Scene<Msg>, of: ui.Zoomed, key: ui.KeyIn, shift: bool) -> bool {
-    let bit = driven_by(placed(key, w.drive.place), shift)
+    let bit = driven_by(placed(key, w.ground.drive.place), shift)
     if bit == 0u32 || (bit >= ROUND && !of.turns) { return false }
     // Up and Down move the keyboard through a box with `View.arrow_keys`.
     if (key is .Up || key is .Down) && !ui.arrow_group(w, w.eph.focus).is_none() { return false }
-    let d = w.drive
+    let d = w.ground.drive
     // What glides on from a finger or a wheel gives way to the keys.
     if d.t_ns == 0u64 {
         let z = w.zooming(of)
@@ -68,7 +79,7 @@ fn Scene.drives<Msg>(mut w: ui.Scene<Msg>, of: ui.Zoomed, key: ui.KeyIn, shift: 
     d.up = d.up & ~bit
     d.until = w.now_ns + TAP_NS
     d.fast = shift && key is .Char { ch: _ }
-    w.drive = d
+    w.ground.drive = d
     w.zoom_moved()
     true
 }
@@ -76,26 +87,67 @@ fn Scene.drives<Msg>(mut w: ui.Scene<Msg>, of: ui.Zoomed, key: ui.KeyIn, shift: 
 /// A key came up, or the keyboard went elsewhere.
 fn Scene.drive_key<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) {
     let place = if ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_KEY_UP { ev.b } else { 0 }
-    w.drive.place = place
-    if w.drive.keys == 0u32 { return }
-    if ev.kind == ui.engine.EV_BLUR { w.drive.keys = 0u32 }
+    w.ground.drive.place = place
+    if w.ground.drive.keys == 0u32 { return }
+    if ev.kind == ui.engine.EV_BLUR { w.ground.drive.keys = 0u32 }
     if ev.kind == ui.engine.EV_MODS {
         let m = ui.engine.mac_mods(ev.mods)
-        w.drive.fast = m.shift
+        w.ground.drive.fast = m.shift
         // A Mac does not say that a key comes up while Command is down.
-        if m.cmd || m.ctrl || m.opt { w.drive.keys = 0u32 }
+        if m.cmd || m.ctrl || m.opt { w.ground.drive.keys = 0u32 }
     }
     if ev.kind == ui.engine.EV_KEY_UP {
-        if ev.a == 0 { w.drive.keys = 0u32; return }
+        if ev.a == 0 { w.ground.drive.keys = 0u32; return }
         let key = placed(ui.engine.mac_key(ev.a), place)
         // With Shift or without it when it went down, an arrow is up now.
-        w.drive.up = w.drive.up | driven_by(key, false) | driven_by(key, true)
+        w.ground.drive.up = w.ground.drive.up | driven_by(key, false) | driven_by(key, true)
     }
 }
 
 /// 1 while the key of `one` is down, -1 while that of `other` is, 0 with both or neither.
 priv fn Drive.way(d: ui.Drive, one: u32, other: u32) -> f32 {
     (if (d.keys & one) != 0u32 { 1.0f32 } else { 0.0f32 }) - (if (d.keys & other) != 0u32 { 1.0f32 } else { 0.0f32 })
+}
+
+/// Which way a mouse at `x`, `y` moves what is in `r`: 1 at its left and its top, -1 at its right and its foot.
+priv fn edge_way(r: ui.Rect, x: f32, y: f32) -> (f32, f32) {
+    if x < r.x || y < r.y || x > r.x + r.w || y > r.y + r.h { return (0.0, 0.0) }
+    let ax: f32 = if x < r.x + BRINK { 1.0 } else if x > r.x + r.w - BRINK { -1.0 } else { 0.0 }
+    let ay: f32 = if y < r.y + BRINK { 1.0 } else if y > r.y + r.h - BRINK { -1.0 } else { 0.0 }
+    (ax, ay)
+}
+
+/// Which way the mouse moves what node `i` shows: where it is at an edge of that, hovering or dragging something, in a
+/// window that is in front, with nothing lying over the ground there. A finger never does: it drags no edge along, and
+/// lifting it sends the pointer away (`touch.leave`). No mouse does while it reaches for a button.
+priv fn Scene.edged<Msg>(w: ui.Scene<Msg>, of: ui.Zoomed, i: u64) -> (f32, f32) {
+    let none: (f32, f32) = (0.0, 0.0)
+    if !of.mouse.edges || !(of.lean > 0.0) || w.ground.behind { return none }
+    let at = none
+    if w.pan is .Some(now) {
+        at = (now.last.x, now.last.y)
+    } else {
+        if !(w.eph.pointer is .Hovers) { return none }
+        at = (w.eph.pointer_x, w.eph.pointer_y)
+        if w.control_in(i, at.0, at.1) { return none }
+    }
+    if w.covered(i, at.0, at.1) { return none }
+    edge_way(w.slab.shown.presented[i], at.0, at.1)
+}
+
+/// The mouse has moved: at an edge it begins to drive.
+fn Scene.at_edge<Msg>(mut w: ui.Scene<Msg>) {
+    if w.ground.drive.t_ns != 0u64 || !w.pan_drives() { return }
+    let .Some((of, i)) = w.driven() else { return }
+    if w.edged(of, i) == (0.0f32, 0.0f32) { return }
+    w.ground.drive.t_ns = w.now_ns
+    w.zoom_moved()
+}
+
+/// Whether what pans now leaves the ground to the keys and the edges: a mouse that drags something over it does.
+fn Scene.pan_drives<Msg>(w: ui.Scene<Msg>) -> bool {
+    let .Some(now) = w.pan else { return true }
+    w.by_mouse() && now.zoom is .None && now.framing is .None
 }
 
 /// `x` on its way to `to`, `dt` seconds later.
@@ -106,15 +158,23 @@ priv fn nearing(x: f32, to: f32, dt: f32) -> f32 {
 
 /// A refresh: what the keys drive goes on.
 fn drive_tick<Msg>(mut w: ui.Scene<Msg>, t_ns: u64) {
-    let d = w.drive
+    let d = w.ground.drive
     if d.t_ns == 0u64 { return }
-    let .Some((of, i)) = w.driven() else { w.drive = ui.Drive {}; return }
+    let .Some((of, i)) = w.driven() else { w.ground.drive = ui.Drive {}; return }
     // Fingers that have it come first.
-    if w.pan is .Some(_) || !(of.lean > 0.0) { w.drive = ui.Drive {}; return }
+    if !w.pan_drives() || !(of.lean > 0.0) { w.ground.drive = ui.Drive {}; return }
     let dt = std.num.min<f32>(t_ns.saturating_sub(d.t_ns).to_f32() / 1.0e9, 0.05)
     d.t_ns = t_ns
     let (ax, ay) = (d.way(LEFT, RIGHT), d.way(UP, DOWN))
     let rect = w.slab.shown.presented[i]
+    let (ex, ey) = w.edged(of, i)
+    let edged = ex != 0.0 || ey != 0.0
+    if !edged { d.edge_ns = 0u64 }
+    else if d.edge_ns == 0u64 { d.edge_ns = t_ns }
+    else if t_ns.saturating_sub(d.edge_ns).to_f32() / 1.0e9 >= RESTS {
+        if ax == 0.0 { ax = ex }
+        if ay == 0.0 { ay = ey }
+    }
     let pace = std.num.clamp<f32>(std.num.max<f32>(rect.w, rect.h) * PACE, SLOW, QUICK) * (if d.fast { HURRY } else { 1.0 }) * (if ax != 0.0 && ay != 0.0 { 0.7071 } else { 1.0 })
     let round = d.way(ROUND, BACK_ROUND) * TURN
     if w.calm() { d.vx = ax * pace; d.vy = ay * pace; d.spin = round }
@@ -125,7 +185,7 @@ fn drive_tick<Msg>(mut w: ui.Scene<Msg>, t_ns: u64) {
     }
     // After this refresh had them, so that a tap is never lost.
     if t_ns >= d.until { d.keys = d.keys & ~d.up; d.up = 0u32 }
-    if d.keys == 0u32 && std.f32.abs(d.vx) + std.f32.abs(d.vy) < 4.0 && std.f32.abs(d.spin) < 0.5 { w.drive = ui.Drive {}; w.zoom_moved(); return }
+    if d.keys == 0u32 && !edged && std.f32.abs(d.vx) + std.f32.abs(d.vy) < 4.0 && std.f32.abs(d.spin) < 0.5 { w.ground.drive = ui.Drive {}; w.zoom_moved(); return }
     let z = w.zooming(of)
     let to = ui.Zooming { scale: w.slide_going(of.scale) ?? z.scale, x: w.slide_going(of.x) ?? z.x, y: w.slide_going(of.y) ?? z.y, ..z }
     let (dx, dy) = of.back(d.vx * dt, d.vy * dt, z.turn)
@@ -134,7 +194,7 @@ fn drive_tick<Msg>(mut w: ui.Scene<Msg>, t_ns: u64) {
     w.shift_slide(of.x, hx - to.x)
     w.shift_slide(of.y, hy - to.y)
     if d.spin != 0.0 { w.put_slide(of.turn, z.turn + d.spin * dt) }
-    w.drive = d
+    w.ground.drive = d
     w.zoom_moved()
 }
 

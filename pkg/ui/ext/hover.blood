@@ -43,6 +43,9 @@ fn View.probe_reply<Msg>(v: ui.View<Msg>) -> u8 {
 /// `draw` runs at each move, unless the component says `View.quiet_within` about where the event's `x` and `y` are:
 /// then not until the pointer passes out of it. `moves_x` and `moves_y` are held at `x` and `y` with no draw at all,
 /// for `View.follow` to show.
+///
+/// Inside what `View.zoom_by_fingers` zooms, a pointer at rest is told again, at the same place, when that has moved
+/// under it, by a wheel, a key or a glide: what a component keeps under the pointer stays there.
 pub fn View.hover<Msg>(mut v: ui.View<Msg>, moves_x: Option<ui.Slide> = .None, moves_y: Option<ui.Slide> = .None) -> Option<ui.HoverEvent> {
     if v.open.len() == 0 { return .None }
     hold_memo(mut v)
@@ -137,7 +140,7 @@ pub fn Scene.look_focus<Msg>(mut w: ui.Scene<Msg>) -> bool {
 
 /// The pointer is at `x`, `y` with a mouse or a pen: the box it is over hears, and the box it left.
 pub fn hover_move<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, x: f32, y: f32) {
-    if w.eph.pointer is .Hovers { w.eph.pointer_x = x; w.eph.pointer_y = y }
+    if w.eph.pointer is .Hovers { w.eph.pointer_x = x; w.eph.pointer_y = y; w.at_edge() }
     let now: Option<ui.PanAt> = if w.eph.pointer is .Hovers { hover_target(w, x, y) } else { .None }
     let id = if now is .Some(p) { p.id } else { ui.Id.none() }
     let was = w.eph.over
@@ -219,11 +222,52 @@ pub fn Scene.look_hover<Msg>(w: ui.Scene<Msg>) -> bool {
     !(hover_target(w, w.eph.pointer_x, w.eph.pointer_y) is .Some(p) && p.id == id)
 }
 
-/// Sends that box its `.End`. What has merely come under a resting mouse is told nothing until the mouse moves.
+/// Tells a resting pointer's box when zoomed ground has moved under it (`track_tick`), and sends the box it has left
+/// its `.End`. What else comes under a resting mouse is told nothing until the mouse moves.
 pub fn hover_tick<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A) {
+    track_tick(mut w, mut app)
     if !w.look_hover() { return }
     let was = w.eph.over
     w.eph.over = ui.Id.none()
     w.eph.over_quiet = .None
     if listener(w, was) is .Some(p) { send_hover(mut w, mut app, was, hover_at(w, p, ui.HoverKind.End, w.eph.pointer_x, w.eph.pointer_y)) }
+}
+
+/// How what is zoomed lay under the pointer at the last refresh.
+@derive(Copy, Eq)
+pub struct Tracked { pub of: ui.Id, pub scale: f32, pub x: f32, pub y: f32, pub turn: f32 }
+
+/// A refresh: where the ground under a pointer or a finger has moved since the last one, the hover or the pan that
+/// listens on that ground hears where it is once more. Ground at rest, and a listener elsewhere, hear nothing.
+priv fn track_tick<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A) {
+    let was = w.ground.tracked
+    w.ground.tracked = .None
+    let at: (f32, f32) = (w.eph.pointer_x, w.eph.pointer_y)
+    if w.pan is .Some(now) { at = (now.last.x, now.last.y) }
+    else if !(w.eph.pointer is .Hovers) { return }
+    let (x, y) = at
+    let n = w.slab.v.pans.len()
+    for k in 0..n {
+        let p = w.slab.v.pans[n - 1 - k]
+        let .Some(of) = p.zoom else { continue }
+        let i = p.node.to_u64()
+        if !w.slab.shown.holds(i, x, y) { continue }
+        let z = w.zooming(of)
+        let lies = ui.Tracked { of: of.scale, scale: z.scale, x: z.x, y: z.y, turn: z.turn }
+        w.ground.tracked = .Some(lies)
+        if !(was is .Some(t) && t.of == lies.of && t != lies) { return }
+        let end = w.slab.v.decl.end[i].to_u64()
+        if w.pan is .Some(now) {
+            // Not what moves the ground, nor what holds a place of its own.
+            if now.zoom is .Some(_) || now.framing is .Some(_) || now.bind is .Some(_) || now.carries || now.scroll != 0u64 { return }
+            for q in w.slab.v.pans {
+                if q.id == now.id && q.hears is .Finger && q.node.to_u64() >= i && q.node.to_u64() < end { ui.pan_again(mut w, mut app, now); return }
+            }
+        } else if hover_target(w, x, y) is .Some(q) && q.node.to_u64() >= i && q.node.to_u64() < end {
+            // What it called quiet was of the ground as it lay.
+            w.eph.over_quiet = .None
+            hover_move(mut w, mut app, x, y)
+        }
+        return
+    }
 }

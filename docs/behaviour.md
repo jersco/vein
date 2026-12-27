@@ -627,6 +627,14 @@ you to add:
   frame drawn over it with `v.pan(.Frame)` takes the mouse's plain drag, and one with Command too, with its `mods`, as
   for adding to a selection. Where moving comes first, as on a map, say `v.pan(.ShiftFrame)`: a plain drag and one with
   Command move it, and Shift draws the frame.
+- With `ui.MouseHand { edges: true }`, the last thing `v.zoom_by_fingers` takes, a mouse within 12 points of an edge of
+  tilted ground moves it that way, hovering there or dragging something on it, as in a strategy game. It is the edge of
+  the zoomed box, not of the window, so that a map beside a panel moves at its own edge. It waits a moment first, so
+  that crossing the edge does nothing, and picks up speed and runs out as with the keys (at once where motion is
+  reduced). It is quiet outside the window and behind another one, over a button, under anything that lies over the
+  ground, while somebody types, and for a finger.
+- A pointer at rest is told again when the ground moves under it, by a wheel, a key, an edge or a glide: `v.hover()`
+  and `v.pan` inside what is zoomed hear the same place anew, so a tile lit under the pointer stays the one under it.
 - Two fingers on a trackpad move it, and it glides on as the system says. A pinch zooms it, and so does Ctrl or Command
   with the wheel or with the two fingers, on the web, iPad, Mac and Android alike. That wheel is a pinch for anything
   that is pinched, `v.pan(.Pinch)` too.

@@ -236,7 +236,8 @@ export class BloodView {
         on(page, 'dragleave', (e) => { if (!e.relatedTarget || !(this.whole || this.box.contains(e.relatedTarget))) this.send(Carry, CarryAway, 0, 0) })
         on(page, 'drop', (e) => this.dropped(e))
         // Another window has the keyboard now, and will hear the keys come up instead.
-        on(window, 'blur', () => { this.send(Mods, 0, 0, 0); this.send(KeyUp, 0, 0, 0) })
+        on(window, 'blur', () => { this.send(Mods, 0, 0, 0); this.send(KeyUp, 0, 0, 0); this.behind = true; this.sendTraits(0) })
+        on(window, 'focus', () => { this.behind = false; this.sendTraits(0) })
         on(document, 'selectionchange', () => { if (document.activeElement === this.input) this.selected() })
         new ResizeObserver(() => this.measure()).observe(this.box)
         on(window.visualViewport ?? window, 'resize', () => this.measure())
@@ -332,7 +333,7 @@ export class BloodView {
         this.tellFamilies()
         this.tellLocale()
         const bottom = this.covered ? 0 : px(pad.paddingBottom) & 0x7FFF
-        this.send(Traits, dark | (this.covered > 0) << 1 | matchMedia('(prefers-reduced-motion: reduce)').matches << 3 | matchMedia('(pointer: fine)').matches << 4 | more | (px(pad.paddingLeft) & 0xFF) << 8 | (px(pad.paddingRight) & 0xFF) << 16, Math.round(text * 1000), bottom << 16 | px(pad.paddingTop) & 0xFFFF)
+        this.send(Traits, dark | (this.covered > 0) << 1 | matchMedia('(prefers-reduced-motion: reduce)').matches << 3 | matchMedia('(pointer: fine)').matches << 4 | this.behind << 7 | more | (px(pad.paddingLeft) & 0xFF) << 8 | (px(pad.paddingRight) & 0xFF) << 16, Math.round(text * 1000), bottom << 16 | px(pad.paddingTop) & 0xFFFF)
     }
 
     /** Which font family of app.json has which number, so that `vein.family("Name")` finds its faces. */

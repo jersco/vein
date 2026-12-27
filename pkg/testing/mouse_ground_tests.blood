@@ -1,0 +1,233 @@
+/// A mouse over tilted ground: its edges (`MouseHand.edges`), what hears again when the ground moves under it, and the
+/// keys a door's tap says.
+namespace testing.mouse_ground_tests
+
+pub enum Msg { Hovered, Panned, Pressed, Tapped(bool) }
+
+/// Ground of 1200 by 1200 in a box of 300, with a place named "Mid" in its middle and a button over the foot of it.
+pub struct App {
+    system: vein.System = vein.System {}
+    edges: bool = true
+    /// Something on the ground listens for a hover and a drag.
+    listens: bool = false
+    doored: bool = false
+    hovers: u64 = 0
+    pans: u64 = 0
+    shift: bool = false
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            v.stack("screen", ui.Box { w: .Fixed(300.0), h: .Fixed(300.0) }) { mut v =>
+                v.stack("map", ui.Box.fill()) { mut v =>
+                    let camera = v.zoom_by_fingers(4.0, true, 1.0, 1200.0, 1200.0, .None, .Box, false, .Some(60.0), ui.MouseHand { edges: s.edges })
+                    if s.doored {
+                        let said = v.door("world", ui.Box.fill(), ui.Door { draws: [], camera: .Some(camera), wide: 1200.0, high: 1200.0, taps: true })
+                        if said.tap is .Some(t) { v.answer(.Tapped(t.mods.shift)) }
+                    }
+                    if s.listens {
+                        v.col("under", ui.Box.fill()) { mut v =>
+                            if v.hover() is .Some(e) && !(e.kind is .End) { v.answer(.Hovered) }
+                            if v.pan(.Any) is .Some(_) { v.answer(.Panned) }
+                        }
+                    }
+                    v.stack("pins", ui.Box.fill()) { mut v =>
+                        // A button that lies on the ground at its left edge.
+                        v.col("near", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
+                            v.pin(camera, 460.0, 660.0, 0.0)
+                            v.button_box("n", "Near", .Fixed(20.0), .Fixed(20.0), ui.StyleId.none(), .Pressed)
+                        }
+                        v.col("mid", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
+                            v.pin(camera, 600.0, 600.0, 0.0)
+                            v.button_box("b", "Mid", .Fixed(20.0), .Fixed(20.0), ui.StyleId.none(), .Pressed)
+                        }
+                    }
+                }
+                v.col("bar", ui.Box { w: .Fixed(100.0), h: .Fixed(40.0) }) { mut v =>
+                    v.place(100.0, 260.0)
+                    v.button_box("build", "Build", .Fixed(100.0), .Fixed(40.0), ui.StyleId.none(), .Pressed)
+                }
+            }
+        }
+    }
+
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Hovered => s.hovers += 1u64
+            .Panned => s.pans += 1u64
+            .Pressed => ()
+            .Tapped(shift) => s.shift = shift
+        }
+    }
+}
+
+priv fn middle(p: testing.Phone<Msg>) -> (f32, f32) {
+    let r = p.rect("Mid")
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+/// A phone that moves as a real one does.
+priv fn opened(mut app: App) -> testing.Phone<Msg> {
+    let p = testing.phone<Msg>()
+    p.animations()
+    p.show(mut app)
+    p.rest(mut app, 0.3)
+    p
+}
+
+/// Whether the ground stands where it is for half a second.
+priv fn rests(mut p: testing.Phone<Msg>, mut app: App) -> bool {
+    let was = middle(p)
+    p.rest(mut app, 0.5)
+    let now = middle(p)
+    std.f32.abs(now.0 - was.0) < 0.5 && std.f32.abs(now.1 - was.1) < 0.5
+}
+
+test "a mouse at an edge of the box moves the ground after a moment, and stops away from it" {
+    let app = App {}
+    let p = opened(mut app)
+    let was = middle(p)
+    p.hover(mut app, 4.0, 150.0)
+    p.rest(mut app, 0.05)
+    assert p.check(std.f32.abs(middle(p).0 - was.0) < 0.5, "at once: ${middle(p).0 - was.0}")
+    p.rest(mut app, 0.2)
+    assert p.check(middle(p).0 - was.0 > 30.0, "resting there: ${middle(p).0 - was.0}")
+    p.hover(mut app, 150.0, 150.0)
+    p.rest(mut app, 0.6)
+    assert rests(mut p, mut app)
+    // Not asked for, an edge is like anywhere else.
+    let other = App { edges: false }
+    let q = opened(mut other)
+    let at = middle(q)
+    q.hover(mut other, 4.0, 150.0)
+    q.rest(mut other, 0.5)
+    assert q.check(std.f32.abs(middle(q).0 - at.0) < 0.5, "not asked: ${middle(q).0 - at.0}")
+}
+
+test "a mouse that leaves the window moves nothing more, nor one in a window behind another" {
+    for behind in [false, true] {
+        let app = App {}
+        let p = opened(mut app)
+        p.hover(mut app, 4.0, 150.0)
+        p.rest(mut app, 0.2)
+        // 128 is another window in front, as a host says it.
+        if behind { p.send(mut app, ui.ios.EV_TRAITS, 128u32, 1000, 0) } else { p.hover(mut app, -1.0, -1.0) }
+        p.rest(mut app, 0.6)
+        assert p.check(rests(mut p, mut app), "it went on, behind $behind")
+        if behind {
+            p.hover(mut app, 4.0, 150.0)
+            assert p.check(rests(mut p, mut app), "it started behind another window")
+        }
+    }
+}
+
+test "an edge under a button moves nothing, and neither does a finger, or a mouse it left behind" {
+    let app = App {}
+    let p = opened(mut app)
+    p.hover(mut app, 150.0, 296.0)
+    assert p.check(rests(mut p, mut app), "under the button")
+    // On the ground too, a button is reached for.
+    assert p.rect("Near").x < 8.0
+    p.hover(mut app, 4.0, p.rect("Near").y + 10.0)
+    assert p.check(rests(mut p, mut app), "over a button on the ground")
+    // A finger that drags the ground to the edge and holds there drags, and no more.
+    p.finger_down(mut app, 150.0, 150.0)
+    p.move_to(mut app, 4.0, 150.0)
+    assert p.check(rests(mut p, mut app), "a finger at the edge")
+    p.lift(mut app)
+    // A mouse rests in the middle and a finger taps at the edge: the hover it left behind is there now.
+    p.hover(mut app, 150.0, 150.0)
+    p.tap_at(mut app, 4.0, 60.0)
+    p.rest(mut app, 0.6)
+    assert p.check(rests(mut p, mut app), "after a finger's tap")
+    // The mouse is heard again as soon as it moves, with no click first.
+    let was = middle(p)
+    p.hover(mut app, 4.0, 60.0)
+    p.rest(mut app, 0.6)
+    assert p.check(middle(p).0 - was.0 > 20.0, "the mouse after a finger: ${middle(p).0 - was.0}")
+}
+
+test "where motion is reduced an edge moves and stops at once" {
+    let app = App {}
+    let p = testing.phone<Msg>()
+    p.animations()
+    p.less_motion()
+    p.show(mut app)
+    p.rest(mut app, 0.3)
+    p.hover(mut app, 4.0, 150.0)
+    p.rest(mut app, 0.2)
+    p.hover(mut app, 150.0, 150.0)
+    p.rest(mut app, 0.02)
+    assert rests(mut p, mut app)
+}
+
+test "a hover on the ground hears it move under a resting mouse, once, and nothing while it rests" {
+    let app = App { listens: true, edges: false }
+    let p = opened(mut app)
+    p.hover(mut app, 100.0, 200.0)
+    p.rest(mut app, 0.3)
+    assert p.check(app.hovers == 1u64, "resting from the start: ${app.hovers}")
+    p.wheel(mut app, 100.0, 200.0, -100.0, 1u64, true)
+    p.rest(mut app, 1.0)
+    let heard = app.hovers
+    assert p.check(heard > 5u64, "as the wheel zoomed: $heard")
+    p.rest(mut app, 0.5)
+    assert p.check(app.hovers == heard, "resting again: ${app.hovers}, from $heard")
+}
+
+test "a mouse's own drag on the ground hears the keys move it, and nothing while it rests" {
+    let app = App { listens: true, edges: false }
+    let p = testing.phone<Msg>()
+    p.mouse()
+    p.animations()
+    p.show(mut app)
+    p.rest(mut app, 0.3)
+    p.finger_down(mut app, 100.0, 200.0)
+    p.move_to(mut app, 130.0, 200.0)
+    p.rest(mut app, 0.3)
+    let heard = app.pans
+    p.rest(mut app, 0.5)
+    assert p.check(app.pans == heard, "the ground resting: ${app.pans}, from $heard")
+    let was = middle(p)
+    let w = match drive.key_of("w") { .Ok(k) => k.0, .Err(_) => 0 }
+    p.send(mut app, ui.engine.EV_KEY, 0u32, w, 0)
+    p.rest(mut app, 0.2)
+    p.send(mut app, ui.engine.EV_KEY_UP, 0u32, w, 0)
+    p.rest(mut app, 1.0)
+    assert p.check(middle(p).1 - was.1 > 30.0, "the keys under a drag: ${middle(p).1 - was.1}")
+    assert p.check(app.pans > heard + 5u64, "the drag heard it: ${app.pans}, from $heard")
+    let after = app.pans
+    p.rest(mut app, 0.5)
+    assert p.check(app.pans == after, "resting again: ${app.pans}, from $after")
+    p.lift(mut app)
+}
+
+test "ground that moves under a resting mouse runs no draw for an app that listens for neither" {
+    let app = App { edges: false }
+    let p = testing.phone<Msg>()
+    p.animations()
+    p.exactly()
+    p.show(mut app)
+    p.hover(mut app, 100.0, 200.0)
+    p.rest(mut app, 0.5)
+    let was = middle(p)
+    let before = p.work()
+    p.wheel(mut app, 100.0, 200.0, -100.0, 1u64, true)
+    p.rest(mut app, 1.0)
+    assert p.check(p.work().since(before).draws() == 0u64, "draws: ${p.work().since(before).draws()}")
+    assert std.f32.abs(middle(p).0 - was.0) + std.f32.abs(middle(p).1 - was.1) > 5.0
+}
+
+test "a tap on a door says the keys held with it" {
+    let app = App { doored: true, edges: false }
+    let p = testing.phone<Msg>()
+    p.mouse()
+    p.show(mut app)
+    p.holding(ui.Mods { shift: true })
+    p.tap_at(mut app, 100.0, 200.0)
+    assert app.shift
+    p.holding()
+    p.tap_at(mut app, 100.0, 200.0)
+    assert !app.shift
+}

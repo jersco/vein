@@ -5,6 +5,14 @@
     (void)notification;
     [self send:Mods mods:0 a:0 b:0 text:nil];
     [self send:KeyUp mods:0 a:0 b:0 text:nil];
+    _behind = YES;
+    [self sendTraits];
+}
+
+- (void)keysBack:(NSNotification *)notification {
+    (void)notification;
+    _behind = NO;
+    [self sendTraits];
 }
 
 // `ui.ios.IF_BOUND`: the key is the text's unless the app has it bound.

@@ -344,7 +344,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         tellLocale()
         fun points(px: Int) = (px / scale).roundToInt()
         val bottom = if (covered > 0) 0 else points(bars.bottom) and 0x7FFF
-        send(Traits, 64 or (if (dark) 1 else 0) or (if (covered > 0) 2 else 0) or (if (calm) 8 else 0) or (if (readers.isTouchExplorationEnabled) 32 else 0) or more or (points(bars.left) and 0xFF shl 8) or (points(bars.right) and 0xFF shl 16), (resources.configuration.fontScale * 1000).roundToInt(), bottom shl 16 or (points(bars.top) and 0xFFFF))
+        send(Traits, 64 or (if (behind) 128 else 0) or (if (dark) 1 else 0) or (if (covered > 0) 2 else 0) or (if (calm) 8 else 0) or (if (readers.isTouchExplorationEnabled) 32 else 0) or more or (points(bars.left) and 0xFF shl 8) or (points(bars.right) and 0xFF shl 16), (resources.configuration.fontScale * 1000).roundToInt(), bottom shl 16 or (points(bars.top) and 0xFFFF))
     }
     // How the owner writes numbers and dates: said once to each handle of Blood's, and again when it changes.
     private var said = ""
@@ -370,12 +370,14 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         saidTo = 0
         if (shown) { sendTraits(0); redraw() }
     }
+    private var behind = false
     override fun onWindowFocusChanged(has: Boolean) {
         super.onWindowFocusChanged(has)
-        if (!has) return
+        behind = !has
         // 24-hour time is set with no word to the app, which hears of it on the way back.
-        if (shown && said.isNotEmpty() && said != localeLines(context)) { saidTo = 0; sendTraits(0) }
-        native.flush()
+        if (has && said.isNotEmpty() && said != localeLines(context)) saidTo = 0
+        if (shown) sendTraits(0)
+        if (has) native.flush()
     }
 
     // MARK: Events

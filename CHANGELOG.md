@@ -25,12 +25,17 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
   Shift draws the frame. `.Frame` draws on a plain drag, as before.
 - A drag with Command (Control on others) moves what is zoomed, past what lies on it. A `.Frame` over it keeps that
   drag, with `mods.cmd`, as before.
+- **A mouse at an edge moves tilted ground**, for the app that asks: `ui.MouseHand { edges: true }`, the last thing
+  `v.zoom_by_fingers` takes. It is the edge of the zoomed box, waits a moment, and is quiet outside the window, behind
+  another one, over a button, under what covers the ground and while somebody types.
+- A pointer at rest hears `v.hover()` and `v.pan` again when the zoomed thing has moved under it.
 - A Mac's mouse zooms with its wheel in a browser, as other wheels do, and a trackpad still moves.
 - Flicked, tilted ground stops sooner, and it gives under two fingers past its edge as under one. A double tap on it
   comes closer step by step rather than all at once. What is zoomed flat, a photo, flicks and double-taps as before.
 
 ### Doors
 
+- A tap on a door says which keys were held: `ui.DoorTap.mods`.
 - `ui.Draw.blend`: with `blend: false`, a draw of a door with `depth` puts what its shader gives in place of what was
   there. For what is solid everywhere and never discards: a phone then does not paint what it hides.
 - A door with many pictures costs less script a frame: each picture's name is worked out once.
