@@ -27,6 +27,9 @@ pub enum Bounds {
 pub struct MouseHand {
     /// Resting at an edge of the box, a mouse moves tilted ground that way, as in a strategy game.
     pub edges: bool = false
+    /// The right button drags tilted ground that turns, and the middle one turns it: without this it is the other way
+    /// round.
+    pub right_drags: bool = false
 }
 
 @derive(Copy)
@@ -57,6 +60,8 @@ priv const SLOP: f32 = 10.0
 priv const CLOSER: f32 = 2.5
 /// And ground, each time.
 priv const STEPS_IN: f32 = 1.9
+/// How much of what is seen the middle may be beside tilted ground.
+priv const BESIDE: f32 = 0.35
 
 /// Lets the innermost open container be pinched up to `most` times as large, and turned if `turns`. It stays put:
 /// what is inside follows the numbers. For something larger than the container, such as the map a door draws,
@@ -66,13 +71,13 @@ priv const STEPS_IN: f32 = 1.9
 /// again; without `taps` two taps are two taps, as `View.tap` counts them.
 ///
 /// A mouse's wheel zooms it toward the pointer and two fingers on a trackpad move it; a mouse's right and middle button
-/// drag it (over tilted ground that turns, the right one turns it). It is one stop of the Tab key, and a screen reader is told it can be zoomed: the arrows move it, = and -
+/// drag it (over tilted ground that turns, one of them turns it: see `MouseHand`). It is one stop of the Tab key, and a screen reader is told it can be zoomed: the arrows move it, = and -
 /// zoom it, 0 takes it back to how it was. See docs/behaviour.md.
 ///
 /// With a `tilt` it is ground, `wide` by `high` and both needed, seen at so many degrees from straight down, as a map in
 /// three dimensions is: from 0, a flat plan, to 75. `turns` then turns it all the way round, where it stays. A door
 /// draws it (`door_on_screen` in door.wgsl) and `View.pin` holds boxes over places of it; `View.follow` cannot tilt
-/// what it moves. The middle of what is seen goes as far as the ground does. `mouse` says what a mouse does over it.
+/// what it moves. The middle of what is seen goes a little farther than the ground does. `mouse` says what a mouse does over it.
 pub fn View.zoom_by_fingers<Msg>(mut v: ui.View<Msg>, most: f32, turns: bool = false, least: f32 = 1.0, wide: f32 = 0.0, high: f32 = 0.0, at: Option<(f32, f32)> = .None, bounds: ui.Bounds = .Box, taps: bool = true, tilt: Option<f32> = .None, mouse: ui.MouseHand = ui.MouseHand {}) -> ui.Zoom {
     let lean = if tilt is .Some(degrees) && std.f32.is_finite(degrees) && wide > 0.0 && high > 0.0 {
         std.f32.cos(std.num.clamp<f32>(degrees, 0.0, 75.0) * 0.017453293)
@@ -134,14 +139,16 @@ fn reach(scale: f32, size: f32, whole: f32) -> f32 {
 
 /// The place nearest to `x`, `y` where the middle may be when it is `scale` times as large in `rect`.
 fn held(of: ui.Zoomed, scale: f32, rect: ui.Rect, x: f32, y: f32) -> (f32, f32) {
-    // Of ground that turns, the middle of what is seen stays on it, however much is seen round it.
+    // Of tilted ground, the middle of what is seen stays on it, or a third of what is seen beside it: a zoom that
+    // stopped at the ground's own edge would slide what is under the pointer along it, and not bring it back.
+    let (mx, my) = if of.lean > 0.0 { (rect.w * BESIDE, rect.h * BESIDE / of.lean) } else { (0.0f32, 0.0f32) }
     let rect = if of.lean > 0.0 { ui.Rect { w: 0.0, h: 0.0, ..rect } } else { rect }
-    let (rx, ry) = (reach(scale, rect.w, of.wide), reach(scale, rect.h, of.high))
+    let (rx, ry) = (reach(scale, rect.w, of.wide) + mx, reach(scale, rect.h, of.high) + my)
     let (bx, by) = (within(x, rx), within(y, ry))
     if of.bounds == .Box { return (bx, by) }
     // The diamond is |x| / a + |y| / b <= 1.
-    let a = scale * (if of.wide > 0.0 { of.wide } else { rect.w }) / 2.0
-    let b = scale * (if of.high > 0.0 { of.high } else { rect.h }) / 2.0
+    let a = scale * (if of.wide > 0.0 { of.wide } else { rect.w }) / 2.0 + mx
+    let b = scale * (if of.high > 0.0 { of.high } else { rect.h }) / 2.0 + my
     if !(a > 0.0 && b > 0.0) || std.f32.abs(bx) / a + std.f32.abs(by) / b <= 1.0 { return (bx, by) }
     // Straight onto the diamond's edge, and along it no further than the sides let it.
     let (px, py) = (std.f32.abs(x), std.f32.abs(y))

@@ -31,8 +31,12 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 - A drag with Command (Control on others) moves what is zoomed, past what lies on it. A `.Frame` over it keeps that
   drag, with `mods.cmd`, as before.
 - **A mouse at an edge moves tilted ground**, for the app that asks: `ui.MouseHand { edges: true }`, the last thing
-  `v.zoom_by_fingers` takes. It is the edge of the zoomed box, waits a moment, and is quiet outside the window, behind
-  another one, over a button, under what covers the ground and while somebody types.
+  `v.zoom_by_fingers` takes. From 56 points in it moves slowly, in the last 12 at full speed; over a bar or a button only
+  those 12 count. It waits a moment, and is quiet outside the window, behind another one, under a sheet and while
+  somebody types.
+- `ui.MouseHand { right_drags: true }`: over tilted ground that turns, the right button drags and the middle one turns.
+- The middle of what is seen of tilted ground may go up to a third of a view beside it, so that a zoom near an edge
+  keeps the place under the pointer.
 - A pointer at rest hears `v.hover()` and `v.pan` again when the zoomed thing has moved under it.
 - A Mac's mouse zooms with its wheel in a browser, as other wheels do, and a trackpad still moves.
 - Flicked, tilted ground stops sooner, and it gives under two fingers past its edge as under one. A double tap on it

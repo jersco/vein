@@ -622,17 +622,21 @@ you to add:
 
 - A mouse's wheel zooms it toward the pointer, a quarter larger or smaller a notch, and notches that follow each other
   add up to one movement. A Mac's mouse, whose wheel sends many small steps, zooms with them too. Its right and middle
-  button drag it. Over tilted ground that turns, the right button turns it instead.
+  button drag it. Over tilted ground that turns, the right button turns it instead; with
+  `ui.MouseHand { right_drags: true }` the middle one turns it and the right one drags.
 - Command (Control on others) and a drag moves it, past what lies on it: a pin, or what a drag of its own moves. A
   frame drawn over it with `v.pan(.Frame)` takes the mouse's plain drag, and one with Command too, with its `mods`, as
   for adding to a selection. Where moving comes first, as on a map, say `v.pan(.ShiftFrame)`: a plain drag and one with
   Command move it, and Shift draws the frame.
-- With `ui.MouseHand { edges: true }`, the last thing `v.zoom_by_fingers` takes, a mouse within 12 points of an edge of
-  tilted ground moves it that way, hovering there or dragging something on it, as in a strategy game. It is the edge of
-  the zoomed box, not of the window, so that a map beside a panel moves at its own edge. It waits a moment first, so
-  that crossing the edge does nothing, and picks up speed and runs out as with the keys (at once where motion is
-  reduced). It is quiet outside the window and behind another one, over a button, under anything that lies over the
-  ground, while somebody types, and for a finger.
+- With `ui.MouseHand { edges: true }`, the last thing `v.zoom_by_fingers` takes, a mouse near an edge of tilted ground
+  moves it that way, hovering there or dragging something on it, as in a strategy game: slowly from 56 points in, at
+  full speed in the last 12. Where something lies over the ground, a bar or a button, only those last 12 count, so that
+  reaching for it moves nothing. It is the edge of the zoomed box, not of the window, so that a map beside a panel moves
+  at its own edge. It waits a moment first, so that crossing the edge does nothing, and picks up speed and runs out as
+  with the keys (at once where motion is reduced). It is quiet outside the window and behind another one, under a sheet,
+  while somebody types, and for a finger.
+- The middle of what is seen of tilted ground goes up to a third of a view beside it, so that zooming near an edge
+  keeps the place under the pointer there.
 - A pointer at rest is told again when the ground moves under it, by a wheel, a key, an edge or a glide: `v.hover()`
   and `v.pan` inside what is zoomed hear the same place anew, so a tile lit under the pointer stays the one under it.
 - Two fingers on a trackpad move it, and it glides on as the system says. A pinch zooms it, and so does Ctrl or Command

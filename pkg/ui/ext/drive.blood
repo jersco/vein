@@ -28,8 +28,11 @@ priv const RUNS_OUT: f32 = 0.10
 /// A key counts as down at least this long, so that one tapped between two refreshes, as a tool or a test sends it,
 /// still moves a step.
 priv const TAP_NS: u64 = 100000000u64
-/// How close to an edge a mouse moves it, and the seconds it rests there first: crossing the edge does nothing.
+/// How close to an edge a mouse moves it at full speed; from how far in it does so slowly, where nothing lies over the
+/// ground; how slowly there; and the seconds it rests there first: crossing the edge does nothing.
 priv const BRINK: f32 = 12.0
+priv const BAND: f32 = 56.0
+priv const CREEP: f32 = 0.22
 priv const RESTS: f32 = 0.09
 
 /// The keys that are down, those of them that have come up and wait for `until`, how fast they have it going (points of
@@ -109,30 +112,35 @@ priv fn Drive.way(d: ui.Drive, one: u32, other: u32) -> f32 {
     (if (d.keys & one) != 0u32 { 1.0f32 } else { 0.0f32 }) - (if (d.keys & other) != 0u32 { 1.0f32 } else { 0.0f32 })
 }
 
-/// Which way a mouse at `x`, `y` moves what is in `r`: 1 at its left and its top, -1 at its right and its foot.
-priv fn edge_way(r: ui.Rect, x: f32, y: f32) -> (f32, f32) {
-    if x < r.x || y < r.y || x > r.x + r.w || y > r.y + r.h { return (0.0, 0.0) }
-    let ax: f32 = if x < r.x + BRINK { 1.0 } else if x > r.x + r.w - BRINK { -1.0 } else { 0.0 }
-    let ay: f32 = if y < r.y + BRINK { 1.0 } else if y > r.y + r.h - BRINK { -1.0 } else { 0.0 }
-    (ax, ay)
+/// How much a mouse `off` points in from an edge moves the ground, in a band `band` wide.
+priv fn pushes(off: f32, band: f32) -> f32 {
+    if off < BRINK { 1.0 } else if off >= band { 0.0 } else { CREEP + (1.0 - CREEP) * (band - off) / (band - BRINK) }
 }
 
-/// Which way the mouse moves what node `i` shows: where it is at an edge of that, hovering or dragging something, in a
-/// window that is in front, with nothing lying over the ground there. A finger never does: it drags no edge along, and
-/// lifting it sends the pointer away (`touch.leave`). No mouse does while it reaches for a button.
+/// Which way a mouse at `x`, `y` moves what is in `r`, and how much: up to 1 at its left and its top, to -1 at its right
+/// and its foot.
+priv fn edge_way(r: ui.Rect, x: f32, y: f32, band: f32) -> (f32, f32) {
+    let (left, top, right, foot) = (x - r.x, y - r.y, r.x + r.w - x, r.y + r.h - y)
+    if left < 0.0 || top < 0.0 || right < 0.0 || foot < 0.0 { return (0.0, 0.0) }
+    (pushes(left, band) - pushes(right, band), pushes(top, band) - pushes(foot, band))
+}
+
+/// Which way the mouse moves what node `i` shows: where it is near an edge of that, hovering or dragging something, in
+/// a window that is in front. Over what lies over the ground, a bar or a button, only the very edge counts, so that
+/// reaching for one moves nothing. Under a sheet nothing is driven at all (`driven`). A finger never does: it drags no
+/// edge along, and lifting it sends the pointer away (`touch.leave`).
 priv fn Scene.edged<Msg>(w: ui.Scene<Msg>, of: ui.Zoomed, i: u64) -> (f32, f32) {
     let none: (f32, f32) = (0.0, 0.0)
     if !of.mouse.edges || !(of.lean > 0.0) || w.ground.behind { return none }
     let at = none
-    if w.pan is .Some(now) {
-        at = (now.last.x, now.last.y)
-    } else {
-        if !(w.eph.pointer is .Hovers) { return none }
-        at = (w.eph.pointer_x, w.eph.pointer_y)
-        if w.control_in(i, at.0, at.1) { return none }
-    }
-    if w.covered(i, at.0, at.1) { return none }
-    edge_way(w.slab.shown.presented[i], at.0, at.1)
+    if w.pan is .Some(now) { at = (now.last.x, now.last.y) }
+    else if w.eph.pointer is .Hovers { at = (w.eph.pointer_x, w.eph.pointer_y) }
+    else { return none }
+    let r = w.slab.shown.presented[i]
+    let way = edge_way(r, at.0, at.1, BAND)
+    // What is dragged is under the mouse itself.
+    if way != (0.0f32, 0.0f32) && (w.covered(i, at.0, at.1) || (w.pan is .None && w.control_in(i, at.0, at.1))) { return edge_way(r, at.0, at.1, BRINK) }
+    way
 }
 
 /// The mouse has moved: at an edge it begins to drive.
