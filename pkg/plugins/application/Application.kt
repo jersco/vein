@@ -78,6 +78,8 @@ class ApplicationPlugin : Plugin(), ApplicationCalls {
     override suspend fun dragHidesKeyboard(on: Boolean) { native.view.dragHidesKeyboard = on }
     private var kept = false
     override suspend fun awake(on: Boolean) { kept = on; native.awake(on) }
+    /** Not made for Android yet. */
+    override suspend fun frameMeter(on: Boolean) {}
     override fun end() { if (kept) native.awake(false) }
     /** The store that installed this copy: the app's installer as Android remembers it. */
     @Suppress("DEPRECATION")

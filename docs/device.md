@@ -287,7 +287,8 @@ In a test, `p.fake("library.page", library.Event.Page { album: "", from: 0, item
 ## The screen
 
 What you change with `screen` stays until you change it back. To keep the screen from turning off, use
-`application.stay_awake`. `screen.here` answers what this device can do, so that you can leave out what it cannot: a Mac and a
+`application.stay_awake`. While you make the app, `application.frame_meter` shows over it how quickly its pictures come.
+`screen.here` answers what this device can do, so that you can leave out what it cannot: a Mac and a
 browser can do very little of this.
 
 ```blood

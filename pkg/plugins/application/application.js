@@ -1,6 +1,6 @@
 import { Failure } from 'blood'
 
-let lock = null, awake = false
+let lock = null, awake = false, meter = null
 const hold = async () => { if (awake && !document.hidden) lock = await navigator.wakeLock?.request('screen').catch(() => null) }
 
 export default {
@@ -87,6 +87,28 @@ export default {
     },
 
     async awake({ on }) { awake = on; if (awake) await hold(); else { await lock?.release(); lock = null } },
+
+    frameMeter({ on }) {
+        meter?.remove()
+        meter = null
+        if (!on) return
+        const box = meter = document.createElement('div')
+        box.setAttribute('aria-hidden', 'true')
+        box.style.cssText = 'position:fixed;left:8px;top:64px;z-index:99;padding:4px 6px;border-radius:6px;pointer-events:none;background:#000a;color:#fff;font:500 11px/14px system-ui;font-variant-numeric:tabular-nums'
+        document.body.append(box)
+        let last = 0, from = 0, n = 0, longest = 0
+        const look = (now) => {
+            if (meter !== box) return
+            requestAnimationFrame(look)
+            if (last && now - last < 400) { n++; longest = Math.max(longest, now - last) } else { from = now; n = longest = 0 }
+            last = now
+            if (now - from < 500) return
+            box.textContent = `${Math.round(n * 1000 / (now - from))} fps, slowest ${Math.round(longest)} ms`
+            from = now
+            n = longest = 0
+        }
+        requestAnimationFrame(look)
+    },
 
     // A finger cannot be dragged over a browser's page into its keyboard.
     dragHidesKeyboard() {},

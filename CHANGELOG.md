@@ -50,6 +50,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ### Doors
 
+- `application.frame_meter(mut cmds, true)` shows how many pictures a second come, the slowest, how long your app took and a
+  bar for each of the last ones, on an iPhone and on the web. The system draws it, so that it slows nothing down.
 - A door that `holds` stood still while the hand moved or zoomed the camera of its own world. It stands still for a list
   that scrolls, and goes on under the hand.
 - `ui.Door.holds`: while something scrolls, the door's clock stands still, and on the web a door with `depth` or

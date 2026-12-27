@@ -352,6 +352,7 @@ int blood_native_wake(uint64_t host, uint64_t id, const uint8_t *packet, size_t 
 @end
 #include "BloodBench.inc"
 #endif
+#include "BloodMeter.inc"
 
 #if TARGET_OS_MACCATALYST
 // The Mac says whether VoiceOver is on in AppKit's workspace, which a Catalyst app reaches by name.
@@ -386,6 +387,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     CFTimeInterval _evenFrom, _evenFor; // since when, and how long at least
     int _evenSeen, _evenGone;  // of the last refreshes, how many there were and how many went by
     BloodEar *_ear;
+    BloodMeter *_meter;
 }
 + (Class)layerClass { return CAMetalLayer.class; }
 // A touch on a native view goes through the hole to it.
@@ -440,6 +442,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserver:self selector:@selector(keyboardMoves:) name:UIKeyboardWillChangeFrameNotification object:nil];
     [nc addObserver:self selector:@selector(putAway:) name:@"BloodKeyboardPutAway" object:nil];
+    [nc addObserver:self selector:@selector(meter:) name:@"BloodMeter" object:nil];
     // Before all who tell the app that it is left, so that what it changes on hearing it is written at once.
     watchSaved();
     // Before `suspend:`, which stops events: keys that come up while another app is in front are never said.
@@ -625,6 +628,19 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     [self tellOpened];
 #if BLOOD_BENCH
     [BloodBench start:self];
+#endif
+    if (meterOn && !_meter) [self meter:nil];
+}
+
+// `application.frame_meter` has it shown or gone. Asked for before there is a picture, it comes with the first.
+- (void)meter:(NSNotification *)note {
+    if (note) meterOn = [note.object boolValue];
+#if !BLOOD_BENCH // `vein measure` hears of the frames itself.
+    if (!_renderer || meterOn == (_meter != nil)) return;
+    if (meterOn) { _meter = [[BloodMeter alloc] initOver:self of:_renderer]; return; }
+    ui_metal_watch_frames(_renderer, nil, nil);
+    [_meter removeFromSuperview];
+    _meter = nil;
 #endif
 }
 
@@ -918,6 +934,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 #if BLOOD_BENCH
     bench_event(took, waited, kind, blood_drawing - waited * 1000, benchDid);
 #endif
+    if (_meter) { meterTook += took; meterMost = MAX(meterMost, took); }
     static NSInteger on = -1;
     static int n;
     static double all[240], longest;

@@ -6,7 +6,7 @@ What each plugin offers. Every one also has `heard`, which turns a reply into it
 
 - [ai](#ai): `Event`, `here`, `write`, `cancel`, `fill`, `read`, `filled`
 - [appleid](#appleid): `Wanted`, `Person`, `State`, `Event`, `here`, `sign_in`, `check`, `signed_in`
-- [application](#application): `About`, `Locale`, `Event`, `Clock`, `Shift`, `Clock.ahead`, `Clock.day`, `Clock.minute`, `Clock.at`, `about`, `locale`, `watch_clock`, `unwatch`, `now`, `open`, `can_open`, `open_settings`, `hide_keyboard`, `drag_hides_keyboard`, `stay_awake`, `locale`, `about`
+- [application](#application): `About`, `Locale`, `Event`, `Clock`, `Shift`, `Clock.ahead`, `Clock.day`, `Clock.minute`, `Clock.at`, `about`, `locale`, `watch_clock`, `unwatch`, `now`, `open`, `can_open`, `open_settings`, `hide_keyboard`, `drag_hides_keyboard`, `stay_awake`, `frame_meter`, `locale`, `about`
 - [attest](#attest): `Event`, `here`, `new_key`, `prove`, `sign`, `check`
 - [background](#background): `Schedule`, `Event`, `here`, `schedule`, `unschedule`, `hold`, `finish`, `due`
 - [barcodes](#barcodes): `Event`, `read`
@@ -460,6 +460,17 @@ Keeps the screen from turning off.
 
 ```blood
 pub fn stay_awake<Msg>(mut c: ui.Cmds<Msg>, on: bool)
+```
+
+### application.frame_meter
+
+Shows over the app how quickly its pictures come, for you while you make it: how many a second and the slowest, how long
+your app took for one, and a bar for each of the last ones. The system draws it, and your app does not hear of it, so
+that it slows nothing down. It takes no touches. On an iPhone it also says how long the graphics chip took. Android
+shows nothing yet.
+
+```blood
+pub fn frame_meter<Msg>(mut c: ui.Cmds<Msg>, on: bool)
 ```
 
 ### application.locale

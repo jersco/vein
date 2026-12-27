@@ -96,6 +96,7 @@ final class ApplicationPlugin: Plugin, ApplicationCalls {
     }
     private var kept = false
     func awake(on: Bool) async throws { kept = on; UIApplication.shared.isIdleTimerDisabled = on }
+    func frameMeter(on: Bool) async throws { NotificationCenter.default.post(name: Notification.Name("BloodMeter"), object: on) }
     override func end() { if kept { UIApplication.shared.isIdleTimerDisabled = false } }
     /// Where this copy came from. A simulator was given it by nobody.
     private static func source() async -> String {
