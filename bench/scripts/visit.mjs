@@ -16,8 +16,8 @@ const [first, second, key, cert] = process.argv.slice(2)
 const HOSTS = {
     // Reads the _headers file of the build; anything else is asked about each time (Netlify, Cloudflare Pages).
     netlify: (path) => ({ 'cache-control': /^\/code-\w+\//.test(path) ? 'public, max-age=31536000, immutable' : 'public, max-age=0, must-revalidate' }),
-    // Every file is fresh for a while: ten minutes on GitHub Pages, one second here, for a person who comes back later.
-    pages: () => ({ 'cache-control': 'max-age=1' }),
+    // Every file is fresh for ten minutes (GitHub Pages).
+    pages: () => ({ 'cache-control': 'max-age=600' }),
     // Nothing but a date, a day old: the browser then guesses, a tenth of the file's age.
     bare: () => ({ 'last-modified': new Date(Date.now() - 86400e3).toUTCString() }),
 }
@@ -29,6 +29,8 @@ function answer(stream, headers) {
     const path = decodeURIComponent(headers[':path'].split('?')[0])
     let file = join(dir, path)
     if (existsSync(file) && statSync(file).isDirectory()) file = join(file, 'index.html')
+    // A host of an app with addresses has its page at every one.
+    if (!existsSync(file) && !extname(path)) file = join(dir, 'index.html')
     const note = (status, sent) => log.push({ at: Date.now(), path, status, sent })
     if (!existsSync(file)) { note(404, 0); stream.respond({ ':status': 404 }); return stream.end() }
     let one = made.get(file)
@@ -71,7 +73,7 @@ async function visit(profile, name, { settle = true } = {}) {
     })
     const page = await context.newPage(), errors = [], from = log.length
     page.on('pageerror', (e) => errors.push(e.message))
-    await page.goto('https://localhost:8443/', { waitUntil: 'commit', timeout: 60000 }).catch((e) => errors.push(e.message.split('\n')[0]))
+    await page.goto(`https://localhost:8443${process.env.AT ?? '/'}`, { waitUntil: 'commit', timeout: 60000 }).catch((e) => errors.push(e.message.split('\n')[0]))
     const frame = await page.waitForFunction(() => window.__frame, null, { timeout: 60000, polling: 50 }).then((h) => h.jsonValue(), () => null)
     if (settle) {
         // Until the service worker has all it wants, and the line has been quiet long enough for the browser to have

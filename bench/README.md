@@ -34,7 +34,7 @@ On a Linux x86_64 machine with KVM and `sudo` (a GitHub `ubuntu-latest` runner i
 bash bench/cloud/new.sh      # a new app, cold and warm: seconds and bytes downloaded
 bash bench/cloud/release.sh  # release builds, clean and second: seconds and size
 bash bench/cloud/web.sh      # web builds and the bytes a browser gets
-bash bench/cloud/visit.sh    # a first and a later visit to a deployed web app (needs playwright)
+bash bench/cloud/visit.sh    # a first and a later visit to a deployed web app (needs playwright); AT=/notes/5: at an address
 bash bench/cloud/r8.sh       # Compose's release APK with shrinking turned on
 bash bench/cloud/run.sh      # cold start, memory and frames, on an emulator of its own
 bash bench/cloud/dev.sh      # a changed word and a changed line of logic to the screen, emulator and web (needs playwright)

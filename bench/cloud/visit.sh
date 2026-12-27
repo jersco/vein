@@ -1,6 +1,7 @@
 #!/bin/bash
 # What a first and a later visit to a deployed `vein build web` app cost, on 10 Mbit/s with a 50 ms round trip: a new app
 # (`vein new`, tasks) is built, one word of it is changed and it is built again. Needs playwright, and `tc` with netem.
+# AT=/notes/5 visits an address: the app is given addresses of its own.
 set -u
 . bench/cloud/common.sh
 machine
@@ -11,6 +12,10 @@ machine
   for i in 1 2 3 4; do "$ROOT/vein" help > $B/log/vein.log 2>&1 && break; tail -3 $B/log/vein.log; sleep 45; done
   "$ROOT/vein" new $W/starter --template tasks > /dev/null
   cd $W/starter
+  if [ -n "${AT:-}" ]; then
+    sed -i 's/^    let done = s.done_count()$/&\n    vein.addresses(mut v, Place.Home) { _a => .None }/' app.blood; grep -q vein.addresses app.blood
+    printf '\n@derive(Eq)\npub enum Place { Home }\nimpl vein.Address for Place {\n    fn address(_p: Self) -> vein.Link { vein.link([]) }\n    fn place(_a: vein.At) -> Self { .Home }\n}\n' >> app.blood
+  fi
   "$ROOT/vein" build web > $B/log/first.log 2>&1 || { tail -30 $B/log/first.log; exit 1; }
   cp -R build/web/starter $W/first; tail -1 $B/log/first.log
   sed -i 's/title: "Today"/title: "Todax"/' app.blood; grep -q Todax app.blood
@@ -31,6 +36,7 @@ machine
   command -v certutil > /dev/null || { sudo apt-get update > /dev/null && sudo apt-get install -y libnss3-tools > /dev/null; }
   mkdir -p $REALHOME/.pki/nssdb
   [ -f $REALHOME/.pki/nssdb/cert9.db ] || certutil -d sql:$REALHOME/.pki/nssdb -N --empty-password
+  certutil -d sql:$REALHOME/.pki/nssdb -D -n visit 2>/dev/null || true
   certutil -d sql:$REALHOME/.pki/nssdb -A -t "C,," -n visit -i ca.pem
 
   # The loopback device behaves like a network card: packets of its size, cut by nobody but the kernel.

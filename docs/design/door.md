@@ -233,10 +233,13 @@ of its frames (`pkg/ui/ext/door_pace.blood`).
 - A window that changes its size starts afresh, and so does the next time such a door is shown after none was.
 - Never under 1.5 pixels a point. On a screen of no more than that, such as most desktop monitors, nothing changes.
 - A door that was drawn coarser stays so when it comes to rest.
+- `dots: 2.0` has it painted with at most two pixels to a point from the first frame on, `coarser` or not, and `coarser` goes on
+  from there. It may ask for less than 1.5: clouds do with one.
 - In the shader `door.scale` is the pixels in a point that are being painted, and `@builtin(position)` counts in them.
 
-A coarser door is painted into a layer as large as the screen, as one with depth is, and laid into its place with linear
-sampling. The layer costs 4 bytes a pixel of the screen, and is held only while a door is coarser. What the stretching
+A coarser door is painted into a layer, as one with depth is, and laid into its place with linear sampling. In a browser
+the layer is as large as the finest of the doors needs, in the apps as large as the screen. It costs 4 bytes a pixel of
+its own, and is held only while a door is coarser or has depth. What the stretching
 costs in time, and what a slow door wins by it, is in [bench/results.md](../../bench/results.md): on a graphics chip about
 half the time at 0.67, on a browser that draws in software much less. No phone has been measured.
 

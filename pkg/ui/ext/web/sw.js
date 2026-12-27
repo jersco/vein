@@ -10,6 +10,9 @@ const named = (file) => file.startsWith('assets/') || file.startsWith('launch') 
 // A file under code-…/ without that folder, which is new with every change of any of them.
 const inner = (address) => address.replace(/\/code-\w+\//, '/code/')
 
+// What index.html carries of a build, of any build, and of where its app stands; nothing in another page.
+const appOf = (page) => page.includes('<meta name="blood-build"') ? /<base [^>]*>/.exec(page)?.[0] ?? '' : undefined
+
 /** What the copies of other builds hold. */
 async function earlier() {
     const held = new Map()
@@ -67,8 +70,9 @@ async function tidy() {
 // Not waited for: until a worker is active, the pages it has claimed get no answer to anything they ask for.
 addEventListener('activate', (e) => e.waitUntil(clients.claim().then(() => { tidy() })))
 
-// The page comes from the network, so a new build is seen at once. Where the network does not answer in time, or answers
-// with an error, the kept page does.
+// The page comes from the server, asked each time whatever it said of how long the page is good, so a new build is seen
+// at once: a browser told nothing, or ten minutes, would show the old one without asking. Where the server does not
+// answer in time, or answers with an error, the kept page does.
 async function page(e, path) {
     const { request } = e
     const had = (file) => caches.match(file, { cacheName: kept, ignoreSearch: true })
@@ -76,8 +80,35 @@ async function page(e, path) {
     if (path.endsWith('back.html')) return await had('back.html') ?? fetch(request)
     // Only the app's page has a stand-in that is waited for no longer: anything else may be a server's own answer.
     const ours = path === '' || path === 'index.html' || addressed && !path.split('/').pop().includes('.')
+    // The app's page, asked for by a request of the worker's own. Given `request` itself, Chrome answers a worker that was
+    // not running with what it asked for while the worker started, from its own cache and whatever `cache` says here. And
+    // "no-cache" would wait for that request of Chrome's to end before it is sent: a round trip more, for a page of 1 KB.
+    // Made here, a request is said to come from sw.js: a page of the app's own is named as it was, any other not at all.
+    const own = (address, credentials) => fetch(address, { credentials, cache: 'no-store', redirect: 'manual', headers: request.headers, referrer: request.referrer.startsWith(`${location.origin}/`) ? request.referrer : '', referrerPolicy: request.referrerPolicy })
+    // At an address, or with words after "?", a server of one's own may answer, and only once: the browser's own request
+    // goes there, and nothing else does. The front page, which is anyone's for the asking, is asked for beside it, and
+    // takes the place of the app's page, which may be old out of the browser's cache, or of a refusal (Cloudflare Workers
+    // gives an address's page to a navigation alone, which Firefox never says this is). It is asked without cookies, so
+    // that its answer cannot undo what the other one sets.
+    const beside = async () => {
+        const theirs = fetch(request), front = own('./', 'omit').then(async (r) => ({ r, app: r.ok ? appOf(await r.clone().text()) : undefined }))
+        front.catch(() => {})
+        const r = await theirs
+        if (r.type === 'opaqueredirect') return r
+        const app = r.ok && r.headers.get('content-type')?.startsWith('text/html') ? appOf(await r.clone().text()) : undefined
+        // A file, words or a page of the server's own.
+        if (r.ok && app === undefined) return r
+        const fresh = await front
+        // Without the address it came from, so that the browser stays where it was going.
+        return fresh.app !== undefined && (!r.ok || fresh.app === app) ? new Response(fresh.r.body, fresh.r) : r
+    }
     // All of it, not only its first line: a network can stop in the middle.
-    const asked = fetch(request).then(async (r) => { if (ours && r.ok) await r.clone().arrayBuffer(); return r })
+    const bare = async () => {
+        const r = await own(request.url)
+        if (r.ok) await r.clone().arrayBuffer()
+        return r
+    }
+    const asked = !ours ? fetch(request) : (path === '' || path === 'index.html') && !new URL(request.url).search ? bare() : beside()
     const soon = await Promise.race([asked.catch(() => null), ...(ours ? [new Promise((late) => setTimeout(late, patience))] : [])])
     // A redirect is an answer too: the app has moved, or wants a sign-in first. The browser follows it.
     if (soon?.ok || soon?.type === 'opaqueredirect') return soon

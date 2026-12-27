@@ -151,48 +151,62 @@ into the workspace after it had compiled. The times above are without that. Thos
 
 ## A later visit to a web app
 
-GitHub, 4 cores, AMD EPYC 9V45, December 2026, Vein as it stood after 0.4.5, unreleased. The app `vein new` makes
+GitHub, 4 cores, AMD EPYC 7763, December 2026, Vein as it stood after 0.5.2, unreleased. The app `vein new` makes
 (`tasks`), built with `vein build web`, over HTTP/2 at 10 Mbit/s with a 50 ms round trip; headless Chromium, which draws
 in software, started anew for each visit. Seconds until the app's first frame, 5 visits each
 ([the lines](raw/web-visit.txt)).
 
-| Seconds | The host reads `_headers`: Netlify, Cloudflare Pages | Every file fresh for a while: GitHub Pages | No `Cache-Control` at all |
+| Seconds | The host reads `_headers`: Netlify, Cloudflare Pages | Ten minutes for every file: GitHub Pages | No `Cache-Control` at all |
 |---|---|---|---|
-| The first visit | 1.49 | 1.49 | 1.49 |
-| A later one | 0.40 | 0.41 | 0.29 |
-| The first after a deploy that changed one word | 1.29 | 1.29 | 0.28, **showing the old build** |
-| The one after that | 0.40 | 0.41 | 0.28 |
+| The first visit | 1.52 | 1.54 | 1.53 |
+| A later one | 0.46 | 0.46 | 0.46 |
+| The first after a deploy that changed one word | 1.34 | 1.34 | 1.34 |
+| The one after that | 0.46 | 0.47 | 0.47 |
 
-- **A later visit** asks for `index.html`, which has not changed (no bytes), and after the first frame for `sw.js`. Code,
-  pictures and fonts come from the copy the service worker keeps.
-- **After a deploy** it asks for `index.html` and every file of the new `code-…/` folder: 20 requests, 675 KB. 602 KB of
-  that is `app.wasm`, which did change. The other 73 KB did not and come again only because the folder's name did, which
+- **A later visit** asks for `index.html`, sent whole (1.3 KB), and after the first frame for `sw.js`. Code, pictures and
+  fonts come from the copy the service worker keeps. Chrome asks for `index.html` itself too while the worker starts, so
+  the first host sees two requests for it.
+- **After a deploy** it asks for `index.html` and every file of the new `code-…/` folder: 20 requests, 689 KB. 616 KB of
+  that is `app.wasm`, which did change. The other 72 KB did not and come again only because the folder's name did, which
   is 0.06 s on this line. After the frame the worker makes its copy, taking unchanged files from the one before.
-- **Without `Cache-Control`** the browser guesses how long a page stays good, a tenth of its age, and asks nothing: the
-  first visit after a deploy shows the old build, and the next one the new. GitHub Pages was measured with one second in
-  place of its ten minutes, as for a person who comes back later; within those ten minutes the same would happen there,
-  which follows from the header and was not measured.
+
+**The page is asked for at every visit.** Until now the worker passed the browser's own request on. Told ten minutes, or
+nothing, the browser then answered it without asking: the first visit after a deploy showed the old build. On those two
+hosts a later visit took 0.34 and 0.32 s that way, and asking costs 0.12 to 0.14 s. On the first host it was 0.47 and
+0.46 s and is 0.46 s now. Asking with `cache: 'no-cache'` made that 0.51 s, because it waits for Chrome's own request for the
+page to end; and given the browser's request, neither that nor `'reload'` reaches the server from a worker Chrome has only
+just started.
+
+**At an address** (`/notes/5`), or with a `?`, the browser's own request still goes to the server, once, and the front
+page is asked for beside it (1.3 KB, without cookies). Measured on another day and machine (EPYC 9V45), the app given
+addresses:
+
+| Seconds, at an address, before and after | Netlify, Cloudflare Pages | GitHub Pages | No `Cache-Control` |
+|---|---|---|---|
+| A later visit | 0.35, 0.35 | 0.23, 0.36 | 0.22, 0.35 |
+| The first after a deploy | 1.27, 1.28 | 0.21 (the old build), 1.28 | 0.21 (the old build), 1.28 |
 
 **Offline** is on in every built web app: none has to ask for it. On the first host:
 
 | Seconds to the first frame | |
 |---|---|
-| The server cannot be reached | 0.44 |
-| The line takes requests and answers none | 3.20, of which 3 are the wait for the network before the kept page is shown |
+| The server cannot be reached | 0.51 (0.50 before) |
+| The line takes requests and answers none | 3.25, of which 3 are the wait for the network before the kept page is shown |
 
 Nothing is missing for the app to open. What a plugin keeps only once it is first used (`web_later`) is not there before.
 
-**Nothing was changed.** Nothing found costs over 0.1 s and is free to win back:
+**Not taken**, each measured before the change above:
 
 - *Navigation preload*, so that the page is asked for while the service worker still starts: 0.47 and 0.44 s with it,
-  0.45 and 0.44 s without (8 visits each). The worker starts in 0.01 s here. A phone starts one more slowly, not measured.
-- *Showing the kept page at once* and asking behind it would save about 0.11 s on every later visit, and show every deploy
+  0.45 and 0.44 s without (8 visits each, another machine). The worker starts in 0.01 s here. A phone starts one more
+  slowly, not measured.
+- *Showing the kept page at once* and asking behind it would save about 0.14 s on every later visit, and show every deploy
   one visit late.
 - *Waiting less than 3 s* would save up to 2 s on a line that answers nothing, and give the old build on a slow line that
   would have answered.
 
-The hosts were imitated by a server of ours that compresses with gzip. Not measured: a real host, a phone, Safari, Firefox,
-Brotli and HTTP/3.
+The hosts were imitated by a server of ours that compresses with gzip. Not measured: a real host, a phone, Safari,
+Firefox, Brotli and HTTP/3.
 
 ## Start, memory and scrolling
 

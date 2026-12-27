@@ -6,7 +6,7 @@ import { inflateSync } from 'node:zlib'
 
 const names = ['records', 'the shader\'s numbers', 'one over another, and half clear', 'written by fn frame', 'a shape with indices', 'a picture under any alpha', 'a picture in layers', 'cut by round corners', 'faded', 'turned, with a box over it',
     'depth: two triangles that cross', 'depth: a later draw behind, and nothing before 0 or behind 1', 'depth: a hole by discard', 'the same shader without depth',
-    'depth: two doors, one over the other', 'depth: two doors side by side', 'triangles seen from behind left out', 'depth: turned, faded and in round corners', 'depth: a picture in layers', 'a shape from files of assets/', 'depth: a sheer draw is hidden by what is nearer, and hides nothing', 'ground tilted and turned: tiles on it and above it', 'depth: a slanted edge is smooth where asked for, and only there', 'a slow door that may be coarser is, on a screen with pixels to spare, and the words over it are not']
+    'depth: two doors, one over the other', 'depth: two doors side by side', 'triangles seen from behind left out', 'depth: turned, faded and in round corners', 'depth: a picture in layers', 'a shape from files of assets/', 'depth: a sheer draw is hidden by what is nearer, and hides nothing', 'ground tilted and turned: tiles on it and above it', 'depth: a slanted edge is smooth where asked for, and only there', 'a slow door that may be coarser is, on a screen with pixels to spare, and the words over it are not', 'dots: at most so many pixels to a point, alone and coarser']
 const near = 10 // How far apart two channels may be, of 255.
 
 function png(file) {
@@ -68,7 +68,7 @@ const smoothed = (row) => {
         return between / lines
     })
 }
-// The last row's gray is a quarter of the pixels in a point that its door was painted with. The right one is painted as
+// A gray of the last two rows is a quarter of the pixels in a point that its door was painted with. The right one is painted as
 // fine as the screen is: the left one is coarser, unless that is 1.5 pixels a point or less.
 const painted = (row) => [left, left + half].map((from) => p.at(from + half * 0.8, top + (row + 0.5) * tall)[0] / 255 * 4)
 const small = ['android', 'sim'].includes(process.argv[3])
@@ -79,16 +79,24 @@ const inked = (row) => [left, left + half].map((from) => {
     return dark
 })
 for (const [row, name] of names.entries()) {
-    if (row === names.length - 2) {
+    if (row === 22) {
         if (small) { console.log(`– ${name}: not told in a picture made smaller than the screen`); continue }
         const [with_depth, without] = smoothed(row), ok = with_depth > 0.8 && without < 0.1
         if (!ok) bad++
         console.log(`${ok ? '✓' : '✗'} ${name}${ok ? '' : `: ${(100 * with_depth).toFixed(0)} % of the lines on the left have a pixel between, and ${(100 * without).toFixed(0)} % on the right`}`)
         continue
     }
-    // Of the last row only the words over its blue are compared like the rest. A picture made smaller than the screen has
+    // The halves of the row of `dots` are not alike. `screen` is what the screen has: the row before says it on its right.
+    if (row === 24) {
+        const [one, two] = painted(row), screen = painted(23)[1], most = Math.min(2, screen)
+        const ok = Math.abs(one - Math.min(1, screen)) < 0.1 && (most > 1.7 ? two < most * 0.9 && two > 1.4 : Math.abs(two - most) < 0.1)
+        if (!ok) bad++
+        console.log(`${ok ? '✓' : '✗'} ${name}: ${one.toFixed(2)} pixels a point with one dot, ${two.toFixed(2)} with two and coarser, of ${screen.toFixed(2)}`)
+        continue
+    }
+    // Of the row of coarser doors only the words over its blue are compared like the rest. A picture made smaller than the screen has
     // the two halves' words on different parts of its pixels: there the blue under them is compared, and their ink counted.
-    const last = row === names.length - 1, wide_as = last ? half * 0.5 : half - 2
+    const last = row === 23, wide_as = last ? half * 0.5 : half - 2
     let off = 0, all = 0, worst = 0, where = ''
     for (let y = last && small ? tall * 0.6 : 2.5; y < tall - 2; y += tall / 24) for (let x = 2.5; x < wide_as; x += half / 96) {
         // Two colours meet at each quarter, inside a pixel, and a painter is free in how it mixes them there.

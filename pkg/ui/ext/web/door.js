@@ -31,6 +31,10 @@ const laying = [
 ]
 // In a frame's bytes, a count of instances or corners that the painter takes from a file's size.
 const FROM_FILE = 0xFFFFFFFF
+// What a name of 64 bits is called here, from its two halves. A number is exact to 53 bits, and a BigInt for each name of
+// each draw of each frame is garbage, so the upper 11 bits are folded into the rest: names that differ only up there, as
+// those of the same bytes kept as records and as indices do, stay two. Others come out as one by a chance of 1 in 2^53.
+const named = (low, high) => low + ((high ^ (high >>> 21)) & 0x1FFFFF) * 4294967296
 // Whether two boxes of pixels (x, y, w, h) have a pixel in common.
 const meet = (a, b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
 
@@ -45,6 +49,8 @@ export class Doors {
         this.programs = new Map()
         this.kept = new Map()
         this.arrays = new Map()
+        // How many buffers there have been: each has a number of its own.
+        this.numbered = 0
         this.places = []
         this.made = null
         // For doors with depth or drawn coarser: the layers they are painted in, the depth buffer of those with one sample a pixel, the
@@ -65,8 +71,10 @@ export class Doors {
         const gl = this.renderer.gl
         if (gl.isContextLost()) return
         this.make()
-        // A name comes here as a signed number and in a frame's bytes as an unsigned one.
-        id = BigInt.asUintN(64, id)
+        // A name comes here as a signed number and in a frame's bytes as an unsigned one. The top bit says that it is
+        // written each frame.
+        const whole = BigInt.asUintN(64, id), anew = whole >> 63n > 0n
+        id = named(Number(whole & 0xFFFFFFFFn), Number(whole >> 32n))
         if (op === 0) this.compile(id, new TextDecoder().decode(bytes))
         else if (op === 2) this.frame(bytes)
         else if (op === 4 || op === 5) this.read(id, new TextDecoder().decode(bytes), op === 5)
@@ -75,7 +83,7 @@ export class Doors {
             this.forget(id)
         } else if (op === 1 || op === 3) {
             const kept = this.kept.get(id) ?? {}
-            this.put(kept, bytes, op === 3, id >> 63n)
+            this.put(kept, bytes, op === 3, anew)
             this.kept.set(id, kept)
         }
     }
@@ -86,6 +94,7 @@ export class Doors {
         // A browser wants to know from the start that a buffer holds indices.
         const target = indices ? gl.ELEMENT_ARRAY_BUFFER : gl.ARRAY_BUFFER
         kept.buffer ??= gl.createBuffer()
+        kept.number ??= ++this.numbered
         kept.size = bytes.length
         gl.bindVertexArray(null)
         gl.bindBuffer(target, kept.buffer)
@@ -95,7 +104,15 @@ export class Doors {
     forget(id) {
         const old = this.kept.get(id)
         if (old?.buffer) this.renderer.gl.deleteBuffer(old.buffer)
+        for (const made of old?.bound ?? []) this.unbind(made)
         this.kept.delete(id)
+    }
+
+    /** Lets go of one way of reading buffers: its program and each of them forget it. */
+    unbind(made) {
+        this.renderer.gl.deleteVertexArray(made.vao)
+        made.from.delete(made.key)
+        for (const kept of made.of) kept?.bound.delete(made)
     }
 
     /** A file of assets/ as a buffer. Its door is painted without that draw until it is here. */
@@ -135,7 +152,12 @@ export class Doors {
     }
 
     compile(id, code) {
-        const gl = this.renderer.gl, parts = sections(code), program = gl.createProgram()
+        const gl = this.renderer.gl, parts = sections(code), program = gl.createProgram(), old = this.programs.get(id)
+        // Compiled anew, after a reload that starts the view over: nothing of the one before stays.
+        if (old) {
+            for (const made of old.bound.values()) this.unbind(made)
+            gl.deleteProgram(old.program)
+        }
         for (const [kind, source] of [[gl.VERTEX_SHADER, parts.vertex], [gl.FRAGMENT_SHADER, parts.fragment]]) {
             const stage = gl.createShader(kind)
             gl.shaderSource(stage, source)
@@ -158,7 +180,7 @@ export class Doors {
             }
         }
         // `record 32`, `shape 16`, `field 0 float32x4 0`, `shape_field 1 uint16x4 0`.
-        const layout = { program, vao: gl.createVertexArray(), record: 0, shape: 0, fields: [], shapes: [] }
+        const layout = { program, bound: new Map(), record: 0, shape: 0, fields: [], shapes: [] }
         for (const line of parts.layout.split('\n')) {
             const [what, a, b, c] = line.split(' ')
             if (what === 'record') layout.record = +a
@@ -170,27 +192,39 @@ export class Doors {
     }
 
     frame(bytes) {
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+        // Some hundred draws with some hundred numbers each come with every frame: they are taken whole, not one by one.
+        const at4 = bytes.byteOffset % 4 === 0 ? bytes : bytes.slice()
+        const whole = new Uint32Array(at4.buffer, at4.byteOffset, at4.byteLength >> 2), parts = new Float32Array(at4.buffer, at4.byteOffset, at4.byteLength >> 2)
         let at = 0
-        const u32 = () => { at += 4; return view.getUint32(at - 4, true) }
-        const f32 = () => { at += 4; return view.getFloat32(at - 4, true) }
-        const u64 = () => { at += 8; return view.getBigUint64(at - 8, true) }
+        const name = () => { at += 2; return named(whole[at - 2], whole[at - 1]) }
         this.places = []
-        for (let p = u32(); p > 0; p--) {
+        for (let p = whole[at++]; p > 0; p--) {
+            const uniforms = parts.slice(at, at + 28), scissor = [parts[at + 28], parts[at + 29], parts[at + 30], parts[at + 31]]
             // `samples` of the layer a door with depth is painted in, and 0 without depth.
-            const uniforms = Float32Array.from({ length: 28 }, f32), scissor = [f32(), f32(), f32(), f32()], samples = u32(), fine = f32(), draws = []
-            for (let d = u32(); d > 0; d--) {
-                const draw = { shader: u64(), records: u64(), vertices: u64(), indices: u64(), instances: u32(), corners: u32() }
-                const numbers = u32(), textures = u32()
-                const how = u32()
+            const samples = whole[at + 32], share = parts[at + 33], dots = parts[at + 34], draws = []
+            at += 35
+            let last = null
+            for (let d = whole[at++]; d > 0; d--) {
+                const draw = { shader: name(), records: name(), vertices: name(), indices: name(), instances: whole[at], corners: whole[at + 1] }
+                const count = whole[at + 2], textures = whole[at + 3], how = whole[at + 4]
+                at += 5
                 draw.cull = (how & 1) !== 0
                 draw.sheer = (how & 2) !== 0
-                draw.numbers = new Float32Array(Math.ceil(numbers / 4) * 4)
-                for (let i = 0; i < numbers; i++) draw.numbers[i] = f32()
-                draw.textures = Array.from({ length: textures }, () => { const t = { slot: u32(), across: u32(), down: u32() }; u32(); return t })
+                // Most draws of a door are given the same numbers as the one before them: those are one array.
+                let same = last !== null && last.count === count
+                for (let i = 0; same && i < count; i++) same = whole[at + i] === last.bits[i]
+                if (!same) {
+                    const numbers = new Float32Array(Math.ceil(count / 4) * 4)
+                    numbers.set(parts.subarray(at, at + count))
+                    last = { count, numbers, bits: new Uint32Array(numbers.buffer) }
+                }
+                draw.numbers = last.numbers
+                at += count
+                draw.textures = []
+                for (let i = 0; i < textures; i++, at += 4) draw.textures.push({ slot: whole[at], across: whole[at + 1], down: whole[at + 2] })
                 draws.push(draw)
             }
-            this.places.push({ uniforms, scissor, samples, fine, draws })
+            this.places.push({ uniforms, scissor, samples, share, dots, draws })
         }
     }
 
@@ -225,9 +259,9 @@ export class Doors {
     }
 
     /**
-     * Before the frame's own drawing: paints each door with depth, and each that is drawn coarser, into a layer as large
-     * as the canvas, which `draw` then lays where the door stands. A coarser door fills only the layer's lower left, and
-     * is stretched from there. Doors that do not meet there and are alike share a layer. Without one, nothing is held.
+     * Before the frame's own drawing: paints each door with depth, and each that is drawn coarser, into a layer, which
+     * `draw` then lays where the door stands. A door coarser than another fills only its layer's lower left, and is
+     * stretched from there. Doors that do not meet there and are alike share a layer. Without one, nothing is held.
      */
     prepare() {
         const gl = this.renderer.gl, { width, height } = this.renderer.canvas, layers = []
@@ -239,8 +273,9 @@ export class Doors {
         // One sample, where a chip has no four.
         const four = this.places.some((place) => place.samples > 1) && gl.getParameter(gl.MAX_SAMPLES) >= 4
         for (const place of this.places) {
-            // No coarser than 1.5 pixels to a point.
-            const fine = Math.max(place.fine, Math.min(1, 1.5 / this.renderer.scale))
+            // At most `dots` pixels to a point, `share` of those across, and no coarser for that than 1.5.
+            const scale = this.renderer.scale, most = place.dots > 0 ? Math.min(1, place.dots / scale) : 1
+            const fine = Math.max(place.share * most, Math.min(most, 1.5 / scale))
             place.layered = place.samples > 0 || fine < 1
             place.layer = -1
             const box = place.layered && this.box(place, [0, 0, width, height])
@@ -256,7 +291,9 @@ export class Doors {
             layers[n].push({ place, box: small })
             place.layer = n
         }
-        this.hold(layers.length, width, height, layers.some((all) => !all.smooth && all.some(({ place }) => place.samples)), layers.some((all) => all.smooth))
+        // As large as the finest of them needs.
+        const most = layers.reduce(([w, h], { view }) => [Math.max(w, view[0]), Math.max(h, view[1])], [1, 1])
+        this.hold(layers.length, ...most, layers.some((all) => !all.smooth && all.some(({ place }) => place.samples)), layers.some((all) => all.smooth))
         if (!layers.length) return
         gl.enable(gl.BLEND)
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
@@ -393,8 +430,37 @@ export class Doors {
         gl.bindBuffer(gl.UNIFORM_BUFFER, made.uniforms)
         gl.bufferData(gl.UNIFORM_BUFFER, door, gl.STREAM_DRAW)
         gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, made.uniforms)
+        made.has = null
         for (const draw of place.draws) this.one(draw)
         gl.bindVertexArray(null)
+    }
+
+    /** Has the chip read a draw's buffers as its shader takes them. How is said once for the same buffers, and then kept. */
+    bind(layout, records, vertices, indices) {
+        const gl = this.renderer.gl, key = (records?.number ?? 0) * 67108864 + (vertices?.number ?? 0), old = layout.bound.get(key)
+        if (old) {
+            gl.bindVertexArray(old.vao)
+            if (old.indices !== indices) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, (old.indices = indices)?.buffer ?? null)
+            return
+        }
+        const made = { vao: gl.createVertexArray(), indices, from: layout.bound, key, of: [records, vertices] }
+        gl.bindVertexArray(made.vao)
+        const attributes = (fields, buffer, stride, divisor) => {
+            if (!fields.length) return
+            gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
+            for (const [at, f, offset] of fields) {
+                gl.enableVertexAttribArray(at)
+                if (f.whole) gl.vertexAttribIPointer(at, f.n, f.type, stride, offset)
+                else gl.vertexAttribPointer(at, f.n, f.type, f.normalized, stride, offset)
+                gl.vertexAttribDivisor(at, divisor)
+            }
+        }
+        attributes(layout.fields, records?.buffer, layout.record, 1)
+        attributes(layout.shapes, vertices?.buffer, layout.shape, 0)
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices?.buffer ?? null)
+        layout.bound.set(key, made)
+        // It goes with either of its buffers, and with its program.
+        for (const kept of made.of) if (kept) (kept.bound ??= new Set()).add(made)
     }
 
     one(draw) {
@@ -417,29 +483,17 @@ export class Doors {
             gl.activeTexture(gl.TEXTURE3 + i)
             gl.bindTexture(array ? gl.TEXTURE_2D_ARRAY : gl.TEXTURE_2D, array || texture)
         }
-        if (draw.numbers.length) {
+        if (draw.numbers.length && made.has !== draw.numbers) {
             gl.bindBuffer(gl.UNIFORM_BUFFER, made.numbers)
             gl.bufferData(gl.UNIFORM_BUFFER, draw.numbers, gl.STREAM_DRAW)
             gl.bindBufferBase(gl.UNIFORM_BUFFER, 1, made.numbers)
+            made.has = draw.numbers
         }
-        gl.bindVertexArray(layout.vao)
-        const attributes = (fields, buffer, stride, divisor) => {
-            if (!fields.length) return
-            gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
-            for (const [at, f, offset] of fields) {
-                gl.enableVertexAttribArray(at)
-                if (f.whole) gl.vertexAttribIPointer(at, f.n, f.type, stride, offset)
-                else gl.vertexAttribPointer(at, f.n, f.type, f.normalized, stride, offset)
-                gl.vertexAttribDivisor(at, divisor)
-            }
-        }
-        attributes(layout.fields, records?.buffer, layout.record, 1)
-        attributes(layout.shapes, vertices?.buffer, layout.shape, 0)
+        this.bind(layout, records, vertices, indices)
         // The front is what goes anticlockwise on screen, as GL has it from the start.
         if (draw.cull) gl.enable(gl.CULL_FACE)
         if (draw.sheer) gl.depthMask(false)
         if (indices) {
-            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices.buffer)
             gl.drawElementsInstanced(gl.TRIANGLES, count.corners, gl.UNSIGNED_SHORT, 0, count.instances)
         } else gl.drawArraysInstanced(gl.TRIANGLES, 0, count.corners, count.instances)
         if (draw.cull) gl.disable(gl.CULL_FACE)

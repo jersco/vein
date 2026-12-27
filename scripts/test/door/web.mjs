@@ -33,7 +33,7 @@ for (const [samples, name] of [[1, 'with depth'], [4, 'with depth and smooth edg
         u32(1)
         f32(0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 200, 100, 0, 0, 200, 100, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 200, 100)
         u32(samples)
-        f32(1)
+        f32(1, 0)
         u32(1, 8, 0, 0, 0, 0, 0, 0, 0, 1, 6, 0, 1, 0, 1, 2, 2, 0)
         doors.call(2, 0n, new Uint8Array(bytes.buffer, 0, at))
         doors.prepare()
@@ -50,9 +50,11 @@ for (const [samples, name] of [[1, 'with depth'], [4, 'with depth and smooth edg
 }
 // Stripes four of the layer's pixels wide, in a door over the canvas's left half: coarser, their edges are blurred.
 const stripes = `record 0\n--- vertex\n#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }\n--- fragment\n#version 300 es\nprecision highp float;\nout vec4 color;\nvoid main() { color = vec4(vec3(step(0.5, fract(gl_FragCoord.x / 4.0))), 1.0); }\n`
-for (const [fine, scale, samples, coarse, name] of [[0.5, 3, 0, true, 'a coarser door is drawn coarser, to the edges of its box and no further'],
-    [0.5, 3, 4, true, 'the same with depth and smooth edges'], [0.5, 1, 0, false, 'none is coarser on a screen of one pixel a point']]) {
-    const [inside, outside, between, error] = await page.evaluate(async ([code, fine, scale, samples]) => {
+for (const [fine, scale, samples, coarse, name, dots = 0] of [[0.5, 3, 0, true, 'a coarser door is drawn coarser, to the edges of its box and no further'],
+    [0.5, 3, 4, true, 'the same with depth and smooth edges'], [0.5, 1, 0, false, 'none is coarser on a screen of one pixel a point'],
+    [1, 3, 0, true, 'a door with dots of one is painted with one pixel a point from the first frame on', 1],
+    [1, 3, 0, false, 'one that asks for more dots than the screen has gets the screen', 4]]) {
+    const [inside, outside, between, error] = await page.evaluate(async ([code, fine, dots, scale, samples]) => {
         const { Doors } = await import('http://door/door.js')
         const canvas = Object.assign(document.createElement('canvas'), { width: 200, height: 100 })
         const gl = canvas.getContext('webgl2', { antialias: false, depth: false })
@@ -66,7 +68,7 @@ for (const [fine, scale, samples, coarse, name] of [[0.5, 3, 0, true, 'a coarser
         u32(1)
         f32(0, 0, 0, 0, 0, 0, 1, 1, ...half, ...half, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, ...half)
         u32(samples)
-        f32(fine)
+        f32(fine, dots)
         u32(1, 9, 0, 0, 0, 0, 0, 0, 0, 1, 3, 0, 0, 0)
         doors.call(2, 0n, new Uint8Array(bytes.buffer, 0, at))
         doors.prepare()
@@ -83,10 +85,79 @@ for (const [fine, scale, samples, coarse, name] of [[0.5, 3, 0, true, 'a coarser
             if (all[i] > 20 && all[i] < 235) found[2]++
         }
         return [...found, gl.getError()]
-    }, [stripes, fine, scale, samples])
+    }, [stripes, fine, dots, scale, samples])
     const ok = inside === 10000 && outside === 10000 && (coarse ? between > 1000 : between === 0) && error === 0
     if (!ok) bad++
     console.log(`${ok ? '✓' : '✗'} ${name}${ok ? '' : `: ${inside} of 10000 painted, ${outside} of 10000 left alone, ${between} between black and white, getError ${error}`}`)
+}
+// What the painter keeps while buffers and shaders come and go, and names that are alike in their lower 53 bits, as
+// those of the same bytes kept as records and as indices are.
+const [alike, gone, anew] = await page.evaluate(async () => {
+    const { Doors } = await import('http://door/door.js')
+    const canvas = Object.assign(document.createElement('canvas'), { width: 8, height: 8 })
+    const gl = canvas.getContext('webgl2', { antialias: false, depth: false })
+    let arrays = 0
+    const [create, drop] = [gl.createVertexArray.bind(gl), gl.deleteVertexArray.bind(gl)]
+    gl.createVertexArray = () => { arrays++; return create() }
+    gl.deleteVertexArray = (vao) => { if (vao) arrays--; drop(vao) }
+    const doors = new Doors({ gl, canvas, scale: 1, width: 8, height: 8, pictures: new Map(), empty: null, asset: async () => null })
+    const shader = 'record 16\nshape 8\nfield 0 float32x4 0\nshape_field 1 float32x2 0\n--- vertex\n#version 300 es\nlayout(location = 0) in vec4 moved;\nlayout(location = 1) in vec2 corner;\nvoid main() { gl_Position = vec4(corner + moved.xy, 0.0, 1.0); }\n--- fragment\n#version 300 es\nprecision highp float;\nout vec4 color;\nvoid main() { color = vec4(1.0); }\n'
+    const compile = () => doors.call(0, 7n, new TextEncoder().encode(shader))
+    const keep = (name, data, op = 1) => doors.call(op, name, new Uint8Array(data.buffer))
+    const forget = (name) => doors.call(1, name, new Uint8Array(0))
+    // One draw of three corners over the whole canvas, as `door_calls` sends it, and what it paints.
+    const draw = (records, vertices, indices) => {
+        const bytes = new DataView(new ArrayBuffer(256))
+        let at = 0
+        const u32 = (...all) => { for (const x of all) { bytes.setUint32(at, x, true); at += 4 } }
+        const f32 = (...all) => { for (const x of all) { bytes.setFloat32(at, x, true); at += 4 } }
+        u32(1)
+        f32(0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 8, 8, 0, 0, 8, 8, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 8, 8)
+        u32(0)
+        f32(1, 0)
+        u32(1)
+        for (const name of [7n, records, vertices, indices]) { bytes.setBigUint64(at, name, true); at += 8 }
+        u32(1, 3, 0, 0, 0)
+        doors.call(2, 0n, new Uint8Array(bytes.buffer, 0, at))
+        doors.prepare()
+        gl.clearColor(0, 0, 0, 0)
+        gl.clear(gl.COLOR_BUFFER_BIT)
+        doors.draw(0, [0, 0, 8, 8])
+        const all = new Uint8Array(8 * 8 * 4)
+        gl.readPixels(0, 0, 8, 8, gl.RGBA, gl.UNSIGNED_BYTE, all)
+        return all.filter((x, i) => i % 4 === 3 && x === 255).length
+    }
+    const held = () => [...doors.kept.values()].reduce((n, kept) => n + (kept.bound?.size ?? kept.bound?.length ?? 0), 0)
+    const record = new Float32Array(4), shape = new Float32Array([-1, -1, 3, -1, -1, 3]), order = new Uint16Array([0, 1, 2, 0])
+    compile()
+    const name = 0x0123456789abcdf1n, indices = name ^ (1n << 62n)
+    keep(name, record)
+    keep(3n, shape)
+    keep(indices, order, 3)
+    const first = draw(name, 3n, indices)
+    forget(indices)
+    const alike = [first, draw(name, 3n, 0n), doors.kept.size, gl.getError()]
+    forget(name)
+    // One shape, and records that come and go: nothing of those that went stays behind.
+    for (let i = 0n; i < 50n; i++) {
+        keep(101n + i, record)
+        draw(101n + i, 3n, 0n)
+        forget(101n + i)
+    }
+    const gone = [arrays, held()]
+    // A shader that is compiled anew, as after a hot reload that starts the view over.
+    keep(5n, record)
+    draw(5n, 3n, 0n)
+    compile()
+    const anew = [arrays, held(), draw(5n, 3n, 0n), arrays, gl.getError()]
+    return [alike, gone, anew]
+})
+for (const [ok, name, got] of [
+    [alike.join() === '64,64,2,0', 'the same bytes as records and as indices are two buffers', alike],
+    [gone.join() === '0,0', 'records that went leave nothing behind, their shape still there', gone],
+    [anew.join() === '0,0,64,1,0', 'a shader compiled anew leaves nothing of the one before', anew]]) {
+    if (!ok) bad++
+    console.log(`${ok ? '✓' : '✗'} ${name}${ok ? '' : `: ${got.join(', ')}`}`)
 }
 await one.close()
 process.exit(bad ? 1 : 0)

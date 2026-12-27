@@ -4,6 +4,22 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+## 0.5.21
+
+### A door that costs less
+
+- **`ui.Door.dots`: at most so many pixels to a point.** `dots: 2.0` paints a door with no more than that from its first
+  frame on, on a phone whose screen has three. It may ask for less than `coarser` goes down to.
+- In a browser, a door of many draws takes about half the script it took a frame: numbers that are the same as the draw
+  before them are sent to the chip once, and how its buffers are read is said once and kept.
+
+### The web
+
+- A built web app asks your server for its page at every visit. On a host that sends no `Cache-Control`, or GitHub Pages
+  within its ten minutes, the first visit after a deploy showed the old build. At an address, or with a `?`, it asks for
+  your front page too, without cookies. At the front page your server's log no longer says which other site a returning
+  visitor came from (`document.referrer` still does), and `SameSite=Strict` cookies now go with such a visit.
+
 ## 0.5.19
 
 ### To change in your app

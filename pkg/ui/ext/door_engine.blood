@@ -24,6 +24,7 @@ struct DoorAt {
     depth: bool
     smooth: bool
     coarser: bool
+    dots: f32 = 0.0
     rested: bool = false
     /// The camera in the frame being painted, the clock the shaders are given, and the box's place.
     scale: f32 = 1.0
@@ -153,7 +154,7 @@ fn DoorAt.moved(d: ui.engine.DoorAt, node: u32) -> ui.engine.DoorAt {
     note.append_copy(d.note)
     ui.engine.DoorAt {
         node, number: d.number, key: d.key.clone(), wide: d.wide, high: d.high, of: d.of, moving: d.moving, follow: d.follow, taps: d.taps, told: d.told
-        draws, drawn_ns: d.drawn_ns, note, depth: d.depth, smooth: d.smooth, coarser: d.coarser, rested: d.rested, scale: d.scale, x: d.x, y: d.y, turn: d.turn, time: d.time, rect: d.rect
+        draws, drawn_ns: d.drawn_ns, note, depth: d.depth, smooth: d.smooth, coarser: d.coarser, dots: d.dots, rested: d.rested, scale: d.scale, x: d.x, y: d.y, turn: d.turn, time: d.time, rect: d.rect
     }
 }
 
@@ -335,7 +336,10 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
         let n = places[p].door.to_u64()
         for x in places[p].uniforms { frame.push_u32_le(x.to_bits()) }
         for x in places[p].scissor { frame.push_u32_le(x.to_bits()) }
-        if n >= d.doors.len() { frame.push_u32_le(0u32); frame.push_u32_le(1.0f32.to_bits()); frame.push_u32_le(0u32); continue }
+        if n >= d.doors.len() {
+            for x in [0u32, 1.0f32.to_bits(), 0u32, 0u32] { frame.push_u32_le(x) }
+            continue
+        }
         let draws = d.doors[n].draws.len()
         // The samples a pixel of the layer a door is painted in ahead of the frame: 0 for a door without depth, which has none.
         frame.push_u32_le(if !d.doors[n].depth { 0u32 } else if d.doors[n].smooth { 4u32 } else { 1u32 })
@@ -343,8 +347,10 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
         // A door that may be coarser and is shown again is tried anew.
         if d.doors[n].coarser && !was_coarse && !book.coarse { book.pace = ui.engine.Pace {} }
         if d.doors[n].coarser { book.coarse = true }
-        // The share of the screen's pixels across that it is painted with.
+        // The share of the pixels it may have, across, that it is painted with, and how many to a point those are at
+        // most: 0 for as many as the screen has.
         frame.push_u32_le((if d.doors[n].coarser { book.pace.fine() } else { 1.0f32 }).to_bits())
+        frame.push_u32_le(std.num.max<f32>(d.doors[n].dots, 0.0).to_bits())
         frame.push_u32_le(draws.to_u32())
         let texture: u64 = 0
         for i in 0..draws {

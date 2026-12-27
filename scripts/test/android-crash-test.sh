@@ -10,6 +10,7 @@ P=com.example.boom
 
 build() {
     local out work
+    mkdir -p "$(dirname "$1")"
     out=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
     work=$(mktemp -d)
     trap "rm -rf '$work'" EXIT

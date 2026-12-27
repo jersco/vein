@@ -178,16 +178,37 @@ way, in a folder of their own: it works the same and is a quarter larger.
 When your Blood code stops, a phone's [report](device.md#events-errors-and-crashes) names the file and line, and a
 browser's only the kind of stop.
 
-The first visit keeps a copy of the app. After that the page still comes from your server, so a new build is seen at
-once. If it has not arrived after three seconds, or the server answers with an error, the copy opens instead: a train in a
-tunnel or a server that says nothing does not leave a blank screen. The new build is fetched behind it and opens the next
-time. A page and everything it loads are of one build, also in a tab that stays open while you deploy: the browser holds
-the build before the newest one too. Your host may send any cache headers. A redirect is followed, so an app that
-has moved, or that asks for a sign-in first, is not hidden by its old copy.
+The first visit keeps a copy of the app. After that the page still comes from your server, asked for at every visit
+whatever your host's headers say, so a new build is seen at once. If it has not arrived after three seconds, or the
+server answers with an error, the copy opens instead: a train in a tunnel or a server that says nothing does not leave a
+blank screen. The new build is fetched behind it and opens the next time. A page and everything it loads are of one
+build, also in a tab that stays open while you deploy: the browser holds the build before the newest one too. A redirect
+is followed, so an app that has moved, or that asks for a sign-in first, is not hidden by its old copy.
 
-Only the app's own page has this limit: its folder and `index.html`, and with [addresses](components.md#addresses) any
-path without a dot in its last part. Every other request takes as long as it takes. So a page that your own server
-makes, at such a path beside an app with addresses, must arrive within three seconds, or the app opens in its place.
+At your site's front page, with no `?` after it, that request is the copy's own: your server is not told which other
+site such a visitor came from (in the browser, `document.referrer` still says), and your cookies go with it,
+`SameSite=Strict` ones too, from whichever site the visitor came. At an [address](components.md#addresses), or with a
+`?`, the browser's own request goes to your server, once, so a sign-in link that works only once works. Beside it the
+copy asks for your front page, without cookies, and shows that where your server answers with your app's page or with an
+error. So do not put words of your own into `index.html` for one address: the front page takes its place. And if your
+front page itself asks for a sign-in, send the app's page with `Cache-Control: no-cache`, or an address may show the
+build from before your deploy.
+
+Only the app's own page has the three seconds: its folder and `index.html`, and with addresses any path without a dot in
+its last part. Every other request takes as long as it takes. So a page that your own server makes, at such a path
+beside an app with addresses, must arrive within three seconds, or the app opens in its place.
+
+Cloudflare Workers with a script of your own and `not_found_handling` gives the app's page at an address only to a
+browser's navigation. From behind the copy, Firefox's request is not one and reaches your script: where the script
+answers with an error the front page is shown, and where it answers with 200 that answer is. Name your script's paths in
+`run_worker_first` and Cloudflare gives the page at every other path however it is asked.
+
+With that copy there your host may send any cache headers. A visit that has none goes by them, and nothing in the app
+can change that: in a browser built into another app that keeps no copy, or after a first visit that was closed before the
+copy was made. A host that sends no `Cache-Control`, or a long one, may then give the build from before your deploy. Where
+that matters, have it send `Cache-Control: no-cache` for `index.html`, and for every path if the app has
+[addresses](components.md#addresses). Netlify and Cloudflare Pages ask each time by themselves; GitHub Pages lets a page be
+for ten minutes and cannot be told otherwise.
 
 Blood is compiled to WebAssembly and draws with WebGL 2. Everything on the screen is also there for screen
 readers, and typing goes through a real text field, so other languages' keyboards work.
