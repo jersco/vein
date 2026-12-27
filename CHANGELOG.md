@@ -4,6 +4,13 @@ The newest first. Until 1.0, a middle number that goes up may ask for changes in
 
 ## Unreleased
 
+## 0.4.15
+
+- **`vein check` says each mistake once, in plainer words**: a method that does not exist comes with the nearest one that
+  does, and a call with too many or too few arguments with the function's first line. An app whose tests do not compile
+  is no longer marked ✓.
+- `vein new` says which starter it used, and `vein new --help` which one it takes by itself.
+
 ## 0.4.14
 
 - **`vein shaders [FOLDER]` writes `shaders.gen.blood` from your `.wgsl` files**, and `vein dev` does it when one is

@@ -1,0 +1,341 @@
+/// The words `vein check` uses to say Blood's refusals plainly, and to keep an app's from being said twice.
+namespace tool
+
+/// A line of Blood's that begins a mistake.
+fn rejected_line(line: str) -> bool {
+    line.starts_with("[check] rejected ") || line.starts_with("[load] rejected ")
+}
+
+/// The mistakes in `words`, each from its `rejected` line to the line before the next, without Blood's summary.
+fn refused_blocks(words: str) -> Vec<str> {
+    let blocks: Vec<str> = []
+    let now: Vec<str> = []
+    for line in words.lines() {
+        if rejected_line(line) {
+            if now.len() > 0u64 { blocks.push(std.text.join(now, "\n")) }
+            now = [line.clone()]
+        } else if line.starts_with("error: ") {
+            if now.len() > 0u64 { blocks.push(std.text.join(now, "\n")); now = [] }
+        } else if now.len() > 0u64 { now.push(line.clone()) }
+    }
+    if now.len() > 0u64 { blocks.push(std.text.join(now, "\n")) }
+    blocks
+}
+
+/// `words` without the mistakes `said` already told, word for word; a summary goes with the last one.
+pub fn unrepeated(words: str, said: str) -> str {
+    if words == "" || said == "" { return words.clone() }
+    let old = refused_blocks(said)
+    if old.len() == 0u64 { return words.clone() }
+    let mine = refused_blocks(words)
+    if mine.len() == 0u64 { return words.clone() }
+    let kept: Vec<str> = []
+    for b in mine {
+        let first = before(b, "\n")
+        if !old.any({ o => before(o, "\n") == first }) { kept.push(b.clone()) }
+    }
+    if kept.len() == mine.len() { return words.clone() }
+    std.text.join(kept, "\n")
+}
+
+/// What a `rejected` line says: the code, the message, and `FILE:LINE:COL` without Blood's `(expr N)`.
+fn refused_parts(line: str) -> (str, str, str) {
+    let open = line.find_from("rejected ", 0) ?? return ("", "", "")
+    let rest = line[open + 9u64..]
+    let colon = rest.find_from(": ", 0) ?? return ("", rest.trim(), "")
+    let code = rest[0..colon].clone()
+    let after = rest[colon + 2u64..]
+    let at = after.rfind(" at ") ?? return (code, after.trim(), "")
+    let message = after[0..at].trim()
+    let spot = after[at + 4u64..].trim()
+    let end = spot.find_from(" (expr ", 0) ?? spot.len()
+    (code, message, spot[0..end].clone())
+}
+
+fn file_in(place: str) -> str {
+    let colon = place.find_from(":", 0) ?? place.len()
+    place[0..colon].clone()
+}
+
+fn line_in(place: str) -> u64 {
+    let colon = place.find_from(":", 0) ?? return 0u64
+    let rest = place[colon + 1u64..]
+    let end = rest.find_from(":", 0) ?? rest.len()
+    std.num.parse_u64(rest[0..end].clone()) ?? 0u64
+}
+
+fn column_in(place: str) -> u64 {
+    let first = place.find_from(":", 0) ?? return 0u64
+    let rest = place[first + 1u64..]
+    let colon = rest.find_from(":", 0) ?? return 0u64
+    std.num.parse_u64(rest[colon + 1u64..].clone()) ?? 0u64
+}
+
+/// Whether `file`, as Blood names it, is one of this app's own files and not a package's or another app's.
+fn Project.owns_file(p: Project, a: App, file: str) -> bool {
+    let f = if file.starts_with("${p.root}/") { file[p.root.len() + 1u64..].clone() } else { file.clone() }
+    let f = if f.starts_with("./") { f[2..].clone() } else { f }
+    let folder = if a.folder == "." { "" } else { a.folder.clone() }
+    if folder != "" { return f == folder || f.starts_with("$folder/") }
+    if f.starts_with(".vein/") || f.starts_with(".blood/") || f.starts_with("build/") || f.starts_with("/") { return false }
+    for k in p.packs {
+        if k.name != a.name && k.folder != "" && (f == k.folder || f.starts_with("${k.folder}/")) { return false }
+    }
+    for o in p.apps {
+        if o.name != a.name && o.folder != "" && (f == o.folder || f.starts_with("${o.folder}/")) { return false }
+    }
+    true
+}
+
+/// Whether Blood's `words` hold a mistake in this app's own files, tests included.
+pub fn Project.mistake_in(p: Project, a: App, words: str) -> bool {
+    for line in words.lines() {
+        if !rejected_line(line) { continue }
+        let (_, _, place) = refused_parts(line)
+        if place != "" && p.owns_file(a, file_in(place)) { return true }
+    }
+    false
+}
+
+/// The package whose names and sources `vein check` reads for a mistake in `file`.
+fn Project.owner_for(p: Project, owner: str, file: str) -> str {
+    if owner != "" && p.pack(owner) is .Some(_) { return owner.clone() }
+    for a in p.apps { if p.owns_file(a, file) { return a.name.clone() } }
+    let f = if file.starts_with("${p.root}/") { file[p.root.len() + 1u64..].clone() } else { file.clone() }
+    for k in p.packs {
+        if k.folder != "" && (f == k.folder || f.starts_with("${k.folder}/")) { return k.name.clone() }
+    }
+    owner.clone()
+}
+
+fn Project.source_line(p: Project, file: str, line: u64) -> str needs { std.sys.Fs } {
+    if file == "" || line == 0u64 { return "" }
+    let path = if file.starts_with("/") { file.clone() } else { p.path(file) }
+    let text = try { read_text(path)? } catch { Stop { .. } => "" }
+    let lines = text.lines()
+    if line - 1u64 < lines.len() { lines[line - 1u64].clone() } else { "" }
+}
+
+/// The name a declaration line gives the function, after the type for a method: `pub fn Phone.tap` is `tap`.
+fn fn_name(decl: str) -> str {
+    let t = decl.trim()
+    let at = t.find_from("fn ", 0) ?? return ""
+    let rest = t[at + 3u64..].trim()
+    let open = rest.find_from("(", 0) ?? rest.len()
+    let angle = rest.find_from("<", 0) ?? rest.len()
+    let whole = rest[0..std.num.min(open, angle)].trim()
+    let dot = whole.rfind(".") ?? return whole.clone()
+    whole[dot + 1u64..].trim().clone()
+}
+
+fn fn_is_method(decl: str) -> bool {
+    let t = decl.trim()
+    let at = t.find_from("fn ", 0) ?? return false
+    let rest = t[at + 3u64..].trim()
+    let open = rest.find_from("(", 0) ?? rest.len()
+    let angle = rest.find_from("<", 0) ?? rest.len()
+    rest[0..std.num.min(open, angle)].trim().contains(".")
+}
+
+fn is_fn_line(t: str) -> bool {
+    t.starts_with("pub fn ") || t.starts_with("fn ") || t.starts_with("priv fn ")
+}
+
+/// How many parameters a declaration's first line has, or 0 when its `(` is not closed on that line.
+fn param_count(decl: str) -> u64 {
+    let open = decl.find_from("(", 0) ?? return 0u64
+    let close = round_closes(decl, open) ?? return 0u64
+    let round: u64 = 0
+    let square: u64 = 0
+    let curly: u64 = 0
+    let angle: u64 = 0
+    let commas: u64 = 0
+    let any = false
+    let quoted = false
+    let escaped = false
+    for i in open + 1u64..close {
+        let c = decl.byte(i)
+        if quoted {
+            if escaped { escaped = false }
+            else if c == '\\' { escaped = true }
+            else if c == '"' { quoted = false }
+            continue
+        }
+        if c == '"' { quoted = true; any = true }
+        else if c == '(' { round += 1u64; any = true }
+        else if c == ')' { if round > 0u64 { round -= 1u64 } }
+        else if c == '[' { square += 1u64; any = true }
+        else if c == ']' { if square > 0u64 { square -= 1u64 } }
+        else if c == '{' { curly += 1u64; any = true }
+        else if c == '}' { if curly > 0u64 { curly -= 1u64 } }
+        else if c == '<' { angle += 1u64; any = true }
+        else if c == '>' { if angle > 0u64 { angle -= 1u64 } }
+        else if c == ',' && round == 0u64 && square == 0u64 && curly == 0u64 && angle == 0u64 { commas += 1u64 }
+        else if c != ' ' && c != 9u8 { any = true }
+    }
+    if any { commas + 1u64 } else { 0u64 }
+}
+
+/// The first line of `name`'s declaration in the packages `owner` uses, the app's own first. `expected` is the number of
+/// arguments Blood counts, which is the declaration's parameters (the one before the dot included); `in_pack` is the
+/// package a qualified call names, such as `vein` in `vein.row(...)`.
+fn Project.find_fn(p: Project, owner: str, name: str, expected: u64, method: bool, in_pack: str) -> str needs { std.sys.Fs } {
+    if name == "" { return "" }
+    let order: Vec<Pack> = []
+    if in_pack != "" {
+        if p.pack(in_pack) is .Some(k) { order.push(k) }
+    } else {
+        if p.pack(owner) is .Some(k) { order.push(k) }
+        for k in p.used(owner) { if k.name != owner { order.push(k.clone()) } }
+    }
+    let first_any = ""
+    for k in order {
+        for f in walk(p.path(k.folder)) {
+            if kind_of(f) != ".blood" || f.ends_with("_tests.blood") { continue }
+            let code = try { read_text(p.path(join(k.folder, f)))? } catch { Stop { .. } => "" }
+            for line in code.lines() {
+                let t = line.trim()
+                if !is_fn_line(t) || fn_name(t) != name || fn_is_method(t) != method { continue }
+                if param_count(t) == expected { return t }
+                if first_any == "" { first_any = t.clone() }
+            }
+        }
+    }
+    // Another line of the same name may be the one, when only one was found and its first line did not close.
+    if first_any != "" && param_count(first_any) == 0u64 { return first_any }
+    ""
+}
+
+/// The names of the public methods (not free functions) in the packages `owner` uses, the app's own included.
+fn Project.public_methods(p: Project, owner: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for k in p.used(owner) {
+        for f in walk(p.path(k.folder)) {
+            if kind_of(f) != ".blood" || f.ends_with("_tests.blood") { continue }
+            let code = try { read_text(p.path(join(k.folder, f)))? } catch { Stop { .. } => "" }
+            for line in code.lines() {
+                let t = line.trim()
+                if !t.starts_with("pub fn ") || !fn_is_method(t) { continue }
+                let name = fn_name(t)
+                if name != "" && !has(names, name) { names.push(name) }
+            }
+        }
+    }
+    names
+}
+
+/// The name at a call, whether it follows a dot, and what stands before the first dot.
+fn Project.call_at(p: Project, file: str, line: u64, col: u64) -> (str, bool, str) needs { std.sys.Fs } {
+    let text = p.source_line(file, line)
+    if col == 0u64 || col - 1u64 >= text.len() { return ("", false, "") }
+    let rest = text[col - 1u64..]
+    let open = rest.find_from("(", 0) ?? return ("", false, "")
+    let raw = rest[0..open].trim()
+    let end = raw.find_from("<", 0) ?? raw.len()
+    let call = raw[0..end].trim()
+    let dot = call.rfind(".") ?? return (call, false, "")
+    let name = call[dot + 1u64..].trim()
+    (name, true, before(call, "."))
+}
+
+/// What stands before the dot at a call at `col`: `p` in `p.taap(...)`, `s.path` in `s.path.taap(...)`.
+fn receiver_in(line: str, col: u64, name: str) -> str {
+    if col == 0u64 || col - 1u64 >= line.len() { return "" }
+    let rest = line[col - 1u64..]
+    let mark = rest.find_from(".${name}", 0) ?? return ""
+    rest[0..mark].trim()
+}
+
+/// The name a `dot_call` could not find and, when Blood names it, the type that has no such method.
+fn dot_parts(message: str) -> (str, str) {
+    if message.starts_with("no method `.") {
+        let rest = message[12..].clone()
+        let close = rest.find_from("`", 0) ?? return (rest.clone(), "")
+        let name = rest[0..close].clone()
+        let after = rest[close + 1u64..].clone()
+        let on = after.find_from(" on `", 0) ?? return (name, "")
+        let tail = after[on + 5u64..].clone()
+        let end = tail.find_from("`", 0) ?? tail.len()
+        return (name, tail[0..end].clone())
+    }
+    let end = message.find_from(" (", 0) ?? message.len()
+    (message[0..end].trim().clone(), "")
+}
+
+/// Our sentence for a `dot_call`: what has no such name, and the nearest public method when there is one.
+pub fn said_dot(name: str, on: str, line: str, col: u64, choices: Vec<str>) -> str {
+    let recv = receiver_in(line, col, name)
+    let what = if recv != "" { "`$recv`" } else if on != "" { "`$on`" } else { "what stands before the dot" }
+    let near: Vec<str> = choices.filter { c => c != name }
+    "There is no `$name` on $what.${meant(name, near)}"
+}
+
+fn number_in(word: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..word.len() {
+        let c = word.byte(i)
+        if c >= 48u8 && c <= 57u8 { n = n * 10u64 + (c - 48u8).to_u64() } else { break }
+    }
+    n
+}
+
+/// How many arguments Blood says the call takes and how many it counted: `(expected, got)`.
+fn arity_counts(message: str) -> (u64, u64) {
+    let parts = message.split(" ")
+    let expected: u64 = 0
+    let got: u64 = 0
+    for i in 0..parts.len() {
+        if i + 1u64 < parts.len() {
+            if parts[i] == "expected" { expected = number_in(parts[i + 1u64]) }
+            if parts[i] == "got" { got = number_in(parts[i + 1u64]) }
+        }
+    }
+    (expected, got)
+}
+
+/// A declaration without its opening brace: `pub fn Phone.tap(...) -> bool {` is `pub fn Phone.tap(...) -> bool`.
+fn signature(decl: str) -> str {
+    let d = decl.trim()
+    if d.ends_with("{") { d = d[0..d.len() - 1u64].trim() }
+    d
+}
+
+/// Our sentence for a wrong number of arguments: how many it takes, how many were written, and its first line below.
+pub fn said_arity(message: str, name: str, decl: str, method: bool) -> str {
+    let (expected, got) = arity_counts(message)
+    let takes = if method && expected > 0u64 { expected - 1u64 } else { expected }
+    let written = if method && got > 0u64 { got - 1u64 } else { got }
+    let what = if name == "" { "The function" } else { "`$name`" }
+    let args = if takes == 1u64 { "argument" } else { "arguments" }
+    let was = if written == 1u64 { "was" } else { "were" }
+    let said = "$what takes $takes $args, and $written $was written"
+    if decl == "" { return "$said." }
+    "$said:\n    ${signature(decl)}"
+}
+
+/// Blood's words for a person: the mistakes we know how to say plainly are said in our words.
+pub fn Project.clean_words(p: Project, owner: str, words: str) -> str needs { std.sys.Fs } {
+    let text = words.replace("blood check", "vein check")
+    if !text.contains("] rejected ") { return text }
+    let out: Vec<str> = []
+    for line in text.lines() {
+        if !rejected_line(line) { out.push(line.clone()); continue }
+        let (code, message, place) = refused_parts(line)
+        let file = file_in(place)
+        let where_ = p.owner_for(owner, file)
+        if code == "dot_call" {
+            let (name, on) = dot_parts(message)
+            let source = p.source_line(file, line_in(place))
+            out.push(said_dot(name, on, source, column_in(place), p.public_methods(where_)))
+        } else if code == "argument_arity_mismatch" {
+            let (name, dot, first) = p.call_at(file, line_in(place), column_in(place))
+            // `std` is Blood's own library, not a package of the project's; `p.pack` knows all the others.
+            let qualified = dot && (first == "std" || p.pack(first) is .Some(_))
+            let method = dot && !qualified
+            let (expected, _) = arity_counts(message)
+            let decl = p.find_fn(where_, name, expected, method, if qualified { first } else { "" })
+            out.push(said_arity(message, name, decl, method))
+        } else { out.push(line.clone()) }
+    }
+    std.text.join(out, "\n")
+}

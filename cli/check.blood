@@ -63,18 +63,28 @@ pub fn Project.check(p: Project, name: str) -> bool needs { Mac } fails { Stop }
     for a in p.apps { if meant_all.any({ m => m.app == a.name }) { p.make_room(a)? } }
     // The stores this run asks, which tidying them leaves.
     let asked: Vec<str> = []
+    // What "everything, called or not" said, so that no app says it a second time, and whether it found a mistake in that app.
+    let asked_all = name == ""
+    let told = ""
     // Checking an app passes over what it does not call. This does not.
-    if name == "" {
+    if asked_all {
         let r = p.ask_kept(["check"], "check")
         asked.push("check")
-        if !r.ok { fine = false; p.say_wrong("Everything, called or not", r.words()) }
+        if !r.ok { fine = false; told = r.words(); p.say_wrong("Everything, called or not", told, "") }
     }
     for m in meant_all {
         for (_, store) in m.asks { asked.push(store.clone()) }
         let answered = p.answers(m.asks, at_once)
+        let owner = if m.app != "" { m.app.clone() } else { m.asks[0].0.clone() }
         for i in 0..answered.len() {
             let r = answered[i]
-            if !r.ok { fine = false; p.say_wrong(m.title.clone(), r.words()) } else if i == 0u64 { say("${green("✓")} ${m.title}") }
+            if !r.ok {
+                fine = false
+                let fresh = if asked_all { unrepeated(r.words(), told) } else { r.words() }
+                if fresh != "" { p.say_wrong(m.title, fresh, owner) }
+            } else if i == 0u64 {
+                if p.may_tick(asked_all, told, m.clone()) { say("${green("✓")} ${m.title}") }
+            }
         }
         // The stores of an app go together: a new answer about the app, a new one about each.
         if !exists(p.path(".vein/db/${m.asks[0].1}")) { for (_, store) in m.asks { remove(p.path(".vein/db/$store")) } }
@@ -127,7 +137,15 @@ pub fn Project.answers(p: Project, asks: [(str, str)], at_once: bool) -> Vec<Ran
     } catch { std.sys.IoError { kind, .. } => [Ran { ok: false, out: "", err: kind.message() }] }
 }
 
-fn Project.say_wrong(p: Project, who: str, words: str) needs { std.sys.Stdio } {
-    say("${red("✗")} $who\n${p.short(words)}")
+fn Project.say_wrong(p: Project, who: str, words: str, owner: str) needs { std.sys.Stdio, std.sys.Fs } {
+    say("${red("✗")} $who\n${p.short(p.clean_words(owner, words))}")
     say_moved(words)
+}
+
+
+/// Whether an app whose own check passed may be marked ✓ after the whole project was checked first.
+pub fn Project.may_tick(p: Project, asked_all: bool, told: str, m: Meant) -> bool {
+    if !asked_all || told == "" || m.app == "" { return true }
+    for a in p.apps { if a.name == m.app && p.mistake_in(a, told) { return false } }
+    true
 }
