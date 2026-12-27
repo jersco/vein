@@ -4,6 +4,16 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+### Shaders
+
+- Shaders can share a part: `#include "light.part.wgsl"` for a file beside the shader, `#include "life/light.part.wgsl"`
+  for one of a package. A mistake in a part is told with the part's file and line, and `vein dev` makes the shaders
+  anew that use a part you save in the project; a package added from a folder outside it is read when `vein dev`
+  starts, as its code is ([docs/design/door.md](docs/design/door.md#shaders-written-once)).
+- `shaders.gen.blood` keeps a sum of what it was made from. `vein check` and `vein build` say when it is older than a
+  shader or a part, and `vein dev` makes it anew.
+- `vein shaders` and `vein shaders .` found no shaders, while the same folder by its full path worked.
+
 ### Ground under the hand
 
 - **Keys held drive tilted ground.** W, A, S and D or the arrows move it, Q and E (or Shift with left or right) turn

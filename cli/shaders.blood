@@ -1,6 +1,6 @@
 /// `vein shaders`: each .wgsl of a folder becomes a function `NAME_shader() -> ui.Shader` in shaders.gen.blood beside
 /// it, with its GLSL ES 3.00 and its Metal in it, for `View.door` (docs/design/door.md). The translator is bnaga, which
-/// the `vein` script fetches and builds once.
+/// the `vein` script fetches and builds once. What shaders share is in `.part.wgsl` files (`parts.blood`).
 namespace tool
 
 pub const SHADERS: str = "shaders.gen.blood"
@@ -9,7 +9,7 @@ pub const SHADERS: str = "shaders.gen.blood"
 pub fn shader_folders(top: str) -> Vec<str> needs { std.sys.Fs } {
     let found: Vec<str> = []
     for f in walk(top) {
-        if kind_of(f) != ".wgsl" || name_of(f) == "door.wgsl" || f.starts_with("build/") { continue }
+        if kind_of(f) != ".wgsl" || name_of(f) == "door.wgsl" || is_part(f) || f.starts_with("build/") { continue }
         let folder = if f.contains("/") { join(top, folder_of(f)) } else { top.clone() }
         if !has(found, folder) { found.push(folder) }
     }
@@ -39,10 +39,10 @@ pub fn translator() -> str needs { Mac } fails { Stop } {
 }
 
 /// Writes `folder`/shaders.gen.blood from the .wgsl files in `folder`, unless it says that already. How many shaders
-/// there are, and whether the file was written. A mistake is said with its file and line.
-pub fn translate(folder: str, namespace_: str, bnaga: str) -> (u64, bool) needs { Mac } fails { Stop } {
-    let files: Vec<str> = list(folder).filter { f => kind_of(f.name) == ".wgsl" && f.name != "door.wgsl" }.map { f => f.name.clone() }
-    files.sort()
+/// there are, and whether their code is new: the sums in front may be all that changed. A mistake is said with its file
+/// and line. `shelf`: the packages a shader may name, where the caller has read them.
+pub fn translate(folder: str, namespace_: str, bnaga: str, shelf: Vec<Pack> = []) -> (u64, bool) needs { Mac } fails { Stop } {
+    let files = shader_files(folder)
     if files.len() == 0 { return (0, false) }
     let space = if namespace_ != "" { namespace_.clone() } else { namespace_of(folder)? }
     if space == "" { fail Stop { words: "No .blood file in $folder says its namespace: give --namespace NAME." } }
@@ -50,26 +50,37 @@ pub fn translate(folder: str, namespace_: str, bnaga: str) -> (u64, bool) needs 
     let temp = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/vein-shaders-${std.sys.Process.pid()}"
     make_dir(temp)?
     defer remove(temp)
+    let packs = shelf.clone()
+    // Reading a project takes a while, and only a package's part needs one.
+    if packs.len() == 0 && includes_of(folder).any({ n => n.contains("/") }) { packs = shelf_around(folder)? }
     let made: Vec<str> = []
-    for file in files { made.push(one_shader(folder, file, prelude, temp, bnaga)?) }
-    let text = "// Written by `vein shaders` from the .wgsl files beside it. Do not edit.\nnamespace $space\n\n${std.text.join(made, "\n")}"
-    let to = "$folder/$SHADERS"
-    if exists(to) && read_text(to)? == text { return (made.len(), false) }
+    let made_of: Map<str, str> = Map.new()
+    made_of.insert(DOOR_PART.clone(), hex_of(hash(prelude)))
+    for file in files {
+        let own = read_text(join(folder, file))?
+        made_of.insert(file.clone(), hex_of(hash(own)))
+        let joined = pasted(join(folder, file), folder, own, packs.clone())?
+        for (name, sum) in joined.parts { made_of.insert(name.clone(), sum.clone()) }
+        made.push(one_shader(folder, file, joined, prelude, temp, bnaga)?)
+    }
+    let text = "${header(made_of)}namespace $space\n\n${std.text.join(made, "\n")}"
+    let to = join(folder, SHADERS)
+    let was = if exists(to) { read_text(to)? } else { "" }
+    if was == text { return (made.len(), false) }
     write(to, std.bytes.of_str(text))?
-    (made.len(), true)
+    (made.len(), without_sums(was) != without_sums(text))
 }
 
-/// One file's function.
-fn one_shader(folder: str, file: str, prelude: str, temp: str, bnaga: str) -> str needs { Mac } fails { Stop } {
+/// One file's function, from its text with the parts in it.
+fn one_shader(folder: str, file: str, joined: Joined, prelude: str, temp: str, bnaga: str) -> str needs { Mac } fails { Stop } {
     let name = file[0..file.len() - 5].clone()
-    let path = "$folder/$file"
+    let path = join(folder, file)
     if name == "" || std.text.is_ascii_digit(name.byte(0)) || wgsl_word(name, 0) != name { fail Stop { words: "$path: a shader's name is that of a function: letters, digits and _." } }
-    let own = read_text(path)?
-    let source = "$prelude$own"
+    let source = "$prelude${joined.text}"
     let all = "$temp/$name.wgsl"
     write(all, std.bytes.of_str(source))?
-    // What `vs` takes is looked for in the file alone: the prelude speaks of `vs` too.
-    let taken = wgsl_layout(path, own)?
+    // What `vs` takes is looked for in the file and its parts alone: the prelude speaks of `vs` too.
+    let taken = try { wgsl_layout(path, joined.text)? } catch { Stop { words } => fail Stop { words: shader_words(words, path, path, 0, joined) } }
     let at = bindings(without_comments(source))
     let lines = std.text.count(prelude, "\n")
     let parts: Vec<str> = []
@@ -77,7 +88,7 @@ fn one_shader(folder: str, file: str, prelude: str, temp: str, bnaga: str) -> st
     for f in taken.record.fields { head.push("field $f") }
     for f in taken.shape.fields { head.push("shape_field $f") }
     parts.push(std.text.join(head, "\n"))
-    let run_on = Turn { bnaga: bnaga.clone(), all: all.clone(), temp: temp.clone(), path: path.clone(), lines }
+    let run_on = Turn { bnaga: bnaga.clone(), all: all.clone(), temp: temp.clone(), path: path.clone(), lines, joined: joined.clone() }
     parts.push("--- vertex\n${tight(depth(path, glsl(run_on.out("$name.vert", ["--profile", "es300", "--entry-point", "vs"])?))?)}")
     parts.push("--- fragment\n${tight(glsl(run_on.out("$name.frag", ["--profile", "es300", "--entry-point", "fs"])?))}")
     parts.push("--- metal\n${tight(metal(run_on.out("$name.metal", [])?, at))}")
@@ -86,7 +97,7 @@ fn one_shader(folder: str, file: str, prelude: str, temp: str, bnaga: str) -> st
 }
 
 /// One run of the translator over the joined source `all`, which begins with the `lines` of the door's.
-struct Turn { bnaga: str, all: str, temp: str, path: str, lines: u64 }
+struct Turn { bnaga: str, all: str, temp: str, path: str, lines: u64, joined: Joined }
 
 fn Turn.out(t: Turn, to: str, options: Vec<str>) -> str needs { Mac } fails { Stop } {
     let args: Vec<str> = [t.bnaga.clone(), "--keep-coordinate-space"]
@@ -94,34 +105,42 @@ fn Turn.out(t: Turn, to: str, options: Vec<str>) -> str needs { Mac } fails { St
     args.push(t.all.clone())
     args.push("${t.temp}/$to")
     let r = run_command(command(args, "", []))
-    if !r.ok { fail Stop { words: shader_words(r.words(), t.all, t.path, t.lines) } }
+    if !r.ok { fail Stop { words: shader_words(r.words(), t.all, t.path, t.lines, t.joined.clone()) } }
     read_text("${t.temp}/$to")?
 }
 
-/// The translator's words about the joined source, told of the person's own file: its lines begin after the `before`
-/// lines of the door's.
-pub fn shader_words(words: str, joined: str, file: str, before: u64) -> str {
+/// The translator's words about the joined source `joined`, told of the person's own files: its lines begin after the
+/// `before` lines of the door's, and `from` says which of them are a part's.
+pub fn shader_words(words: str, joined: str, file: str, before: u64, from: Joined) -> str {
     let out: Vec<str> = []
+    // The file the latest place is in.
+    let head = file.clone()
     for line in words.lines() {
         let l = line.replace(joined, file)
-        out.push(moved_up(l, file, before))
+        out.push(placed(l, file, before, from, mut head))
     }
     std.text.join(out, "\n")
 }
 
-/// The line number in `FILE:LINE`, or before the `|` of the lines it quotes, counted from the start of the file.
-fn moved_up(line: str, file: str, before: u64) -> str {
+/// The place in `FILE:LINE`, or the line number before the `|` of the lines it quotes, as the file it comes from has it.
+fn placed(line: str, file: str, before: u64, from: Joined, mut head: str) -> str {
     let quoted_ = wgsl_space(line, 0)
-    let from = if found_at(line, "$file:", 0) is .Some(at) { at + file.len() + 1 }
-        else if line[quoted_ + wgsl_word(line, quoted_).len()..].starts_with(" |") { quoted_ }
+    let (at, start): (u64, u64) = if found_at(line, "$file:", 0) is .Some(at) { (at, at + file.len() + 1) }
+        else if line[quoted_ + wgsl_word(line, quoted_).len()..].starts_with(" |") { (quoted_, quoted_) }
         else { return line.clone() }
-    let digits = wgsl_word(line, from)
+    let digits = wgsl_word(line, start)
     let n = try { std.text.parse_u64(digits)? } catch { _ => return line.clone() }
     if n <= before { return line.clone() }
+    let (of, number) = from.place(n - before)
+    let now = "$number"
+    if start != quoted_ {
+        head = of.clone()
+        return "${line[0..at]}$of:$now${line[start + digits.len()..]}"
+    }
     // As wide as it was, so that the quoted lines keep their places.
-    let now = "${n - before}"
-    let room = if from == quoted_ { std.text.repeat(" ", digits.len() - now.len()) } else { "" }
-    "${line[0..from]}$room$now${line[from + digits.len()..]}"
+    let room = if now.len() < digits.len() { std.text.repeat(" ", digits.len() - now.len()) } else { "" }
+    let other = if of == head { "" } else { "  ($of)" }
+    "${line[0..at]}$room$now${line[start + digits.len()..]}$other"
 }
 
 // What `vs` takes
@@ -398,7 +417,7 @@ fn hex_of(n: u64) -> str {
 pub fn make_shaders(top: str, namespace_: str) -> bool needs { Mac } fails { Stop } {
     if !is_dir(top) { fail Stop { words: "There is no folder $top.", code: 2 } }
     let folders = shader_folders(top)
-    if folders.len() == 0 { fail Stop { words: "No .wgsl file in $top." } }
+    if folders.len() == 0 { fail Stop { words: "No shader in $top: a .wgsl file. A .part.wgsl is only a part of one." } }
     if namespace_ != "" && folders.len() > 1 { fail Stop { words: "--namespace goes with one folder: vein shaders ${folders[0]} --namespace NAME", code: 2 } }
     let bnaga = translator()?
     let fine = true
@@ -426,17 +445,22 @@ fn Session.shaders(mut s: Session, files: Vec<str>) -> Vec<str> needs { Mac, Wir
     let mine = wgsl.filter { f => name_of(f) != "door.wgsl" && (s.p.own() || !f.starts_with(framework)) && exists(f) }
     if mine.len() == 0 { return out }
     let folders: Vec<str> = []
-    for f in mine { if !has(folders, folder_of(f)) { folders.push(folder_of(f)) } }
+    for f in mine { if !is_part(f) && !has(folders, folder_of(f)) { folders.push(folder_of(f)) } }
+    // A saved part: the folders whose shaders include it.
+    let parts = mine.filter { f => is_part(f) }.map { f => name_of(f) }
+    for folder in s.p.folders_with(parts) { if !has(folders, folder) { folders.push(folder.clone()) } }
     let names = names_of(mine)
     let start = std.sys.Clock.now()
     let made: Vec<str> = []
+    let written: Vec<str> = []
     let wrong = ""
     try {
         let bnaga = translator()?
         for folder in folders {
-            let (count, wrote) = translate(folder, "", bnaga.clone())?
+            written.push(join(folder, SHADERS))
+            let (count, new_) = translate(folder, "", bnaga.clone(), s.p.shelf())?
             // After a mistake the places are still showing it: they get the code again, changed or not.
-            if count > 0 && (wrote || s.shader_wrong) { made.push("$folder/$SHADERS") }
+            if count > 0 && (new_ || s.shader_wrong) { made.push(join(folder, SHADERS)) }
         }
     } catch { Stop { words } => wrong = words.clone() }
     let ms = ms_since(start)
@@ -445,7 +469,7 @@ fn Session.shaders(mut s: Session, files: Vec<str>) -> Vec<str> needs { Mac, Wir
     else if made.len() == 0 { say(dim("$names  translated in $ms ms: the same shaders as before.")) }
     else { s.translated = "$names (translated in $ms ms)" }
     // What was just written is known, and is not another save.
-    for f in s.watch.look() { if !has(made, f) && !has(s.pending, f) { s.pending.push(f.clone()) } }
+    for f in s.watch.look() { if !has(written, f) && !has(s.pending, f) { s.pending.push(f.clone()) } }
     for f in made { if !has(out, f) { out.push(f.clone()) } }
     out
 }

@@ -285,7 +285,25 @@ bytes are packed as the fields stand, so write the fields in the order your byte
 upward. `vein shaders` refuses fields numbered in another order, two structs with neither named `shape`, and a
 `@location` argument of `vs` outside a struct: each would compile and draw the wrong thing.
 
-`vein dev` does the same when a `.wgsl` of the app is saved. The line of that save says how long the translation took;
+What several shaders share goes into a part, a file whose name ends in `.part.wgsl`, and a shader names it on a line of
+its own:
+
+```wgsl
+#include "light.part.wgsl"       // beside the shader
+#include "life/light.part.wgsl"  // at the root of the package "life", which this folder's package depends on
+```
+
+The part's text stands where the line did, as if it had been typed there: it uses what the shader declares, and there are
+no names or scopes of its own. A part is no shader and includes nothing. A mistake in a part is named with the part's
+file and line.
+
+`shaders.gen.blood` keeps a sum of each file it was made from, the parts too. When one of them is not as it was, for
+example after `vein update` brought a package's new part, `vein check` and `vein build` say `shaders are older than
+life/light.part.wgsl: run vein shaders`, and `vein dev` makes them anew by itself.
+
+`vein dev` does the same when a `.wgsl` of the project is saved, a part for each shader that includes it. A package
+added from a folder outside the project is read when `vein dev` starts, as its code is: start it again after a change
+there. The line of a save says how long the translation took;
 with a mistake in it, the app shows that and keeps the shaders it had.
 
 A package brings its shaders as Blood strings, not as files in `plugin.json`: nothing changes in the builds, there is
