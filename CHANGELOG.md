@@ -4,6 +4,13 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+### Quick reload
+
+- A changed title of `vein.button`, and words and numbers given to other parts called as `vein.NAME(…)` that share a
+  name with a method (`text`, `row`, `picture`, `menu` and their like), are on screen at once. They waited for a build.
+- Quick reload no longer goes off where a number stands in a package whose package.blood lists no dependency on `ui`,
+  such as one added from a folder.
+
 ### A folder added brings its parts
 
 - `vein add ../life` brings the packages inside the folder that are named after it, such as `life.ways`, and

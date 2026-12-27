@@ -47,12 +47,12 @@ test "words and numbers are read through the view" {
     """
     let out = copy_of(app)
     for want in [
-        "gap: v.num(${n(0)}, 8.0), pad: ui.Insets.all(-v.num(${n(1)}, 16.0)), name: \"n\"",
-        "v.col(\"all\",", "v.text(\"a\", v.said(${n(2)}, \"Today\"))",
-        "vein.title(mut v, \"t\", v.said(${n(3)}, \"Hello \\\"you\\\"\"))",
-        "title: v.said(${n(4)}, \"Days\"), key: \"d\"",
-        "inner.text(\"b\", inner.said(${n(5)}, \"In here\"))",
-        ".Fixed(inner.num(",
+        "gap: ui.View.num(v, ${n(0)}, 8.0), pad: ui.Insets.all(-ui.View.num(v, ${n(1)}, 16.0)), name: \"n\"",
+        "v.col(\"all\",", "v.text(\"a\", ui.View.said(v, ${n(2)}, \"Today\"))",
+        "vein.title(mut v, \"t\", ui.View.said(v, ${n(3)}, \"Hello \\\"you\\\"\"))",
+        "title: ui.View.said(v, ${n(4)}, \"Days\"), key: \"d\"",
+        "inner.text(\"b\", ui.View.said(inner, ${n(5)}, \"In here\"))",
+        ".Fixed(ui.View.num(inner, ",
     ] { assert out.contains(want) }
     // Nothing moves to another line.
     assert out.split("\n").len() == app.split("\n").len()
@@ -70,21 +70,21 @@ test "a closure that is given no view has nothing read through its argument" {
     fn mine(mut v: ui.View<Msg>, key: str, paint: |mut ui.canvas.Ctx| -> ()) {}
     """
     let out = copy_of(app)
-    assert !out.contains("g.num(") && out.contains("g.dot(4.0)") && out.contains("g.dot(5.0)")
-    assert out.contains("w.said(") && out.contains("gap: v.num(")
+    assert !out.contains("ui.View.num(g, ") && out.contains("g.dot(4.0)") && out.contains("g.dot(5.0)")
+    assert out.contains("ui.View.said(w, ") && out.contains("gap: ui.View.num(v, ")
 }
 
 test "a literal more or less renumbers only the function that has it" {
     let app = "fn draw(mut v: ui.View<Msg>) {\n    v.text(\"a\", \"One\")\n}\nfn foot(mut v: ui.View<Msg>) {\n    v.text(\"b\", \"Two\")\n}\n"
     let more = app.replace("v.text(\"a\", \"One\")", "v.text(\"z\", \"New\")\n    v.text(\"a\", \"One\")")
     let line = copy_of(app).split("\n")[4].clone()
-    assert line.contains("v.said(") && copy_of(more).contains(line)
+    assert line.contains("ui.View.said(v, ") && copy_of(more).contains(line)
 }
 
 test "a string over two lines is one string, and stays as written" {
     let app = "fn draw(mut v: ui.View<Msg>) {\n    v.text(\"a\", \"one\nv.text(2.0)\")\n    v.text(\"b\", \"Today\")\n}\n"
     let out = copy_of(app)
-    assert out.contains("\"one\nv.text(2.0)\"") && out.contains("v.said(${n(0)}, \"Today\")")
+    assert out.contains("\"one\nv.text(2.0)\"") && out.contains("ui.View.said(v, ${n(0)}, \"Today\")")
     assert asked(app, app.replace("Today", "Now")) == "${n(0)} | Now"
 }
 
@@ -216,10 +216,10 @@ fn agrees(r: Reader, path: str, before: str, now: str, words: str) -> bool {
         let a = old[x[k].at..x[k].end].clone()
         let b = new[y[k].at..y[k].end].clone()
         if a == b { continue }
-        // `view.said(ID, literal)` or `view.num(ID, literal)`.
-        if k < 4u64 { return false }
+        // `ui.View.said(view, ID, literal)` or `ui.View.num(view, ID, literal)`.
+        if k < 6u64 { return false }
         let id = new[y[k - 2u64].at..y[k - 2u64].end].clone()
-        let how = new[y[k - 4u64].at..y[k - 4u64].end].clone()
+        let how = new[y[k - 6u64].at..y[k - 6u64].end].clone()
         if how != "said" && how != "num" { return false }
         let .Some(value_told) = told.lookup(id) else { return false }
         // What a literal without escapes or separators says needs no reading.
@@ -262,4 +262,20 @@ test "no random edit of the framework's code is told anything its compile would 
 test "a call of dbg is one outside strings and comments" {
     assert calls_dbg("fn a() { dbg(1) }") && calls_dbg("fn a() { let x = std.dbg (1) }") && calls_dbg("dbg(1)")
     assert !calls_dbg("// dbg(1)\nfn a() { let s = \"dbg(2)\" }") && !calls_dbg("fn a(y: Y) { y.dbg(3) }") && !calls_dbg("fn dbg(x: u64) {}")
+}
+
+test "a part called by its namespace is that part, whatever method has its name" {
+    let kit = """
+    namespace kit
+    pub fn View.button<Msg>(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {}
+    pub fn Swipe.button<Msg>(w: Swipe, mut v: ui.View<Msg>, e: Env, i: u64, b: Box, move msg: Msg) {}
+    pub fn button<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, move msg: Msg) {}
+    pub fn View.said<Msg>(v: ui.View<Msg>, id: u64, move d: str) -> str { d }
+    """
+    let r = reader([kit])
+    let app = "fn draw(mut v: ui.View<Msg>) {\n    kit.button(mut v, e, \"add\", \"Add\", .Add)\n    v.button(\"go\", \"Go\", .Go)\n    row.button(mut v, e, \"k\", \"Kept\", .Add)\n}\n"
+    let out = r.copies([("app.blood", app)])[0].clone()
+    assert out.contains("kit.button(mut v, e, \"add\", ui.View.said(v, ") && out.contains("v.button(\"go\", ui.View.said(v, ")
+    // Of something that is no namespace it may be a method, and they disagree on what stands there.
+    assert out.contains("\"k\", \"Kept\"")
 }

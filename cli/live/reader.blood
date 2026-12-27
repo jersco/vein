@@ -196,6 +196,8 @@ struct Sig {
     own: bool
     /// Parameters or fields: the name, and what a literal there may be.
     takes: Vec<(str, Slot)>
+    /// The namespace of the file that declares a function.
+    space: str = ""
 }
 
 struct Sigs { fns: Map<str, Vec<Sig>>, structs: Map<str, Vec<Sig>> }
@@ -282,9 +284,15 @@ fn params(code: str, t: Vec<Tok>, i: u64) -> (Vec<(str, str)>, u64) {
 /// Adds the declarations of a file.
 fn Sigs.read(mut s: Sigs, code: str) {
     let t = lex(code)
+    let space = ""
     for i in 0..t.len() {
         if t[i].kind != .Word { continue }
         let w = piece(code, t, i)
+        if w == "namespace" && i + 1u64 < t.len() {
+            space = piece(code, t, i + 1u64)
+            let at = i + 2u64
+            while is_p(code, t, at, ".") && at + 1u64 < t.len() { space.push("."); space.push(piece(code, t, at + 1u64)); at += 2 }
+        }
         if w == "fn" && i + 1u64 < t.len() && t[i + 1u64].kind == .Word {
             let name = piece(code, t, i + 1u64)
             let on = ""
@@ -294,7 +302,7 @@ fn Sigs.read(mut s: Sigs, code: str) {
             if !is_p(code, t, at, "(") { continue }
             let (list, _) = params(code, t, at)
             let own = list.len() > 0 && on != "" && (list[0].1 == "Self" || list[0].1 == on || list[0].1.contains(".$on") || list[0].1.starts_with("$on<"))
-            let sig = Sig { name: name.clone(), on, own, takes: list.map { p => (p.0.clone(), takes(p.0.clone(), p.1.clone())) } }
+            let sig = Sig { name: name.clone(), on, own, takes: list.map { p => (p.0.clone(), takes(p.0.clone(), p.1.clone())) }, space: space.clone() }
             let all = s.fns.remove(name) ?? []
             all.push(sig)
             s.fns.insert(name, all)
@@ -332,9 +340,15 @@ fn Sigs.meant(s: Sigs, path: Vec<str>, view: str, n: u64) -> Vec<Slot> {
     let typed = path.len() > 1u64 && upper(path[path.len() - 2u64])
     let on_view = path.len() == 2u64 && path[0] == view
     let found: Vec<Slot> = []
+    // `vein.button(…)` is the `button` of the namespace `vein`, and no method: a method of the same name takes other
+    // things in other places.
+    let qualifier = ""
+    if !typed && !on_view { for i in 0..path.len() - 1u64 { if i > 0u64 { qualifier.push(".") }; qualifier.push(path[i]) } }
+    let named = qualifier != "" && all.any({ f => f.on == "" && f.space == qualifier })
     for f in all {
         let at = n
-        if typed { if f.on != path[path.len() - 2u64] { continue } }
+        if named { if f.on != "" || f.space != qualifier { continue } }
+        else if typed { if f.on != path[path.len() - 2u64] { continue } }
         else if on_view { if f.on != "View" || !f.own { continue }; at = n + 1u64 }
         // `name(…)`, `ui.name(…)`, or a method of some value.
         else if f.own { if path.len() == 1u64 { continue }; at = n + 1u64 }
@@ -568,7 +582,9 @@ fn numbers(found: Vec<Lit>, file: u64) -> Vec<u64> {
     out
 }
 
-/// The file as `vein dev` compiles it: each of `found` read through the view, by a number. No line moves.
+/// The file as `vein dev` compiles it: each of `found` read through the view, by a number. No line moves. The methods
+/// are called in full, `ui.View.num(v, …)`: a package whose package.blood lists no dependency on `ui` cannot call them
+/// as `v.num(…)`, and Life is one.
 fn wrapped(code: str, t: Vec<Tok>, found: Vec<Lit>, file: u64) -> str {
     let out = ""
     let done: u64 = 0
@@ -576,7 +592,7 @@ fn wrapped(code: str, t: Vec<Tok>, found: Vec<Lit>, file: u64) -> str {
     for k in 0..found.len() {
         let s = t[found[k].tok]
         out.push(code[done..s.at])
-        out.push("${found[k].view}.${if s.kind == .Text { "said" } else { "num" }}(${ids[k]}, ${code[s.at..s.end]})")
+        out.push("ui.View.${if s.kind == .Text { "said" } else { "num" }}(${found[k].view}, ${ids[k]}, ${code[s.at..s.end]})")
         done = s.end
     }
     out.push(code[done..])

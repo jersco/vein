@@ -6,7 +6,8 @@ A word or a size changed in a view takes about a second to reach the screen, nea
 ## How it works
 
 - `vein dev` compiles a copy of the project, in `.vein/live/<app>`. There `"Today"` in code that draws reads
-  `v.said(1, "Today")`, and `12.0` reads `v.num(2, 12.0)`. Both answer with what was told, else with the literal. No
+  `ui.View.said(v, 1, "Today")`, and `12.0` reads `ui.View.num(v, 2, 12.0)`. Both answer with what was told, else with
+  the literal. They are called in full since a package that lists no dependency on `ui` cannot write `v.num(…)`. No
   line moves. `num` is generic, so `12.0` keeps the type it had. What you wrote is never touched. The real numbers are
   long: each is made of the function the literal stands in and its place there, so that one literal more or less changes
   the code of that function alone.
