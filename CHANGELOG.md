@@ -117,6 +117,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ### The tool
 
+- `vein test` stopped with "blood: File too large", and said nothing of any test, where a run printed more than 128 MB,
+  as the frames of a large scene do. It now takes all of it.
 - **`vein check` names a box that says what its call passes by.** A `v.stack` starts its children at its corner, so
   `align`, `justify` and `gap` in its `ui.Box` do nothing, and neither do `align` and `justify` on a `v.scroll`, a
   `v.grid` or a `v.list`. It says where, and what to write instead. The Gallery's lens had one such.
