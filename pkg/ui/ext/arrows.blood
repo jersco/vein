@@ -3,8 +3,9 @@ namespace ui
 
 priv const ARROWS: str = "ui.arrow_keys"
 
-/// Up and down move the keyboard from button to button inside this box, and round from the last to the first. Tab still
-/// passes through them all.
+/// Up and down move the keyboard from button to button inside this box, and round from the last to the first; Home and
+/// End go to the first and the last. They reach the rows of a long list in it that are not drawn, and scroll to them.
+/// Tab still passes through them all.
 ///
 /// ```blood
 /// v.col("sizes", ui.Box { gap: 8.0 }) { mut v =>
@@ -68,17 +69,42 @@ priv fn into_by_arrow<Msg>(mut w: ui.Scene<Msg>, down: bool) -> ui.engine.FrameK
 fn move_by_arrow<Msg>(mut w: ui.Scene<Msg>, down: bool) -> ui.engine.FrameKind {
     let group = arrow_group(w, w.eph.focus)
     if group.is_none() { return into_by_arrow(mut w, down) }
+    paint_if(arrow_on(mut w, group, !down, false))
+}
+
+/// Home and End on a button of such a box: its first or last one gets the keyboard. None leaves the key to others.
+fn arrow_far<Msg>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods) -> Option<ui.engine.FrameKind> {
+    if !(key is ui.KeyIn.Home || key is ui.KeyIn.End) || mods.cmd || mods.ctrl || mods.opt || mods.shift { return .None }
+    let group = arrow_group(w, w.eph.focus)
+    if group.is_none() || ui.engine.current_field(w, w.eph.focus) is .Some(_) { return .None }
+    .Some(paint_if(arrow_on(mut w, group, key is ui.KeyIn.End, true)))
+}
+
+/// Gives the keyboard to the button of the box `group` after the one that has it, or before it with `reverse`, or with
+/// `far` to its first or last one. Rows a long list has not declared are scrolled to first. True when something changed.
+fn arrow_on<Msg>(mut w: ui.Scene<Msg>, group: ui.Id, reverse: bool, far: bool) -> bool {
     let order = tab_order(w)
+    let from = w.slab.v.decl.find(w.eph.focus)
+    // A step round the end of a list leaves the row it came from undeclared: what is left is to go to the far end.
+    let ends = far || from is .None
+    let found: Option<u64> = .None
     let at = w.eph.focus
-    for _ in 0..order.len() {
-        let .Some(k) = tab_next(w, order, at, !down) else { break }
-        let next = w.slab.v.decl.id[order[k].to_u64()]
-        if next == w.eph.focus { break }
-        if arrow_group(w, next) == group {
-            clear_pending_focus(mut w)
-            return if tab_take(mut w, order[k].to_u64()) { .Paint } else { .Idle }
+    for k in 0..order.len() {
+        let node: u64 = if ends { order[if reverse { order.len() - k - 1 } else { k }].to_u64() } else {
+            let .Some(n) = tab_next(w, order, at, reverse) else { break }
+            at = w.slab.v.decl.id[order[n].to_u64()]
+            if at == w.eph.focus { break }
+            order[n].to_u64()
         }
-        at = next
+        if tab_stop(w, node) && arrow_group(w, w.slab.v.decl.id[node]) == group { found = .Some(node); break }
     }
-    .Idle
+    let .Some(node) = found else { return false }
+    clear_pending_focus(mut w)
+    let step: Option<(u64, u64)> = match from {
+        .Some(f) => if ends { .None } else { .Some((f.to_u64(), node)) }
+        .None => .None
+    }
+    let again = ui.TabAgain { back: reverse, then: w.drawn, arrows: group, far: ends }
+    if tab_waits(mut w, order, step, again) { return true }
+    tab_take(mut w, node)
 }

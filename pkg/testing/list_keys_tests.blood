@@ -1,7 +1,7 @@
 /// The keys of `vein.list` and `vein.tree`, and the search field over them.
 namespace testing.list_keys_tests
 
-pub enum Msg { List(vein.ListEvent), Tree(vein.TreeTap), Find(str) }
+pub enum Msg { List(vein.ListEvent), Row(u64), Tree(vein.TreeTap), Find(str) }
 
 priv struct App {
     system: vein.System = vein.System {}
@@ -20,8 +20,19 @@ impl ui.App<Msg> for App {
         v.col("app", ui.Box { h: .Fill }) { mut v =>
             match s.case {
                 0u64 => v.scroll("page", ui.Box { h: .Fill }) { mut v =>
-                    vein.list(mut v, e, "rows", vein.ListSpec { count: 1_000, tap: true }, { i => i }, { x => .List(x) }) { mut v, r =>
+                    vein.list(mut v, e, "rows", vein.ListSpec { count: 2_000, tap: true }, { i => i }, { x => .List(x) }) { mut v, r =>
                         if r.part is .Row { vein.text(mut v, e, "name", "Row ${r.row}", .Body, .Primary) }
+                    }
+                },
+                3u64 => v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+                    vein.bare.lines(mut v, e, "lines", ui.Box {}, 2_000) { mut v, move l =>
+                        l.lazy(mut v, "rows", 44.0f32) { mut v, i =>
+                            v.stack("row", ui.Box { h: .Fixed { pt: 44.0 } }) { mut v =>
+                                let _ = l.line(mut v, e, i, "Row ${i}", false, .Row(i))
+                                v.read_once()
+                                vein.text(mut v, e, "name", "Row ${i}", .Body, .Primary)
+                            }
+                        }
                     }
                 },
                 1u64 => v.scroll("page", ui.Box { h: .Fill }) { mut v => vein.tree(mut v, e, "files", lines(), s.tree, { t => .Tree(t) }) },
@@ -32,6 +43,7 @@ impl ui.App<Msg> for App {
     fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         match msg {
             .List(x) => if x is .Tap { row, .. } { s.tapped = row }
+            .Row(i) => s.tapped = i
             .Tree(t) => { let _ = s.tree.follow(t, lines()) }
             .Find(w) => s.find = w.clone()
         }
@@ -56,6 +68,41 @@ test "the arrows go from row to row of a list, past what was drawn, and Return p
     assert p.check(app.tapped == 40, "row ${app.tapped}")
     assert p.key(mut app, "up") && p.key(mut app, "enter")
     assert p.check(app.tapped == 39, "row ${app.tapped}")
+}
+
+/// Presses `key`, then Return, and says which row that pressed.
+priv fn pressed(mut p: testing.Phone<Msg>, mut app: App, key: str) -> u64 {
+    let _ = p.key(mut app, key)
+    let _ = p.settle(mut app)
+    let _ = p.key(mut app, "enter")
+    let _ = p.settle(mut app)
+    app.tapped
+}
+
+/// Round the ends of a list of 2,000 rows, of which only those near the screen are drawn.
+priv fn ends(case: u64) needs { std.test.Asserts } {
+    let (p, app) = start(case)
+    assert p.key(mut app, "tab")
+    for (key, row) in [("up", 1_999u64), ("down", 0u64), ("end", 1_999u64), ("up", 1_998u64), ("home", 0u64), ("down", 1u64), ("end", 1_999u64), ("down", 0u64)] {
+        let got = pressed(mut p, mut app, key)
+        assert p.check(got == row, "${key}: row ${got}, not ${row}")
+        assert p.sees("Row ${row}")
+    }
+}
+
+test "Up, Down, Home and End reach any row of vein.list, round its ends" { ends(0) }
+
+test "Up, Down, Home and End reach any row of bare lines that are drawn lazily" { ends(3) }
+
+test "Tab goes on from the last row of a list of 2,000 to the first, and Shift+Tab back" {
+    let (p, app) = start(0)
+    assert p.key(mut app, "tab")
+    let last = pressed(mut p, mut app, "end")
+    assert p.check(last == 1_999, "row ${last}, not 1999")
+    let first = pressed(mut p, mut app, "tab")
+    assert p.check(first == 0, "Tab: row ${first}, not 0")
+    let back = pressed(mut p, mut app, "shift+tab")
+    assert p.check(back == 1_999, "Shift+Tab: row ${back}, not 1999")
 }
 
 test "Home and End go to a tree's first and last lines, and the arrows on from there" {

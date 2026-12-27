@@ -361,8 +361,7 @@ priv fn Job.act<Msg>(mut j: Job, w: ui.Scene<Msg>, thing: Option<drive.Found>, x
             out.feed.push((spoken_to(if up { ui.engine.A11Y_ACT_MORE } else { ui.engine.A11Y_ACT_LESS }, f.id, now), ""))
             j.said = "adjusted $what"
         },
-        // In one of the system's views `write` replaces all it holds, as `p.write` does in a test, and `insert`
-        // types at the caret. The app's own fields take both as the keyboard's text.
+        // `write` replaces all a field holds, as `p.write` does in a test, and `insert` types at the caret.
         .Write { text } | .Insert { text } => {
             let at_caret = j.action is .Insert { .. }
             // A button that was tapped holds the keyboard too.
@@ -384,7 +383,13 @@ priv fn Job.act<Msg>(mut j: Job, w: ui.Scene<Msg>, thing: Option<drive.Found>, x
                 }
             }
             if nowhere { return refused("No field has the keyboard, so there is nowhere to write. A tap on the field comes first.") }
-            out.feed.push((event(ui.engine.EV_COMMIT, 0u32, 0, 0, now), text.clone()))
+            // A host says all its field then holds, and after that where the caret is.
+            let (whole, behind) = if at_caret { w.typed_whole(text) ?? (text.clone(), 0u64) } else { (text.clone(), 0u64) }
+            out.feed.push((event(ui.engine.EV_COMMIT, 0u32, 0, 0, now), whole.clone()))
+            if behind > 0 {
+                let caret = ui.utf16_before(whole, whole.len() - behind).to_i32()
+                out.feed.push((event(ui.ios.EV_SELECT, 0u32, caret, caret, now), ""))
+            }
             j.said = "wrote ${j.typing(field, text, private_field(w, id))}"
         },
         .Scroll { way, .. } => {

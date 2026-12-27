@@ -337,16 +337,17 @@ vein.bare.list(mut v, e, "files", ui.Box {}, names.len(), s.list.at, { t => .Fil
 - Lines that are kept some other way, as a tree's or your own, take the same keys with `vein.bare.line_keys`: give it a
   `v.declared()` asked before the lines, how many there are and which one the keys are on.
 
-`vein.list` goes from row to row with the arrows, and `vein.tree` has a list's keys, Home and End among them, beside
-its own for folders.
+`vein.list` goes from row to row with the arrows, round from either end to the other, and Home and End go to its first
+and last row, also ones not drawn yet. `vein.tree` has a list's keys, beside its own for folders.
 
 ## The lines of a menu
 
 A menu of your own is an overlay (`vein.bare.layer`) with lines in it. `vein.bare.lines` is a list that keeps nothing:
-the arrow keys move the keyboard from line to line, and Return presses the one that has it. With
-`ListSpec { counts: false }` a screen reader hears a line's words and no "2 of 6", and with `ticks: true` as well it
-hears of an unticked line that it can be chosen. `vein.bare.sweep` is the finger that slides over the lines and lets go
-on one, also the finger whose holding opened them, and `vein.bare.shortcut` a line's keys. `vein.menu` is made of these.
+the arrow keys move the keyboard from line to line, Home and End to the first and the last, and Return presses the one
+that has it. With `ListSpec { counts: false }` a screen reader hears a line's words and no "2 of 6", and with
+`ticks: true` as well it hears of an unticked line that it can be chosen. `vein.bare.sweep` is the finger that slides
+over the lines and lets go on one, also the finger whose holding opened them, and `vein.bare.shortcut` a line's keys.
+`vein.menu` is made of these.
 
 ```blood
 vein.bare.layer(mut v, e, "sorts", s.from is .Some(_), .Some(.Closed), vein.bare.LayerSpec { stands: .By(near) }) { mut v, move o =>

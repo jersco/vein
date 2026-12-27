@@ -13,19 +13,32 @@ priv const BAR_MOST: f32 = 160.0
 /// how far to move that one so that the rows come.
 struct TabGap { scroll: u64, by: f32 }
 
+/// A step that waits for the rows it scrolled to: whether it goes back, and `drawn` when they were not yet there. With
+/// `arrows` it is one of the arrow keys inside that box, and with `far` one to the first or the last button of it.
+@derive(Copy)
+struct TabAgain { back: bool, then: u64, arrows: ui.Id = ui.Id.none(), far: bool = false }
+
 /// Moves the keyboard to the stop after the one that has it, or before it with `reverse`, round at the ends, and brings
 /// that one into view. True when something changed.
 fn tab_on<Msg>(mut w: ui.Scene<Msg>, reverse: bool) -> bool {
     let order = tab_order(w)
     let .Some(at) = tab_next(w, order, w.eph.focus, reverse) else { return false }
     let node = order[at].to_u64()
-    // A long list declares only the rows near the screen: the rest are scrolled to first, and Tab goes on from there.
-    if tab_gap(w, order, node, reverse) is .Some(gap) && tab_scroll(mut w, gap.scroll, gap.by) != 0.0 {
-        // They are declared by the next draw, and the step is taken then: one press, one move of the ring.
-        w.tab_again = .Some((reverse, w.drawn))
+    let again = ui.TabAgain { back: reverse, then: w.drawn }
+    if w.slab.v.decl.find(w.eph.focus) is .Some(from) && tab_waits(mut w, order, .Some((from.to_u64(), node)), again) {
         return true
     }
     tab_take(mut w, node)
+}
+
+/// A long list declares only the rows near the screen: those a step would pass over are scrolled to first, and it goes
+/// on from there. They are declared by the next draw, and the step is taken then: one press, one move of the ring. True
+/// when it has to wait for that.
+fn tab_waits<Msg>(mut w: ui.Scene<Msg>, order: Vec<u32>, step: Option<(u64, u64)>, again: ui.TabAgain) -> bool {
+    let .Some(gap) = tab_gap(w, order, step, again.back, again.arrows) else { return false }
+    if tab_scroll(mut w, gap.scroll, gap.by) == 0.0 { return false }
+    w.tab_again = .Some(again)
+    true
 }
 
 /// Gives the node the keyboard and scrolls it into view. True when something changed.
@@ -220,36 +233,45 @@ fn tab_bars<Msg>(w: ui.Scene<Msg>, p: u64, area: ui.Rect) -> (f32, f32) {
     (over, under)
 }
 
-/// The rows that a step from the node that has the keyboard to `to` would pass over without their being declared, if
-/// its list has stops at all. A step into a list from outside goes to that end of it; a step on inside it, a screen on.
-fn tab_gap<Msg>(w: ui.Scene<Msg>, order: Vec<u32>, to: u64, reverse: bool) -> Option<TabGap> {
-    let .Some(node) = w.slab.v.decl.find(w.eph.focus) else { return .None }
-    let from = node.to_u64()
+/// The rows that a step from node to node would pass over without their being declared, if their list has stops at all.
+/// A step into a list from outside goes to that end of it; a step on inside it, a screen on. With no `step` it goes to
+/// the first button of all, or the last with `reverse`, and what is missing at that end counts. With `within`, only the
+/// lists inside that box.
+fn tab_gap<Msg>(w: ui.Scene<Msg>, order: Vec<u32>, step: Option<(u64, u64)>, reverse: bool, within: ui.Id) -> Option<TabGap> {
+    let (low, high) = if within.is_none() { (0u64, w.slab.v.decl.len()) } else {
+        let .Some(g) = w.slab.v.decl.find(within) else { return .None }
+        (g.to_u64(), w.slab.v.decl.end[g.to_u64()].to_u64())
+    }
     for l in w.slab.v.lazies.items {
         let count = l.rows.len()
         if l.first == 0 && l.end >= count { continue }
         let .Some(at) = w.slab.v.decl.find(l.id) else { continue }
         let c = at.to_u64()
+        if c < low || c >= high { continue }
         let tops = (ui.engine.points(l.rows.top(std.num.min<u64>(l.first + 1, count))),
             ui.engine.points(l.rows.top(if l.end > 0 { l.end - 1 } else { 0 })), l.first > 0, l.end < count)
-        if tab_gap_in(w, order, c, from, to, reverse, tops) is .Some(gap) { return .Some(gap) }
+        if tab_gap_in(w, order, c, c, step, reverse, tops) is .Some(gap) { return .Some(gap) }
     }
     for l in w.slab.v.lazies.lists {
         if l.first == 0 && l.end >= l.count { continue }
         let .Some(at) = w.slab.v.decl.find(l.rows_id) else { continue }
         let c = at.to_u64()
+        // Its rows box starts at the first row drawn; the list's own box starts at the first row there is.
+        let .Some(whole) = w.slab.v.decl.find(l.id) else { continue }
+        if c < low || c >= high { continue }
         let tops = (ui.engine.points(l.rows.top(std.num.min<u64>(l.first + 1, l.count))),
             ui.engine.points(l.rows.top(if l.end > 0 { l.end - 1 } else { 0 })), l.first > 0, l.end < l.count)
-        if tab_gap_in(w, order, c, from, to, reverse, tops) is .Some(gap) { return .Some(gap) }
+        if tab_gap_in(w, order, c, whole.to_u64(), step, reverse, tops) is .Some(gap) { return .Some(gap) }
     }
     for l in w.slab.v.lazies.walls.list {
         let count = l.top.len()
         if count == 0 || (l.first == 0 && l.end >= count) { continue }
         let .Some(at) = w.slab.v.decl.find(l.id) else { continue }
         let c = at.to_u64()
+        if c < low || c >= high { continue }
         let last = std.num.min<u64>(if l.end > 0 { l.end - 1 } else { 0 }, count - 1)
         let tops = (l.top[std.num.min<u64>(l.first + 1, count - 1)], l.top[last], l.first > 0, l.end < count)
-        if tab_gap_in(w, order, c, from, to, reverse, tops) is .Some(gap) { return .Some(gap) }
+        if tab_gap_in(w, order, c, c, step, reverse, tops) is .Some(gap) { return .Some(gap) }
     }
     .None
 }
@@ -261,20 +283,22 @@ priv fn passes(from: u64, to: u64, reverse: bool, g: u64) -> bool {
     else { from < g && g <= to }
 }
 
-/// `tab_gap` of one list, whose box is node `c`. `rows`: where in it the second declared row and the last one start,
+/// `tab_gap` of one list, whose rows are under node `c` and whose first row starts at the top of node `whole`. `rows`: where in it the second declared row and the last one start,
 /// and whether rows are missing before the declared ones and after them.
-fn tab_gap_in<Msg>(w: ui.Scene<Msg>, order: Vec<u32>, c: u64, from: u64, to: u64, reverse: bool,
+fn tab_gap_in<Msg>(w: ui.Scene<Msg>, order: Vec<u32>, c: u64, whole: u64, step: Option<(u64, u64)>, reverse: bool,
     rows: (f32, f32, bool, bool)) -> Option<TabGap> {
     let (second, last, before, after) = rows
     let end = w.slab.v.decl.end[c].to_u64()
-    let head = before && passes(from, to, reverse, c + 1)
-    let tail = after && passes(from, to, reverse, end)
+    let (head, tail) = match step {
+        .Some((from, to)) => (before && passes(from, to, reverse, c + 1), after && passes(from, to, reverse, end))
+        .None => (before && !reverse, after && reverse)
+    }
     if !head && !tail { return .None }
     let stops = false
     for i in order { if i.to_u64() > c && i.to_u64() < end && tab_stop(w, i.to_u64()) { stops = true; break } }
     if !stops { return .None }
     let .Some(p) = tab_scroller(w, c) else { return .None }
-    let list = w.slab.shown.presented[c]
+    let list = w.slab.shown.presented[whole]
     let view = w.slab.shown.presented[p]
     let by = if reverse {
         if tail { list.y + list.h - view.y - view.h } else { list.y + second - view.y - view.h }

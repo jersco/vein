@@ -4,6 +4,20 @@ The newest first. Until 1.0, a middle number that goes up may ask for changes in
 
 ## Unreleased
 
+## 0.4.17
+
+### The keyboard in long lists
+
+- Up on the first row of a long list, and Down on its last, go to the other end: they went to the last or first row that
+  happened to be drawn. Tab from the last row of a long `vein.list` goes on to its first in the same way.
+- Where the arrows move the keyboard from button to button (`View.arrow_keys`, so lists, menus and the like), Home and
+  End go to the first and the last. A key your app binds is still the app's.
+
+### Tests
+
+- `p.insert` into a one-line field of your app types at the caret, as its doc said: it replaced all the field held. A
+  test that counted on that wants `p.write`. A recorded test played on a running app types the same way.
+
 ## 0.4.16
 
 ### The web
