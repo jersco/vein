@@ -4,6 +4,11 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+### Doors cost less on iPhone and Mac
+
+- A door with some hundred draws is written down in about two thirds of the time: records that change with every frame go
+  into the same few buffers in turn, and what two draws have in common is said once. Nothing to change in your app.
+
 ### The frame meter is out of the way
 
 - `application.frame_meter` lies lower on an iPhone, is less high and lets more through, so that the first rows of an app are seen.

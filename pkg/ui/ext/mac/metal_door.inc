@@ -43,15 +43,45 @@ static void mark_image_used(UiMetal *m, uint32_t img, id<MTLTexture> tex) {
 @implementation UiDoorFile
 @end
 
+// A frame has some hundred draws, and each asked four dictionaries: a third of the time a frame took to be written down.
+// These are asked before them. An entry goes when what it says is changed (`ui_door_changed`), so none outlives its owner.
+#define UI_DOOR_QUICK 1024u
+#define UI_DOOR_SHEETS 64u
+@class UiDoorProgram;
+typedef struct { uint64_t id; __unsafe_unretained id<MTLBuffer> buffer; } UiDoorHeld;
+typedef struct { uint64_t id; __unsafe_unretained UiDoorProgram *program; } UiDoorShader;
+typedef struct { uint32_t slot, across, down; uint64_t writes; __unsafe_unretained id<MTLTexture> of, made; } UiDoorSheet;
+// What the pass being written has set already, so that it is not said again: draws beside each other are much alike.
+typedef struct {
+    __unsafe_unretained id<MTLRenderPipelineState> state;
+    __unsafe_unretained id<MTLTexture> textures[8];
+    uint32_t numbers, numbers_at;
+    bool samplers;
+} UiDoorSaid;
+typedef struct { UiDoorHeld held[UI_DOOR_QUICK]; UiDoorShader shaders[64]; UiDoorSheet sheets[UI_DOOR_SHEETS]; uint32_t cut; UiDoorSaid said; } UiDoorQuick;
+
+static uint32_t ui_door_end(uint64_t id) { return (uint32_t)((id ^ id >> 21 ^ id >> 42) * 0x9E3779B1u >> 12); }
+
+// The buffers that the records of one draw take in turn, and which it was last.
+@interface UiDoorTurns : NSObject
+@property(nonatomic, strong) NSMutableArray<id<MTLBuffer>> *all;
+@property(nonatomic) NSUInteger at;
+@end
+@implementation UiDoorTurns
+@end
+
 @interface UiDoors : NSObject
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, UiDoorProgram *> *programs;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, id<MTLBuffer>> *kept;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, UiDoorFile *> *files;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, UiDoorTurns *> *turns;
 // A picture cut into layers, the picture it was made of and how often that had been written.
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSArray *> *arrays;
 // The doors of the frame being painted.
 @property(nonatomic, strong) NSMutableData *places, *draws, *numbers, *blocks, *textures;
 @property(nonatomic, strong) id<MTLSamplerState> edge, around;
+// What was looked up last, by the ends of its name. The dictionaries hold them.
+@property(nonatomic) UiDoorQuick *quick;
 // For doors with depth or drawn coarser: the layers they are painted in, as large as the target, the depth buffer of those with one sample
 // a pixel, the samples of those with four and their depth, the test against it and what lays a layer into the frame.
 // Nothing of it without such a door.
@@ -64,7 +94,32 @@ static void mark_image_used(UiMetal *m, uint32_t img, id<MTLTexture> tex) {
 @property(nonatomic) uint64_t generation;
 @end
 @implementation UiDoors
+- (void)dealloc { free(_quick); }
 @end
+
+static void ui_door_changed(UiDoors *d, uint64_t name) {
+    UiDoorHeld *held = &d.quick->held[ui_door_end(name) % UI_DOOR_QUICK];
+    if (held->id == name) *held = (UiDoorHeld){ 0 };
+    UiDoorShader *shader = &d.quick->shaders[ui_door_end(name) % 64u];
+    if (shader->id == name) *shader = (UiDoorShader){ 0 };
+}
+
+static id<MTLBuffer> ui_door_held(UiDoors *d, uint64_t name) {
+    if (!name) return nil;
+    UiDoorHeld *held = &d.quick->held[ui_door_end(name) % UI_DOOR_QUICK];
+    if (held->id == name) return held->buffer;
+    id<MTLBuffer> buffer = d.kept[@(name)];
+    if (buffer) { held->id = name; held->buffer = buffer; }
+    return buffer;
+}
+
+static UiDoorProgram *ui_door_shader(UiDoors *d, uint64_t name) {
+    UiDoorShader *shader = &d.quick->shaders[ui_door_end(name) % 64u];
+    if (shader->id == name && shader->program) return shader->program;
+    UiDoorProgram *program = d.programs[@(name)];
+    if (program) { shader->id = name; shader->program = program; }
+    return program;
+}
 
 static uint64_t ui_door_renderers = 0;
 
@@ -74,6 +129,8 @@ static UiDoors *ui_doors(UiMetal *m) {
     d.programs = [NSMutableDictionary new];
     d.kept = [NSMutableDictionary new];
     d.files = [NSMutableDictionary new];
+    d.turns = [NSMutableDictionary new];
+    d.quick = calloc(1, sizeof(UiDoorQuick));
     d.arrays = [NSMutableDictionary new];
     d.places = [NSMutableData new];
     d.draws = [NSMutableData new];
@@ -219,14 +276,38 @@ static void ui_door_read(UiDoors *d, const uint8_t *data, uint64_t len) {
     }
 }
 
+// The names of records that a frame writes anew (`written_name` in door_engine.blood) have this bit.
+#define UI_DOOR_WRITTEN (1ull << 63)
+
+// Room for the records of one draw that every frame writes: a few buffers in turn, one more than frames can be on the
+// GPU, so that none is written into while it is read. Each has some to spare, for a few more records make no new one.
+static id<MTLBuffer> ui_door_again(UiMetal *m, UiDoors *d, NSNumber *key, const uint8_t *data, uint64_t len) {
+    UiDoorTurns *turns = d.turns[key];
+    if (!turns) { turns = [UiDoorTurns new]; turns.all = [NSMutableArray new]; d.turns[key] = turns; }
+    turns.at = (turns.at + 1) % (RING_COUNT + 1);
+    id<MTLBuffer> buffer = turns.at < turns.all.count ? turns.all[turns.at] : nil;
+    // One far too large is let go too: a crowd that went by.
+    if (!buffer || buffer.length < len || buffer.length > len * 4 + 65536) {
+        buffer = [m->device newBufferWithLength:(len + len / 4 + 4095) & ~4095ull options:MTLResourceStorageModeShared];
+        if (!buffer) return nil;
+        if (turns.at < turns.all.count) turns.all[turns.at] = buffer;
+        else { turns.at = turns.all.count; [turns.all addObject:buffer]; }
+    }
+    memcpy(buffer.contents, data, len);
+    return buffer;
+}
+
 uint64_t ui_metal_door(UiMetal *m, uint32_t op, uint64_t id, const uint8_t *data, uint64_t len) {
     if (!m || !m->device) return 0;
     UiDoors *d = ui_doors(m);
     NSNumber *key = @(id);
+    if (op != 2) ui_door_changed(d, id);
     if (op == 0) d.programs[key] = ui_door_compile(m, data, len);
     else if (op == 1 || op == 3) {
-        // A new buffer each time: a frame still on the GPU keeps the bytes it had.
-        d.kept[key] = len ? [m->device newBufferWithBytes:data length:len options:MTLResourceStorageModeShared] : nil;
+        d.kept[key] = len ? (op == 1 && id & UI_DOOR_WRITTEN ? ui_door_again(m, d, key, data, len) : [m->device newBufferWithBytes:data length:len options:MTLResourceStorageModeShared]) : nil;
+        __auto_type buffer = d.kept[key];
+        if (buffer) d.quick->held[ui_door_end(id) % UI_DOOR_QUICK] = (UiDoorHeld){ .id = id, .buffer = buffer };
+        if (!len) d.turns[key] = nil;
         d.files[key] = nil;
     } else if (op == 2) ui_door_read(d, data, len);
     // From bit 48, the screen's pixels to a point in sixteenths.
@@ -275,7 +356,24 @@ static bool ui_door_counts(UiDoors *d, const UiDoorProgram *p, const UiDoorDraw 
 }
 
 // The squares of `texture` as layers that repeat, with smaller copies, made once.
+static id<MTLTexture> ui_door_cut(UiMetal *m, UiDoors *d, id<MTLTexture> texture, UiDoorTexture t);
 static id<MTLTexture> ui_door_layers(UiMetal *m, UiDoors *d, id<MTLTexture> texture, UiDoorTexture t) {
+    uint64_t writes = t.slot >= 1 && t.slot <= MAX_IMAGES ? m->image_writes[t.slot - 1] : 0;
+    UiDoorQuick *quick = d.quick;
+    UiDoorSheet *sheet = NULL;
+    for (uint32_t i = 0; i < quick->cut && !sheet; i++) {
+        UiDoorSheet *one = &quick->sheets[i];
+        if (one->slot == t.slot && one->across == t.across && one->down == t.down) sheet = one;
+    }
+    if (sheet && sheet->of == texture && sheet->writes == writes) return sheet->made;
+    id<MTLTexture> made = ui_door_cut(m, d, texture, t);
+    // One made anew takes the old one's place here as in `arrays`, which was all that held it. With no room left, the rest are asked of `arrays`.
+    if (!sheet && quick->cut < UI_DOOR_SHEETS) sheet = &quick->sheets[quick->cut++];
+    if (sheet) *sheet = (UiDoorSheet){ .slot = t.slot, .across = t.across, .down = t.down, .writes = writes, .of = made ? texture : nil, .made = made };
+    return made;
+}
+
+static id<MTLTexture> ui_door_cut(UiMetal *m, UiDoors *d, id<MTLTexture> texture, UiDoorTexture t) {
     NSString *key = [NSString stringWithFormat:@"%u %u %u", t.slot, t.across, t.down];
     NSNumber *written = @(t.slot >= 1 && t.slot <= MAX_IMAGES ? m->image_writes[t.slot - 1] : 0);
     NSArray *old = d.arrays[key];
@@ -308,7 +406,7 @@ static id<MTLTexture> ui_door_layers(UiMetal *m, UiDoors *d, id<MTLTexture> text
 }
 
 static void ui_door_one(UiMetal *m, UiDoors *d, id<MTLRenderCommandEncoder> enc, const UiDoorDraw *draw, uint32_t samples) {
-    UiDoorProgram *p = d.programs[@(draw->shader)];
+    UiDoorProgram *p = ui_door_shader(d, draw->shader);
     if (!p.state || !draw->instances || !draw->corners) return;
     // Only in a door with depth: one painted straight into the frame writes what its box's round corners cut away too.
     const bool solid = !draw->blend && samples;
@@ -330,9 +428,9 @@ static void ui_door_one(UiMetal *m, UiDoors *d, id<MTLRenderCommandEncoder> enc,
         else if (solid) p.smoothSolid = state;
         else p.smooth = state;
     }
-    id<MTLBuffer> records = draw->records ? d.kept[@(draw->records)] : nil;
-    id<MTLBuffer> vertices = draw->vertices ? d.kept[@(draw->vertices)] : nil;
-    id<MTLBuffer> indices = draw->indices ? d.kept[@(draw->indices)] : nil;
+    id<MTLBuffer> records = ui_door_held(d, draw->records);
+    id<MTLBuffer> vertices = ui_door_held(d, draw->vertices);
+    id<MTLBuffer> indices = ui_door_held(d, draw->indices);
     if ((p.fields && !records) || (p.shapes && !vertices) || (draw->indices && !indices)) return;
     NSUInteger instances = 0, corners = 0;
     if (!ui_door_counts(d, p, draw, records, vertices, indices, &instances, &corners) || !instances || !corners) return;
@@ -342,20 +440,28 @@ static void ui_door_one(UiMetal *m, UiDoors *d, id<MTLRenderCommandEncoder> enc,
         uint32_t premultiplied = 0;
         if (!textures[i].slot || !image_texture(m, textures[i].slot, &premultiplied)) return;
     }
-    [enc setRenderPipelineState:state];
+    UiDoorSaid *said = &d.quick->said;
+    if (said->state != state) { [enc setRenderPipelineState:state]; said->state = state; }
     for (uint32_t i = 0; i < draw->textures; i++) {
         uint32_t premultiplied = 0;
         id<MTLTexture> texture = image_texture(m, textures[i].slot, &premultiplied);
         if (textures[i].across) texture = ui_door_layers(m, d, texture, textures[i]);
         else mark_image_used(m, textures[i].slot, texture);
+        if (i < 8 && said->textures[i] == texture) continue;
         [enc setVertexTexture:texture atIndex:i];
         [enc setFragmentTexture:texture atIndex:i];
+        if (i < 8) said->textures[i] = texture;
     }
-    [enc setVertexSamplerState:d.edge atIndex:0];
-    [enc setFragmentSamplerState:d.edge atIndex:0];
-    [enc setVertexSamplerState:d.around atIndex:1];
-    [enc setFragmentSamplerState:d.around atIndex:1];
-    if (draw->numbers) {
+    if (!said->samplers) {
+        [enc setVertexSamplerState:d.edge atIndex:0];
+        [enc setFragmentSamplerState:d.edge atIndex:0];
+        [enc setVertexSamplerState:d.around atIndex:1];
+        [enc setFragmentSamplerState:d.around atIndex:1];
+        said->samplers = true;
+    }
+    if (draw->numbers && (said->numbers != draw->numbers || said->numbers_at != draw->numbers_at)) {
+        said->numbers = draw->numbers;
+        said->numbers_at = draw->numbers_at;
         const float *numbers = (const float *)d.numbers.bytes + draw->numbers_at;
         NSUInteger bytes = (NSUInteger)draw->numbers * 4;
         if (bytes <= 4096) {
@@ -393,6 +499,7 @@ static bool ui_door_box(UiMetal *m, const UiDoorPlace *place, MTLScissorRect wit
 // Runs the draws of one door, inside `box`, into a pass of `samples` with a depth buffer, or of 0 into one without, with
 // `fine` of the screen's pixels across.
 static void ui_door_paint(UiMetal *m, UiDoors *d, id<MTLRenderCommandEncoder> enc, const UiDoorPlace *place, MTLScissorRect box, uint32_t samples, float fine) {
+    d.quick->said = (UiDoorSaid){ 0 };
     [enc setScissorRect:box];
     float uniforms[28];
     memcpy(uniforms, place->uniforms, sizeof(uniforms));
