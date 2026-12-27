@@ -6,7 +6,7 @@ pub enum Kind { Phone, Simulator, Mac, Android }
 
 /// `id` is what Xcode or adb calls it. `signer` is the certificate its apps are signed with, for an iPhone, and where adb is, for Android.
 /// `away`: a phone this Mac knows and cannot reach now.
-pub struct Device { kind: Kind, id: str, name: str, signer: str = "", on: bool = false, unpaired: bool = false, away: bool = false, wait: Wait = .Unlock }
+pub struct Device { kind: Kind, id: str, name: str, signer: str = "", on: bool = false, unpaired: bool = false, away: bool = false, wait: Wait = .Unlock, unopened: bool = false }
 
 /// What is done when an iPhone is locked or away: `.Unlock` waits only to open an app it already has, `.Phone` waits for it
 /// (`vein run`, `vein dev`), `.No` ends with `NOT_THERE` (`--no-wait`).
@@ -222,13 +222,14 @@ fn Device.boot(d: Device) needs { Mac } {
     let _ = run(["xcrun", "simctl", "bootstatus", d.id.clone()])
 }
 
-/// Puts the app on the device and opens it.
+/// Puts the app on the device and opens it, unless it is to stay `unopened` (an iPhone, a simulator).
 pub fn Device.start(mut d: Device, app: str, bundle: str, args: Vec<str>) needs { Mac } fails { Stop } {
     match d.kind {
         .Android => d.start_android(app, bundle, args)?,
         .Simulator => {
             d.boot()
             let _ = or_stop(run(["xcrun", "simctl", "install", d.id.clone(), app.clone()]))?
+            if d.unopened { return }
             let open: Vec<str> = ["xcrun", "simctl", "launch", "--terminate-running-process", d.id.clone(), bundle.clone()]
             for x in args { open.push(x.clone()) }
             let _ = or_stop(run(open))?
@@ -255,6 +256,7 @@ pub fn Device.start(mut d: Device, app: str, bundle: str, args: Vec<str>) needs 
                 if r.ok { break }
                 d.wait_out(r, false, mut waited)?
             }
+            if d.unopened { return }
             loop {
                 let open: Vec<str> = ["xcrun", "devicectl", "device", "process", "launch", "--terminate-existing", "--device", d.id.clone(), bundle.clone()]
                 for x in args { open.push(x.clone()) }

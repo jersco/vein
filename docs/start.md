@@ -45,6 +45,7 @@ tests, `l` shows what the app has said, and `?` lists the keys.
 `vein run phone` and `vein dev phone` say before they build when your iPhone is locked or away. They build anyway, then
 wait for it and put the app on by themselves; Ctrl+C ends the wait. `vein run phone --again` puts the last build on
 without building. A script or an agent adds `--no-wait`, and `vein` ends with code 4 where it would wait.
+`--no-open` puts the app on and leaves it closed, for an update nobody should be interrupted by.
 
 When more than one page or device has the app open, the line of a save names the one that answered, such as
 `Safari iPhone 390×844`, and says when one of them has not taken the newest code, and when it has.

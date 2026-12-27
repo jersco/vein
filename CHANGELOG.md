@@ -4,6 +4,10 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+### An update that does not open itself
+
+- `vein run phone --no-open` puts the finished app on an iPhone and leaves it closed. `sim` takes it too.
+
 ### Tests
 
 - A test that does not compile no longer stops the other tests of its package: `vein test` runs them and names that one
