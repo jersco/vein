@@ -44,7 +44,17 @@ typedef struct {
     uint32_t qi, qe, ti, te, ii, ie, si, se, ic_start, ic_count, g_start, g_count, max_band;
     const uint32_t *band_mask;
     const UiLayerBands *bands;
+    uint32_t halt, band;       // Drawing stops before image `halt`, in band `band`, and goes on from there (again.inc). 0: nowhere.
+    bool halted;
 } LayerCursor;
+
+// Whether images up to `end` are where drawing stops. Says so, and where, once.
+static bool halts(LayerCursor *c, uint32_t end, uint32_t band) {
+    if (!c->halt || c->ii >= c->halt || end < c->halt) return false;
+    c->halted = true;
+    c->band = band;
+    return true;
+}
 
 #if BLOOD_BENCH
 // `vein measure` leaves out one part of a picture at a time to see what it costs, and counts the pictures.
@@ -68,7 +78,7 @@ static void draw_bands(
     uint32_t from,
     uint32_t to
 ) {
-    if (from >= to) return;
+    if (from >= to || c->halted) return;
     if (LEFT_OUT(8u)) c->qe = c->qi;
     const InstanceSlot *slot = &m->slots[ri];
     const QuadInst *qdst = slot->quads.items;
@@ -79,7 +89,10 @@ static void draw_bands(
         draw_quads(m, pen, slot, u, psos, mats, c->qi, c->qe);
         id<MTLRenderCommandEncoder> enc = pen->enc;
         draw_tris(m, psos->state[PIPE_TRI], enc, ri, c->ti, c->te - c->ti, u);
-        draw_images(m, psos->state[PIPE_IMAGE], enc, slot->images.buffer, idst, c->ii, c->ie - c->ii, slot->clips.buffer, u);
+        bool stop = halts(c, c->ie, 0u);
+        uint32_t end = stop ? c->halt : c->ie;
+        draw_images(m, psos->state[PIPE_IMAGE], enc, slot->images.buffer, idst, c->ii, end - c->ii, slot->clips.buffer, u);
+        if (stop) { c->qi = c->qe; c->ti = c->te; c->ii = end; return; }
         draw_strokes(m, psos->state[PIPE_STROKE], enc, ri, c->si, c->se - c->si, u);
         draw_icons_range(m, psos->state[PIPE_ICON], enc, ri, c->ic_start, c->ic_count, u);
         draw_glyphs_range(m, psos->state[PIPE_GLYPH], psos->state[PIPE_GLYPH_COLOR], enc, ri, c->g_start, c->g_count, u);
@@ -99,8 +112,11 @@ static void draw_bands(
         }
         if (c->ii < c->ie) {
             uint32_t end = ui_image_band_end(idst, c->ii, c->ie, b);
+            bool stop = halts(c, end, b);
+            if (stop) end = c->halt;
             if (end > c->ii) draw_images(m, psos->state[PIPE_IMAGE], enc, slot->images.buffer, idst, c->ii, end - c->ii, slot->clips.buffer, u);
             if (end > c->ii) c->ii = end;
+            if (stop) return;
         }
         if (c->si < c->se) {
             uint32_t end = ui_stroke_band_end(sdst, c->si, c->se, b);

@@ -94,6 +94,7 @@ struct DoorBook {
     losses: u64 = 0
     saving_power: bool = false
     hot: bool = false
+    chip_ns: u64 = 0
     scale: f32 = 0.0
     unheard: bool = false
     /// The last frame had a door with depth, for which the painter may hold a layer.
@@ -108,7 +109,16 @@ struct DoorBook {
     still_ns: u64 = 0
     still_until_ns: u64 = 0
     scrolls: u64 = 0
+    /// The host shows frames that are the doors' alone; one of them is asked for; and the frame being shown is one.
+    apart: bool = false
+    asks: bool = false
+    alone: bool = false
+    /// When a frame was last shown.
+    last_ns: u64 = 0
 }
+
+/// On a screen of 120 refreshes a second a door that asks for 60 frames is given every other one: this long after the last.
+const SIXTIETH_NS: u64 = 12_500_000u64
 
 /// How long after a draw what drifts goes on (`ui.Draw.drift`): an app that says no more by then has stopped.
 priv const DRIFTS_NS: u64 = 6_000_000_000u64
@@ -153,6 +163,8 @@ priv const INDICES: u64 = 0x4000_0000_0000_0000u64
 pub const DOOR_SAVING: u64 = 0x8000_0000_0000_0000u64
 pub const DOOR_HOT: u64 = 0x4000_0000_0000_0000u64
 priv const DOOR_SCALE_AT: u64 = 48u64
+/// From this bit on, sixteen of them: how long the chip took for a frame of late, in hundredths of a millisecond.
+priv const DOOR_CHIP_AT: u64 = 32u64
 /// In a draw's flags: its numbers are those of an earlier draw of this frame and do not come again. In place of how many
 /// there are stands which block it is, counted among those that did come.
 priv const SAME_NUMBERS: u32 = 8u32
@@ -328,7 +340,7 @@ fn Decl.written_seen(d: ui.engine.Decl, s: ui.engine.Shown, w: f32, h: f32) -> b
     for door in d.doors {
         let written = false
         for draw in door.draws { if draw.written { written = true } }
-        if written && d.seen(s, door.node.to_u64(), w, h) { return true }
+        if written && d.in_window(s, door.node.to_u64(), w, h) { return true }
     }
     false
 }
@@ -344,12 +356,12 @@ priv fn DoorAt.live(door: ui.engine.DoorAt, calm: bool, unheard: bool) -> bool {
     false
 }
 
-/// Whether a door on screen wants every refresh. With `halved`, one that may be drawn coarser does not: it asks by the
-/// clock, for half of them.
+/// Whether a door on screen wants 60 frames a second, or as many as the screen has from `least` 100 on. With `halved`, one
+/// that may be drawn coarser does not: it asks by the clock, for half of them.
 @budget(max_heap_allocs: 0)
-fn Decl.doors_busy(d: ui.engine.Decl, s: ui.engine.Shown, calm: bool, unheard: bool, halved: bool, w: f32, h: f32) -> bool {
+fn Decl.doors_busy(d: ui.engine.Decl, s: ui.engine.Shown, calm: bool, unheard: bool, halved: bool, w: f32, h: f32, least: u32 = 50) -> bool {
     for door in d.doors {
-        if door.moving >= 50u32 && !(halved && door.coarser) && door.live(calm, unheard) && d.seen(s, door.node.to_u64(), w, h) { return true }
+        if door.moving >= least && !(halved && door.coarser) && door.live(calm, unheard) && d.in_window(s, door.node.to_u64(), w, h) { return true }
     }
     false
 }
@@ -378,21 +390,24 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
     book.deep = false
     // Everything a door of this draw names, on screen or not: the rest is forgotten.
     let named: Vec<u64> = []
-    for door in d.doors {
+    // A frame that is the doors' alone names what the last one did.
+    if !book.alone { for door in d.doors {
         for i in 0..door.draws.len() {
             if door.draws[i].written { named.push(written_name(door.number, i)) }
             else if !door.draws[i].records.nothing() { named.push(door.draws[i].records.hash) }
             if !door.draws[i].vertices.nothing() { named.push(door.draws[i].vertices.hash) }
             if !door.draws[i].indices.nothing() { named.push(door.draws[i].indices.hash ^ INDICES) }
         }
+    } }
+    if !book.alone {
+        let kept: Vec<u64> = []
+        let next: u64 = 0
+        for h in book.held {
+            if finds(named, h, mut next) { kept.push(h) }
+            else { calls.push(ui.engine.DoorCall { op: OP_KEEP, id: h, data: [] }) }
+        }
+        book.held = kept
     }
-    let kept: Vec<u64> = []
-    let next: u64 = 0
-    for h in book.held {
-        if finds(named, h, mut next) { kept.push(h) }
-        else { calls.push(ui.engine.DoorCall { op: OP_KEEP, id: h, data: [] }) }
-    }
-    book.held = kept
     book.next = 0u64
     let due: u64 = 0
     let frame = std.bytes.Bytes.with_capacity(4u64 + places.len() * 176u64)
@@ -499,7 +514,8 @@ fn DoorBook.heard(mut book: ui.engine.DoorBook, said: u64) -> bool {
     book.hot = (said & ui.engine.DOOR_HOT) != 0u64
     let sixteenths = (said >> DOOR_SCALE_AT) & 0x3FFFu64
     if sixteenths > 0u64 { book.scale = sixteenths.to_u32().to_f32() / 16.0 }
-    let losses = said & ((1u64 << DOOR_SCALE_AT) - 1u64)
+    book.chip_ns = ((said >> DOOR_CHIP_AT) & 0xFFFFu64) * 10_000u64
+    let losses = said & ((1u64 << DOOR_CHIP_AT) - 1u64)
     if losses == book.losses { return false }
     book.losses = losses
     book.shaders.clear()

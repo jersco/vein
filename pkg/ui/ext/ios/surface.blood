@@ -264,6 +264,8 @@ pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, e
     }
     if ev.kind == EV_PICTURE { w.pictures.arrived(ev.mods & 0xFFFF, ev.a.to_u32(), ev.b.to_u32(), w.now_ns); w.learn_shape(ev.mods & 0xFFFF); w.repaint(); return }
     if ev.kind == ui.engine.EV_A11Y_ACTION && ev.mods == ui.A11Y_ACT_SEEN { ui.reader_came(mut w, mut app, ui.engine.a11y_event_id(ev)); return }
+    // `app_loop.draw` shows a frame that is only the doors' by itself.
+    w.doors.apart = true
     if !ui.engine.route_event_tick(ev, mut w, mut app) { return }
     w.glides = false
     w.elsewhere = false
@@ -278,7 +280,10 @@ pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, e
     if ev.kind == ui.engine.EV_TICK { ui.pan_tick(mut w, mut app, ev.t_ns); ui.carry_tick(mut w, mut app, ev.t_ns); ui.drive_tick(mut w, ev.t_ns); ui.list_tick(mut w, mut app); ui.watch_tick(mut w, mut app); ui.hover_tick(mut w, mut app) }
     // A picture's next try: the frame asks for it.
     if ev.kind == ui.engine.EV_TICK && w.pictures.due_ns != 0 && w.now_ns >= w.pictures.due_ns { w.pictures.due_ns = 0; w.repaint() }
-    if ev.kind == ui.engine.EV_TICK && w.doors.due_ns != 0 && ev.t_ns >= w.doors.due_ns { w.doors.due_ns = 0; w.repaint() }
+    if ev.kind == ui.engine.EV_TICK {
+        if w.doors.due_ns != 0 && ev.t_ns >= w.doors.due_ns { w.doors.due_ns = 0; w.doors.asks = true }
+        else if ui.doors_turn(w, ev.t_ns) { w.doors.asks = true }
+    }
     if ev.kind == ui.engine.EV_DOWN { ui.press_began(mut w, ev) }
     let zoomed = (ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP) && ui.zoom_tap(mut w, ev)
     // A press beside an open swipe row only closes it.
@@ -472,6 +477,13 @@ pub fn step<A: ui.App<Msg>, Msg>(mut w: ui.Scene<Msg>, app: A, mut shell: ui.Win
 
 /// Gives the window `handle` what the last steps made: the drawing, what a screen reader hears, the field being typed in.
 pub fn present<Msg>(mut w: ui.Scene<Msg>, mut shell: ui.Window, mut kept: ui.ios.Kept, handle: u64) needs { ui.WindowHost } {
+    if w.doors.alone {
+        // The last frame once more, with the doors as they are now.
+        for p in mut shell.core.fb.doors { if p.door.to_u64() < w.slab.v.decl.doors.len() { p.uniforms[3u64] = w.slab.v.decl.doors[p.door.to_u64()].time } }
+        send_doors(mut w, shell.core.fb, handle)
+        show(mut w, shell.core.fb, handle)
+        return
+    }
     ui.tell_notes(mut w, handle)
     ui.tell_news(mut w, handle)
     visible(w, mut shell.a11y_nodes)
@@ -485,13 +497,18 @@ pub fn present<Msg>(mut w: ui.Scene<Msg>, mut shell: ui.Window, mut kept: ui.ios
     push_editor(w, handle)
     shell.core.sync_moving_run_loose(w.wants_frame_now())
     if w.pictures.show(w.slab.v.decl, mut shell.core.fb.images, w.now_ns) { w.repaint() }
-    let fb = shell.core.fb
-    let frame_text: [u8] = if fb.text.len() > 0u64 { fb.text.view_of() } else { w.slab.v.decl.bytes.view_of() }
     send_doors(mut w, shell.core.fb, handle)
+    show(mut w, shell.core.fb, handle)
+    shell.core.restore_auto_loose()
+}
+
+priv fn show<Msg>(mut w: ui.Scene<Msg>, fb: ui.engine.FrameBuffers, handle: u64) needs { ui.WindowHost } {
+    // The painter shows its last frame again where only the doors changed.
+    let bits = w.take_work_bits() | (if w.doors.alone { 0x1000u64 } else { 0u64 })
+    let frame_text: [u8] = if fb.text.len() > 0u64 { fb.text.view_of() } else { w.slab.v.decl.bytes.view_of() }
     let _ = ui.WindowHost.present_frame(handle, fb.quads.view_of(), fb.tris.view_of(), fb.icons.view_of(),
         fb.runs.view_of(), frame_text, fb.strokes.view_of(), fb.images.view_of(),
-        fb.clips.view_of(), w.take_work_bits(), 0)
-    shell.core.restore_auto_loose()
+        fb.clips.view_of(), bits, 0)
 }
 
 /// Gives the window `handle` what the frame's doors need that it has not got, before the frame that shows them.
@@ -500,7 +517,7 @@ priv fn send_doors<Msg>(mut w: ui.Scene<Msg>, fb: ui.engine.FrameBuffers, handle
         // With half the frames, the next one is asked for by the clock.
         let next = w.wants_frame_now() || w.doors.pace.halved()
         let rungs = w.slab.v.decl.pace_rungs(w.doors.scale)
-        w.doors.pace.saw(w.now_ns, next, w.slab.v.vw, w.slab.v.vh, rungs, ui.engine.Told { saving: w.doors.saving_power, hot: w.doors.hot })
+        w.doors.pace.saw(w.now_ns, next, w.slab.v.vw, w.slab.v.vh, rungs, ui.engine.Told { saving: w.doors.saving_power, hot: w.doors.hot, chip_ns: w.doors.chip_ns })
     }
     let calls = w.slab.v.decl.door_calls(fb.doors, fb.images, mut w.doors, w.now_ns, w.calm())
     let lost = false

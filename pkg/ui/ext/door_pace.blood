@@ -19,6 +19,11 @@ priv const PACE_AGAIN_NS: u64 = 60_000_000_000u64
 priv const IN_VAIN: u32 = 3u32
 priv const REST_NS: u64 = 30_000_000_000u64
 priv const REST_MOST_NS: u64 = 240_000_000_000u64
+/// Where the host says how long the chip takes for a frame, the doors are to blame only from `CHIP_BUSY_NS` on, a rung is
+/// sought on which it takes `CHIP_FITS_NS`, and a rung is taken back when it would still take no more, after `CHIP_CALM_NS`.
+priv const CHIP_BUSY_NS: u64 = 11_000_000u64
+priv const CHIP_FITS_NS: u64 = 12_500_000u64
+priv const CHIP_CALM_NS: u64 = 2_000_000_000u64
 /// The rungs: 1 has no smoothing, 2 to 5 have at most `rung_dots` pixels to a point, and 6 has half the frames too.
 priv const SMOOTH_OFF: u32 = 1u32
 priv const HALF: u32 = 6u32
@@ -52,12 +57,21 @@ struct Pace {
     next: bool = false
 }
 
+/// What a frame costs the chip on `rung`, in hundredths of what it does with all that was asked for, two pixels to a point
+/// and smoothing: a quarter of it is not for pixels.
+priv fn rung_cost(rung: u32) -> u64 { match rung { 0u32 => 100u64, 1u32 | 2u32 => 85u64, 3u32 => 58u64, 4u32 => 48u64, _ => 40u64 } }
+
+/// How long the chip would take on `to`, when it takes `chip` on `from`.
+priv fn chip_on(chip: u64, from: u32, to: u32) -> u64 { chip * rung_cost(to) / rung_cost(from) }
+
 /// What the device says of itself beside the times of its frames.
 struct Told {
     /// The person saves power: the screen may give only half the frames.
     saving: bool = false
     /// The system says the device is hot: no rung is taken back meanwhile.
     hot: bool = false
+    /// How long the chip took for a frame of late. 0 where nobody knows.
+    chip_ns: u64 = 0
 }
 
 /// Whether what moves is painted at half the frames.
@@ -133,6 +147,7 @@ fn Pace.saw(mut p: ui.engine.Pace, now_ns: u64, next: bool, wide: f32, high: f32
     p.seen = 0u64
     p.slow = 0u64
     p.sum = 0u64
+    if said.chip_ns != 0u64 { p.by_chip(now_ns, slow, rungs, said); return }
     if now_ns < p.until { return }
     if !slow {
         // What was stepped down to is enough.
@@ -168,4 +183,33 @@ fn Pace.saw(mut p: ui.engine.Pace, now_ns: u64, next: bool, wide: f32, high: f32
     p.vain += 1u32
     p.rung = down
     p.changed = now_ns
+}
+
+/// The same where the chip's own time is known: no rung is given up for a delay that was not the chip's, the one that is
+/// enough is gone to at once, and it comes back in seconds.
+priv fn Pace.by_chip(mut p: ui.engine.Pace, now_ns: u64, slow: bool, rungs: u32, said: ui.engine.Told) {
+    if p.calm >= CALM_NS && p.climbed == 0u64 { p.calm = CHIP_CALM_NS }
+    if slow && said.chip_ns >= CHIP_BUSY_NS {
+        let to = p.rung
+        while rung_under(to, rungs) is .Some(down) {
+            // Half the frames are the last thing to give, and only when the chip has no time for all of them.
+            if down >= HALF && chip_on(said.chip_ns, p.rung, to) < 16_600_000u64 { break }
+            to = down
+            if chip_on(said.chip_ns, p.rung, to) <= CHIP_FITS_NS { break }
+        }
+        if to == p.rung { return }
+        if p.climbed != 0u64 {
+            p.calm = if now_ns < p.climbed + PACE_AGAIN_NS { std.num.min<u64>(p.calm * 2u64, CALM_MOST_NS) } else { CHIP_CALM_NS }
+            p.climbed = 0u64
+        }
+        p.rung = to
+        p.changed = now_ns
+        return
+    }
+    if p.rung == 0u32 || said.hot || now_ns < p.changed + p.calm { return }
+    let up = above(p.rung, rungs)
+    if chip_on(said.chip_ns, p.rung, up) > CHIP_FITS_NS { return }
+    p.rung = up
+    p.changed = now_ns
+    p.climbed = now_ns
 }

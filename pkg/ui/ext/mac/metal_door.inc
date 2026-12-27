@@ -310,8 +310,8 @@ uint64_t ui_metal_door(UiMetal *m, uint32_t op, uint64_t id, const uint8_t *data
         if (!len) d.turns[key] = nil;
         d.files[key] = nil;
     } else if (op == 2) ui_door_read(d, data, len);
-    // From bit 48, the screen's pixels to a point in sixteenths.
-    return d.generation | (uint64_t)lroundf(m->scale * 16.0f) << 48;
+    // From bit 32 the chip's time, and from bit 48 the screen's pixels to a point in sixteenths.
+    return (d.generation & 0xFFFFFFFFuLL) | (uint64_t)atomic_load_explicit(&m->async_state->chip, memory_order_relaxed) << 32 | (uint64_t)lroundf(m->scale * 16.0f) << 48;
 }
 
 uint64_t ui_metal_door_file(UiMetal *m, uint32_t op, uint64_t id, const char *name, const uint8_t *data, uint64_t len) {

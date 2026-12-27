@@ -6,6 +6,9 @@ import { SOFTEN, Softener } from './soften.js'
 const LAYER = 256  // A key is a layer (0 or 256) and a band in it.
 const NONE = 0xFFFFFFFF
 const lost = () => {}
+/** Lays a picture as large as the screen over it, pixel for pixel. */
+const LAY = ['#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }',
+    '#version 300 es\nprecision highp float;\nuniform highp sampler2D picture;\nout vec4 color;\nvoid main() { color = texelFetch(picture, ivec2(gl_FragCoord.xy), 0); }']
 
 /** A 16-bit float's value. */
 function half(h) {
@@ -118,7 +121,13 @@ export class Renderer {
 
     setup() {
         const gl = this.gl
-        this.softener = null
+        this.softener = this.kept = null
+        // The chip's time for a frame of late, in hundredths of a millisecond, where the browser tells it. 0: not known.
+        this.chip = 0
+        this.turn = 0
+        this.asking = null
+        this.timer = this.again === lost ? null : gl.getExtension('EXT_disjoint_timer_query_webgl2')
+        this.whole = false
         // Started together, so that a browser that can compiles them side by side.
         const parts = Object.entries({ ...shaders }).filter(([, s]) => s.vertex && !s.android)
         const started = parts.map(([name, s]) => {
@@ -170,7 +179,7 @@ export class Renderer {
         this.height = height
         this.scale = scale
         const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale))
-        if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h }
+        if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; this.whole = false }
     }
 
     /** What `View.door` draws with: see door.js, which is loaded for the first page that has one. */
@@ -187,6 +196,7 @@ export class Renderer {
     /** Puts a decoded picture in a slot, or empties it. */
     picture(slot, bitmap) {
         const gl = this.gl, old = this.pictures.get(slot)
+        this.whole = false
         // A door may show it: no layer of doors keeps a picture from before.
         if (this.doors) this.doors.fresh = true
         if (old) { gl.deleteTexture(old); this.pictures.delete(slot) }
@@ -206,6 +216,7 @@ export class Renderer {
     frame(slot, source, w, h) {
         const gl = this.gl, t = this.pictures.get(slot)
         if (!t || t.w !== w || t.h !== h) { this.picture(slot, source); const made = this.pictures.get(slot); if (made) Object.assign(made, { w, h }); return }
+        this.whole = false
         gl.activeTexture(gl.TEXTURE6)
         gl.bindTexture(gl.TEXTURE_2D, t)
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
@@ -222,12 +233,29 @@ export class Renderer {
         return at
     }
 
+    /** Runs `draw`, a frame, and takes the chip's time for every eighth. */
+    timed(draw) {
+        const { gl, timer } = this
+        if (!timer || this.asking || this.turn++ % 8) { draw(); this.answer(); return }
+        const query = gl.createQuery()
+        gl.beginQuery(timer.TIME_ELAPSED_EXT, query)
+        try { draw() } finally { gl.endQuery(timer.TIME_ELAPSED_EXT) }
+        this.asking = query
+    }
+    answer() {
+        const { gl, timer, asking } = this
+        if (!asking || gl.isContextLost() || !gl.getQueryParameter(asking, gl.QUERY_RESULT_AVAILABLE)) return
+        const took = gl.getParameter(timer.GPU_DISJOINT_EXT) ? 0 : gl.getQueryParameter(asking, gl.QUERY_RESULT) / 1e4
+        if (took > 0 && took < 5e4) this.chip = Math.min(Math.max(Math.round(this.chip ? this.chip + (took - this.chip) * 0.4 : took), 1), 65535)
+        gl.deleteQuery(asking)
+        this.asking = null
+    }
+
     /** Draws a frame. `memory` is Blood's, the rest are pointers into it and how many of each there are. */
     present(memory, a) {
         const gl = this.gl
         if (gl.isContextLost() || !this.width) return false
         if (!this.programs) this.link()
-        const w = this.canvas.width, h = this.canvas.height
         const bytes = new Uint8Array(memory), ints = new Uint32Array(memory), floats = new Float32Array(memory)
         Object.assign(this, { bytes, ints, floats })
         const { quad, triangle, stroke, image } = this.batches
@@ -240,6 +268,8 @@ export class Renderer {
         triangle.load(bytes, a.tris, a.triCount, by_meta(a.tris, 1))
         stroke.load(bytes, a.strokes, a.strokeCount, by_meta(a.strokes, 2))
         image.load(bytes, a.images, a.imageCount, by_flags(a.images, 64, 60))
+        // Read again by `repeat`, when Blood's memory may be another.
+        if (image.count) image.data = image.data.slice()
 
         // Frame clips first: strokes and triangles name them by number. Text adds its own.
         this.clipCount = a.clipCount
@@ -262,8 +292,90 @@ export class Renderer {
         this.loadClips()
 
         this.findSpecial()
+        const bands = new Set()
+        for (const b of Object.values(this.batches)) for (const k of b.ranges.keys()) bands.add(k)
+        this.bands = [...bands].sort((x, y) => x - y)
+        this.parting = undefined
+        this.whole = true
         this.doors?.prepare()
-        gl.viewport(0, 0, w, h)
+        this.begin()
+        this.paint()
+        gl.disable(gl.BLEND)
+        this.bytes = this.ints = this.floats = null
+        return true
+    }
+
+    /** Draws the last frame once more, with the doors as they are now: nothing is read or uploaded for it. What lies over
+     *  the last door is painted once, into a picture laid over the doors of every such frame. False where it takes a whole frame. */
+    repeat() {
+        const gl = this.gl
+        if (!this.whole || !this.doors || gl.isContextLost()) return false
+        if (this.parting === undefined) this.parting = this.part()
+        if (!this.parting) return false
+        const w = this.canvas.width, h = this.canvas.height
+        if (!this.parting.kept) {
+            this.kept ??= { frame: gl.createFramebuffer(), lay: this.layer() }
+            const { kept } = this
+            gl.activeTexture(gl.TEXTURE7)
+            if (kept.w !== w || kept.h !== h) {
+                if (kept.picture) gl.deleteTexture(kept.picture)
+                Object.assign(kept, { w, h, picture: gl.createTexture() })
+                gl.bindTexture(gl.TEXTURE_2D, kept.picture)
+                gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h)
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+                gl.bindFramebuffer(gl.FRAMEBUFFER, kept.frame)
+                gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, kept.picture, 0)
+            }
+            gl.bindTexture(gl.TEXTURE_2D, null)
+            gl.bindFramebuffer(gl.FRAMEBUFFER, kept.frame)
+            this.begin()
+            this.paint('over')
+            gl.disable(gl.BLEND)
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+            this.parting.kept = true
+        }
+        this.doors.prepare()
+        this.begin()
+        this.paint('under')
+        gl.useProgram(this.kept.lay)
+        gl.activeTexture(gl.TEXTURE7)
+        gl.bindTexture(gl.TEXTURE_2D, this.kept.picture)
+        gl.bindVertexArray(this.empty)
+        gl.drawArrays(gl.TRIANGLES, 0, 3)
+        // Not left bound where the next one is painted into it.
+        gl.bindTexture(gl.TEXTURE_2D, null)
+        gl.disable(gl.BLEND)
+        return true
+    }
+
+    /** What lays the kept picture. */
+    layer() {
+        const gl = this.gl, p = gl.createProgram()
+        LAY.forEach((source, i) => { const s = gl.createShader(i ? gl.FRAGMENT_SHADER : gl.VERTEX_SHADER); gl.shaderSource(s, source); gl.compileShader(s); gl.attachShader(p, s) })
+        gl.linkProgram(p)
+        gl.useProgram(p)
+        gl.uniform1i(gl.getUniformLocation(p, 'picture'), 7)
+        return p
+    }
+
+    /** Where the last frame's last door stands: its band and its place among the pictures. Null without one, or where a
+     *  hole or a softening box lies over it, which change what is under them. */
+    part() {
+        const { image, quad } = this.batches
+        if (!image.count) return null
+        const slots = new DataView(image.data.buffer, image.data.byteOffset)
+        for (const [key, [start, n]] of [...image.ranges].sort((a, b) => b[0] - a[0])) for (let i = start + n - 1; i >= start; i--) {
+            if (!(slots.getUint32(i * 64 + 60, true) & 64)) continue
+            for (const [k, [first, count]] of quad.ranges) if (k > key) for (const at of [...this.holes, ...this.softs.keys()]) if (at >= first && at < first + count) return null
+            return { key, at: i }
+        }
+        return null
+    }
+
+    begin() {
+        const gl = this.gl
+        gl.viewport(0, 0, this.canvas.width, this.canvas.height)
         gl.disable(gl.SCISSOR_TEST)
         gl.clearColor(0, 0, 0, 0)
         gl.clear(gl.COLOR_BUFFER_BIT)
@@ -271,22 +383,21 @@ export class Renderer {
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
         gl.activeTexture(gl.TEXTURE0)
         gl.bindTexture(gl.TEXTURE_2D, this.clips)
+    }
 
-        const bands = new Set()
-        for (const b of Object.values(this.batches)) for (const k of b.ranges.keys()) bands.add(k)
-        const { hides } = this
-        for (const k of [...bands].sort((x, y) => x - y)) {
+    /** Draws the bands of the frame: all of it, or of its `part` 'under' and with the last door or 'over' it. */
+    paint(part) {
+        const gl = this.gl, w = this.canvas.width, h = this.canvas.height, { hides, parting } = this
+        for (const k of this.bands) {
+            if (part === 'under' && k > parting.key || part === 'over' && k < parting.key) continue
             const under = hides && k < hides.key
             if (under && hides.y <= 0) continue
             const rows = under ? Math.min(Math.ceil((hides.y + 1) * h / this.height), h) : h
             const within = [0, h - rows, w, rows]
             if (under) { gl.enable(gl.SCISSOR_TEST); gl.scissor(...within) }
-            this.band(k, within, under)
+            this.band(k, within, under, part && k === parting.key ? part : null)
             if (under) gl.disable(gl.SCISSOR_TEST)
         }
-        gl.disable(gl.BLEND)
-        this.bytes = this.ints = this.floats = null
-        return true
     }
 
     loadClips() {
@@ -335,9 +446,10 @@ export class Renderer {
         }
     }
 
-    band(key, within, under) {
-        const gl = this.gl, { quad, triangle, stroke, image, glyph } = this.batches
-        let r = quad.ranges.get(key)
+    /** The band with the last door is drawn in two parts, where `part` says which. */
+    band(key, within, under, part) {
+        const gl = this.gl, { quad, triangle, stroke, image, glyph } = this.batches, over = part === 'over'
+        let r = over ? null : quad.ranges.get(key)
         if (r) {
             this.use('quad')
             let from = r[0]
@@ -363,7 +475,7 @@ export class Renderer {
             }
             quad.draw(from, end - from)
         }
-        r = triangle.ranges.get(key)
+        r = over ? null : triangle.ranges.get(key)
         if (r) { this.use('triangle'); triangle.draw(...r) }
         r = image.ranges.get(key)
         if (r) {
@@ -371,7 +483,7 @@ export class Renderer {
             gl.activeTexture(gl.TEXTURE1)
             const slots = new DataView(image.data.buffer, image.data.byteOffset)
             const door = (i) => slots.getUint32(i * 64 + 60, true) & 192
-            for (let i = r[0], end = r[0] + r[1]; i < end;) {
+            for (let i = over ? this.parting.at + 1 : r[0], end = part && !over ? this.parting.at + 1 : r[0] + r[1]; i < end;) {
                 const marks = door(i)
                 if (marks) {
                     // A door's marker stands among the pictures, and what follows it only has its textures loaded.
@@ -392,6 +504,7 @@ export class Renderer {
                 i += n
             }
         }
+        if (part && !over) return
         r = stroke.ranges.get(key)
         if (r) { this.use('stroke'); stroke.draw(...r) }
         r = glyph.ranges.get(key)

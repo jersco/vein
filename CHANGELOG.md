@@ -4,6 +4,17 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+### A moving world costs a phone much less
+
+- While only what is behind a door moves, nothing else is built, shaped or painted: the bars, cards and words over it are
+  kept as one finished picture on the graphics chip and laid over the door. On the web nothing is sent to the chip for
+  them either.
+- A world behind a sheet or an alert goes on at its own pace. It dropped to 30 frames a second or stood still.
+- A door with `moving: 60u32` gets 60 frames on a screen of 120 as well, not all 120. Ask for 120 to have every refresh.
+- A door with `coarser: true` gives up sharpness only when the graphics chip has too much to do, by the chip's own clock on
+  iPhone, Mac and in Chromium. Until now any delay could cost it half its frames for minutes. It is all back in seconds.
+- The wheel of a mouse zooms by whole steps in every browser, and does not move the page at the end of the zoom.
+
 ### Doors cost less on iPhone and Mac
 
 - A door with some hundred draws is written down in about two thirds of the time: records that change with every frame go

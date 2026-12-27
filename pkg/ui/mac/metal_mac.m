@@ -208,11 +208,23 @@ enum {
     // For measuring: how long the GPU took, and when a picture got on the screen, both in seconds.
     void (^gpu_took)(double);
     void (^got_shown)(double);
+    // How long the GPU takes for a frame, of late, in hundredths of a millisecond. 0: not known.
+    _Atomic uint32_t chip;
 }
 @end
 
 @implementation UiMetalAsyncState
 @end
+
+static void chip_took(UiMetalAsyncState *s, double seconds) {
+#if TARGET_OS_SIMULATOR
+    // The Mac's, for all that runs on it: never the reason for a delay here.
+    seconds = 0.00001;
+#endif
+    if (!(seconds > 0) || seconds > 0.5) return;
+    double was = atomic_load_explicit(&s->chip, memory_order_relaxed), now = seconds * 100000.0;
+    atomic_store_explicit(&s->chip, (uint32_t)MIN(MAX(was > 0 ? was + (now - was) * 0.15 : now, 1.0), 65535.0), memory_order_relaxed);
+}
 
 typedef struct {
     uint16_t size_milli;
@@ -505,6 +517,9 @@ struct UiMetal {
     atomic_bool                offscreen_fresh;
     bool                       capturing_offscreen;
     UiLastFrame                last_frame;
+    // What lay over the doors of whole frame number `kept_of` (again.inc); that of `kept_not` cannot be kept.
+    uint64_t                   full_frames, kept_of, kept_not;
+    id<MTLTexture>             kept_tex;
 
     // One permit per frame in flight: a ring slot's CPU writes wait until the command buffer
     // that last read that slot has completed, so an upload never lands under a running GPU pass.
@@ -5678,10 +5693,10 @@ static void draw_glyphs_range(
 
 static void draw_layer(
     UiMetal *m, Pen *pen, id<MTLTexture> target, const UiLastFrame *f,
-    const FrameUniforms *u, const UiMetalPipelines *psos, const UiMaterialPipelines *mats, LayerCursor c, const FramePlan *plan, uint32_t layer
+    const FrameUniforms *u, const UiMetalPipelines *psos, const UiMaterialPipelines *mats, LayerCursor *c, const FramePlan *plan, uint32_t layer, uint32_t from
 ) {
     if (plan->hides_key >> 16 > layer && plan->hides_y <= 0.0f) return;
-    draw_shown(m, pen, target, f->ri, u, psos, mats, &c, 0u, ALL_BANDS, plan, layer);
+    draw_shown(m, pen, target, f->ri, u, psos, mats, c, from, ALL_BANDS, plan, layer);
 }
 
 static bool encode_frame_passes(
@@ -5756,10 +5771,10 @@ static bool encode_frame_passes(
     bind_target_px(enc, target_tex);
 
     Pen pen = { enc, cb, target_tex };
-    draw_layer(m, &pen, target_tex, f, &u, &psos, &mats, (LayerCursor){
+    draw_layer(m, &pen, target_tex, f, &u, &psos, &mats, &(LayerCursor){
         0u, f->base_q_end, 0u, f->base_t_count, 0u, f->base_i_count, 0u, f->base_s_count,
         0u, f->base_ic_count, 0u, f->base_g_count, f->base_max_band, f->base_band_mask, &m->slots[ri].base_bands
-    }, &plan, 0u);
+    }, &plan, 0u, 0u);
     enc = pen.enc;
     if (split_overlay) {
         [enc endEncoding];
@@ -5776,14 +5791,14 @@ static bool encode_frame_passes(
         pen = (Pen){ enc, cb, nil };
     }
     if (!skip_overlay) {
-        draw_layer(m, &pen, split_overlay ? overlay_tex : target_tex, f, &u, &psos, &mats, (LayerCursor){
+        draw_layer(m, &pen, split_overlay ? overlay_tex : target_tex, f, &u, &psos, &mats, &(LayerCursor){
             f->ov_q_start, f->ov_q_start + f->ov_q_count,
             f->base_t_count, f->base_t_count + f->ov_t_count,
             f->base_i_count, f->base_i_count + f->ov_i_count,
             f->ov_s_start, f->ov_s_start + f->ov_s_count,
             f->ov_ic_start, f->ov_ic_count, f->ov_g_start, f->ov_g_count,
             f->ov_max_band, f->ov_band_mask, &m->slots[ri].ov_bands
-        }, &plan, 1u);
+        }, &plan, 1u, 0u);
     }
     [pen.enc endEncoding];
 
@@ -5814,6 +5829,10 @@ static bool encode_frame_passes(
 #endif
     return true;
 }
+
+#if TARGET_OS_IOS
+#include "../ext/mac/again.inc"
+#endif
 
 // Zero selects the latest submission. A reused slot is proof its previous
 // ticket finished: a group is never entered until the prior leave.
@@ -6704,6 +6723,7 @@ uint64_t ui_metal_render_frame(
         m->icon_upload_n = 0;
         m->glyph_blit_n = 0;
         m->last_frame = lf;
+        m->full_frames++;
 
         // The permit this frame took comes back exactly when the GPU finishes the command buffer.
         // The block holds only signals and async_state, never m: a destroy racing the GPU may free
@@ -6723,6 +6743,7 @@ uint64_t ui_metal_render_frame(
                 fprintf(stderr, "ui metal: command buffer failed (status=%lu): %s\n",
                         (unsigned long)done.status, cerr ? cerr.localizedDescription.UTF8String : "unknown");
             }
+            if (!use_offscreen) chip_took(astate, done.GPUEndTime - done.GPUStartTime);
             if (astate->gpu_took && !use_offscreen) astate->gpu_took(done.GPUEndTime - done.GPUStartTime);
             dispatch_group_leave(slot_done);
             dispatch_group_leave(gpu_done);

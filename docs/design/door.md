@@ -219,6 +219,14 @@ fn fs(v: Varying) -> @location(0) vec4<f32> { return vec4<f32>(0.3, 0.3, 0.3, 1.
 - A pinned box is placed as the screen is painted, without `draw`. It is cut where the zoomed box ends. It does not hide
   behind what a door draws: it lies over the door, like any box after it.
 
+## Frames that are the door's alone
+
+Where nothing on the screen changes but what a door shows, the frame is not made anew. The door gets its clock and what
+`fn frame` wrote, and the last frame is shown again (`pkg/ui/ext/mac/again.inc`, `repeat` in `pkg/ui/ext/web/render.js`).
+What lies over the last door is painted once, into a picture as large as the screen (4 bytes a pixel), and laid over it in
+one go. Where a softening box or a hole lies over the door, which change what is under them, all is painted as before.
+Android paints all of it each time.
+
 ## Drawn coarser
 
 ```blood
@@ -241,6 +249,10 @@ Everything else on the screen, what lies over the door included, stays as sharp 
 - Only frames that follow one that asked for them are timed: a door that stands still is never made coarser.
 - The frames are judged every 45 of them, or every two seconds. They are slow when more than half came 21 ms or more
   after the one before (40 ms at 30 a second, or where the person saves power).
+- On an iPhone, a Mac and in a browser that tells it (Chromium), the chip's own time for a frame is known, and decides:
+  frames that come late while it takes under 11 ms are not the doors' doing, and nothing is given up for them. Else the
+  step that brings it to 12.5 ms is gone to at once, and one is taken back after 2 s when it would still fit. What follows
+  is for where it is not known.
 - Slow: one step down. Where three steps made no frame a tenth quicker, it was not the doors, but work in `draw` or
   `fn frame`, say: all three are taken back, and nothing is tried for 30 s, then 60, up to four minutes.
 - Quick for 10 s: one step back. If that one has to be given up again within a minute, the next wait is twice as long, up
