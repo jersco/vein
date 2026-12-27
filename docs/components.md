@@ -1192,11 +1192,51 @@ takes nothing, and `vein dev` says which. `lit` is 1 while something it takes is
 takes is, for `v.follow`. Of nested targets the innermost that takes it wins, and only what it takes reaches it. Under
 an open sheet or dialog nothing behind takes a drop. Before the drop only the kinds of what is held can be known.
 
-`ui.Dropped` has `files`, `words` and `link`. Each file is a copy under `tmp:` with its own name last, ready for
+`ui.Dropped` has `files`, `words` and `link`, and `x`, `y`, where they were let go, in the target's box `rect`. Each file is a copy under `tmp:` with its own name last, ready for
 `files.read`; large ones are copied without holding up the screen, and the message comes when all of them are there.
 Folders are not taken. It works in browsers, on an iPhone, an iPad, a Mac and Android. A real drag is tried in Chromium (`scripts/test/web-drop.mjs`), not yet in Safari or Firefox, with a finger on an iPad, or in Android's split screen. On a phone there is mostly
 nothing to drag from (Android wants two apps side by side), so a press is the sure way there. In a test, `p.drop(mut app, "Choose files", ["photo.jpg"])` lets a file go on what has those words, and
 `p.hold_over` holds it there.
+
+## Lifting and letting go
+
+```blood
+let farm = vein.Lift { kind: "app.building", value: "farm", name: "Farm", aside: true }
+vein.liftable(mut v, e, "farm", farm) { mut v, move _s => vein.text(mut v, e, "farm", "Farm", .Body, .Primary) }
+// where it may be let go:
+let _ = v.on_drop(["app.building"], { move got => .Built(move got) })
+```
+
+`vein.liftable` lets what you draw be picked up and let go elsewhere in the app: a building out of a sheet onto a map,
+a shape out of a palette onto a canvas, a file out of a drawer into a list. What takes it is a drop target, the same
+`View.on_drop` that takes files from outside, with a kind of yours that begins `"app."`. Its message has the thing's
+`value` in `ui.Dropped.words`, its `kind`, and `x`, `y`, the point where it was let go, as a click's place is, with the
+target's own box in `rect`; on a box that is zoomed or scrolled, ask what zooms it (`ui.Zoom.point`). A file from
+outside has `x`, `y` too.
+
+A finger holds the thing and then drags it; a mouse drags it at once. With `at_once: true` it lifts as soon as a finger
+drags it, across only where it stands in a list or a sheet, so that up and down still scroll. With `aside: true` the
+sheet or panel it came out of gets out of the way as the finger leaves it, and comes back afterwards; your `open` is
+untouched. Without it the panel stays, and only what is outside it can take. Let go on nothing that takes it, it flies
+home and nothing is sent. Escape, Back, a second finger or the system taking the touch call it off. Near the top or
+foot of an upright list, the list scrolls on; a map and a list that goes sideways do not.
+
+While it is over a target, the target may ask what it is and where, to draw it there, and may say no:
+
+```blood
+if v.held_over() is .Some(h) {
+    if h.x < h.rect.x + h.rect.w / 2.0 { v.refuse_drop() }
+}
+```
+
+`draw` runs as the finger moves only over a target that asks; over any other, not at all. A refusal holds for where the
+finger is let go, also with no draw between the last move and letting go.
+
+With the keyboard, Return on the thing picks it up (Shift+F10 or Control-Return if it has controls of its own), Tab goes
+over the targets and Return puts it down; a screen reader has "Pick up" and then "Put here" on each target. Those put it
+at the target's middle: where the point matters, give another way to say it. `vein.bare.liftable` is the same with
+nothing of Vein's look on it. In a test, hold it and move it:
+`p.touch(mut app, "Farm")`, `p.rest(mut app, 0.5)`, `p.move_to(mut app, x, y)`, `p.lift(mut app)`.
 
 ## Naming people
 

@@ -1,0 +1,531 @@
+// Something of the app's lifted off where it stands and let go on what takes it: a building out of a sheet onto a map,
+// a file out of a drawer into a list. What takes it is a drop target (`View.on_drop`, `drop.blood`), as for what is
+// dragged in from outside. What lifts is a pan with `gives`, or for the keyboard and a screen reader
+// `View.pick_up`. The engine holds what is in the hand; a view is told of it through its `LayerBook`, which every draw
+// has.
+
+namespace ui
+
+/// Something to lift: `kind` says which targets take it, such as "app.building", `value` which one it is, and `name`
+/// what it is called. With `aside` the sheet or panel it comes out of gets out of the way as it leaves.
+pub struct Load { pub kind: str = "", pub value: str = "", pub name: str = "", pub aside: bool = false }
+
+/// What `View.held_over` says of something held over a target: `x`, `y` and `rect` as a tap on it has them.
+pub struct Held { pub kind: str, pub value: str, pub x: f32, pub y: f32, pub rect: ui.Rect }
+
+/// A target that would take what is in the hand, for the keyboard and a screen reader: `at` is what of it is seen.
+@derive(Copy)
+pub struct Taker { pub id: ui.Id, pub at: ui.Rect }
+
+/// Where what is in the hand is. `from` is none while nothing is.
+@derive(Copy)
+struct CarryAt {
+    /// The box it was lifted from.
+    from: ui.Id = ui.Id.none()
+    /// The target it is over, and the point of it in the target's own points.
+    over: ui.Id = ui.Id.none()
+    lx: f32 = 0.0
+    ly: f32 = 0.0
+    rect: ui.Rect = ui.Rect.zero()
+    /// The finger, in the window.
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// The layer it came out of and that layer's panel, with where the panel stood.
+    layer: ui.Id = ui.Id.none()
+    panel: ui.Id = ui.Id.none()
+    stood: ui.Rect = ui.Rect.zero()
+    /// It was picked up by the keyboard or a screen reader: no finger holds it.
+    by_key: bool = false
+    /// It has left the panel it came out of.
+    left: bool = false
+    aside: bool = false
+}
+
+/// What a draw asks of the engine about the hand.
+struct Asked { what: AskFor, from: ui.Id = ui.Id.none(), load: ui.Load = ui.Load {} }
+
+@derive(Copy, Eq)
+enum AskFor { Nothing, Lift, PickUp, PutOn, CallOff }
+
+/// What is in the hand, as the engine holds it and as each draw is told.
+struct InHand {
+    at: ui.CarryAt = ui.CarryAt {}
+    load: ui.Load = ui.Load {}
+    takers: Vec<ui.Taker> = []
+    /// Which box was let go of last, and whether something took it.
+    ended: ui.Id = ui.Id.none()
+    taken: bool = false
+    /// The keyboard has been taken to the first button that puts it down.
+    went_in: bool = false
+    /// The lit slide of the drop target that something is held over, from outside or in the hand.
+    lit: Option<ui.Id> = .None
+    lit_taken: bool = false
+}
+
+/// What of the window a hand's own panel does not cover: see `drop_target`. All 0 for what comes from outside.
+@derive(Copy)
+struct Around { from: u64 = 0u64, to: u64 = 0u64, keep_from: u64 = 0u64, keep_to: u64 = 0u64, sunk: bool = false }
+
+/// Lets the node declared last, or the container that is open, be lifted with a finger or the mouse, carrying `load`:
+/// `how` is `.Lift` to hold it first, or a way to drag it at once; a mouse drags it at once either way. The engine
+/// keeps `x` and `y` at the finger, in the window, while it is carried. It hears `.Start` as it is lifted: draw your copy
+/// of it from then on, while `View.in_hand` of this box says so.
+pub fn View.lift<Msg>(mut v: ui.View<Msg>, how: ui.Pan, move load: ui.Load, x: ui.Slide, y: ui.Slide) -> Option<ui.PanEvent> {
+    let ev = v.pan(how, .Some(x), .Some(y))
+    let n = v.pans.len()
+    if n == 0 { return ev }
+    v.pans[n - 1].gives = true
+    if ev is .Some(e) && e.kind is .Start {
+        v.springs.layers.hand.ended = ui.Id.none()
+        v.springs.layers.asked = .Some(Asked { what: .Lift, from: v.pans[n - 1].id, load: move load })
+    }
+    ev
+}
+
+/// Whether what is declared here stands in something a finger scrolls or pulls up and down: a list, a sheet. A drag
+/// that lifts at once then goes across, and the other way is theirs.
+pub fn View.in_a_scroller<Msg>(v: ui.View<Msg>) -> bool {
+    if v.springs.layers.building is .Some(_) { return true }
+    for o in v.open { if v.decl.kind[o.to_u64()] is ui.engine.Kind.Scroll { return true } }
+    false
+}
+
+/// Picks `load` up out of the box `from` for the keyboard or a screen reader: it is in the hand until `View.put_on` or
+/// `View.call_off`.
+pub fn View.pick_up<Msg>(mut v: ui.View<Msg>, from: ui.Id, move load: ui.Load) {
+    v.springs.layers.hand.ended = ui.Id.none()
+    v.springs.layers.asked = .Some(Asked { what: .PickUp, from, load: move load })
+}
+
+/// Puts what is in the hand on the target `on`, at its middle.
+pub fn View.put_on<Msg>(mut v: ui.View<Msg>, on: ui.Id) {
+    v.springs.layers.asked = .Some(Asked { what: .PutOn, from: on })
+}
+
+/// Takes what is in the hand back to where it was: nothing is sent.
+pub fn View.call_off<Msg>(mut v: ui.View<Msg>) {
+    v.springs.layers.asked = .Some(Asked { what: .CallOff })
+}
+
+/// While what the box `from` gave is in the hand: whether the keyboard or a screen reader holds it, and then what
+/// would take it.
+pub fn View.in_hand<Msg>(v: ui.View<Msg>, from: ui.Id) -> Option<(bool, Vec<ui.Taker>)> {
+    if from.is_none() || v.springs.layers.hand.at.from != from { return .None }
+    .Some((v.springs.layers.hand.at.by_key, [t for t in v.springs.layers.hand.takers]))
+}
+
+/// Once what the box `from` gave has left the hand: whether something took it. Nothing before that, and nothing once
+/// something else has been lifted.
+pub fn View.let_go_of<Msg>(v: ui.View<Msg>, from: ui.Id) -> Option<bool> {
+    if from.is_none() || v.springs.layers.hand.ended != from { return .None }
+    .Some(v.springs.layers.hand.taken)
+}
+
+/// Whether something lifted out of the layer `layer` (`View.layer_id`) has left it and asked it out of the way. The
+/// layer goes where it cannot be seen until this is false, without closing.
+pub fn View.lifted_out<Msg>(v: ui.View<Msg>, layer: ui.Id) -> bool {
+    let at = v.springs.layers.hand.at
+    !at.from.is_none() && at.aside && at.left && at.layer == layer
+}
+
+/// What is lifted and held over the drop target declared last, or over the container this is called in, or nothing.
+/// Call it after `View.on_drop`. A target that asks is drawn again as the finger moves over it, so that it can draw what
+/// it would take where it would take it; one that does not is only lit.
+///
+/// ```blood
+/// let lit = v.on_drop(["app.building"], { move got => .Build(move got) })
+/// if v.held_over() is .Some(h) { ghost(mut v, h.value, h.x - h.rect.x, h.y - h.rect.y) }
+/// ```
+pub fn View.held_over<Msg>(mut v: ui.View<Msg>) -> Option<ui.Held> {
+    let p = drop_here(v)?
+    v.pans[p].asks = true
+    let at = v.springs.layers.hand.at
+    if at.from.is_none() || at.over != v.pans[p].id { return .None }
+    let kind = v.springs.layers.hand.load.kind.clone()
+    let value = v.springs.layers.hand.load.value.clone()
+    .Some(ui.Held { kind, value, x: at.lx, y: at.ly, rect: at.rect })
+}
+
+/// Says the drop target declared last, or the container this is called in, will not take what is over it where it is:
+/// it is not lit as taking it, and letting go there sends nothing. Say it in the draw that has `View.held_over`: the
+/// engine draws once more where the finger lets go, and goes by what that draw says.
+pub fn View.refuse_drop<Msg>(mut v: ui.View<Msg>) {
+    if drop_here(v) is .Some(p) { v.pans[p].asks = true; v.pans[p].refused = true }
+}
+
+/// Where in `pans` the drop target is that a call here is about: the one on the node declared last or on a container
+/// that is open, the last said.
+priv fn drop_here<Msg>(v: ui.View<Msg>) -> Option<u64> {
+    let n = v.decl.len()
+    if n == 0 { return .None }
+    let k = v.pans.len()
+    while k > 0 {
+        k -= 1
+        if v.pans[k].takes[0] == 0u64 { continue }
+        let at = v.pans[k].node
+        if at.to_u64() == n - 1 { return .Some(k) }
+        for o in v.open { if o == at { return .Some(k) } }
+    }
+    .None
+}
+
+/// A button with no message, found by `id`: true in the draw that hears it pressed, by a screen reader, the keyboard or
+/// a click. `tab` says how the Tab key takes it, as `ui.engine.UNTABBED` or `ROW_STOP`; 0 as any other. With `unread`
+/// a screen reader passes it by.
+pub fn View.heard_button<Msg>(mut v: ui.View<Msg>, id: ui.Id, label: str, style: ui.StyleId, tab: u8 = 0u8, unread: bool = false) -> bool {
+    hold_memo(mut v)
+    if tab != 0u8 { mark_tab(mut v, tab) }
+    if unread { v.decl.marks.push(ui.engine.Mark { node: v.decl.len().to_u32(), decorative: true, flags: 0u8, value_at: 0u32, value_len: 0u32 }) }
+    let node = v.decl.len().to_u32()
+    v.button_under(id, label, style)
+    v.pans.push(ui.PanAt { id, node, how: .Any, hears: .Press })
+    let .Some(ev) = ui.engine.take_input_event(mut v) else { return false }
+    v.input_reply = ui.engine.INPUT_REPLY_TAKE
+    match ev.kind {
+        .Up { button: _ } => true
+        .Activate => true
+        .Key { key, repeat: _ } => !(key is .Escape)
+        _ => false
+    }
+}
+
+/// `id` if a press of it is heard by a draw and sends nothing by itself: the way out of the top layer, or a
+/// `View.heard_button`. None otherwise.
+fn Scene.heard<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> ui.Id {
+    if id == w.layer_way_out() { return id }
+    for p in w.slab.v.pans { if p.hears is .Press && p.id == id { return id } }
+    ui.Id.none()
+}
+
+/// What `key` leaves: a `View.heard_button` that has the keyboard, for Return or Space, else the top layer.
+fn Scene.way_for<Msg>(w: ui.Scene<Msg>, key: ui.KeyIn) -> ui.Id {
+    if key is .Enter || key is .Space {
+        let own = w.heard(w.eph.focus)
+        if !own.is_none() { return own }
+    }
+    w.layer_way_out()
+}
+
+/// Tells both views what the hand holds, so that whichever draws next has it.
+priv fn Scene.tell_hand<Msg>(mut w: ui.Scene<Msg>) {
+    w.slab.v.springs.layers.hand.at = w.hand.at
+    w.draft.springs.layers.hand.at = w.hand.at
+}
+
+priv fn Scene.tell_all<Msg>(mut w: ui.Scene<Msg>) {
+    w.tell_hand()
+    w.slab.v.springs.layers.hand.load = copy_load(w.hand.load)
+    w.draft.springs.layers.hand.load = copy_load(w.hand.load)
+    w.slab.v.springs.layers.hand.takers = [t for t in w.hand.takers]
+    w.draft.springs.layers.hand.takers = [t for t in w.hand.takers]
+    w.slab.v.springs.layers.hand.ended = w.hand.ended
+    w.draft.springs.layers.hand.ended = w.hand.ended
+    w.slab.v.springs.layers.hand.taken = w.hand.taken
+    w.draft.springs.layers.hand.taken = w.hand.taken
+}
+
+priv fn copy_load(l: ui.Load) -> ui.Load { ui.Load { kind: l.kind.clone(), value: l.value.clone(), name: l.name.clone(), aside: l.aside } }
+
+/// Whether a draw has asked something about the hand that the next frame is to do, also one that only heard a press.
+fn Scene.hand_waits<Msg>(w: ui.Scene<Msg>) -> bool { w.slab.v.springs.layers.asked is .Some(_) || w.draft.springs.layers.asked is .Some(_) }
+
+/// What a draw asked about the hand, once.
+priv fn Scene.asked_of_hand<Msg>(mut w: ui.Scene<Msg>) -> Option<ui.Asked> {
+    let a = std.mem.replace(mut w.draft.springs.layers.asked, .None)
+    let b = std.mem.replace(mut w.slab.v.springs.layers.asked, .None)
+    match move a {
+        .Some(x) => .Some(move x)
+        .None => move b
+    }
+}
+
+priv fn node_of<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> Option<u64> {
+    if id.is_none() { return .None }
+    let .Some(n) = w.slab.v.decl.find(id) else { return .None }
+    .Some(n.to_u64())
+}
+
+/// Takes `load` in the hand from the box `from`: notes the layer it comes out of and that layer's panel, the innermost
+/// box around it that nothing gets through.
+priv fn Scene.take_in_hand<Msg>(mut w: ui.Scene<Msg>, from: ui.Id, move load: ui.Load, x: f32, y: f32, by_key: bool) {
+    let at = ui.CarryAt { from, x, y, by_key, aside: load.aside }
+    if node_of(w, from) is .Some(start) {
+        let root = start
+        while w.slab.v.decl.parent[root] != ui.NO_NODE {
+            root = w.slab.v.decl.parent[root].to_u64()
+            if at.panel.is_none() && root < w.slab.shown.presented.len() {
+                for h in w.slab.out.hits {
+                    if h.blocks && h.node.to_u64() == root {
+                        at.panel = w.slab.v.decl.id[root]
+                        at.stood = w.slab.shown.presented[root]
+                    }
+                }
+            }
+        }
+        // The first tree is the page itself, which nothing is lifted out of.
+        if root != 0 { at.layer = w.slab.v.decl.id[root] } else { at.panel = ui.Id.none() }
+        if by_key && start < w.slab.shown.presented.len() {
+            let r = w.slab.shown.presented[start]
+            at.x = r.x + r.w / 2.0
+            at.y = r.y + r.h / 2.0
+            at.left = true
+        }
+    }
+    w.hand.at = at
+    w.hand.load = move load
+    w.hand.takers.clear()
+    w.hand.ended = ui.Id.none()
+    w.hand.taken = false
+    w.hand.went_in = false
+    w.tell_all()
+    w.invalidate()
+}
+
+/// What the panel the hand left, or did not leave, still keeps from what is carried.
+priv fn Scene.around_hand<Msg>(w: ui.Scene<Msg>) -> ui.Around {
+    let around = ui.Around {}
+    let .Some(root) = node_of(w, w.hand.at.layer) else { return around }
+    around.from = root
+    around.to = w.slab.v.decl.end[root].to_u64()
+    around.sunk = w.hand.at.aside && w.hand.at.left
+    if !around.sunk && node_of(w, w.hand.at.panel) is .Some(p) {
+        around.keep_from = p
+        around.keep_to = w.slab.v.decl.end[p].to_u64()
+    }
+    around
+}
+
+/// A point of the window in the own points of the target `p`, as a tap on it has it, with its box.
+fn Scene.on_target<Msg>(w: ui.Scene<Msg>, p: ui.PanAt, x: f32, y: f32) -> (f32, f32, ui.Rect) {
+    let i = p.node.to_u64()
+    let rect = w.slab.shown.presented[i]
+    let (lx, ly) = w.slab.shown.turn_at(i).back(x, y)
+    if w.in_world(p.node, rect, lx, ly) is .Some((wx, wy)) { return (wx, wy, rect) }
+    (lx, ly, rect)
+}
+
+priv fn Scene.hand_kind<Msg>(w: ui.Scene<Msg>) -> Vec<u64> { [drop_name(w.hand.load.kind).hash()] }
+
+/// Puts the hand's `x`, `y` over what is there, and lights it. True when something that asks has to be drawn.
+priv fn Scene.aim<Msg>(mut w: ui.Scene<Msg>) -> bool {
+    let was = w.hand.at.over
+    let asked = false
+    for p in w.slab.v.pans { if p.id == was && p.takes[0] != 0u64 && p.asks { asked = true } }
+    let over = ui.Id.none()
+    let refused = false
+    let asks = false
+    if drop_target(w, w.hand.at.x, w.hand.at.y, w.hand_kind(), false, w.around_hand()) is .Some(p) {
+        over = p.id
+        refused = p.refused
+        asks = p.asks
+        let (lx, ly, rect) = w.on_target(p, w.hand.at.x, w.hand.at.y)
+        w.hand.at.lx = lx
+        w.hand.at.ly = ly
+        w.hand.at.rect = rect
+        w.light(p.moves_x, if refused { -1.0 } else { 1.0 })
+    } else { w.light(.None, 0.0) }
+    w.hand.at.over = over
+    w.tell_hand()
+    asks || (was != over && asked)
+}
+
+/// Once a draw is on screen: a target that was asked again may have changed its mind.
+fn Scene.hand_drawn<Msg>(mut w: ui.Scene<Msg>) {
+    if w.hand.at.from.is_none() { return }
+    // The keyboard and a reader go on to where it can be put. What was picked up gets them back as the copy goes.
+    if w.hand.at.by_key && !w.hand.went_in && w.hand.takers.len() > 0 {
+        let first = w.hand.takers[0].id.child("ui.put")
+        if stands(w, first) {
+            w.hand.went_in = true
+            if ui.focus_button(mut w.eph, first) { w.invalidate() }
+        }
+    }
+    if w.hand.at.over.is_none() { return }
+    for k in 0..w.slab.v.pans.len() {
+        let p = w.slab.v.pans[k]
+        if p.id != w.hand.at.over || p.takes[0] == 0u64 { continue }
+        w.light(p.moves_x, if p.refused { -1.0 } else { 1.0 })
+        return
+    }
+}
+
+/// Right after a lifting pan has been told of its start.
+fn Scene.hand_lifted<Msg>(mut w: ui.Scene<Msg>, x: f32, y: f32) {
+    let .Some(a) = w.asked_of_hand() else { return }
+    let ui.Asked { what, from, load } = move a
+    if !(what is .Lift) { return }
+    w.take_in_hand(from, move load, x, y, false)
+}
+
+/// Whether a finger holds something that was lifted, with `of` the box the pan began on.
+fn Scene.holds<Msg>(w: ui.Scene<Msg>, of: ui.Id) -> bool { !w.hand.at.from.is_none() && !w.hand.at.by_key && w.hand.at.from == of }
+
+/// An event of the pan that carries: the rest of its way is the hand's.
+fn carry_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, moves_x: Option<ui.Id>, moves_y: Option<ui.Id>, x: f32, y: f32, phase: u32) {
+    if phase == ui.PAN_SPEED { return }
+    if phase == ui.PAN_CANCEL || node_of(w, w.hand.at.from) is .None {
+        w.pan = .None
+        w.end_hand(false)
+        return
+    }
+    w.eph.pointer_x = x
+    w.eph.pointer_y = y
+    w.hand.at.x = x
+    w.hand.at.y = y
+    if moves_x is .Some(of) { w.hold_slide(of, x, 0.0) }
+    if moves_y is .Some(of) { w.hold_slide(of, y, 0.0) }
+    let went = !w.hand.at.left && !w.hand.at.panel.is_none() && !w.hand.at.stood.contains(x, y)
+    if went { w.hand.at.left = true }
+    let draws = w.aim() || (went && w.hand.at.aside)
+    if phase == ui.PAN_END {
+        w.pan = .None
+        let taken = if w.hand.at.over.is_none() { false } else { let_go(mut w, mut app) }
+        w.end_hand(taken)
+    } else if draws { w.invalidate() }
+    else { w.repaint() }
+}
+
+/// Lets what is in the hand go on the target it is over: one draw where it is, which the target may answer with a
+/// message and may refuse. True when its message was sent.
+priv fn let_go<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A) -> bool {
+    let to = w.hand.at.over
+    let got = ui.Dropped { words: w.hand.load.value.clone(), kind: w.hand.load.kind.clone(), x: w.hand.at.lx, y: w.hand.at.ly, rect: w.hand.at.rect }
+    begin_probe_draw(mut w, ui.Id.none(), false)
+    w.draft.drop_request = .Some(DropRequest { id: to, what: move got })
+    ui.App.draw(app, mut w.draft)
+    w.draft.drop_request = .None
+    let refused = false
+    for p in w.draft.pans { if p.id == to && p.takes[0] != 0u64 && p.refused { refused = true } }
+    let (reply, _kind) = finish_input_draft(mut w)
+    let .Some(msg) = move reply else { return false }
+    if refused { return false }
+    dispatch(mut w, mut app, msg)
+    true
+}
+
+priv fn Scene.end_hand<Msg>(mut w: ui.Scene<Msg>, taken: bool) {
+    let from = w.hand.at.from
+    w.light(.None, 0.0)
+    w.hand.at = ui.CarryAt {}
+    w.hand.load = ui.Load {}
+    w.hand.takers.clear()
+    w.hand.ended = from
+    w.hand.taken = taken
+    w.tell_all()
+    w.invalidate()
+}
+
+/// Calls off what a finger holds: a second finger came down.
+fn Scene.drop_hand<Msg>(mut w: ui.Scene<Msg>) -> bool {
+    if w.hand.at.from.is_none() { return false }
+    w.pan = .None
+    w.end_hand(false)
+    true
+}
+
+/// Each frame: what a draw asked about the hand, what the keyboard is on, and a list under a finger that holds
+/// something near its head or foot comes along.
+fn carry_tick<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, t_ns: u64) {
+    if w.asked_of_hand() is .Some(a) {
+        let ui.Asked { what, from, load } = move a
+        if what is .PickUp {
+            if w.hand.at.from.is_none() { w.take_in_hand(from, move load, 0.0, 0.0, true) }
+        } else if what is .PutOn {
+            if w.hand.at.by_key { put_on_target(mut w, mut app, from) }
+        } else if what is .CallOff {
+            if !w.hand.at.from.is_none() {
+                if !w.hand.at.by_key { w.pan = .None }
+                w.end_hand(false)
+            }
+        }
+    }
+    if w.hand.at.from.is_none() { return }
+    if node_of(w, w.hand.at.from) is .None { let _ = w.drop_hand(); return }
+    if w.hand.at.by_key { w.find_takers() } else { w.scroll_for_hand(t_ns) }
+}
+
+priv fn put_on_target<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, on: ui.Id) {
+    for k in 0..w.hand.takers.len() {
+        let t = w.hand.takers[k]
+        if t.id != on { continue }
+        w.hand.at.x = t.at.x + t.at.w / 2.0
+        w.hand.at.y = t.at.y + t.at.h / 2.0
+        let _ = w.aim()
+        if w.hand.at.over != on { return }
+        let taken = let_go(mut w, mut app)
+        w.end_hand(taken)
+        return
+    }
+}
+
+/// What on screen would take what the keyboard or a screen reader holds, and where each is. The one whose button has
+/// the keyboard is what it is over.
+priv fn Scene.find_takers<Msg>(mut w: ui.Scene<Msg>) {
+    let around = w.around_hand()
+    let kind = w.hand_kind()
+    let found: Vec<ui.Taker> = []
+    for k in 0..w.slab.v.pans.len() {
+        let p = w.slab.v.pans[k]
+        let i = p.node.to_u64()
+        if p.takes[0] == 0u64 || i >= w.slab.shown.presented.len() { continue }
+        let seen = w.slab.shown.seen(i)
+        if !(seen.w > 0.0 && seen.h > 0.0) { continue }
+        let there = drop_target(w, seen.x + seen.w / 2.0, seen.y + seen.h / 2.0, kind, false, around)
+        if there is .Some(t) && t.id == p.id { found.push(ui.Taker { id: p.id, at: seen }) }
+    }
+    let same = found.len() == w.hand.takers.len()
+    if same { for k in 0..found.len() {
+        let (a, b) = (found[k], w.hand.takers[k])
+        if a.id != b.id || a.at.x != b.at.x || a.at.y != b.at.y || a.at.w != b.at.w || a.at.h != b.at.h { same = false }
+    } }
+    if !same {
+        w.hand.takers = move found
+        w.tell_all()
+        w.invalidate()
+    }
+    for k in 0..w.hand.takers.len() {
+        let t = w.hand.takers[k]
+        if w.eph.focus != t.id.child("ui.put") || w.hand.at.over == t.id { continue }
+        w.hand.at.x = t.at.x + t.at.w / 2.0
+        w.hand.at.y = t.at.y + t.at.h / 2.0
+        let _ = w.aim()
+        w.invalidate()
+    }
+}
+
+/// An upright list under the finger scrolls while the finger is near its head or foot.
+priv fn Scene.scroll_for_hand<Msg>(mut w: ui.Scene<Msg>, t_ns: u64) {
+    let since = w.scrolled_ns
+    w.scrolled_ns = 0u64
+    let (x, y) = (w.hand.at.x, w.hand.at.y)
+    let .Some(s) = w.scroll_range(x, y) else { return }
+    if std.f32.abs(s.s) > std.f32.abs(s.c) || !(s.most > 0.0) { return }
+    let port = ui.Rect.zero()
+    for i in 0..w.slab.v.decl.len() {
+        if w.slab.v.decl.id[i].bits == s.key && i < w.slab.shown.presented.len() { port = w.slab.shown.presented[i] }
+    }
+    let speed = ui.edge_speed(y, port)
+    if speed == 0.0 { return }
+    w.scrolled_ns = t_ns
+    w.repaint()
+    if since == 0u64 || t_ns <= since { return }
+    let by = speed * std.num.min<f32>(((t_ns - since).to_f64() / 1_000_000_000.0).to_f32(), 0.1)
+    // At its end it stays: nothing has moved, and nothing is drawn again.
+    if w.scroll_take(s, by) == 0.0 { return }
+    let _ = w.aim()
+    w.invalidate()
+}
+
+/// Points a second something scrolls by while a held thing's finger is at `y`, inside `port` (what scrolls, on the
+/// screen), up below zero: faster the nearer its head or foot.
+pub fn edge_speed(y: f32, port: ui.Rect) -> f32 {
+    let band = std.num.min<f32>(EDGE_BAND, port.h * 0.25)
+    let (top, foot) = (port.y + band, port.y + port.h - band)
+    let deep = if y < top { y - top } else if y > foot { y - foot } else { 0.0 }
+    let share = std.num.min<f32>(std.f32.abs(deep) / EDGE_BAND, 1.0)
+    if deep < 0.0 { 0.0 - FASTEST * share * share } else { FASTEST * share * share }
+}
+
+/// How near an edge a carried thing has to be for the page to come along.
+priv const EDGE_BAND: f32 = 72.0
+priv const FASTEST: f32 = 900.0

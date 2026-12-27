@@ -1,0 +1,163 @@
+/// Lifting something off where it stands and letting go of it elsewhere in the app, with nothing of Vein's look on it:
+/// what `vein.liftable` is made of. What takes it says so with `View.on_drop`.
+namespace vein
+
+/// Something to lift with `vein.liftable`. `kind` says which targets take it and begins "app.", such as
+/// "app.building"; `value` says which one it is, and `name` is what it is called, for a screen reader. With `aside` the
+/// sheet or panel it comes out of gets out of the way as it leaves, and comes back after. A finger holds it, and then
+/// drags; a mouse drags it at once. With `at_once` a finger need not hold: it lifts as soon as one drags it, across if
+/// it stands in a list or a sheet, so that up and down still scroll.
+pub struct Lift { pub kind: str, pub value: str, pub name: str, pub aside: bool = false, pub at_once: bool = false }
+
+namespace vein.bare
+
+/// How something lifted lies: its copy in the hand on `ground` (`ui.StyleId.none()` for none), and the thing where it
+/// stands shown `away` as much while the copy is away, 1 as it is.
+@derive(Copy)
+pub struct LiftSpec { pub ground: ui.StyleId = ui.StyleId.none(), pub away: f32 = 1.0 }
+
+/// How far along it is: nothing is in the hand, it was asked for, it is in the hand, it is on its way back.
+priv const LIFT_NONE: f32 = 0.0
+priv const LIFT_ASKED: f32 = 1.0
+priv const LIFT_HELD: f32 = 2.0
+priv const LIFT_BACK: f32 = 3.0
+
+/// Lets what `body` draws be lifted and let go on a `View.on_drop` that takes `what.kind`: the target is sent
+/// `what.value` in `ui.Dropped.words`, with the point of it where it was let go. Let go anywhere else it goes back, and
+/// nothing is sent. Escape, Back, a second finger or the system taking the touch call it off.
+///
+/// `body` is called for the thing where it stands, with `s.open` while its copy is away, and again for the copy in the
+/// hand, with `s.lifted`.
+///
+/// The keyboard stops on it, and Return picks it up; with controls of its own in it, Shift+F10 or Control-Return does.
+/// A screen reader has "Pick up" on it. Then each target on screen that would take it has "Put here", which puts it at
+/// the target's middle: where the point matters, give another way to say it. Escape leaves it where it was.
+///
+/// ```blood
+/// vein.bare.liftable(mut v, e, "farm", vein.Lift { kind: "app.building", value: "farm", name: "Farm", aside: true }) { mut v, move s =>
+///     vein.text(mut v, e, "farm", "Farm", .Body, if s.open { .Secondary } else { .Primary })
+/// }
+/// ```
+pub fn liftable<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, what: vein.Lift, spec: vein.bare.LiftSpec = vein.bare.LiftSpec {}, body: |mut ui.View<Msg>, move vein.bare.State| -> ()) {
+    // Opened and ended, not blocks: with more of those, what `body` borrows is taken for the view's.
+    let cell = v.open_col(key, ui.Box {})
+    let face = v.open_stack_ix(0u64, ui.Box {})
+    let own = v.scope_id()
+    let off = e.is_disabled()
+    let up = v.slide("up", LIFT_NONE)
+    let x = v.slide("x", 0.0)
+    let y = v.slide("y", 0.0)
+    let grab_x = v.slide("gx", 0.0)
+    let grab_y = v.slide("gy", 0.0)
+    let wide = v.slide("wide", 0.0)
+    // Picked up by the keyboard or a screen reader, which has nothing to fly back.
+    let keyed = v.slide("keyed", 0.0)
+    // Where it stands now. Followed only while its copy is on its way back there.
+    let home = v.where_is(own, ui.Rect.zero(), up.x == LIFT_BACK)
+
+    // Picked up by the keyboard or a screen reader: heard by a draw that only asked, so its numbers are set here.
+    if up.x == LIFT_NONE && v.in_hand(own) is .Some((by_key, _)) && by_key {
+        v.slide_set(up, LIFT_HELD)
+        v.slide_set(keyed, 1.0)
+        v.slide_set(grab_x, home.w / 2.0)
+        v.slide_set(grab_y, home.h / 2.0)
+        v.slide_set(wide, home.w)
+        v.slide_set(x, home.x + home.w / 2.0)
+        v.slide_set(y, home.y + home.h / 2.0)
+    }
+    // The hand came and went since the last draw.
+    if up.x == LIFT_ASKED || up.x == LIFT_HELD {
+        if v.in_hand(own) is .Some(_) { v.slide_set(up, LIFT_HELD) }
+        else {
+            match v.let_go_of(own) {
+                .Some(taken) => { v.slide_set(up, if taken || keyed.x > 0.0 { LIFT_NONE } else { LIFT_BACK }) }
+                // Something else is in the hand by now.
+                .None => { if up.x == LIFT_HELD { v.slide_set(up, LIFT_NONE) } }
+            }
+        }
+    }
+    let pick = false
+    if !off {
+        let clear = ui.Color.clear()
+        let stop = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.zero(), focus_ink: .Some(e.of(vein.ring_of(e.theme.colors))), radius: e.theme.shape.control, corners: .Rounded })
+        if v.heard_button(own.child("stop"), what.name, stop, ui.engine.ROW_STOP, true) { pick = true }
+        if v.actions_asked() { pick = true }
+    }
+    let away = v.slide_now(up).x != LIFT_NONE
+    let shown = v.style(ui.Style { opacity: if away { spec.away } else { 1.0 }, pad: ui.Insets.zero() })
+    let stands = v.open_col("stands", ui.Box { style: shown })
+    body(mut v, state(e, false, away))
+    v.end(move stands)
+    if !off {
+        let how: ui.Pan = if !what.at_once { .Lift } else if v.in_a_scroller() { .Sideways } else { .Any }
+        let load = ui.Load { kind: what.kind.clone(), value: what.value.clone(), name: what.name.clone(), aside: what.aside }
+        if v.lift(how, move load, x, y) is .Some(ev) && ev.kind is .Start {
+            if e.theme.feel.haptics { v.feel(.Knock) }
+            v.slide_set(up, LIFT_ASKED)
+            v.slide_set(grab_x, ev.x - ev.rect.x)
+            v.slide_set(grab_y, ev.y - ev.rect.y)
+            v.slide_set(wide, ev.rect.w)
+            v.slide_set(keyed, 0.0)
+        }
+        if v.heard_action(e.fill("Pick up {name}", [("name", what.name.clone())])) { pick = true }
+        if pick && v.slide_now(up).x == LIFT_NONE {
+            v.pick_up(own, ui.Load { kind: what.kind.clone(), value: what.value.clone(), name: what.name.clone(), aside: what.aside })
+        }
+    }
+    if v.slide_now(up).x == LIFT_BACK {
+        let (to_x, to_y) = (home.x + grab_x.x, home.y + grab_y.x)
+        v.slide_to(x, to_x, e.theme.motion.settle)
+        v.slide_to(y, to_y, e.theme.motion.settle)
+        v.draw_when_there(x)
+        v.draw_when_there(y)
+        let there = std.f32.abs(v.slide_now(x).x - to_x) < 0.5 && std.f32.abs(v.slide_now(y).x - to_y) < 0.5
+        if there || !(home.w > 0.0) { v.slide_set(up, LIFT_NONE) }
+    }
+    let now = v.slide_now(up).x
+    if now != LIFT_NONE {
+        let by_key = false
+        let takers: Vec<ui.Taker> = []
+        if v.in_hand(own) is .Some((keys, found)) {
+            by_key = keys
+            takers = [t for t in found]
+        }
+        let back = now == LIFT_BACK
+        let across = grab_x.x
+        let down = grab_y.x
+        let broad = v.slide_now(wide).x
+        if v.open_layer("carried", ui.Layer { open: true, holds: if back { ui.Holds.Nothing } else { ui.Holds.Touch } }) is .Some(layer) {
+            if !by_key { v.keeps_keyboard() }
+            let copy = vein.bare.carry_open(mut v, e, across, down, broad, .Some((x, y)))
+            // Over the sheet it came out of, which is drawn over the page.
+            let look = v.lookup_style(spec.ground)
+            let ground = v.style(ui.Style { overlay: true, ..look })
+            let lies = v.open_col("lies", ui.Box { style: ground })
+            body(mut v, state(e, true, false))
+            v.end(move lies)
+            vein.bare.carry_close(mut v, move copy)
+            for t in takers { put_here(mut v, e, what.name, t) }
+            if v.close_layer(move layer) is .Some(_) && !back { v.call_off() }
+        }
+    }
+    v.end(move face)
+    v.end(move cell)
+}
+
+priv fn state(e: vein.Env, lifted: bool, away: bool) -> vein.bare.State {
+    let still = ui.Slide { id: ui.Id.none(), x: 0.0, v: 0.0, to: 0.0, held: false }
+    vein.bare.State { lifted, open: away, disabled: e.is_disabled(), at: still, press: still, lift: still }
+}
+
+/// "Put here" over the middle of one target.
+priv fn put_here<Msg>(mut v: ui.View<Msg>, e: vein.Env, name: str, t: ui.Taker) {
+    let clear = ui.Color.clear()
+    let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets.zero(), focus_ink: .Some(e.of(vein.ring_of(e.theme.colors))), radius: e.theme.shape.control, corners: .Rounded, direction: .LeftToRight })
+    let ground = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(clear), pad: ui.Insets.zero(), direction: .LeftToRight })
+    let left = ui.nonneg_f32(t.at.x + t.at.w / 2.0 - 22.0)
+    let top = ui.nonneg_f32(t.at.y + t.at.h / 2.0 - 22.0)
+    v.col_ix(t.id.bits, ui.Box { w: .Fill, h: .Fill, align: .Start, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 }, style: ground }) { mut v =>
+        v.col("at", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0) }) { mut v =>
+            if v.heard_button(t.id.child("ui.put"), e.fill("Put {name} here", [("name", name.clone())]), st) { v.put_on(t.id) }
+        }
+    }
+}

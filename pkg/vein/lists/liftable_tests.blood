@@ -1,0 +1,450 @@
+/// Lifting a thing out of a sheet and letting go of it on the page: what the target hears, what the sheet does, and
+/// the ways of a keyboard and a screen reader.
+namespace vein.lists.liftable_tests
+
+pub enum Msg { Built(ui.Dropped, f32, f32), Binned(ui.Dropped), Sheet(vein.SheetTap) }
+
+pub struct Town {
+    system: vein.System = vein.System {}
+    open: bool = true
+    aside: bool = true
+    at_once: bool = false
+    /// A barn that stands on the page itself.
+    loose: bool = false
+    /// The map refuses its left half.
+    fussy: bool = false
+    /// The map is a box that two fingers zoom.
+    zooms: bool = false
+    /// How large it was said to be in the last draw that heard a landing.
+    scale: f32 = 1.0
+    built: Vec<str> = []
+    binned: Vec<str> = []
+    /// Where on the map's own content the last one landed.
+    spot: (f32, f32)
+}
+
+impl ui.App<Msg> for Town {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        let ink = e.of(e.theme.colors.fill)
+        let st = v.style(ui.Style { bg: .Some(ink), radius: 8.0, corners: .Rounded })
+        v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            v.stack("map", ui.Box { w: .Fill, h: .Fixed(260.0), style: st }) { mut v =>
+                let zoom: Option<ui.Zoom> = if s.zooms { .Some(v.zoom_by_fingers(4.0, false, 1.0, 370.0, 260.0)) } else { .None }
+                let _ = v.on_drop(["app.building"], { move got =>
+                    // Where on the zoomed content it was let go.
+                    let (px, py) = if zoom is .Some(z) { z.point(got.rect, got.x, got.y) } else { (got.x - got.rect.x, got.y - got.rect.y) }
+                    .Built(move got, px, py)
+                })
+                if v.held_over() is .Some(h) {
+                    if s.fussy && h.x < h.rect.x + h.rect.w / 2.0 { v.refuse_drop() }
+                    vein.text(mut v, e, "ghost", "Ghost ${h.value}", .Body, .Primary)
+                }
+                vein.text(mut v, e, "words", "Map", .Body, .Secondary)
+            }
+            v.stack("bin", ui.Box { w: .Fill, h: .Fixed(60.0), style: st }) { mut v =>
+                let _ = v.on_drop(["app.building", "public.item"], { move got => .Binned(move got) })
+                vein.text(mut v, e, "words", "Bin", .Body, .Secondary)
+            }
+            if s.loose {
+                let barn = vein.Lift { kind: "app.building", value: "barn", name: "Barn" }
+                vein.liftable(mut v, e, "barn", barn) { mut v, move _s => vein.text(mut v, e, "words", "Barn", .Title, .Primary) }
+            }
+        }
+        let bar = vein.SheetBar { title: "Build", detent: .Medium }
+        vein.sheet(mut v, e, "build", s.open, bar, { t => .Sheet(t) }) { mut v =>
+            v.row("things", ui.Box { gap: 12.0 }) { mut v =>
+                let farm = vein.Lift { kind: "app.building", value: "farm", name: "Farm", aside: s.aside, at_once: s.at_once }
+                vein.liftable(mut v, e, "farm", farm) { mut v, move _s => vein.text(mut v, e, "words", "Farm", .Title, .Primary) }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Built(got, x, y) => {
+                s.built.push("${got.kind} ${got.words}")
+                s.spot = (x, y)
+            }
+            .Binned(got) => {
+                s.binned.push(got.words.clone())
+                s.spot = (got.x - got.rect.x, got.y - got.rect.y)
+            }
+            .Sheet(_) => { s.open = false }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// The map is 370 by 260 from 16, 16; the bin 60 high from 284.
+priv const MAP_AT: f32 = 56.0
+priv const BIN_AT: f32 = 314.0
+
+priv fn at_start(system: vein.System, aside: bool = true) -> Town { Town { system, aside, open: true, loose: false, at_once: false, fussy: false, zooms: false, scale: 1.0, built: [], binned: [], spot: (0.0, 0.0) } }
+
+priv fn town() -> (testing.Phone<Msg>, Town) {
+    let p = testing.phone<Msg>()
+    let app = at_start(p.system)
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+/// Holds the farm and takes it to `x`, `y`, still down.
+priv fn take(mut p: testing.Phone<Msg>, mut app: Town, x: f32, y: f32) {
+    let _ = p.touch(mut app, "Farm")
+    p.rest(mut app, 0.5)
+    p.move_to(mut app, x, y, 0.3)
+    let _ = p.settle(mut app)
+}
+
+priv fn middle_of(p: testing.Phone<Msg>, words: str) -> (f32, f32) {
+    let r = p.rect(words)
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+test "dragged out of the sheet it lands on the map, with where on it" {
+    let (p, app) = town()
+    take(mut p, mut app, 300.0, MAP_AT)
+    let top = p.rect("Build").y
+    assert p.check(top > 800.0 || !p.sees("Build"), "the sheet got out of the way: ${top}")
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(app.built.len() == 1 && app.built[0] == "app.building farm", "${app.built.len()}")
+    assert p.check(app.open && p.sees("Build") && p.rect("Build").y < 600.0, "and came back")
+    let (mx, my) = (app.spot.0, app.spot.1)
+    assert p.check(std.f32.abs(mx - (300.0 - 16.0)) < 1.0 && std.f32.abs(my - 40.0) < 1.0, "${mx}, ${my}")
+}
+
+test "a target that asks is told what is over it, and draws it" {
+    let (p, app) = town()
+    app.open = false
+    app.loose = true
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    let _ = p.touch(mut app, "Barn")
+    p.rest(mut app, 0.5)
+    p.move_to(mut app, 300.0, MAP_AT, 0.3)
+    let _ = p.settle(mut app)
+    assert p.check(p.sees("Ghost barn"), "${p.screen()}")
+    p.move_to(mut app, 300.0, BIN_AT, 0.3)
+    let _ = p.settle(mut app)
+    assert p.check(p.gone("Ghost barn"), "and no longer once it is past")
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(app.binned.len() == 1 && app.built.len() == 0, "${app.binned.len()}")
+}
+
+test "let go where nothing takes it, it flies back and nothing is sent" {
+    let (p, app) = town()
+    take(mut p, mut app, 200.0, 800.0)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert app.built.len() == 0 && app.binned.len() == 0
+    assert p.check(p.find_all("Farm").len() == 1, "one farm, where it was: ${p.find_all("Farm").len()}")
+}
+
+test "a place a target refuses takes nothing, also with no draw between the last move and letting go" {
+    let (p, app) = town()
+    app.fussy = true
+    let y = MAP_AT
+    take(mut p, mut app, 300.0, y)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert app.built.len() == 1
+    take(mut p, mut app, 60.0, y)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(app.built.len() == 1, "the left half refuses")
+    take(mut p, mut app, 300.0, y)
+    // In one step to the refused half, and up.
+    p.move_to(mut app, 60.0, y, 0.001)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(app.built.len() == 1, "judged by where it was let go")
+}
+
+test "a second finger calls it off" {
+    let (p, app) = town()
+    let y = MAP_AT
+    take(mut p, mut app, 300.0, y)
+    p.second_down(mut app, 100.0, y)
+    let _ = p.settle(mut app)
+    p.second_lift(mut app)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert app.built.len() == 0 && app.open && p.rect("Build").y < 600.0
+}
+
+test "the system taking the touch calls it off" {
+    let (p, app) = town()
+    take(mut p, mut app, 300.0, MAP_AT)
+    p.lose_touch(mut app)
+    let _ = p.settle(mut app)
+    assert app.built.len() == 0 && p.rect("Build").y < 600.0
+}
+
+test "Escape and Back call it off, and leave the sheet open" {
+    let (p, app) = town()
+    let y = MAP_AT
+    take(mut p, mut app, 300.0, y)
+    let _ = p.key(mut app, "escape")
+    let _ = p.settle(mut app)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert app.built.len() == 0 && app.open
+    take(mut p, mut app, 300.0, y)
+    let _ = p.back(mut app)
+    let _ = p.settle(mut app)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert app.built.len() == 0 && app.open
+}
+
+test "without aside the sheet stays, keeps what is under its panel, and lets what is beside it take" {
+    let (p, app) = town()
+    app.aside = false
+    p.show(mut app)
+    let top = p.rect("Build").y
+    let y = MAP_AT
+    take(mut p, mut app, 300.0, y)
+    assert p.check(std.f32.abs(p.rect("Build").y - top) < 1.0, "it stays")
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(app.built.len() == 1, "the dim over the map takes nothing from it")
+}
+
+test "a finger that comes back over where the sheet was is the page's" {
+    let (p, app) = town()
+    let panel = p.rect("Build").y
+    take(mut p, mut app, 300.0, MAP_AT)
+    p.move_to(mut app, 300.0, panel + 40.0, 0.3)
+    let _ = p.settle(mut app)
+    assert p.check(p.rect("Build").y > 800.0 || !p.sees("Build"), "still away")
+    p.move_to(mut app, 200.0, BIN_AT, 0.3)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert app.binned.len() == 1
+}
+
+test "on a zoomed box the point is the one on what is shown under the finger" {
+    let (p, app) = town()
+    app.zooms = true
+    app.open = false
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    // Twice as large about its middle.
+    let (cx, cy) = (201.0f32, 146.0f32)
+    p.finger_down(mut app, cx - 60.0, cy)
+    p.second_down(mut app, cx + 60.0, cy)
+    p.both_to(mut app, cx - 120.0, cy, cx + 120.0, cy, 0.3)
+    p.second_lift(mut app)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    app.open = true
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    take(mut p, mut app, cx + 80.0, cy - 40.0)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(app.built.len() == 1, "${app.built.len()}")
+    assert p.check(std.f32.abs(app.spot.0 - (185.0 + 40.0)) < 2.0 && std.f32.abs(app.spot.1 - (130.0 - 20.0)) < 2.0, "${app.spot.0}, ${app.spot.1}")
+}
+
+test "at once, it lifts as the finger moves across" {
+    let (p, app) = town()
+    app.at_once = true
+    p.show(mut app)
+    let (x, y) = middle_of(p, "Farm")
+    p.finger_down(mut app, x, y)
+    p.move_to(mut app, x + 80.0, y - 20.0, 0.2)
+    p.move_to(mut app, 300.0, MAP_AT, 0.3)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert app.built.len() == 1
+}
+
+test "a mouse drags it at once" {
+    let p = testing.phone_of<Msg>(1200, 800)
+    p.mouse()
+    let app = at_start(p.system, false)
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    let (x, y) = middle_of(p, "Farm")
+    p.finger_down(mut app, x, y)
+    p.move_to(mut app, 56.0, MAP_AT, 0.3)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(app.built.len() == 1, "${app.built.len()}")
+}
+
+test "a screen reader picks it up and puts it on a target" {
+    let (p, app) = town()
+    p.screen_reader()
+    p.show(mut app)
+    assert p.act(mut app, "Farm", "Pick up Farm")
+    let _ = p.settle(mut app)
+    assert p.check(p.find_all("Put Farm here").len() == 2, "${p.screen()}")
+    assert p.activate(mut app, testing.By { exact: "Put Farm here", spoken: true, place: .Some(0) })
+    let _ = p.settle(mut app)
+    assert p.check(app.built.len() == 1 && app.binned.len() == 0, "${app.built.len()} ${app.binned.len()}")
+    assert p.check(std.f32.abs(app.spot.1 - 130.0) < 2.0, "its middle: ${app.spot.1}")
+    assert p.gone("Put Farm here") && app.open && p.rect("Build").y < 600.0
+}
+
+test "the keyboard picks it up, goes over the targets and puts it down, or leaves it" {
+    let (p, app) = town()
+    // Over what else the page and the sheet stop on, to the farm, where Return picks it up.
+    for _ in 0..8u64 {
+        let _ = p.key(mut app, "tab")
+        let _ = p.key(mut app, "enter")
+        let _ = p.settle(mut app)
+        if !p.gone("Put Farm here") || !app.open { break }
+    }
+    assert p.check(p.find_all("Put Farm here").len() == 2, "${p.screen()}")
+    let _ = p.key(mut app, "escape")
+    let _ = p.settle(mut app)
+    assert p.gone("Put Farm here") && app.open && app.built.len() == 0
+    // The keyboard is back on the farm, and Return takes it up again.
+    let _ = p.key(mut app, "enter")
+    let _ = p.settle(mut app)
+    assert p.check(p.find_all("Put Farm here").len() == 2, "${p.screen()}")
+    let _ = p.key(mut app, "enter")
+    let _ = p.settle(mut app)
+    assert p.check(app.built.len() == 1, "${app.built.len()} ${app.binned.len()}")
+}
+
+test "files from outside say where they were let go too" {
+    let (p, app) = town()
+    app.open = false
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    assert p.drop_at(mut app, 116.0, BIN_AT, ["a.png"])
+    let _ = p.settle(mut app)
+    assert p.check(app.binned.len() == 1 && std.f32.abs(app.spot.0 - 100.0) < 1.0 && std.f32.abs(app.spot.1 - 30.0) < 1.0, "${app.spot.0}, ${app.spot.1}")
+}
+
+/// A long list on the page with a bin under it, and a dialog with a thing in it.
+pub struct Yard {
+    system: vein.System = vein.System {}
+    dialog: bool = false
+    got: Vec<str> = []
+}
+
+impl ui.App<Msg> for Yard {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            v.scroll("list", ui.Box { w: .Fill, h: .Fixed(400.0) }) { mut v =>
+                v.col("rows", ui.Box { w: .Fill }) { mut v =>
+                    for i in 0..30u64 {
+                        let row = vein.Lift { kind: "app.building", value: "row ${i}", name: "Row ${i}", at_once: true }
+                        vein.liftable(mut v, e, "row ${i}", row) { mut v, move _s => vein.text(mut v, e, "words", "Row ${i}", .Title, .Primary) }
+                    }
+                }
+            }
+            v.stack("bin", ui.Box { w: .Fill, h: .Fixed(60.0) }) { mut v =>
+                let _ = v.on_drop(["app.building"], { move got => .Binned(move got) })
+                vein.text(mut v, e, "words", "Bin", .Body, .Secondary)
+            }
+        }
+        vein.bare.layer(mut v, e, "box", s.dialog, .Some(.Sheet(.Dismiss)), vein.bare.LayerSpec { stands: .Middle }) { mut v, move o =>
+            let white = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.fill)), radius: 12.0, corners: .Rounded })
+            o.panel(mut v, e, ui.Box { w: .Fixed(280.0), style: white }) { mut v, move p =>
+                v.follow(p.at, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+                p.inside(mut v, ui.Box { gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+                    let shed = vein.Lift { kind: "app.building", value: "shed", name: "Shed", aside: true }
+                    vein.liftable(mut v, e, "shed", shed) { mut v, move _s => vein.text(mut v, e, "words", "Shed", .Title, .Primary) }
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Binned(got) => { s.got.push(got.words.clone()) }
+            .Sheet(_) => { s.dialog = false }
+            .Built(_, _, _) => {}
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn yard(dialog: bool) -> (testing.Phone<Msg>, Yard) {
+    let p = testing.phone<Msg>()
+    let app = Yard { system: p.system, dialog, got: [] }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+test "at once in a list, a finger going up or down still scrolls it, and one going across lifts" {
+    let (p, app) = yard(false)
+    let first = p.rect("Row 2")
+    let (x, y) = (first.x + 10.0, first.y + 10.0)
+    p.finger_down(mut app, x, y + 200.0)
+    p.move_to(mut app, x, y + 100.0, 0.2)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(p.rect("Row 2").y < first.y - 40.0 && app.got.len() == 0, "it scrolled: ${p.rect("Row 2").y}")
+    let at = p.rect("Row 15")
+    let bin = p.rect("Bin")
+    p.finger_down(mut app, at.x + 10.0, at.y + 10.0)
+    p.move_to(mut app, at.x + 90.0, at.y + 14.0, 0.2)
+    p.move_to(mut app, bin.x + 10.0, bin.y + 10.0, 0.3)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(app.got.len() == 1 && app.got[0] == "row 15", "${app.got.len()}")
+    // Held first, it goes any way.
+    let again = p.rect("Row 14")
+    p.finger_down(mut app, again.x + 10.0, again.y + 10.0)
+    p.rest(mut app, 0.6)
+    p.move_to(mut app, bin.x + 10.0, bin.y + 10.0, 0.3)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(app.got.len() == 2 && app.got[1] == "row 14", "${app.got.len()}")
+}
+
+test "carried near the foot of a list, the list goes on scrolling" {
+    let (p, app) = yard(false)
+    let at = p.rect("Row 1")
+    let before = at.y
+    p.finger_down(mut app, at.x + 10.0, at.y + 10.0)
+    p.rest(mut app, 0.5)
+    p.move_to(mut app, at.x + 60.0, 16.0 + 385.0, 0.3)
+    p.rest(mut app, 0.5)
+    let after = p.rect("Row 5").y
+    p.rest(mut app, 0.5)
+    assert p.check(p.rect("Row 5").y < after - 20.0, "${before} ${after} ${p.rect("Row 5").y}")
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+}
+
+test "a dialog gets out of the way too, and comes back" {
+    let (p, app) = yard(true)
+    let at = p.rect("Shed")
+    let bin = ui.Rect { x: 16.0, y: 424.0, w: 370.0, h: 60.0 }
+    p.finger_down(mut app, at.x + 10.0, at.y + 10.0)
+    p.rest(mut app, 0.5)
+    p.move_to(mut app, bin.x + 10.0, bin.y + 10.0, 0.3)
+    let _ = p.settle(mut app)
+    // Only the copy in the hand is seen.
+    assert p.check(p.find_all("Shed").len() == 1, "${p.screen()}")
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(app.got.len() == 1 && app.dialog, "${app.got.len()}")
+    assert p.check(p.sees("Shed"), "${p.screen()}")
+}
+
+test "the app draws on a move only over a target that asks what is over it" {
+    let (p, app) = town()
+    take(mut p, mut app, 100.0, BIN_AT)
+    let before = p.work()
+    p.move_to(mut app, 300.0, BIN_AT, 0.3)
+    assert p.check(p.work().since(before).draws() == 0u64, "over one that does not ask: ${p.work().since(before).draws()}")
+    p.move_to(mut app, 100.0, MAP_AT, 0.3)
+    let on = p.work()
+    p.move_to(mut app, 300.0, MAP_AT, 0.3)
+    assert p.check(p.work().since(on).draws() > 2u64, "over one that does: ${p.work().since(on).draws()}")
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert app.built.len() == 1
+}

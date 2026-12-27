@@ -33,6 +33,13 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
   saved words and numbers waited for a build. They are on screen at once again.
 - When quick reload is off, `vein dev` says so in one line, and why.
 
+### Dragging out
+
+- **`vein.liftable` and `vein.bare.liftable`: something lifted and let go elsewhere in the app**, such as a building
+  dragged out of a sheet onto the map. What takes it is `View.on_drop` with a kind that begins `"app."`. With
+  `aside: true` the sheet gets out of the way and comes back. A keyboard and a screen reader pick it up and put it down.
+- A drop target can ask what is over it and where (`View.held_over`), and refuse it (`View.refuse_drop`).
+- `ui.Dropped` has `kind`, `x`, `y` and `rect`: also files from outside say where they were let go.
 ### Ground under the hand
 
 - **Keys held drive tilted ground.** W, A, S and D or the arrows move it, Q and E (or Shift with left or right) turn

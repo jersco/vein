@@ -8,7 +8,7 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Address](#address): `addresses`, `Link`, `Link.text`, `link`, `Link.on`, `Link.query`, `At`, `At.read`, `At.is`, `At.under`, `At.word`, `At.number`, `At.query`, `At.link`, `At.from_url`
 - [Alert](#alert): `Action`, `alert`, `prompt`, `confirmation_dialog`
 - [Arrive](#arrive): `Arrival`, `arrive`
-- [Behaviour alone](#behaviour-alone): `ChooseSpec`, `Choice`, `choose`, `choice`, `Choice.place`, `Choice.lifted`, `Choice.lit`, `Choice.option`, `Choice.area`, `Choice.thumb`, `Choice.swipe`, `Choice.sweep`, `FieldSpec`, `Field`, `field`, `Field.input`, `Field.code`, `digits`, `Field.reveal`, `Field.clear`, `Field.left`, `field_key`, `Field.field`, `HeaderSpec`, `Header`, `header`, `Header.scroll`, `Header.arrives`, `Header.leaves`, `Header.grows`, `Header.holds`, `Header.crosses`, `Header.back_key`, `Header.leading`, `Header.trailing`, `Header.has_foot`, `Header.foot`, `Place`, `LayerSpec`, `Layer`, `layer`, `Layer.rises`, `Layer.covers`, `Layer.pull`, `Layer.panel`, `Layer.inside`, `Layer.focus`, `Layer.tells`, `Held`, `held`, `ListTap`, `ListKeys`, `ListSpec`, `List`, `List.follow`, `Lines`, `list`, `line_keys`, `keys_under`, `lines`, `Lines.lazy`, `Lines.stop`, `Lines.line`, `Swept`, `sweep`, `PagesSpec`, `Paging`, `pages`, `Paging.pages`, `Paging.page`, `PaletteLine`, `Finding`, `palette`, `Finding.leave`, `Finding.field`, `Finding.rows`, `matched`, `PressSpec`, `press`, `AreaSpec`, `press_area`, `also_says`, `press_state`, `hold`, `takes_drops`, `shortcut`, `shows_copied`, `RangeSpec`, `range`, `progress`, `Steps`, `stepper`, `Steps.less`, `Steps.more`, `Spot`, `read`, `read_back`, `reorder`, `Carried`, `carry_row`, `ResizeSpec`, `resize`, `SidebarPart`, `sidebar`, `SplitPart`, `split`, `State`, `Part`, `State.of`, `State.stop`, `State.hovered`, `Strip`, `strip`, `Swipe`, `swipe`, `Swipe.shows`, `Swipe.button`, `Swipe.row`, `table_head`, `table_row`, `TabsSpec`, `tabs`, `State.mark`, `State.still`, `State.places`, `State.reached`, `State.unreached`, `State.place_wide`, `State.boxes`, `Says`, `ToggleSpec`, `toggle`, `State.swipe`, `State.thumb`, `State.fill`, `TooltipSpec`, `tooltip`, `tree`, `WheelSpec`, `wheel`, `ZoomSpec`, `Zoom`, `zoom`, `Zoom.content`
+- [Behaviour alone](#behaviour-alone): `CarriedBoxes`, `carry_open`, `carry_close`, `ChooseSpec`, `Choice`, `choose`, `choice`, `Choice.place`, `Choice.lifted`, `Choice.lit`, `Choice.option`, `Choice.area`, `Choice.thumb`, `Choice.swipe`, `Choice.sweep`, `FieldSpec`, `Field`, `field`, `Field.input`, `Field.code`, `digits`, `Field.reveal`, `Field.clear`, `Field.left`, `field_key`, `Field.field`, `HeaderSpec`, `Header`, `header`, `Header.scroll`, `Header.arrives`, `Header.leaves`, `Header.grows`, `Header.holds`, `Header.crosses`, `Header.back_key`, `Header.leading`, `Header.trailing`, `Header.has_foot`, `Header.foot`, `Place`, `LayerSpec`, `Layer`, `layer`, `Layer.rises`, `Layer.covers`, `Layer.pull`, `Layer.panel`, `Layer.inside`, `Layer.focus`, `Layer.tells`, `Held`, `held`, `ListTap`, `ListKeys`, `ListSpec`, `List`, `List.follow`, `Lines`, `list`, `line_keys`, `keys_under`, `lines`, `Lines.lazy`, `Lines.stop`, `Lines.line`, `Swept`, `sweep`, `PagesSpec`, `Paging`, `pages`, `Paging.pages`, `Paging.page`, `PaletteLine`, `Finding`, `palette`, `Finding.leave`, `Finding.field`, `Finding.rows`, `matched`, `PressSpec`, `press`, `AreaSpec`, `press_area`, `also_says`, `press_state`, `hold`, `takes_drops`, `shortcut`, `shows_copied`, `RangeSpec`, `range`, `progress`, `Steps`, `stepper`, `Steps.less`, `Steps.more`, `Spot`, `read`, `read_back`, `reorder`, `Carried`, `carry_row`, `ResizeSpec`, `resize`, `SidebarPart`, `sidebar`, `SplitPart`, `split`, `State`, `Part`, `State.of`, `State.stop`, `State.hovered`, `Strip`, `strip`, `Swipe`, `swipe`, `Swipe.shows`, `Swipe.button`, `Swipe.row`, `table_head`, `table_row`, `TabsSpec`, `tabs`, `State.mark`, `State.still`, `State.places`, `State.reached`, `State.unreached`, `State.place_wide`, `State.boxes`, `Says`, `ToggleSpec`, `toggle`, `State.swipe`, `State.thumb`, `State.fill`, `TooltipSpec`, `tooltip`, `tree`, `WheelSpec`, `wheel`, `ZoomSpec`, `Zoom`, `zoom`, `Zoom.content`
 - [Bottom accessory](#bottom-accessory): `bottom_accessory`
 - [Button](#button): `ButtonStyle`, `ControlSize`, `Role`, `ButtonSpec`, `button`, `buttons`, `button_row`, `pressable`, `IconSpec`, `icon_button`, `bar_group`, `bar_item`, `bar_chip`, `ActionSpec`, `action_button`
 - [Callout](#callout): `CalloutKind`, `CalloutSpec`, `callout`
@@ -42,6 +42,7 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Icons](#icons): `Icon`, `Icon.name`
 - [Keys](#keys): `Chord`, `chord`, `chord_signs`, `chord_words`, `Keys`, `Keys.step`, `Keys.holds`, `KeySize`, `keycap`, `key_hint`, `hint_down`
 - [Layout](#layout): `column`, `OnLine`, `WhenFull`, `Beside`, `beside`, `beside_with`, `padded`, `middle`, `framed`, `Aside`, `aside`
+- [Liftable](#liftable): `Lift`, `LiftSpec`, `liftable`, `liftable`
 - [Linked](#linked): `Words`, `LinkedLook`, `linked_text`
 - [List](#list): `lazy_section`, `lazy_grid`, `Section`, `Reorder`, `RowLook`, `ListMotion`, `ScrollTo`, `ListSpec`, `RowSpec`, `Side`, `RowPart`, `ListRow`, `Gesture`, `Stage`, `ListEvent`, `list`, `list_rows`
 - [List row](#list-row): `RowPicture`, `Detail`, `Row`, `row`, `row_with`
@@ -370,6 +371,41 @@ pub fn arrive<Msg>(mut v: ui.View<Msg>, e: Env, spec: Arrival = Arrival {})
 ```
 
 ## Behaviour alone
+
+### CarriedBoxes
+
+The boxes of a copy that is in the hand, between `carry_open` and `carry_close`.
+
+```blood
+pub struct CarriedBoxes { over: ui.Group, card: ui.Group }
+```
+
+### vein.bare.carry_open
+
+A copy of what a finger holds, over everything in the layer it is called in (`View.present`): what is declared from
+here to `carry_close` is drawn `wide` points wide, with its corner at `x`, `y` of the window. With `by`, two numbers
+that are a place in the window (`View.lift`), it goes with them without `draw`, and `x`, `y` are where on it it is
+held, from its corner. Nothing in it takes a touch, and it reads the way the place that asked does.
+
+```blood
+let _ = v.present("carried", ui.Layer { open: true, holds: .Nothing }) { mut v, move _at =>
+    let copy = vein.bare.carry_open(mut v, e, x, y, 160.0)
+    card(mut v)
+    vein.bare.carry_close(mut v, move copy)
+}
+```
+
+```blood
+pub fn carry_open<Msg>(mut v: ui.View<Msg>, e: vein.Env, x: f32, y: f32, wide: f32, by: Option<(ui.Slide, ui.Slide)> = .None) -> vein.bare.CarriedBoxes
+```
+
+### vein.bare.carry_close
+
+Ends what `carry_open` began.
+
+```blood
+pub fn carry_close<Msg>(mut v: ui.View<Msg>, move copy: vein.bare.CarriedBoxes)
+```
 
 ### ChooseSpec
 
@@ -1043,6 +1079,8 @@ pub struct Layer {
     room: f32 = 0.0
     /// How much of a panel's foot lies under the home indicator.
     under: f32 = 0.0
+    /// Something lifted out of it has left it: it is out of the way until that is let go.
+    off: bool = false
 }
 ```
 
@@ -5492,6 +5530,72 @@ vein.aside(mut v, e, "page", vein.Aside {}, { mut v =>
 
 ```blood
 pub fn aside<Msg>(mut v: ui.View<Msg>, e: Env, key: str, spec: Aside, side: |mut ui.View<Msg>| -> (), main: |mut ui.View<Msg>| -> ())
+```
+
+## Liftable
+
+### Lift
+
+Something to lift with `vein.liftable`. `kind` says which targets take it and begins "app.", such as
+"app.building"; `value` says which one it is, and `name` is what it is called, for a screen reader. With `aside` the
+sheet or panel it comes out of gets out of the way as it leaves, and comes back after. A finger holds it, and then
+drags; a mouse drags it at once. With `at_once` a finger need not hold: it lifts as soon as one drags it, across if
+it stands in a list or a sheet, so that up and down still scroll.
+
+```blood
+pub struct Lift { pub kind: str, pub value: str, pub name: str, pub aside: bool = false, pub at_once: bool = false }
+```
+
+### LiftSpec
+
+How something lifted lies: its copy in the hand on `ground` (`ui.StyleId.none()` for none), and the thing where it
+stands shown `away` as much while the copy is away, 1 as it is.
+
+```blood
+pub struct LiftSpec { pub ground: ui.StyleId = ui.StyleId.none(), pub away: f32 = 1.0 }
+```
+
+### vein.liftable
+
+Lets what `body` draws be lifted and let go on a `View.on_drop` that takes `what.kind`: the target is sent
+`what.value` in `ui.Dropped.words`, with the point of it where it was let go. Let go anywhere else it goes back, and
+nothing is sent. Escape, Back, a second finger or the system taking the touch call it off.
+
+`body` is called for the thing where it stands, with `s.open` while its copy is away, and again for the copy in the
+hand, with `s.lifted`.
+
+The keyboard stops on it, and Return picks it up; with controls of its own in it, Shift+F10 or Control-Return does.
+A screen reader has "Pick up" on it. Then each target on screen that would take it has "Put here", which puts it at
+the target's middle: where the point matters, give another way to say it. Escape leaves it where it was.
+
+```blood
+vein.bare.liftable(mut v, e, "farm", vein.Lift { kind: "app.building", value: "farm", name: "Farm", aside: true }) { mut v, move s =>
+    vein.text(mut v, e, "farm", "Farm", .Body, if s.open { .Secondary } else { .Primary })
+}
+```
+
+```blood
+pub fn liftable<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, what: vein.Lift, spec: vein.bare.LiftSpec = vein.bare.LiftSpec {}, body: |mut ui.View<Msg>, move vein.bare.State| -> ())
+```
+
+### vein.liftable
+
+Lets what `body` draws be picked up and let go on a `View.on_drop` that takes `what.kind`, which is sent
+`what.value` with the point of it where it was let go. `body` draws the thing: it stands as drawn, fades while its
+copy is in the hand (`s.open`), and the copy (`s.lifted`) lies on a card with a shadow. Let go anywhere else it
+flies back, and nothing is sent. See `vein.bare.liftable` for the keyboard, a screen reader and calling it off.
+
+A target that is over is lit, and may ask what is over it to draw it there, or refuse it: `View.held_over` and
+`View.refuse_drop`.
+
+```blood
+vein.liftable(mut v, e, "farm", vein.Lift { kind: "app.building", value: "farm", name: "Farm", aside: true }) { mut v, move s =>
+    vein.text(mut v, e, "farm", "Farm", .Body, .Primary)
+}
+```
+
+```blood
+pub fn liftable<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, what: vein.Lift, body: |mut ui.View<Msg>, move vein.bare.State| -> ())
 ```
 
 ## Linked

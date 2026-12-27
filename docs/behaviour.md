@@ -685,6 +685,32 @@ and says where it was let go: `vein.list` is made of it. For a part of your own 
 
 `vein.reorder` is made of it.
 
+## Something lifted and let go elsewhere
+
+`vein.bare.liftable` is what `vein.liftable` is made of: what you draw can be picked up and let go on a `View.on_drop`
+that takes its kind. See [Lifting and letting go](components.md#lifting-and-letting-go) for what it does.
+
+```blood
+let farm = vein.Lift { kind: "app.building", value: "farm", name: "Farm", aside: true }
+vein.bare.liftable(mut v, e, "farm", farm) { mut v, move s =>
+    vein.text(mut v, e, "farm", "Farm", .Body, if s.open { .Secondary } else { .Primary })
+}
+```
+
+Your block draws the thing twice: where it stands, with `s.open` while its copy is away, and the copy in the hand, with
+`s.lifted`. `vein.bare.LiftSpec { ground, away }` puts the copy on a ground of yours and fades the one that stands.
+
+For something you carry yourself, `vein.bare.carry_open` and `vein.bare.carry_close` draw the copy of it that is in the
+hand, over everything in the layer they are in, as `vein.bare.liftable` and `board.columns` do:
+
+```blood
+let _ = v.present("carried", ui.Layer { open: true, holds: .Nothing }) { mut v, move _at =>
+    let copy = vein.bare.carry_open(mut v, e, 40.0, 80.0, 160.0)
+    vein.span(mut v, e, "card", "Card", .Body, .Primary)
+    vein.bare.carry_close(mut v, move copy)
+}
+```
+
 ## A row wider than its place
 
 `vein.bare.strip` is a row that a finger or a mouse drags sideways. A flick glides on as a list's does, and it springs

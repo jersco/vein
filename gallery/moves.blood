@@ -1,11 +1,12 @@
 /// The components that follow a finger, and charts.
 namespace gallery
 
-priv const MOVES: [(str, str); 7] = [("Mail", "envelope"), ("Rows", "list.bullet.rectangle"), ("Pages", "rectangle.on.rectangle"), ("Order", "arrow.up.arrow.down"), ("Wheels", "clock"), ("Charts", "chart.xyaxis.line"), ("Hero", "photo")]
+priv const MOVES: [(str, str); 8] = [("Mail", "envelope"), ("Rows", "list.bullet.rectangle"), ("Pages", "rectangle.on.rectangle"), ("Order", "arrow.up.arrow.down"), ("Drag out", "square.grid.2x2"), ("Wheels", "clock"), ("Charts", "chart.xyaxis.line"), ("Hero", "photo")]
 
 pub enum Move {
     Load, Loaded, Read(u64), Flag(u64), Drop(u64), Meal(str), Remove(u64), Undo, Kept, Held(u64, ui.Rect), Picked(Option<u64>)
     Page(u64), Chip(u64), Stars(u64), Reorder(u64, u64), Time(i64), Length(i64), Born(std.time.Date), Hush, AddLine, Tick(u64, bool)
+    Building(bool), Built(str, f32, f32)
 }
 
 pub struct Mail { id: u64, from: str, about: str, unread: bool = true, flag: bool = false }
@@ -36,6 +37,9 @@ pub struct Moves {
     /// What the Rows page last did, and the meal it took away.
     did: str = ""
     removed: Option<u64> = .None
+    /// The Drag out page: whether its sheet is open, and what stands on the map, where.
+    building: bool = false
+    built: Vec<(str, f32, f32)> = []
     /// The shopping list of the Rows page: how many lines it has, and which are ticked.
     lines: u64 = 2
     ticked: Vec<u64> = []
@@ -81,6 +85,8 @@ fn Moves.on(mut m: Moves, x: Move, _pressed: ui.Rect, mut cmds: ui.Cmds<Msg>) {
         .AddLine => if m.lines < SHOPPING.len() { m.lines += 1 }
         .Tick(at, on) => if on { m.ticked.push(at) } else { m.ticked.retain { k => k != at } }
         .Meal(what) => m.did = what.clone()
+        .Building(on) => m.building = on
+        .Built(what, x, y) => m.built.push((what.clone(), x, y))
         .Remove(id) => m.removed = .Some(id)
         .Undo => m.removed = .None
         // The toast has left. What was taken away stays so until Undo.
@@ -117,6 +123,7 @@ fn App.move_screen(s: App, mut v: ui.View<Msg>, e: vein.Env, title: str) -> bool
             "Rows" => s.rows(mut v, e)
             "Pages" => s.pages(mut v, e)
             "Order" => s.order(mut v, e)
+            "Drag out" => s.drag_out(mut v, e)
             "Wheels" => s.wheels(mut v, e)
             _ => charts(mut v, e)
         }
@@ -237,6 +244,50 @@ fn App.order(s: App, mut v: ui.View<Msg>, e: vein.Env) {
                     vein.image(mut v, e, "grip", "line.3.horizontal", 16.0, .Tertiary)
                 }
             }
+        }
+    }
+}
+
+const BUILDINGS: [(str, str); 3] = [("Farm", "leaf"), ("Mill", "gear"), ("Well", "drop")]
+
+/// `vein.liftable`: a building dragged out of a sheet onto the map under it.
+fn App.drag_out(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    vein.section(mut v, e, "map", "Map", "Hold a building in the sheet and drag it onto the map.") { mut v =>
+        let ground = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.fill)), corners: .Squircle, radius: e.theme.shape.card, clip_children: true, pad: ui.Insets.zero() })
+        v.stack("ground", ui.Box { w: .Fill, h: .Fixed(260.0), style: ground }) { mut v =>
+            let _ = v.on_drop(["app.building"], { move got => .Move(.Built(got.words.clone(), got.x - got.rect.x, got.y - got.rect.y)) })
+            for i in 0..s.moves.built.len() {
+                let (what, x, y) = s.moves.built[i].clone()
+                built_at(mut v, e, "built ${i}", what, x, y, .Primary)
+            }
+            if v.held_over() is .Some(h) { built_at(mut v, e, "ghost", h.value, h.x - h.rect.x, h.y - h.rect.y, .Tertiary) }
+        }
+    }
+    vein.button(mut v, e, "build", "Build", .Move(.Building(true)))
+    let bar = vein.SheetBar { title: "Buildings", detent: .Medium }
+    vein.sheet(mut v, e, "buildings", s.moves.building, bar, { _t => .Move(.Building(false)) }) { mut v =>
+        v.row("things", ui.Box { w: .Fill, gap: e.space(.Item), pad: ui.Insets.all(e.space(.Item)) }) { mut v =>
+            for (name, symbol) in BUILDINGS {
+                let what = vein.Lift { kind: "app.building", value: name.clone(), name: name.clone(), aside: true }
+                vein.liftable(mut v, e, name, what) { mut v, move _s =>
+                    v.col("card", ui.Box { w: .Fixed(88.0), gap: 6.0, align: .Center, pad: ui.Insets.all(12.0) }) { mut v =>
+                        vein.image(mut v, e, "picture", symbol, 28.0, .Tint)
+                        vein.span(mut v, e, "name", name, .Footnote, .Primary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A building with its middle at `x`, `y` of the map.
+fn built_at(mut v: ui.View<Msg>, e: vein.Env, key: str, what: str, x: f32, y: f32, ink: vein.Ink) {
+    let pad = ui.Insets { left: ui.nonneg_f32(x - 22.0), top: ui.nonneg_f32(y - 22.0), right: 0.0, bottom: 0.0 }
+    v.col(key, ui.Box { w: .Fill, h: .Fill, align: .Start, pad }) { mut v =>
+        v.col("it", ui.Box { w: .Fixed(44.0), align: .Center, gap: 2.0 }) { mut v =>
+            let symbol: str = if what == "Farm" { "leaf" } else if what == "Mill" { "gear" } else { "drop" }
+            vein.image(mut v, e, "picture", symbol, 26.0, ink)
+            vein.text(mut v, e, "name", what, .Caption2, ink)
         }
     }
 }

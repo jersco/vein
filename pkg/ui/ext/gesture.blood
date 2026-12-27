@@ -83,7 +83,9 @@ struct PanAt { id: ui.Id, node: u32, how: Pan, bind: Option<ui.Bound> = .None, z
     /// A `.ShiftFrame`, listed as the `.Frame` it is otherwise.
     shift: bool = false
     /// For `.Notches`: `TURNS_BACK`, `TURNS_ON` and `TURNS_UPRIGHT`.
-    turns: u32 = 0 }
+    turns: u32 = 0
+    /// A pan that lifts something, and a drop target that asks what is held over it or refuses it: see `carry.blood`.
+    gives: bool = false, asks: bool = false, refused: bool = false }
 
 /// What an entry of the list of listeners is for. Only `.Finger`'s take a finger.
 @derive(Copy, Eq)
@@ -102,6 +104,8 @@ enum Hears {
     Over
     /// A wheel's notches turn the box: see `View.turns_by_wheel`.
     Notches
+    /// A button with no message that a draw hears pressed: see `View.heard_button`.
+    Press
 }
 
 /// The moves of a finger that are not told: those that stay in `rect`, or with `within` false those that stay out of it.
@@ -398,15 +402,17 @@ priv fn pan_target<Msg>(w: ui.Scene<Msg>, at_x: f32, y: f32, way_x: f32, dy: f32
                 // Who may have it is `Scene.lets`.
                 .Frame | .ShiftFrame => true
                 .Menu => held
-                .Lift => held && !menu
+                // What lifts into the hand is dragged by a mouse at once.
+                .Lift => (held && !menu) || (p.gives && !held && w.by_mouse())
                 .Repeat => held && !menu
                 .Edge => !held && sideways && mx > 0.0 && lx < r.x + 24.0
                 .EdgeRight => !held && sideways && mx < 0.0 && lx > r.x + r.w - 24.0
-                .Sideways => !held && sideways
+                // What lifts at once still lifts on a hold, any way.
+                .Sideways => (p.gives && held && !menu) || (!held && (sideways || (p.gives && w.by_mouse())))
                 .Left => !held && sideways && mx < 0.0
                 .Right => !held && sideways && mx > 0.0
                 .Vertical => !held && !sideways
-                .Any => !held
+                .Any => !held || (p.gives && !menu)
                 .Down => !held && !sideways && my > 0.0
                 .Pinch => true
             }
@@ -514,6 +520,8 @@ pub fn pan_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: 
     let y = ev.b.to_f32() / 16.0
     let phase = ev.mods >> 28
     if phase == PAN_BEGIN || phase == PAN_HOLD || phase == PAN_MENU || phase == PAN_STAYED || phase == PAN_BACK {
+        // A new finger while something is in the hand: the old one's end got lost.
+        if !w.hand.at.by_key { let _ = w.drop_hand() }
         let ox = ((ev.mods >> 14) & 0x3FFF).to_f32()
         let oy = (ev.mods & 0x3FFF).to_f32()
         w.pan = .None
@@ -560,9 +568,11 @@ pub fn pan_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: 
             return
         }
         start_pan(mut w, mut app, p, now)
+        if p.gives { w.hand_lifted(x, y) }
         return
     }
     let .Some(now) = w.pan else { return }
+    if w.holds(now.id) { carry_event(mut w, mut app, now.moves_x, now.moves_y, x, y, phase); return }
     if phase == PAN_SPEED { w.pan = .Some(PanNow { let_go: .Some(now.turn.back_by(x, y)), ..now }); return }
     if now.carries {
         if phase == PAN_MOVE { w.input(mut app, .Move { x, y }) }
@@ -628,6 +638,8 @@ pub fn pinch_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app
     let x = (middle >> 16).to_f32() / 16.0
     let y = (middle & 0xFFFF).to_f32() / 16.0
     if phase == PAN_BEGIN {
+        // A second finger calls off what the first one holds.
+        if w.drop_hand() { return }
         let .Some((p, rect, turn)) = pan_target(w, x, y, 0.0, 0.0, false, true) else { return }
         // What the first finger was doing is over.
         if w.pan is .Some(now) {

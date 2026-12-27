@@ -228,9 +228,9 @@ Every public part of `vein`, `board`, `chart` and `chat` that draws, 199 of them
 `scripts/check/behaviours.mjs` holds the table to the code: a part without a line fails, and so does one marked **a** or
 **c** that calls `press_box`, `View.on_click`, `View.pan`, `View.key`, `View.describe` or the like by itself.
 
-Fifteen behaviours and a sixteenth for two fingers: `press`, `wheel`, `toggle`, `range`, `stepper`, `field`, `choose`, `list` (lines with a
+Sixteen behaviours and a seventeenth for two fingers: `press`, `wheel`, `toggle`, `range`, `stepper`, `field`, `choose`, `list` (lines with a
 highlight, keys and type ahead), `layer` (what opens over the page), `strip` (a row wider than its place), `swipe`, `reorder`, `split` (columns side by side), `sidebar` (a column of places or a drawer), `pages`
-(tabs, pagers, stacks) and `zoom`. A chip, a segment, a rating, a day, a tab and a line of a tree are one of them with
+(tabs, pagers, stacks), `liftable` (something lifted and let go elsewhere) and `zoom`. A chip, a segment, a rating, a day, a tab and a line of a tree are one of them with
 another drawing.
 
 | Components | Mark | Behaviour | Family |
@@ -281,6 +281,7 @@ another drawing.
 | `vein.table`, `vein.table_with` | d | a table of your own is `vein.bare.table_head` and `table_row`, `bare.resize` at a column's edge, `bare.held` for a row's menu and `bare.field` in a cell. Its own heads and rows run on the same presses, without their press animation | lists |
 | `vein.swipe_row` | a | swipe | lists |
 | `vein.reorder`, `vein.move_buttons` | a | reorder | lists |
+| `vein.liftable` | a | liftable — `vein.bare.liftable` is it without the card | lists |
 | `vein.accordion` | a | press — heads that open what is under them | lists |
 | `vein.unfold` | c | none: opens room for what is there |  |
 | `vein.side_scroll`, `vein.scroll_row` | a | strip — a row wider than its place | lists |
@@ -309,7 +310,7 @@ A family changes only its own files, and adds its own lines to this table, `docs
 |---|---|---|
 | foundation | `state`, `press`, `toggle`, `range`, `field`, `choose`, `wheel`, `list` | `controls/`, `overlays/menu`, `markdown/`, `markdown_editor`, `foundation/linked` and `rich` |
 | overlays | `layer`, `zoom` | the rest of `overlays/`, `foundation/zoomable` |
-| lists | `swipe`, `reorder`, `strip` | `lists/`, `table/`, `layout/side_scroll`, `containers/accordion`, `unfold` in `foundation/motion` |
+| lists | `swipe`, `reorder`, `liftable`, `strip` | `lists/`, `table/`, `layout/side_scroll`, `containers/accordion`, `unfold` in `foundation/motion` |
 | shell | `split`, `sidebar`, `pages` | `shell/` |
 | charts and containers | `read`, `resize` | `pkg/chart`, `pkg/chat`, `containers/` but the accordion |
 | board | none of its own | `pkg/board` |
