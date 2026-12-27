@@ -1163,7 +1163,7 @@ call `native.done(mut cmds, job)`. What you did not finish with in time is told 
 
 ```blood
 .Health(.News { job, .. }) => { s.job = job; let _ = health.daily(mut cmds, .Weight, 7) }
-.Health(.Daily { days, .. }) => { s.weights = days; if s.job > 0 { native.done(mut cmds, s.job); s.job = 0 } }
+.Health(.Daily { days, .. }) => { s.weights = days.clone(); if s.job > 0 { native.done(mut cmds, s.job); s.job = 0 } }
 ```
 
 An iPhone needs the right to be woken, named in `app.json`:
@@ -1949,7 +1949,7 @@ fn recipe() -> Vec<webview.Step> { [.Find { css: "script[type='application/ld+js
 // in `update`
 .Read => s.reading = webview.perform(mut cmds, s.browser.name(), recipe())
 .Shared(link) => s.reading = webview.read(mut cmds, link, recipe())     // loaded, asked and let go
-.Show(line) => { let _ = webview.perform(mut cmds, s.browser.name(), [.Unmark, .Mark { words: line }, .Scroll { words: line }]) }
+.Show(line) => { let _ = webview.perform(mut cmds, s.browser.name(), [.Unmark, .Mark { words: line.clone() }, .Scroll { words: line.clone() }]) }
 .Webview(.Found(page)) => {
     let published = page.words(0)                   // the JSON, "" for a page that publishes none
     let text = page.words(1)                        // what a person reads, without menus and footers
@@ -2017,7 +2017,7 @@ for (;;) {
 
 ```blood
 // The script is a constant of the app's, and the call's time is longer than its own.
-.Shared(link) => s.reading = webview.read(mut cmds, link, [.Run { script: WHEN_THERE }], seconds: 40.0)
+.Shared(link) => s.reading = webview.read(mut cmds, link, [.Run { script: WHEN_THERE }], webview.Rules {}, 40.0)
 ```
 
 It runs where the steps do: on an iPhone, iPad and Mac in a world of your app's own, which shares the page's elements but

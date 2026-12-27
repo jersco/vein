@@ -43,8 +43,8 @@ vein.section(mut v, e, "wifi", "Network", "") { mut v =>
 - A `sheet` opens half high with `Detent.Medium`, fills the screen with `.Large`, and is as high as what is in it with `.Fit`.
   In a large window it is a card in the middle, as high as what it holds up to 620 points. `.Large` is up to 860 high
   whatever it holds, and a body with a scroller or a view of its own that fills it, such as a map, keeps the card at its
-  most. A `vein.list` is as high as its rows, so a sheet that filters one gets lower as they go: `.Large` holds it
-  still.
+  most. A `vein.list` is as high as its rows, so a sheet that searches or filters one gets lower as they go: ask
+  for `.Large` there.
 - A `cover` takes the whole window, under the bar of a sheet, until it is left there. Its body fills the window and is
   told what to keep clear of: `v.col("page", ui.Box { h: .Fill, pad: clear })`. `kept` leaves only your own buttons.
 - Draw sheets, alerts and menus last, in a full-screen `stack`. A menu opens over `s.system.pressed`,
@@ -508,6 +508,9 @@ Names and values stand side by side from 440 points of width, and each value und
 A line with something at its end, such as a `copy_button`, is a row: `row_with`.
 
 `content_unavailable_with` is the empty state with something to do about it, and `small: true` for one inside a card.
+On a page, an empty state that is not `small` stands in the middle of what is left under what is over it, with all that
+is declared after it, so a button stays under its words. `v.middles_rest()` does the same for the box of your own that
+was just closed, and what follows it in its column.
 
 ## Choosing, waiting and finding the way
 
@@ -678,8 +681,9 @@ pub fn moved(mut order: Vec<u64>, mut half: bool, x: board.Event) {
   cards that were taken away.
 - A `wide` card takes two columns where the others take one. A phone has two columns; a wider window has as many of
   `theme.size.card_min` points as fit, so more cards stand side by side. See [columns, rows and spans](#columns-rows-and-spans).
-- A card is as tall as what is on it, and a row as tall as its tallest. A lone card at the end of a row stretches
-  across, except while the page is arranged.
+- A card is as tall as what is on it, and a row as tall as its tallest. In a grid of two columns, such as a phone's, a
+  lone card at the end of a row stretches across, except while the page is arranged. In a wider grid it keeps its width:
+  give it `wide` or `across` where it should be wider.
 - A card that `resizes` has a handle on its corner while the page is arranged. Pull it out to grow, in to shrink: past
   a short way the others make room for the other size and the phone ticks, and letting go there asks for it. A tap does
   the same, and so does a screen reader. You get `.Resize`, once: give the card its other size, `wide` or what is on
@@ -766,7 +770,7 @@ pub fn dashboard(mut v: ui.View<Msg>, e: vein.Env, order: Vec<u64>, arranging: b
 - Cards are placed in the order of `cards`, which is also the order of a screen reader, of the keys and of `.Move`. A
   small card later in the order fills a hole that an earlier, wider one left; `fill: false` keeps every card after the
   one before it.
-- `stretch: false` leaves a lone card as wide as it is. `gap` is `theme.size.card_gap` when left out.
+- `stretch: false` leaves a lone card as wide as it is in two columns too. `gap` is `theme.size.card_gap` when left out.
 - `short: .Center` puts a row that its cards do not fill in the middle, `.End` at the end, such as three shortcuts to a
   row with the last two centred. It holds on an arranged page and while a card is carried: the cards glide as a row
   fills. A row that a card of several rows stands in or reaches into stays at the start.
@@ -830,7 +834,7 @@ pub struct Plan { at: u64 = 0, goal: Vec<u64> = [], days: Vec<u64> = [] }
 pub fn ask(mut v: ui.View<Msg>, e: vein.Env, s: Plan) {
     let titles = ["What are you after?", "Which days do you train?"]
     let ready = s.at != 0 || s.goal.len() > 0
-    let flow = vein.Steps { at: s.at, of: 2, title: titles[s.at], skip: if s.at == 1 { "Skip" } else { "" }, ready }
+    let flow = vein.Steps { at: s.at, of: 2, title: titles[s.at].clone(), skip: if s.at == 1 { "Skip" } else { "" }, ready }
     vein.steps(mut v, e, "ask", flow, { x => .Step(x) }) { mut v, at =>
         if at == 0 {
             let options: Vec<vein.Choice> = [vein.Choice { title: "Lose weight" }, vein.Choice { title: "Build muscle", detail: "With enough protein" }]
@@ -1025,7 +1029,7 @@ pub fn read() {
     let (words, carried) = markdown.highlight("let x = 1 // one", markdown.language("rust"), .Nothing)
     for w in words { dbg(w.from) }
     // What a block at the end of a text still being written will read as.
-    if markdown.healed(d, d.blocks[0]) is .Some(spans) { dbg(spans.len()) }
+    if markdown.healed(d, d.blocks[0]) is .Some(spans) { let _ = dbg(spans.len()) }
 }
 ```
 
@@ -1040,7 +1044,7 @@ pub fn page(mut v: ui.View<Page>, e: vein.Env, note: vein.MarkdownDraft) {
     vein.markdown_editor(mut v, e, "note", "Write", note, { move said => .Note(move said) })
 }
 
-pub fn said(what: vein.MarkdownSaid, mut note: vein.MarkdownDraft) {
+pub fn said(move what: vein.MarkdownSaid, mut note: vein.MarkdownDraft) {
     note.take(move what)
 }
 ```
@@ -1063,7 +1067,7 @@ one use.
 pub enum Field { Said(vein.EditorSaid) }
 
 fn todo(e: vein.Env, words: str, from: u64, to: u64) -> Vec<ui.TextRun> {
-    let at = words[from..to].find("TODO")
+    let at: Option<u64> = try { .Some(words[from..to].find("TODO")?) } catch { std.NotFound { .. } => .None }
     if at is .Some(i) { [ui.TextRun { from: from + i, to: from + i + 4, face: .Bold, ink: .Some(e.color(.Orange)) }] }
     else { [] }
 }
@@ -1307,7 +1311,7 @@ Keep where it stands in your app, `side: vein.Sidebar = vein.Sidebar {}`, and in
 `.Side(t) => s.side.follow(t)`.
 
 ```blood
-let places = [vein.SidebarItem { words: "General", symbol: "gearshape", keys: "cmd+1" }, vein.SidebarItem { words: "Output", symbol: "textformat", keys: "cmd+2" }]
+let places: Vec<vein.SidebarItem> = [vein.SidebarItem { words: "General", symbol: "gearshape", keys: "cmd+1" }, vein.SidebarItem { words: "Output", symbol: "textformat", keys: "cmd+2" }]
 vein.sidebar_view(mut v, e, "side", places, s.side, vein.SidebarSpec { footer: true }, { t => .Side(t) }) { mut v, move part =>
     match part {
         .Top => vein.find_field(mut v, e, "find", "Search settings", s.find.words, s.asked) { move x => .Find(x) }
@@ -1493,8 +1497,8 @@ fn spec() -> vein.TableSpec {
 ```blood
 .Table(t) => {
     if s.table.follow(t, spec(), s.invoices) is .Some(did) {
-        match &did {
-            &.Open(row) => s.open(row),
+        match did {
+            .Open(row) => s.open(row),
             _ => (),
         }
     }
@@ -1770,7 +1774,7 @@ of two columns:
 | A table, charts, or a board or grid of cards | `e.wide_page()` for the page | `theme.space.wide`, 1200 points, or `widest` if that is larger |
 
 ```blood
-vein.navigation(mut v, e.wide_page(), "sales", vein.Bar { title: "Sales" }, .Bar) { mut v => s.figures(mut v, e) }
+vein.navigation(mut v, e.wide_page(), "sales", vein.Bar { title: "Sales" }, { _t => .Bar }) { mut v => s.figures(mut v, e) }
 ```
 
 A `split_view` and a `sidebar_view` take the window, and each of their pages has a column of its own. Set `widest`
@@ -2021,7 +2025,7 @@ it is clipped, faded and covered like any box, and a tap says where in its world
 
 ```blood
 let camera = v.zoom_by_fingers(3.0, false, 0.4, wide, high)
-let answer = v.door("world", ui.Box.fill(), ui.Door { draws: [move draw], camera, wide, high, taps: true })
+let answer = v.door("world", ui.Box.fill(), ui.Door { draws: [move draw], camera: .Some(camera), wide, high, taps: true })
 if answer.tap is .Some(tap) { v.answer(.Tapped(tap.x, tap.y)) }
 ```
 

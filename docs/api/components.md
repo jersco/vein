@@ -8741,7 +8741,8 @@ pub fn content_unavailable<Msg>(mut v: ui.View<Msg>, e: Env, key: str, title: st
 ### vein.content_unavailable_with
 
 The same with whatever `actions` draws under the words, one under the other, such as a button that makes the first one. In a narrow or
-low place, such as a card, `small` draws it with less around it.
+low place, such as a card, `small` draws it with less around it. On a page, one that is not `small` stands in the
+middle of what is left under what is over it, with all that is declared after it (`View.middles_rest`).
 
 ```blood
 vein.content_unavailable_with(mut v, e, "none", "No runs yet", "figure.run", "Your runs show up here.") { mut v =>

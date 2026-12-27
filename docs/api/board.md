@@ -344,7 +344,9 @@ pub struct Layout {
     /// Points between cards, across and down. `.None` is `theme.size.card_gap`.
     pub gap: Option<f32> = .None
     pub row: board.Row = .Content
-    /// A card with nothing beside it to the end of its row takes that room too, except while the page is arranged.
+    /// `false`: a lone card keeps its width. `true` (the default): it fills its row in a grid of two columns only, such
+    /// as a phone's, except while the page is arranged. A card that should be wide in a wider grid takes a wider size
+    /// itself (`Card.wide`, `Card.across`).
     pub stretch: bool = true
     /// A small card later in the order fills a hole that an earlier, wider one left. Off, no card stands before the one
     /// that comes before it.

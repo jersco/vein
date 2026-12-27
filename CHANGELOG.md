@@ -4,6 +4,24 @@ The newest first. Until 1.0, a middle number that goes up may ask for changes in
 
 ## Unreleased
 
+## 0.4.7
+
+### To change in your app
+
+- A lone card at the end of a row of a `board` fills the row only in a grid of two columns, such as a phone's. In a wider
+  grid it keeps its width now: give it `wide: true` or `across` where it should be wider.
+
+### Look and layout
+
+- An empty state (`content_unavailable`) on a page stands in the middle of what is left of it, with what is declared
+  after it, such as a retry button. Where nothing is left it follows what is over it. `v.middles_rest()` does the same
+  for boxes of your own. The browser's two error pages draw their button with the words.
+
+### Docs
+
+- The 221 code samples in the guides for components, lists, styling, behaviour and the device were compiled, for the
+  first time. Sixteen did not, and are corrected.
+
 ## 0.4.6
 
 ### Text fields on the web

@@ -1,0 +1,717 @@
+/// Sheets in a large window: what they hold, the heights they take, and the room under them.
+namespace vein.overlays.sheet_more_tests
+
+pub enum Msg {
+    Sheet(vein.SheetTap),
+    Listed(vein.ListEvent),
+    Table(vein.TableTap),
+    Search(str),
+    Name(str),
+    Note(str),
+    Fold(Option<u64>),
+    Bar(vein.BarTap),
+    Page(str),
+    Go,
+    Nop,
+}
+
+priv struct Rows { n: u64 }
+
+impl vein.TableRows for Rows {
+    fn row_count(rows: Self) -> u64 { rows.n }
+    fn row_key(_rows: Self, row: u64) -> u64 { row }
+    fn row_cell(_rows: Self, row: u64, col: u64) -> vein.TableCell {
+        if col == 0 {
+            if row == 0 { .Words("Alpha") } else if row == 1 { .Words("Beta") } else { .Words("Gamma") }
+        } else { .Number((row + 1).to_f64() * 2.5) }
+    }
+}
+
+pub struct App {
+    system: vein.System = vein.System {}
+    body: str = "line"
+    detent: vein.Detent = .Medium
+    search: str = ""
+    list_rows: u64 = 50
+    name: str = ""
+    note: str = ""
+    open_fold: Option<u64> = .None
+    page: str = "short"
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Sheet(_) => ()
+            .Listed(_) => ()
+            .Table(_) => ()
+            .Search(x) => { s.search = x.clone(); s.list_rows = if s.search == "" { 50 } else { 0 } }
+            .Name(x) => s.name = x.clone()
+            .Note(x) => s.note = x.clone()
+            .Fold(i) => s.open_fold = i
+            .Bar(_) => ()
+            .Page(x) => s.page = x.clone()
+            .Go => ()
+            .Nop => ()
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    let bar = vein.SheetBar { title: "Bed", detent: s.detent }
+    vein.sheet(mut v, e, "bed", true, bar, { t => .Sheet(t) }) { mut v =>
+        if s.body == "empty" {
+            return
+        }
+        if s.body == "line" {
+            vein.text(mut v, e, "line", "Only line", .Body, .Primary)
+            return
+        }
+        if s.body == "longtext" {
+            vein.text(mut v, e, "long", "word ".repeat(600), .Body, .Primary)
+            vein.text(mut v, e, "end", "End of long", .Body, .Primary)
+            return
+        }
+        if s.body == "foot_short" {
+            vein.text(mut v, e, "line", "Short body", .Body, .Primary)
+            vein.foot(mut v) { mut v => vein.button(mut v, e, "send", "Send", .Go) }
+            return
+        }
+        if s.body == "foot_high" {
+            for i in 0..40u64 { vein.text(mut v, e, "line$i", "Line $i", .Body, .Primary) }
+            vein.foot(mut v) { mut v => vein.button(mut v, e, "send", "Send", .Go) }
+            return
+        }
+        if s.body == "list3" {
+            vein.list(mut v, e, "list", vein.ListSpec { count: 3 }, { i => i }, { x => .Listed(x) }) { mut v, r =>
+                vein.text(mut v, e, "words", "Item ${r.row}", .Body, .Primary)
+            }
+            return
+        }
+        if s.body == "list200" {
+            vein.list(mut v, e, "list", vein.ListSpec { count: 200 }, { i => i }, { x => .Listed(x) }) { mut v, r =>
+                vein.text(mut v, e, "words", "Item ${r.row}", .Body, .Primary)
+            }
+            return
+        }
+        if s.body == "table3" {
+            let spec = vein.TableSpec { columns: [vein.Column { head: "Name" }, vein.Column { head: "Amount", number: true }] }
+            vein.table(mut v, e, "table", spec, vein.Table {}, Rows { n: 3 }, { move t => .Table(move t) })
+            return
+        }
+        if s.body == "search_head" {
+            vein.head(mut v) { mut v =>
+                vein.search_field(mut v, e, "find", "Search foods", s.search, { move x => .Search(move x) })
+            }
+            vein.list(mut v, e, "list", vein.ListSpec { count: s.list_rows }, { i => i }, { x => .Listed(x) }) { mut v, r =>
+                vein.text(mut v, e, "words", "Food ${r.row}", .Body, .Primary)
+            }
+            return
+        }
+        if s.body == "form" {
+            vein.section(mut v, e, "who", "Details", "") { mut v =>
+                vein.field(mut v, e, "name", vein.FieldOptions { label: "Name", hint: "Your name", name: "Name" }, s.name) { move x => .Name(move x) }
+            }
+            vein.section(mut v, e, "notes", "Notes", "") { mut v =>
+                let lines = vein.growing_lines(mut v, e, s.note, std.num.max<f32>(v.width() - 64.0, 100.0), 8)
+                vein.growing_field(mut v, e, "note", "Add a note", s.note, lines) { move x => .Note(move x) }
+            }
+            let folds: Vec<vein.Fold> = [vein.Fold { title: "Options" }]
+            vein.accordion(mut v, e, "more", folds, s.open_fold, { i => .Fold(i) }) { mut v, _i =>
+                vein.text(mut v, e, "answer", "Secret option", .Body, .Primary)
+                vein.text(mut v, e, "answer2", "Another line", .Body, .Primary)
+            }
+            return
+        }
+        if s.body == "pages" {
+            vein.navigation(mut v, e, "pages", vein.Bar { title: "Page", large: false, back: s.page != "short" }, { t => .Bar(t) }) { mut v =>
+                if s.page == "short" {
+                    vein.text(mut v, e, "short", "Short page", .Body, .Primary)
+                    vein.button(mut v, e, "high", "Go high", .Page("high"))
+                } else {
+                    vein.button(mut v, e, "short", "Go short", .Page("short"))
+                    for i in 0..40u64 { vein.text(mut v, e, "p$i", "Page line $i", .Body, .Primary) }
+                }
+            }
+            return
+        }
+        if s.body == "pic_fixed" {
+            vein.picture(mut v, e, "pic", "", "Hills", 240.0, 150.0, vein.PictureSpec {})
+            return
+        }
+        if s.body == "pic_fill" {
+            v.stack("camera", ui.Box { h: .Fill }) { mut v =>
+                v.surface("own", 7u32, .Fill, .Fill)
+                vein.text(mut v, e, "view", "Camera view", .Body, .Primary)
+            }
+            return
+        }
+        if s.body == "chart" {
+            chart.plot(mut v, e, "chart", chart.Plot { words: "Chart", height: 160.0, names: ["A", "B", "C"], marks: [.Bars { values: [3.0, 5.0, 2.0] }] })
+            vein.text(mut v, e, "after", "After chart", .Body, .Primary)
+            return
+        }
+        if s.body == "map_fixed_over" {
+            v.stack("screen", ui.Box { h: .Fill }) { mut v =>
+                maps.map(mut v, "map", maps.Region { lat: 51.5, lon: 0.0, meters: 3000.0 }, [], maps.Spec {}, .Fill, .Fixed(420.0), 12.0) { _x => .None }
+                v.col("over", ui.Box { h: .Fill, justify: .End, align: .End, pad: ui.Insets.all(16.0) }) { mut v =>
+                    vein.button(mut v, e, "locate", "Locate", .Go)
+                }
+            }
+            return
+        }
+        if s.body == "web_over" {
+            v.stack("screen", ui.Box { h: .Fill }) { mut v =>
+                webview.page(mut v, "page", "https://blood-lang.org", .Fill, .Fill, 12.0) { _x => .None }
+                v.col("over", ui.Box { h: .Fill, justify: .End, align: .End, pad: ui.Insets.all(16.0) }) { mut v =>
+                    vein.button(mut v, e, "locate", "Locate", .Go)
+                }
+            }
+            return
+        }
+        if s.body == "beside" {
+            vein.beside(mut v, e, "row", .Near) { mut v =>
+                vein.text(mut v, e, "left", "Left here", .Body, .Primary)
+                vein.spacer(mut v)
+                vein.text(mut v, e, "right", "Right here", .Body, .Primary)
+            }
+            return
+        }
+        if s.body == "aside" {
+            vein.aside(mut v, e, "halves", vein.Aside { side: 120.0, least: 160.0 }, { mut v =>
+                vein.text(mut v, e, "side", "Side text", .Body, .Primary)
+            }) { mut v =>
+                vein.text(mut v, e, "main", "Main text", .Body, .Primary)
+            }
+            return
+        }
+        if s.body == "framed" {
+            vein.framed(mut v, e, "frame", 16.0 / 9.0) { mut v =>
+                v.col("inside", ui.Box { h: .Fill, justify: .End }) { mut v =>
+                    vein.text(mut v, e, "end", "Frame end", .Body, .Primary)
+                }
+            }
+            return
+        }
+        if s.body == "grid" {
+            let cols: [ui.GridTrack; 3] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+            v.grid("grid", ui.Box { gap: 8.0 }, cols) { mut v =>
+                for i in 0..6u64 { vein.text(mut v, e, "cell$i", "Cell $i", .Body, .Primary) }
+            }
+            return
+        }
+        if s.body == "spacer" {
+            vein.text(mut v, e, "top", "Top text", .Body, .Primary)
+            v.spacer("between", .Fill, .Fill)
+            vein.text(mut v, e, "bottom", "Bottom text", .Body, .Primary)
+            return
+        }
+        if s.body == "boxfill" {
+            v.col("box", ui.Box { h: .Fill }) { mut v =>
+                vein.text(mut v, e, "inside", "Inside box", .Body, .Primary)
+            }
+            return
+        }
+        if s.body == "boxfill_nested" {
+            v.col("box", ui.Box { h: .Fill }) { mut v =>
+                v.col("inner", ui.Box {}) { mut v =>
+                    vein.text(mut v, e, "nested", "Nested box", .Body, .Primary)
+                }
+            }
+            return
+        }
+        if s.body == "boxfill_empty" {
+            v.col("box", ui.Box { h: .Fill }) { mut _v => () }
+            return
+        }
+        vein.text(mut v, e, "line", "Fallback", .Body, .Primary)
+    }
+}
+
+/// The title's distance below the top of a large sheet, which is 24 points down whatever it holds.
+priv fn top_offset(w: i32, h: i32, scale: f32 = 1.0) -> f32 {
+    let p = testing.phone_of<Msg>(w, h)
+    if scale != 1.0 { p.text_size(scale) }
+    let app = App { system: p.system, body: "line", detent: .Large }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    p.rect("Bed").y - 24.0
+}
+
+priv fn panel_top(p: testing.Phone<Msg>, off: f32) -> f32 { p.rect("Bed").y - off }
+
+priv fn panel_h(p: testing.Phone<Msg>, off: f32, h: i32) -> f32 {
+    h.to_f32() - 2.0 * panel_top(p, off)
+}
+
+priv fn panel_bottom(p: testing.Phone<Msg>, off: f32, h: i32) -> f32 {
+    h.to_f32() - panel_top(p, off)
+}
+
+/// Whether the sheet's card leaves room around itself in the window.
+priv fn room_around(p: testing.Phone<Msg>, off: f32, w: i32, h: i32) -> bool {
+    let top = panel_top(p, off)
+    let bottom = h.to_f32() - top
+    let title = p.rect("Bed")
+    top >= 23.5 && bottom <= h.to_f32() - 23.5 && title.x >= 23.5 && title.x + title.w <= w.to_f32() - 23.5
+}
+
+/// Whether the thing is wholly on the panel, up and down and within the window across.
+priv fn on_panel(p: testing.Phone<Msg>, off: f32, w: i32, h: i32, words: str) -> bool {
+    let r = p.rect(words)
+    let top = panel_top(p, off)
+    let bottom = panel_bottom(p, off, h)
+    r.y >= top - 0.5 && r.y + r.h <= bottom + 0.5 && r.x >= -0.5 && r.x + r.w <= w.to_f32() + 0.5
+}
+
+/// The empty room under the last thing on a panel.
+priv fn under(p: testing.Phone<Msg>, off: f32, h: i32, words: str) -> f32 {
+    let r = p.rect(words)
+    panel_bottom(p, off, h) - r.y - r.h
+}
+
+/// Flings the sheet's content up or down until the words are wholly between `top` and `bottom`.
+priv fn bring(mut p: testing.Phone<Msg>, mut app: App, words: str, top: f32, bottom: f32, up: bool) -> bool {
+    for _ in 0..14u64 {
+        if p.find(words) is .Some(f) {
+            if f.rect.y >= top - 0.5 && f.rect.y + f.rect.h <= bottom + 0.5 { return true }
+        }
+        if up { p.fling(mut app, .Up, 400.0) } else { p.fling(mut app, .Down, 400.0) }
+        let _ = p.settle(mut app)
+    }
+    false
+}
+
+/// Two seconds on, nothing has moved.
+priv fn still(mut p: testing.Phone<Msg>, mut app: App) -> bool {
+    let before = p.rect("Bed").y
+    p.wait(mut app, 2.0)
+    let after = p.rect("Bed").y
+    !p.moving() && std.f32.abs(after - before) < 0.2
+}
+
+/// A sheet of `body` in a window `w` by `h` at `scale`, settled and two seconds on, with its panel's title offset.
+priv fn opened(w: i32, h: i32, body: str, scale: f32 = 1.0, detent: vein.Detent = .Medium) -> (testing.Phone<Msg>, App, f32) {
+    let p = testing.phone_of<Msg>(w, h)
+    if scale != 1.0 { p.text_size(scale) }
+    let app = App { system: p.system, body: body.clone(), detent }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    let off = top_offset(w, h, scale)
+    let _ = still(mut p, mut app)
+    (move p, move app, off)
+}
+
+test "sheet more: a sheet in a large window is as high as nothing, one line, or three thousand letters allow" {
+    let sizes: Vec<(i32, i32)> = [(1440, 900), (1024, 700)]
+    for size in sizes {
+        let (w, h) = size
+        // Nothing.
+        let (p, app, off) = opened(w, h, "empty")
+        let empty_h = panel_h(p, off, h)
+        assert p.check(empty_h > 60.0 && empty_h < 150.0, "empty: panel ${empty_h.to_i32()}")
+        assert p.check(room_around(p, off, w, h), "empty: not in the window with room around it")
+        // One line.
+        let (p, app, off) = opened(w, h, "line")
+        assert p.check(panel_h(p, off, h) < 200.0, "line: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Only line"), "line: the line is not on the panel")
+        assert p.check(under(p, off, h, "Only line") <= 40.5, "line: ${under(p, off, h, "Only line").to_i32()} points under it")
+        assert p.check(room_around(p, off, w, h), "line: not in the window with room around it")
+        assert p.check(still(mut p, mut app), "line: still moving after 2 seconds")
+        // Three thousand letters.
+        let (p, app, off) = opened(w, h, "longtext")
+        let bottom = panel_bottom(p, off, h)
+        assert p.check(std.f32.abs(panel_h(p, off, h) - 620.0) < 0.6, "long text: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(room_around(p, off, w, h), "long text: not in the window with room around it")
+        assert p.check(bring(mut p, mut app, "End of long", panel_top(p, off), bottom, true), "long text: its end did not scroll into the panel")
+        assert p.check(under(p, off, h, "End of long") >= -0.5 && under(p, off, h, "End of long") <= 40.5, "long text: ${under(p, off, h, "End of long").to_i32()} points under its end")
+        assert p.check(still(mut p, mut app), "long text: still moving after 2 seconds")
+    }
+}
+
+test "sheet more: a foot stands on the panel over little or much, and clears what is higher than 620" {
+    let sizes: Vec<(i32, i32)> = [(1440, 900), (1024, 700)]
+    for size in sizes {
+        let (w, h) = size
+        // Short content.
+        let (p, app, off) = opened(w, h, "foot_short")
+        let top = panel_top(p, off)
+        let bottom = panel_bottom(p, off, h)
+        let foot = p.rect("Send")
+        let body = p.rect("Short body")
+        assert p.check(panel_h(p, off, h) < 300.0, "foot short: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Short body") && on_panel(p, off, w, h, "Send"), "foot short: something is off the panel")
+        assert p.check(body.y + body.h <= foot.y + 0.5, "foot short: the foot covers the body")
+        assert p.check(foot.y - body.y - body.h <= 40.5, "foot short: ${(foot.y - body.y - body.h).to_i32()} points between the body and the foot")
+        assert p.check(foot.y + foot.h <= bottom + 0.5 && foot.y >= top - 0.5 && bottom - foot.y - foot.h <= 24.5, "foot short: the foot is not on the bottom of the panel")
+        assert p.check(room_around(p, off, w, h), "foot short: not in the window with room around it")
+        assert p.check(still(mut p, mut app), "foot short: still moving after 2 seconds")
+        // Higher than 620.
+        let (p, app, off) = opened(w, h, "foot_high")
+        let bottom = panel_bottom(p, off, h)
+        let f0 = p.rect("Send")
+        assert p.check(std.f32.abs(panel_h(p, off, h) - 620.0) < 0.6, "foot high: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Send"), "foot high: the foot is off the panel")
+        assert p.check(bring(mut p, mut app, "Line 39", panel_top(p, off), bottom, true), "foot high: the last line did not scroll into the panel")
+        let last = p.rect("Line 39")
+        let f1 = p.rect("Send")
+        assert p.check(last.y + last.h <= f1.y + 0.5, "foot high: the foot covers the last line")
+        assert p.check(f1.y - last.y - last.h <= 40.5, "foot high: ${(f1.y - last.y - last.h).to_i32()} points between the last line and the foot")
+        assert p.check(std.f32.abs(f1.y - f0.y) < 0.5 && std.f32.abs(f1.y + f1.h - (bottom - 12.0)) < 1.0, "foot high: the foot moved or left the bottom")
+        assert p.check(room_around(p, off, w, h), "foot high: not in the window with room around it")
+        assert p.check(still(mut p, mut app), "foot high: still moving after 2 seconds")
+    }
+}
+
+test "sheet more: lists of three and of two hundred rows, and a table, show what they hold" {
+    let sizes: Vec<(i32, i32)> = [(1440, 900), (1024, 700)]
+    for size in sizes {
+        let (w, h) = size
+        // Three rows.
+        let (p, app, off) = opened(w, h, "list3")
+        assert p.check(panel_h(p, off, h) < 320.0, "list 3: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Item 0") && on_panel(p, off, w, h, "Item 2"), "list 3: its rows are not on the panel")
+        assert p.check(under(p, off, h, "Item 2") <= 40.5, "list 3: ${under(p, off, h, "Item 2").to_i32()} points under its last row")
+        assert p.check(room_around(p, off, w, h), "list 3: not in the window with room around it")
+        assert p.check(still(mut p, mut app), "list 3: still moving after 2 seconds")
+        // Two hundred rows.
+        let (p, app, off) = opened(w, h, "list200")
+        let bottom = panel_bottom(p, off, h)
+        assert p.check(std.f32.abs(panel_h(p, off, h) - 620.0) < 0.6, "list 200: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(bring(mut p, mut app, "Item 199", panel_top(p, off), bottom, true), "list 200: its last row did not scroll into the panel")
+        assert p.check(under(p, off, h, "Item 199") >= -0.5 && under(p, off, h, "Item 199") <= 40.5, "list 200: ${under(p, off, h, "Item 199").to_i32()} points under its last row")
+        assert p.check(room_around(p, off, w, h), "list 200: not in the window with room around it")
+        assert p.check(still(mut p, mut app), "list 200: still moving after 2 seconds")
+        // A table: its own body is a scroller, so it fills the sheet and its rows are readable.
+        let (p, app, off) = opened(w, h, "table3")
+        assert p.check(std.f32.abs(panel_h(p, off, h) - 620.0) < 0.6, "table: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Name: Alpha, Amount: 3") && on_panel(p, off, w, h, "Name: Gamma, Amount: 8"), "table: its rows are not on the panel")
+        assert p.check(room_around(p, off, w, h), "table: not in the window with room around it")
+        assert p.check(still(mut p, mut app), "table: still moving after 2 seconds")
+    }
+}
+
+test "sheet more: a search field over a list lowers the sheet as its rows go" {
+    let sizes: Vec<(i32, i32)> = [(1440, 900), (1024, 700)]
+    for size in sizes {
+        let (w, h) = size
+        let (p, app, off) = opened(w, h, "search_head")
+        assert p.check(std.f32.abs(panel_h(p, off, h) - 620.0) < 0.6, "search full: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Food 0"), "search full: its rows are not on the panel")
+        assert p.check(p.type(mut app, "Search foods", "zz"), "search: the field did not take the words")
+        let _ = p.settle(mut app)
+        assert p.check(still(mut p, mut app), "search: still moving after 2 seconds")
+        let shrunk = panel_h(p, off, h)
+        assert p.check(shrunk < 250.0 && shrunk > 80.0, "search empty: panel $shrunk")
+        assert p.check(p.gone("Food 0"), "search empty: a row is still there")
+        assert p.check(on_panel(p, off, w, h, "Search foods"), "search empty: the field is off the panel")
+        assert p.check(under(p, off, h, "Search foods") <= 40.5, "search empty: ${under(p, off, h, "Search foods").to_i32()} points under the field")
+        assert p.check(room_around(p, off, w, h), "search empty: not in the window with room around it")
+    }
+}
+
+test "sheet more: a form grows with a long note and a disclosure, and folds back" {
+    let sizes: Vec<(i32, i32)> = [(1440, 900), (1024, 700)]
+    for size in sizes {
+        let (w, h) = size
+        let (p, app, off) = opened(w, h, "form")
+        let closed = panel_h(p, off, h)
+        assert p.check(closed < 400.0, "form closed: panel ${closed.to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Name") && on_panel(p, off, w, h, "Add a note") && on_panel(p, off, w, h, "Options"), "form closed: something is off the panel")
+        assert p.check(under(p, off, h, "Options") <= 40.5, "form closed: ${under(p, off, h, "Options").to_i32()} points under its last thing")
+        assert p.check(room_around(p, off, w, h), "form closed: not in the window with room around it")
+        // A disclosure opens.
+        assert p.check(p.tap(mut app, "Options"), "form: Options did not tap")
+        let _ = p.settle(mut app)
+        let open = panel_h(p, off, h)
+        assert p.check(open > closed + 50.0, "form open: panel ${open.to_i32()} after ${closed.to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Secret option") && on_panel(p, off, w, h, "Another line"), "form open: its words are off the panel")
+        assert p.check(under(p, off, h, "Another line") <= 40.5, "form open: ${under(p, off, h, "Another line").to_i32()} points under its last thing")
+        assert p.check(room_around(p, off, w, h), "form open: not in the window with room around it")
+        // It closes again.
+        assert p.check(p.tap(mut app, "Options"), "form: Options did not tap shut")
+        let _ = p.settle(mut app)
+        assert p.check(std.f32.abs(panel_h(p, off, h) - closed) < 0.6, "form shut: panel ${panel_h(p, off, h).to_i32()} after ${closed.to_i32()}")
+        assert p.check(p.gone("Secret option"), "form shut: its words are still there")
+        // A note typed in grows the text area and the sheet.
+        let words = "word ".repeat(120)
+        assert p.check(p.type(mut app, "Add a note", words.clone()), "form: the note did not take the words")
+        let _ = p.settle(mut app)
+        let grown = panel_h(p, off, h)
+        assert p.check(grown > closed + 50.0, "form note: panel ${grown.to_i32()} after ${closed.to_i32()}")
+        assert p.check(grown <= 620.5, "form note: panel ${grown.to_i32()} is over 620")
+        assert p.check(on_panel(p, off, w, h, "Add a note") && on_panel(p, off, w, h, "Options"), "form note: the field or the last thing is off the panel")
+        assert p.check(under(p, off, h, "Options") <= 40.5, "form note: ${under(p, off, h, "Options").to_i32()} points under its last thing")
+        assert p.check(room_around(p, off, w, h), "form note: not in the window with room around it")
+        assert p.check(still(mut p, mut app), "form note: still moving after 2 seconds")
+    }
+}
+
+test "sheet more: pages in a sheet go from a short page to a high one and back, with all their words reachable" {
+    let sizes: Vec<(i32, i32)> = [(1440, 900), (1024, 700)]
+    for size in sizes {
+        let (w, h) = size
+        let (p, app, off) = opened(w, h, "pages")
+        assert p.check(std.f32.abs(panel_h(p, off, h) - 620.0) < 0.6, "pages short: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Short page") && on_panel(p, off, w, h, "Go high"), "pages short: its words are off the panel")
+        assert p.check(room_around(p, off, w, h), "pages short: not in the window with room around it")
+        // The high page.
+        assert p.check(p.tap(mut app, "Go high"), "pages: Go high did not tap")
+        let _ = p.settle(mut app)
+        assert p.check(std.f32.abs(panel_h(p, off, h) - 620.0) < 0.6, "pages high: panel ${panel_h(p, off, h).to_i32()}")
+        let bottom = panel_bottom(p, off, h)
+        assert p.check(bring(mut p, mut app, "Page line 39", panel_top(p, off), bottom, true), "pages high: its last line did not scroll into the panel")
+        assert p.check(on_panel(p, off, w, h, "Page line 39"), "pages high: its last line is off the panel")
+        assert p.check(room_around(p, off, w, h), "pages high: not in the window with room around it")
+        // Back to the top of the page, and back to the short page.
+        assert p.check(bring(mut p, mut app, "Go short", panel_top(p, off), bottom, false), "pages: the way back did not scroll into the panel")
+        assert p.check(p.tap(mut app, "Go short"), "pages: Go short did not tap")
+        let _ = p.settle(mut app)
+        assert p.check(std.f32.abs(panel_h(p, off, h) - 620.0) < 0.6, "pages back: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Short page"), "pages back: the short page is not on the panel")
+        assert p.check(p.gone("Page line 39"), "pages back: the high page is still there")
+        assert p.check(still(mut p, mut app), "pages: still moving after 2 seconds")
+    }
+}
+
+test "sheet more: pictures, a chart, a fixed map and a full web page with a button over it" {
+    let sizes: Vec<(i32, i32)> = [(1440, 900), (1024, 700)]
+    for size in sizes {
+        let (w, h) = size
+        // A picture of a fixed height.
+        let (p, app, off) = opened(w, h, "pic_fixed")
+        assert p.check(panel_h(p, off, h) < 400.0, "picture fixed: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Hills"), "picture fixed: it is off the panel")
+        assert p.check(under(p, off, h, "Hills") <= 40.5, "picture fixed: ${under(p, off, h, "Hills").to_i32()} points under it")
+        assert p.check(room_around(p, off, w, h), "picture fixed: not in the window with room around it")
+        assert p.check(still(mut p, mut app), "picture fixed: still moving after 2 seconds")
+        // A picture with no height of its own: its view fills the room.
+        let (p, app, off) = opened(w, h, "pic_fill")
+        assert p.check(std.f32.abs(panel_h(p, off, h) - 620.0) < 0.6, "picture fill: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Camera view"), "picture fill: its words are off the panel")
+        assert p.check(room_around(p, off, w, h), "picture fill: not in the window with room around it")
+        assert p.check(still(mut p, mut app), "picture fill: still moving after 2 seconds")
+        // A chart and the words under it.
+        let (p, app, off) = opened(w, h, "chart")
+        assert p.check(panel_h(p, off, h) < 400.0, "chart: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(p.sees("Chart"), "chart: it is not there")
+        assert p.check(on_panel(p, off, w, h, "After chart"), "chart: the words under it are off the panel")
+        assert p.check(under(p, off, h, "After chart") <= 40.5, "chart: ${under(p, off, h, "After chart").to_i32()} points under it")
+        assert p.check(room_around(p, off, w, h), "chart: not in the window with room around it")
+        assert p.check(still(mut p, mut app), "chart: still moving after 2 seconds")
+        // A map of a fixed height with a button over it.
+        let (p, app, off) = opened(w, h, "map_fixed_over")
+        assert p.check(panel_h(p, off, h) > 450.0 && panel_h(p, off, h) < 620.0, "map fixed: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Locate"), "map fixed: the button over it is off the panel")
+        assert p.check(under(p, off, h, "Locate") <= 40.5, "map fixed: ${under(p, off, h, "Locate").to_i32()} points under the button")
+        assert p.check(p.tap(mut app, "Locate"), "map fixed: the button over it did not tap")
+        assert p.check(room_around(p, off, w, h), "map fixed: not in the window with room around it")
+        assert p.check(still(mut p, mut app), "map fixed: still moving after 2 seconds")
+        // A web page that fills the sheet, with a button over it.
+        let (p, app, off) = opened(w, h, "web_over")
+        assert p.check(std.f32.abs(panel_h(p, off, h) - 620.0) < 0.6, "web full: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Locate"), "web full: the button over it is off the panel")
+        assert p.check(under(p, off, h, "Locate") <= 40.5, "web full: ${under(p, off, h, "Locate").to_i32()} points under the button")
+        assert p.check(p.tap(mut app, "Locate"), "web full: the button over it did not tap")
+        assert p.check(room_around(p, off, w, h), "web full: not in the window with room around it")
+        assert p.check(still(mut p, mut app), "web full: still moving after 2 seconds")
+    }
+}
+
+test "sheet more: layout parts fit what they hold, and only an empty fill box stays high" {
+    let sizes: Vec<(i32, i32)> = [(1440, 900), (1024, 700)]
+    for size in sizes {
+        let (w, h) = size
+        // Beside, aside and framed as the only content.
+        let (p, app, off) = opened(w, h, "beside")
+        assert p.check(panel_h(p, off, h) < 200.0, "beside: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Left here") && on_panel(p, off, w, h, "Right here"), "beside: its words are off the panel")
+        assert p.check(under(p, off, h, "Right here") <= 40.5, "beside: ${under(p, off, h, "Right here").to_i32()} points under its last thing")
+        assert p.check(room_around(p, off, w, h), "beside: not in the window with room around it")
+        assert p.check(still(mut p, mut app), "beside: still moving after 2 seconds")
+        let (p, app, off) = opened(w, h, "aside")
+        assert p.check(panel_h(p, off, h) < 200.0, "aside: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Side text") && on_panel(p, off, w, h, "Main text"), "aside: its words are off the panel")
+        assert p.check(under(p, off, h, "Main text") <= 40.5, "aside: ${under(p, off, h, "Main text").to_i32()} points under its last thing")
+        assert p.check(room_around(p, off, w, h), "aside: not in the window with room around it")
+        let (p, app, off) = opened(w, h, "framed")
+        assert p.check(panel_h(p, off, h) > 300.0 && panel_h(p, off, h) < 450.0, "framed: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Frame end"), "framed: its words are off the panel")
+        assert p.check(under(p, off, h, "Frame end") <= 40.5, "framed: ${under(p, off, h, "Frame end").to_i32()} points under its last thing")
+        assert p.check(room_around(p, off, w, h), "framed: not in the window with room around it")
+        // A grid as the only content.
+        let (p, app, off) = opened(w, h, "grid")
+        assert p.check(panel_h(p, off, h) < 200.0, "grid: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Cell 0") && on_panel(p, off, w, h, "Cell 5"), "grid: its cells are off the panel")
+        assert p.check(under(p, off, h, "Cell 5") <= 40.5, "grid: ${under(p, off, h, "Cell 5").to_i32()} points under its last cell")
+        assert p.check(room_around(p, off, w, h), "grid: not in the window with room around it")
+        // A spacer between two texts.
+        let (p, app, off) = opened(w, h, "spacer")
+        assert p.check(panel_h(p, off, h) < 200.0, "spacer: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Top text") && on_panel(p, off, w, h, "Bottom text"), "spacer: its words are off the panel")
+        assert p.check(p.rect("Bottom text").y - p.rect("Top text").y - p.rect("Top text").h <= 40.5, "spacer: too far between the words")
+        assert p.check(under(p, off, h, "Bottom text") <= 40.5, "spacer: ${under(p, off, h, "Bottom text").to_i32()} points under it")
+        assert p.check(room_around(p, off, w, h), "spacer: not in the window with room around it")
+        // A box that fills, with a text in it, directly or nested.
+        for body in ["boxfill", "boxfill_nested"] {
+            let (p, app, off) = opened(w, h, body.clone())
+            let words = if body == "boxfill" { "Inside box" } else { "Nested box" }
+            assert p.check(panel_h(p, off, h) < 200.0, "$body: panel ${panel_h(p, off, h).to_i32()}")
+            assert p.check(on_panel(p, off, w, h, words), "$body: its words are off the panel")
+            assert p.check(under(p, off, h, words) <= 40.5, "$body: ${under(p, off, h, words).to_i32()} points under it")
+            assert p.check(room_around(p, off, w, h), "$body: not in the window with room around it")
+            assert p.check(still(mut p, mut app), "$body: still moving after 2 seconds")
+        }
+        // A box that fills with nothing in it stays high.
+        let (p, app, off) = opened(w, h, "boxfill_empty")
+        assert p.check(std.f32.abs(panel_h(p, off, h) - 620.0) < 0.6, "boxfill empty: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(room_around(p, off, w, h), "boxfill empty: not in the window with room around it")
+        assert p.check(still(mut p, mut app), "boxfill empty: still moving after 2 seconds")
+    }
+}
+
+test "sheet more: at text size 1.5 a fitted sheet holds its words and its foot" {
+    let sizes: Vec<(i32, i32)> = [(1440, 900), (1024, 700)]
+    for size in sizes {
+        let (w, h) = size
+        let (p, app, off) = opened(w, h, "line", 1.5)
+        assert p.check(panel_h(p, off, h) < 250.0, "1.5 line: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Only line"), "1.5 line: the line is off the panel")
+        assert p.check(under(p, off, h, "Only line") <= 40.5, "1.5 line: ${under(p, off, h, "Only line").to_i32()} points under it")
+        assert p.check(room_around(p, off, w, h), "1.5 line: not in the window with room around it")
+        assert p.check(still(mut p, mut app), "1.5 line: still moving after 2 seconds")
+        let (p, app, off) = opened(w, h, "foot_short", 1.5)
+        let bottom = panel_bottom(p, off, h)
+        let foot = p.rect("Send")
+        let body = p.rect("Short body")
+        assert p.check(panel_h(p, off, h) < 350.0, "1.5 foot: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Short body") && on_panel(p, off, w, h, "Send"), "1.5 foot: something is off the panel")
+        assert p.check(body.y + body.h <= foot.y + 0.5, "1.5 foot: the foot covers the body")
+        assert p.check(foot.y - body.y - body.h <= 40.5, "1.5 foot: ${(foot.y - body.y - body.h).to_i32()} points between the body and the foot")
+        assert p.check(bottom - foot.y - foot.h <= 24.5, "1.5 foot: the foot is not on the bottom of the panel")
+        assert p.check(room_around(p, off, w, h), "1.5 foot: not in the window with room around it")
+        let (p, app, off) = opened(w, h, "list3", 1.5)
+        assert p.check(panel_h(p, off, h) < 450.0, "1.5 list: panel ${panel_h(p, off, h).to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Item 0") && on_panel(p, off, w, h, "Item 2"), "1.5 list: its rows are off the panel")
+        assert p.check(under(p, off, h, "Item 2") <= 40.5, "1.5 list: ${under(p, off, h, "Item 2").to_i32()} points under its last row")
+        assert p.check(room_around(p, off, w, h), "1.5 list: not in the window with room around it")
+        assert p.check(still(mut p, mut app), "1.5 list: still moving after 2 seconds")
+    }
+}
+
+test "sheet more: a window made smaller and larger while the sheet is open keeps the sheet and its content well" {
+    // A short sheet stays the same height as the window changes around it.
+    let p = testing.phone_of<Msg>(1440, 900)
+    let app = App { system: p.system, body: "list3" }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    let off = top_offset(1440, 900)
+    let h1 = panel_h(p, off, 900)
+    let _ = still(mut p, mut app)
+    assert p.check(h1 < 320.0, "resize short: panel ${h1.to_i32()}")
+    p.resize(mut app, 1024, 700)
+    let _ = p.settle(mut app)
+    let _ = still(mut p, mut app)
+    let h2 = panel_h(p, off, 700)
+    assert p.check(std.f32.abs(h2 - h1) < 0.6, "resize short smaller: panel ${h2.to_i32()} after ${h1.to_i32()}")
+    assert p.check(on_panel(p, off, 1024, 700, "Item 2"), "resize short smaller: the last row is off the panel")
+    assert p.check(under(p, off, 700, "Item 2") <= 40.5, "resize short smaller: ${under(p, off, 700, "Item 2").to_i32()} points under its last row")
+    assert p.check(room_around(p, off, 1024, 700), "resize short smaller: not in the window with room around it")
+    p.resize(mut app, 1440, 900)
+    let _ = p.settle(mut app)
+    let _ = still(mut p, mut app)
+    let h3 = panel_h(p, off, 900)
+    assert p.check(std.f32.abs(h3 - h1) < 0.6, "resize short larger: panel ${h3.to_i32()} after ${h1.to_i32()}")
+    assert p.check(on_panel(p, off, 1440, 900, "Item 2"), "resize short larger: the last row is off the panel")
+    // A long sheet stays full and its end stays reachable.
+    let q = testing.phone_of<Msg>(1440, 900)
+    let long_app = App { system: q.system, body: "longtext" }
+    q.show(mut long_app)
+    let _ = q.settle(mut long_app)
+    let qoff = top_offset(1440, 900)
+    assert q.check(std.f32.abs(panel_h(q, qoff, 900) - 620.0) < 0.6, "resize long: panel ${panel_h(q, qoff, 900).to_i32()}")
+    assert q.check(bring(mut q, mut long_app, "End of long", panel_top(q, qoff), panel_bottom(q, qoff, 900), true), "resize long: its end did not scroll into the panel")
+    q.resize(mut long_app, 1024, 700)
+    let _ = q.settle(mut long_app)
+    let _ = still(mut q, mut long_app)
+    assert q.check(std.f32.abs(panel_h(q, qoff, 700) - 620.0) < 0.6, "resize long smaller: panel ${panel_h(q, qoff, 700).to_i32()}")
+    assert q.check(room_around(q, qoff, 1024, 700), "resize long smaller: not in the window with room around it")
+    assert q.check(on_panel(q, qoff, 1024, 700, "End of long"), "resize long smaller: its end left the panel")
+    q.resize(mut long_app, 1440, 900)
+    let _ = q.settle(mut long_app)
+    let _ = still(mut q, mut long_app)
+    assert q.check(std.f32.abs(panel_h(q, qoff, 900) - 620.0) < 0.6, "resize long larger: panel ${panel_h(q, qoff, 900).to_i32()}")
+    assert q.check(room_around(q, qoff, 1440, 900), "resize long larger: not in the window with room around it")
+    assert q.check(on_panel(q, qoff, 1440, 900, "End of long"), "resize long larger: its end left the panel")
+}
+
+test "sheet more: on a phone a medium sheet is still half the screen and a large one keeps its old height" {
+    let bodies: Vec<str> = ["line", "foot_short", "list3", "longtext", "pic_fill"]
+    let base_medium: f32 = 0.0
+    let base_large: f32 = 0.0
+    let fit_line: f32 = 0.0
+    let fit_list: f32 = 0.0
+    let fit_long: f32 = 0.0
+    for body in bodies {
+        // Medium: every kind of content is the same half sheet.
+        let p = testing.phone_of<Msg>(390, 844)
+        let app = App { system: p.system, body: body.clone(), detent: .Medium }
+        p.show(mut app)
+        let _ = p.settle(mut app)
+        let y = p.rect("Bed").y
+        if base_medium == 0.0 { base_medium = y }
+        assert p.check(std.f32.abs(y - base_medium) < 0.6, "phone medium $body: title at ${y.to_i32()}, not ${base_medium.to_i32()}")
+        assert p.check(y > 400.0 && y < 460.0, "phone medium $body: title at ${y.to_i32()}")
+        if body == "foot_short" {
+            assert p.check(p.rect("Send").y + p.rect("Send").h <= 844.0, "phone foot: it is off the screen")
+        }
+        if body == "list3" {
+            assert p.check(p.rect("Item 0").y + p.rect("Item 0").h <= 844.0 && p.rect("Item 2").y + p.rect("Item 2").h <= 844.0, "phone list: a row is off the screen")
+        }
+        // Large: every kind of content is the same full sheet.
+        let q = testing.phone_of<Msg>(390, 844)
+        let large = App { system: q.system, body: body.clone(), detent: .Large }
+        q.show(mut large)
+        let _ = q.settle(mut large)
+        let ly = q.rect("Bed").y
+        if base_large == 0.0 { base_large = ly }
+        assert q.check(std.f32.abs(ly - base_large) < 0.6, "phone large $body: title at ${ly.to_i32()}, not ${base_large.to_i32()}")
+        assert q.check(ly > 100.0 && ly < 140.0, "phone large $body: title at ${ly.to_i32()}")
+        // Fit: as high as what it holds, as before.
+        let r = testing.phone_of<Msg>(390, 844)
+        let fit = App { system: r.system, body: body.clone(), detent: .Fit }
+        r.show(mut fit)
+        let _ = r.settle(mut fit)
+        let fy = r.rect("Bed").y
+        if body == "line" { fit_line = fy }
+        if body == "list3" { fit_list = fy }
+        if body == "longtext" { fit_long = fy }
+        if body == "longtext" { assert r.check(fy < 160.0, "phone fit long: title at ${fy.to_i32()}") }
+        if body == "line" { assert r.check(fy > 700.0, "phone fit line: title at ${fy.to_i32()}") }
+        assert r.check(!r.moving(), "phone fit $body: still moving")
+    }
+    assert fit_line > fit_list && fit_list > fit_long
+}
+
+test "sheet more: detent Large keeps a sheet high whatever it holds, and two seconds on nothing moves" {
+    let sizes: Vec<(i32, i32)> = [(1440, 900), (1024, 700)]
+    for size in sizes {
+        let (w, h) = size
+        let most = std.num.min<f32>(h.to_f32() - 48.0, 860.0)
+        let (p, app, off) = opened(w, h, "line", 1.0, .Large)
+        assert p.check(std.f32.abs(panel_h(p, off, h) - most) < 0.6, "large line: panel ${panel_h(p, off, h).to_i32()}, not ${most.to_i32()}")
+        assert p.check(on_panel(p, off, w, h, "Only line"), "large line: the line is off the panel")
+        assert p.check(room_around(p, off, w, h), "large line: not in the window with room around it")
+        assert p.check(still(mut p, mut app), "large line: still moving after 2 seconds")
+        let (p, app, off) = opened(w, h, "longtext", 1.0, .Large)
+        assert p.check(std.f32.abs(panel_h(p, off, h) - most) < 0.6, "large long text: panel ${panel_h(p, off, h).to_i32()}, not ${most.to_i32()}")
+        let bottom = panel_bottom(p, off, h)
+        assert p.check(bring(mut p, mut app, "End of long", panel_top(p, off), bottom, true), "large long text: its end did not scroll into the panel")
+        assert p.check(under(p, off, h, "End of long") >= -0.5 && under(p, off, h, "End of long") <= 40.5, "large long text: ${under(p, off, h, "End of long").to_i32()} points under its end")
+        assert p.check(room_around(p, off, w, h), "large long text: not in the window with room around it")
+        assert p.check(still(mut p, mut app), "large long text: still moving after 2 seconds")
+    }
+}

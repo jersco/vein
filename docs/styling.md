@@ -113,7 +113,7 @@ vein.form(mut v, e, "page") { mut v =>
         }
     }
     vein.section(mut v, e, "meals", "Meals", "") { mut v =>
-        for meal in ["Breakfast", "Lunch"] { vein.row(mut v, e, meal, vein.Row { title: meal, picture: .Symbol("fork.knife"), tap: .Some(.Tapped), ends: .Arrow }) }
+        for meal in ["Breakfast", "Lunch"] { vein.row(mut v, e, meal, vein.Row { title: meal.clone(), picture: .Symbol("fork.knife"), tap: .Some(.Tapped), ends: .Arrow }) }
     }
 }
 ```
@@ -297,7 +297,7 @@ lies behind it with `ui.Gradient.soften`.
 ```blood
 vein.Theme { edge: vein.Edge { form: .Line } }                                  // hairlines and no fades
 vein.Theme {}.only(.TabBar, vein.Only { edge: .Some(vein.Edge { length: 96.0 }) })  // the tab bar alone
-vein.side_scroll(mut v, e.with { t => t.edge.form = .Nothing }, "tags", 44.0) { mut v => tags(mut v) }  // one row
+vein.side_scroll(mut v, e.with { t => t.edge.form = .Nothing }, "tags", 560.0, 44.0) { mut v => tags(mut v) }  // one row
 ```
 
 `.NavBar` is the header, `.TabBar` the tab bar and `.Sheet` a sheet. To draw it yourself, give `theme.parts.edge` a

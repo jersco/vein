@@ -1,0 +1,125 @@
+/// An empty state stands in the middle of what is left of its page, with what follows it.
+namespace vein.foundation.empty_tests
+
+pub enum Msg { Sheet(vein.SheetTap), Press }
+
+pub struct Empty {
+    system: vein.System = vein.System {}
+    /// "alone", "button", "section", "sheet", "centred" or "plain".
+    shows: str = "alone"
+    marked: bool = true
+}
+
+impl ui.App<Msg> for Empty {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        if s.shows == "sheet" {
+            vein.sheet(mut v, e, "add", true, vein.SheetBar { title: "Add", detent: .Large }, { t => .Sheet(t) }) { mut v =>
+                vein.content_unavailable(mut v, e, "none", "No Notes", "square.and.pencil", "Under the title")
+                vein.button(mut v, e, "new", "New Note", .Press)
+            }
+            return
+        }
+        if s.shows == "centred" {
+            v.col("page", ui.Box { h: .Fill, justify: .Center, gap: 12.0 }) { mut v =>
+                vein.content_unavailable(mut v, e, "none", "No Notes", "square.and.pencil", "Under the title")
+                vein.button(mut v, e, "new", "New Note", .Press)
+            }
+            return
+        }
+        if s.shows == "plain" {
+            v.col("page", ui.Box { h: .Fill }) { mut v =>
+                vein.button(mut v, e, "add", "Over it", .Press)
+                v.col("one", ui.Box {}) { mut v => vein.text(mut v, e, "words", "No Notes", .Body, .Primary) }
+                if s.marked { v.middles_rest() }
+                vein.button(mut v, e, "new", "New Note", .Press)
+            }
+            return
+        }
+        vein.form(mut v, e, "page") { mut v =>
+            vein.button(mut v, e, "add", "Over it", .Press)
+            vein.content_unavailable(mut v, e, "none", "No Notes", "square.and.pencil", "Under the title")
+            if s.shows == "button" { vein.button(mut v, e, "new", "New Note", .Press) }
+            if s.shows == "section" {
+                vein.section(mut v, e, "more", "", "") { mut v => vein.row(mut v, e, "help", vein.Row { title: "Get help" }) }
+            }
+        }
+    }
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn start(shows: str, w: i32 = 390, h: i32 = 844) -> (testing.Phone<Msg>, Empty) {
+    let p = testing.phone_of<Msg>(w, h)
+    let app = Empty { system: p.system, shows: shows.clone() }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    (p, app)
+}
+
+/// The words and `last`, the last thing under them, are together in the middle of what is under `over`.
+priv fn middled<T: testing.Target>(p: testing.Phone<Msg>, over: str, last: T) -> bool {
+    let (above, title, end) = (p.rect(over), p.rect("No Notes"), p.rect(last))
+    let off = (title.y + end.y + end.h) * 0.5 - (above.y + above.h + 844.0) * 0.5
+    p.check(std.f32.abs(off) < 50.0, "${off.to_i32()} points off the middle of what is left")
+}
+
+/// The points between the words of the empty state and `what` under them.
+priv fn under<T: testing.Target>(p: testing.Phone<Msg>, what: T) -> f32 {
+    let words = p.rect("Under the title")
+    p.rect(what).y - words.y - words.h
+}
+
+test "an empty state on a page is in the middle of what is left" {
+    let (p, _app) = start("alone")
+    assert middled(p, "Over it", "Under the title")
+}
+
+test "a button declared after it stays right under the words, and they are in the middle together" {
+    let (p, _app) = start("button")
+    let gap = under(p, testing.button("New Note"))
+    assert p.check(gap < 60.0, "the button is far from the words: ${gap.to_i32()}")
+    assert middled(p, "Over it", testing.button("New Note"))
+}
+
+test "so does a section declared after it" {
+    let (p, _app) = start("section")
+    let gap = under(p, "Get help")
+    assert p.check(gap < 80.0, "the section is far from the words: ${gap.to_i32()}")
+    assert middled(p, "Over it", "Get help")
+}
+
+test "with no room left it follows what is over it, and the page scrolls" {
+    let (p, app) = start("button", 640, 200)
+    let (over, title) = (p.rect("Over it"), p.rect("No Notes"))
+    assert p.check(title.y > over.y + over.h && title.y < over.y + over.h + 100.0, "it does not follow what is over it")
+    assert p.scroll_to(mut app, "New Note")
+}
+
+test "in a sheet too" {
+    let (p, _app) = start("sheet")
+    assert p.check(under(p, testing.button("New Note")) < 60.0, "the button is far from the words")
+    assert p.check(p.rect("No Notes").y > 844.0 * 0.35, "over the middle of the sheet: ${p.rect("No Notes").y.to_i32()}")
+}
+
+test "a column that centres its boxes stands them as it did" {
+    let (p, _app) = start("centred")
+    let off = (p.rect("No Notes").y + p.rect("New Note").y) * 0.5 - 422.0
+    assert p.check(std.f32.abs(off) < 40.0, "${off.to_i32()} points off the middle")
+}
+
+test "a box marked in one picture and not in the next moves back and forth" {
+    let (p, app) = start("plain")
+    let middle = p.rect("No Notes").y
+    let gap = p.rect("New Note").y - middle
+    assert p.check(middle > 300.0, "in the middle: ${middle.to_i32()}")
+    assert p.check(gap < 60.0, "with what follows it")
+    app.marked = false
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(p.rect("No Notes").y < 200.0, "left where the column puts it: ${p.rect("No Notes").y.to_i32()}")
+    app.marked = true
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(std.f32.abs(p.rect("No Notes").y - middle) < 1.0, "back in the middle")
+}

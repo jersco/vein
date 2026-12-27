@@ -174,7 +174,7 @@ vein.bare.range(mut v, e, "volume", "Volume", ui.Box { h: .Fixed(44.0) }, s.volu
     }
     v.col("knob", ui.Box { w: .Fixed(28.0), h: .Fill, justify: .Center }) { mut v =>
         s.thumb(mut v)
-        vein.shape(mut v, "dot", .Fixed(28.0), .Fixed(28.0), e.color(.Accent), .Capsule, 0.0)
+        vein.shape(mut v, "dot", .Fixed(28.0), .Fixed(28.0), e.accent(), .Capsule, 0.0)
     }
 }
 ```
@@ -583,8 +583,8 @@ you to add:
 goes to, and your block draws row `i`:
 
 ```blood
-vein.bare.reorder(mut v, e, "steps", s.steps.len(), { from, to => .Move(from, to) }) { mut v, i, move s =>
-    let ground = v.style(ui.Style { bg: .Some(if s.lifted { raised } else { page }) })
+vein.bare.reorder(mut v, e, "steps", s.steps.len(), { from, to => .Move(from, to) }) { mut v, i, move st =>
+    let ground = v.style(ui.Style { bg: .Some(if st.lifted { raised } else { page }) })
     v.col("step", ui.Box { pad: ui.Insets.all(16.0), style: ground }) { mut v =>
         vein.span(mut v, e, "words", s.steps[i], .Body, .Primary)
     }
