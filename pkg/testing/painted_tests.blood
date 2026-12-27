@@ -50,3 +50,83 @@ test "a filled path in a painted part shows, and once however often it is painte
     assert p.check(again == tris && lines == 1, "${again} triangles and ${lines} strokes, after ${tris} and 1")
     assert p.check(std.f32.abs(narrow - 300.0) < 1.0, "it reaches ${narrow}")
 }
+
+priv struct Framing { system: vein.System = vein.System {}, moving: u32 = 0u32 }
+
+impl ui.App<Msg> for Framing {
+    fn paint(_s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
+        // Corner to corner of what it is told: the two ends say how large that was.
+        g.line(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(p.w, p.h), ui.canvas.StrokeStyle { width: 2.0, ink: p.ink })
+        true
+    }
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let theme = vein.Theme { parts: vein.Parts { sheet: 7 } }
+        let e = s.system.env(theme)
+        // The page under it, which draws back behind a full sheet.
+        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut _v => () }
+        vein.sheet(mut v, e, "sheet", true, vein.SheetBar { title: "Two heights", detent: .Both }, { _t => Msg.None }) { mut v =>
+            vein.text(mut v, e, "words", "What is in it", .Body, .Primary)
+            if s.moving > 0u32 { v.col("part", ui.Box { w: .Fill, h: .Fixed(40.0) }) { mut v => v.painted(ui.Painted { painter: 8, moving: s.moving }) } }
+        }
+    }
+    fn on(mut _s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .None => {} } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// The size the sheet's painter was told, going by what it drew, and the panel as it is shown.
+priv fn framed(p: testing.Phone<Msg>) -> ((f32, f32), ui.Rect) {
+    let shown = p.w.slab.shown
+    for rec in shown.lives {
+        let panel = shown.presented[rec.node.to_u64()]
+        if rec.to <= rec.from || panel.h < 100.0 { continue }
+        let (x0, y0, x1, y1) = ui.canvas.stroke_bounds(shown.live[rec.from.to_u64()], 0.0, 0.0)
+        return ((x0 + x1, y0 + y1), panel)
+    }
+    ((0.0, 0.0), ui.Rect.zero())
+}
+
+/// Whether the frame fills the panel, and says so if not.
+priv fn fills(mut p: testing.Phone<Msg>, when: str) -> bool {
+    let ((w, h), panel) = framed(p)
+    p.check(std.f32.abs(w - panel.w) < 0.5 && std.f32.abs(h - panel.h) < 0.5, "$when: painted $w by $h on a panel of ${panel.w} by ${panel.h}")
+}
+
+priv fn a_frame_follows(moving: u32) {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = Framing { system: p.system, moving }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    let (_, half) = framed(p)
+    // At half the card floats, in from the sides.
+    assert p.check(half.x > 2.0 && half.w < 398.0, "at half it is ${half.w} wide at ${half.x}")
+    assert fills(mut p, "at rest at half")
+    let grab = p.rect("Two heights")
+    let (x, y) = (grab.x + grab.w * 0.5, grab.y + grab.h * 0.5)
+    p.finger_down(mut app, x, y)
+    // It draws once as the finger takes hold, and not as the sheet goes.
+    p.move_to(mut app, x, y - 20.0, 0.05)
+    let drawn = p.work().draws()
+    let narrow = half.w
+    for step in 1..9u64 {
+        p.move_to(mut app, x, y - step.to_f32() * 40.0, 0.05)
+        assert fills(mut p, "under a finger, ${step * 40u64} points up")
+        let (_, now) = framed(p)
+        assert p.check(now.w >= narrow - 0.5, "it grows: ${now.w} after $narrow")
+        narrow = now.w
+    }
+    assert p.check(narrow > half.w + 2.0, "the finger moved it: $narrow from ${half.w}")
+    assert p.check(p.work().draws() == drawn, "draw ran ${p.work().draws() - drawn} times as the finger moved it")
+    p.lift(mut app)
+    for step in 0..30u64 {
+        p.wait(mut app, 0.02)
+        assert fills(mut p, "on its way, refresh $step")
+    }
+    p.wait(mut app, 1.5)
+    let (_, full) = framed(p)
+    assert p.check(std.f32.abs(full.w - 402.0) < 0.5, "at full it is ${full.w} wide")
+    assert fills(mut p, "at rest at full")
+}
+
+test "a painted sheet with two heights is framed to the width it is shown at, at rest and on the way" { a_frame_follows(0u32) }
+test "so it is with a moving box painted in it" { a_frame_follows(60u32) }

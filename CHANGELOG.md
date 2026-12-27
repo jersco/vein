@@ -4,6 +4,14 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+## 0.5.22
+
+### Painted parts
+
+- A painter is told the size a box is shown at. A painted frame on a sheet with two heights was drawn as wide and as
+  high as at full while the sheet stood at half, so its right side and its foot were cut off. It is painted again as
+  `View.follow` widens, narrows or raises the box, without `draw`.
+
 ## 0.5.21
 
 ### A door that costs less

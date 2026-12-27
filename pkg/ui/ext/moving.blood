@@ -15,11 +15,12 @@ fn View.painted_moving<Msg>(mut v: ui.View<Msg>, node: u32, p: ui.Painted) {
     v.decl.canvases.push(ui.canvas.Rec { node, from: at, to: at, live: true, overlay: decl_node_overlay(v.decl, node.to_u64()), pure: true, moves: p.moving })
 }
 
-/// What goes into a frame once it is laid out, before it is committed: the boxes painted by the clock, and then what
-/// follows a number.
+/// What goes into a frame once it is laid out, before it is committed: what follows a number, then the painted boxes
+/// that this made another size, and then those painted by the clock.
 fn place_painted<Msg>(mut w: ui.Scene<Msg>, drafted: bool, paint: |mut ui.canvas.Ctx, ui.Painted| -> bool) {
-    if ui.engine.paint_movers(mut w, drafted, paint) && w.painter_note == 0u8 { w.painter_note = 1u8 }
     place_numbers(mut w, drafted)
+    let declined = ui.paint_resized(mut w, paint)
+    if (ui.engine.paint_movers(mut w, drafted, paint) || declined) && w.painter_note == 0u8 { w.painter_note = 1u8 }
 }
 
 namespace ui.engine
@@ -177,14 +178,14 @@ priv fn paint_into(
         let node = rec.node.to_u64()
         if rec.moves == 0u32 || node >= d.len() || node >= laid.target.len() { continue }
         let .Some(i) = book.mover_at(d.id[node]) else { continue }
-        let size = laid.target[node]
+        let (width, height) = d.shown_size(laid.target[node], node)
         // Sixty and more is every refresh, which on some screens is more often.
         let every: u64 = if rec.moves >= 50u32 { 0u64 } else { 1_000_000_000u64 / rec.moves.to_u64() }
         let visible = d.seen(shown, node, wide, high)
-        let resized = size.w != book.movers[i].what.w || size.h != book.movers[i].what.h
+        let resized = width != book.movers[i].what.w || height != book.movers[i].what.h
         let later = visible && !calm && !book.movers[i].rested && now_ns != book.movers[i].painted_ns && now_ns >= book.movers[i].painted_ns.saturating_add(every)
         if book.movers[i].stale || resized || book.movers[i].calm != calm || later {
-            book.movers[i].paint(now_ns, calm, size.w, size.h, paint)
+            book.movers[i].paint(now_ns, calm, width, height, paint)
             ran += 1u64
         }
         // The box loses its own background, as under `View.painted`.

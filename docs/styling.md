@@ -211,7 +211,9 @@ behaviour alone.
 ## Your own drawing of a part
 
 A theme names a painter by number, one you choose, from 1. Your app draws it in `ui.App.paint`, which is called after
-layout with the size the part came out at. The part keeps the control's touches, keyboard, VoiceOver and springs.
+layout with the size the part is shown at. The part keeps the control's touches, keyboard, VoiceOver and springs. Where
+a `View.follow` makes it wider or taller, as a sheet with two heights is narrower at half, `paint` is called again as
+that changes, with no `draw`, so lines and corners keep their own width.
 
 ```blood
 const SQUARE: u32 = 1

@@ -10,7 +10,7 @@ pub struct Painted {
     pub painter: u32 = 0u32
     /// Which kind of part it is, as whoever declared the box numbers them. `vein` uses `vein.PartKind`.
     pub part: u32 = 0u32
-    /// The size of the box in points.
+    /// The size of the box in points, as it is shown: a `View.follow` that widens or narrows the box counts.
     pub w: f32 = 0.0
     pub h: f32 = 0.0
     /// How far it is on and pressed in, each from 0 to 1 and animated.
@@ -64,8 +64,9 @@ struct PaintedAt {
     what: ui.Painted
 }
 
-/// Has `App.paint` draw on the box that is open right now, under what is declared inside it, at the size it is laid
-/// out at (`p.w` and `p.h` are filled in from that). Style the box as it should look without a painter: once the
+/// Has `App.paint` draw on the box that is open right now, under what is declared inside it, at the size it is shown
+/// at (`p.w` and `p.h` are filled in from that): where `View.follow` makes the box wider or taller, it is painted again
+/// as that changes, without `draw`. Style the box as it should look without a painter: once the
 /// painter answers that it drew, the box's background, border and shadow are taken away (unless `p.over`).
 ///
 /// With `moving` it is painted again at paint time, without `draw`, so `App.paint` draws by `p.t` what moves:
@@ -96,7 +97,7 @@ fn painted_over(s: ui.Style) -> ui.Style {
     ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), border_w: 0.0, border: .None, shadow_alpha: 0.0, gradient: .None, ..s }
 }
 
-/// Asks `paint` for the strokes and triangles of every painted box, at the size `laid` gave it. Painting again, after a new layout,
+/// Asks `paint` for the strokes and triangles of every painted box, at the size `laid` gave it and its follows left it. Painting again,
 /// replaces what was painted before. True if a painter drew nothing for a box, which then has its ordinary look.
 fn paint_boxes<Msg>(mut v: ui.View<Msg>, laid: ui.engine.Laid, paint: |mut ui.canvas.Ctx, ui.Painted| -> bool) -> bool {
     let declined = false
@@ -115,9 +116,10 @@ fn paint_boxes<Msg>(mut v: ui.View<Msg>, laid: ui.engine.Laid, paint: |mut ui.ca
         let at = v.painted_boxes[i]
         let node = at.node.to_u64()
         if node >= laid.target.len() || at.rec.to_u64() >= v.decl.canvases.len() { continue }
-        let r = laid.target[node]
-        let what = ui.Painted { w: r.w, h: r.h, ..at.what }
-        v.ready_ctx(r.w, r.h, v.now_ns)
+        let (wide, high) = v.decl.shown_size(laid.target[node], node)
+        let what = ui.Painted { w: wide, h: high, ..at.what }
+        v.painted_boxes[i].what = what
+        v.ready_ctx(wide, high, v.now_ns)
         let drew = paint(mut v.kept_ctx[0], what)
         let style = at.plain.to_u64()
         if !drew {
@@ -136,6 +138,23 @@ fn paint_boxes<Msg>(mut v: ui.View<Msg>, laid: ui.engine.Laid, paint: |mut ui.ca
         v.decl.canvases[rec].follows = follows
         v.decl.canvases[rec].dropped = std.num.min<u64>(v.kept_ctx[0].dropped, 4294967295u64).to_u32()
     }
+    declined
+}
+
+/// `paint_boxes` once more if a follow has since made a painted box another size than it was painted at, as a sheet
+/// with two heights is narrower at half than it was laid out. Neither `draw` nor layout runs for it.
+fn paint_resized<Msg>(mut w: ui.Scene<Msg>, paint: |mut ui.canvas.Ctx, ui.Painted| -> bool) -> bool {
+    let resized = false
+    for i in 0..w.slab.v.painted_boxes.len() {
+        let at = w.slab.v.painted_boxes[i]
+        let node = at.node.to_u64()
+        if node >= w.slab.laid.target.len() { continue }
+        let (wide, high) = w.slab.v.decl.shown_size(w.slab.laid.target[node], node)
+        if wide != at.what.w || high != at.what.h { resized = true; break }
+    }
+    if !resized { return false }
+    let declined = ui.paint_boxes(mut w.slab.v, w.slab.laid, paint)
+    ui.engine.ensure_sidecars(mut w.slab.v.decl, mut w.draft.decl, mut w.slab.shown, mut w.slab.prev, mut w.sidecars)
     declined
 }
 
