@@ -4,6 +4,19 @@ The newest first. Until 1.0, a middle number that goes up may ask for changes in
 
 ## Unreleased
 
+## 0.4.11
+
+### Controls without a look
+
+- `vein.bare.shortcut` presses by keys, "cmd+s", as `vein.commands` and a menu's lines do, and
+  `vein.bare.ListSpec { ticks: true }` has a screen reader hear of lines of your own that they can be ticked.
+  `vein.menu`, `vein.split_button` and `vein.commands` are made of these, and look and answer as before.
+- `vein.bare.progress` is a progress bar of your own. `vein.progress_view` is made of it, and a screen reader now hears
+  how far one is: it heard the label and no percent.
+- `vein.color_panel`'s strips are `vein.bare.range`s: a finger that goes up or down on one now scrolls the page.
+  `vein.bare.RangeSpec` takes `by`, a key's step for a range without steps.
+- Right to left, `color_panel` showed no rings and its hues were cut apart.
+
 ## 0.4.10
 
 - **A box of your own that is to lie over an open sheet asks for it**, with `ui.Style { overlay: true }`. The docs of

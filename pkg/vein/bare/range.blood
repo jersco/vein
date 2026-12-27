@@ -5,7 +5,8 @@ namespace vein.bare
 /// and it goes as far as the box is wide, less that. With `drawn` `draw` runs while it moves and `s.pos` says where it
 /// is, for what you paint yourself. `keeps_direction` keeps it from the left in a right-to-left app, as the time line of a
 /// player. `said` is what a screen reader takes the value for, such as "12 °C"; without it, the percent. `dim` is how
-/// faint it is while disabled.
+/// faint it is while disabled. `by` is how far a key or a screen reader's step goes, for a range without steps whose
+/// hundredth is too fine, such as a hue's 36th: the finger is not held to it.
 pub struct RangeSpec {
     pub range: vein.Range = vein.Range {}
     pub thumb: f32 = 28.0
@@ -13,6 +14,7 @@ pub struct RangeSpec {
     pub keeps_direction: bool = false
     pub said: str = ""
     pub dim: f32 = 1.0
+    pub by: f32 = 0.0
 }
 
 /// A slider drawn by you: a finger or the mouse on it or beside it, the arrow keys, what a screen reader says and how it
@@ -71,13 +73,18 @@ priv fn ranged<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, value: f32, sp
     }
     let face = v.style(if off { ui.Style { font: e.unseen().font } } else { e.unseen() })
     // Keys and a screen reader press the box, which steps once. A finger or a mouse does not: its tap is the track's.
-    vein.press_box(mut v, "action", words, .Fill, .Fill, face, off, send(range.stepped(value, 1)))
+    vein.press_box(mut v, "action", words, .Fill, .Fill, face, off, send(by_key(spec, value, 1)))
     let said: str = if spec.said == "" { "${(at * 100.0 + 0.5).to_u64()}%" } else { spec.said.clone() }
     v.describe(if off { ui.ADJUSTABLE } else { 0u8 }, said)
-    if !off { v.adjusts(send(range.stepped(value, -1)), send(range.stepped(value, 1))) }
+    if !off { v.adjusts(send(by_key(spec, value, -1)), send(by_key(spec, value, 1))) }
     let up = v.live("up", if t.held || e.held == id { 1.0 } else { 0.0 }, e.theme.motion.press)
     let pos = if off { at } else { ui.clamp01(t.at.x + t.grip.x) }
     State { pressed: t.held || (!off && e.held == id), lifted: t.held, focused: e.key_focus == id, disabled: off, busy: e.busy, value, pos, at: t.at, grip: t.grip, past: t.past, press: up, lift: up, id, travel, drawn: spec.drawn }
+}
+
+/// The value a key, or a screen reader's step, takes it to.
+priv fn by_key(spec: RangeSpec, value: f32, way: i64) -> f32 {
+    if spec.by > 0.0 { spec.range.nearest(value + way.to_f32() * spec.by) } else { spec.range.stepped(value, way) }
 }
 
 /// Where the thumb is: the value or the finger, what is added while the thumb catches up with a finger that came down
@@ -159,6 +166,74 @@ priv fn slide_of<Msg>(mut v: ui.View<Msg>, name: str, start: f32, live: bool) ->
     let s = v.slide(name, start)
     // Asked for where it is already going, so that asking changes nothing.
     if live { v.live(name, s.to, ui.motion.SETTLE) } else { s }
+}
+
+/// A value that is only read, from 0 to 1, drawn by you: a progress bar of your own. A screen reader hears `words` and
+/// how far it is as one thing, so words of yours that say the same are `v.decorative()`. `b` is the box around what you
+/// draw. `s.at` glides to the value with no `draw`, `s.fill(mut v)` makes a box grow with it, right to left too, and
+/// `s.pos` is the value in a `draw`.
+///
+/// ```blood
+/// vein.bare.progress(mut v, e, "up", "Upload", ui.Box { h: .Fixed(8.0), style: track }, s.done) { mut v, move s =>
+///     v.col("fill", ui.Box { w: .Fixed(0.0), h: .Fill, style: blue }) { mut v => s.fill(mut v) }
+/// }
+/// ```
+@inline
+pub fn progress<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, b: ui.Box, value: f32, body: |mut ui.View<Msg>, move State| -> ()) {
+    v.stack(key, ui.Box { w: b.w, h: b.h }) { mut v =>
+        let s = progressing(mut v, e, value)
+        v.stack("in", ui.Box { style: ui.StyleId.none(), ..b }) { mut v => body(mut v, s) }
+        says_progress(mut v, e, words, s.pos)
+    }
+}
+
+priv fn progressing<Msg>(mut v: ui.View<Msg>, e: vein.Env, value: f32) -> State {
+    let at = ui.clamp01(value)
+    let wide = v.room(ui.Size { w: v.width() - 64.0, h: e.theme.size.progress_h }).w
+    let glide = v.live("to", at, e.theme.motion.reflow)
+    State { value: at, pos: at, at: glide, press: glide, lift: glide, travel: wide, disabled: e.is_disabled() }
+}
+
+/// Over what is drawn, for a screen reader: the words, and the percent as what they are at.
+priv fn says_progress<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, at: f32) {
+    let percent = e.percent(at.to_f64())
+    if words == "" { vein.aloud(mut v, "said", percent) } else {
+        vein.aloud(mut v, "said", words)
+        v.describe(0u8, percent)
+    }
+}
+
+/// Two values at once, for the square of shades of a `color_panel`, in the box that is open: a finger or the mouse goes
+/// where it is put, across and up, and takes it from the page, and the keys and a screen reader step what goes across.
+/// `x` and `y` are where it is, each from 0 to 1, `y` from the bottom; `send` gets both. Your thumb is `thumb` wide, and
+/// goes `run` across and `deep` up. Not public: one part of Vein's uses it.
+@inline
+fn plane<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, x: f32, y: f32, thumb: f32, run: f32, deep: f32, send: |f32, f32| -> Msg) {
+    planed(mut v, e, words, x, y, thumb, run, deep, { a, b => send(a, b) })
+}
+
+priv fn planed<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, x: f32, y: f32, thumb: f32, run: f32, deep: f32, send: |f32, f32| -> Msg) {
+    // Any way the finger goes: across is the press's own drag, up and down has to be taken from the page.
+    if v.pan(.Any) is .Some(ev) && !(ev.kind is .Cancel) {
+        v.answer(send(ui.clamp01((ev.x - ev.rect.x - thumb * 0.5) / run), 1.0 - ui.clamp01((ev.y - ev.rect.y - thumb * 0.5) / deep)))
+    }
+    v.button_box("action", words, .Fill, .Fill, v.style(e.unseen()), send(x, y))
+    v.describe(0u8, "${ui.nonneg_f32(x * 100.0 + 0.5).to_u64()}%")
+    v.adjusts(send(x - 0.05, y), send(x + 0.05, y))
+    v.on_drag({ ev => if ev.kind is .Cancel { .None } else { .Some(send(ui.clamp01((ev.x - ev.rect.x - thumb * 0.5) / run), 1.0 - ui.clamp01((ev.y - ev.rect.y - thumb * 0.5) / deep))) } })
+}
+
+/// The stop for what goes up in a `plane`, for keys and a screen reader, which cannot point at it: a box of its own
+/// beside the square, of a point.
+@inline
+fn plane_up<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, x: f32, y: f32, send: |f32, f32| -> Msg) {
+    planed_up(mut v, e, words, x, y, { a, b => send(a, b) })
+}
+
+priv fn planed_up<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, x: f32, y: f32, send: |f32, f32| -> Msg) {
+    v.button_box("spoken", words, .Fixed(1.0), .Fixed(1.0), v.style(e.unseen()), send(x, y))
+    v.describe(0u8, "${ui.nonneg_f32(y * 100.0 + 0.5).to_u64()}%")
+    v.adjusts(send(x, y - 0.05), send(x, y + 0.05))
 }
 
 /// The two steps of a `stepper`, for your block to place where it wants them.

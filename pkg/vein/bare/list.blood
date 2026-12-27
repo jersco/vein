@@ -28,8 +28,9 @@ pub enum ListKeys {
 }
 
 /// `many` is for a list of which several can be chosen. `dim` is how faint it all is while disabled. Without `counts` a
-/// screen reader hears only a line's words, and that a chosen one is: for lines that do something, as a menu's.
-pub struct ListSpec { pub many: bool = false, pub keys: ListKeys = .List, pub dim: f32 = 1.0, pub counts: bool = true }
+/// screen reader hears only a line's words, and that a chosen one is: for lines that do something, as a menu's. Where
+/// such lines have checkmarks, `ticks` has it hear of the others that they can be chosen.
+pub struct ListSpec { pub many: bool = false, pub keys: ListKeys = .List, pub dim: f32 = 1.0, pub counts: bool = true, pub ticks: bool = false }
 
 /// Where the keys are: your app keeps it, and says what else is chosen.
 @derive(Copy)
@@ -82,8 +83,9 @@ pub struct Lines {
     /// The line the keys are on, if your app keeps one.
     pub at: Option<u64>
     pub disabled: bool
-    /// Whether a screen reader hears each line's place.
+    /// Whether a screen reader hears each line's place, and of one that is not chosen that it can be.
     counts: bool
+    ticks: bool
     /// The list's own scope, under which each line is told apart, and the stop that has the keys.
     id: ui.Id
     keys: ui.Id
@@ -117,7 +119,7 @@ pub fn list<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, count: u
     let fade = v.style(ui.Style { opacity: if e.is_disabled() { spec.dim } else { 1.0 }, pad: ui.Insets.zero() })
     v.stack("${key}.all", ui.Box { w: b.w, h: b.h, style: fade }) { mut v =>
         let mark = v.declared()
-        let l = listing(mut v, e, count, at, spec.counts)
+        let l = listing(mut v, e, count, at, spec)
         // One stop for all of it, under the lines: it has the keyboard while the arrows and letters go through them.
         let stops = at is .Some(_) && spec.keys == .List && !l.disabled && count > 0
         if stops {
@@ -208,14 +210,14 @@ pub fn keys_under<Msg>(mut v: ui.View<Msg>, count: u64, at: u64, send: |ListTap|
 /// ```
 pub fn lines<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, count: u64, spec: ListSpec = ListSpec {}, body: |mut ui.View<Msg>, move Lines| -> ()) {
     v.col(key, b) { mut v =>
-        let l = listing(mut v, e, count, .None, spec.counts)
+        let l = listing(mut v, e, count, .None, spec)
         v.arrow_keys()
         body(mut v, l)
     }
 }
 
 /// Says where the keys are and counts their moves.
-priv fn listing<Msg>(mut v: ui.View<Msg>, e: vein.Env, count: u64, at: Option<u64>, counts: bool) -> Lines {
+priv fn listing<Msg>(mut v: ui.View<Msg>, e: vein.Env, count: u64, at: Option<u64>, spec: ListSpec) -> Lines {
     let id = v.scope_id()
     let now: f32 = if at is .Some(i) { i.to_f32() } else { -1.0 }
     let seen = v.slide("at", now)
@@ -224,7 +226,7 @@ priv fn listing<Msg>(mut v: ui.View<Msg>, e: vein.Env, count: u64, at: Option<u6
     v.slide_set(seen, now)
     let moved = moves != turn.x
     v.slide_set(turn, moves)
-    Lines { count, at, disabled: e.is_disabled(), counts, id, keys: id.child("keys"), turn: moves.to_u64(), moved }
+    Lines { count, at, disabled: e.is_disabled(), counts: spec.counts, ticks: spec.ticks, id, keys: id.child("keys"), turn: moves.to_u64(), moved }
 }
 
 /// The lines as a `View.lazy` list, when there are many: only those near the screen are made, and the page goes to the
@@ -303,6 +305,7 @@ pub fn Lines.line<Msg>(l: Lines, mut v: ui.View<Msg>, e: vein.Env, i: u64, words
         let all = l.count
         v.describe(if chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, e.fill("{at} of {count}", [("at", "$place"), ("count", "$all")]))
     } else if chosen { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
+    else if l.ticks { v.describe(ui.SELECTABLE, "") }
     v.close_as()
     // The keys came to it: it is brought into view, but not where the list first appears.
     if active && l.at is .Some(_) && l.turn > 0 { v.reveal(l.turn, .Nearest) }

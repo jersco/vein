@@ -36,7 +36,8 @@ Before you send a change:
   it. `node scripts/check/docs.mjs` finds what is missing, and names in the docs that are no longer in the code.
   `node scripts/check/api.mjs` writes the reference in `docs/api` from the comments. When you change a sample in
   `components.md`, `behaviour.md`, `styling.md`, `lists.md` or `device.md`, change the same lines in `docs/samples/`,
-  where the samples are compiled; `node scripts/check/docs.mjs` names the first line that differs.
+  where the samples are compiled; `node scripts/check/docs.mjs` names the first line that differs. `./vein check` without a name
+  compiles them all; `./vein check samples` only those that `docs/samples/app.blood` calls.
 - `sh scripts/check/spacing.sh`: a component takes its gaps and paddings from the scale (`e.space(.Near)`), and the files
   that still type numbers only get fewer.
 - `node scripts/check/engine-line.mjs`: what is ours in the engine stands in `pkg/ui/ext/`, and the lines of ours inside

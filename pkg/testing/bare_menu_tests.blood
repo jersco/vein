@@ -9,6 +9,7 @@ pub struct App {
     from: Option<ui.Rect> = .None
     sort: u64 = 0
     chose: u64 = 0
+    ticks: bool = false
 }
 
 const NAMES: [str; 3] = ["Name", "Date", "Size"]
@@ -39,7 +40,8 @@ impl ui.App<Msg> for App {
 }
 
 priv fn lines(s: App, mut v: ui.View<Msg>, e: vein.Env) {
-    vein.bare.lines(mut v, e, "lines", ui.Box {}, 3, vein.bare.ListSpec { counts: false }) { mut v, move l =>
+    vein.bare.shortcut(mut v, "cmd+d", .Chose(1))
+    vein.bare.lines(mut v, e, "lines", ui.Box {}, 3, vein.bare.ListSpec { counts: false, ticks: s.ticks }) { mut v, move l =>
         let area = v.where_is(v.scope_id(), ui.Rect.zero())
         let swept = vein.bare.sweep(mut v, area, [44.0, 88.0, 132.0])
         if swept.let_go is .Some(i) { v.answer(.Chose(i)) }
@@ -57,9 +59,16 @@ priv fn lines(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     }
 }
 
-priv fn opened() -> (testing.Phone<Msg>, App) {
+/// Whether a screen reader hears of `words` that it can be chosen.
+priv fn choosable(p: testing.Phone<Msg>, words: str) -> bool {
+    let heard = ui.ios.spoken(p.w)
+    for i in 0..heard.len() { if heard[i].words == words { return (heard[i].flags & ui.SELECTABLE) != 0u8 } }
+    false
+}
+
+priv fn opened(ticks: bool = false) -> (testing.Phone<Msg>, App) {
     let p = testing.phone<Msg>()
-    let app = App { system: p.system }
+    let app = App { system: p.system, ticks }
     assert p.tap(mut app, "Sort")
     p.wait(mut app, 1.0)
     (p, app)
@@ -72,6 +81,23 @@ test "bare menu: a press chooses, a screen reader hears the words and the chosen
     assert p.tap(mut app, "Date")
     p.wait(mut app, 1.0)
     assert p.check(app.sort == 1 && app.chose == 1 && p.gone("Size"), "chosen and gone")
+}
+
+test "bare menu: with ticks a screen reader hears of each line that it can be chosen" {
+    for ticks in [false, true] {
+        let (p, _app) = opened(ticks)
+        assert p.check(choosable(p, "Name") && p.chosen("Name"), "the chosen one, either way")
+        assert p.check(choosable(p, "Date") == ticks && !p.chosen("Date"), "another one, ticks $ticks")
+    }
+}
+
+test "bare menu: a shortcut declared with the lines chooses its own, and only while they are up" {
+    let (p, app) = opened()
+    assert p.key(mut app, "cmd+d")
+    p.wait(mut app, 1.0)
+    assert p.check(app.sort == 1 && app.chose == 1 && p.gone("Size"), "chosen ${app.sort}")
+    let _ = p.key(mut app, "cmd+d")
+    assert p.check(app.chose == 1, "bound while closed")
 }
 
 test "bare menu: a finger slides onto a line and lets go there" {

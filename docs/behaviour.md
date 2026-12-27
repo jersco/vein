@@ -55,6 +55,10 @@ A `vein.bare.PressSpec` after the message says what else it does:
 `vein.pressable` is this with the theme's give and faintness. Vein's buttons, chips, links and keys are all made with
 the calls here.
 
+A key can press too: `vein.bare.shortcut(mut v, "cmd+s", .Save)` sends the message wherever the keyboard is, while it
+is declared. It is what `vein.commands` and the keys of a menu's lines are made of. An alert or a sheet over the page
+holds it back.
+
 ### Where a block is one box too many
 
 `vein.bare.press_area` is what is pressed, as one box among yours: you draw under it and over it. `press_state`, asked
@@ -180,12 +184,23 @@ vein.bare.range(mut v, e, "volume", "Volume", ui.Box { h: .Fixed(44.0) }, s.volu
 ```
 
 `vein.bare.RangeSpec` says the rest: `range` (a `vein.Range`), `thumb` (how wide yours is, 28), `said` (what a screen
-reader takes the value for, without it the percent), `drawn: true` where `draw` is to run while it moves and `s.pos`
-says where the thumb is, `keeps_direction: true` for one that stays from the left in a right-to-left app, and `dim`.
+reader takes the value for, without it the percent), `by` (how far a key or a screen reader steps one without steps,
+without it a hundredth), `drawn: true` where `draw` is to run while it moves and `s.pos` says where the thumb is,
+`keeps_direction: true` for one that stays from the left in a right-to-left app, and `dim`.
 Everywhere else it grows to the left there.
 
-`vein.slider` is made of it. `vein.slider_with(.., [.Thumb])` draws a thumb or a line of your own on Vein's, and
-`vein.slider_look(mut v, e, s)` draws Vein's from your `s`.
+`vein.slider` is made of it, and so are the strips of `vein.color_panel`. `vein.slider_with(.., [.Thumb])` draws a
+thumb or a line of your own on Vein's, and `vein.slider_look(mut v, e, s)` draws Vein's from your `s`.
+
+A value that is only read is `vein.bare.progress`, which `vein.progress_view` is made of: nothing to press or drag, a
+screen reader hears the words and the percent as one thing, and `s.fill(mut v)` makes your box grow to the value with
+no `draw`, from the right in a right-to-left app. Words of yours that say the same as its words are `v.decorative()`.
+
+```blood
+vein.bare.progress(mut v, e, "up", "Upload", ui.Box { h: .Fixed(8.0), style: track }, s.done) { mut v, move s =>
+    v.col("fill", ui.Box { w: .Fixed(0.0), h: .Fill, style: blue }) { mut v => s.fill(mut v) }
+}
+```
 
 ## Steps
 
@@ -329,8 +344,9 @@ its own for folders.
 
 A menu of your own is an overlay (`vein.bare.layer`) with lines in it. `vein.bare.lines` is a list that keeps nothing:
 the arrow keys move the keyboard from line to line, and Return presses the one that has it. With
-`ListSpec { counts: false }` a screen reader hears a line's words and no "2 of 6". `vein.bare.sweep` is the finger
-that slides over the lines and lets go on one, also the finger whose holding opened them. `vein.menu` is made of these.
+`ListSpec { counts: false }` a screen reader hears a line's words and no "2 of 6", and with `ticks: true` as well it
+hears of an unticked line that it can be chosen. `vein.bare.sweep` is the finger that slides over the lines and lets go
+on one, also the finger whose holding opened them, and `vein.bare.shortcut` a line's keys. `vein.menu` is made of these.
 
 ```blood
 vein.bare.layer(mut v, e, "sorts", s.from is .Some(_), .Some(.Closed), vein.bare.LayerSpec { stands: .By(near) }) { mut v, move o =>

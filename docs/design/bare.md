@@ -251,13 +251,15 @@ another drawing.
 | `vein.date_range`, `vein.week_strip`, `vein.pagination`, `vein.breadcrumb` | a | press — a day, a chip, a page or a step is a press that says whether it is chosen: nothing else is shared, so no bare form | — |
 | `vein.wheel`, `vein.time_picker`, `vein.date_wheel`, `vein.duration_picker` | a | wheel — a wheel that snaps: it does not fit choose, whose places are all there | — |
 | `chart.under_finger`, `chart.plot`, `chart.plot_with`, `chart.heat`, `chart.pie`, `chart.radar` | a | read — a finger reads along a chart, and the keys and a screen reader step it; not choose, which keeps your app's value | charts and containers |
-| `vein.color_panel` | b | range — two axes and two strips | foundation |
+| `vein.color_panel` | a | range — two strips, and its square of two axes, which is range's own and not public: one part of ours has a use for it | — |
 | `vein.panes` | a | resize — a divider that is dragged; not range, which takes a tap and a finger anywhere in its box and goes sideways only | charts and containers |
-| `vein.progress_view` | b | range (read only) — says a value; nothing to drag | foundation |
+| `vein.progress_view` | a | range (`progress`) — a value that is only read: a screen reader hears it, a fill grows with it | — |
 | `vein.field`, `vein.search_field`, `vein.code_field`, `vein.time_field` | a | field — with its keys of a button that shows a password or empties it, of a code's digits and of the arrows of a time; a button of your own at a search's end is a press | — |
 | `vein.growing_field`, `vein.text_editor`, `vein.styled_editor`, `vein.markdown_editor` | a | field — the system's own editor: what is typed, selected and said is the system's, with no box of ours around it (draw yours behind it), so no bare form | — |
 | `vein.combobox` | a | field, list (`keys_under`), layer, press — the box, the keys, what floats and its lines: all of them are yours to draw from those four, so it has no bare form of its own | — |
-| `vein.menu`, `vein.menu_with`, `vein.command_menu`, `vein.split_button`, `vein.commands` | b | list — with layer for the panel | foundation |
+| `vein.menu`, `vein.menu_with`, `vein.command_menu` | a | list, layer — the lines and their slide, the panel; the keys of a line are `shortcut` | — |
+| `vein.split_button` | a | press, list, layer — two buttons and a menu | — |
+| `vein.commands` | a | press (`shortcut`) — keys and the menu bar, with nothing drawn | — |
 | `chat.composer`, `chat.entry_box`, `chat.working` | a | field, press | charts and containers |
 | `chat.mention_field` | a | field, list — the names offered at the caret are `bare.lines` | charts and containers |
 | `chat.heard_line` | c | none: a picture of what is heard | charts and containers |

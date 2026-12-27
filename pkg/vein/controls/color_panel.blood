@@ -132,12 +132,10 @@ pub fn color_panel<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: E
         let soft = std.num.min<f32>(e.theme.shape.card, 12.0)
 
         let tall = std.num.min<f32>(wide * 0.6, 180.0)
-        v.stack("shade", ui.Box { h: .Fixed(tall) }) { mut v =>
+        // Shades, a hue and how see-through go from the left in every app: so do their rings.
+        let from_left = v.style(ui.Style { direction: .LeftToRight, pad: ui.Insets.zero() })
+        v.stack("shade", ui.Box { h: .Fixed(tall), style: from_left }) { mut v =>
             let deep = tall - THUMB
-            // Any way the finger goes: across is the press's own drag, up and down has to be taken from the page.
-            if v.pan(.Any) is .Some(ev) && !(ev.kind is .Cancel) {
-                v.answer(send(.Pick(hue, ui.clamp01((ev.x - ev.rect.x - THUMB * 0.5) / run), 1.0 - ui.clamp01((ev.y - ev.rect.y - THUMB * 0.5) / deep))))
-            }
             let across = v.style(ui.Style { gradient: .Some(ui.Gradient { from: white, to: pure }), corners: e.corners(soft), radius: soft, pad: ui.Insets.zero() })
             v.rect("tint", ui.Box { h: .Fill, style: across })
             v.decorative()
@@ -145,20 +143,17 @@ pub fn color_panel<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: E
             v.rect("dark", ui.Box { h: .Fill, style: down })
             v.decorative()
             thumb(mut v, sat * run, (1.0 - val) * deep, color)
-            v.button_box("action", e.say("Saturation"), .Fill, .Fill, v.style(e.unseen()), send(.Pick(hue, sat, val)))
-            v.describe(0u8, "${ui.nonneg_f32(sat * 100.0 + 0.5).to_u64()}%")
-            v.adjusts(send(.Pick(hue, sat - 0.05, val)), send(.Pick(hue, sat + 0.05, val)))
-            v.on_drag({ ev => if ev.kind is .Cancel { .None } else { .Some(send(.Pick(hue, ui.clamp01((ev.x - ev.rect.x - THUMB * 0.5) / run), 1.0 - ui.clamp01((ev.y - ev.rect.y - THUMB * 0.5) / deep)))) } })
+            vein.bare.plane(mut v, e, e.say("Saturation"), sat, val, THUMB, run, deep, { s, b => send(.Pick(hue, s, b)) })
         }
         // The other way of the square, for what cannot point at it.
         v.col("bright", ui.Box { w: .Fixed(1.0), h: .Fixed(1.0) }) { mut v =>
-            v.button_box("spoken", e.say("Brightness"), .Fixed(1.0), .Fixed(1.0), v.style(e.unseen()), send(.Pick(hue, sat, val)))
-            v.describe(0u8, "${ui.nonneg_f32(val * 100.0 + 0.5).to_u64()}%")
-            v.adjusts(send(.Pick(hue, sat, val - 0.05)), send(.Pick(hue, sat, val + 0.05)))
+            vein.bare.plane_up(mut v, e, e.say("Brightness"), sat, val, { s, b => send(.Pick(hue, s, b)) })
         }
 
         v.col("strips", ui.Box { w: .Fill }) { mut v =>
-            v.stack("hues", ui.Box { h: .Fixed(STRIP_REACH) }) { mut v =>
+            let degrees = "${ui.nonneg_f32(hue * 360.0 + 0.5).to_u64()}°"
+            let around_the_wheel = vein.bare.RangeSpec { thumb: THUMB, by: 1.0 / 36.0, keeps_direction: true, said: degrees }
+            vein.bare.range(mut v, e, "hues", e.say("Hue"), ui.Box { h: .Fixed(STRIP_REACH) }, hue, { x => send(.Pick(x, sat, val)) }, around_the_wheel) { mut v, move s =>
                 v.col("bar", ui.Box { h: .Fill, justify: .Center }) { mut v =>
                     let cut = v.style(ui.Style { clip_children: true, corners: .Circle, pad: ui.Insets.zero() })
                     v.row("colors", ui.Box { w: .Fill, h: .Fixed(STRIP), style: cut }) { mut v =>
@@ -171,35 +166,27 @@ pub fn color_panel<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: E
                     }
                 }
                 v.decorative()
-                thumb(mut v, hue * run, (STRIP_REACH - THUMB) * 0.5, pure)
-                v.button_box("action", e.say("Hue"), .Fill, .Fill, v.style(e.unseen()), send(.Pick(hue, sat, val)))
-                v.describe(0u8, "${ui.nonneg_f32(hue * 360.0 + 0.5).to_u64()}°")
-                v.adjusts(send(.Pick(hue - 1.0 / 36.0, sat, val)), send(.Pick(hue + 1.0 / 36.0, sat, val)))
-                v.on_drag({ ev => if ev.kind is .Cancel { .None } else { .Some(send(.Pick(ui.clamp01((ev.x - ev.rect.x - THUMB * 0.5) / run), sat, val))) } })
+                strip_thumb(mut v, s, pure)
             }
 
             if spec.opacity {
-                v.stack("alpha", ui.Box { h: .Fixed(STRIP_REACH) }) { mut v =>
+                let see_through = vein.bare.RangeSpec { thumb: THUMB, by: 0.05, keeps_direction: true }
+                vein.bare.range(mut v, e, "alpha", e.say("Opacity"), ui.Box { h: .Fixed(STRIP_REACH) }, state.alpha, { x => send(.Alpha(x)) }, see_through) { mut v, move s =>
                     v.col("bar", ui.Box { h: .Fill, justify: .Center }) { mut v =>
                         let cut = v.style(ui.Style { clip_children: true, corners: .Circle, pad: ui.Insets.zero() })
                         v.stack("see", ui.Box { h: .Fixed(STRIP), style: cut }) { mut v =>
                             checks(mut v, wide, STRIP)
                             let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from: color.with_alpha(0.0), to: color }), pad: ui.Insets.zero() })
                             v.rect("over", ui.Box { h: .Fill, style: st })
-                        // A line round it, or its clear end would have no shape on a ground as light as the squares.
-                        let rim = v.style(ui.Style { corners: .Circle, border_w: 1.0, border: .Some(e.of(e.theme.colors.outline)), pad: ui.Insets.zero() })
-                        v.rect("rim", ui.Box { h: .Fill, style: rim })
+                            // A line round it, or its clear end would have no shape on a ground as light as the squares.
+                            let rim = v.style(ui.Style { corners: .Circle, border_w: 1.0, border: .Some(e.of(e.theme.colors.outline)), pad: ui.Insets.zero() })
+                            v.rect("rim", ui.Box { h: .Fill, style: rim })
                         }
                     }
                     v.decorative()
-                    thumb(mut v, state.alpha * run, (STRIP_REACH - THUMB) * 0.5, color)
-                    v.button_box("action", e.say("Opacity"), .Fill, .Fill, v.style(e.unseen()), send(.Alpha(state.alpha)))
-                    v.describe(0u8, "${ui.nonneg_f32(state.alpha * 100.0 + 0.5).to_u64()}%")
-                    v.adjusts(send(.Alpha(state.alpha - 0.05)), send(.Alpha(state.alpha + 0.05)))
-                    v.on_drag({ ev => if ev.kind is .Cancel { .None } else { .Some(send(.Alpha(ui.clamp01((ev.x - ev.rect.x - THUMB * 0.5) / run)))) } })
+                    strip_thumb(mut v, s, color)
                 }
             }
-
         }
 
         code_row(mut v, around, e, state, spec.opacity, soft, send)
@@ -262,6 +249,15 @@ priv fn thumb<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, color: ui.Color) {
         v.shift(x, y)
         let ring = v.style(ui.Style { bg: .Some(color), corners: .Circle, border_w: 3.0, border: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)), shadow_blur: 4.0, shadow_dy: 1.0, shadow_alpha: 0.4, transition: .Snap, pad: ui.Insets.zero() })
         v.rect("ring", ui.Box { h: .Fill, style: ring })
+    }
+    v.decorative()
+}
+
+/// The ring of a strip, which goes with its range.
+priv fn strip_thumb<Msg>(mut v: ui.View<Msg>, s: vein.bare.State, color: ui.Color) {
+    v.col("knob", ui.Box { w: .Fixed(THUMB), h: .Fill, justify: .Center }) { mut v =>
+        s.thumb(mut v)
+        thumb(mut v, 0.0, 0.0, color)
     }
     v.decorative()
 }

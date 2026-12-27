@@ -8,7 +8,7 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Address](#address): `addresses`, `Link`, `Link.text`, `link`, `Link.on`, `Link.query`, `At`, `At.read`, `At.is`, `At.under`, `At.word`, `At.number`, `At.query`, `At.link`, `At.from_url`
 - [Alert](#alert): `Action`, `alert`, `prompt`, `confirmation_dialog`
 - [Arrive](#arrive): `Arrival`, `arrive`
-- [Behaviour alone](#behaviour-alone): `ChooseSpec`, `Choice`, `choose`, `choice`, `Choice.place`, `Choice.lifted`, `Choice.lit`, `Choice.option`, `Choice.area`, `Choice.thumb`, `Choice.swipe`, `Choice.sweep`, `FieldSpec`, `Field`, `field`, `Field.input`, `Field.code`, `digits`, `Field.reveal`, `Field.clear`, `Field.left`, `field_key`, `Field.field`, `HeaderSpec`, `Header`, `header`, `Header.scroll`, `Header.arrives`, `Header.leaves`, `Header.grows`, `Header.holds`, `Header.crosses`, `Header.back_key`, `Header.leading`, `Header.trailing`, `Header.has_foot`, `Header.foot`, `Place`, `LayerSpec`, `Layer`, `layer`, `Layer.rises`, `Layer.covers`, `Layer.pull`, `Layer.panel`, `Layer.inside`, `Layer.focus`, `Layer.tells`, `Held`, `held`, `ListTap`, `ListKeys`, `ListSpec`, `List`, `List.follow`, `Lines`, `list`, `line_keys`, `keys_under`, `lines`, `Lines.lazy`, `Lines.stop`, `Lines.line`, `Swept`, `sweep`, `PressSpec`, `press`, `AreaSpec`, `press_area`, `also_says`, `press_state`, `hold`, `takes_drops`, `shows_copied`, `RangeSpec`, `range`, `Steps`, `stepper`, `Steps.less`, `Steps.more`, `Spot`, `read`, `read_back`, `reorder`, `Carried`, `carry_row`, `ResizeSpec`, `resize`, `State`, `Part`, `State.of`, `State.stop`, `State.hovered`, `Strip`, `strip`, `Swipe`, `swipe`, `Swipe.shows`, `Swipe.button`, `Swipe.row`, `TabsSpec`, `tabs`, `State.mark`, `State.still`, `State.places`, `State.reached`, `State.unreached`, `State.place_wide`, `State.boxes`, `Says`, `ToggleSpec`, `toggle`, `State.swipe`, `State.thumb`, `State.fill`, `WheelSpec`, `wheel`, `ZoomSpec`, `Zoom`, `zoom`, `Zoom.content`
+- [Behaviour alone](#behaviour-alone): `ChooseSpec`, `Choice`, `choose`, `choice`, `Choice.place`, `Choice.lifted`, `Choice.lit`, `Choice.option`, `Choice.area`, `Choice.thumb`, `Choice.swipe`, `Choice.sweep`, `FieldSpec`, `Field`, `field`, `Field.input`, `Field.code`, `digits`, `Field.reveal`, `Field.clear`, `Field.left`, `field_key`, `Field.field`, `HeaderSpec`, `Header`, `header`, `Header.scroll`, `Header.arrives`, `Header.leaves`, `Header.grows`, `Header.holds`, `Header.crosses`, `Header.back_key`, `Header.leading`, `Header.trailing`, `Header.has_foot`, `Header.foot`, `Place`, `LayerSpec`, `Layer`, `layer`, `Layer.rises`, `Layer.covers`, `Layer.pull`, `Layer.panel`, `Layer.inside`, `Layer.focus`, `Layer.tells`, `Held`, `held`, `ListTap`, `ListKeys`, `ListSpec`, `List`, `List.follow`, `Lines`, `list`, `line_keys`, `keys_under`, `lines`, `Lines.lazy`, `Lines.stop`, `Lines.line`, `Swept`, `sweep`, `PressSpec`, `press`, `AreaSpec`, `press_area`, `also_says`, `press_state`, `hold`, `takes_drops`, `shortcut`, `shows_copied`, `RangeSpec`, `range`, `progress`, `Steps`, `stepper`, `Steps.less`, `Steps.more`, `Spot`, `read`, `read_back`, `reorder`, `Carried`, `carry_row`, `ResizeSpec`, `resize`, `State`, `Part`, `State.of`, `State.stop`, `State.hovered`, `Strip`, `strip`, `Swipe`, `swipe`, `Swipe.shows`, `Swipe.button`, `Swipe.row`, `TabsSpec`, `tabs`, `State.mark`, `State.still`, `State.places`, `State.reached`, `State.unreached`, `State.place_wide`, `State.boxes`, `Says`, `ToggleSpec`, `toggle`, `State.swipe`, `State.thumb`, `State.fill`, `WheelSpec`, `wheel`, `ZoomSpec`, `Zoom`, `zoom`, `Zoom.content`
 - [Bottom accessory](#bottom-accessory): `bottom_accessory`
 - [Button](#button): `ButtonStyle`, `ControlSize`, `Role`, `ButtonSpec`, `button`, `buttons`, `button_row`, `pressable`, `IconSpec`, `icon_button`, `bar_group`, `bar_item`, `bar_chip`, `ActionSpec`, `action_button`
 - [Callout](#callout): `CalloutKind`, `CalloutSpec`, `callout`
@@ -1245,10 +1245,11 @@ pub enum ListKeys {
 ### ListSpec
 
 `many` is for a list of which several can be chosen. `dim` is how faint it all is while disabled. Without `counts` a
-screen reader hears only a line's words, and that a chosen one is: for lines that do something, as a menu's.
+screen reader hears only a line's words, and that a chosen one is: for lines that do something, as a menu's. Where
+such lines have checkmarks, `ticks` has it hear of the others that they can be chosen.
 
 ```blood
-pub struct ListSpec { pub many: bool = false, pub keys: ListKeys = .List, pub dim: f32 = 1.0, pub counts: bool = true }
+pub struct ListSpec { pub many: bool = false, pub keys: ListKeys = .List, pub dim: f32 = 1.0, pub counts: bool = true, pub ticks: bool = false }
 ```
 
 ### List
@@ -1282,8 +1283,9 @@ pub struct Lines {
     /// The line the keys are on, if your app keeps one.
     pub at: Option<u64>
     pub disabled: bool
-    /// Whether a screen reader hears each line's place.
+    /// Whether a screen reader hears each line's place, and of one that is not chosen that it can be.
     counts: bool
+    ticks: bool
     /// The list's own scope, under which each line is told apart, and the stop that has the keys.
     id: ui.Id
     keys: ui.Id
@@ -1569,6 +1571,20 @@ v.stack("photos", ui.Box { h: .Fixed(120.0) }) { mut v =>
 pub fn takes_drops<Msg>(mut v: ui.View<Msg>, e: vein.Env, kinds: [str], send: |move ui.Dropped| -> Msg) -> State
 ```
 
+### vein.bare.shortcut
+
+A shortcut as `vein.chord` reads it, "cmd+s" or "shift+opt+k", heard wherever the keyboard is while this is
+declared: what `vein.commands` binds each of its commands with, and a menu the keys of its lines. An alert or a sheet
+over the page holds it back. Where `keys` names no key, nothing is bound.
+
+```blood
+vein.bare.shortcut(mut v, "cmd+s", .Save)
+```
+
+```blood
+pub fn shortcut<Msg>(mut v: ui.View<Msg>, keys: str, move msg: Msg)
+```
+
 ### vein.bare.shows_copied
 
 Whether the check mark of a copy button shows, in the box that is open: for two seconds after `copied` changes, as
@@ -1584,7 +1600,8 @@ What a `range` is besides its value. `thumb` is how wide your thumb is, in point
 and it goes as far as the box is wide, less that. With `drawn` `draw` runs while it moves and `s.pos` says where it
 is, for what you paint yourself. `keeps_direction` keeps it from the left in a right-to-left app, as the time line of a
 player. `said` is what a screen reader takes the value for, such as "12 °C"; without it, the percent. `dim` is how
-faint it is while disabled.
+faint it is while disabled. `by` is how far a key or a screen reader's step goes, for a range without steps whose
+hundredth is too fine, such as a hue's 36th: the finger is not held to it.
 
 ```blood
 pub struct RangeSpec {
@@ -1594,6 +1611,7 @@ pub struct RangeSpec {
     pub keeps_direction: bool = false
     pub said: str = ""
     pub dim: f32 = 1.0
+    pub by: f32 = 0.0
 }
 ```
 
@@ -1617,6 +1635,23 @@ vein.bare.range(mut v, e, "volume", "Volume", ui.Box { h: .Fixed(44.0) }, s.volu
 
 ```blood
 pub fn range<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, b: ui.Box, value: f32, send: |f32| -> Msg, spec: RangeSpec = RangeSpec {}, body: |mut ui.View<Msg>, move State| -> ())
+```
+
+### vein.bare.progress
+
+A value that is only read, from 0 to 1, drawn by you: a progress bar of your own. A screen reader hears `words` and
+how far it is as one thing, so words of yours that say the same are `v.decorative()`. `b` is the box around what you
+draw. `s.at` glides to the value with no `draw`, `s.fill(mut v)` makes a box grow with it, right to left too, and
+`s.pos` is the value in a `draw`.
+
+```blood
+vein.bare.progress(mut v, e, "up", "Upload", ui.Box { h: .Fixed(8.0), style: track }, s.done) { mut v, move s =>
+    v.col("fill", ui.Box { w: .Fixed(0.0), h: .Fill, style: blue }) { mut v => s.fill(mut v) }
+}
+```
+
+```blood
+pub fn progress<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, b: ui.Box, value: f32, body: |mut ui.View<Msg>, move State| -> ())
 ```
 
 ### Steps

@@ -2,7 +2,7 @@
 /// own on Vein's slider.
 namespace testing.bare_range_tests
 
-pub enum Msg { Volume(f32), Level(f32), Time(f32), Own(f32), Guests(i64) }
+pub enum Msg { Volume(f32), Level(f32), Time(f32), Own(f32), Guests(i64), Ink(vein.ColorTap) }
 
 pub struct App {
     system: vein.System = vein.System {}
@@ -24,6 +24,7 @@ impl ui.App<Msg> for App {
             .Time(x) => s.time = x
             .Own(x) => s.own = x
             .Guests(n) => s.guests = n
+            .Ink(_) => {}
         }
     }
     fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
@@ -247,4 +248,72 @@ test "after a finger's drag on a slider a mouse is heard again" {
     let at = p.rect("Volume")
     p.hover(mut app, at.x + 100.0, at.y + at.h * 0.5)
     assert p.check(!p.w.eph.hover.is_none(), "the mouse is over nothing")
+}
+
+/// A progress bar of one's own, and Vein's, in an app that may run from the right.
+pub struct Read {
+    system: vein.System = vein.System {}
+    done: f32 = 0.25
+    mirrored: bool = false
+}
+
+impl ui.App<Msg> for Read {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        let way = v.style(ui.Style { direction: if s.mirrored { .RightToLeft } else { .LeftToRight } })
+        v.col("page", ui.Box { h: .Fill, gap: 24.0, style: way }) { mut v =>
+            vein.bare.progress(mut v, e, "own", "Sending", ui.Box { w: .Fixed(200.0), h: .Fixed(20.0) }, s.done) { mut v, move state =>
+                v.col("fill", ui.Box { w: .Fixed(0.0), h: .Fill }) { mut v =>
+                    state.fill(mut v)
+                    v.rect("ink", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x2563ebu32, 1.0)) }) })
+                }
+            }
+            vein.progress_view(mut v, e, "up", "Upload", s.done)
+            vein.color_panel(mut v, e, "ink", vein.ColorPanel { rgb: 0x22c55eu32 }, { move t => .Ink(t) }, vein.ColorSpec { opacity: true })
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Own(x) => s.done = x
+            _ => {}
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a value that is only read is heard with its words, and there is nothing to step or press" {
+    let p = testing.phone<Msg>()
+    let app = Read { system: p.system }
+    p.show(mut app)
+    assert p.check(p.value("Sending") == "25%", "one's own: ${p.value("Sending")}")
+    assert p.check(p.value("Upload") == "25%", "Vein's: ${p.value("Upload")}")
+    let heard = ui.ios.spoken(p.w)
+    let said: u64 = 0
+    for i in 0..heard.len() { if heard[i].words == "Upload" { said += 1 } }
+    assert p.check(said == 1, "the label is said once, not $said times")
+}
+
+/// Where the boxes drawn `w` by `h` with their middle in `within` begin, from its left.
+fn drawn_in(p: testing.Phone<Msg>, w: f32, h: f32, within: ui.Rect) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..p.w.slab.v.decl.len() {
+        let r = p.w.slab.shown.presented[i]
+        if std.f32.abs(r.w - w) < 0.5 && std.f32.abs(r.h - h) < 0.5 && within.contains(r.x + r.w * 0.5, r.y + r.h * 0.5) { out.push(r.x - within.x) }
+    }
+    out
+}
+
+test "right to left a fill grows from the right, and a color picker keeps its rings on its shades and strips" {
+    for mirrored in [false, true] {
+        let p = testing.phone<Msg>()
+        let app = Read { system: p.system, mirrored }
+        p.show(mut app)
+        let _ = p.settle(mut app)
+        let fill = drawn_in(p, 50.0, 20.0, p.rect("Sending"))
+        let from: f32 = if mirrored { 150.0 } else { 0.0 }
+        assert p.check(fill.len() > 0 && std.f32.abs(fill[0] - from) < 0.5, "a quarter, mirrored $mirrored")
+        for part in ["Saturation", "Hue", "Opacity"] {
+            assert p.check(drawn_in(p, 22.0, 22.0, p.rect(part)).len() > 0, "the ring of $part, mirrored $mirrored")
+        }
+    }
 }
