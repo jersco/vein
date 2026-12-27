@@ -1782,10 +1782,16 @@ Bars, sheets and menus are solid panels, and a page that scrolls goes under a ba
 fit inside something. `v.width()` and `v.height()` are the page's, so inside a card they are too large by the card's
 margins, and words cut to them are cut wrong.
 
-The page is the window, and in a sheet, a popover or the panel of a `vein.bare.layer` it is that panel: what you lay out
-by `v.width()` on a phone stands inside the sheet on a tablet too. `v.height()` there is how high the panel is, or can
-be when what is in it decides. `v.window()` is the window wherever you ask: use it for a place in the window, such as a
-rect you build for a `menu`, or to compare with `View.where_is`.
+`v.width()` is how wide what you stand in is. In a sheet, a popover or the panel of a `vein.bare.layer` it is that
+panel. On the page of a `form` or a `navigation` it is the page's column with a phone's gap at each side, so
+`v.width() - 2.0 * e.theme.space.margin` is as wide as a card there in every window: what you lay out on a phone
+stands inside the page on a tablet and a desk too. A page of a `split_view` or a `sidebar_view` is as wide as its
+column there, and above and under a sidebar's places it is the sidebar's width.
+
+`v.height()` is the window's, and in a layer how high the panel is, or can be when what is in it decides. `v.window()`
+is the window wherever you ask: use it where you mean the window, such as to choose between two layouts, to build a rect
+for a `menu`, or to compare with `View.where_is`. `v.full_width()` is from side to side of the window or the panel, past
+the page's column, for what runs on to those sides.
 
 ```blood
 v.col("card", ui.Box { w: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>

@@ -1,0 +1,145 @@
+/// What `v.width()` answers on a page: its column, so that a width worked out on a phone is right in every window.
+namespace vein.shell.page_width_tests
+
+pub enum Msg { Tap, Split(vein.SplitTap), Sidebar(vein.SidebarTap), Close }
+
+pub struct Sized {
+    system: vein.System = vein.System {}
+    /// "form", "wide", "split", "sidebar", "sheet", "layer" or "week".
+    shows: str = "form"
+    split: vein.Split<u64> = vein.Split<u64> {}
+    side: vein.Sidebar = vein.Sidebar {}
+}
+
+/// A row that fills the page and says how wide `v.width()` is there.
+fn said(mut v: ui.View<Msg>, e: vein.Env, place: str) {
+    let ink = v.style(ui.Style { color: .Some(e.color(.Primary)) })
+    v.button_box("filled", "fills $place", .Fill, .Fixed(44.0), ink, .Tap)
+    vein.text(mut v, e, "width", "$place ${v.width().to_i32()} of ${v.full_width().to_i32()}", .Body, .Primary)
+}
+
+impl ui.App<Msg> for Sized {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        if s.shows == "split" {
+            vein.split_view(mut v, e, "split", s.split, vein.SplitSpec {}, { t => .Split(t) }) { mut v, move e, column =>
+                if column == 0 { said(mut v, e, "list") } else {
+                    vein.navigation(mut v, e, "letter", vein.Bar { title: "Letter" }, { _t => .Close }) { mut v => said(mut v, e, "page") }
+                }
+            }
+            return
+        }
+        if s.shows == "sidebar" {
+            vein.sidebar_view(mut v, e, "side", [vein.SidebarItem { words: "Home", symbol: "house" }], s.side, vein.SidebarSpec {}, { t => .Sidebar(t) }) { mut v, move part =>
+                if part is .Page(_) { said(mut v, e, "page") }
+                if part is .Top { said(mut v, e, "top") }
+            }
+            return
+        }
+        if s.shows == "sheet" {
+            vein.sheet(mut v, e, "over", true, vein.SheetBar { title: "Over" }, { _t => .Close }) { mut v => said(mut v, e, "sheet") }
+        }
+        vein.navigation(mut v, if s.shows == "wide" { e.wide_page() } else { e }, "page", vein.Bar { title: "Sized" }, { _t => .Close }) { mut v =>
+            if s.shows == "week" {
+                // As a streak's calendar is laid out on a phone: seven days across the page, in a card.
+                let day = (v.width() - 32.0 - 2.0 * e.theme.space.group) / 7.0
+                vein.card(mut v, e, "month", vein.CardSpec {}) { mut v =>
+                    v.row("week", ui.Box {}) { mut v =>
+                        let ink = v.style(ui.Style { color: .Some(e.color(.Primary)) })
+                        for d in 0..7u64 { v.button_box(["a", "b", "c", "d", "e", "f", "g"][d], ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d], .Fixed(day), .Fixed(44.0), ink, .Tap) }
+                    }
+                }
+                return
+            }
+            said(mut v, e, "page")
+            if s.shows == "layer" {
+                vein.bare.layer(mut v, e, "beside", true, .Some(.Close), vein.bare.LayerSpec { stands: .Middle }) { mut v, move o =>
+                    o.panel(mut v, e, ui.Box { w: .Fixed(300.0) }) { mut v, move _p => said(mut v, e, "panel") }
+                }
+            }
+        }
+    }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+fn shown(wide: i32, high: i32, shows: str) -> (testing.Phone<Msg>, Sized) {
+    let p = testing.phone_of<Msg>(wide, high)
+    let app = Sized { system: p.system, shows: shows.clone() }
+    if shows == "split" { app.split.show(1, 1) }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    (p, app)
+}
+
+/// Whether what `place` says is its filled row with a phone's gap at each side, in a window `wide` across.
+fn column_and_gaps(p: testing.Phone<Msg>, place: str, wide: i32) -> bool {
+    p.sees("$place ${p.rect("fills $place").w.to_i32() + 32} of $wide")
+}
+
+/// A window `wide` by `high` showing `shows` says `words`, and its filled row is that width less a phone's gaps.
+fn holds(wide: i32, high: i32, shows: str, words: str) {
+    let (p, _) = shown(wide, high, shows)
+    assert p.check(p.sees(words) && column_and_gaps(p, "page", wide), "$shows, $wide by $high: ${p.words()}")
+}
+
+test "a page's width is its column with a phone's gaps, in every window" {
+    // A phone, an upright iPad, one lying down and a desk: the column is 640 points from the iPad on.
+    holds(402, 874, "form", "page 402 of 402")
+    holds(820, 1180, "form", "page 672 of 820")
+    holds(1180, 820, "form", "page 672 of 1180")
+    holds(1440, 900, "form", "page 672 of 1440")
+    holds(820, 1180, "wide", "page 804 of 820")
+    holds(1440, 900, "wide", "page 1232 of 1440")
+}
+
+test "a page in a split view or beside a sidebar is as wide as its column there" {
+    let (p, _) = shown(1180, 820, "split")
+    // The list's column is its own width; the page beside it is held as any page is.
+    assert p.check(p.sees("list ${p.rect("fills list").w.to_i32()} of 1180") && column_and_gaps(p, "page", 1180), p.words())
+    let (q, _) = shown(1180, 820, "sidebar")
+    assert q.check(q.sees("page ${q.rect("fills page").w.to_i32()} of 1180") && q.rect("fills page").w < 1180.0, q.words())
+}
+
+test "beside a sidebar dragged wider the page is what is left, and above the places the width is the sidebar's" {
+    let (p, app) = shown(1180, 820, "sidebar")
+    assert p.check(p.sees("top 220 of 1180"), p.words())
+    // As a drag on its edge leaves it.
+    app.side.width = 300.0
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    assert p.check(p.sees("top 300 of 1180") && p.sees("page ${p.rect("fills page").w.to_i32()} of 1180") && p.rect("fills page").w <= 880.0, p.words())
+    // Sliding shut, the places are not laid out anew.
+    p.animations()
+    app.side.open = false
+    p.show(mut app)
+    p.wait(mut app, 0.1)
+    let wide = p.rect("fills page").w
+    assert p.check(wide > 880.0 && wide < 1178.0 && p.sees("top 300 of 1180"), p.words())
+    // With no room beside the page the places are a drawer over it, as wide as the spec says.
+    let (q, open) = shown(402, 874, "sidebar")
+    assert q.check(q.sees("page 402 of 402"), q.words())
+    open.side.width = 300.0
+    open.side.out = true
+    q.show(mut open)
+    q.wait(mut open, 1.0)
+    assert q.check(q.sees("top 220 of 402"), q.words())
+}
+
+test "a sheet or a layer over a page answers with its own panel" {
+    let (p, _) = shown(1180, 820, "sheet")
+    assert p.check(p.sees("sheet 560 of 560"), p.words())
+    let (q, _) = shown(1180, 820, "layer")
+    assert q.check(q.sees("panel 300 of 300"), q.words())
+}
+
+fn fits(wide: i32, high: i32) {
+    let (p, app) = shown(wide, high, "week")
+    let found = p.problems(mut app)
+    assert p.check(found.len() == 0, "$wide by $high: ${[x.words.clone() for x in found]}")
+}
+
+test "what is laid out by the width, as a month of days is, stays in its card on a large window" {
+    fits(402, 874)
+    fits(820, 1180)
+    fits(1180, 820)
+}

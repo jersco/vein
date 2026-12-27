@@ -266,7 +266,7 @@ What is missing answers with an `unavailable` error, never a crash, so one `Fail
 becomes a card in the middle, and in a window 900 points wide the tabs of a `tab_view` stand down the left. For more on
 a wide screen there are `vein.split_view`, columns side by side that become screens that push where there is no room,
 and `vein.sidebar_view` for a [window with a
-sidebar](components.md#settings-windows). Or look at the size yourself: `if v.width() > 900.0 { ... }`.
+sidebar](components.md#settings-windows). Or look at the size yourself: `if v.window().w > 900.0 { ... }`.
 
 ## Not done
 

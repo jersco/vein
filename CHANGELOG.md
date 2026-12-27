@@ -4,6 +4,23 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+## 0.5.19
+
+### To change in your app
+
+- On the page of a `form` or a `navigation`, and of a `split_view` or a `sidebar_view`, `v.width()` is the page's column
+  with a phone's gap at each side. Where you mean the window, such as `v.width() >= 700.0` to lay two things side by
+  side, ask `v.window().w`. On a phone nothing changes, save that a phone lying down no longer counts what its camera
+  covers. What runs on past the column to the window's sides asks `v.full_width()`.
+  `e.margin(v.width())` inside a page on a desk now gives 24 where it gave 32. Above and under a sidebar's places
+  (`.Top`, `.Foot`, and `.Places` of `vein.bare.sidebar`), in its column and in its drawer, it is the sidebar's width.
+
+### Large windows
+
+- **What is laid out by `v.width()` stays inside its page.** In a large window a page is held to a column, but
+  `v.width()` answered with the window there, so a row of days or of keys sized on a phone ran past its card and was
+  cut off.
+
 ## 0.5.18
 
 ### Pinned buttons
