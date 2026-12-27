@@ -85,6 +85,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
   dragged out of a sheet onto the map. What takes it is `View.on_drop` with a kind that begins `"app."`. With
   `aside: true` the sheet gets out of the way and comes back. A keyboard and a screen reader pick it up and put it down.
 - A drop target can ask what is over it and where (`View.held_over`), and refuse it (`View.refuse_drop`).
+- `ui.Layer.looks`: a `StyleId` made outside means the same in the layer. What is in the hand is drawn with it, so a
+  look the app made for the thing is on it there too.
 - `ui.Dropped` has `kind`, `x`, `y` and `rect`: also files from outside say where they were let go.
 - A new app loads 3 KB more on the web for it, 850 KB in all: the engine that carries is in every app.
 ### Ground under the hand

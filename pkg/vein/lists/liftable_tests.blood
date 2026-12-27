@@ -11,6 +11,8 @@ pub struct Town {
     at_once: bool = false
     /// A barn that stands on the page itself.
     loose: bool = false
+    /// The farm lies on a tile with a look of the app's.
+    tiled: bool = false
     /// The map refuses its left half.
     fussy: bool = false
     /// The map is a box that two fingers zoom.
@@ -53,9 +55,14 @@ impl ui.App<Msg> for Town {
         }
         let bar = vein.SheetBar { title: "Build", detent: .Medium }
         vein.sheet(mut v, e, "build", s.open, bar, { t => .Sheet(t) }) { mut v =>
+            // Made in the sheet and outside the thing's own block, as an app does for a row of them.
+            let lay = v.style(ui.Style { bg: .Some(ink), radius: 8.0, corners: .Rounded })
             v.row("things", ui.Box { gap: 12.0 }) { mut v =>
                 let farm = vein.Lift { kind: "app.building", value: "farm", name: "Farm", aside: s.aside, at_once: s.at_once }
-                vein.liftable(mut v, e, "farm", farm) { mut v, move _s => vein.text(mut v, e, "words", "Farm", .Title, .Primary) }
+                vein.liftable(mut v, e, "farm", farm) { mut v, move _s =>
+                    if s.tiled { v.col("tile", ui.Box { w: .Fixed(80.0), h: .Fixed(40.0), style: lay }) { mut v => let _ = v } }
+                    vein.text(mut v, e, "words", "Farm", .Title, .Primary)
+                }
             }
         }
     }
@@ -79,7 +86,7 @@ impl ui.App<Msg> for Town {
 priv const MAP_AT: f32 = 56.0
 priv const BIN_AT: f32 = 314.0
 
-priv fn at_start(system: vein.System, aside: bool = true) -> Town { Town { system, aside, open: true, loose: false, at_once: false, fussy: false, zooms: false, scale: 1.0, built: [], binned: [], spot: (0.0, 0.0) } }
+priv fn at_start(system: vein.System, aside: bool = true) -> Town { Town { system, aside, open: true, loose: false, at_once: false, fussy: false, zooms: false, tiled: false, scale: 1.0, built: [], binned: [], spot: (0.0, 0.0) } }
 
 priv fn town() -> (testing.Phone<Msg>, Town) {
     let p = testing.phone<Msg>()
@@ -447,4 +454,57 @@ test "the app draws on a move only over a target that asks what is over it" {
     p.lift(mut app)
     let _ = p.settle(mut app)
     assert app.built.len() == 1
+}
+
+/// The cards of a thing's size at a point that are painted over everything, each with a ground and a
+/// shadow. The sheet has both too, so the size is what tells them apart.
+priv fn cards(p: testing.Phone<Msg>, x: f32, y: f32) -> u64 {
+    let n = 0u64
+    for i in 0..p.w.slab.v.decl.len() {
+        let st = p.w.slab.v.decl.styles[p.w.slab.v.decl.style[i].to_u64()]
+        let r = p.w.slab.shown.presented[i]
+        if st.overlay && st.shadow_alpha > 0.1 && st.bg is .Some(_) && r.h < 120.0 && r.contains(x, y) { n += 1u64 }
+    }
+    n
+}
+
+test "the copy in the hand lies on a card, over the sheet and over the page" {
+    let (p, app) = town()
+    let at = p.rect("Farm")
+    let _ = p.touch(mut app, "Farm")
+    p.rest(mut app, 0.5)
+    // Still over the sheet, then over the map.
+    p.move_to(mut app, at.x + 30.0, at.y - 10.0, 0.2)
+    let _ = p.settle(mut app)
+    assert p.check(cards(p, at.x + 30.0, at.y - 10.0) == 1u64, "over the sheet: ${cards(p, at.x + 30.0, at.y - 10.0)}")
+    p.move_to(mut app, 300.0, MAP_AT, 0.3)
+    let _ = p.settle(mut app)
+    assert p.check(cards(p, 300.0, MAP_AT) == 1u64, "over the page: ${cards(p, 300.0, MAP_AT)}")
+    p.lift(mut app)
+}
+
+/// The tiles painted with the look the app gave them: the one where it stands, and the one in the hand, which is a
+/// little larger.
+priv fn tiles(p: testing.Phone<Msg>) -> u64 {
+    let n = 0u64
+    for i in 0..p.w.slab.v.decl.len() {
+        let st = p.w.slab.v.decl.styles[p.w.slab.v.decl.style[i].to_u64()]
+        let r = p.w.slab.shown.presented[i]
+        if st.corners == .Rounded && st.radius == 8.0 && st.bg is .Some(_) && r.w >= 80.0 && r.w < 86.0 && r.h >= 40.0 && r.h < 44.0 { n += 1u64 }
+    }
+    n
+}
+
+test "a look the app made outside the block is the copy's too" {
+    let (p, app) = town()
+    app.tiled = true
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(tiles(p) == 1u64, "where it stands: ${tiles(p)}")
+    let _ = p.touch(mut app, "Farm")
+    p.rest(mut app, 0.5)
+    p.move_to(mut app, 300.0, MAP_AT, 0.3)
+    let _ = p.settle(mut app)
+    assert p.check(tiles(p) == 2u64, "there and in the hand: ${tiles(p)}")
+    p.lift(mut app)
 }
