@@ -41,7 +41,7 @@ Not everything exists on a Mac or in a browser: [platforms.md](platforms.md#what
 | `barcodes` | [QR and bar codes in a picture](#reading-the-codes-in-a-picture), and in the live camera on [Android](#the-camera-and-other-pictures-that-move): add it beside `camera` |
 | `player` | Music and podcasts that play on when the app is left, with lock screen controls |
 | `dictation` | Turns what someone says into words while they say it, with how loud it is |
-| `motion` | Tilt, the accelerometer, gyroscope, compass field, barometer and light sensor, steps |
+| `sensors` | Tilt, the accelerometer, gyroscope, compass field, barometer and light sensor, steps |
 | `ble` | [Bluetooth devices](#bluetooth-devices): finding them, reading, writing and hearing what they send |
 | `nfc` | [NFC tags](#nfc-tags): reading what is on one, and writing to it |
 | `shortcuts` | Quick actions on the app's icon, and actions for Siri and the Shortcuts app |
@@ -86,7 +86,7 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
 
 `here` asks whether this device can do a thing at all, and is answered with `.Here(native.Here)`: `.Yes`, or why not
 (`.NoneHere`, `.TurnedOff`, `.NotSetUp`, `.NotYet`). Ask it before you offer what not every device has, such as a tap
-to feel (`haptics`), a lock to open (`biometrics`) or the words someone says (`dictation`). Where a plugin can do several things, as `screen`, `motion` and
+to feel (`haptics`), a lock to open (`biometrics`) or the words someone says (`dictation`). Where a plugin can do several things, as `screen`, `sensors` and
 `compose` can, `.Here` carries a struct with one `native.Here` for each. `access` asks whether the app may, without bothering the person,
 and `ask` asks them. Both are answered with `.Access(native.Access)`:
 
@@ -108,7 +108,7 @@ A person who said no is not asked again: `.SettingsOnly` says that all you can d
 `.Partly` is some of it, such as only a rough place, or a place only while the app is open. `.Forbidden` is out of their
 hands, as on a child's phone.
 
-`notify`, `location`, `geofence`, `trip`, `ble`, `motion`, `dictation` and `tracking` have both. A call that needs
+`notify`, `location`, `geofence`, `trip`, `ble`, `sensors`, `dictation` and `tracking` have both. A call that needs
 permission still asks by itself the first time: `ask` is for choosing the moment. Two asked at once are shown one after
 the other. `push` goes by `notify`'s answer. Health has neither: an iPhone never says what was allowed, so `health.ask`
 answers `.Asked`, and you read what you can.
@@ -381,29 +381,29 @@ it follows the app as it turns.
 
 ## Sensors
 
-`motion.here` answers which sensors there are. `motion.sense` reads one so many times a second until `motion.unwatch`:
+`sensors.here` answers which sensors there are. `sensors.sense` reads one so many times a second until `sensors.unwatch`:
 the number is how often, not the milliseconds in between. A push is in g, where 1.0 is as strong as gravity, not in
 meters a second each second. A simulator has none. An iPhone does not tell apps how bright it is, and Android keeps no
 history of steps.
 
-An app that counts steps with `motion.watch_steps` names the permission in app.json for Android, since Google Play asks
+An app that counts steps with `sensors.watch_steps` names the permission in app.json for Android, since Google Play asks
 why: `"android": { "permissions": ["ACTIVITY_RECOGNITION"] }`. Without it `here` answers `.NotSetUp` for steps and
 `watch_steps` fails with those words. Tilt and the other sensors need none, and `access` answers `.Allowed` for them.
 
-`motion.watch` sends where gravity pulls and how the phone is being pushed. `motion.watch_attitude` sends the same
+`sensors.watch` sends where gravity pulls and how the phone is being pushed. `sensors.watch_attitude` sends the same
 phone as three angles in radians, the same on iPhone, Android and the web: `pitch`, how far the top is tipped up,
 `roll`, how far the right side is tipped down, and `yaw`, how far it has turned since you began. Held near upright,
 `yaw` and `roll` turn about nearly the same line and can jump by half a turn; gravity says more there.
 
 ```blood
-pub enum Msg { Start, Level(bool), Motion(motion.Event) }
+pub enum Msg { Start, Level(bool), Sensors(sensors.Event) }
 pub struct App { has_level: bool = false, reading: u64 = 0, x: f64 = 0.0, y: f64 = 0.0 }
 
 pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
     match m {
-        .Start => { let _ = motion.here(mut cmds) }
-        .Level(on) => if on { s.reading = motion.sense(mut cmds, .Accelerometer, 30.0) } else { motion.unwatch(mut cmds, s.reading) }
-        .Motion(e) => match e {
+        .Start => { let _ = sensors.here(mut cmds) }
+        .Level(on) => if on { s.reading = sensors.sense(mut cmds, .Accelerometer, 30.0) } else { sensors.unwatch(mut cmds, s.reading) }
+        .Sensors(e) => match e {
             .Here(h) => s.has_level = h.accelerometer == .Yes
             .Reading { x, y, .. } => { s.x = x; s.y = y }
             _ => ()
@@ -412,9 +412,9 @@ pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 ```
 
-`Pressure` comes with the meters climbed since you began. `motion.steps_between` asks an iPhone for the steps of up to a
-week. In a test, `motion.fake.here()`, `motion.fake.reading(.Accelerometer, 0.0, 0.0, -1.0)` and
-`motion.fake.attitude(0.1, 0.0, 0.0)`.
+`Pressure` comes with the meters climbed since you began. `sensors.steps_between` asks an iPhone for the steps of up to a
+week. In a test, `sensors.fake.here()`, `sensors.fake.reading(.Accelerometer, 0.0, 0.0, -1.0)` and
+`sensors.fake.attitude(0.1, 0.0, 0.0)`.
 
 ## Bluetooth devices
 
@@ -2315,7 +2315,7 @@ zoom, opacity, anything on top. Frames go from the camera to the graphics card w
 ```blood
 let round = v.style(ui.Style { corners: .Circle, radius: 80.0, clip_children: true })
 v.stack("me", ui.Box { w: .Fixed(160.0), h: .Fixed(160.0), style: round }) { mut v =>
-    v.shift(v.spring("x", if s.right { 200.0 } else { 0.0 }, ui.motion.SETTLE), 0.0)
+    v.shift(v.spring("x", if s.right { 200.0 } else { 0.0 }, motion.SETTLE), 0.0)
     camera.live(mut v, "camera", ui.Size { w: 160.0, h: 160.0 }, camera.Live { front: true })
 }
 ```

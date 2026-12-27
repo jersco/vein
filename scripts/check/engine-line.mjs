@@ -17,6 +17,8 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '../..')
 const base = 'scripts/check/engine-base.txt', list = 'scripts/check/engine-lines.txt'
 const read = (path) => readFileSync(join(root, path), 'utf8')
 const EXT = 'pkg/ui/ext/'
+// The packages of Blood's with a line between theirs and ours. All but the first are theirs as they are.
+const THEIRS = ['pkg/ui', 'pkg/motion', 'pkg/color', 'pkg/gpu']
 // Not code whose lines could be merged.
 const binary = /\.(metallib|png|jpg|ttf)$/
 
@@ -67,9 +69,9 @@ const under = (folder) => readdirSync(join(root, folder), { withFileTypes: true 
 function record(clone, tag, to = base) {
     const git = (...args) => execFileSync('git', ['-C', clone, ...args], { encoding: 'utf8', maxBuffer: 1 << 28 })
     const at = git('rev-parse', '--short=8', `${tag}^{commit}`).trim()
-    const out = [`# What Blood's pkg/ui holds, a file a line with three bytes for each of its lines, for the files we have; "-" for the rest.`,
+    const out = [`# What Blood's ${THEIRS.join(', ')} hold, a file a line with three bytes for each of its lines, for the files we have; "-" for the rest.`,
         `# Made by scripts/check/engine-line.mjs --record.`, `${tag} ${at}`]
-    for (const path of git('ls-tree', '-r', '--name-only', tag, '--', 'pkg/ui').split('\n').filter(Boolean))
+    for (const path of git('ls-tree', '-r', '--name-only', tag, '--', ...THEIRS).split('\n').filter(Boolean))
         out.push(`${path} ${existsSync(join(root, path)) && !binary.test(path) ? packed(git('show', `${tag}:${path}`)) : '-'}`)
     writeFileSync(join(root, to), out.join('\n') + '\n')
     console.log(`${to}: ${out.length - 3} files of Blood ${tag}`)
@@ -89,7 +91,7 @@ function measured() {
     const { release, files } = recorded(), own = ours_now(), bad = [], counts = new Map()
     const named = lines(read('pkg/ui/BASE')).find((l) => /^v\d/.test(l))
     if (named !== release) bad.push(`${base} holds ${release}, pkg/ui/BASE names ${named}: run engine-line.mjs --record.`)
-    for (const path of under('pkg/ui')) {
+    for (const path of THEIRS.flatMap(under)) {
         if (path === 'pkg/ui/BASE') continue
         if (path.startsWith(EXT)) {
             const theirs = 'pkg/ui/' + path.slice(EXT.length)
@@ -97,7 +99,7 @@ function measured() {
             continue
         }
         if (own.has(path) || binary.test(path)) continue
-        if (!files.has(path)) bad.push(`${path} is not a file of Blood's ${release.split(' ')[0]}: ours stand in ${EXT}.`)
+        if (!files.has(path)) bad.push(`${path} is not a file of Blood's ${release.split(' ')[0]}: ours stand in ${EXT}, or in a package of our own.`)
         else if (files.get(path) === '-') bad.push(`${path} has no lines recorded: run engine-line.mjs --record.`)
         else {
             const at = added(unpacked(files.get(path)), lines(read(path)).map(hash))

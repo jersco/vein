@@ -76,7 +76,7 @@ fn begin_frame<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A,
 /// Puts the slides that draw the box where `e` has it: its size from the first corner, in the points of what is zoomed.
 fn Scene.size_frame<Msg>(mut w: ui.Scene<Msg>, now: ui.PanNow, f: ui.Framing, e: ui.PanEvent) {
     let (dx, dy) = if f.map is .Some(of) {
-        ui.turned_back(e.dx, e.dy, w.slide_at(of.turn) ?? 0.0, w.slide_at(of.scale) ?? 1.0)
+        of.point_way(e.dx, e.dy, w.slide_at(of.turn) ?? 0.0, w.slide_at(of.scale) ?? 1.0)
     } else { (e.dx, e.dy) }
     if now.moves_x is .Some(of) { w.hold_slide(of, dx, 0.0); w.repaint() }
     if now.moves_y is .Some(of) { w.hold_slide(of, dy, 0.0); w.repaint() }
@@ -100,7 +100,8 @@ priv fn Scene.edge_speed<Msg>(w: ui.Scene<Msg>, f: ui.Framing, e: ui.PanEvent) -
     let vy = push(e.y, f.down_y, r.y, r.h) * EDGE_SPEED
     let z = w.zooming(of)
     // A second's worth of it shows whether an edge of the zoomed thing holds it.
-    let (hx, hy) = held(of, z.scale, r, z.x + vx, z.y + vy)
+    let (gx, gy) = of.back(vx, vy, z.turn)
+    let (hx, hy) = held(of, z.scale, r, z.x + gx, z.y + gy)
     (vx, vy, std.f32.abs(hx - z.x) > 0.01 || std.f32.abs(hy - z.y) > 0.01)
 }
 
@@ -123,11 +124,13 @@ fn frame_tick<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, 
     let (vx, vy, moving) = w.edge_speed(f, now.last)
     let dt = std.num.min<f32>(secs_between(f.t_ns, t_ns), 0.05)
     let z = w.zooming(of)
-    let (hx, hy) = held(of, z.scale, now.last.rect, z.x + vx * dt, z.y + vy * dt)
+    let (gx, gy) = of.back(vx * dt, vy * dt, z.turn)
+    let (hx, hy) = held(of, z.scale, now.last.rect, z.x + gx, z.y + gy)
     w.put_slide(of.x, hx)
     w.put_slide(of.y, hy)
     // The first corner stays where it is on what moved.
-    let (bx, by) = now.turn.back_by(hx - z.x, hy - z.y)
+    let (sx, sy) = of.on(hx - z.x, hy - z.y, z.turn)
+    let (bx, by) = now.turn.back_by(sx, sy)
     let (from_x, from_y) = (now.from_x + bx, now.from_y + by)
     let e = ui.PanEvent { kind: .Move, dx: now.last.x - from_x, dy: now.last.y - from_y, mx: 0.0, my: 0.0, vx: 0.0, vy: 0.0, secs: secs_between(now.since_ns, t_ns), ..now.last }
     w.size_frame(now, f, e)
@@ -147,11 +150,22 @@ fn turned_back(dx: f32, dy: f32, turn: f32, scale: f32) -> (f32, f32) {
     ((dx * c + dy * s) * k, (dy * c - dx * s) * k)
 }
 
+/// The same of what `of` says is zoomed.
+fn Zoomed.point_way(of: ui.Zoomed, dx: f32, dy: f32, turn: f32, scale: f32) -> (f32, f32) {
+    // Over ground that turns the frame stays upright: it is as large as the screen has it (`View.pin`).
+    if of.lean > 0.0 { (dx, dy) } else { turned_back(dx, dy, turn, scale) }
+}
+
 /// Where a point of the screen is on what is zoomed, in its own points: `x`, `y` as a pan or a tap on the container
 /// has them, and `rect` as theirs. From the top left corner of `wide` × `high`, or of the container at scale 1.
 pub fn Zoom.point(z: ui.Zoom, rect: ui.Rect, x: f32, y: f32) -> (f32, f32) {
     let wide = if z.wide > 0.0 { z.wide } else { rect.w }
     let high = if z.high > 0.0 { z.high } else { rect.h }
+    if z.lean > 0.0 {
+        let k = 1.0 / std.num.max<f32>(z.scale.x, 0.01)
+        let (gx, gy) = ui.ground_back(x - rect.x - rect.w / 2.0, y - rect.y - rect.h / 2.0, z.turn.x, z.lean)
+        return (wide / 2.0 + (gx - z.x.x) * k, high / 2.0 + (gy - z.y.x) * k)
+    }
     let (dx, dy) = turned_back(x - rect.x - rect.w / 2.0 - z.x.x, y - rect.y - rect.h / 2.0 - z.y.x, z.turn.x, z.scale.x)
     (wide / 2.0 + dx, high / 2.0 + dy)
 }

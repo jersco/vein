@@ -74,9 +74,40 @@ const NEAR: f32 = 40.0
 
 fn taps_again(since_ns: u64, t_ns: u64, dx: f32, dy: f32) -> bool { t_ns < since_ns + TWICE && std.f32.abs(dx) < NEAR && std.f32.abs(dy) < NEAR }
 
-/// The last tap told, for counting those that follow at once.
+/// The last tap told, for counting those that follow at once, and the small control that takes the press at hand from
+/// beside.
 @derive(Copy)
-struct Clicked { of: ui.Id = ui.Id.none(), button: ui.Button = .Left, t_ns: u64 = 0, x: f32 = 0.0, y: f32 = 0.0, count: u32 = 0 }
+struct Clicked { of: ui.Id = ui.Id.none(), button: ui.Button = .Left, t_ns: u64 = 0, x: f32 = 0.0, y: f32 = 0.0, count: u32 = 0, beside: Option<ui.Id> = .None }
+
+/// A press came down: notes the small control that takes it from beside, with nothing under the point itself.
+pub fn press_began<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { w.eph.clicked.beside = w.beside(ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0) }
+
+priv fn Scene.beside<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> Option<ui.Id> {
+    // As the press picks it: a cover is nothing.
+    let p = w.pick_pressed(x, y).0?
+    let id = ui.Id { bits: p.target.owner.key }
+    for h in w.slab.out.hits {
+        if h.id == id && !(h.kind is .Scroll) && h.at.contains(x, y) && (!w.slab.shown.turned(h.node.to_u64()) || w.slab.shown.holds(h.node.to_u64(), x, y)) { return .None }
+    }
+    .Some(id)
+}
+
+/// Whether the press at hand is a control's from beside, so that what lies there hears nothing of it. A control in a box
+/// that hears over it (`View.tap_over`) is for the keys and a screen reader, and takes nothing. `zoomed` is what a
+/// double tap zooms, whose own controls it is pressed on by each of the two taps while it zooms: beside as on.
+fn Scene.taken_beside<Msg>(w: ui.Scene<Msg>, zoomed: Option<u64> = .None) -> bool {
+    let .Some(id) = w.eph.clicked.beside else { return false }
+    for h in w.slab.out.hits {
+        if h.id != id { continue }
+        let j = h.node.to_u64()
+        if zoomed is .Some(z) && j > z && j < w.slab.v.decl.end[z].to_u64() { return false }
+        for p in w.slab.v.pans {
+            let i = p.node.to_u64()
+            if p.hears is .Over && j > i && j < w.slab.v.decl.end[i].to_u64() { return false }
+        }
+    }
+    true
+}
 
 /// Whether a control inside node `i` has the point.
 fn Scene.control_in<Msg>(w: ui.Scene<Msg>, i: u64, x: f32, y: f32) -> bool {
@@ -123,12 +154,13 @@ priv fn tell_tap<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: 
 }
 
 /// A finger or the left button left, and had not dragged. `zoomed` when it was the second of a double tap that zoomed:
-/// that tap is the zoom's.
+/// that tap is the zoom's. A tap a small control takes from beside is told to nothing else.
 pub fn released<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.engine.HostEvent, zoomed: bool) {
-    if zoomed || w.eph.shut { w.eph.clicked = ui.Clicked {}; return }
+    if zoomed || w.eph.shut || w.taken_beside() { w.eph.clicked = ui.Clicked {}; return }
     let (x, y) = (ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
-    // A box that hears over its own control has the tap in place of it: the press is let go of unsent.
-    let instead = w.tap_target(x, y) is .Some(p) && p.hears is .Over
+    // A box that hears over its own control has the tap in place of it, also where that one was only near: the press is
+    // let go of unsent.
+    let instead = w.eph.clicked.beside is .Some(_) || (w.tap_target(x, y) is .Some(p) && p.hears is .Over)
     let _ = tell_tap(mut w, mut app, x, y, ev.t_ns)
     if instead && w.eph.press_to(ui.Id.none()) { w.repaint() }
 }

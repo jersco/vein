@@ -38,6 +38,26 @@ await context.addInitScript(() => {
     window.late = []
     document.fonts.addEventListener('loadingdone', (e) => { if (performance.getEntriesByName('blood:frame').length) window.late.push(...e.fontfaces.map((f) => f.family)) })
 })
+// Once, when a check asks for it: the app's code waits for `window.up()`, and what it is first told of its address
+// is kept in `window.told`.
+await context.addInitScript(() => {
+    if (!sessionStorage.getItem('held')) return
+    sessionStorage.removeItem('held')
+    const wait = new Promise((go) => { window.up = go })
+    for (const name of ['instantiate', 'instantiateStreaming']) {
+        const real = WebAssembly[name]
+        WebAssembly[name] = async (source, imports) => {
+            await wait
+            const made = await real.call(WebAssembly, source, imports), instance = made.instance ?? made
+            // `blood_ios_event`'s second argument is the kind of event, its fifth the `b` of EV_ADDRESS (267).
+            const exports = new Proxy({}, { get: (_, key) => key === 'blood_ios_event'
+                ? (...a) => { if (a[1] === 267) window.told ??= a[4]; return instance.exports[key](...a) }
+                : instance.exports[key] })
+            const heard = Object.create(instance, { exports: { value: exports } })
+            return made.instance ? { module: made.module, instance: heard } : heard
+        }
+    }
+})
 const page = await context.newPage()
 page.on('pageerror', (e) => broken.push(e.message))
 
@@ -79,11 +99,26 @@ await page.getByText('This is the Privacy screen.').waitFor({ state: 'attached',
 check('a reload shows the same page', await path() === '/lists/Privacy' && await sees('This is the Privacy screen.'), await path())
 if (kind === 'firefox') {
     console.log("skipped: Back after a reload, which Playwright's Firefox takes on no page")
-    await open('/lists')
 } else {
     await back()
+    // A browser without a graphics chip can take seconds to let go of the page from before the reload, and draws no
+    // frame meanwhile: what is checked is where Back goes, not how soon.
+    await row.waitFor({ state: 'attached', timeout: 60000 }).catch(() => {})
     check('Back still works after a reload', await path() === '/lists' && await sees('Privacy, 3'), await path())
+    // Back before the app is up again: its code is held until the person has pressed it.
+    await open('/')
+    await tap('Lists')
+    await page.evaluate(() => sessionStorage.setItem('held', '1'))
+    await page.reload()
+    await page.waitForFunction(() => window.up)
+    await page.evaluate(() => { history.back(); setTimeout(window.up, 100) })
+    await page.locator('[role=button]').first().waitFor({ state: 'attached', timeout: 60000 })
+    await rest()
+    const told = await page.evaluate(() => window.told)
+    check('Back while the app loads goes to the page before', await path() === '/', await path())
+    check('and the app is told that the person went there', (told & 16) === 16, `flags ${told}`)
 }
+await open('/lists')
 
 await open('/overlays')
 check('a pasted link opens its page', await sees('Show cover'), await path())

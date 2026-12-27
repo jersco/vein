@@ -124,13 +124,13 @@ internal class Reader(private val host: BloodView) : View(host.activity) {
             out.packageName = context.packageName
             if (n.within == 0L) out.setParent(this@Reader) else out.setParent(this@Reader, id(n.within))
             val adjusts = n.flags and 64 != 0
-            out.className = if (adjusts) "android.widget.SeekBar" else when (n.role) { 7 -> "android.widget.Button"; 8 -> "android.widget.EditText"; 9 -> "android.widget.Switch"; 12 -> "android.widget.RadioButton"; 13 -> "android.widget.CheckBox"; 3 -> "android.widget.ListView"; else -> "android.widget.TextView" }
+            out.className = if (adjusts) "android.widget.SeekBar" else when (n.role) { 7 -> "android.widget.Button"; 8 -> "android.widget.EditText"; 9 -> "android.widget.Switch"; 12 -> "android.widget.RadioButton"; 13 -> "android.widget.ImageView"; 14 -> "android.widget.CheckBox"; 3 -> "android.widget.ListView"; else -> "android.widget.TextView" }
             if (n.role == 8) { out.text = n.value.ifEmpty { n.label }; out.hintText = n.label; out.isEditable = true; out.isPassword = n.password } else {
                 out.contentDescription = if (n.value.isEmpty()) n.label else "${n.label}, ${n.value}"
                 out.text = n.label
             }
             out.isHeading = n.role == 5
-            if (n.role == 9 || n.role >= 12) { out.isCheckable = true; out.isChecked = n.flags and 1 != 0 }
+            if (n.role == 9 || n.role == 12 || n.role == 14) { out.isCheckable = true; out.isChecked = n.flags and 1 != 0 }
             out.isSelected = n.flags and 16 != 0 && n.flags and 4 != 0
             out.isEnabled = n.flags and 8 == 0
             val s = host.scale; val across = n.reach(n.w); val down = n.reach(n.h); val where = IntArray(2)
@@ -141,7 +141,7 @@ internal class Reader(private val host: BloodView) : View(host.activity) {
             out.setBoundsInScreen(r)
             out.isVisibleToUser = n.w > 0 && n.h > 0 && n.y < host.full && n.y + n.h > 0
             if (adjusts && out.isEnabled) { out.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD); out.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD) }
-            else if (n.role in 7..9 && out.isEnabled) { out.isClickable = true; out.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK) }
+            else if ((n.role in 7..9 || n.role == 12 || n.role == 14) && out.isEnabled) { out.isClickable = true; out.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK) }
             // TalkBack says "collapsed" or "expanded" from which of the two it is offered.
             if (n.opens != 0 && out.isEnabled) out.addAction(if (n.opens == 2) AccessibilityNodeInfo.AccessibilityAction.ACTION_COLLAPSE else AccessibilityNodeInfo.AccessibilityAction.ACTION_EXPAND)
             if (out.isEnabled) for ((i, a) in n.offers.take(offers.size).withIndex()) out.addAction(AccessibilityNodeInfo.AccessibilityAction(offers[i], a.label))

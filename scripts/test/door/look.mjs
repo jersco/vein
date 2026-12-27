@@ -6,7 +6,7 @@ import { inflateSync } from 'node:zlib'
 
 const names = ['records', 'the shader\'s numbers', 'one over another, and half clear', 'written by fn frame', 'a shape with indices', 'a picture under any alpha', 'a picture in layers', 'cut by round corners', 'faded', 'turned, with a box over it',
     'depth: two triangles that cross', 'depth: a later draw behind, and nothing before 0 or behind 1', 'depth: a hole by discard', 'the same shader without depth',
-    'depth: two doors, one over the other', 'depth: two doors side by side', 'triangles seen from behind left out', 'depth: turned, faded and in round corners', 'depth: a picture in layers', 'a shape from files of assets/', 'depth: a slanted edge is smooth where asked for, and only there']
+    'depth: two doors, one over the other', 'depth: two doors side by side', 'triangles seen from behind left out', 'depth: turned, faded and in round corners', 'depth: a picture in layers', 'a shape from files of assets/', 'depth: a sheer draw is hidden by what is nearer, and hides nothing', 'ground tilted and turned: tiles on it and above it', 'depth: a slanted edge is smooth where asked for, and only there', 'a slow door that may be coarser is, on a screen with pixels to spare, and the words over it are not']
 const near = 10 // How far apart two channels may be, of 255.
 
 function png(file) {
@@ -52,8 +52,8 @@ const top = inner(0, p.high - 1, (y) => p.at(mid, y)), bottom = inner(p.high - 1
 if (!(right - left > 100 && bottom - top > 100)) { console.log(`no proof in this picture (${left} to ${right}, ${top} to ${bottom} of ${p.wide} by ${p.high})`); process.exit(1) }
 const half = (right - left + 1) / 2, tall = (bottom - top + 1) / names.length
 let bad = 0
-// Nothing plain makes a slanted edge, so the last row is not compared: its lines with a pixel between the two colours
-// are counted, most of them on the left, which asks for smooth edges, and hardly one on the right, which does not.
+// Nothing plain makes a slanted edge, so that row is not compared: its lines with a pixel between the two colours are
+// counted, most of them on the left, which asks for smooth edges, and hardly one on the right.
 const smoothed = (row) => {
     const tall0 = top + row * tall, ink = p.at(left + half * 0.1, tall0 + tall * 0.2), ground = p.at(left + half * 0.9, tall0 + tall * 0.8)
     const apart = (a, b) => Math.max(...a.map((c, k) => Math.abs(c - b[k]))) > near
@@ -68,16 +68,29 @@ const smoothed = (row) => {
         return between / lines
     })
 }
+// The last row's gray is a quarter of the pixels in a point that its door was painted with. The right one is painted as
+// fine as the screen is: the left one is coarser, unless that is 1.5 pixels a point or less.
+const painted = (row) => [left, left + half].map((from) => p.at(from + half * 0.8, top + (row + 0.5) * tall)[0] / 255 * 4)
+const small = ['android', 'sim'].includes(process.argv[3])
+// The dark pixels of the words over each half's blue.
+const inked = (row) => [left, left + half].map((from) => {
+    let dark = 0
+    for (let y = 2; y < tall * 0.6; y++) for (let x = 2; x < half * 0.5; x++) if (p.at(from + x, top + row * tall + y)[2] < 130) dark++
+    return dark
+})
 for (const [row, name] of names.entries()) {
-    if (row === names.length - 1) {
-        if (['android', 'sim'].includes(process.argv[3])) { console.log(`– ${name}: not told in a picture made smaller than the screen`); continue }
+    if (row === names.length - 2) {
+        if (small) { console.log(`– ${name}: not told in a picture made smaller than the screen`); continue }
         const [with_depth, without] = smoothed(row), ok = with_depth > 0.8 && without < 0.1
         if (!ok) bad++
         console.log(`${ok ? '✓' : '✗'} ${name}${ok ? '' : `: ${(100 * with_depth).toFixed(0)} % of the lines on the left have a pixel between, and ${(100 * without).toFixed(0)} % on the right`}`)
         continue
     }
+    // Of the last row only the words over its blue are compared like the rest. A picture made smaller than the screen has
+    // the two halves' words on different parts of its pixels: there the blue under them is compared, and their ink counted.
+    const last = row === names.length - 1, wide_as = last ? half * 0.5 : half - 2
     let off = 0, all = 0, worst = 0, where = ''
-    for (let y = 2.5; y < tall - 2; y += tall / 24) for (let x = 2.5; x < half - 2; x += half / 96) {
+    for (let y = last && small ? tall * 0.6 : 2.5; y < tall - 2; y += tall / 24) for (let x = 2.5; x < wide_as; x += half / 96) {
         // Two colours meet at each quarter, inside a pixel, and a painter is free in how it mixes them there.
         if (Math.abs(x - Math.round(x / half * 4) * half / 4) < 1.6) continue
         const mine = p.at(left + x, top + row * tall + y)
@@ -90,9 +103,16 @@ for (const [row, name] of names.entries()) {
         all++
         if (least > near) { off++; if (least > worst) { worst = least; where = `at ${(x / half).toFixed(2)}, ${(y / tall).toFixed(2)}: ${mine} and not ${p.at(left + half + x, top + row * tall + y)}` } }
     }
-    const ok = off / all < 0.01
+    let ok = off / all < 0.01, said = off ? `: ${(100 * off / all).toFixed(1)} % of it is another colour, worst ${where}` : ''
+    if (last) {
+        const [on_coarse, on_fine] = inked(row)
+        ok &&= on_fine > 20 && Math.abs(on_coarse - on_fine) < on_fine / 4
+        const [coarse, fine] = painted(row), may = fine > 1.6
+        ok &&= may ? coarse < fine * 0.9 : Math.abs(coarse - fine) < 0.1
+        said += `: ${coarse.toFixed(2)} pixels a point on the left, ${fine.toFixed(2)} on the right`
+    }
     if (!ok) bad++
-    console.log(`${ok ? '✓' : '✗'} ${name}${off ? `: ${(100 * off / all).toFixed(1)} % of it is another colour, worst ${where}` : ''}`)
+    console.log(`${ok ? '✓' : '✗'} ${name}${said}`)
 }
 console.log(bad ? `${bad} of ${names.length} rows are not painted as they should be` : `${names.length} rows as they should be (${p.wide} by ${p.high} pixels)`)
 process.exit(bad ? 1 : 0)

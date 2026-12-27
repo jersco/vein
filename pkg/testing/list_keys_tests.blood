@@ -1,7 +1,7 @@
 /// The keys of `vein.list` and `vein.tree`, and the search field over them.
 namespace testing.list_keys_tests
 
-pub enum Msg { List(vein.ListEvent), Row(u64), Tree(vein.TreeTap), Find(str) }
+pub enum Msg { List(vein.ListEvent), Row(u64), Tree(vein.TreeTap), Find(str), Pick(vein.bare.ListTap) }
 
 priv struct App {
     system: vein.System = vein.System {}
@@ -10,9 +10,23 @@ priv struct App {
     tapped: u64 = 0
     tree: vein.Tree = vein.Tree {}
     find: str = ""
+    /// Where the keys are in a list that the app keeps the place of.
+    at: u64 = 0
+    /// Rows of `vein.list` put in over the first, and the one taken out.
+    put: u64 = 0
+    cut: Option<u64> = .None
 }
 
-priv fn lines() -> Vec<vein.TreeItem> { [vein.TreeItem { id: i + 1, words: "Line ${i + 1}" } for i in 0u64..200u64] }
+/// The key of row `i` of `vein.list`: its number as long as none was put in or taken out.
+priv fn key_at(put: u64, cut: Option<u64>, i: u64) -> u64 {
+    if i < put { return 10_000 + i }
+    let k = i - put
+    if cut is .Some(c) && k >= c { k + 1 } else { k }
+}
+
+priv fn lines(n: u64) -> Vec<vein.TreeItem> { [vein.TreeItem { id: i + 1, words: "Line ${i + 1}" } for i in 0u64..n] }
+
+priv fn many(case: u64) -> u64 { if case == 4 { 2_000 } else { 200 } }
 
 impl ui.App<Msg> for App {
     fn draw(s: Self, mut v: ui.View<Msg>) {
@@ -20,8 +34,9 @@ impl ui.App<Msg> for App {
         v.col("app", ui.Box { h: .Fill }) { mut v =>
             match s.case {
                 0u64 => v.scroll("page", ui.Box { h: .Fill }) { mut v =>
-                    vein.list(mut v, e, "rows", vein.ListSpec { count: 2_000, tap: true }, { i => i }, { x => .List(x) }) { mut v, r =>
-                        if r.part is .Row { vein.text(mut v, e, "name", "Row ${r.row}", .Body, .Primary) }
+                    let count = 2_000 + s.put - (if s.cut is .Some(_) { 1u64 } else { 0u64 })
+                    vein.list(mut v, e, "rows", vein.ListSpec { count, tap: true }, { i => key_at(s.put, s.cut, i) }, { x => .List(x) }) { mut v, r =>
+                        if r.part is .Row { vein.text(mut v, e, "name", "Row ${r.key}", .Body, .Primary) }
                     }
                 },
                 3u64 => v.scroll("page", ui.Box { h: .Fill }) { mut v =>
@@ -35,16 +50,28 @@ impl ui.App<Msg> for App {
                         }
                     }
                 },
-                1u64 => v.scroll("page", ui.Box { h: .Fill }) { mut v => vein.tree(mut v, e, "files", lines(), s.tree, { t => .Tree(t) }) },
+                1u64 | 4u64 => v.scroll("page", ui.Box { h: .Fill }) { mut v => vein.tree(mut v, e, "files", lines(many(s.case)), s.tree, { t => .Tree(t) }) },
+                5u64 => v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+                    vein.bare.list(mut v, e, "picks", ui.Box {}, 2_000, .Some(s.at), { t => .Pick(t) }) { mut v, move l =>
+                        l.lazy(mut v, "rows", 44.0f32) { mut v, i =>
+                            v.stack("row", ui.Box { h: .Fixed { pt: 44.0 } }) { mut v =>
+                                let _ = l.line(mut v, e, i, "Row ${i}", s.at == i, .Row(i))
+                                v.read_once()
+                                vein.text(mut v, e, "name", "Row ${i}", .Body, .Primary)
+                            }
+                        }
+                    }
+                },
                 _ => vein.find_field(mut v, e, "find", "Find", s.find, 0, { move x => .Find(move x) }, ""),
             }
         }
     }
     fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         match msg {
-            .List(x) => if x is .Tap { row, .. } { s.tapped = row }
+            .List(x) => if x is .Tap { key, .. } { s.tapped = key }
+            .Pick(t) => if t is .To(i) { s.at = i }
             .Row(i) => s.tapped = i
-            .Tree(t) => { let _ = s.tree.follow(t, lines()) }
+            .Tree(t) => { let _ = s.tree.follow(t, lines(many(s.case))) }
             .Find(w) => s.find = w.clone()
         }
     }
@@ -103,6 +130,105 @@ test "Tab goes on from the last row of a list of 2,000 to the first, and Shift+T
     assert p.check(first == 0, "Tab: row ${first}, not 0")
     let back = pressed(mut p, mut app, "shift+tab")
     assert p.check(back == 1_999, "Shift+Tab: row ${back}, not 1999")
+}
+
+/// Tabs into a list of 2,000, goes down to its row 4 and turns the wheel until that one is far out of sight.
+priv fn far_off(case: u64) -> (testing.Phone<Msg>, App) needs { std.test.Asserts } {
+    let (p, app) = start(case)
+    assert p.key(mut app, "tab")
+    for _ in 0..4 {
+        let _ = p.key(mut app, "down")
+        let _ = p.settle(mut app)
+    }
+    away(mut p, mut app)
+    (p, app)
+}
+
+priv fn away(mut p: testing.Phone<Msg>, mut app: App) needs { std.test.Asserts } {
+    p.scroll(mut app, 20_000.0)
+    let _ = p.settle(mut app)
+    assert out_of_sight(p, "Row 4")
+}
+
+/// Far off the screen, or not there at all: a list makes the row with the keyboard wherever it is.
+priv fn out_of_sight(p: testing.Phone<Msg>, words: str) -> bool { p.find(testing.Target.by(words)) is .None || !p.on_screen(p.rect(words)) }
+
+/// The wheel turned far from the row that has the keyboard: the arrows go on from that row.
+priv fn goes_on(case: u64) needs { std.test.Asserts } {
+    let (p, app) = far_off(case)
+    for (key, row) in [("down", 5u64), ("up", 4u64), ("home", 0u64), ("end", 1_999u64), ("down", 0u64)] {
+        let got = pressed(mut p, mut app, key)
+        assert p.check(got == row, "${key}: row ${got}, not ${row}")
+        assert p.sees("Row ${row}")
+        if key == "down" && row == 5 {
+            p.scroll(mut app, 20_000.0)
+            let _ = p.settle(mut app)
+        }
+    }
+}
+
+test "scrolled far from the row with the keyboard, the arrows of vein.list go on from it" { goes_on(0) }
+
+test "scrolled far from the line with the keyboard, the arrows of lazy bare lines go on from it" { goes_on(3) }
+
+test "scrolled far from the row with the keyboard, Down goes on also where rows were put in over it" {
+    let (p, app) = far_off(0)
+    app.put = 500
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    let got = pressed(mut p, mut app, "down")
+    assert p.check(got == 5, "row ${got}, not 5")
+    assert p.sees("Row 5")
+}
+
+test "when the row with the keyboard is gone from the list, the first one in sight is next" {
+    let (p, app) = far_off(0)
+    app.cut = .Some(4)
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    let got = pressed(mut p, mut app, "down")
+    assert p.check(got > 100, "row ${got}: the page was not to move")
+    let y = p.rect("Row ${got}").y
+    assert p.check(y >= 0.0 && y < 120.0, "row ${got} stands at ${y}")
+}
+
+/// Scrolled far from the chosen line of a tree of 2,000, with `how` the keyboard came to it.
+priv fn tree_goes_on(how: str) needs { std.test.Asserts } {
+    let (p, app) = start(4)
+    if how == "tap" { assert p.tap(mut app, "Line 3") } else {
+        assert p.key(mut app, "tab")
+        let _ = p.key(mut app, "home")
+        let _ = p.settle(mut app)
+        assert p.key(mut app, "down") && p.key(mut app, "down")
+    }
+    let _ = p.settle(mut app)
+    assert p.check(app.tree.chosen == .Some(3u64), "line 3 to begin with")
+    p.scroll(mut app, 20_000.0)
+    let _ = p.settle(mut app)
+    assert out_of_sight(p, "Line 3")
+    assert p.key(mut app, "down")
+    let _ = p.settle(mut app)
+    assert p.check(app.tree.chosen == .Some(4u64), "Down")
+    assert p.sees("Line 4")
+}
+
+test "scrolled far from the chosen line of a tree that was tapped, Down goes on from it" { tree_goes_on("tap") }
+
+test "scrolled far from the line of a tree that Tab came to, Down goes on from it" { tree_goes_on("tab") }
+
+test "scrolled far from the line a lazy list's keys are on, Down goes on from it" {
+    let (p, app) = start(5)
+    assert p.key(mut app, "tab")
+    for _ in 0..4 {
+        let _ = p.key(mut app, "down")
+        let _ = p.settle(mut app)
+    }
+    assert p.check(app.at == 4, "line ${app.at}")
+    away(mut p, mut app)
+    assert p.key(mut app, "down")
+    let _ = p.settle(mut app)
+    assert p.check(app.at == 5, "Down: line ${app.at}, not 5")
+    assert p.sees("Row 5")
 }
 
 test "Home and End go to a tree's first and last lines, and the arrows on from there" {

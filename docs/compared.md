@@ -1,6 +1,6 @@
 # Next to Flutter and Expo
 
-An honest list, written December 2026. Vein is a young framework on a pre-alpha language (Blood 0.0.23).
+An honest list, written December 2026. Vein is a young framework on a pre-alpha language (Blood 0.0.24).
 
 ## Ahead
 
@@ -112,7 +112,8 @@ SwiftUI was not measured: it needs a Mac and a test iPhone ([what it would take]
   for a closed page.
 - **Push** goes through Apple, Google and the browser. There is no service of our own like Expo's to send through.
 - **VoiceOver is partial.** It reads and taps everything drawn by Blood, but the rows of `reorder` cannot be moved
-  with it (those of [`list`](lists.md) can), and on iPhone the app is not told which thing VoiceOver is on.
+  with it (those of [`list`](lists.md) can), and on iPhone the app is not told which thing VoiceOver is on. A Mac app
+  tells its screen reader what an iPhone app does, but in a multi-line editor not where the caret is.
 - **Community.** Anyone can [publish a plugin](plugins.md), but there is no list of them and few exist. No updates over
   the air, no build service, and few people to ask.
 - **iPhone and Mac apps need a Mac** with an Apple chip, as with Flutter. Android and web apps can also be made on Linux, and
@@ -128,5 +129,6 @@ SwiftUI was not measured: it needs a Mac and a test iPhone ([what it would take]
   simulator, with iOS 26.5 and 27.2. Purchases, a push that wakes a closed app, passkeys, and controls on the lock screen
   still need a real phone or an account.
 - **Mac.** Tested on one Mac with macOS 27.2, without the parts that ask for permission: camera, location, contacts,
-  notifications, Touch ID. Signing with a Developer ID and notarizing need an account.
+  notifications, Touch ID. Signing with a Developer ID and notarizing need an account. What the app tells a screen
+  reader was read from outside; VoiceOver itself has not been used with it.
 - **Web.** Tested in Chromium, Firefox and WebKit on a Mac. Not on Windows or Linux, and not in Safari itself.

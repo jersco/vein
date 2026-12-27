@@ -9,7 +9,55 @@ struct ShiftAt { node: u32, dx: f32, dy: f32, placed: bool }
 /// How `View.zoom` scales a node and all in it: by `s`, about a point given as a share of the node's box, and then
 /// moved by `x`, `y`. `of` is the number `View.follow` sets these from while painting, or none.
 @derive(Copy)
-struct ZoomAt { node: u32, s: f32, ax: f32, ay: f32, x: f32 = 0.0, y: f32 = 0.0, of: ui.Id = ui.Id.none() }
+struct ZoomAt { node: u32, s: f32, ax: f32, ay: f32, x: f32 = 0.0, y: f32 = 0.0, of: ui.Id = ui.Id.none(), pin: Option<ui.engine.PinTo> = .None }
+
+/// What `View.pin` holds a node over: the container that is zoomed, its numbers, the place and how far up from it.
+@derive(Copy)
+struct PinTo {
+    of: ui.Id
+    scale: ui.Id
+    x: ui.Id
+    y: ui.Id
+    turn: ui.Id
+    lean: f32
+    wide: f32
+    high: f32
+    px: f32
+    py: f32
+    lift: f32
+    /// Its numbers as of the frame being painted.
+    s_now: f32 = 1.0
+    x_now: f32 = 0.0
+    y_now: f32 = 0.0
+    turn_now: f32 = 0.0
+}
+
+/// The container that the node `i` is pinned in.
+@budget(max_heap_allocs: 0)
+priv fn pinned_in(decl: ui.engine.Decl, i: u64, of: ui.Id) -> Option<u64> {
+    let j = i
+    while decl.parent[j] != ui.NO_NODE {
+        j = decl.parent[j].to_u64()
+        if decl.id[j] == of { return .Some(j) }
+    }
+    .None
+}
+
+/// Where the place is on screen when the container that is zoomed stands at `c`.
+@budget(max_heap_allocs: 0)
+priv fn PinTo.at(p: ui.engine.PinTo, c: ui.Rect) -> (f32, f32) {
+    let wide = if p.wide > 0.0 { p.wide } else { c.w }
+    let high = if p.high > 0.0 { p.high } else { c.h }
+    let (dx, dy) = ((p.px - wide / 2.0) * p.s_now, (p.py - high / 2.0) * p.s_now)
+    let (x, y) = if p.lean > 0.0 {
+        let (x, y) = ui.ground_on(p.x_now + dx, p.y_now + dy, p.turn_now, p.lean)
+        (x, y - p.lift * p.s_now * std.f32.sqrt(std.num.max<f32>(1.0 - p.lean * p.lean, 0.0)))
+    } else {
+        let (s, co) = (std.f32.sin(p.turn_now * 0.017453293), std.f32.cos(p.turn_now * 0.017453293))
+        (p.x_now + co * dx - s * dy, p.y_now + s * dx + co * dy)
+    }
+    (c.x + c.w / 2.0 + x, c.y + c.h / 2.0 + y)
+}
 
 /// How `View.turn` turns a node and all in it: `degrees` clockwise, about a point given as a share of the node's box.
 /// `of` is the number `View.follow` sets the angle from while painting, or none.
@@ -45,7 +93,12 @@ fn zoom_rows(decl: ui.engine.Decl, laid: ui.engine.Laid, mut shown: ui.engine.Sh
         let z = decl.zooms[decl.zooms.len() - 1 - k]
         let top = z.node.to_u64()
         if top >= n || z.rests() { continue }
-        let step = z.step(shown.presented[top])
+        let step = if z.pin is .Some(p) {
+            let .Some(c) = pinned_in(decl, top, p.of) else { continue }
+            let r = shown.presented[top]
+            let (x, y) = p.at(shown.presented[c])
+            ui.engine.Zoomed { rest: r, tx: x - (r.x + r.w * z.ax), ty: y - (r.y + r.h * z.ay) }
+        } else { z.step(shown.presented[top]) }
         let end = std.num.min<u64>(decl.end[top].to_u64(), n)
         for i in top..std.num.max<u64>(end, top + 1) {
             let old = shown.zoomed[i]
@@ -71,9 +124,17 @@ priv fn recut_zoomed(decl: ui.engine.Decl, laid: ui.engine.Laid, mut shown: ui.e
     // In tree order, so what one zoom cuts again takes the zooms inside it along.
     for z in decl.zooms {
         let top = z.node.to_u64()
-        if top >= n || top < done || z.rests() { continue }
-        done = std.num.min<u64>(decl.end[top].to_u64(), n)
-        for i in (top + 1)..std.num.max<u64>(done, top + 1) {
+        // What is pinned is cut again wherever it stands: it is cut where what it is pinned in ends, too.
+        if top >= n || (top < done && z.pin is .None) || z.rests() { continue }
+        let end = std.num.min<u64>(decl.end[top].to_u64(), n)
+        done = std.num.max<u64>(done, end)
+        // What is pinned is cut where what it is pinned in ends, as what a door paints there is.
+        if z.pin is .Some(p) && pinned_in(decl, top, p.of) is .Some(c) {
+            let (cut, radii) = clip_rounded_to(shown.clip[top], shown.clip_radii_at(top), shown.presented[c], [0.0, 0.0, 0.0, 0.0])
+            shown.clip[top] = cut
+            if top < shown.clip_radii.len() { shown.clip_radii[top] = radii }
+        }
+        for i in (top + 1)..std.num.max<u64>(end, top + 1) {
             let p = decl.parent[i].to_u64()
             let (c, cr) = if clips_kids(decl, p) || shown.style[p].clip_children || laid.sticks[p] {
                 let (inner, own_r) = inner_clip_box(shown.style[p], shown.presented[p])

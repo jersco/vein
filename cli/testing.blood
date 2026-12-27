@@ -43,13 +43,18 @@ pub fn part_from(words: str) -> (u64, u64) fails { Stop } {
 }
 
 /// A file of tests, the package it is in, and how many it has.
-/// `apps`: how many apps it declares.
-pub struct TestFile { folder: str, file: str, tests: u64, apps: u64 = 0 }
+/// `apps`: how many apps it declares. `phone`: its tests use the test phone, which takes far longer than sums do.
+pub struct TestFile { folder: str, file: str, tests: u64, apps: u64 = 0, phone: bool = false }
+
+/// About how long its tests take, in tenths of a second, as measured on GitHub's machines: 1.4 s for one that shows an app
+/// on the test phone, 0.1 s for another.
+fn TestFile.takes(f: TestFile) -> u64 { f.tests * (if f.phone { 14u64 } else { 1u64 }) }
 
 fn Project.test_file(p: Project, folder: str, file: str) -> TestFile needs { std.sys.Fs } fails { Stop } {
     let code = read_text(p.path(file))?
     let apps = code.split("\nimpl ui.App").len() + code.split("\npub impl ui.App").len() - 2u64
-    TestFile { folder: folder.clone(), file: file.clone(), tests: code.split("\ntest \"").len() - 1u64, apps }
+    let phone = code.contains("testing.phone") || code.contains("ui.View")
+    TestFile { folder: folder.clone(), file: file.clone(), tests: code.split("\ntest \"").len() - 1u64, apps, phone }
 }
 
 /// Puts things of these weights in `piles` piles of about the same weight. Says for each which pile it is in, from 0.
@@ -78,26 +83,33 @@ pub fn count_of(said: str, option: str, or: u64) -> u64 fails { Stop } {
     n
 }
 
+/// About how long the compiling of a package takes, in tenths of a second: 15 s with the test phone, 4 s without.
+fn compiles(own: Vec<TestFile>) -> u64 { if own.any({ f => f.phone }) { 150u64 } else { 40u64 } }
+
 /// One of `parts` parts of a run: every file in exactly one, and the same on every machine. Each machine that has a file
-/// of a package compiles that package, so a package stays whole unless it alone has more than a part should.
+/// of a package compiles that package, so a package stays whole unless it alone takes longer than a part should.
 pub fn part_of(files: Vec<TestFile>, part: u64, parts: u64) -> Vec<str> {
     let total = 0u64
     let folders: Vec<str> = []
-    for f in files { total += f.tests; if !has(folders, f.folder) { folders.push(f.folder.clone()) } }
+    for f in files { if !has(folders, f.folder) { folders.push(f.folder.clone()) } }
+    for folder in folders {
+        let own = files.filter { f => f.folder == folder }
+        total += compiles(own)
+        for f in own { total += f.takes() }
+    }
     let fair = std.num.max<u64>(total / parts, 1)
     let pieces: Vec<Vec<str>> = []
     let weights: Vec<u64> = []
     for folder in folders {
         let own = files.filter { f => f.folder == folder }
-        let tests = 0u64
-        for f in own { tests += f.tests }
-        let cuts = std.num.min<u64>(std.num.max<u64>((tests + fair - 1u64) / fair, 1), parts)
-        let cut = spread(own.map { f => f.tests }, cuts)
+        let takes = 0u64
+        for f in own { takes += f.takes() }
+        let cuts = std.num.min<u64>(std.num.max<u64>((takes + fair - 1u64) / fair, 1), parts)
+        let cut = spread(own.map { f => f.takes() }, cuts)
         for n in 0..cuts {
             let piece: Vec<str> = []
-            // To compile a small package takes as long as a few tests.
-            let weight = 8u64
-            for i in 0..own.len() { if cut[i] == n { piece.push(own[i].file.clone()); weight += own[i].tests } }
+            let weight = compiles(own)
+            for i in 0..own.len() { if cut[i] == n { piece.push(own[i].file.clone()); weight += own[i].takes() } }
             pieces.push(piece)
             weights.push(weight)
         }

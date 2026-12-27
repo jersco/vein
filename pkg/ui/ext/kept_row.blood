@@ -1,0 +1,113 @@
+/// The row of a long list that has the keyboard stays with it, however far the page is scrolled: a list makes only the
+/// rows near the screen, and a box that is not made loses the keyboard. So that one row is made too, and no other.
+namespace ui.engine
+
+/// Which row has the keyboard, as the last layout had it. With `gone` it is no longer in its list, and the next arrow
+/// goes to the first row in sight.
+@derive(Copy)
+struct KeptRow {
+    focus: ui.Id = ui.Id.none()
+    list: ui.Id = ui.Id.none()
+    at: u64 = 0
+    /// The row's box, so that it is found again where rows were put in or taken out over it.
+    row: ui.Id = ui.Id.none()
+    /// The box the arrows move in.
+    group: ui.Id = ui.Id.none()
+    gone: bool = false
+}
+
+/// Notes which row of a long list has the keyboard. It looks only when that has moved.
+fn note_row<Msg>(mut w: ui.Scene<Msg>) {
+    let focus = w.eph.focus
+    if focus.is_none() {
+        if !w.slab.v.lazies.row.gone { w.slab.v.lazies.row = ui.engine.KeptRow {} }
+        return
+    }
+    if focus == w.slab.v.lazies.row.focus { return }
+    let .Some(node) = w.slab.v.decl.find(focus) else { return }
+    let found = ui.engine.KeptRow { focus, group: ui.arrow_group(w, focus) }
+    let i = node.to_u64()
+    while w.slab.v.decl.parent[i] != ui.NO_NODE && found.list.is_none() {
+        let p = w.slab.v.decl.parent[i].to_u64()
+        let (row, holder) = (w.slab.v.decl.id[i], w.slab.v.decl.id[p])
+        for l in w.slab.v.lazies.lists {
+            if l.rows_id != holder || !w.slab.v.lazies.keeping.contains(l.id) { continue }
+            for s in l.live { if holder.index(s.key) == row { found = ui.engine.KeptRow { list: l.id, at: s.at, row, ..found } } }
+        }
+        for l in w.slab.v.lazies.items {
+            if !l.keeps || l.id != holder { continue }
+            // Its boxes: the spacer above, then with `lead` the kept row and the gap, then the rows in their order.
+            let child = w.slab.v.decl.end[p + 1].to_u64()
+            if l.lead { child = w.slab.v.decl.end[w.slab.v.decl.end[child].to_u64()].to_u64() }
+            let at = l.first
+            while at < l.end && child < i { child = w.slab.v.decl.end[child].to_u64(); at += 1 }
+            let old = w.slab.v.lazies.row
+            if at < l.end && child == i { found = ui.engine.KeptRow { list: l.id, at, row, ..found } }
+            else if old.list == l.id && old.row == row { found = ui.engine.KeptRow { list: l.id, at: old.at, row, ..found } }
+        }
+        i = p
+    }
+    w.slab.v.lazies.row = found
+}
+
+namespace ui
+
+/// The row of the list `list` to make though it is far from the screen, if the keyboard is in one. The list holds `count`
+/// rows now, each a box in `holder` keyed by `key`: a row that has moved is looked for, and one that is not there is
+/// given up.
+fn View.kept_row<Msg>(mut v: ui.View<Msg>, list: ui.Id, holder: ui.Id, count: u64, key: |u64| -> u64) -> Option<u64> {
+    let r = v.lazies.row
+    if r.list != list || r.gone { return .None }
+    if r.at < count && holder.index(key(r.at)) == r.row { return .Some(r.at) }
+    // Outward from where it was.
+    for way in 0..2 * std.num.max<u64>(count, r.at + 1) {
+        let at = if way % 2 == 0 { r.at + way / 2 } else if r.at >= way / 2 + 1 { r.at - way / 2 - 1 } else { continue }
+        if at >= count || holder.index(key(at)) != r.row { continue }
+        v.lazies.row = ui.engine.KeptRow { at, ..r }
+        return .Some(at)
+    }
+    v.lazies.row = ui.engine.KeptRow { gone: true, ..r }
+    .None
+}
+
+/// `want`, the items a list is about to make, with that row among them in its place.
+fn View.with_kept_row<Msg>(mut v: ui.View<Msg>, list: ui.Id, holder: ui.Id, move want: Vec<u64>, count: u64, key: |u64| -> u64) -> Vec<u64> {
+    if !v.lazies.keeping.contains(list) { v.lazies.keeping.push(list) }
+    let .Some(at) = v.kept_row(list, holder, count, { i => key(i) }) else { return want }
+    if want.contains(at) { return want }
+    if want.len() > 0 && at > want[0] { want.push(at); return want }
+    let all: Vec<u64> = [at]
+    for i in want { all.push(i) }
+    all
+}
+
+/// The items the list `list` made for the screen in its last draw: the first, and the one past the last.
+fn View.list_made<Msg>(v: ui.View<Msg>, list: ui.Id) -> (u64, u64) {
+    for l in v.lazies.lists { if l.id == list { return (l.first, l.end) } }
+    (0, 0)
+}
+
+/// Whether the keyboard is in a row that is kept far from those the list made for the screen, so that the rows around it
+/// are missing.
+fn Scene.row_is_far<Msg>(w: ui.Scene<Msg>) -> bool {
+    let r = w.slab.v.lazies.row
+    if r.gone || r.focus != w.eph.focus || r.list.is_none() { return false }
+    for l in w.slab.v.lazies.items { if l.id == r.list { return r.at < l.first || r.at >= l.end } }
+    for l in w.slab.v.lazies.lists { if l.id == r.list { return r.at < l.first || r.at >= l.end } }
+    false
+}
+
+/// Before a step of Tab or an arrow from such a row: the page goes back to it, and the step is taken when the rows
+/// around it are there. True when it has to wait for that.
+fn tab_back<Msg>(mut w: ui.Scene<Msg>, again: ui.TabAgain) -> bool {
+    if !w.row_is_far() { return false }
+    let .Some(node) = w.slab.v.decl.find(w.eph.focus) else { return false }
+    if !tab_show(mut w, node.to_u64()) { return false }
+    w.tab_again = .Some(again)
+    true
+}
+
+/// The box of a list whose row with the keyboard is gone from it, while nothing else has the keyboard. Else none.
+fn Scene.left_by_row<Msg>(w: ui.Scene<Msg>) -> ui.Id {
+    if w.eph.focus.is_none() && w.slab.v.lazies.row.gone { w.slab.v.lazies.row.group } else { ui.Id.none() }
+}

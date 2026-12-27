@@ -1,0 +1,108 @@
+/// The part of the finger rules that takes two: two fingers, or a wheel with Ctrl or Command held, and the finger that
+/// stays when one of two lifts. See `touch.blood`.
+namespace ui.touch
+
+/// A second finger. It counts only while the first can still become something else: not once it scrolls a list or
+/// drags a control, and not for a mouse.
+fn Touch.second(mut t: ui.touch.Touch, now: u64, id: u32, x: f32, y: f32, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+    if !(t.two.finger is .Up) || t.one.mouse || !(t.one.finger is .Pressed | .Panning | .Stayed) { return }
+    t.two.id = id
+    t.two.finger = .Pressed
+    t.two.x = x
+    t.two.y = y
+    t.two.trail.clear()
+    t.two.trail.add(now, x, y)
+    t.two.moved = false
+    let (dx, dy) = (x - t.one.x, y - t.one.y)
+    t.apart = std.num.max<f32>(std.f32.sqrt(dx * dx + dy * dy), 1.0)
+    t.angle = std.f32.atan2(dy, dx) * 57.29578
+    t.turned = 0.0
+    if t.pinch(ui.PAN_BEGIN, t.one.x, t.one.y, x, y, say) {
+        t.one.finger = .Pinching
+        t.one.far = true
+        t.one.rested = true
+        t.one.dark = false
+        t.one.held = false
+        t.one.moved = false
+        t.one.ahead = false
+    }
+}
+
+/// Takes up where both are for a frame shown at `shown_ns`.
+fn Touch.pinched(mut t: ui.touch.Touch, shown_ns: u64, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+    t.one.moved = false
+    t.two.moved = false
+    let (ax, ay) = t.one.trail.shown(shown_ns)
+    let (bx, by) = t.two.trail.shown(shown_ns)
+    t.one.ahead = ax != t.one.x || ay != t.one.y || bx != t.two.x || by != t.two.y
+    let _ = t.pinch(ui.PAN_MOVE, ax, ay, bx, by, say)
+}
+
+/// The pinch is over, with both where they last were. The finger that stays does nothing more, unless `stays` takes it.
+fn Touch.unpinch(mut t: ui.touch.Touch, phase: u32, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+    let _ = t.pinch(phase, t.one.x, t.one.y, t.two.x, t.two.y, say)
+    t.one.finger = .Spent
+    t.one.moved = false
+    t.one.ahead = false
+}
+
+/// Tells the engine where two fingers are: their middle, how many times as far apart as at first, and how far the line
+/// between them has turned. True while something takes it.
+fn Touch.pinch(mut t: ui.touch.Touch, phase: u32, ax: f32, ay: f32, bx: f32, by: f32, say: |u32, u32, i32, i32| -> ui.touch.Seen) -> bool {
+    let (dx, dy) = (bx - ax, by - ay)
+    let angle = std.f32.atan2(dy, dx) * 57.29578
+    let step = angle - t.angle
+    if step > 180.0 { step -= 360.0 } else if step < -180.0 { step += 360.0 }
+    t.angle = angle
+    t.turned += step
+    let scale = std.num.min<f32>(std.f32.sqrt(dx * dx + dy * dy) / t.apart, 60000.0)
+    t.tell_pinch(phase, scale, t.turned, (ax + bx) / 2.0, (ay + by) / 2.0, say)
+}
+
+/// The finger left of two that pinched: it drags what they zoomed from where it is, not from where it came down.
+fn Touch.stays(mut t: ui.touch.Touch, now: u64) {
+    t.one.finger = .Stayed
+    // It has been part of a pinch: it is no tap and no long press any more.
+    t.one.far = true
+    t.one.rested = true
+    t.one.moved = false
+    t.one.since_ns = now
+    t.one.x0 = t.one.x
+    t.one.y0 = t.one.y
+}
+
+/// The wheel with Ctrl or Command held is a pinch about the pointer, as it is in a browser: each turn takes it farther,
+/// and it is over when two fingers lift, the wheel rests or a finger comes down. False where nothing is pinched, and it is a wheel.
+fn Touch.roll_pinch(mut t: ui.touch.Touch, ev: ui.engine.HostEvent, say: |u32, u32, i32, i32| -> ui.touch.Seen) -> bool {
+    if (ev.mods & HELD) == 0u32 { t.roll_pinch_over(say); return false }
+    let (x, y) = (((ev.mods >> 14) & 0x1FFF).to_f32(), (ev.mods & 0x3FFF).to_f32())
+    if t.pinched_to == 0.0 {
+        if !t.tell_pinch(ui.PAN_BEGIN, 1.0, 0.0, x, y, say) { return false }
+        t.pinched_to = 1.0
+        t.coast = 0.0
+    }
+    // As much of a turn as the browser makes of one (`web/host.js`).
+    let by = std.num.max<f32>(-50.0, std.num.min<f32>(ev.b.to_f32() / 16.0, 50.0))
+    t.pinched_to = std.num.max<f32>(0.01, std.num.min<f32>(t.pinched_to * std.f32.exp(by / 100.0), 100.0))
+    t.pinched_x = x
+    t.pinched_y = y
+    t.wheeled_ns = ev.t_ns
+    let _ = t.tell_pinch(ui.PAN_MOVE, t.pinched_to, 0.0, x, y, say)
+    if ((ev.mods >> 28) & ENDS) != 0 { t.roll_pinch_over(say) }
+    true
+}
+
+/// The pinch a wheel made is over.
+fn Touch.roll_pinch_over(mut t: ui.touch.Touch, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+    if t.pinched_to == 0.0 { return }
+    let _ = t.tell_pinch(ui.PAN_END, t.pinched_to, 0.0, t.pinched_x, t.pinched_y, say)
+    t.pinched_to = 0.0
+}
+
+/// Tells the engine of a pinch: how many times as large as at its start, how far turned, and about where. True while
+/// something takes it.
+fn Touch.tell_pinch(mut t: ui.touch.Touch, phase: u32, scale: f32, turned: f32, x: f32, y: f32, say: |u32, u32, i32, i32| -> ui.touch.Seen) -> bool {
+    let middle = (whole(x * 16.0, 32767.0) << 16) | whole(y * 16.0, 32767.0)
+    t.seen = say(ui.EV_PINCH, (phase << 28) | (scale * 4096.0).to_u32(), (turned * 4096.0).to_i32(), middle.to_i32())
+    t.seen.pinching
+}

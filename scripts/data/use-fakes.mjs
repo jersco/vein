@@ -14,7 +14,7 @@ const FAKES = {
     apple_person: 'appleid.signed_in', passkey_made: 'passkeys.made', passkey_used: 'passkeys.signed_in', loud: 'dictation.level',
     spoken: 'dictation.words', silent: 'dictation.ended', picked: 'photos.picked', screen_can: 'screen.here',
     screenshot: 'screen.screenshot', recording: 'screen.recording', brightness: 'screen.brightness', saved: 'library.saved',
-    motion_here: 'motion.here', reading: 'motion.reading', attitude: 'motion.attitude', voices: 'sound.voices',
+    motion_here: 'sensors.here', reading: 'sensors.reading', attitude: 'sensors.attitude', voices: 'sound.voices',
     locale: 'application.locale', device: 'device.about', cellular: 'cellular.about', address: 'device.network_address', track_at: 'player.at',
     track_finished: 'player.ended', next_track: 'player.next', previous_track: 'player.previous',
     scanner_here: 'scanner.here', scanned: 'scanner.pages', livephoto_here: 'livephoto.here', live_picked: 'livephoto.picked',

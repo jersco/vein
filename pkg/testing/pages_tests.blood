@@ -6,13 +6,15 @@ pub enum Msg { Page(u64), Day(vein.DateTap) }
 
 pub struct App {
     system: vein.System = vein.System {}
-    /// 0: an app's own pages over a list. 1: a carousel. 2: a month. 3: a strip of chips.
+    /// 0: an app's own pages over a list. 1: a carousel. 2: a month. 3: a strip of chips. 4: cards that peek in.
     what: u64 = 0
     at: u64 = 0
     turns: u64 = 0
     wheel: bool = false
     width: f32 = 0.0
     said: bool = false
+    /// The page reads right to left.
+    mirrored: bool = false
     month: vein.Month = vein.Month { year: 2026, month: 3 }
 }
 
@@ -29,7 +31,8 @@ impl ui.App<Msg> for App {
 
 pub fn App.screen(s: App, mut v: ui.View<Msg>) {
     let e = s.system.env(vein.Theme {})
-    v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+    let way = if s.mirrored { v.style(ui.Style { direction: .RightToLeft, pad: ui.Insets.zero() }) } else { ui.StyleId.none() }
+    v.scroll("page", ui.Box { h: .Fill, style: way }) { mut v =>
         if s.what == 0 {
             let said = if s.said { "Photo ${s.at + 1} of 4" } else { "" }
             let spec = vein.bare.PagesSpec { width: s.width, wheel_turns: s.wheel, said }
@@ -49,6 +52,10 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
             vein.carousel(mut v, e, "cards", 8, vein.Pages { width: s.width, height: 100.0 }) { mut v, i => vein.text(mut v, e, "name", "Card $i", .Body, .Primary) }
         } else if s.what == 2 {
             vein.date_picker(mut v, e, "due", std.time.Date { year: 2026, month: 3, day: 9 }, s.month, { d => .Day(d) })
+        } else if s.what == 4 {
+            vein.carousel(mut v, e, "peeking", 4, vein.Pages { height: 100.0, peek: 32.0 }) { mut v, i =>
+                v.col("card", ui.Box { w: .Fill, h: .Fill }) { mut v => vein.text(mut v, e, "name", "Front $i", .Body, .Primary) }
+            }
         } else {
             vein.scroll_row(mut v, e, "chips", 44.0, 8.0) { mut v =>
                 for i in 0..12u64 { v.col_ix(i, ui.Box.fixed(100.0, 44.0)) { mut v => vein.text(mut v, e, "name", "Chip $i", .Body, .Primary) } }
@@ -60,6 +67,14 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
 
 priv fn shown(mut p: testing.Phone<Msg>, what: u64, width: f32 = 0.0, wheel: bool = false, said: bool = false) -> App {
     let app = App { system: p.system, what, width, wheel, said }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    app
+}
+
+/// `shown`, reading right to left.
+priv fn from_the_right(mut p: testing.Phone<Msg>, what: u64, width: f32 = 0.0, wheel: bool = false) -> App {
+    let app = App { system: p.system, what, width, wheel, mirrored: true }
     p.show(mut app)
     let _ = p.settle(mut app)
     app
@@ -255,4 +270,137 @@ test "a mouse moving over pages draws nothing" {
     let before = p.work()
     for k in 1u64..20u64 { p.hover(mut app, x + k.to_f32() * 5.0, y + k.to_f32()) }
     assert p.equals(p.work().since(before).draws(), 0u64, "drawn for a mouse on its way")
+}
+
+/// The page an app is on after a finger goes `by` points across its pages and lifts, reading either way.
+priv fn pushed(mirrored: bool, width: f32, by: f32) -> u64 {
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = App { system: p.system, at: 1u64, width, mirrored }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    let y = p.rect("Photo 1").y + 60.0
+    let side: f32 = if mirrored { -1.0 } else { 1.0 }
+    let from = 200.0 - side * by * 0.5
+    p.finger_down(mut app, from, y)
+    p.move_to(mut app, from + side * by, y)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    app.at
+}
+
+test "right to left a finger going the other way does the same to the pages" {
+    // Pages that fill their place go under the finger, and ones of a width of their own are drawn on the way.
+    for width in [0.0f32, 300.0f32] {
+        for by in [-250.0f32, 250.0f32] {
+            let (left, right) = (pushed(false, width, by), pushed(true, width, by))
+            assert left != 1u64
+            assert right == left
+        }
+    }
+    // Finger to the right, on; and the next page is to the left of the one shown.
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = from_the_right(mut p, 0)
+    let (x, y) = middle(p, app)
+    p.finger_down(mut app, x - 150.0, y)
+    p.move_to(mut app, x + 100.0, y)
+    let (was, next) = (p.rect("Photo 0"), p.rect("Photo 1"))
+    assert p.check(next.x < was.x, "the next page is not to the left")
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.equals(app.at, 1u64, "one page on")
+}
+
+test "right to left a sideways wheel turns a page the other way" {
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = from_the_right(mut p, 0)
+    let (x, y) = middle(p, app)
+    p.wheel(mut app, x, y, 0.0, 1u64, true, 0.0 - 100.0)
+    let _ = p.settle(mut app)
+    assert p.equals(app.at, 1u64, "a notch to the left, on")
+    p.wait(mut app, 0.5)
+    p.wheel(mut app, x, y, 0.0, 1u64, true, 100.0)
+    let _ = p.settle(mut app)
+    assert p.equals(app.at, 0u64, "to the right, back")
+    p.wait(mut app, 0.5)
+    // There is nothing to the right of the first page.
+    p.wheel(mut app, x, y, 0.0, 1u64, true, 100.0)
+    let _ = p.settle(mut app)
+    assert app.at == 0u64
+}
+
+test "right to left the left arrow key goes on" {
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = from_the_right(mut p, 0)
+    assert p.key(mut app, "tab")
+    assert p.key(mut app, "left")
+    let _ = p.settle(mut app)
+    assert p.equals(app.at, 1u64, "the left key, on")
+    assert p.key(mut app, "right")
+    let _ = p.settle(mut app)
+    assert app.at == 0u64
+}
+
+test "right to left a screen reader comes to each page after the other, the pages following" {
+    for width in [0.0f32, 300.0f32] {
+        let p = testing.phone_of<Msg>(402, 874)
+        p.screen_reader()
+        let app = from_the_right(mut p, 0, width)
+        for i in 1u64..4u64 {
+            assert p.check(p.reader_on(mut app, "Photo $i"), "page $i is not there for a screen reader")
+            let _ = p.settle(mut app)
+            assert p.equals(app.at, i, "the pages follow")
+            let r = p.rect("Photo $i")
+            assert p.check(r.x >= 0.0 && r.x < 402.0, "page $i is not in sight: ${r.x.to_i32()}")
+        }
+        assert p.reader_on(mut app, "Photo 2")
+        let _ = p.settle(mut app)
+        assert app.at == 2u64
+    }
+}
+
+test "right to left pages an ordinary wheel turns stay left to right, and down goes on" {
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = from_the_right(mut p, 0, 0.0, true)
+    let (x, y) = middle(p, app)
+    p.wheel(mut app, x, y, 100.0, 1u64, true)
+    let _ = p.settle(mut app)
+    assert p.equals(app.at, 1u64, "down, on")
+    p.wait(mut app, 0.5)
+    p.wheel(mut app, x, y, 0.0 - 100.0, 1u64, true)
+    let _ = p.settle(mut app)
+    assert app.at == 0u64
+}
+
+test "right to left a month turns to the next as a finger goes right" {
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = from_the_right(mut p, 2)
+    let at = p.rect("March 2026")
+    p.finger_down(mut app, 100.0, at.y + 150.0)
+    p.move_to(mut app, 320.0, at.y + 150.0)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.equals(app.month.month, 4u8, "on")
+    p.wait(mut app, 0.5)
+    p.wheel(mut app, 200.0, at.y + 150.0, 0.0, 1u64, true, 100.0)
+    let _ = p.settle(mut app)
+    assert p.equals(app.month.month, 3u8, "a notch to the right, back")
+}
+
+/// Whether the first card of a carousel with a `peek` starts at the edge reading starts from, the next one showing.
+priv fn peeks(mirrored: bool) {
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = App { system: p.system, what: 4, mirrored }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    let (first, next) = (p.rect("Front 0"), p.rect("Front 1"))
+    if mirrored {
+        assert p.check(next.x < first.x && next.right() > 0.0 && first.right() <= 402.0, "cards at ${first.x.to_i32()} and ${next.x.to_i32()}")
+    } else {
+        assert p.check(next.x > first.x && next.x < 402.0 && first.x >= 0.0, "cards at ${first.x.to_i32()} and ${next.x.to_i32()}")
+    }
+}
+
+test "the neighbour of a card peeks in at the side the next one is on" {
+    peeks(false)
+    peeks(true)
 }

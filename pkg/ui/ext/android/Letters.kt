@@ -223,7 +223,10 @@ internal class Letters(context: Context, config: JSONObject) {
     /** A symbol for a box of `w` by `h` pixels, drawn as large as SF Symbols draws one at `size` points. */
     fun symbol(name: String, weight: Int, size: Float, w: Int, h: Int, scale: Float): Bitmap? {
         if (w < 1 || h < 1 || w > 4096 || h > 2048) return null
-        val made = room(w, h, false); val found = symbols.find(name, weight); val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = -1 }
+        val made = room(w, h, false); val found = symbols.find(name, weight and 7); val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = -1 }
+        // With 8 in `weight` it is drawn mirrored.
+        val kept = pen.save()
+        if (weight and 8 != 0) pen.scale(-1f, 1f, w / 2f, 0f)
         // A symbol is a little wider than its font is high.
         val side = if (size > 0) min(min(w * 0.96f, h * 0.96f), size * scale * 1.2f) else min(w, h) * 0.86f
         if (found != null) {
@@ -245,6 +248,7 @@ internal class Letters(context: Context, config: JSONObject) {
             p.pathEffect = DashPathEffect(floatArrayOf(line * 2, line * 2), 0f)
             pen.drawRoundRect(RectF((w - s) / 2, (h - s) / 2, (w + s) / 2, (h + s) / 2), side * 0.2f, side * 0.2f, p)
         }
+        pen.restoreToCount(kept)
         tell(w, h, 0, 0, false)
         return made
     }

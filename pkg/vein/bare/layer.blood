@@ -30,7 +30,7 @@ pub struct LayerSpec {
     /// lets go. Escape, Back and the reader's scrub still reach a `View.on_back` said in the block.
     pub kept: bool = false
     /// How `at` moves.
-    pub motion: ui.motion.Token = ui.motion.SETTLE
+    pub motion: motion.Token = motion.SETTLE
     /// `at` still moves for someone who asked for less motion: for what only fades with it then.
     pub fades: bool = false
     /// A box the app declares after it with `ui.Style { overlay: true }` lies over it, such as a notice over a sheet.
@@ -67,7 +67,8 @@ pub struct Layer {
     spec: vein.bare.LayerSpec
     /// Where the view holds the message that closes it.
     closed: Option<u32> = .None
-    /// It was opened from a right-to-left place, and its panel is laid that way too.
+    /// It was opened from a right-to-left place. Its tree reads that way too, so a box placed by the window's
+    /// coordinates says `.LeftToRight` for itself, and what is in it says this again.
     rtl: bool = false
     window: ui.Size
     /// For a panel at the foot: its points in sight at 1, and the part of them where it rests first.
@@ -93,6 +94,9 @@ pub struct Layer {
 /// `beside` is the key of a box declared just before, in the same box, that it opens from. It then stands by that box,
 /// whatever `spec.stands` says, and `o.from` is where the box was last seen, scrolled, zoomed or turned.
 ///
+/// It all reads the way the place that asked for it does. A box you place by the window's coordinates, such as by
+/// `o.from`, gives itself `direction: .LeftToRight`, and what is in it `.RightToLeft`.
+///
 /// ```blood
 /// vein.bare.layer(mut v, e, "filters", s.open, .Some(.Closed), vein.bare.LayerSpec { stands: .Foot }) { mut v, move o =>
 ///     let ground = v.style(ui.Style { bg: .Some(white), radius: 4.0, corners: .Rounded })
@@ -105,13 +109,10 @@ pub struct Layer {
 @inline
 pub fn layer<Msg: std.Clone>(mut v: ui.View<Msg>, e: vein.Env, key: str, open: bool, move closed: Option<Msg>, spec: vein.bare.LayerSpec = vein.bare.LayerSpec {}, beside: str = "", body: |mut ui.View<Msg>, move vein.bare.Layer| -> ()) {
     let how = layer_how(open, spec, beside)
-    // A layer is a tree of its own: the direction of where it was asked for does not reach it by itself.
-    let rtl = v.rtl()
     vein.cover_foot(mut v, key, open && spec.holds is .All && spec.stands is .Foot | .Window)
     let .Some(over) = v.open_layer(key, how) else { let _ = move closed; return }
     let o = closes(mut v, e, opening(mut v, over.stands, over.left is .Some(_), how_stands(spec, beside)), move closed)
     o.by_box = beside != ""
-    o.rtl = rtl
     body(mut v, o)
     if v.close_layer(move over) is .Some(left) { layer_left(mut v, o, left) }
 }
@@ -140,7 +141,7 @@ priv fn how_stands(spec: vein.bare.LayerSpec, beside: str) -> vein.bare.LayerSpe
 /// How it all is.
 priv fn opening<Msg>(mut v: ui.View<Msg>, stands: ui.Stands, left: bool, spec: vein.bare.LayerSpec) -> vein.bare.Layer {
     let still = ui.Slide { id: ui.Id.none(), x: 0.0, v: 0.0, to: 0.0, held: false }
-    let o = vein.bare.Layer { at: stands.shown, came: stands.came, pulled: still, left, from: stands.from, id: v.scope_id(), spec, window: ui.Size { w: v.width(), h: v.height() } }
+    let o = vein.bare.Layer { at: stands.shown, came: stands.came, pulled: still, left, from: stands.from, id: v.scope_id(), spec, rtl: v.rtl(), window: ui.Size { w: v.width(), h: v.height() } }
     if spec.stands is .Foot {
         let rest = v.slide("rest", 1.0)
         // One that is open as the app starts does not come up: it is there.
@@ -326,6 +327,8 @@ priv fn placing<Msg>(mut v: ui.View<Msg>, e: vein.Env, o: vein.bare.Layer, b: ui
     let look = v.lookup_style(b.style)
     let ground = v.style(ui.Style { overlay: true, blocks_input: true, clip_children: true, transition: .Snap, direction: if o.rtl { .RightToLeft } else { look.direction }, ..look })
     let panel = ui.Box { style: ground, ..b }
+    // It goes by the window's coordinates, so left is left here: the panel says for itself which way it reads.
+    let flat = if o.rtl { v.style(ui.Style { direction: .LeftToRight }) } else { ui.StyleId.none() }
     let place = ui.Box { h: .Fill }
     let row = ui.Box { justify: .Center }
     // What the page in the panel stands in: the panel, or the most it can be while what is in it decides.
@@ -402,6 +405,7 @@ priv fn placing<Msg>(mut v: ui.View<Msg>, e: vein.Env, o: vein.bare.Layer, b: ui
             row = ui.Box { h: .Fill }
         }
     }
+    place.style = flat
     Placing { place, row, panel, page, layer: s }
 }
 

@@ -8,9 +8,12 @@ pub struct App {
     system: vein.System = vein.System {}
     /// Only a test's own code sets this: an app that was launched never says so.
     on_paper: bool = false
+    /// The frames that are still made slow, so that the last row's door is drawn coarser.
+    slow: u64 = 140
+    spun: u64 = 0
 }
 
-const ROWS: u64 = 21
+const ROWS: u64 = 24
 
 priv fn colors() -> [ui.Color; 4] {
     [ui.Color.srgb(230u8, 60u8, 50u8, 1.0), ui.Color.srgb(60u8, 170u8, 80u8, 1.0), ui.Color.srgb(50u8, 90u8, 220u8, 1.0), ui.Color.srgb(240u8, 190u8, 40u8, 1.0)]
@@ -40,9 +43,19 @@ impl ui.App<Msg> for App {
             v.text("words", if s.on_paper { "Painted on paper" } else { "Painted" }, v.style(ui.Style {}))
         }
     }
-    fn frame(mut _s: Self, mut f: ui.Frame) {
+    fn frame(mut s: Self, mut f: ui.Frame) {
         let right = marks(colors())
         for i in f.named("written") { f.write(i, 0u64, right.view_of()) }
+        let slabs = coarse_slabs()
+        for i in f.named("coarse") { f.write(i, 0u64, slabs.view_of()) }
+        // Some tens of milliseconds of work, for a while: the engine then draws `coarser` doors coarser, and they stay so.
+        // A fixed number of turns, since no clock goes on inside a frame on every target.
+        if s.slow > 0u64 {
+            s.slow -= 1u64
+            let h = s.spun
+            for i in 0..45_000_000u64 { h = (h ^ i).wrapping_mul(1099511628211u64) }
+            s.spun = h
+        }
     }
     fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
     fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
@@ -98,6 +111,20 @@ priv fn solid(mut v: ui.View<Msg>, key: str, move draws: Vec<ui.Draw>, depth: bo
     let _ = v.door(key, ui.Box.fill(), ui.Door { draws, depth })
 }
 
+priv fn tilted(mut v: ui.View<Msg>) {
+    let camera = v.zoom_by_fingers(1.0, true, 1.0, 400.0, 400.0, .None, .Box, false, .Some(60.0))
+    v.slide_set(camera.turn, 180.0)
+    let out: Vec<u8> = []
+    for i in 0..4u64 {
+        out.push_u32_le((i.to_f32() * 0.25).to_bits())
+        out.push_u32_le(0.25f32.to_bits())
+        bytes(mut out, colors()[i])
+        out.push_u32_le(([0.0f32, 0.5, 0.0, 1.0][i]).to_bits())
+    }
+    let draw = ui.Draw { shader: proof.ground_shader(), records: ui.Kept.of(out.view_of()) }
+    let _ = v.door("ground", ui.Box.fill(), ui.Door { draws: [move draw], camera: .Some(camera), wide: 400.0, high: 400.0 })
+}
+
 /// A later draw behind an earlier one, and slabs before 0 and behind 1, which are not drawn.
 priv fn behind(mut v: ui.View<Msg>, depth: bool) {
     let c = colors()
@@ -112,6 +139,9 @@ priv fn holed(mut v: ui.View<Msg>) {
     let far = deep(slabs([(0.0f32, 1.0f32, 0.8f32, c[2], 0u32)]))
     solid(mut v, "holed", [move near, move far], true)
 }
+
+/// Blue with words over it, and beside it the gray that says how fine the door was painted.
+priv fn coarse_slabs() -> Vec<u8> { slabs([(0.0f32, 0.55f32, 0.5f32, colors()[2], 0u32), (0.55f32, 0.45f32, 0.5f32, dark(), 8u32)]) }
 
 priv fn door(mut v: ui.View<Msg>, key: str, move draw: ui.Draw, moving: u32) {
     let _ = v.door(key, ui.Box.fill(), ui.Door { draws: [move draw], moving })
@@ -249,11 +279,30 @@ fn half(mut v: ui.View<Msg>, row: u64, by_door: bool) {
                 shader: proof.shape_shader(), records: ui.Kept.asset("blue.places"), vertices: ui.Kept.asset("blue.corners"), indices: ui.Kept.asset("blue.triangles")
             }, 0u32)
         } else { plain(mut v, "same", [c[2], paper(), c[2], c[2]]) }
+        // A sheer slab is hidden by what is nearer, over the first quarter, and hides nothing: what is drawn after it
+        // and farther shows over it, in the second.
+        20 => if by_door {
+            let near = deep(slabs([(0.0f32, 0.25f32, 0.2f32, c[0], 0u32)]))
+            let through = ui.Draw { shader: proof.deep_shader(), records: ui.Kept.of(slabs([(0.0f32, 0.75f32, 0.5f32, c[1], 0u32)]).view_of()), sheer: true }
+            let far = deep(slabs([(0.25f32, 0.25f32, 0.7f32, c[2], 0u32)]))
+            solid(mut v, "sheer", [move near, move through, move far], true)
+        } else { plain(mut v, "same", [c[0], c[2], c[1], paper()]) }
+        // Ground seen at a tilt and turned half round (`door_on_screen`): the tiles come to lie in the other order, and
+        // those held up from it where the flat ones would be.
+        21 => if by_door { tilted(mut v) } else { plain(mut v, "same", [c[3], c[2], c[1], c[0]]) }
         // A slanted edge is smooth where a door with depth asks for it, on the left, and hard where not, on the right.
-        _ => {
+        22 => {
             let records = slabs([(0.0f32, 1.0f32, 0.5f32, c[2], 0u32)])
             let draw = ui.Draw { shader: proof.deep_shader(), records: ui.Kept.of(records.view_of()), corners: 3u32 }
             let _ = v.door("slanted", ui.Box.fill(), ui.Door { draws: [move draw], depth: true, smooth: by_door })
+        }
+        // On the left a door that may be drawn coarser, and is after the slow frames; on the right the same, which may
+        // not. Each shows, in its right half, the pixels in a point that it was painted with, and words over the other.
+        _ => {
+            let records = coarse_slabs()
+            let draw = ui.Draw { shader: proof.deep_shader(), records: ui.Kept.of(records.view_of()), written: by_door }
+            let _ = v.door(if by_door { "coarse" } else { "fine" }, ui.Box.fill(), ui.Door { draws: [move draw], moving: if by_door { 60u32 } else { 0u32 }, coarser: by_door })
+            v.col("over", ui.Box.fill()) { mut v => v.text("word", "Sharp words", v.style(ui.Style {})) }
         }
     }
 }

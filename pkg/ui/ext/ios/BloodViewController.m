@@ -42,6 +42,14 @@ static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, bloo
     blood_hot_state, blood_hot_trap
 #endif
 };
+// Holds the keyboard while nothing is typed in; the keys pass up from it to the surface. Not the surface itself: UIKit
+// tells accessibility who has the keyboard, and asks a view of elements for the first of them, with a reader or without.
+@interface BloodEar : UIView
+@end
+@implementation BloodEar
+- (BOOL)canBecomeFirstResponder { return YES; }
+@end
+
 @interface BloodSurface : UIView <UITextFieldDelegate>
 - (void)fresh:(uint32_t)slot width:(uint32_t)w height:(uint32_t)h;
 - (void)forget:(uint32_t)slot;
@@ -68,9 +76,6 @@ static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, bloo
 - (void)focusField:(uint64_t)node;
 - (void)pressReturn:(BOOL)away;
 @property(nonatomic) NSUInteger editorBytes;
-@property(nonatomic) NSDictionary<NSNumber *, UIAccessibilityElement *> *elements;
-/// The number of the last move of VoiceOver's cursor the app asked for, see pkg/ui/ext/a11y_take.blood.
-@property(nonatomic) unsigned turn;
 // A press that waits until the touch turns out not to be a scroll.
 @property(nonatomic) BOOL held;
 @property(nonatomic, weak) UITouch *finger;
@@ -194,11 +199,6 @@ uint64_t blood_ui_door(uint64_t h, uint64_t op, uint64_t id, const uint8_t *data
     return ui_metal_door_file(s.renderer, (uint32_t)op, id, name.UTF8String, file.bytes, file.length) | saving;
 }
 
-static NSString *span(const uint8_t *p, uint64_t n, uint32_t start, uint32_t size) {
-    if (!size || start > n || size > n - start) return nil;
-    return [[NSString alloc] initWithBytes:p + start length:size encoding:NSUTF8StringEncoding];
-}
-
 uint64_t blood_ui_a11y_update(uint64_t h, const UiA11yNode *nodes, uint64_t count,
     const uint64_t *removed, uint64_t removedCount, const uint8_t *p, uint64_t n, uint64_t focus, uint64_t focusChanged) {
     (void)removed; (void)focus; (void)focusChanged;
@@ -224,66 +224,7 @@ uint64_t blood_ui_a11y_update(uint64_t h, const UiA11yNode *nodes, uint64_t coun
         s.fields = asked;
         return 1;
     }
-    NSArray *prevOrdered = s.accessibilityElements;
-    BOOL layoutChanged = prevOrdered == nil && count > 0;
-    NSMutableArray *ordered = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
-    NSMutableDictionary *next = [NSMutableDictionary dictionaryWithCapacity:(NSUInteger)count];
-    BloodElement *to = nil;
-    // What the element last made can do by name: its actions follow it.
-    BloodElement *last = nil;
-    NSMutableArray<UIAccessibilityCustomAction *> *offers = nil;
-    for (uint64_t i = 0; i < count; i++) {
-        const UiA11yNode *node = &nodes[i];
-        if (node->role == UI_A11Y_ROLE_ACTION) {
-            if (node->parent != last.node) continue;
-            uint64_t acts = node->id;
-            __weak BloodElement *on = last;
-            [offers addObject:[[UIAccessibilityCustomAction alloc] initWithName:span(p, n, node->label_at, node->label_len) ?: @""
-                actionHandler:^BOOL(UIAccessibilityCustomAction *action) { return [on press:acts]; }]];
-            last.accessibilityCustomActions = offers;
-            if (node->way) { last.outWay = node->way; last.outNode = acts; }
-            continue;
-        }
-        NSNumber *key = @(node->id);
-        BloodElement *existing = (BloodElement *)s.elements[key];
-        BloodElement *e = existing ?: [[BloodElement alloc] initWithAccessibilityContainer:s];
-        CGRect frame = CGRectMake(node->x, node->y, node->w, node->h);
-        e.accessibilityCustomActions = nil;
-        e.outWay = 0;
-        last = e;
-        offers = [NSMutableArray array];
-        if (!layoutChanged && (!existing || ordered.count >= prevOrdered.count || prevOrdered[ordered.count] != e ||
-            !CGRectEqualToRect(e.accessibilityFrameInContainerSpace, frame))) {
-            layoutChanged = YES;
-        }
-        e.node = node->id;
-        e.accessibilityLabel = span(p, n, node->label_at, node->label_len);
-        e.accessibilityValue = span(p, n, node->value_at, node->value_len);
-        // A field is to VoiceOver what its own input is, a secure one only if it is. One without is what the spare is.
-        e.accessibilityTraits = a11yTraitsForNode(node, node->role == UI_A11Y_ROLE_TEXT_FIELD ? ([s.form inputOf:node->id] ?: s.form.spare).accessibilityTraits : 0);
-        e.field = node->role == UI_A11Y_ROLE_TEXT_FIELD;
-        e.way = node->way;
-        e.pressable = node->role == UI_A11Y_ROLE_BUTTON || node->role == UI_A11Y_ROLE_SWITCH || node->role == UI_A11Y_ROLE_TEXT_FIELD || node->role >= UI_A11Y_ROLE_RADIO;
-        e.onTop = (node->flags & UI_A11Y_FLAG_ON_TOP) != 0;
-        // What can open says whether it is, from iOS 18 on.
-        if (@available(iOS 18.0, *)) {
-            e.accessibilityExpandedStatus = (node->extra & 3) == 2 ? UIAccessibilityExpandedStatusExpanded
-                : (node->extra & 3) == 1 ? UIAccessibilityExpandedStatusCollapsed : UIAccessibilityExpandedStatusUnsupported;
-        }
-        e.accessibilityFrameInContainerSpace = frame;
-        next[key] = e;
-        [ordered addObject:e];
-        // A sheet or a menu came up or went.
-        unsigned turn = node->extra >> 8;
-        if (turn && turn != s.turn) { s.turn = turn; to = e; }
-    }
-    layoutChanged = layoutChanged || prevOrdered.count != ordered.count;
-    s.elements = next;
-    s.accessibilityElements = ordered;
-    if (layoutChanged || to) {
-        // With an element, VoiceOver moves there.
-        UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, to);
-    }
+    [s told:[NSData dataWithBytes:nodes length:(NSUInteger)count * sizeof *nodes] words:[NSData dataWithBytes:p length:(NSUInteger)n]];
     return 1;
 }
 
@@ -438,16 +379,16 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     BOOL _waited;              // the first picture has waited for what the window's buttons cover
     id _modifiers;             // AppKit's word of the modifiers, until the view goes
 #endif
+    BloodEar *_ear;
 }
 + (Class)layerClass { return CAMetalLayer.class; }
-- (BOOL)canBecomeFirstResponder { return YES; }
 // A touch on a native view goes through the hole to it.
 // What lies on top comes last (a tab bar covers the list below it), except what says it is on top and is read first.
 - (id)accessibilityHitTest:(CGPoint)p withEvent:(UIEvent *)event {
     if (blood_native_covers(p.x, p.y)) return [super accessibilityHitTest:p withEvent:event];
     for (int top = 1; top >= 0; top--)
         for (BloodElement *e in self.accessibilityElements.reverseObjectEnumerator)
-            if (e.onTop == (top == 1) && CGRectContainsPoint(e.accessibilityFrameInContainerSpace, p)) return e;
+            if (e.onTop == (top == 1) && CGRectContainsPoint(e.accessibilityFrameInContainerSpace, p)) return e.accessibilityElements.firstObject ?: e;
     return nil;
 }
 // VoiceOver's two-finger scrub leaves as Android's Back does: by what closes the thing on top, or else by the page's
@@ -462,12 +403,6 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
         }
     return NO;
 }
-// Whether something to press is there, by what a screen reader is told.
-- (BOOL)pressableAt:(CGPoint)p {
-    for (BloodElement *e in self.accessibilityElements)
-        if (e.pressable && CGRectContainsPoint(e.accessibilityFrameInContainerSpace, p)) return YES;
-    return NO;
-}
 - (BOOL)pointInside:(CGPoint)p withEvent:(UIEvent *)event { return [super pointInside:p withEvent:event] && !blood_native_covers(p.x, p.y); }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -478,6 +413,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     // Only the system input session lives here. Blood paints the entire field.
     _form = [[BloodForm alloc] initIn:self edited:@selector(edited:)];
     _input = _form.spare;
+    [self addSubview:_ear = [BloodEar new]];
     [self registerForTraitChanges:@[UITraitUserInterfaceStyle.class, UITraitPreferredContentSizeCategory.class]
                        withAction:@selector(sendTraits)];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sendTraits) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
@@ -535,7 +471,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 }
 
 // Keys come here while nothing else is typed in.
-- (void)listen { if (!_input.isFirstResponder) [self becomeFirstResponder]; }
+- (void)listen { if (!_input.isFirstResponder) [_ear becomeFirstResponder]; }
 
 #if TARGET_OS_MACCATALYST
 - (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {

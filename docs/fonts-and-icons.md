@@ -105,8 +105,8 @@ That writes SVG files into `assets/symbols/web/`, and the set's licence into `as
 `assets/symbols/<name>.svg` is used on the web and on Android, and `assets/symbols/web/<name>.svg` on the web alone.
 `<name>.bold.svg` beside it is used with heavy text.
 
-The built-in marks are the chevrons, check, cross, plus, minus, ellipsis, search, info and warning signs, circle, star
-and picture. So a list, a stepper or a sheet never shows an empty place.
+The built-in marks are the chevrons, check, cross, plus, minus, ellipsis, search, info and warning signs, circle, star,
+picture and an empty tray. So a list, a stepper or a sheet never shows an empty place.
 
 ### The same icon everywhere
 
@@ -133,16 +133,40 @@ vein.image(mut v, e, "like", like.name(), 20.0, .Tint)
 Leave `android` or `web` out to treat `apple`'s name the usual way there. `android` also takes a Material Symbols name,
 with `.fill` for the filled one.
 
+Where an icon's name goes, the same can be written in one text, `apple|android` or `apple|android|web`:
+
+```blood
+vein.icon_button(mut v, e, "leave", "Leave", "rectangle.portrait.and.arrow.forward|logout", .Leave)
+```
+
+### Right to left
+
+Where a view reads right to left, an icon whose name ends in `.backward`, `.forward`, `.leading` or `.trailing` is
+drawn mirrored, on every platform, as SwiftUI does: `chevron.backward` points right there, and so does the back button
+you draw with it, and `sidebar.leading` shows its sidebar at the right. `.left`
+and `.right` are sides of the screen and stay as they are, as do a set's icons (`"lucide:arrow-left"`) and your
+pictures. So write `chevron.backward` where you mean back and `chevron.forward` where you mean on. Of a different name
+for each platform, Apple's decides for all of them; draw your own as it looks left to right.
+
 ### Which ones are missing
 
-The build says which icon has no drawing on which platform. `vein icons` lists them all, and where each comes from:
+An icon with nothing to draw it is an empty box. `vein check`, `vein build` and `vein dev` say it, with the file and
+line where it is written, the platform and what to write instead. `vein check` gives one line for each name, and gathers
+what only the web lacks into one line for the app. `vein icons` lists where every drawing comes from:
 
 ```sh
 vein icons
 ```
 
-The tool finds names by reading your code. A name that your code puts together while it runs has to be listed in
-`"symbols"` in `app.json`:
+The tool finds names by reading your code. An icon goes wherever a parameter or a field is called `symbol` or ends in
+`_symbol`, your own functions included, so call yours that:
+
+```blood
+fn chip<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, symbol: str) { vein.image(mut v, e, key, symbol, 16.0, .Tint) }
+```
+
+A name that your code puts together while it runs cannot be read there. The running app says it once in its console, and
+it has to be listed in `"symbols"` in `app.json`:
 
 ```json
 { "symbols": ["battery.25percent", "battery.100percent"] }

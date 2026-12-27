@@ -22,8 +22,8 @@ is missing that could be there.
 | 8 | `sharing`: receive what other apps share | ✓ | ✓ | ✓ for an installed app in Chromium |
 
 Rows 4, 6, 7 and 8 were looked for in the code on 25 December 2026, where all four are: `library.delete`, `favorite`
-and `add_to`; `screen.ready` with `"launch_hold"`; `motion.watch_attitude`; and `receive` with the web's share target.
-Their headless tests (`library`, `motion`, `receive`, `screen`, and `cli`'s for the held launch screen and the share
+and `add_to`; `screen.ready` with `"launch_hold"`; `sensors.watch_attitude`; and `receive` with the web's share target.
+Their headless tests (`library`, `sensors`, `receive`, `screen`, and `cli`'s for the held launch screen and the share
 target) passed that day on GitHub's Linux. The same day they were run with the Gallery and, for the launch screen, a
 small app that calls `screen.ready` 3 seconds after its start and one that never does, both with `"launch_hold": 8`:
 

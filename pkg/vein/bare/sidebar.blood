@@ -1,0 +1,281 @@
+/// A column of places beside a page, or a drawer over it where there is no room, with nothing of Vein's look on it: what
+/// `vein.sidebar_view` is made of.
+namespace vein.bare
+
+/// What a `sidebar` asks its block to draw.
+@derive(Copy, Eq)
+pub enum SidebarPart {
+    /// The column of places, beside the page or in the drawer: the box is the sidebar's width and the window's height.
+    Places
+    /// The page of the place with this number. The box lies beside the places, or over all of the window.
+    Page(u64)
+    /// The line on the sidebar's edge: the box is the strip that a finger or the mouse drags it by. `s.focused` says
+    /// that the keys are on it.
+    Divider
+    /// What lies over the page behind the drawer: the box is the window. A press there puts the drawer away.
+    Shade
+}
+
+/// A sidebar, drawn by you: it stands beside the page where there is room, and elsewhere it is a drawer that a finger
+/// pulls out from the edge and puts away, that a press beside it, Escape and cmd+B close, and that a screen reader hears
+/// as a dialog. Each place's `keys` choose it. Its edge is dragged to size it, and dragged well past `spec.min` it
+/// closes. The arrow keys and a screen reader move the edge too: after the places stands a `vein.bare.resize` that says
+/// how wide they are, and whose Return puts that back as `spec` has it. Your app keeps `side`, which has that width,
+/// and passes what `send` got to `side.follow`, as with `vein.sidebar_view`.
+///
+/// Your block draws each `SidebarPart`, and `s` says how the sidebar stands: `s.on` that your app has it showing,
+/// `s.open` that there is no room beside the page and it is a drawer, `s.pos` how much of it is there from 0 to 1 and
+/// `s.at` the number that moves so, for a `View.follow`. For the divider `s.lifted` says that a finger holds the edge.
+///
+/// A place's row is a press that says which is chosen (`vein.bare.press` with `on`). The key that shows or hides the
+/// places is yours, and `vein.sidebar_step` says what it sends. Of `spec`, `footer`, `button`, `button_symbol` and
+/// `buttons` are `vein.sidebar_view`'s look, and say nothing here.
+///
+/// ```blood
+/// let places: Vec<vein.SidebarItem> = [vein.SidebarItem { words: "Inbox" }, vein.SidebarItem { words: "Sent" }]
+/// vein.bare.sidebar(mut v, e, "side", places, s.side, vein.SidebarSpec {}, { t => .Side(t) }) { mut v, move s, move part =>
+///     if part is .Page(_) { vein.text(mut v, e, "words", "The page", .Body, .Primary) }
+/// }
+/// ```
+@inline
+pub fn sidebar<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, places: Vec<vein.SidebarItem>, side: vein.Sidebar, spec: vein.SidebarSpec, send: |vein.SidebarTap| -> Msg, body: |mut ui.View<Msg>, move State, move SidebarPart| -> ()) {
+    let s = side_ready(mut v, e, key, places, side, spec)
+    // `send` and `body` are each called from this one loop, so that `body` may hold closures of its own: `side_next`
+    // draws everything between the parts.
+    loop {
+        side_told(mut v, mut s, { t => send(t) })
+        if s.done { break }
+        if side_next(mut v, mut s, places, side) is .Some((state, part)) && v.draws_inside() { body(mut v, move state, move part) }
+    }
+}
+
+/// What a draw of a `sidebar` comes to next.
+@derive(Copy, Eq)
+priv enum SideStep { Beside, AfterBeside, Page, AfterPage, Divider, Drawer, DrawerPlaces, End }
+
+/// How far a draw of a `sidebar` has come.
+struct Siding {
+    e: vein.Env
+    narrow: bool
+    chosen: u64
+    /// The room of the whole, the width of the sidebar as written and as dragged, and how much of it shows.
+    room: f32
+    sw: f32
+    p: f32
+    wide: f32
+    drag: ui.Slide
+    at: ui.Slide
+    showing: bool
+    /// How much larger text makes it: the widths here are grown, and what the app keeps is not.
+    grown: f32
+    /// Whether the keys' part of the edge is to be declared now, and the id it was given.
+    keys: bool
+    focus: ui.Id
+    /// -1 right to left, where the places stand at the right and come from there.
+    way: f32
+    /// The ends of a drag on the edge, grown with the text, and `spec.width` as written.
+    min: f32
+    max: f32
+    first: f32
+    /// What `send` is to be asked for. The first `holds` are kept for what is drawn: one for each place, then those of
+    /// `toggle` and `dismiss` where they do something, then the press beside the drawer. The rest are answered.
+    asks: Vec<vein.SidebarTap>
+    held: Vec<u32>
+    holds: u64
+    toggle: bool
+    dismiss: bool
+    step: SideStep
+    /// How many boxes were open before the whole, and before the column or the page that is open.
+    outside: u64
+    under: u64
+    done: bool
+}
+
+priv fn side_ready<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, places: Vec<vein.SidebarItem>, side: vein.Sidebar, spec: vein.SidebarSpec) -> Siding {
+    let grown = e.side_grows()
+    let (min, max) = (spec.min * grown, spec.max * grown)
+    let start = spec.width * grown
+    // What a drag or a key left, inside the ends; the drawer keeps the spec's.
+    let width = if side.width > 0.0 { std.num.max<f32>(min, std.num.min<f32>(side.width * grown, max)) } else { start }
+    let whole = v.style(e.ringed(ui.Style { clip_children: true, pad: ui.Insets.zero() }))
+    let outside = v.open.len()
+    let g = v.open_stack(key, ui.Box { w: .Fill, h: .Fill, style: whole })
+    v.keep_open(move g)
+    let room = v.room(ui.Size { w: v.width(), h: v.height() })
+    let narrow = spec.drawer(e, room.w)
+    let chosen = std.num.min<u64>(side.chosen, if places.len() > 0 { places.len() - 1 } else { 0 })
+    let asks: Vec<vein.SidebarTap> = []
+    for i in 0..places.len() { asks.push(.Chosen(i)) }
+    let toggle = vein.sidebar_step(side, narrow, min, .Toggle)
+    if toggle is .Some(t) { asks.push(t) }
+    let dismiss = vein.sidebar_step(side, narrow, min, .Dismiss)
+    if dismiss is .Some(t) { asks.push(t) }
+    asks.push(.Out(false))
+    let holds = asks.len()
+
+    // How wide it is: a finger on its edge holds it, past the ends only a little.
+    // Begun again when the size of the text changes what it starts at. Beside the page it never takes over half.
+    let w = v.slide("width ${start.to_i32()}", width)
+    // What the app keeps is what shows: a finger, and the settling after it, are left alone.
+    if !w.held && std.f32.abs(w.to - width) > 0.5 { v.slide_set(w, width) }
+    let wide = std.num.min<f32>(vein.rubber_by(w.x, min, max, 0.25), room.w * 0.5)
+    let sw = if narrow { std.num.min<f32>(start, room.w - 56.0) } else { wide }
+
+    // How much of it is there: 0 is none, 1 is all.
+    let showing = if narrow { side.out } else { side.open }
+    let name = if narrow { "out" } else { "open" }
+    let at = v.slide(name, if showing { 1.0 } else { 0.0 })
+    // A drag from the window's leading edge brings it back, and in a narrow window a drag back to that edge puts it
+    // away. Which drag it is goes by where the app has it, which does not change until the finger lifts.
+    let way: f32 = if v.rtl() { -1.0 } else { 1.0 }
+    let brings: ui.Pan = if way > 0.0 { .Edge } else { .EdgeRight }
+    let puts: ui.Pan = if way > 0.0 { .Left } else { .Right }
+    let how: Option<ui.Pan> = if !showing { .Some(brings) } else if narrow { .Some(puts) } else { .None }
+    if how is .Some(how) && v.pan(how) is .Some(ev) {
+        let x = std.num.max<f32>(0.0, std.num.min<f32>(at.x + way * ev.mx / std.num.max<f32>(sw, 1.0), 1.0))
+        let speed = way * ev.vx / std.num.max<f32>(sw, 1.0)
+        v.slide_hold(at, x, speed)
+        if ev.kind is .End | .Cancel {
+            let dragged = vein.sidebar_step(side, narrow, min, .Released { shown: x, speed, cancelled: ev.kind is .Cancel })
+            let to = if dragged.is_some() { !showing } else { showing }
+            v.slide_to(at, if to { 1.0 } else { 0.0 }, e.theme.motion.sheet)
+            if dragged is .Some(t) { asks.push(t) }
+        }
+    } else if !at.held { v.slide_to(at, if showing { 1.0 } else { 0.0 }, e.theme.motion.sheet) }
+    let p = ui.nonneg_f32(v.slide_now(at).x)
+    let step: SideStep = if !narrow && p > 0.001 { .Beside } else { .Page }
+    Siding { e, narrow, chosen, room: room.w, sw, p, wide, drag: w, at, showing, grown, keys: false, focus: ui.Id.none(), way, min, max, first: spec.width, asks, held: [], holds, toggle: toggle.is_some(), dismiss: dismiss.is_some(), step, outside, under: 0, done: false }
+}
+
+/// Asks `send` for what has come up, and declares the keys' part of the edge when it is due.
+priv fn side_told<Msg>(mut v: ui.View<Msg>, mut s: Siding, send: |vein.SidebarTap| -> Msg) {
+    for t in std.mem.replace(mut s.asks, []) { side_asked(mut v, mut s, send(t)) }
+    if std.mem.replace(mut s.keys, false) { side_sizer(mut v, mut s, { t => send(t) }) }
+}
+
+/// What the keys and a screen reader move the edge by. It shows nothing: it is one point, as a control that no finger is
+/// meant to find, on the middle of the edge and under the strip that a finger drags, which comes after it.
+priv fn side_sizer<Msg>(mut v: ui.View<Msg>, mut s: Siding, send: |vein.SidebarTap| -> Msg) {
+    let e = s.e
+    // It counts as the app keeps it, so it goes by a number of its own.
+    let now = s.wide / s.grown
+    let at = v.slide("kept", now)
+    if at.to != now { v.slide_set(at, now) }
+    let (min, max) = (s.min / s.grown, s.max / s.grown)
+    let ends = vein.Range { min, max: std.num.max<f32>(min, std.num.min<f32>(max, s.room * 0.5 / s.grown)) }
+    let told = ResizeSpec {
+        first: s.first,
+        said: e.fill("{n} of {total}", [("n", "${(now + 0.5).to_u64()}"), ("total", "${(ends.max + 0.5).to_u64()}")]),
+    }
+    let row = v.open_row("keys", ui.Box { h: .Fill, align: .Center })
+    s.focus = v.scope_id().child("bar").child("action")
+    v.spacer("before", .Fixed(s.sw - 0.5), .Fill)
+    resize(mut v, e, "bar", e.say("Divider"), ui.Box.fixed(1.0, 1.0), at, ends, { x => send(vein.SidebarTap.Width(x)) }, told) { mut _v, move _s => }
+    v.end(move row)
+}
+
+priv fn side_asked<Msg>(mut v: ui.View<Msg>, mut s: Siding, move msg: Msg) {
+    if s.held.len() < s.holds { s.held.push(v.hold_msg(move msg)) } else { v.answer(move msg) }
+}
+
+/// What the block is told of the sidebar.
+priv fn side_state(s: Siding) -> State { State { on: s.showing, open: s.narrow, pos: s.p, lifted: s.at.held || s.drag.held, at: s.at, press: s.at, lift: s.at } }
+
+/// Draws on until a part is to be drawn, or something is to be asked, or all is there. `.Some` gives the part, whose box
+/// is open.
+priv fn side_next<Msg>(mut v: ui.View<Msg>, mut s: Siding, places: Vec<vein.SidebarItem>, side: vein.Sidebar) -> Option<(State, SidebarPart)> {
+    let e = s.e
+    match s.step {
+        // The places lie under the page, or in a narrow window over it, and come in from the left.
+        .Beside => {
+            side_keys(mut v, s, places)
+            s.under = v.open.len()
+            let g = v.open_col("side", ui.Box { w: .Fixed(s.sw), h: .Fill })
+            v.keep_open(move g)
+            v.shift(s.way * (std.num.min<f32>(s.p, 1.0) - 1.0) * s.sw * 0.6, 0.0)
+            s.step = .AfterBeside
+            .Some((side_state(s), .Places))
+        }
+        .AfterBeside => {
+            v.end_to(s.under)
+            // The keys come to the edge after the places, and so does a screen reader.
+            s.keys = !s.narrow && s.p > 0.999
+            s.step = .Page
+            .None
+        }
+        .Page => {
+            if s.narrow || s.p <= 0.001 { side_keys(mut v, s, places) }
+            s.under = v.open.len()
+            let g = v.open_row("main", ui.Box { h: .Fill })
+            v.keep_open(move g)
+            v.spacer("beside", .Fixed(if s.narrow { 0.0 } else { s.sw * s.p }), .Fill)
+            s.step = .AfterPage
+            .Some((side_state(s), .Page(s.chosen)))
+        }
+        .AfterPage => {
+            v.end_to(s.under)
+            s.step = if !s.narrow && s.p > 0.999 { .Divider } else if s.narrow && s.p > 0.001 { .Drawer } else { .End }
+            .None
+        }
+        .Divider => {
+            let row = v.open_row("edge", ui.Box { h: .Fill })
+            v.keep_open(move row)
+            v.spacer("before", .Fixed(s.sw - 4.0), .Fill)
+            let (edge, dragged) = edge_strip(mut v, e, s.drag, s.wide, s.min, s.max)
+            if dragged is .Some((raw, cancelled)) {
+                // Said as `spec.width` counts, and inside its ends unless it was pulled far enough to close.
+                let (least, most) = (s.min / s.grown, s.max / s.grown)
+                let asked = vein.sidebar_step(side, s.narrow, least, .Sized { width: raw / s.grown, cancelled })
+                if asked is .Some(.Width(width)) { s.asks.push(.Width(std.num.max<f32>(least, std.num.min<f32>(width, most)))) }
+                else if asked is .Some(t) { s.asks.push(t) }
+            }
+            s.step = .End
+            .Some((State { focused: !s.focus.is_none() && e.key_focus == s.focus, ..edge }, .Divider))
+        }
+        .Drawer => {
+            s.under = v.open.len()
+            let g = v.open_stack("shade", ui.Box { w: .Fill, h: .Fill })
+            v.keep_open(move g)
+            s.step = .DrawerPlaces
+            .Some((side_state(s), .Shade))
+        }
+        .DrawerPlaces => {
+            v.end_to(s.under)
+            // Over the shade: a press beside the drawer, which a screen reader can press too.
+            let unseen = v.style(e.ringed(ui.Style { bg: .Some(ui.Color.clear()), corners: .Sharp, transition: .Snap, font: e.unseen().font, pad: ui.Insets.zero() }))
+            v.button_held("dim", e.say("Close sidebar"), .Fill, .Fill, unseen, s.held[s.holds - 1])
+            s.under = v.open.len()
+            let g = v.open_row("drawer", ui.Box { h: .Fill })
+            v.keep_open(move g)
+            v.shift(s.way * (s.p - 1.0) * s.sw, 0.0)
+            let g = v.open_col("side", ui.Box { w: .Fixed(s.sw), h: .Fill })
+            v.keep_open(move g)
+            v.describe_dialog()
+            s.step = .End
+            .Some((side_state(s), .Places))
+        }
+        .End => {
+            v.end_to(s.outside)
+            s.done = true
+            .None
+        }
+    }
+}
+
+/// The shortcuts: a place's own, cmd+B and escape.
+priv fn side_keys<Msg>(mut v: ui.View<Msg>, s: Siding, places: Vec<vein.SidebarItem>) {
+    for i in 0..places.len() {
+        let c = vein.chord(places[i].keys)
+        if c.key is .Some(k) { v.key_held(k, c.mods, s.held[i]) }
+    }
+    let n = places.len()
+    if s.toggle { v.key_held(ui.KeyIn.Char { ch: 98u32 }, ui.Mods { cmd: true }, s.held[n]) }
+    if s.dismiss { v.key_held(.Escape, ui.Mods {}, s.held[if s.toggle { n + 1 } else { n }]) }
+}
+
+/// A press on what fills the box that is open, sending what is held at `at`: the places of `vein.sidebar_view` and of
+/// `vein.tab_view` and the key that shows them hold each message once, for the press and for the shortcut.
+fn side_press<Msg>(mut v: ui.View<Msg>, words: str, look: ui.StyleId, at: u32) { v.button_held("go", words, .Fill, .Fill, look, at) }
+
+/// What was declared last is a place, chosen or not, and `detail` is said after its words.
+fn side_chosen<Msg>(mut v: ui.View<Msg>, on: bool, detail: str) { v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, detail) }

@@ -1,0 +1,152 @@
+/// What comes by a control the mouse rests on, with nothing of Vein's look on it: what `vein.tooltip` is made of.
+namespace vein.bare
+
+/// The milliseconds a clock in an f32 goes round after.
+priv const TIP_WRAP: u64 = 16_000_000
+
+/// Where a tooltip of your own stands: `side` and `lean` are those of `vein.TipSpec`. `size` is how large what you draw
+/// is, where you know it. Without it what you drew is measured, and it is seen a frame later. A screen reader says `keys`
+/// after the words, as you write them.
+pub struct TooltipSpec { pub side: vein.TipSide = .Below, pub lean: f32 = 0.0, pub size: Option<ui.Size> = .None, pub keys: str = "" }
+
+/// A tooltip drawn by you. `body` draws the control, and `tip` what comes by it: when the mouse has rested on it, at once
+/// if another tooltip was just up, when the keyboard reaches it and while a finger is held on it. A press puts it away
+/// until the mouse has left. It is drawn over all that is on the screen, on the side asked for while there is room and
+/// inside the window, and takes no tap. A screen reader says `words` after the control.
+///
+/// `s.open` is whether it is up, and `s.at` goes from 0 to 1 as it comes and back as it goes: follow it, and `draw` does
+/// not run meanwhile.
+///
+/// ```blood
+/// let ground = v.style(ui.Style { bg: .Some(black), radius: 6.0, pad: ui.Insets.xy(8.0, 4.0) })
+/// vein.bare.tooltip(mut v, e, "tip", "Water the bed", vein.bare.TooltipSpec { side: .Above }, { mut v => drop(mut v, e) }) { mut v, move s =>
+///     v.col("bubble", ui.Box { style: ground }) { mut v =>
+///         v.follow(s.at, [ui.Stop { at: 0.0, opacity: 0.0, y: 4.0 }, ui.Stop { at: 1.0 }])
+///         vein.text(mut v, e, "words", "Water the bed", .Footnote, .White)
+///     }
+/// }
+/// ```
+@inline
+pub fn tooltip<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, spec: vein.bare.TooltipSpec, body: |mut ui.View<Msg>| -> (), tip: |mut ui.View<Msg>, move State| -> ()) {
+    v.stack(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        let mark = v.declared()
+        body(mut v)
+        let keyed = v.has_since(mark, e.key_focus)
+        let t = tipping(mut v, e, words, spec, keyed)
+        if t.up {
+            match v.open_layer("over", ui.Layer { open: true, holds: .Nothing, kept: true, motion: e.theme.motion.point }) {
+                .Some(over) => {
+                    let pad = ui.Insets { left: t.left, top: t.top, right: 0.0, bottom: 0.0 }
+                    let placed = v.style(ui.Style { direction: .LeftToRight, pad, transition: .Snap })
+                    let inner = v.style(ui.Style { direction: if t.rtl { .RightToLeft } else { .LeftToRight }, pad: ui.Insets.zero(), opacity: t.seen, transition: .Snap })
+                    v.col("at", ui.Box { h: .Fill, style: placed }) { mut v =>
+                        // In a row, where what you draw is as wide as itself.
+                        v.row("fit", ui.Box {}) { mut v =>
+                            v.col("tip", ui.Box { w: t.w, style: inner }) { mut v =>
+                                v.decorative()
+                                tip(mut v, t.state)
+                                measured(mut v, t.wide, t.high, t.asks)
+                            }
+                        }
+                    }
+                    let _ = v.close_layer(move over)
+                }
+                .None => {}
+            }
+        }
+    }
+}
+
+/// What the block of a tooltip that is up is drawn with.
+struct Tipping { up: bool, left: f32, top: f32, rtl: bool, seen: f32, w: ui.Sizing, state: State, wide: ui.Slide, high: ui.Slide, asks: bool }
+
+/// What it does by itself, and where what you draw goes.
+priv fn tipping<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, spec: vein.bare.TooltipSpec, keyed: bool) -> Tipping {
+    let id = v.scope_id()
+    let now = ((v.now_ns / 1_000_000u64) % TIP_WRAP).to_f32()
+    // When the last tooltip of any control was up: they share it.
+    let i = v.springs.slide(ui.Id.none().child("vein.tooltip"), -1.0e9)
+    let warm = v.springs.slides[i].read(v.now_ns)
+    let kept = v.slide("tip.phase", 0.0)
+    let was: vein.TipPhase = if kept.x > 2.5 { .Dismissed } else if kept.x > 1.5 { .Shown } else if kept.x > 0.5 { .Waiting } else { .Hidden }
+    let phase = was
+    let held = v.pan(.Hold) is .Some(ev) && !(ev.kind is .End | .Cancel)
+    if held { phase = .Shown }
+    else if e.is_disabled() { phase = vein.tip_step(phase, .Out) }
+    else if !e.held.is_none() && v.hover_within(id) { phase = vein.tip_step(phase, .Pressed) }
+    else if keyed { phase = vein.tip_step(phase, .Keyed) }
+    else if !v.hover_within(id) { phase = vein.tip_step(phase, .Out) }
+    else { phase = vein.tip_step(phase, .Over { warm: now - warm.x < vein.TIP_WARM * 1000.0 }) }
+    if vein.waited(mut v, "tip.since", phase == vein.TipPhase.Waiting, vein.TIP_DELAY) { phase = vein.tip_step(phase, .Waited(vein.TIP_DELAY)) }
+    if was == vein.TipPhase.Shown && phase != vein.TipPhase.Shown { v.slide_set(warm, now) }
+    v.slide_set(kept, match phase { .Hidden => 0.0, .Waiting => 1.0, .Shown => 2.0, .Dismissed => 3.0 })
+    let shown = phase == vein.TipPhase.Shown
+    let at = v.live("tip.there", if shown { 1.0 } else { 0.0 }, e.theme.motion.point, 0.0)
+    let wide = v.slide("tip.wide", 0.0)
+    let high = v.slide("tip.high", 0.0)
+    let state = State { open: shown, focused: keyed, disabled: e.is_disabled(), at, press: at, lift: at }
+    let out = Tipping { up: false, left: 0.0, top: 0.0, rtl: false, seen: 0.0, w: .Hug, state, wide, high, asks: spec.size is .None }
+    if !shown && !(at.x > 0.01) {
+        let _ = v.present("over", ui.Layer { open: false, motion: e.theme.motion.point }) { mut _v, move _stands => }
+        v.unwhere(id)
+        return out
+    }
+    // Once more when it has gone, to take it away.
+    if !shown { v.draw_when_there(at) }
+    let around = v.room(ui.Size { w: 32.0, h: 32.0 })
+    // Where the control is in the window, so that what you draw stays inside it.
+    let from = v.where_is(id, ui.Rect.new(0.0, 0.0, 0.0, 0.0))
+    let laid = from.w > 0.0
+    let room = e.over_room(v.window())
+    let size = spec.size ?? ui.Size { w: wide.x, h: high.x }
+    let (w, h) = (std.num.min<f32>(size.w, room.w), size.h)
+    let along = (around.w - w) * 0.5 * (1.0 + spec.lean)
+    let side = match spec.side {
+        .Below => if laid && from.y + around.h + 4.0 + h > room.y + room.h && from.y - 4.0 - h >= room.y { vein.TipSide.Above } else { vein.TipSide.Below }
+        .Above => if laid && from.y - 4.0 - h < room.y { vein.TipSide.Below } else { vein.TipSide.Above }
+        .Before => if laid && from.x - w - 4.0 < room.x { vein.TipSide.Below } else { vein.TipSide.Before }
+    }
+    let (x, y): (f32, f32) = match side {
+        .Below => (along, around.h + 4.0)
+        .Above => (along, 0.0 - h - 4.0)
+        .Before => (0.0 - w - 4.0, (around.h - h) * 0.5)
+    }
+    if laid {
+        let kept = vein.kept_in(room, from.x + x, from.y + y, w, h)
+        x = kept.x - from.x
+        y = kept.y - from.y
+    }
+    // What a screen reader comes to, after the control: the words, where they are seen.
+    if words != "" {
+        v.col("said", ui.Box.fixed(0.0, 0.0)) { mut v =>
+            // Over all, so that nothing cuts it, and it takes no tap: what it lies over does.
+            let over = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets.zero(), transition: .Snap })
+            v.row("at", ui.Box { w: .Fixed(w), h: .Fixed(std.num.max<f32>(h, 1.0)), style: over }) { mut v =>
+                v.shift(x, y)
+                vein.aloud(mut v, "words", words)
+                if spec.keys != "" { vein.aloud(mut v, "keys", spec.keys) }
+            }
+        }
+    }
+    if !laid { return out }
+    out.up = true
+    out.rtl = v.rtl()
+    out.left = ui.nonneg_f32(from.x + x)
+    out.top = ui.nonneg_f32(from.y + y)
+    // Unseen until it is known how large it is.
+    out.seen = if size.w > 0.0 { 1.0 } else { 0.0 }
+    if spec.size is .Some(_) { out.w = .Fixed(w) }
+    out
+}
+
+/// Notes how large what was drawn came out, and draws once more where that is news.
+priv fn measured<Msg>(mut v: ui.View<Msg>, wide: ui.Slide, high: ui.Slide, asks: bool) {
+    if asks {
+        let r = v.where_is(v.scope_id(), ui.Rect.new(0.0, 0.0, 0.0, 0.0))
+        if r.w != wide.x || r.h != high.x {
+            v.slide_note(wide, r.w)
+            v.slide_note(high, r.h)
+            v.keep_drawing()
+        }
+    }
+}

@@ -1,0 +1,201 @@
+/// Blood's own calls for a screen reader, on a phone of ours.
+namespace testing.reader_calls_tests
+
+pub enum Msg { Pick(u64) }
+
+pub struct App {
+    pub picked: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            v.button_box("oat", "Oat milk", .Fill, .Fixed(44.0), ui.StyleId.none(), .Pick(1))
+            v.describe_radio(s.picked == 1)
+            v.button_box("soy", "Soy milk", .Fill, .Fixed(44.0), ui.StyleId.none(), .Pick(2))
+            v.describe_choice(s.picked == 2)
+            v.text_box("none", "No milk", .Fill, .Fixed(44.0), ui.StyleId.none())
+            v.describe_disabled()
+            v.describe_choice(false)
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg { .Pick(n) => s.picked = n }
+    }
+}
+
+priv fn shown() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App {}
+    p.show(mut app)
+    assert p.settle(mut app)
+    (p, app)
+}
+
+/// The role and the flags a screen reader is given for what says `words`.
+priv fn told(p: testing.Phone<Msg>, words: str) -> (ui.engine.Role, u8) {
+    for n in ui.ios.spoken(p.w) { if n.words == words { return (n.role, n.flags) } }
+    (ui.engine.Role.Group, 255u8)
+}
+
+test "reader: describe_radio and our describe_choice say one radio button the same" {
+    let (p, app) = shown()
+    let radio = ui.engine.Role.Radio
+    assert p.tap(mut app, "Oat milk")
+    assert told(p, "Oat milk") == (radio, ui.CHECKED) && told(p, "Soy milk") == (radio, 0u8)
+    assert p.tap(mut app, "Soy milk")
+    assert told(p, "Oat milk") == (radio, 0u8) && told(p, "Soy milk") == (radio, ui.CHECKED)
+    // One that takes no press is still one of the set.
+    assert told(p, "No milk") == (radio, ui.DISABLED)
+}
+
+pub enum Step { Next }
+
+pub struct Status {
+    pub at: u64 = 0
+}
+
+impl ui.App<Step> for Status {
+    fn draw(s: Self, mut v: ui.View<Step>) {
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            v.button_box("next", "Next", .Fill, .Fixed(44.0), ui.StyleId.none(), .Next)
+            v.col("status", ui.Box {}) { mut v =>
+                v.describe_live_polite()
+                if s.at == 0 { v.text_box("words", "Ready", .Fill, .Hug, ui.StyleId.none()) }
+                if s.at >= 1 { v.text_box("words", "Sending", .Fill, .Hug, ui.StyleId.none()) }
+                if s.at >= 2 {
+                    v.text_box("how", "Sent", .Fill, .Hug, ui.StyleId.none())
+                    v.decorative()
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, _msg: Step, mut _cmds: ui.Cmds<Step>) { s.at += 1 }
+}
+
+test "reader: a live region says its words when they change, and nothing when it comes up" {
+    let p = testing.phone<Step>()
+    let app = Status {}
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.heard("Ready") == 0
+    assert p.tap(mut app, "Next")
+    assert p.heard("Sending") == 1
+    // What is decorative in it is not said, so nothing is new.
+    assert p.tap(mut app, "Next")
+    assert p.heard("Sending") == 1 && p.heard("Sent") == 0
+}
+
+pub enum Jump { To(u64), Other }
+
+pub struct Jumps {
+    pub seq: u64 = 0
+    pub other: u64 = 0
+}
+
+impl ui.App<Jump> for Jumps {
+    fn draw(s: Self, mut v: ui.View<Jump>) {
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            v.button_box("go", "Go", .Fill, .Fixed(44.0), ui.StyleId.none(), .To(s.seq + 1))
+            v.button_box("other", "Other ${s.other}", .Fill, .Fixed(44.0), ui.StyleId.none(), .Other)
+            v.col("result", ui.Box {}) { mut v =>
+                v.text_box("words", "Three found", .Fill, .Hug, ui.StyleId.none())
+            }
+            v.request_a11y_focus(s.seq)
+        }
+    }
+    fn on(mut s: Self, msg: Jump, mut _cmds: ui.Cmds<Jump>) {
+        match msg {
+            .To(n) => s.seq = n
+            .Other => s.other += 1
+        }
+    }
+}
+
+/// What the cursor was told to move to, with the number it was told with.
+priv fn sent_to<M>(p: testing.Phone<M>) -> (str, u8) {
+    for n in ui.ios.spoken(p.w) { if n.takes != 0u8 { return (n.words.clone(), n.takes) } }
+    ("", 0u8)
+}
+
+test "reader: the cursor goes to what is asked for, once for each number" {
+    let p = testing.phone<Jump>()
+    let app = Jumps {}
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert sent_to(p) == ("", 0u8)
+    assert p.tap(mut app, "Go")
+    let (words, turn) = sent_to(p)
+    assert words == "Three found" && turn != 0u8
+    // Drawing again with the same number asks nothing.
+    assert p.tap(mut app, "Other 0")
+    assert sent_to(p).1 == turn
+    assert p.tap(mut app, "Go")
+    assert sent_to(p).1 != turn
+}
+
+pub struct Turns {}
+
+impl ui.App<Step> for Turns {
+    fn draw(_s: Self, mut v: ui.View<Step>) {
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            v.text_box("a", "Alpha", .Fill, .Hug, ui.StyleId.none())
+            v.col("b", ui.Box {}) { mut v =>
+                v.describe_traversal(2)
+                v.text_box("one", "Bravo one", .Fill, .Hug, ui.StyleId.none())
+                v.text_box("two", "Bravo two", .Fill, .Hug, ui.StyleId.none())
+                v.describe_traversal(-1)
+            }
+            v.text_box("c", "Charlie", .Fill, .Hug, ui.StyleId.none())
+            v.describe_traversal(-1)
+            v.col("d", ui.Box {}) { mut v =>
+                v.reads_first()
+                v.text_box("d", "Delta", .Fill, .Hug, ui.StyleId.none())
+            }
+            v.text_box("e", "Echo", .Fill, .Hug, ui.StyleId.none())
+        }
+    }
+    fn on(mut _s: Self, _msg: Step, mut _cmds: ui.Cmds<Step>) {}
+}
+
+test "reader: parts are read by their numbers, each with what is in it, and what is read first before them" {
+    let p = testing.phone<Step>()
+    let app = Turns {}
+    p.show(mut app)
+    assert p.settle(mut app)
+    let said: Vec<str> = []
+    for n in ui.ios.spoken(p.w) { if n.words.len() > 0 { said.push(n.words.clone()) } }
+    let all = std.text.join(said, " | ")
+    assert p.check(all == "Delta | Charlie | Alpha | Echo | Bravo two | Bravo one", all)
+}
+
+pub struct Levels { pub at: f32 = 25.0 }
+
+impl ui.App<Step> for Levels {
+    fn draw(s: Self, mut v: ui.View<Step>) {
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            v.button_box("next", "Next", .Fill, .Fixed(44.0), ui.StyleId.none(), .Next)
+            v.text_box("plain", "Stored", .Fill, .Hug, ui.StyleId.none())
+            v.describe_range(s.at, 0.0, 50.0)
+            v.text_box("said", "Charge", .Fill, .Hug, ui.StyleId.none())
+            v.describe_range(s.at, 0.0, 50.0)
+            v.describe(0u8, "half full")
+        }
+    }
+    fn on(mut s: Self, _msg: Step, mut _cmds: ui.Cmds<Step>) { s.at += 20.0 }
+}
+
+priv fn value_of<M>(p: testing.Phone<M>, words: str) -> str {
+    for n in ui.ios.spoken(p.w) { if n.words == words { return n.value.clone() } }
+    "?"
+}
+
+test "reader: a range says how far along it is, where the app said nothing else of its value" {
+    let p = testing.phone<Step>()
+    let app = Levels {}
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert value_of(p, "Stored") == "50%" && value_of(p, "Charge") == "half full"
+    assert p.tap(mut app, "Next")
+    assert p.check(value_of(p, "Stored") == "90%", value_of(p, "Stored"))
+}

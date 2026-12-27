@@ -1,0 +1,55 @@
+/// `board.bare.columns`: columns that are all one's own carry and move their cards as `board.columns` does.
+namespace board.own_columns_tests
+
+priv enum Msg { Plan(board.Tap) }
+
+priv struct App {
+    system: vein.System = vein.System {}
+    columns: Vec<board.Column> = []
+    plan: board.Board = board.Board {}
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        let card = v.style(ui.Style { bg: .Some(e.color(.Tertiary)), radius: 4.0 })
+        v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
+            board.bare.columns(mut v, e, "plan", s.columns.view_of(), s.plan, { t => .Plan(t) }, { id => "Card $id" }, { mut v, c =>
+                vein.text(mut v, e, "title", "${s.columns[c].title} of one's own", .Headline, .Primary)
+            }, { mut v, id, move state =>
+                let words = if state.lifted { "Holding $id" } else { "Card $id" }
+                vein.text(mut v, e, "words", words, .Body, .Primary)
+            }, { mut v, at => vein.text(mut v, e, "at", "Column ${std.f32.floor(at + 1.5).to_u64()}", .Footnote, .Secondary) }, board.bare.ColumnsSpec { card, foot: 20.0 })
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg { .Plan(t) => { let _ = s.plan.follow(t, mut s.columns) } }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn started(mut p: testing.Phone<Msg>) -> App {
+    let columns: Vec<board.Column> = [
+        board.Column { id: 1u64, title: "To do", cards: [1u64, 2u64] }
+        board.Column { id: 2u64, title: "Done", cards: [3u64] }
+    ]
+    let app = App { system: p.system, columns }
+    p.show(mut app)
+    assert p.settle(mut app)
+    app
+}
+
+test "columns of one's own carry a card, and move it with the keys and a screen reader" {
+    let p = testing.phone_of<Msg>(900, 600)
+    p.mouse()
+    let app = started(mut p)
+    assert p.sees("To do of one's own") && p.accessible(mut app)
+    assert p.hold_and_drag(mut app, "Card 1", "Card 3") && p.settle(mut app)
+    assert p.check(app.columns[1].cards.len() == 2 && app.columns[1].cards[0] == 1u64, "carried over")
+    assert p.tap(mut app, "Card 3") && p.key(mut app, "opt+left") && p.settle(mut app)
+    assert p.check(app.columns[0].cards.len() == 2, "moved with the keys")
+    assert p.activate(mut app, testing.By { exact: "Move down", spoken: true }) && p.settle(mut app)
+    let q = testing.phone_of<Msg>(320, 640)
+    let small = started(mut q)
+    assert q.check(q.sees("Column 1"), "what is under one column is told which shows")
+}

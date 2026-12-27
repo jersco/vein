@@ -90,8 +90,10 @@ stopped for want of memory, `VEIN_TEST_MEMORY=4000` tells it to use no more than
    that commit become `main`.
 2. `git tag v0.2.0 && git push origin v0.2.0`
 
-The checks of a commit pack the tool on a Mac and on both kinds of Linux, install each and make an app with it.
-`.github/workflows/release.yml` takes those same files, so it builds nothing and waits for no Mac, and makes the release that
+The checks of a commit pack the tool for a Mac and for both kinds of Linux, all on Linux, install each and make an app with it.
+A release waits for "Ready to release": all compiles, the tests on Linux, the web build in a browser, an Android build and
+the installs on Linux. The long checks (phones, other browsers, all that needs a Mac) end in "Checked" after it: what they find is
+mended in the next release. `.github/workflows/release.yml` takes those same files, so it builds nothing and waits for no Mac, and makes the release that
 `install.sh` reads. After that it installs it once more from the web. To try all of it on your own computer: `sh scripts/release/package.sh out && sh scripts/release/install-test.sh out`.
 
 The npm packages hold the same files. The workflow sends them once the repository's variable `NPM` is `true` and npm trusts

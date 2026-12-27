@@ -99,11 +99,15 @@ pub struct Draw {
     /// Triangles seen from behind are not painted: a triangle faces the viewer when its corners go round anticlockwise
     /// on screen.
     pub cull_back: bool = false
+    /// In a door with `depth`: what is nearer hides it, and it hides nothing itself. For what is seen through, such as
+    /// a shadow, smoke or glass: draw it after what is solid.
+    pub sheer: bool = false
 }
 
 /// The part of the world a door's box shows: its corner, its size and how many points of the screen one of its points is.
+/// Of tilted ground, turned `turn` degrees clockwise, it is the box round all that shows.
 @derive(Copy)
-pub struct DoorView { pub x: f32, pub y: f32, pub wide: f32, pub high: f32, pub zoom: f32 }
+pub struct DoorView { pub x: f32, pub y: f32, pub wide: f32, pub high: f32, pub zoom: f32, pub turn: f32 = 0.0 }
 
 /// A finger tapped a door at `x`, `y` of its world. `time` is the engine's clock then, in seconds, as `ui.Frame.time`.
 @derive(Copy)
@@ -138,6 +142,9 @@ pub struct Door {
     /// With `depth`, the edges of its triangles are smooth, with four samples a pixel where the chip has them. A frame
     /// costs more for it, on the web most (`docs/design/door.md`).
     pub smooth: bool = false
+    /// The door may be drawn with fewer pixels than the screen has, and stretched over its box, where the chip cannot
+    /// fill them all in time: the engine finds how many from the times of its frames. What lies over it stays sharp.
+    pub coarser: bool = false
 }
 
 /// A box that the shaders of `door` paint.
@@ -164,7 +171,7 @@ pub fn View.door<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, move door: ui.Do
     }
     v.decl.doors.push(ui.engine.DoorAt {
         node, number: id.bits, key: key.clone(), wide: asked.wide, high: asked.high, of: asked.camera, moving: asked.moving, follow: asked.follow
-        taps: asked.taps, told, draws, drawn_ns: v.now_ns, note: std.mem.replace(mut asked.note, []), depth: asked.depth, smooth: asked.smooth
+        taps: asked.taps, told, draws, drawn_ns: v.now_ns, note: std.mem.replace(mut asked.note, []), depth: asked.depth, smooth: asked.smooth, coarser: asked.coarser
     })
     // Marks the node as one that a door paints, for what keeps a subtree from one draw to the next.
     v.decl.images.push(ui.engine.ImageAt { node, image: ui.ImageId { raw: ui.engine.DOOR_NODE } })
@@ -179,9 +186,7 @@ pub fn View.door<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, move door: ui.Do
 fn Scene.in_world<Msg>(w: ui.Scene<Msg>, node: u32, rect: ui.Rect, x: f32, y: f32) -> Option<(f32, f32)> {
     for at in w.slab.v.decl.doors {
         if at.node != node { continue }
-        let (ox, oy) = at.origin(rect)
-        let scale = at.zoom()
-        return .Some(((x - ox) / scale, (y - oy) / scale))
+        return .Some(at.world(rect, x, y))
     }
     .None
 }
@@ -268,8 +273,17 @@ pub fn Scene.run_frame<A: ui.App<Msg>, Msg>(mut w: ui.Scene<Msg>, mut app: A) {
 fn Scene.note_held<Msg>(mut w: ui.Scene<Msg>) {
     w.slab.v.door_held.clear()
     w.slab.v.door_held.append_copy(w.doors.held)
+    for h in w.doors.twice { w.slab.v.door_held.retain(|held: u64| -> bool { held != h }) }
     w.draft.door_held.clear()
-    w.draft.door_held.append_copy(w.doors.held)
+    w.draft.door_held.append_copy(w.slab.v.door_held)
+}
+
+/// After the window has been given a frame's `calls` for its doors.
+fn Scene.doors_given<Msg>(mut w: ui.Scene<Msg>, calls: u64, lost: bool) {
+    if calls > 0u64 { w.note_held() }
+    // What was lost, or is missing under a second name, goes with the next draw, which no memo may answer: what it kept
+    // names bytes without bringing them.
+    if lost || w.doors.short { w.slab.v.reset_memo(); w.draft.reset_memo(); w.invalidate() }
 }
 
 /// Tells each door that follows its camera what it shows now, and has `draw` run again when that is far from what it was
@@ -281,9 +295,7 @@ fn Scene.watch_doors<Msg>(mut w: ui.Scene<Msg>) {
         if !door.follow || node >= w.slab.shown.presented.len() { continue }
         let rect = w.slab.shown.presented[node]
         if !(rect.w > 0.0 && rect.h > 0.0) || !(door.zoom() > 0.0) { continue }
-        let (ox, oy) = door.origin(rect)
-        let k = door.zoom()
-        let now = ui.DoorView { x: (rect.x - ox) / k, y: (rect.y - oy) / k, wide: rect.w / k, high: rect.h / k, zoom: k }
+        let now = door.seen_in(rect)
         if view_moved(door.told, now) { far = true }
         noted(mut w.slab.v.door_views, door.number, now)
         noted(mut w.draft.door_views, door.number, now)
@@ -300,7 +312,7 @@ priv fn view_moved(told: Option<ui.DoorView>, now: ui.DoorView) -> bool {
     let .Some(t) = told else { return true }
     let grown = now.zoom / t.zoom
     std.f32.abs(now.x - t.x) > t.wide / 4.0 || std.f32.abs(now.y - t.y) > t.high / 4.0 || grown > 1.25 || grown < 0.8
-        || now.wide > t.wide * 1.25 || now.high > t.high * 1.25
+        || now.wide > t.wide * 1.25 || now.high > t.high * 1.25 || std.f32.abs(now.turn - t.turn) > 20.0
 }
 
 /// Whether nothing is to move that need not: the person asked for less motion, or to save power.

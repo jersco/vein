@@ -1,6 +1,10 @@
 // The browser's address bar, history and Back. What to do is decided in Blood (`pkg/ui/ext/address_bar.blood`), which says it
 // a line at a time: this does it, and tells Blood where the person is.
-const Address = 267, Load = 1, Step = 2, LATER = 0x10000 // ui.ios.LATER
+const Address = 267, Load = 1, Step = 2, Moved = 16, LATER = 0x10000 // ui.ios.LATER
+
+// Back or Forward pressed while the app is still loading: where the person lands is their choice, not the site opened anew.
+let moved = false
+addEventListener('popstate', () => { moved = true })
 
 export class AddressBar {
     constructor(view) {
@@ -26,7 +30,7 @@ export class AddressBar {
         this.started = true
         history.scrollRestoration = 'manual'
         if (!Number.isInteger(history.state?.blood)) history.replaceState({ ...history.state, ...this.entry() }, '')
-        this.tell(Load)
+        this.tell(moved ? Load | Moved : Load)
         addEventListener('popstate', () => this.popped())
     }
     tell(how) {

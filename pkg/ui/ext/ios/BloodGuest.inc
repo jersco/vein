@@ -34,6 +34,8 @@ bool blood_guest_home_deliver(uint64_t host, uint64_t id, const uint8_t *packet,
     self.other = nil;
     [self endEditing:YES];
     if (self.renderer) { ui_metal_destroy(self.renderer); self.renderer = NULL; }
+    self.tree = nil;
+    self.words = nil;
     self.elements = nil;
     self.accessibilityElements = nil;
     self.size = CGSizeZero;

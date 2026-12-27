@@ -2,12 +2,15 @@
 # Moves Vein to another release of Blood. It changes files and runs nothing of Blood's. docs/design/blood-releases.md says what
 # comes around these three steps.
 #   scripts/release/update-blood.sh 0.0.23       the pin: the release's checksums, written with the version where they are pinned
-#   scripts/release/update-blood.sh ui 0.0.23    what Blood changed in pkg/ui and pkg/abi, merged into ours
+#   scripts/release/update-blood.sh ui 0.0.23    what Blood changed in the packages of it we carry, merged into ours
 #   scripts/release/update-blood.sh ui-done      once no conflict is left: records the release ours are now merged with
 # BLOOD_SRC=folder takes the releases from a clone you already have.
 set -eu
 cd "$(dirname "$0")/../.."
 base_at=pkg/ui/BASE
+# The packages of Blood's we carry. ui and abi may hold changes of ours; the others are theirs as they are, and take
+# their new files by themselves.
+carried="pkg/ui pkg/abi pkg/motion pkg/color pkg/gpu"
 
 # pkg/ui/BASE also names the files that began as theirs and are ours now: "ours <path>". A merge leaves them alone.
 ours_now() { sed -n 's/^ours //p' $base_at; }
@@ -32,7 +35,7 @@ keep_removed() {
   cat "$tmp/kept" >"$1"
 }
 
-markers() { git grep -nIE '^(<<<<<<<|>>>>>>>) ' -- pkg/ui pkg/abi | cut -c1-120; }
+markers() { git grep -nIE '^(<<<<<<<|>>>>>>>) ' -- $carried | cut -c1-120; }
 
 if [ "${1:-}" = ui-done ]; then
   [ -f $base_at.next ] || { echo "No merge is waiting to be finished." >&2; exit 1; }
@@ -40,14 +43,14 @@ if [ "${1:-}" = ui-done ]; then
   if [ -n "$left" ]; then echo "Still to resolve:" >&2; echo "$left" >&2; exit 1; fi
   mv $base_at.next $base_at
   mv scripts/check/engine-base.txt.next scripts/check/engine-base.txt
-  echo "pkg/ui and pkg/abi are recorded as merged with $(sed -n 's/^\(v[0-9.]*\) .*/\1/p' $base_at)."
+  echo "$carried are recorded as merged with $(sed -n 's/^\(v[0-9.]*\) .*/\1/p' $base_at)."
   exit 0
 fi
 
 merge_ui() {
   new=v$1
   [ ! -f $base_at.next ] || { echo "A merge is waiting: resolve it, then scripts/release/update-blood.sh ui-done." >&2; exit 1; }
-  [ -z "$(git status --porcelain -- pkg/ui pkg/abi)" ] || { echo "Commit pkg/ui and pkg/abi first, so that the merge can be undone." >&2; exit 1; }
+  [ -z "$(git status --porcelain -- $carried)" ] || { echo "Commit $carried first, so that the merge can be undone." >&2; exit 1; }
   base=$(sed -n 's/^\(v[0-9.]*\) .*/\1/p' $base_at); was=$(sed -n 's/^v[0-9.]* //p' $base_at)
   src=${BLOOD_SRC:-}
   if [ -z "$src" ]; then
@@ -60,7 +63,7 @@ merge_ui() {
   to=$(git -C "$src" rev-parse --short=8 "$new^{commit}")
 
   # One line for each file that either release has: its path, its id in the base, its id in the new one.
-  ids() { git -C "$src" ls-tree -r "$1" -- pkg/ui pkg/abi | awk '{ print $4 "\t" $3 }' | LC_ALL=C sort; }
+  ids() { git -C "$src" ls-tree -r "$1" -- $carried | awk '{ print $4 "\t" $3 }' | LC_ALL=C sort; }
   ids "$base" >"$tmp/base"; ids "$new" >"$tmp/new"
   tab=$(printf '\t')
   LC_ALL=C join -t "$tab" -a 1 -a 2 -e - -o 0,1.2,2.2 "$tmp/base" "$tmp/new" >"$tmp/both"
@@ -74,6 +77,7 @@ merge_ui() {
     # Made from the shaders by build-metallib.sh: never merged.
     case $f in *.metallib|*_metallib.inc) continue ;; esac
     if [ ! -f "$f" ]; then
+      case $b$f in -pkg/motion/*|-pkg/color/*|-pkg/gpu/*) mkdir -p "$(dirname "$f")"; theirs "$n" >"$f"; echo "$f" >>"$tmp/clean"; continue ;; esac
       if [ "$b" = - ]; then echo "$f" >>"$tmp/added"; else echo "$f" >>"$tmp/dropped"; fi
       continue
     fi
@@ -112,7 +116,8 @@ merge_ui() {
   fi
   if grep -q 'shaders.metal' "$tmp/clean" "$tmp/conflicts"; then echo "Shaders changed: sh pkg/ui/mac/build-metallib.sh && node pkg/ui/ext/android/make-shaders.mjs"; fi
   echo "$(count "$tmp/dropped") files that changed are ones we do not have."
-  echo "Resolve, run the tests, then: scripts/release/update-blood.sh ui-done"
+  echo "Resolve, then read what no conflict says: node scripts/release/left-out.mjs CLONE $base $new"
+  echo "Build the hosts and run the tests, then: scripts/release/update-blood.sh ui-done"
 }
 
 step=pin

@@ -7,8 +7,12 @@
 - **Inside `pkg/ui/ext/`** everything is ours alone, in folders of the same names (`ext/slab/`, `ext/ios/`, `ext/web/`).
   The namespaces did not change: an app and the rest of the engine name things as before.
 
+`pkg/motion`, `pkg/color` and `pkg/gpu` are packages their `ui` uses. We carry them as they are: nothing of ours goes in.
+
 A new addition goes in `ext/`. Where one of their files has to do something for it, it says so in a call of a line or
 two. When Blood does what a part of ours does, that part goes.
+
+What Blood's `ui` would need for us to use it without a copy is in [blood-hooks.md](blood-hooks.md).
 
 ## How the line is held
 
@@ -31,13 +35,18 @@ change of theirs to it is dropped.
 
 ## The additions
 
+Blood 0.0.24 took no file out. Its screen reader calls are now the ones for radio buttons, pictures, live regions,
+ranges, reading order and focus, and our hosts act on them. Ours that remain say more: `View.announce` has urgent news
+in words of its own, `View.adjusts` takes a screen reader's steps to the app, where their ranges are numbers alone, and
+there is no call of theirs for a checkbox.
+
 "Hooks into" names their files that call into the part; a part with none only uses what is theirs. "Goes when" is what
 Blood would have to bring for it to be taken out.
 
 | Addition | Files in `ext/` | Hooks into | Why Blood's own does not do | Goes when |
 | --- | --- | --- | --- | --- |
 | Long lists and walls that need nothing from the app | `lazy`, `list`, `list_anchor`, `wall` | `step`, `view`, `slab/layout`, `host/text` | `View.list` asks the app for the window and the row heights, and keeps the rows edge to edge. Ours measures, remembers the place, anchors it when data changes, moves rows that are reordered, and has columns of unequal height | their list measures its own rows, keeps its place and animates reordering |
-| Raw touches and what they mean | `touch/`, `tap`, `hover`, `marks`, `share`, `input` | `step`, `view`, `routing/`, `motion/book`, `window/core` | their hosts each decide what a tap, a drag and a fling are. Ours decide nothing, so all platforms feel alike and one set of tests covers them | they take raw touches and hold the rules in Blood |
+| Raw touches and what they mean | `touch/`, `tap`, `hover`, `marks`, `share`, `input`, `motion/fling` | `step`, `view`, `routing/`, `motion/book`, `window/core` | their hosts each decide what a tap, a drag and a fling are. Ours decide nothing, so all platforms feel alike and one set of tests covers them | they take raw touches and hold the rules in Blood |
 | Gestures a component keeps to itself | `gesture`, `turns`, `drag`, `lift`, `frame`, `slide` | `step`, `view`, `routing/`, `motion/book` | `View.on_drag` sends the app a message per move, and `draw` runs for each | a drag can move a value without `draw` |
 | Movement without `draw` | `follow`, `drift`, `moving`, `slab/follow`, `slab/ticking`, `motion/places`, `deadline` | `step`, `slab/`, `motion/book`, `routing/projection`, `gpu/encode`, `window/shell` | `Style.transition` eases one box from a style to the next; what follows a finger, a scroll or the clock goes through `View.spring`, which gives `draw` the value, so `draw` runs every frame | a box's place, size, fade and color can follow a spring in the engine |
 | Zoom, turn and pose | `zoom`, `zoom_hand`, `turn`, `pose`, `slab/posed`, `routing/turned`, `gpu/turned` | `gpu/encode`, `routing/`, `window/`, `a11y`, `slab/`, `step` | theirs has `Style.scale` and `rotation` for the paint of one box. Touches, clips and screen reader boxes of a whole subtree do not follow | a subtree has a transform that paint, hit tests and accessibility share |
@@ -55,3 +64,22 @@ Blood would have to bring for it to be taken out.
 | Languages and places | `words`, `translate`, `locale`, `plurals` | `step`, `slab/layout`, `view`, `app`, `motion/book` | theirs has none of it | they have it |
 | What a platform brings | `drop`, `native_view`, `address_bar`, `post`, `work` | `step`, `view`, `a11y`, `routing/` | theirs has windows, not phones and browsers: no drops from other apps, native views, address bar, or a count of a frame's work | they have it |
 | Hosts | `ios/`, `android/`, `web/`, `mac/`'s additions, `host/stand_ins.c`, `ios/surface`, `ios/picture`, `ios/audit`, `ios/faults`, `ios/testing` | `mac/metal_mac.m`, `mac/shaders_msl.h`, `android/host/vulkan_memory.h` | theirs are for Mac, Linux and Windows windows | they have an iPhone, Android and web host |
+
+## What a screen reader costs on iPhone and Mac
+
+Blood builds its tree at every change. The host (`pkg/ui/ext/ios/BloodElement.inc`) makes the system's elements of it, and
+sends its notices, only from the first time something asks the view for them, so no reader has to be recognized and
+nothing has to be switched on for Voice Control, Full Keyboard Access or a UI test. After that first question it goes on
+for as long as the app runs. The keyboard is held by an empty view inside the surface (`BloodEar`): UIKit tells
+accessibility who has the keyboard, and of a view of elements it asks for the first, which on a Mac was such a question
+at every start.
+
+Main-thread time per frame on elements and notices, the Gallery with no reader, 27 December 2026, measured with timing
+put into a build that was thrown away. The iPhone is a simulator, where something still listened to the notices during
+the Table and the sheet. Blood's own tree is not in these numbers.
+
+| | Mac, before | Mac, after | iPhone, before | iPhone, after |
+|---|---|---|---|---|
+| Scrolling 100,000 rows | 0.24–0.26 ms | 0.007 ms | 0.07–0.12 ms | under 0.008 ms |
+| Scrolling the Table | 0.28–0.33 ms | 0.009 ms | 0.23–0.24 ms | 0.006 ms |
+| A sheet that moves (on a Mac: opens and goes) | 0.10–0.11 ms | 0.006 ms | 0.19 ms | 0.004 ms |

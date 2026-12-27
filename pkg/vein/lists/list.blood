@@ -23,14 +23,8 @@ pub fn lazy_section<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, gues
     v.col(key, ui.Box { style: place }) { mut v =>
         if header != "" { section_words(mut v, e, "header", header, true, 0.0) }
         v.col("card", ui.Box { style: st }) { mut v =>
-            // The rows are what `View.lazy` makes, keyed by `id` where it keys them by place. No row is wrapped unlike
-            // the others: one that comes to the top keeps what it has going.
-            let (first, end, above, below) = v.lazy_open(ROWS, count, e.pt(guess * e.theme.space.density))
-            v.col(ROWS, ui.Box {}) { mut v =>
-                v.spacer("above", .Fill, .Fixed(above))
-                for i in first..end { v.col_ix(id(i), ui.Box {}) { mut v => body(mut v, i) } }
-                v.spacer("below", .Fill, .Fixed(below))
-            }
+            // No row is wrapped unlike the others: one that comes to the top keeps what it has going.
+            v.lazy_keyed(ROWS, count, e.pt(guess * e.theme.space.density), { i => id(i) }) { mut v, i => body(mut v, i) }
         }
         if footer != "" { section_words(mut v, e, "footer", footer, false, e.space(.Near)) }
     }
@@ -39,13 +33,7 @@ pub fn lazy_section<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, gues
 /// A grid of `count` cells in `columns` columns, `gap` points apart and about `guess` points high.
 @inline
 pub fn lazy_grid<Msg>(mut v: ui.View<Msg>, key: str, count: u64, columns: u64, gap: f32, guess: f32, body: |mut ui.View<Msg>, u64| -> ()) {
-    let n = std.num.max<u64>(columns, 1)
-    v.lazy(key, (count + n - 1) / n, guess + gap) { mut v, r =>
-        let cols: Vec<ui.GridTrack> = [ui.GridTrack.Fr { n: 1.0 } for _ in 0..n]
-        v.grid("row", ui.Box { gap, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: gap } }, cols) { mut v =>
-            for i in r * n..std.num.min<u64>((r + 1) * n, count) { v.col_ix(i, ui.Box {}) { mut v => body(mut v, i) } }
-        }
-    }
+    v.lazy_cells(key, count, columns, gap, guess) { mut v, i => body(mut v, i) }
 }
 
 /// A group of a list's rows, with a title above that stays in view and words below. `keeps` holds its rows in while
@@ -99,15 +87,15 @@ pub struct RowLook {
 @derive(Copy)
 pub struct ListMotion {
     /// Rows making room and closing up, and a row finding its place.
-    pub make_room: ui.motion.Token = ui.motion.REFLOW
-    pub appear: ui.motion.Token = ui.motion.REFLOW
+    pub make_room: motion.Token = motion.REFLOW
+    pub appear: motion.Token = motion.REFLOW
     /// A row that is taken away.
-    pub leave: ui.motion.Token = ui.motion.REFLOW
+    pub leave: motion.Token = motion.REFLOW
     /// A swiped row going back or staying open.
-    pub swipe: ui.motion.Token = ui.motion.REFLOW
+    pub swipe: motion.Token = motion.REFLOW
     /// The circles of edit mode.
-    pub edit: ui.motion.Token = ui.motion.REFLOW
-    pub scroll: ui.motion.Token = ui.motion.SETTLE
+    pub edit: motion.Token = motion.REFLOW
+    pub scroll: motion.Token = motion.SETTLE
 }
 
 /// Scroll until row `row` is at the top: change `turn` to ask again.
@@ -533,7 +521,7 @@ priv fn list_query(spec: ListSpec, shape: ui.ListShape, f: ListFrame) -> ui.List
         springs: ui.ListSprings { make_room: spec.motion.make_room, appear: spec.motion.appear, scroll: spec.motion.scroll }
         pin_headers: if f.titles { .Some(f.above) } else { .None }, pin_footers: if f.titles { .Some(f.below) } else { .None }
         follow: f.open, covered: ui.Insets { left: 0.0, top: f.above, right: 0.0, bottom: f.below + spec.under }
-        stays_at_end: spec.stays_at_end
+        stays_at_end: spec.stays_at_end, keeps_focused: true
         near_end: if spec.more > 0 && shape.rows > 0 { .Some((spec.more.to_f32() * f.row_h, TOLD_MORE)) } else { .None }
         beyond: if spec.away > 0.0 { .Some((spec.away, TOLD_AWAY, TOLD_BACK)) } else { .None }
         jump: if spec.scroll_to is .Some(s) && shape.rows > 0 { .Some((if s.row == END { ui.LIST_END } else { shape.at_of_row(std.num.min<u64>(s.row, shape.rows - 1)) }, s.turn)) } else { .None }

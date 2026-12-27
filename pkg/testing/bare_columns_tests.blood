@@ -1,0 +1,201 @@
+/// `vein.bare.split` and `vein.bare.sidebar`, drawn with plain boxes: what they do with no look of Vein's.
+namespace testing.bare_columns_tests
+
+pub enum Msg { Split(vein.SplitTap), Side(vein.SidebarTap), Open }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    rtl: bool = false
+    sidebar: bool = false
+    side: vein.Sidebar = vein.Sidebar {}
+    path: vein.Split<u64> = vein.Split {}
+}
+
+priv fn plain(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x888888u32, 1.0)), corners: .Sharp, pad: ui.Insets.zero() })
+    v.rect(key, ui.Box { w: .Fill, h: .Fill, style: st })
+}
+
+priv fn places(mut v: ui.View<Msg>, e: vein.Env, s: App) {
+    let names = ["Inbox", "Sent"]
+    v.col("places", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        for i in 0..2u64 {
+            vein.bare.press(mut v, e, "p$i", names[i], ui.Box { h: .Fixed(44.0) }, .Side(.Chosen(i)), vein.bare.PressSpec { on: .Some(s.side.chosen == i) }) { mut v, move _p =>
+                vein.span(mut v, e, "words", names[i], .Body, .Primary)
+            }
+        }
+    }
+}
+
+priv fn drawn_sidebar(mut v: ui.View<Msg>, e: vein.Env, s: App) {
+    let items: Vec<vein.SidebarItem> = [vein.SidebarItem { words: "Inbox", keys: "cmd+1" }, vein.SidebarItem { words: "Sent", keys: "cmd+2" }]
+    vein.bare.sidebar(mut v, e, "side", items, s.side, vein.SidebarSpec {}, { t => .Side(t) }) { mut v, move _st, move part =>
+        match part {
+            .Places => places(mut v, e, s)
+            .Page(i) => v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v => vein.span(mut v, e, "title", if i == 0 { "Your inbox" } else { "What was sent" }, .Body, .Primary) }
+            .Divider => plain(mut v, "line")
+            .Shade => plain(mut v, "shade")
+        }
+    }
+}
+
+priv fn drawn_split(mut v: ui.View<Msg>, e: vein.Env, s: App) {
+    vein.bare.split(mut v, e, "split", s.path, vein.SplitSpec {}, { t => .Split(t) }) { mut v, move e, move _st, move part =>
+        match part {
+            .Page(i) => v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                if i == 0 {
+                    vein.bare.press(mut v, e, "open", "The list", ui.Box { h: .Fixed(44.0) }, .Open) { mut v, move _p => vein.span(mut v, e, "words", "The list", .Body, .Primary) }
+                } else { vein.span(mut v, e, "words", "The letter", .Body, .Primary) }
+            }
+            .Divider => plain(mut v, "line")
+        }
+    }
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        let way = v.style(ui.Style { direction: if s.rtl { .RightToLeft } else { .LeftToRight }, pad: ui.Insets.zero() })
+        v.col("all", ui.Box { w: .Fill, h: .Fill, style: way }) { mut v =>
+            if s.sidebar { drawn_sidebar(mut v, e, s) } else { drawn_split(mut v, e, s) }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Split(t) => s.path.follow(t)
+            .Side(t) => s.side.follow(t)
+            .Open => s.path.show(1, 1u64)
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn narrow(mut p: testing.Phone<Msg>, rtl: bool, sidebar: bool) -> App {
+    let app = App { system: p.system, rtl, sidebar }
+    p.show(mut app)
+    p.settle(mut app)
+    app
+}
+
+priv fn large(mut p: testing.Phone<Msg>, rtl: bool, sidebar: bool) -> App {
+    p.mouse()
+    narrow(mut p, rtl, sidebar)
+}
+
+/// A finger that goes from `from` to `to` across the middle of the screen.
+priv fn across(mut p: testing.Phone<Msg>, mut app: App, from: f32, to: f32) {
+    p.finger_down(mut app, from, 400.0)
+    p.move_to(mut app, to, 400.0)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+}
+
+test "bare columns: a finger from the edge pulls the drawer out, and a press beside it puts it away" {
+    let p = testing.phone<Msg>()
+    let app = narrow(mut p, false, true)
+    assert p.gone("Inbox")
+    across(mut p, mut app, 3.0, 260.0)
+    assert p.check(app.side.out, "not out")
+    assert p.check(p.rect("Inbox").x < 40.0, "the places stand at the left: ${p.rect("Inbox").x}")
+    p.tap_at(mut app, 380.0, 400.0)
+    p.settle(mut app)
+    assert p.check(!app.side.out, "still out")
+    assert p.gone("Inbox")
+}
+
+test "bare columns: cmd+B brings the drawer, Escape puts it away, and a place's keys choose it" {
+    let p = testing.phone<Msg>()
+    let app = narrow(mut p, false, true)
+    assert p.key(mut app, "cmd+b")
+    p.settle(mut app)
+    assert p.check(app.side.out && p.sees("Inbox"), "cmd+B brought nothing")
+    assert p.key(mut app, "escape")
+    p.settle(mut app)
+    assert p.check(!app.side.out, "Escape left it")
+    assert p.key(mut app, "cmd+2")
+    p.settle(mut app)
+    assert p.equals(app.side.chosen, 1u64, "chosen")
+    assert p.sees("What was sent")
+}
+
+test "bare columns: a screen reader hears the drawer as a dialog, which place is chosen, and a way to close it" {
+    let p = testing.phone<Msg>()
+    let app = narrow(mut p, false, true)
+    assert p.key(mut app, "cmd+b")
+    p.settle(mut app)
+    let dialogs: u64 = 0
+    for node in ui.ios.spoken(p.w) { if node.role is .Dialog { dialogs += 1 } }
+    assert p.equals(dialogs, 1u64, "dialogs")
+    if p.find("Inbox") is .Some(f) { assert p.check(f.chosen, "the chosen place is not said to be") }
+    if p.find("Sent") is .Some(f) { assert p.check(!f.chosen, "the other is said to be chosen") }
+    assert p.activate(mut app, "Close sidebar")
+    p.settle(mut app)
+    assert p.check(!app.side.out, "still out")
+}
+
+test "bare columns: the edge of a sidebar is dragged, and well past its narrowest it closes" {
+    let p = testing.phone_of<Msg>(1024, 700)
+    let app = large(mut p, false, true)
+    let at = p.rect("Your inbox").x
+    assert p.check(std.f32.abs(at - 220.0) < 2.0, "the page stands after the places: ${at}")
+    across(mut p, mut app, 220.0, 300.0)
+    let wider = p.rect("Your inbox").x
+    assert p.check(wider > at + 60.0, "the edge did not follow: ${at} became ${wider}")
+    across(mut p, mut app, wider, 20.0)
+    assert p.check(!app.side.open, "still open")
+}
+
+test "bare columns: the edge between two columns is dragged" {
+    let p = testing.phone_of<Msg>(1024, 700)
+    let app = large(mut p, false, false)
+    assert p.tap(mut app, "The list")
+    p.settle(mut app)
+    let at = p.rect("The letter").x
+    assert p.check(std.f32.abs(at - 300.0) < 2.0, "the second column: ${at}")
+    across(mut p, mut app, 300.0, 380.0)
+    assert p.check(std.f32.abs(p.rect("The letter").x - 380.0) < 8.0, "the edge did not follow: ${p.rect("The letter").x}")
+}
+
+test "bare columns: in a narrow window what was chosen is pushed, and a finger from the edge goes back" {
+    let p = testing.phone<Msg>()
+    let app = narrow(mut p, false, false)
+    assert p.tap(mut app, "The list")
+    p.settle(mut app)
+    assert p.sees("The letter") && p.gone("The list")
+    across(mut p, mut app, 3.0, 340.0)
+    assert p.equals(app.path.path.len(), 0u64, "still pushed")
+    assert p.sees("The list")
+}
+
+test "bare columns: right to left a finger from the right edge goes back" {
+    let p = testing.phone<Msg>()
+    let app = narrow(mut p, true, false)
+    assert p.tap(mut app, "The list")
+    p.settle(mut app)
+    assert p.sees("The letter") && p.gone("The list")
+    across(mut p, mut app, 3.0, 340.0)
+    assert p.equals(app.path.path.len(), 1u64, "the left edge went back")
+    across(mut p, mut app, 399.0, 60.0)
+    assert p.equals(app.path.path.len(), 0u64, "still pushed")
+    assert p.sees("The list")
+}
+
+test "bare columns: right to left the drawer comes from the right" {
+    let p = testing.phone<Msg>()
+    let app = narrow(mut p, true, true)
+    across(mut p, mut app, 399.0, 140.0)
+    assert p.check(app.side.out, "not out")
+    let row = p.rect("Inbox")
+    assert p.check(row.x + row.w > 362.0 && row.x > 100.0, "the places stand at the right: ${row.x} to ${row.x + row.w}")
+    across(mut p, mut app, 200.0, 390.0)
+    assert p.check(!app.side.out, "a finger to the right did not put it away")
+}
+
+test "bare columns: right to left the edges go the other way" {
+    let p = testing.phone_of<Msg>(1024, 700)
+    let app = large(mut p, true, false)
+    assert p.tap(mut app, "The list")
+    p.settle(mut app)
+    across(mut p, mut app, 724.0, 644.0)
+    assert p.check(app.path.widths[0] > 360.0 && app.path.widths[0] < 400.0, "the list is ${app.path.widths[0]} wide")
+}

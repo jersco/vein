@@ -165,6 +165,15 @@ static VkExtent2D vk_pick_extent(
     };
 }
 
+// Keep triple-buffering when minImageCount < 3 without allocating an extra
+// buffer on drivers that already require 3 or more (e.g. 4 on Adreno).
+static uint32_t vk_pick_image_count(const VkSurfaceCapabilitiesKHR *caps) {
+    uint32_t want = caps->minImageCount < 3u ? 3u : caps->minImageCount;
+    if (caps->maxImageCount > 0u && want > caps->maxImageCount) want = caps->maxImageCount;
+    if (want < caps->minImageCount) want = caps->minImageCount;
+    return want;
+}
+
 static bool vk_has_ext(const VkExtensionProperties *exts, uint32_t n, const char *name) {
     for (uint32_t i = 0u; i < n; i++) {
         if (strcmp(exts[i].extensionName, name) == 0) return true;
@@ -444,8 +453,7 @@ static bool vk_recreate_swapchain(BloodAndroidRenderer *r) {
         goto fail;
     }
 
-    uint32_t req_imgs = caps.minImageCount == UINT32_MAX ? UINT32_MAX : caps.minImageCount + 1u;
-    if (caps.maxImageCount > 0u && req_imgs > caps.maxImageCount) req_imgs = caps.maxImageCount;
+    uint32_t req_imgs = vk_pick_image_count(&caps);
     if (req_imgs == 0u) {
         r->surface_lost = true;
         goto fail;

@@ -53,7 +53,7 @@ private const val Family = 262 // ui.ios.EV_FAMILY
 internal const val Away = 272 // ui.EV_AWAY
 private const val Address = 267; private const val AtLink = 4 // ui.EV_ADDRESS, ui.AT_LINK
 // Android's back gesture is the system's own, so the host pans with it itself.
-private const val PanBegin = 0; private const val PanMove = 1; private const val PanEnd = 2; private const val PanCancel = 3
+private const val PanMove = 1; private const val PanEnd = 2; private const val PanCancel = 3; private const val PanBack = 7 /* ui.PAN_BACK */
 // Raw touches, which `ui.touch` in Blood makes presses, scrolls and pans of: see there for what the numbers mean. `Held` is Ctrl or Command with a wheel.
 private const val RawTouch = 264; private const val Wheel = 265; private const val Notched = 1; private const val Held = 1 shl 27
 private const val DownPhase = 0; private const val MovePhase = 1; private const val UpPhase = 2; private const val CancelPhase = 3; private const val HoverPhase = 4
@@ -597,7 +597,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
 
     /** What Android's back gesture means here (`View.way_out`): what closes something on top, or a page's way back. Null leaves the app. */
     fun way(): Node? {
-        val all = nodes.flatMap { listOf(it) + it.offers }.filter { it.role == 7 || it.role == 14 }
+        val all = nodes.flatMap { listOf(it) + it.offers }.filter { it.role == 7 || it.role == 15 }
         return all.lastOrNull { it.way == 1 } ?: all.lastOrNull { it.way == 2 && it.flags and 8 == 0 }
     }
     var wayChanged: () -> Unit = {}
@@ -612,11 +612,12 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         send(Pan, phase shl 28 or (clamp(origin.x) shl 14) or clamp(origin.y), fixed(p.x), fixed(p.y))
         return asked and Panning != 0
     }
-    /** The page follows the finger from the edge, as with Blood's own gesture. False when there is no page to move. */
+    /** The page follows the finger from the edge, as with Blood's own gesture. False when there is no page to move.
+     *  Always told as from the left, whichever edge it came from: Blood mirrors it for a page that reads right to left. */
     fun backBegan(y: Float): Boolean {
         if (finger || takesBack() || way()?.way != 2) return false
         origin = At(1f, (y / scale).coerceIn(1f, full - 1))
-        backing = pan(PanBegin, At(12f, origin.y))
+        backing = pan(PanBack, At(12f, origin.y))
         return backing
     }
     fun backMoved(part: Float) { if (backing) { previous = At(12 + part * across * 0.6f, origin.y); pan(PanMove, previous) } }
@@ -760,7 +761,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         for (i in 0 until count) {
             val n = read(i)
             // An action follows what offers it.
-            if (n.role == 14 /* UI_A11Y_ROLE_ACTION */) told.lastOrNull()?.takeIf { it.id == n.within }?.offers?.add(n) else told.add(n)
+            if (n.role == 15 /* UI_A11Y_ROLE_ACTION */) told.lastOrNull()?.takeIf { it.id == n.within }?.offers?.add(n) else told.add(n)
         }
         this.nodes = told
         reader.changed()

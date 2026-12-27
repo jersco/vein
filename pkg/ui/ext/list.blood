@@ -112,11 +112,11 @@ pub struct ListHeights {
 @derive(Copy)
 pub struct ListSprings {
     /// Making room and closing up.
-    pub make_room: ui.motion.Token
+    pub make_room: motion.Token
     /// A new row, from 0 to 1.
-    pub appear: ui.motion.Token
+    pub appear: motion.Token
     /// Scrolling to a row.
-    pub scroll: ui.motion.Token
+    pub scroll: motion.Token
 }
 
 /// One item to declare, `y` points below `ListPlan.base`.
@@ -178,6 +178,7 @@ pub struct ListQuery {
     pub stays_at_end: bool = false
     /// Points, and a code to post once the end goes further than that below the screen, and another once it is back.
     pub beyond: Option<(f32, u64, u64)> = .None
+    pub keeps_focused: bool = false // Makes the row with the keyboard wherever it is: the items are then no one run.
 }
 
 /// Where a dragged row is and would go.
@@ -290,9 +291,8 @@ pub fn View.list_place<Msg>(mut v: ui.View<Msg>, id: ui.Id, rows_id: ui.Id, q: L
     // Which items, in order: the ones near the screen, then what is dragged or stuck, on top.
     let want: Vec<u64> = [i for i in first..end]
     let drag = v.lazies.lists[k].drag
-    if drag is .Some(d) && d.from < count {
-        want = [i for i in want if i != d.from]
-    }
+    if q.keeps_focused { want = v.with_kept_row(id, rows_id, move want, count, { at => let item = q.shape.item(at); if item.kind is .Row { key(item.row) } else { header_key(item) } }) }
+    if drag is .Some(d) && d.from < count { want = [i for i in want if i != d.from] }
     let stuck_top: Option<u64> = .None
     let stuck_bottom: Option<u64> = .None
     if count > 0 && q.shape.groups.len() > 0 {
@@ -348,7 +348,7 @@ pub fn View.list_place<Msg>(mut v: ui.View<Msg>, id: ui.Id, rows_id: ui.Id, q: L
             } else if learned {
             } else if std.f32.abs(moved_by) > 0.01 && !still && ready {
                 let p = was.off.sample(now)
-                slot.off.start_from(ui.motion.Pose { x: p.x - moved_by, v: p.v }, 0.0, .Spring(q.springs.make_room.enter), now)
+                slot.off.start_from(motion.Pose { x: p.x - moved_by, v: p.v }, 0.0, .Spring(q.springs.make_room.enter), now)
             } else if std.f32.abs(moved_by) > 0.01 {
                 slot.off.snap(0.0)
             }
@@ -357,7 +357,7 @@ pub fn View.list_place<Msg>(mut v: ui.View<Msg>, id: ui.Id, rows_id: ui.Id, q: L
             // that turns up among them is new.
             let beyond = v.lazies.lists[k].end_was < v.lazies.lists[k].count_was && at + 1 >= v.lazies.lists[k].end_was && at + 1 >= end
             let above = v.lazies.lists[k].first_was > 0 && at <= v.lazies.lists[k].first_was && at <= first
-            if !beyond && !above { slot.came.snap(0.0); slot.came.start_from(ui.motion.Pose { x: 0.0, v: 0.0 }, 1.0, .Spring(q.springs.appear.enter), now) }
+            if !beyond && !above { slot.came.snap(0.0); slot.came.start_from(motion.Pose { x: 0.0, v: 0.0 }, 1.0, .Spring(q.springs.appear.enter), now) }
         }
         let came = slot.came.sample(now).x
         let lifted: f32 = if dragged { let want_lift = if drag is .Some(d) && !d.dropped { 1.0 } else { 0.0 }; if slot.lift.target() != want_lift { if still { slot.lift.snap(want_lift) } else { let p = slot.lift.sample(now); slot.lift.start_from(p, want_lift, .Spring(q.springs.make_room.enter), now) } }; slot.lift.sample(now).x } else {
@@ -648,7 +648,7 @@ fn ListState.aim(mut s: ListState, shape: ui.ListShape) {
 }
 
 /// Moves the page under a drag near an edge, and toward the row it was asked to show.
-fn ListState.advance(mut s: ListState, now: u64, shape: ui.ListShape, jump: Option<(u64, u64)>, token: ui.motion.Token, still: bool, covered: ui.Insets) {
+fn ListState.advance(mut s: ListState, now: u64, shape: ui.ListShape, jump: Option<(u64, u64)>, token: motion.Token, still: bool, covered: ui.Insets) {
     if s.drag is .Some(d) && !d.dropped {
         let dt: f32 = if s.last_ns == 0 || now <= s.last_ns { 0.0 } else { std.num.min<f32>((now - s.last_ns).to_f32() / 1_000_000_000.0, 1.0) }
         s.last_ns = now
@@ -670,7 +670,7 @@ fn ListState.advance(mut s: ListState, now: u64, shape: ui.ListShape, jump: Opti
         // Far away, the way there is cut short: the rows in between would be drawn for nothing.
         let start = std.num.max<f32>(want - s.tall, std.num.min<f32>(s.from, want + s.tall))
         s.jump = ui.motion.Track.rest(start)
-        if still { s.jump.snap(want) } else { s.jump.start_from(ui.motion.Pose { x: start, v: 0.0 }, want, .Spring(token.enter), now) }
+        if still { s.jump.snap(want) } else { s.jump.start_from(motion.Pose { x: start, v: 0.0 }, want, .Spring(token.enter), now) }
         s.aim_from = s.from
         s.aim_until = 0
         s.jumping = true

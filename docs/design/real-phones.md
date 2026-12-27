@@ -184,6 +184,8 @@ The Gallery has no button or no setting for these.
     apps: opened again, `transfers.list` answers it "cancelled". Swipe an iPhone app away mid-upload → iOS cancels it.
 60. `application.stay_awake`, `application.drag_hides_keyboard`, `application.open_settings` and the "Something went
     wrong." screen: a few minutes with an app that calls them.
+111. A text field in a row of a long `vein.list`: tap it, scroll it far out of sight with a finger, type a word, scroll
+     back → the keyboard stays up all the while, and the word is in the field.
 
 ## With accounts and sites
 
@@ -275,6 +277,10 @@ Vein Go is not made for Android yet, so this tries the project itself. USB debug
 Steps 93 to 101 need only the Gallery, with VoiceOver on the iPhone and TalkBack on the Android phone. No simulator and
 no emulator of ours speaks, so where the cursor goes and what is heard has only been read from the tree the phone is
 given. Swipe right to go on.
+
+The first time, open the Gallery and scroll down Lists › **100,000 rows** before you turn VoiceOver on: an iPhone app makes
+what is read only once something asks, so the first thing heard must be a row that is on the screen. The same with Voice
+Control's "show names" and, with a keyboard, Full Keyboard Access.
 
 93. Lists › **Rows**, from the top → "Back, button", "Rows, heading", then the page. Set VoiceOver's rotor, or TalkBack's
     reading control, to headings → "Item rows", then "A row of your own".

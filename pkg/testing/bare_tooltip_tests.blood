@@ -1,0 +1,75 @@
+/// `vein.bare.tooltip`: a bubble that is all one's own comes by its control as Vein's does.
+namespace testing.bare_tooltip_tests
+
+pub enum Msg { Water }
+
+pub struct App { system: vein.System = vein.System {}, watered: u64 = 0 }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Water => s.watered += 1u64 } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// The control stands at the right edge, and asks for its bubble above.
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.col("page", ui.Box { h: .Fill, pad: ui.Insets.all(8.0) }) { mut v =>
+        v.col("gap", ui.Box { h: .Fixed(200.0) }) { mut _v => }
+        v.row("end", ui.Box { justify: .End }) { mut v =>
+            vein.bare.tooltip(mut v, e, "tip", "Water the bed", vein.bare.TooltipSpec { side: .Above }, { mut v =>
+                vein.bare.press(mut v, e, "water", "Water", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0) }, .Water) { mut v, move _s => vein.text(mut v, e, "drop", "o", .Body, .Primary) }
+            }) { mut v, move s =>
+                v.col("bubble", ui.Box { pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+                    v.follow(s.at, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+                    vein.text(mut v, e, "words", "A long bubble of one's own", .Footnote, .Primary)
+                }
+            }
+        }
+    }
+}
+
+/// Where the words of the bubble are drawn. They say nothing to a screen reader, which is told `words`.
+fn drawn(p: testing.Phone<Msg>) -> Option<ui.Rect> {
+    for t in ui.ios.letterings(p.w) { if t.words == "A long bubble of one's own" { return .Some(t.rect) } }
+    .None
+}
+
+fn ready() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone_of<Msg>(402, 460)
+    p.mouse()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    (move p, move app)
+}
+
+test "a bubble of one's own comes above its control and stays inside the window" {
+    let (p, app) = ready()
+    assert drawn(p) is .None
+    let button = p.rect(testing.button("Water"))
+    p.hover(mut app, button.x + button.w * 0.5, button.y + button.h * 0.5)
+    p.wait(mut app, 0.3)
+    assert p.check(drawn(p) is .None, "not before the mouse has rested")
+    p.wait(mut app, 1.0)
+    assert p.settle(mut app) && p.sees("Water the bed")
+    let at = drawn(p) ?? ui.Rect.new(-1.0, -1.0, 0.0, 0.0)
+    assert p.check(at.w > 0.0, "drawn")
+    assert p.check(at.y + at.h <= button.y, "above its control: ${at.y.to_i32()} + ${at.h.to_i32()} against ${button.y.to_i32()}")
+    assert p.check(at.x >= 0.0 && at.x + at.w <= 402.0, "inside the window: ${at.x.to_i32()} + ${at.w.to_i32()}")
+    assert p.check(at.x + at.w > button.x, "by its control: ${at.x.to_i32()} + ${at.w.to_i32()} against ${button.x.to_i32()}")
+}
+
+test "a press puts it away, and it is gone once the mouse has left" {
+    let (p, app) = ready()
+    let button = p.rect(testing.button("Water"))
+    p.hover(mut app, button.x + button.w * 0.5, button.y + button.h * 0.5)
+    p.wait(mut app, 1.2)
+    assert p.settle(mut app) && drawn(p) is .Some(_)
+    assert p.tap(mut app, testing.button("Water")) && p.settle(mut app)
+    assert app.watered == 1u64
+    assert drawn(p) is .None && !p.sees("Water the bed")
+    p.hover(mut app, 20.0, 440.0)
+    p.wait(mut app, 1.0)
+    assert p.settle(mut app) && drawn(p) is .None
+}

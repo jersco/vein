@@ -14,12 +14,17 @@ priv struct App {
     after: u64 = 0
     /// The last line that was moved, and into what.
     moved: Option<u64> = .None
+    /// The page reads right to left.
+    mirrored: bool = false
 }
 
 impl ui.App<Msg> for App {
     fn draw(s: Self, mut v: ui.View<Msg>) {
         let e = s.system.env(vein.Theme {})
-        if s.stands == 0 { vein.navigation(mut v, e, "nav", vein.Bar { title: "Files" }, { _t => .Back }) { mut v => inside(s, mut v, e) } }
+        if s.mirrored {
+            let way = v.style(ui.Style { direction: .RightToLeft, pad: ui.Insets.zero() })
+            v.col("way", ui.Box { h: .Fill, style: way }) { mut v => vein.editable_tree(mut v, e, "files", s.items, s.files, { move t => .Tree(t) }) }
+        } else if s.stands == 0 { vein.navigation(mut v, e, "nav", vein.Bar { title: "Files" }, { _t => .Back }) { mut v => inside(s, mut v, e) } }
         else { v.scroll("page", ui.Box { w: .Fill, h: .Fill }) { mut v => inside(s, mut v, e) } }
     }
     fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
@@ -200,4 +205,28 @@ test "tree: a page scrolls without the tree being drawn again, before and after 
         assert p.settle(mut app)
         assert p.check(!p.sees("File 0") || p.rect("File 0").y < 0.0, "the carry took the page along")
     }
+}
+
+/// Where the card stands that a finger at `x` carries, as its words have it.
+priv fn carried(mirrored: bool, x: f32) -> ui.Rect {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, items: files(5), mirrored }
+    p.show(mut app)
+    assert p.settle(mut app)
+    let line = p.rect("File 0")
+    let mid = line.x + line.w * 0.5
+    p.finger_down(mut app, mid, line.y + line.h * 0.5)
+    p.rest(mut app, 0.6)
+    p.move_to(mut app, x, line.y + 300.0)
+    p.rest(mut app, 0.3)
+    let card = ui.Rect.zero()
+    for f in p.all() { if f.words == "File 0" && f.rect.y > line.y + 100.0 { card = f.rect } }
+    p.lift(mut app)
+    assert card.w > 0.0
+    card
+}
+
+test "tree: the line a finger carries rides ahead of it, in the direction of reading" {
+    assert carried(false, 200.0).x > 200.0
+    assert carried(true, 200.0).right() < 200.0
 }

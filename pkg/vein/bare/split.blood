@@ -1,0 +1,279 @@
+/// Columns side by side where there is room for them and screens that push where there is not, with nothing of Vein's
+/// look on them: what `vein.split_view` is made of.
+namespace vein.bare
+
+/// What a `split` asks its block to draw.
+@derive(Copy, Eq)
+pub enum SplitPart {
+    /// What column `i` holds, as the `column` of a `vein.split_view` gets it: the box is the column, or the screen.
+    Page(u64)
+    /// The line on a column's edge: the box is the strip that a finger or the mouse drags it by, and lies over both
+    /// columns. `s.focused` says that the keys are on it.
+    Divider
+}
+
+/// The columns of an app, drawn by you: which of them stand, which one a narrow window shows and the swipe from the edge
+/// that goes back, and the drag of an edge. Your app keeps `split` and passes what `send` got to `split.follow`, as with
+/// `vein.split_view`.
+///
+/// The arrow keys and a screen reader move an edge too: after the column it ends stands a `vein.bare.resize` that says
+/// how wide that column is, and whose Return puts it back as `spec` has it.
+///
+/// Your block draws each `SplitPart`. A page gets the `Env` of its column, for its own header, rows and keys: hand it to
+/// them. For the divider, `s.lifted` says that a finger holds the edge, and `s.hovered(v)` that the mouse is over it.
+/// In a narrow window the screens push as `vein.navigation_stack`'s do, on your theme's background and `pushed_dim`.
+///
+/// ```blood
+/// vein.bare.split(mut v, e, "mail", s.mail, vein.SplitSpec {}, { t => .Mail(t) }) { mut v, move e, move s, move part =>
+///     match part {
+///         .Page(i) => vein.text(mut v, e, "words", if i == 0 { "The list" } else { "The letter" }, .Body, .Primary)
+///         .Divider => vein.shape(mut v, "line", .Fixed(1.0), .Fill, e.color(if s.lifted { .Tint } else { .Tertiary }), .Sharp, 0.0)
+///     }
+/// }
+/// ```
+@inline
+pub fn split<Msg, T: std.Clone>(mut v: ui.View<Msg>, e: vein.Env, key: str, split: vein.Split<T>, spec: vein.SplitSpec, send: |vein.SplitTap| -> Msg, body: |mut ui.View<Msg>, move vein.Env, move State, move SplitPart| -> ()) {
+    let s = split_ready(mut v, e, key, split, spec)
+    // `send` and `body` are each called from this one loop, so that `body` may hold closures of its own: `split_next`
+    // draws everything between them.
+    loop {
+        split_told(mut v, mut s, { t => send(t) })
+        if s.done { break }
+        if split_next(mut v, key, mut s) is .Some((env, state, part)) && v.draws_inside() { body(mut v, move env, move state, move part) }
+    }
+}
+
+/// How far a draw of a `split` has come.
+struct Splitting {
+    e: vein.Env
+    spec: vein.SplitSpec
+    c: vein.Columns
+    /// How deep the path is.
+    depth: u64
+    /// The room of the box both forms draw in, which is laid out again when the window changes.
+    room: f32
+    /// What `send` is to be asked for. What it gives goes to `split_asked`.
+    asks: Vec<vein.SplitTap>
+    /// Escape still wants its message, and then the back button its own. What comes after is answered.
+    escape: bool
+    back_at: Option<u32>
+    /// The screens, when there is no room beside.
+    stack: Option<vein.Stacking>
+    /// The columns side by side, as wide as they show now.
+    widths: [f32; 3]
+    x: f32
+    /// The column or screen to draw next, and whether one was drawn and its box is open.
+    next: u64
+    drawing: bool
+    open: bool
+    outside: u64
+    /// The edge to draw next and how far across it lies.
+    edge: u64
+    edge_x: f32
+    /// The edge whose keys' part is to be declared now, and the ids those parts were given.
+    keys: Option<u64>
+    focus: [ui.Id; 2]
+    done: bool
+}
+
+fn split_ready<Msg, T: std.Clone>(mut v: ui.View<Msg>, e: vein.Env, key: str, split: vein.Split<T>, spec: vein.SplitSpec) -> Splitting {
+    let room = v.room_in(key, ui.Size { w: v.width(), h: v.height() }).w
+    let c = vein.split_columns(room, spec, split.widths, split.path.len())
+    let depth = split.path.len()
+    let asks: Vec<vein.SplitTap> = []
+    if depth > 0 { asks.push(if c.count == 1 { .Back } else { .Dismiss }) }
+    asks.push(.Back)
+    Splitting { e, spec, c, depth, room, asks, escape: depth > 0, back_at: .None, stack: .None, widths: c.widths, x: 0.0, next: 0, drawing: false, open: false, outside: 0, edge: 0, edge_x: 0.0, keys: .None, focus: [ui.Id.none(), ui.Id.none()], done: false }
+}
+
+/// Asks `send` for what has come up, and declares the keys' part of an edge that is due.
+priv fn split_told<Msg>(mut v: ui.View<Msg>, mut s: Splitting, send: |vein.SplitTap| -> Msg) {
+    for t in std.mem.replace(mut s.asks, []) { split_asked(mut v, mut s, send(t)) }
+    if std.mem.replace(mut s.keys, .None) is .Some(i) { split_keys(mut v, mut s, i, { t => send(t) }) }
+}
+
+fn split_asked<Msg>(mut v: ui.View<Msg>, mut s: Splitting, move msg: Msg) {
+    if s.escape {
+        s.escape = false
+        v.key(.Escape, ui.Mods {}, move msg)
+    } else if s.back_at is .None { s.back_at = .Some(v.hold_msg(move msg)) } else { v.answer(move msg) }
+}
+
+/// Draws on until a part is to be drawn, or something is to be asked, or all is there. `.Some` gives what the block is
+/// told, with the part's box open.
+fn split_next<Msg>(mut v: ui.View<Msg>, key: str, mut s: Splitting) -> Option<(vein.Env, State, SplitPart)> {
+    let at = s.back_at ?? 0u32
+    if s.c.count == 1 { next_screen(mut v, key, mut s, at) } else { next_beside(mut v, key, mut s, at) }
+}
+
+/// What a page is told: nothing of it moves.
+priv fn split_still() -> State {
+    let none = ui.Slide { id: ui.Id.none(), x: 0.0, v: 0.0, to: 0.0, held: false }
+    State { at: none, press: none, lift: none }
+}
+
+/// The same ids as side by side, so that what a column holds is kept across a change of size.
+priv fn next_screen<Msg>(mut v: ui.View<Msg>, key: str, mut s: Splitting, at: u32) -> Option<(vein.Env, State, SplitPart)> {
+    let e = s.e
+    if s.stack is .None {
+        let pages = vein.stack_open(mut v, e, key, s.depth)
+        if pages.gone { s.asks.push(.Back) }
+        s.next = pages.low
+        s.stack = .Some(move pages)
+        return .None
+    }
+    let .Some(pages) = std.mem.replace(mut s.stack, .None) else { return .None }
+    if s.drawing { vein.stack_page_done(mut v, e, mut pages, s.next - 1) }
+    if s.next > pages.high {
+        vein.stack_close(mut v, move pages)
+        s.done = true
+        return .None
+    }
+    let level = s.next
+    vein.stack_page(mut v, e, mut pages, level)
+    s.stack = .Some(move pages)
+    s.drawing = true
+    s.next += 1
+    let deep = level > 0
+    .Some((in_column(e, false, deep, if deep { at } else { 0u32 }, true, true), split_still(), .Page(level)))
+}
+
+priv fn next_beside<Msg>(mut v: ui.View<Msg>, key: str, mut s: Splitting, at: u32) -> Option<(vein.Env, State, SplitPart)> {
+    let (e, c, spec, room) = (s.e, s.c, s.spec, s.room)
+    let end = c.first + c.count
+    if !s.open {
+        s.open = true
+        s.outside = v.open.len()
+        let clip = v.style(e.ringed(ui.Style { clip_children: true, pad: ui.Insets.zero() }))
+        let g = v.open_stack(key, ui.Box { h: .Fill, style: clip })
+        v.keep_open(move g)
+        vein.count_pushes(mut v, s.depth, false)
+        // A column's edge follows the finger, a little past the ends too.
+        let left = room
+        for i in c.first..(end - 1) {
+            let width = v.slide("width.${i}", c.widths[i])
+            if !width.held && width.to != c.widths[i] { v.slide_set(width, c.widths[i]) }
+            let others: f32 = 0.0
+            for j in (i + 1)..end { others += spec.least(j) }
+            s.widths[i] = vein.rubber_by(v.slide_now(width).x, spec.least(i), left - others, 0.25)
+            left -= s.widths[i]
+        }
+        s.widths[end - 1] = left
+        s.next = c.first
+        s.edge = c.first
+    }
+    if s.drawing {
+        v.end_to(s.outside + 1)
+        s.x += s.widths[s.next - 1]
+        s.drawing = false
+        // The keys come to an edge after the column it ends, and so does a screen reader.
+        if s.next < end { s.keys = .Some(s.next - 1); return .None }
+    }
+    let i = s.next
+    if i < end {
+        let wide = s.widths[i]
+        let (back, leftmost, rightmost) = (i == c.first && c.first > 0, i == c.first, i + 1 == end)
+        let ix = vein.screen_ix(mut v, i)
+        let g = v.open_stack_ix(ix, ui.Box { h: .Fill, pad: ui.Insets { left: s.x, top: 0.0, right: room - s.x - wide, bottom: 0.0 } })
+        v.keep_open(move g)
+        s.drawing = true
+        s.next += 1
+        return .Some((in_column(e, true, back, at, leftmost, rightmost), split_still(), .Page(i)))
+    }
+    // The strips between the columns, over them.
+    v.end_to(s.outside + 1)
+    if s.edge + 1 < end {
+        let edge = next_edge(mut v, mut s)
+        return .Some((e, edge, .Divider))
+    }
+    v.end_to(s.outside)
+    s.done = true
+    .None
+}
+
+/// Opens the strip on the edge after column `s.edge` and hears a drag of it.
+priv fn next_edge<Msg>(mut v: ui.View<Msg>, mut s: Splitting) -> State {
+    let (e, c, spec) = (s.e, s.c, s.spec)
+    let i = s.edge
+    let end = c.first + c.count
+    let wide = s.widths[i]
+    let at = v.slide("width.${i}", c.widths[i])
+    s.edge_x += wide
+    let most = edge_most(s, i)
+    s.edge += 1
+    let row = v.open_row("edge.${i}", ui.Box { h: .Fill })
+    v.keep_open(move row)
+    v.spacer("before", .Fixed(s.edge_x - 4.0), .Fill)
+    let (edge, dragged) = edge_strip(mut v, e, at, wide, spec.least(i), most)
+    if dragged is .Some((to, cancelled)) {
+        if !cancelled { s.asks.push(.Width(i, std.num.max<f32>(spec.least(i), std.num.min<f32>(to, most)))) }
+    }
+    State { focused: !s.focus[i].is_none() && e.key_focus == s.focus[i], ..edge }
+}
+
+/// How wide a drag may leave column `i`: what the columns before it left, less the least of those after it.
+priv fn edge_most(s: Splitting, i: u64) -> f32 {
+    let most = s.room
+    for j in s.c.first..i { most -= s.widths[j] }
+    for j in (i + 1)..(s.c.first + s.c.count) { most -= s.spec.least(j) }
+    most
+}
+
+/// What the keys and a screen reader move the edge after column `i` by. It shows nothing: it is one point, as a control
+/// that no finger is meant to find, on the middle of the edge and under the strip that a finger drags, which is over
+/// both columns and comes after them.
+priv fn split_keys<Msg>(mut v: ui.View<Msg>, mut s: Splitting, i: u64, send: |vein.SplitTap| -> Msg) {
+    let (e, spec) = (s.e, s.spec)
+    let at = v.slide("width.${i}", s.c.widths[i])
+    let ends = vein.Range { min: spec.least(i), max: edge_most(s, i) }
+    let told = ResizeSpec {
+        first: std.num.max<f32>(ends.min, std.num.min<f32>(spec.widths[i], ends.max)),
+        said: e.fill("{n} of {total}", [("n", "${(s.widths[i] + 0.5).to_u64()}"), ("total", "${(ends.max + 0.5).to_u64()}")]),
+    }
+    let row = v.open_row("keys.${i}", ui.Box { h: .Fill, align: .Center })
+    s.focus[i] = v.scope_id().child("bar").child("action")
+    v.spacer("before", .Fixed(s.x - 0.5), .Fill)
+    // A closure that held `i` would have to outlast the view, and there are two edges at most.
+    let point = ui.Box.fixed(1.0, 1.0)
+    if i == 0 { resize(mut v, e, "bar", e.say("Divider"), point, at, ends, { x => send(vein.SplitTap.Width(0, x)) }, told) { mut _v, move _s => } }
+    else { resize(mut v, e, "bar", e.say("Divider"), point, at, ends, { x => send(vein.SplitTap.Width(1, x)) }, told) { mut _v, move _s => } }
+    v.end(move row)
+}
+
+/// The `Env` of one column.
+priv fn in_column(e: vein.Env, beside: bool, back: bool, back_at: u32, leftmost: bool, rightmost: bool) -> vein.Env {
+    let safe = e.look.safe
+    let safe = ui.Insets { left: if leftmost { safe.left } else { 0.0 }, right: if rightmost { safe.right } else { 0.0 }, ..safe }
+    // Beside each other with a mouse they are panes of a window: their bars are a window's headers.
+    let host = vein.Host { pane: e.host.pane || (beside && e.look.mouse), ..e.host }
+    vein.Env { look: ui.ios.Look { safe, ..e.look }, in_split: beside, way_back: back, way_back_at: back_at, host, ..e }
+}
+
+/// Opens the strip on an edge that a drag resizes what stands before it by. `at` is that width, `wide` as it shows, and
+/// it goes from `min` to `max`. Gives how the edge is and, when a drag ends, where it would have been and whether the
+/// system took the finger back. The strip is left open for what is drawn in it.
+fn edge_strip<Msg>(mut v: ui.View<Msg>, e: vein.Env, at: ui.Slide, wide: f32, min: f32, max: f32) -> (State, Option<(f32, bool)>) {
+    let g = v.open_stack("grip", ui.Box { w: .Fixed(8.0), h: .Fill })
+    v.keep_open(move g)
+    let held = at.held
+    let dragged = edge_drag(mut v, e, at, wide, min, max)
+    let up = v.live("up", if held { 1.0 } else { 0.0 }, e.theme.motion.press)
+    (State { pressed: held, lifted: held, at: up, press: up, lift: up, id: v.scope_id() }, dragged)
+}
+
+/// The drag of something that resizes by `at`, for the container that is open: it shows `wide` wide and goes from
+/// `min` to `max`, a little past them under the finger. `.Some` when a drag ends.
+priv fn edge_drag<Msg>(mut v: ui.View<Msg>, e: vein.Env, at: ui.Slide, wide: f32, min: f32, max: f32) -> Option<(f32, bool)> {
+    let start = v.slide("drag", 0.0)
+    let .Some(ev) = v.pan(.Sideways) else { return .None }
+    // Right to left what is resized stands at the right, and grows as the finger goes left.
+    let (moved, speed) = if v.rtl() { (0.0 - ev.mx, 0.0 - ev.vx) } else { (ev.mx, ev.vx) }
+    let raw = (if start.held { start.x } else { wide }) + moved
+    v.slide_hold(start, raw, 0.0)
+    v.slide_hold(at, raw, speed)
+    if !(ev.kind is .End | .Cancel) { return .None }
+    v.slide_set(start, 0.0)
+    v.slide_hold(at, vein.rubber_by(raw, min, max, 0.25), speed * 0.25)
+    v.slide_to(at, std.num.max<f32>(min, std.num.min<f32>(raw, max)), e.theme.motion.settle)
+    .Some((raw, ev.kind is .Cancel))
+}

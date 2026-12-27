@@ -1,0 +1,214 @@
+/// The way back right to left: the swipe comes from the right edge, and the screens go the other way.
+namespace testing.back_rtl_tests
+
+pub enum Msg { Open, Back, Step(vein.StepEvent), Side(vein.SidebarTap) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    rtl: bool = false
+    /// 0 a stack, 1 a flow of steps, 2 a sidebar.
+    what: u64 = 0
+    path: vein.Path<u64> = vein.Path<u64> {}
+    at: u64 = 1
+    side: vein.Sidebar = vein.Sidebar {}
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        let way = v.style(ui.Style { direction: if s.rtl { .RightToLeft } else { .LeftToRight }, pad: ui.Insets.zero() })
+        v.col("all", ui.Box { w: .Fill, h: .Fill, style: way }) { mut v =>
+            if s.what == 0 {
+                vein.navigation_stack(mut v, e, "stack", s.path, .Back, { mut v =>
+                    vein.navigation(mut v, e, "root", vein.Bar { title: "Almanac" }, { _t => .Back }) { mut v => v.button("open", "Open the beds", .Open) } }) { mut v, _level =>
+                    vein.navigation(mut v, e, "beds", vein.Bar { title: "Beds", large: false, back: true }, { _t => .Back }) { mut v =>
+                        // A page that takes a finger going sideways, as a list with rows to swipe does.
+                        v.col("rows", ui.Box { h: .Fixed(700.0) }) { mut v =>
+                            let _ = v.pan(.Sideways)
+                            v.text_box("here", "In the beds", .Hug, .Hug, v.style(ui.Style {}))
+                        }
+                    }
+                }
+            } else if s.what == 1 {
+                vein.steps(mut v, e, "ask", vein.Steps { at: s.at, of: 3, title: if s.at == 0 { "Which milk?" } else { "Which days?" } }, { x => .Step(x) }) { mut v, at =>
+                    vein.text(mut v, e, "answer", if at == 0 { "Oat" } else { "Monday" }, .Body, .Primary)
+                }
+            } else {
+                let items: Vec<vein.SidebarItem> = [vein.SidebarItem { words: "Inbox" }]
+                vein.sidebar_view(mut v, e, "side", items, s.side, vein.SidebarSpec {}, { t => .Side(t) }) { mut v, move part =>
+                    if part is .Page(_) { vein.text(mut v, e, "words", "Your inbox", .Body, .Primary) }
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Open => s.path.push(1u64)
+            .Back => s.path.pop()
+            .Step(t) => if t is .Back && s.at > 0 { s.at -= 1 }
+            .Side(t) => s.side.follow(t)
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn start(mut p: testing.Phone<Msg>, rtl: bool, what: u64) -> App {
+    let app = App { system: p.system, rtl, what }
+    p.animations()
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    app
+}
+
+/// A stack with its second screen on.
+priv fn pushed(mut p: testing.Phone<Msg>, rtl: bool) -> App {
+    let app = start(mut p, rtl, 0)
+    assert p.tap(mut app, "Open the beds")
+    assert p.settle(mut app) && p.sees("In the beds")
+    app
+}
+
+/// A finger that goes from `from` to `to` across the middle of the screen, and is let go there.
+priv fn across(mut p: testing.Phone<Msg>, mut app: App, from: f32, to: f32) {
+    p.finger_down(mut app, from, 400.0)
+    p.move_to(mut app, to, 400.0)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+}
+
+test "back: right to left a finger from the right edge goes back, and the screen follows it to the left" {
+    let p = testing.phone<Msg>()
+    let app = pushed(mut p, true)
+    // The left edge is where this page goes, not where it is pulled from.
+    across(mut p, mut app, 3.0, 340.0)
+    assert p.equals(app.path.len(), 1u64, "the left edge went back")
+    let at = p.rect("In the beds").x
+    p.finger_down(mut app, 399.0, 400.0)
+    p.move_to(mut app, 250.0, 400.0)
+    let now = p.rect("In the beds").x
+    assert p.check(std.f32.abs(at - now - 149.0) < 20.0, "it moved from ${at} to ${now}")
+    p.move_to(mut app, 60.0, 400.0)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert p.equals(app.path.len(), 0u64, "still pushed")
+    assert p.sees("Open the beds") && p.gone("In the beds")
+}
+
+test "back: left to right it is as it was, from the left edge" {
+    let p = testing.phone<Msg>()
+    let app = pushed(mut p, false)
+    across(mut p, mut app, 399.0, 60.0)
+    assert p.equals(app.path.len(), 1u64, "the right edge went back")
+    let at = p.rect("In the beds").x
+    p.finger_down(mut app, 3.0, 400.0)
+    p.move_to(mut app, 150.0, 400.0)
+    let now = p.rect("In the beds").x
+    assert p.check(std.f32.abs(now - at - 147.0) < 20.0, "it moved from ${at} to ${now}")
+    p.move_to(mut app, 340.0, 400.0)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert p.equals(app.path.len(), 0u64, "still pushed")
+}
+
+test "back: right to left the titles cross over where they stand, as left to right" {
+    let p = testing.phone<Msg>()
+    let app = pushed(mut p, true)
+    let at = p.rect("Beds")
+    let page = p.rect("In the beds").x
+    p.finger_down(mut app, 399.0, 400.0)
+    p.move_to(mut app, 260.0, 400.0)
+    assert p.check(p.rect("In the beds").x < page - 90.0, "the page did not go with the finger")
+    let now = p.rect("Beds")
+    assert p.check(std.f32.abs(now.x - at.x) < 1.0, "the title went from ${at.x} to ${now.x}")
+    p.lift(mut app)
+}
+
+/// What Android says of its own gesture back, `part` of the way: the same whichever way the page reads.
+priv fn told(mut p: testing.Phone<Msg>, mut app: App, phase: u32, part: f32) {
+    let x = 12.0 + part * 402.0 * 0.6
+    let ev = ui.engine.HostEvent { kind: ui.EV_PAN, mods: (phase << 28) | (1u32 << 14) | 400u32, a: std.f32.floor(x * 16.0).to_i32(), b: 400 * 16, t_ns: p.w.now_ns + 8_000_000 }
+    let _ = p.happen(mut app, ev, [])
+    p.frame(mut app)
+}
+
+test "back: the system's gesture takes the page with it, to the side it came from" {
+    for rtl in [false, true] {
+        let p = testing.phone<Msg>()
+        let app = pushed(mut p, rtl)
+        let at = p.rect("In the beds").x
+        told(mut p, mut app, ui.PAN_BACK, 0.0)
+        told(mut p, mut app, ui.PAN_MOVE, 0.5)
+        let now = p.rect("In the beds").x
+        let gone = if rtl { at - now } else { now - at }
+        assert p.check(gone > 90.0 && gone < 150.0, "rtl ${rtl}: it moved from ${at} to ${now}")
+        told(mut p, mut app, ui.PAN_MOVE, 1.15)
+        told(mut p, mut app, ui.PAN_END, 1.15)
+        assert p.settle(mut app)
+        assert p.check(app.path.len() == 0, "rtl ${rtl}: still pushed")
+    }
+}
+
+test "back: the system's gesture given up leaves the page where it was" {
+    let p = testing.phone<Msg>()
+    let app = pushed(mut p, true)
+    let at = p.rect("In the beds").x
+    told(mut p, mut app, ui.PAN_BACK, 0.0)
+    told(mut p, mut app, ui.PAN_MOVE, 0.4)
+    told(mut p, mut app, ui.PAN_CANCEL, 0.4)
+    assert p.settle(mut app)
+    assert p.equals(app.path.len(), 1u64, "popped")
+    assert p.check(std.f32.abs(p.rect("In the beds").x - at) < 1.0, "it did not come back")
+}
+
+test "back: a test phone goes back right to left too, past a page that takes a sideways finger" {
+    let p = testing.phone<Msg>()
+    let app = pushed(mut p, true)
+    assert p.back(mut app)
+    assert p.settle(mut app)
+    assert p.equals(app.path.len(), 0u64, "still pushed")
+}
+
+test "back: right to left the pages of a flow go the other way, and a finger from the right edge turns back" {
+    let p = testing.phone<Msg>()
+    let app = start(mut p, true, 1)
+    // A page it has been to, so that there is one to show under the finger.
+    app.at = 0
+    p.show(mut app)
+    assert p.settle(mut app)
+    app.at = 1
+    p.show(mut app)
+    assert p.settle(mut app) && p.sees("Monday")
+    let at = p.rect("Monday").x
+    p.finger_down(mut app, 399.0, 400.0)
+    p.move_to(mut app, 250.0, 400.0)
+    let now = p.rect("Monday").x
+    assert p.check(std.f32.abs(at - now - 149.0) < 20.0, "it moved from ${at} to ${now}")
+    p.move_to(mut app, 30.0, 400.0)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert p.equals(app.at, 0u64, "not turned back")
+}
+
+/// The corners of the panel beside a sidebar: the box with corners rounded on one side only.
+priv fn panel_corners(p: testing.Phone<Msg>) -> Option<(f32, f32, f32, f32)> {
+    let d = p.w.slab.v.decl
+    for i in 0..d.len() {
+        let slot = d.style[i].to_u64()
+        if slot < d.styles.len() && d.styles[slot].radii is .Some(r) && r.tl != r.tr { return .Some((r.tl, r.tr, r.br, r.bl)) }
+    }
+    .None
+}
+
+test "back: right to left the panel beside a sidebar is round where it meets it" {
+    for rtl in [false, true] {
+        let p = testing.phone_of<Msg>(1024, 700)
+        p.mouse()
+        let _app = start(mut p, rtl, 2)
+        let found = panel_corners(p)
+        assert p.check(!found.is_none(), "rtl ${rtl}: no panel")
+        if found is .Some((tl, tr, br, bl)) {
+            let (near, far) = if rtl { ((tr, br), (tl, bl)) } else { ((tl, bl), (tr, br)) }
+            assert p.check(near.0 > 0.0 && near.1 > 0.0 && far.0 == 0.0 && far.1 == 0.0, "rtl ${rtl}: ${tl} ${tr} ${br} ${bl}")
+        }
+    }
+}

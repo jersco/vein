@@ -9,12 +9,12 @@ there that meets its first door goes on with OpenGL, from then until it closes.
 
 ## Where it has been seen
 
-The pixel test below, on 26 December 2026:
+The pixel test below, on 26 and 27 December 2026:
 
-- **Web:** all rows, in Chromium.
-- **Mac:** all rows, in the app, on Apple Silicon.
-- **iPhone:** on a simulator, not on a phone, and only the ten rows older than depth, culling and smooth edges.
-- **Android:** on Google's emulators, not on a phone: with Android 11 the ten older rows, with Android 15 all of them.
+- **Web:** all rows, in Chromium, and once on a screen of three pixels a point, where a door is drawn coarser.
+- **Mac:** all rows, in the app, on Apple Silicon. Its window had one pixel a point, so no door was coarser in it.
+- **iPhone:** all rows, on a simulator, not on a phone.
+- **Android:** on Google's emulators, not on a phone: with Android 11 the ten oldest rows, with Android 15 all of them.
   The test's picture there is smaller than the screen, so the smooth row was looked at in pictures of the screen itself,
   also after the app had gone away and back and been turned. The emulator with Android 15 writes nothing
   into a layer with `glCopyTexSubImage3D` and says no error, so the painter cuts a picture into layers by way of a pixel
@@ -25,9 +25,10 @@ The test phone runs no shader: a test reads what a window would be given, and pa
 changing a painter or `vein shaders`, run `sh scripts/test/door-test.sh web mac sim android`, or those of them you have.
 It opens a small app on each, whose left half a door paints and whose right half plain boxes paint, and compares the two
 by their pixels: records, a shape, the shader's numbers, pictures under any alpha and in layers, what `fn frame` writes,
-round corners, fading, turning, what lies over what, depth, culling, smooth edges and a picture in layers under depth.
-On the web it also looks at the very first frame of a door with depth whose picture is in layers. `OUT=FOLDER` keeps the
-pictures.
+round corners, fading, turning, what lies over what, depth, see-through draws, culling, smooth edges and a picture in layers under depth.
+Its last row makes the app's frames slow, so that a door with `coarser` is drawn coarser. With the web named it also
+runs `scripts/test/door/web.mjs`, which hands the web painter frames of its own: the very first frame of a door with depth
+whose picture is in layers, and coarser doors at three pixels a point. `OUT=FOLDER` keeps the pictures.
 
 ## The calls
 
@@ -49,11 +50,12 @@ let _ = v.door("colours", ui.Box.fill(), ui.Door { draws: [move draw], moving: 3
 - `ui.Kept.asset("hull.vertices")` is a file of the app's `assets/` folder in the same places: see below.
 - `ui.Door` is the draws and how the box behaves: a `camera` (`View.zoom_by_fingers`) with the size of its world, how
   many frames a second it is `moving`, whether `draw` is to `follow` what is in view, whether it `taps`.
-- `View.door(key, box, door)` answers what is in view (with `follow`) and the point of the world that was tapped.
+- `View.door(key, box, door)` answers what is in view (with `follow`; of ground that is turned, the box round all that
+  shows, and `turn`) and the point of the world that was tapped.
 
 `pkg/ui/ext/door.wgsl` stands in front of every shader. It says what a shader is given (the screen, the scale, the time,
-where the camera has the world, the box, what cuts it, its turn, its opacity), with `door_place(point)` and
-`door_cover(point)`, and how a file declares a record, a shape, its own values and its pictures.
+where the camera has the world, the box, what cuts it, its turn, its opacity), with `door_on_screen(place)`,
+`door_place(point)` and `door_cover(point)`, and how a file declares a record, a shape, its own values and its pictures.
 
 ## A shape from a file
 
@@ -107,7 +109,8 @@ let _ = v.door("harbour", ui.Box.fill(), ui.Door { draws: [move ship], depth: tr
   `vec4(door_place(p).xy * w, z * w, w)`.
 - A pixel that `fs` leaves with `discard` writes no depth: that is how a cut-out is made.
 - A see-through pixel writes depth like any other. Draw what is solid first, then what is see-through from the farthest
-  to the nearest.
+  to the nearest. Or give that draw `sheer: true`: what is nearer still hides it, and it writes no depth, so it hides
+  nothing and need not be in order: a shadow, smoke, a ring on the floor under a thing.
 - `ui.Draw.cull_back` leaves out triangles seen from behind. A triangle's front is where its corners go round
   anticlockwise in clip space with y up, as WebGPU has it by default, which is also how it looks on screen; every painter
   takes the same. It works with and without `depth`.
@@ -122,7 +125,8 @@ let _ = v.door("harbour", ui.Box.fill(), ui.Door { draws: [move ship], depth: tr
 The GLSL that `vein shaders` writes puts `z` into OpenGL's range, -1 to 1. Shaders written by an older one must be
 written again before their door gets `depth`.
 
-A door without `depth` is painted as before: no attachment is made and no pass is added. With it, the painter first draws
+A door without `depth` is painted straight into the window: no attachment is made and no pass is added, unless it is
+drawn coarser (below). With it, the painter first draws
 the door into a layer as large as the screen, with a depth buffer of that size, and then lays the layer where the door
 stands. Doors with depth that do not meet, and are alike in `smooth`, share a layer. All of it is let go with the first
 frame that shows no door with depth. The layer is as large as the screen however small the door is, so that
@@ -145,6 +149,96 @@ What a frame costs, measured on an Apple M4 Pro with one door over a window of 2
   whole window and 0.6 ms for eight over one another.
 
 Nothing is measured on a phone. That is why `smooth` is a switch and not a part of `depth`.
+
+## Ground seen at a tilt
+
+A floor plan with walls that stand up, a map with a relief: `View.zoom_by_fingers` with a `tilt` is ground `wide` by
+`high`, seen at so many degrees from straight down (to 75). One finger drags it, two pinch it and turn it all the way
+round, and `View.pin` holds a box over a place of it.
+
+```blood
+v.stack("plan", ui.Box.fill()) { mut v =>
+    let camera = v.zoom_by_fingers(4.0, true, 0.5, 800.0, 600.0, .None, .Box, true, .Some(50.0))
+    let draw = ui.Draw { shader: app.wall_shader(), corners: 6u32, records: ui.Kept.of(s.walls.view_of()) }
+    let answer = v.door("walls", ui.Box.fill(), ui.Door { draws: [move draw], camera: .Some(camera), wide: 800.0, high: 600.0, depth: true, taps: true })
+    if answer.tap is .Some(t) { v.answer(.Tapped(t.x, t.y)) }
+    v.stack("names", ui.Box.fill()) { mut v =>
+        for i in 0..s.rooms.len() {
+            v.col_ix(i, ui.Box { w: .Fixed(96.0), h: .Fixed(20.0) }) { mut v =>
+                v.pin(camera, s.rooms[i].x, s.rooms[i].y, 40.0, 0.5, 1.0)
+                vein.span(mut v, e, "name", s.rooms[i].name, .Caption, .Primary)
+            }
+        }
+    }
+}
+```
+
+The shader gives `door_on_screen` a place as `x` and `y` on the ground and `z` up from it:
+
+```wgsl
+// A wall 40 high, from one place of the ground to another: two triangles.
+struct Wall {
+    @location(0) a: vec2<f32>,
+    @location(1) b: vec2<f32>,
+}
+struct Varying {
+    @builtin(position) position: vec4<f32>,
+    @location(0) at: vec2<f32>,
+}
+@vertex
+fn vs(w: Wall, @builtin(vertex_index) i: u32) -> Varying {
+    let along = f32(i == 1u || i == 4u || i == 5u);
+    let high = f32(i == 2u || i == 3u || i == 5u);
+    let p = vec3<f32>(mix(w.a, w.b, along), high * 40.0);
+    // How near the eye it is, for `depth`: down the screen along the ground, and up from it.
+    let lean = length(door.orbit.zw);
+    let toward = dot(door.orbit.zw, p.xy - vec2<f32>(400.0, 300.0)) / lean;
+    let near = toward * sqrt(max(1.0 - lean * lean, 0.0)) + p.z * lean;
+    var out: Varying;
+    out.at = door_on_screen(p);
+    out.position = door_place(out.at);
+    out.position.z = clamp(0.5 - near / 2000.0, 0.0, 1.0);
+    return out;
+}
+@fragment
+fn fs(v: Varying) -> @location(0) vec4<f32> { return vec4<f32>(0.3, 0.3, 0.3, 1.0) * door_cover(v.at); }
+```
+
+- `x` and `y` stay the ground's own: a tap, `Zoom.point` and `View.pin` say the same place however it is turned.
+- The eye looks from one way only and there is no perspective: what is farther is not smaller, and no place is ever
+  behind the eye.
+- Without a `tilt` `z` counts for nothing, so one shader serves a plan seen from above and from the side.
+- What has to know how the ground is turned, such as light from one side, reads `door.orbit`: `orbit.xy` makes a way
+  along the ground the way to the right on screen, `orbit.zw` the way down it.
+- A pinned box is placed as the screen is painted, without `draw`. It is cut where the zoomed box ends. It does not hide
+  behind what a door draws: it lies over the door, like any box after it.
+
+## Drawn coarser
+
+```blood
+let _ = v.door("world", ui.Box.fill(), ui.Door { draws: [move draw], moving: 60u32, coarser: true })
+```
+
+A chip cannot always run an `fs` for every pixel of a dense screen in time. `coarser: true` says that this door may then
+be drawn with fewer and stretched over its box. Everything else on the screen, what lies over the door included, stays
+as sharp as the screen. It is off by default, and the app says nothing more: how coarse, the engine finds from the times
+of its frames (`pkg/ui/ext/door_pace.blood`).
+
+- Only frames that follow one that asked for them are timed: a door that stands still is never made coarser.
+- Of 60 such times, the middle one. Under 21 ms, which a screen of 60 frames a second meets, nothing changes. Else the door
+  is drawn with 0.82 of its pixels across, then 60 more times are taken, and so on, at most four steps (0.45).
+- A step need not show at once, since a screen holds a frame for a whole refresh. After two steps the middle time has to
+  be a tenth less than before them. If it is not, the door was slow for another reason, such as work in `draw` or
+  `fn frame`: both steps are taken back, and no more are tried.
+- A window that changes its size starts afresh, and so does the next time such a door is shown after none was.
+- Never under 1.5 pixels a point. On a screen of no more than that, such as most desktop monitors, nothing changes.
+- A door that was drawn coarser stays so when it comes to rest.
+- In the shader `door.scale` is the pixels in a point that are being painted, and `@builtin(position)` counts in them.
+
+A coarser door is painted into a layer as large as the screen, as one with depth is, and laid into its place with linear
+sampling. The layer costs 4 bytes a pixel of the screen, and is held only while a door is coarser. What the stretching
+costs in time, and what a slow door wins by it, is in [bench/results.md](../../bench/results.md): on a graphics chip about
+half the time at 0.67, on a browser that draws in software much less. No phone has been measured.
 
 ## Like any box
 
@@ -179,6 +273,11 @@ file in `FOLDER` and the folders in it (here, without one) into a function `NAME
 a shader needs the translator. It is downloaded the first time, at one version (7 MB), and built with Vein's Blood in
 about half a minute into `.toolchain/`; `BNAGA` names another one. The namespace is the one a `.blood` file in the folder
 says, else `--namespace NAME`. A mistake names the file, the line and what is wrong.
+
+The struct that `vs` takes is one record, and the struct it takes under the name `shape` is one vertex of the shape. Their
+bytes are packed as the fields stand, so write the fields in the order your bytes come and number their `@location`
+upward. `vein shaders` refuses fields numbered in another order, two structs with neither named `shape`, and a
+`@location` argument of `vs` outside a struct: each would compile and draw the wrong thing.
 
 `vein dev` does the same when a `.wgsl` of the app is saved. The line of that save says how long the translation took;
 with a mistake in it, the app shows that and keeps the shaders it had.

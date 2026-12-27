@@ -47,6 +47,32 @@ release makes unnecessary. Then try each case in [blood-bugs.md](blood-bugs.md) 
 remove the workaround if the code gets simpler, and the entry. The `--opt 1` in `cli/page.blood` is one.
 
 ## What came up
+**0.0.24**
+- Their `ui` uses packages of theirs, `motion`, `color` and `gpu`. Named as `.Blood` deps they want a package.lock and
+  a download from GitHub in every project, so we carry the three in `pkg/`, as `pkg/abi` is carried: update-blood.sh
+  and engine-line.mjs follow them. Their `motion` took the name of our sensors plugin, which is now `sensors`.
+- The merge wanted a person in 72 places (76 before the engine's layers were thinned); 35 more were code we took out.
+- Code of theirs that is new was dropped with what we had taken out where the two sat together: the focus layer's
+  tint, a grid row's height, scale anchors, the accessibility marks' numbers and two style fields. The compiler finds
+  it, and `vein-ui-removed.txt` has it.
+- What they change in code that began as theirs and is ours in `ext/` is in no conflict: read their diff of the file it
+  came from. Their `Drift` came back into `canvas.blood` that way, and `Role` grew two cases.
+- A merge without a conflict is not a whole merge, and `./vein check` builds no host. Their Android renderer called a
+  function that had been dropped with what we had taken out beside it, a grid's new growth came in without the new
+  `fit_tracks` that goes with it (ours stands in `ext/slab/grid`), and `Scene.rebase_clock` (`ext/slab/ticking`) never
+  got their clock lines. `scripts/release/left-out.mjs` now lists such places.
+- Nor is what they change under a function of ours. Their `IdIndex` now uses only the front of a column that was larger
+  once; `Places` in `ext/motion` still counted the whole column, so a book of springs that had shrunk and grown again
+  went round for ever. A test of ours ran out of time, which is how it showed.
+- Not yet acted on by our hosts, so calling them changes nothing: `describe_click_label`, pane titles and, for a
+  screen reader, locales. Their other calls for one are acted on by our iPhone, Android and web hosts; a Mac app is
+  built with the iPhone's (Mac Catalyst). `Style.group_opacity` and `scroll_fade_top` are untried on every host.
+- Their compiler now refuses a borrowed block that is called in a loop inside a block which itself runs in a loop
+  (`call_aliases`), and a borrowed block handed straight into an `@inline` helper can make the caller's block a
+  `view_escapes`. It shows only where the generic code is used, so `./vein check` finds it and a single app may not.
+  `View.lazy_cells` and `State.places` open and close their boxes by hand for this; a block is the way back when the
+  compiler takes it again.
+
 **0.0.23**
 - A generic message counts as borrowed until it is bounded `std.Storable`: 20 functions.
 - A store inside the checkout is refused: `vein`, `cli/` and the scripts lost their `BLOOD_CACHE_DIR`.

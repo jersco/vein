@@ -1,6 +1,7 @@
 /// Where a screen reader is to move its cursor. A sheet, a menu or a dialog that comes up takes it, to its heading or
-/// else its first words, and gives it back when it goes to what opened it. The node to move to carries a number in
-/// `Sem.takes`; a host moves there when the number is not the one it saw last.
+/// else its first words, and gives it back when it goes to what opened it. An app may ask for it too
+/// (`View.request_a11y_focus`). The node to move to carries a number in `Sem.takes`; a host moves there when the
+/// number is not the one it saw last.
 namespace ui.engine
 
 /// One dialog that is up, what a screen reader pressed to open it, none when nothing was, and where the cursor went.
@@ -8,7 +9,7 @@ namespace ui.engine
 struct A11yOpen { dialog: ui.Id, from: ui.Id, to: ui.Id, kept: bool }
 
 /// Marks in the tree just built the node the cursor is to go to.
-priv fn take_cursor(mut a: ui.engine.Access) {
+priv fn take_cursor(decl: ui.engine.Decl, mut a: ui.engine.Access) {
     if !a.acted.is_none() { a.pressed = a.acted }
     while a.opened.len() > 0u64 {
         let top = a.opened[a.opened.len() - 1u64]
@@ -37,10 +38,42 @@ priv fn take_cursor(mut a: ui.engine.Access) {
             }
         }
     }
+    asked_focus(decl, mut a)
     for i in 0..a.curr.nodes.len() {
         let node = a.curr.nodes[i]
         if node.id == a.pointed { a.curr.nodes[i] = ui.engine.Sem { takes: a.turn, ..node } }
     }
+}
+
+/// Points the cursor at each part newly asked for, or at the first thing in it that is read: once for each number.
+/// What was asked stays seen in `asked` while the part asks it (`listen`).
+priv fn asked_focus(decl: ui.engine.Decl, mut a: ui.engine.Access) {
+    for mark in decl.marks {
+        if mark.extra != ui.engine.MARK_FOCUS_REQ { continue }
+        let i = mark.node.to_u64()
+        let key = focus_key(decl.id[i], mark)
+        if a.asked.contains(key) { continue }
+        // What is not in the tree yet, as in a sheet on its way up, is asked for again with the next.
+        let .Some(to) = a.curr.first_read(decl, i) else { continue }
+        a.asked.push(key)
+        a.point(to)
+        // It was asked for by name: a dialog that came with it does not take the cursor back.
+        for k in 0..a.opened.len() { a.opened[k] = A11yOpen { kept: true, ..a.opened[k] } }
+    }
+}
+
+priv fn focus_key(id: ui.Id, mark: ui.engine.Mark) -> u64 {
+    let seq = mark.aux0.to_u64() | (mark.aux1.to_u64() << 32u64)
+    (id.bits ^ seq.wrapping_mul(std.hash.FNV_PRIME) ^ 0xC2B2AE3D27D4EB4Fu64).wrapping_mul(std.hash.FNV_PRIME)
+}
+
+/// The first node in the tree that is the node `i` of `decl` or inside it.
+priv fn SemTree.first_read(t: ui.engine.SemTree, decl: ui.engine.Decl, i: u64) -> Option<ui.Id> {
+    for id in t.ids {
+        let .Some(at) = decl.find(id) else { continue }
+        if at.to_u64() >= i && at < decl.end[i] { return .Some(id) }
+    }
+    .None
 }
 
 fn Access.point(mut a: ui.engine.Access, id: ui.Id) {

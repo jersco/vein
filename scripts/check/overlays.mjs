@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 const APART = {
     'bare/layer.blood': 'what the parts are made of: each of them is tried by its own file, and bare_layer_tests tries it bare',
     'shell/bottom_accessory.blood': 'the bar over the foot of a page is part of the page, and laid out with it',
-    'lists/tree.blood': 'a row being carried goes where the finger goes, out of the window too',
+    'bare/tree.blood': 'a row being carried goes where the finger goes, out of the window too',
 }
 const TEST = 'pkg/testing/inside_tests.blood'
 

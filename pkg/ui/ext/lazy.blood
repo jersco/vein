@@ -14,6 +14,10 @@ struct LazyList {
     seen: u64 = 0
     /// The last draw asked for every row.
     whole: bool = false
+    /// Its rows are made to keep the one with the keyboard (kept_row.blood), and with `lead` that one stands over the
+    /// others, with a spacer between.
+    keeps: bool = false
+    lead: bool = false
 }
 
 /// How big layout made a container, for `View.room`.
@@ -55,6 +59,9 @@ pub struct LazyBook {
     lists: Vec<ui.engine.ListState> = []
     /// What `View.wall_plan` keeps of each masonry.
     walls: ui.WallBook = ui.WallBook {}
+    row: ui.engine.KeptRow = ui.engine.KeptRow {}
+    /// The planned lists that ask for it: others, as a board's columns, see to their own.
+    keeping: Vec<ui.Id> = []
     /// What `View.left_out` answers.
     cut: Vec<ui.engine.Cut> = []
     /// What lists still have to tell the app, and the one a draw is telling it now.
@@ -277,6 +284,7 @@ fn settle<Msg>(mut w: ui.Scene<Msg>) -> bool {
         let row = first
         let shift: f32 = 0.0
         if child < w.slab.v.decl.len() { child = w.slab.v.decl.end[child].to_u64() }
+        if w.slab.v.lazies.items[k].lead { for _ in 0..2 { child = w.slab.v.decl.end[child].to_u64() } }
         while row < end && child < w.slab.v.decl.end[node.to_u64()].to_u64() {
             let h = ui.engine.height_units(w.slab.laid.target[child].h)
             let was = w.slab.v.lazies.items[k].rows.height(row)
@@ -319,6 +327,8 @@ pub fn Scene.settle_lazy<Msg>(mut w: ui.Scene<Msg>) -> bool {
     let anchored = w.slab.v.springs.layers.entries.len() > 0 && ui.engine.look_anchors(mut w)
     let cut = w.slab.v.lazies.cut.len() > 0 && ui.engine.look_cut(mut w)
     let looked = ui.engine.look(mut w) || nudged || revealed || anchored || cut
+    // Before the lists say which rows to make next: it reads those that were made.
+    if w.slab.v.lazies.items.len() > 0 || w.slab.v.lazies.lists.len() > 0 { ui.engine.note_row(mut w) }
     let rows = w.slab.v.lazies.items.len() > 0 && ui.engine.settle(mut w)
     let lists = w.slab.v.lazies.lists.len() > 0 && ui.engine.settle_lists(mut w)
     let walls = w.slab.v.lazies.walls.list.len() > 0 && ui.settle_walls(mut w)
@@ -513,6 +523,17 @@ priv fn offset_of<Msg>(mut v: ui.View<Msg>, id: ui.Id, follow: bool) -> f32 {
     0.0
 }
 
+/// Whether `View.reveal` asked for the box `id`, or one around it, to be scrolled into view and that is still to come.
+/// What was to take the keyboard as it appeared, as the next row down a long table, takes it once it is in sight.
+@budget(max_heap_allocs: 0)
+fn Scene.coming_into_sight<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> bool {
+    let .Some(node) = w.slab.v.decl.find(id) else { return false }
+    for r in w.slab.v.lazies.reveals {
+        if !r.done && w.slab.v.decl.find(r.id) is .Some(box) && box <= node && node.to_u64() < w.slab.v.decl.end[box.to_u64()].to_u64() { return true }
+    }
+    false
+}
+
 /// Scrolls the scroll view the open container is inside so that the container can be seen: in its middle, or at
 /// `align`. Call it first in a row's body, as when a sheet opens on a long list at the chosen row. It moves the page
 /// once, when the container is first drawn with this call, and leaves a finger free after that; it does so again when
@@ -589,16 +610,108 @@ pub fn View.top_in_scroll<Msg>(mut v: ui.View<Msg>, guess: f32, follow: bool = t
     guess
 }
 
+/// `View.lazy` with `columns` cells side by side in each row, `gap` points apart: what `vein.lazy_grid` draws with.
+/// `count` is how many cells there are, `guess` about how high one is, and `body` gets each cell's index.
+///
+/// It opens and closes its boxes itself, where a box with a block would do: Blood refuses a borrowed block that is
+/// called in a loop inside a block which itself runs in a loop (`call_aliases`).
+@inline
+pub fn View.lazy_cells<Msg>(mut v: ui.View<Msg>, key: str, count: u64, columns: u64, gap: f32, guess: f32, body: |mut ui.View<Msg>, u64| -> ()) {
+    let n = std.num.max<u64>(columns, 1)
+    let (first, end, above, below) = v.lazy_open(key, (count + n - 1) / n, guess + gap)
+    let around = v.open_col(key, ui.Box {})
+    defer v.end(move around)
+    if v.is_probe && !ui.engine.probe_enter(v) { return }
+    let made = v.lazy_made(v.scope_id(), (count + n - 1) / n, first, end, above, below, { r => r })
+    v.spacer("above", .Fill, .Fixed(made.top))
+    let cols: Vec<ui.GridTrack> = [ui.GridTrack.Fr { n: 1.0 } for _ in 0..n]
+    for m in 0..made.len() {
+        let r = made.row(m)
+        if made.gap_before(m) { v.spacer("gap", .Fill, .Fixed(made.gap)) }
+        let row = v.open_col_ix(r, ui.Box {})
+        if !v.is_probe || ui.engine.probe_enter(v) {
+            let line = v.open_grid("row", ui.Box { gap, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: gap } }, cols)
+            if !v.is_probe || ui.engine.probe_enter(v) {
+                for i in r * n..std.num.min<u64>((r + 1) * n, count) {
+                    let cell = v.open_col_ix(i, ui.Box {})
+                    if !v.is_probe || ui.engine.probe_enter(v) { body(mut v, i) }
+                    v.end(move cell)
+                }
+            }
+            v.end(move line)
+        }
+        v.end(move row)
+    }
+    v.spacer("below", .Fill, .Fixed(made.foot))
+}
+
 /// `count` rows inside a `scroll`, of which only those near the screen are declared. `guess` is about how high a row
-/// is; rows may differ. `body` gets each row's index.
+/// is; rows may differ. `body` gets each row's index. A row that has the keyboard is made wherever it is.
 @inline
 pub fn View.lazy<Msg>(mut v: ui.View<Msg>, key: str, count: u64, guess: f32, body: |mut ui.View<Msg>, u64| -> ()) {
-    let (first, end, above, below) = v.lazy_open(key, count, guess)
+    v.lazy_keyed(key, count, guess, { i => i }) { mut v, i => body(mut v, i) }
+}
+
+/// `View.lazy` whose rows are boxes keyed by `id` of their place, not by the place itself, so that what a row has going
+/// stays with it when rows before it are added or removed. With `whole` every row is made.
+pub fn View.lazy_keyed<Msg>(mut v: ui.View<Msg>, key: str, count: u64, guess: f32, id: |u64| -> u64, body: |mut ui.View<Msg>, u64| -> (), whole: bool = false) {
+    let (first, end, above, below) = v.lazy_open(key, count, guess, whole)
     v.col(key, ui.Box {}) { mut v =>
-        v.spacer("above", .Fill, .Fixed(above))
-        for i in first..end { v.col_ix(i, ui.Box {}) { mut v => body(mut v, i) } }
-        v.spacer("below", .Fill, .Fixed(below))
+        let made = v.lazy_made(v.scope_id(), count, first, end, above, below, { i => id(i) })
+        v.spacer("above", .Fill, .Fixed(made.top))
+        for n in 0..made.len() {
+            let i = made.row(n)
+            if made.gap_before(n) { v.spacer("gap", .Fill, .Fixed(made.gap)) }
+            v.col_ix(id(i), ui.Box {}) { mut v => body(mut v, i) }
+        }
+        v.spacer("below", .Fill, .Fixed(made.foot))
     }
+}
+
+/// The rows a lazy list declares in this draw: `first..end`, with the row that has the keyboard `over` or `under` them
+/// when it is at `at` out there, and the heights of the spacers over them all, between that row and the rest, and under.
+@derive(Copy)
+struct LazyMade {
+    first: u64
+    end: u64
+    over: bool = false
+    under: bool = false
+    at: u64 = 0
+    top: f32
+    gap: f32 = 0.0
+    foot: f32
+}
+
+/// How many rows that is.
+fn LazyMade.len(m: LazyMade) -> u64 { m.end - m.first + (if m.over || m.under { 1u64 } else { 0u64 }) }
+
+/// The place of the `n`th of them.
+fn LazyMade.row(m: LazyMade, n: u64) -> u64 {
+    if (m.over && n == 0) || (m.under && n + 1 == m.len()) { m.at } else { m.first + n - (if m.over { 1u64 } else { 0u64 }) }
+}
+
+/// Whether the gap comes before the `n`th.
+fn LazyMade.gap_before(m: LazyMade, n: u64) -> bool { (m.over && n == 1) || (m.under && n + 1 == m.len()) }
+
+/// For the list `id`, about to declare its rows `first..end` of `count` between spacers `above` and `below`, each a box
+/// keyed by `key`.
+fn View.lazy_made<Msg>(mut v: ui.View<Msg>, id: ui.Id, count: u64, first: u64, end: u64, above: f32, below: f32, key: |u64| -> u64) -> LazyMade {
+    let plain = LazyMade { first, end, top: above, foot: below }
+    let found: Option<u64> = .None
+    for k in 0..v.lazies.items.len() { if v.lazies.items[k].id == id { found = .Some(k) } }
+    let .Some(i) = found else { return plain }
+    v.lazies.items[i].keeps = true
+    let kept = v.kept_row(id, id, count, { at => key(at) })
+    let over = kept is .Some(k) && k < first
+    let under = kept is .Some(k) && k >= end
+    v.lazies.items[i].lead = over
+    if !over && !under { return plain }
+    let at = kept ?? 0u64
+    let rows = v.lazies.items[i].rows
+    let (from, to) = if over { (at + 1, first) } else { (end, at) }
+    let gap = ui.nonneg_f32(ui.engine.points(rows.top(to) - rows.top(from)))
+    let past = ui.nonneg_f32(ui.engine.points(rows.total() - rows.top(at + 1)))
+    LazyMade { first, end, over, under, at, gap, top: if over { ui.engine.points(rows.top(at)) } else { above }, foot: if under { past } else { below } }
 }
 
 /// Before the `lazy` list `key`: has `row` of it made in this draw, wherever the page is, so that the row can `reveal`

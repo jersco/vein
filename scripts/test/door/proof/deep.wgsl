@@ -3,7 +3,7 @@ struct Slab {
     @location(0) span: vec2<f32>,  // from and wide, in fractions of the box
     @location(1) depth: vec2<f32>,
     @location(2) tint: vec4<f32>,  // unorm8
-    @location(3) how: u32,  // 1: holes in the box's second and fourth quarter; 2: its back is to the viewer; 4: one triangle
+    @location(3) how: u32,  // 1: holes in the box's second and fourth quarter; 2: its back is to the viewer; 4: one triangle; 8: the pixels in a point, as a gray
 }
 struct Varying {
     @builtin(position) position: vec4<f32>,
@@ -36,5 +36,7 @@ fn vs(s: Slab, @builtin(vertex_index) i: u32) -> Varying {
 @fragment
 fn fs(v: Varying) -> @location(0) vec4<f32> {
     if ((v.how & 1u) != 0u && (u32(v.across * 4.0) & 1u) == 1u) { discard; }
-    return vec4<f32>(v.tint.rgb * v.tint.a, v.tint.a) * door_cover(v.at);
+    var tint = v.tint;
+    if ((v.how & 8u) != 0u) { tint = vec4<f32>(vec3<f32>(door.scale / 4.0), 1.0); }
+    return vec4<f32>(tint.rgb * tint.a, tint.a) * door_cover(v.at);
 }

@@ -4,7 +4,7 @@
 
 What `board` offers, added with `vein add board`. [Components](../components.md) shows how it is used.
 
-- [Cards a person rearranges](#cards-a-person-rearranges): `grid`, `Column`, `Board`, `Tap`, `Board.follow`, `Spec`, `columns`, `Card`, `Grid`, `Part`, `Event`, `CardAt`, `Held`, `held`, `grid`, `grid_look`, `Columns`, `Row`, `Layout`
+- [Cards a person rearranges](#cards-a-person-rearranges): `grid`, `ColumnsSpec`, `columns`, `Column`, `Board`, `Tap`, `Board.follow`, `Spec`, `columns`, `Card`, `Grid`, `Part`, `Event`, `CardAt`, `Held`, `held`, `grid`, `grid_look`, `Columns`, `Row`, `Layout`
 
 ## Cards a person rearranges
 
@@ -25,6 +25,37 @@ board.bare.grid(mut v, e, "home", board.Grid { cards: s.cards(), arranging: s.ar
 
 ```blood
 pub fn grid<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, move grid: board.Grid, send: |board.Event| -> Msg, body: |mut ui.View<Msg>, board.CardAt| -> ())
+```
+
+### ColumnsSpec
+
+How `columns` lies. `column` is the least a column is wide; with less room than all need side by side, one fills the
+screen. `ground` is the style behind a column and `card` behind a card, which its press follows. `space` is between
+the cards and inside a column. `foot` is how high what you draw under a single column is, such as dots.
+
+```blood
+pub struct ColumnsSpec { pub column: f32 = 240.0, pub ground: ui.StyleId = ui.StyleId.none(), pub card: ui.StyleId = ui.StyleId.none(), pub space: f32 = 8.0, pub foot: f32 = 0.0 }
+```
+
+### board.columns
+
+All that `board.columns` does, drawn by you: cards are carried from column to column, a narrow screen shows one column
+and turns to the next, each column scrolls its own and only the cards near the screen are made, and the keyboard and a
+screen reader move them; right to left the first column is at the right. `columns`, `state`, `send` and `name` are those
+of `board.columns`.
+
+`head` draws the head of column `c`, and `card` what is on card `id`: with `s.lifted` it is the one in the hand.
+`foot` draws what is under a column that fills the screen, told which of them shows, from 0.
+
+```blood
+let ground = v.style(ui.Style { bg: .Some(e.color(.Tertiary)), radius: 4.0 })
+board.bare.columns(mut v, e, "plan", s.columns.view_of(), s.plan, { t => .Plan(t) }, { id => "Card $id" }, { mut v, c =>
+    vein.text(mut v, e, "title", s.columns[c].title, .Headline, .Primary)
+}, { mut v, id, move s => vein.text(mut v, e, "words", "Card $id", .Body, .Primary) }, { mut v, at => dots(mut v, e, at) }, board.bare.ColumnsSpec { card: ground })
+```
+
+```blood
+pub fn columns<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, columns: [board.Column], state: board.Board, send: |board.Tap| -> Msg, name: |u64| -> str, head: |mut ui.View<Msg>, u64| -> (), card: |mut ui.View<Msg>, u64, move vein.bare.State| -> (), foot: |mut ui.View<Msg>, f32| -> (), spec: ColumnsSpec = ColumnsSpec {})
 ```
 
 ### Column
@@ -85,7 +116,7 @@ pub struct Spec {
 `name` says what it is called, for a screen reader. Only the cards near the screen are made, as in `vein.list`, so a
 board of thousands costs what a screenful does. Hold a card and carry it to where it belongs; near the side of a
 narrow screen the next column comes. With the keyboard on a card, Option and an arrow move it; a screen reader has
-the same as actions.
+the same as actions. Right to left the first column is at the right, and the next one comes from the left.
 
 ```blood
 board.columns(mut v, e, "plan", s.columns, s.plan, t => .Plan(t), { id => "Card $id" }, { mut v, e, id =>

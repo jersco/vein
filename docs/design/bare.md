@@ -222,12 +222,14 @@ Every public part of `vein`, `board`, `chart` and `chat` that draws, 199 of them
 - **a**: made of a behaviour in `vein.bare`. It presses, drags, types and says nothing by itself.
 - **b**: to be made of one, or so far only in part.
 - **c**: only a look or a movement. Nothing to press, drag, type or announce.
+- **d**: not made of one, and not to be: it would only repeat blocks that are there. The line names what an app that
+  draws its own takes.
 
 `scripts/check/behaviours.mjs` holds the table to the code: a part without a line fails, and so does one marked **a** or
 **c** that calls `press_box`, `View.on_click`, `View.pan`, `View.key`, `View.describe` or the like by itself.
 
-Thirteen behaviours and a fourteenth for two fingers: `press`, `wheel`, `toggle`, `range`, `stepper`, `field`, `choose`, `list` (lines with a
-highlight, keys and type ahead), `layer` (what opens over the page), `strip` (a row wider than its place), `swipe`, `reorder`, `pages`
+Fifteen behaviours and a sixteenth for two fingers: `press`, `wheel`, `toggle`, `range`, `stepper`, `field`, `choose`, `list` (lines with a
+highlight, keys and type ahead), `layer` (what opens over the page), `strip` (a row wider than its place), `swipe`, `reorder`, `split` (columns side by side), `sidebar` (a column of places or a drawer), `pages`
 (tabs, pagers, stacks) and `zoom`. A chip, a segment, a rating, a day, a tab and a line of a tree are one of them with
 another drawing.
 
@@ -243,7 +245,7 @@ another drawing.
 | `vein.drop_area` | a | press (`takes_drops`) — also takes files dragged onto it | — |
 | `vein.linked_text`, `vein.rich`, `vein.markdown`, `vein.markdown_of`, `vein.markdown_with` | a | press — links in running words, ticks and the keys over a selection. Running words are no behaviour to draw anew: style them | — |
 | `vein.callout`, `vein.state_tile` | a | press | charts and containers |
-| `vein.steps` | b | press, pages — its buttons are `vein.button`; the swipe back waits for pages, and Return is a key of its own | charts and containers |
+| `vein.steps` | d | a flow of your own is `vein.navigation_stack` (the slide, the swipe back, Android's Back) with `vein.bare.progress`, `bare.press` and `bare.shortcut`: [behaviour.md](../behaviour.md) has it | charts and containers |
 | `vein.choices` | a | press — one of a set (`many`); a card of your own is a `press_area` with `on` and `many`, so no bare form | — |
 | `vein.picker` | a | choose — its segments; its rows are press, a whole row | — |
 | `vein.rating`, `vein.color_picker` | a | choose (`choice`, sweep) | — |
@@ -265,18 +267,18 @@ another drawing.
 | `chat.heard_line` | c | none: a picture of what is heard | charts and containers |
 | `vein.popover` | a | layer | — |
 | `vein.alert`, `vein.prompt`, `vein.confirmation_dialog`, `vein.sheet`, `vein.cover`, `vein.toast`, `vein.toasts` | a | layer | — |
-| `vein.tooltip` | b | layer — it stays on a layer of the engine's own: `bare.layer` would add closing, holding and a panel, all of which it turns off, and ask for a message that can be copied. What it does by itself is wait for a resting mouse or a held finger | overlays |
+| `vein.tooltip` | a | `vein.bare.tooltip`: it waits for a resting mouse or a held finger, and stands what you draw on a layer of the engine's own, which takes no tap | overlays |
 | `vein.bottom_accessory` | a | layer — a bar at the foot of its page, which gives it room | shell |
 | `vein.on_hold` | a | layer — its `held` | — |
 | `vein.context_menu` | a | layer, list — a held finger opens it (`bare.held`); its lines are a menu's | — |
-| `vein.palette` | b | layer, list — what is found is a list under its field; the field, its own keys and the chip of a further list are not made of one | overlays |
+| `vein.palette` | a | `vein.bare.palette`: made of `vein.bare.layer` and `vein.bare.list`, with the search, the field's keys and the further lists its own | overlays |
 | `vein.sheet_bar` | a | press — its keys are Vein's buttons, which are made of press | — |
 | `vein.zoomable`, `vein.viewer` | a | zoom — two fingers, a double tap | — |
 | `vein.list`, `vein.list_rows` | a | list, press, swipe, reorder — the arrows go from row to row, as in `bare.lines`; a swiped row is `swipe`'s and a carried one `carry_row`'s | lists |
 | `vein.row`, `vein.row_with`, `vein.cell` | a | press — a whole row that is pressed, with its switch, its tick or what it opens | lists |
 | `vein.find_field` | a | field | lists |
-| `vein.tree`, `vein.editable_tree` | b | list, fold — made of `vein.list`, with a list's keys (`bare.line_keys`); a line held and carried into a folder is their own | lists |
-| `vein.table`, `vein.table_with` | b | list — a grid of cells: its keys go across the cells too and belong to the row in hand; its heads are held and dragged by its own hand | lists |
+| `vein.tree`, `vein.editable_tree` | a | `vein.bare.tree`: made of `vein.list` with a list's keys (`bare.line_keys`), and of what opens, carries and renames its lines | lists |
+| `vein.table`, `vein.table_with` | d | a table of your own is `vein.bare.table_head` and `table_row`, `bare.resize` at a column's edge, `bare.held` for a row's menu and `bare.field` in a cell. Its own heads and rows run on the same presses, without their press animation | lists |
 | `vein.swipe_row` | a | swipe | lists |
 | `vein.reorder`, `vein.move_buttons` | a | reorder | lists |
 | `vein.accordion` | a | press — heads that open what is under them | lists |
@@ -284,9 +286,14 @@ another drawing.
 | `vein.side_scroll`, `vein.scroll_row` | a | strip — a row wider than its place | lists |
 | `vein.pager`, `vein.carousel`, `vein.page_pan` | a | pages — one page of several, turned by a finger, a wheel, keys or a screen reader | lists |
 | `vein.page_dots` | c | none: dots that are told where the pages are |  |
-| `vein.tab_view`, `vein.sidebar_view`, `vein.navigation_stack`, `vein.split_view`, `vein.tab_view_look` | b | pages — the sidebar, the stack and the columns; the bar of the tabs is made of `vein.bare.tabs` | shell |
+| `vein.tab_view`, `vein.tab_view_look` | a | tabs — the bar is `vein.bare.tabs`, and `tab_view_look` is Vein's drawing of it | shell |
+| `vein.navigation_stack` | d | nothing of a look: you draw every page, and its head with `vein.bare.header`. The slide and the swipe back are the platform's own way, which `theme.motion.push` paces | shell |
+| `vein.sidebar_view` | a | sidebar — a column of places or a drawer over the page, its finger, its edge and its keys | shell |
+| `vein.split_view` | a | split — which columns stand, the swipe back and the edges | shell |
 | `vein.navigation`, `vein.hero_navigation`, `vein.screen` | a | header — made of `vein.bare.header` | shell |
-| `board.grid`, `board.bare.grid`, `board.grid_look`, `board.columns` | b | reorder — the grid's behaviour is `board.bare.grid`, its own, in `pkg/board`; `columns` has none yet | board |
+| `board.bare.grid`, `board.grid_look` | a | reorder — the grid's behaviour, its own in `pkg/board`, and Vein's look of it | board |
+| `board.grid` | d | `board.bare.grid` is it without the look | board |
+| `board.bare.columns`, `board.columns` | a | reorder — the columns' behaviour, its own in `pkg/board`, and Vein's look of it | board |
 | `board.held` | c | none: says which card is in the hand | board |
 | `vein.card`, `vein.card_head`, `vein.stat`, `vein.tiles`, `vein.description_list`, `vein.text`, `vein.span`, `vein.ticking`, `vein.image`, `vein.image_in`, `vein.label`, `vein.rich_line`, `vein.badge`, `vein.status`, `vein.divider`, `vein.content_unavailable`, `vein.content_unavailable_with`, `vein.picture`, `vein.avatar`, `vein.avatar_group`, `vein.reading`, `vein.aloud`, `vein.figures`, `vein.pane`, `vein.shape`, `vein.Env.card`, `vein.Env.lifted`, `vein.card_part`, `vein.one_thing`, `vein.keycap`, `vein.key_hint` | c | none: grounds, words and pictures |  |
 | `vein.growing_lines` | c | none: counts the lines that words need |  |
@@ -303,7 +310,7 @@ A family changes only its own files, and adds its own lines to this table, `docs
 | foundation | `state`, `press`, `toggle`, `range`, `field`, `choose`, `wheel`, `list` | `controls/`, `overlays/menu`, `markdown/`, `markdown_editor`, `foundation/linked` and `rich` |
 | overlays | `layer`, `zoom` | the rest of `overlays/`, `foundation/zoomable` |
 | lists | `swipe`, `reorder`, `strip` | `lists/`, `table/`, `layout/side_scroll`, `containers/accordion`, `unfold` in `foundation/motion` |
-| shell | `pages` | `shell/` |
+| shell | `split`, `sidebar`, `pages` | `shell/` |
 | charts and containers | `read`, `resize` | `pkg/chart`, `pkg/chat`, `containers/` but the accordion |
 | board | none of its own | `pkg/board` |
 

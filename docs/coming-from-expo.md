@@ -172,26 +172,26 @@ let _ = screen.lock(mut cmds, .Landscape)
 
 ## Sensors
 
-`expo-sensors`: `vein add motion`.
+`expo-sensors`: `vein add sensors`.
 
 <!-- in: gallery/from_expo.blood -->
 ```blood
 // Expo: Accelerometer.setUpdateInterval(100); Accelerometer.addListener(…)     10 a second here, not 100 ms
-s.watching = motion.sense(mut cmds, .Accelerometer, 10.0)
+s.watching = sensors.sense(mut cmds, .Accelerometer, 10.0)
 // Expo: DeviceMotion.addListener(…)                                  gravity, and the push without it, in g
-let _ = motion.watch(mut cmds, 10.0)
+let _ = sensors.watch(mut cmds, 10.0)
 // Expo: Pedometer.watchStepCount(…)
-let _ = motion.watch_steps(mut cmds)
+let _ = sensors.watch_steps(mut cmds)
 // Expo: Pedometer.getStepCountAsync(start, end)                      seconds since 1970
-let _ = motion.steps_between(mut cmds, 1_798_675_200, 1_798_761_600)
+let _ = sensors.steps_between(mut cmds, 1_798_675_200, 1_798_761_600)
 // Expo: subscription.remove()
-motion.unwatch(mut cmds, s.watching)
+sensors.unwatch(mut cmds, s.watching)
 ```
 
 <!-- in: gallery/from_expo.blood -->
 ```blood
-.Motion(.Reading { x, .. }) => s.x = x
-.Motion(.Steps { steps, .. }) => s.steps = steps
+.Sensors(.Reading { x, .. }) => s.x = x
+.Sensors(.Steps { steps, .. }) => s.steps = steps
 ```
 
 The number is how often a second, where `setUpdateInterval` takes the milliseconds in between. A push is in g, where

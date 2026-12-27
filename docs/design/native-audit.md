@@ -28,7 +28,7 @@ Not renames, but seams worth closing:
   `video` each set it themselves, which is where several native faults come from. Expo moved the same into
   [expo-media-session](https://github.com/expo/expo/tree/main/packages/expo-media-session): "the audio session, audio
   focus and Now Playing". High.
-- **`motion`** declares `ACTIVITY_RECOGNITION` for an app that only reads tilt. Let the app name it, as with `health`'s
+- **`sensors`** declares `ACTIVITY_RECOGNITION` for an app that only reads tilt. Let the app name it, as with `health`'s
   permissions, for one that counts steps. Expo declares it for all too. Medium.
 
 ## Callers: the odd ones out
@@ -48,7 +48,7 @@ The words are the table in [packages.md](packages.md#the-same-words-everywhere).
 | Every started thing has its own stop | `sound` has none: the app calls `native.stop` | add `sound.cancel` |
 | | `background` ends a schedule with `unschedule`, a transfer with `cancel` | goes away with the split |
 
-`compose.Here`, `motion.Here` and `screen.Here` answer one `native.Here` for each part: that is fine. `haptics`,
+`compose.Here`, `sensors.Here` and `screen.Here` answer one `native.Here` for each part: that is fine. `haptics`,
 `review` and `clipboard.copy` answer nothing, by design.
 
 ## Every package next to Expo
@@ -80,7 +80,7 @@ The words are the table in [packages.md](packages.md#the-same-words-everywhere).
 | `location` | `location` (also fences, following, activity) | Ours better: an app asks only for what it uses | keep, add `here` |
 | `maps` | `maps`, react-native-maps | Same seam; Android draws OpenStreetMap, not Google's map | keep |
 | `model` | `ai` (in the repository, not in SDK 58's pages) | Same | rename (#9), low |
-| `motion` | `sensors`, `pedometer` | Same join | keep; permission above |
+| `sensors` | `sensors`, `pedometer` | Same join | keep; permission above |
 | `nfc` | react-native-nfc-manager | Same | keep |
 | `notify`, `push` | `notifications` | Ours better: Expo's links Firebase into an app with local notifications only | keep |
 | `passkeys` | react-native-passkey | Same | keep |
@@ -245,7 +245,7 @@ Read and left alone, so that nobody checks again. Where a package is in the tabl
 - `maps`: MapKit; OpenStreetMap tiles by choice (no Google key), with the name, cache and credit
   [their rules](https://operations.osmfoundation.org/policies/tiles/) ask. That server promises nothing: apps with many
   users set their own.
-- `motion`: CoreMotion; SensorManager; DeviceMotion. Android has no past steps here.
+- `sensors`: CoreMotion; SensorManager; DeviceMotion. Android has no past steps here.
 - `nfc`: CoreNFC; reader mode; Web NFC.
 - `notify`: UNUserNotificationCenter; AlarmManager and channels; web notifications.
 - `player`: AVPlayer and Now Playing; MediaPlayer with a MediaSession service. Media3 is recommended and costs size.

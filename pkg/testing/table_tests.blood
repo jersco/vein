@@ -214,6 +214,22 @@ test "a hundred thousand rows cost a screenful" {
     assert app.did == "open 0"
 }
 
+test "the arrows go on past the foot of the screen, through ten thousand rows" {
+    let p = testing.phone_of<Msg>(900, 700)
+    p.mouse()
+    let app = App { data: Data { rows: 10000 } }
+    p.show(mut app)
+    assert p.tap(mut app, of("Cedar"))
+    let _ = p.settle(mut app)
+    for i in 1..61u64 {
+        assert p.key(mut app, "down")
+        let _ = p.settle(mut app)
+        assert p.check(app.table.cursor == i && app.table.chosen.has(1000 + i), "row ${app.table.cursor} after $i downs")
+    }
+    let at = p.rect(of("Cedar 60"))
+    assert p.check(at.y >= 0.0 && at.y + at.h <= 700.0, "the row is at ${at.y}")
+}
+
 test "narrow, the first column stays and a finger moves the others" {
     let p = testing.phone_of<Msg>(360, 700)
     let app = App {}
@@ -221,7 +237,6 @@ test "narrow, the first column stays and a finger moves the others" {
     let name = p.rect("Client")
     assert p.sees("Due") && p.gone("Notes")
     assert p.swipe(mut app, of("Cedar"), .Left, 200.0)
-    let _ = p.settle(mut app)
     assert p.check(p.rect("Client").x == name.x, "the first stays")
     assert p.sees("Notes") && p.gone("Due")
 }
@@ -234,7 +249,6 @@ test "right to left the columns are a mirror image: the first stays at the right
     assert p.check(name.x > p.rect("Due").x, "Client at ${name.x}, Due at ${p.rect("Due").x}")
     assert p.sees("Due") && p.gone("Notes")
     assert p.swipe(mut app, of("Cedar"), .Right, 200.0)
-    let _ = p.settle(mut app)
     assert p.check(p.rect("Client").x == name.x, "the first stays")
     assert p.sees("Notes") && p.gone("Due")
 }
@@ -463,10 +477,93 @@ test "what was typed is kept when the keyboard goes elsewhere: a button, a tab, 
     p.write(mut app, "Elmer")
     p.wheel(mut app, 300.0, 300.0, 900.0)
     p.settle(mut app)
-    assert p.gone("Select Elm")
+    assert !p.on_screen(p.rect("Select Elm"))
     p.wheel(mut app, 300.0, 300.0, -900.0)
     p.settle(mut app)
     assert p.check(app.table.draft == "Elmer" && app.table.editing.is_some(), app.table.draft.clone())
     assert p.tap(mut app, "Elsewhere")
     assert p.check(app.typed == "edit 2 0 words Elmer", app.typed.clone())
+}
+
+/// The side of its box that words are set against, as a place from the left: where a column's words line up. Words as
+/// wide as their box are set against `end`'s side.
+priv fn set_at(p: testing.Phone<Msg>, words: str, end: Option<bool> = .None) -> f32 {
+    for t in ui.ios.letterings(p.w) {
+        if t.words != words { continue }
+        if p.w.slab.v.decl.find(t.id) is .Some(node) {
+            // A head is also said by the button under it: the words drawn are what is meant.
+            if words == "Amount" && p.w.slab.v.decl.kind[node.to_u64()] is ui.engine.Kind.Button { continue }
+            let right = end ?? ((p.w.slab.shown.style[node.to_u64()].text_align ?? t.font.align) == .Right)
+            return if right { t.rect.x + t.rect.w } else { t.rect.x }
+        }
+    }
+    -1000.0
+}
+
+test "the head of a column of numbers, its cells and its sum stand on one line, reading either way" {
+    for mirrored in [false, true] {
+        let p = testing.phone_of<Msg>(900, 700)
+        let app = App { mirrored }
+        p.show(mut app)
+        let head = set_at(p, "Amount", .Some(!mirrored))
+        for words in ["100", "600", "2,100"] {
+            let at = set_at(p, words)
+            assert p.check(std.f32.abs(at - head) < 1.0, "right to left $mirrored: $words stands at ${at.to_i32()}, its head at ${head.to_i32()}")
+        }
+    }
+}
+
+test "a number typed in stands on the line of its column, reading either way" {
+    for mirrored in [false, true] {
+        let p = testing.phone_of<Msg>(900, 700)
+        let app = App { mirrored, edits: true }
+        p.show(mut app)
+        let head = set_at(p, "Amount", .Some(!mirrored))
+        assert p.tap(mut app, "Amount: 100")
+        let _ = p.settle(mut app)
+        // A field's figures stand a little inside those of a cell.
+        let field = set_at(p, "100")
+        assert p.check(std.f32.abs(field - head) < 14.0, "right to left $mirrored: the field's figures at ${field.to_i32()}, the column at ${head.to_i32()}")
+    }
+}
+
+test "a list's sum stands at the end of its foot, reading either way" {
+    for mirrored in [false, true] {
+        let p = testing.phone_of<Msg>(360, 700)
+        let app = App { mirrored, narrow: .Rows }
+        p.show(mut app)
+        let at = set_at(p, "2,100")
+        assert p.check(if mirrored { at >= 0.0 && at < 60.0 } else { at > 300.0 }, "right to left $mirrored: the sum at ${at.to_i32()}")
+    }
+}
+
+test "right to left a column's menu says the side the column goes to, and it goes there" {
+    let p = testing.phone_of<Msg>(900, 700)
+    p.mouse()
+    let app = App { mirrored: true }
+    p.show(mut app)
+    // The first column stands at the right: it can only go left.
+    let was = p.rect("Client").x
+    assert p.right_click(mut app, "Client")
+    assert p.check(p.sees("Move left") && p.gone("Move right"), "what the first column offers")
+    assert p.tap(mut app, "Move left")
+    assert p.check(p.rect("Client").x < was, "${p.rect("Client").x} from $was")
+    // And back again, to the right.
+    assert p.right_click(mut app, "Client")
+    assert p.tap(mut app, "Move right")
+    assert p.check(p.rect("Client").x == was, "${p.rect("Client").x} from $was")
+}
+
+test "right to left the left arrow goes on along a row, to the cell on the left" {
+    let p = testing.phone_of<Msg>(900, 700)
+    p.mouse()
+    let app = App { mirrored: true, edits: true }
+    p.show(mut app)
+    assert p.tap(mut app, "Client: Alder")
+    assert p.key(mut app, "left")
+    assert p.check(app.table.across == .Some(0), "the first cell")
+    assert p.key(mut app, "left")
+    assert p.check(app.table.across == .Some(1), "the one to its left")
+    assert p.key(mut app, "right")
+    assert p.check(app.table.across == .Some(0), "and back")
 }

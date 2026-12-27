@@ -50,11 +50,11 @@ Turning what someone says into words is `dictation` in Vein, which Expo's SDK do
 
 | Expo package | In Vein | iPhone | Android | Web | Mac | What to know |
 |---|---|---|---|---|---|---|
-| `accelerometer`, `gyroscope`, `magnetometer` | `motion.sense` | ✓ | ✓ | ◐ | – | Few browsers hand these out |
-| `barometer` | `motion.sense` | ✓ | ✓ | – | – | |
-| `light-sensor` | `motion.sense` | | ✓ | ◐ | | iPhones tell apps nothing about the room's light |
-| `devicemotion` | `motion.watch`, `motion.watch_attitude` and `motion.sense` | ✓ | ✓ | ✓ | | Phones and tablets. Safari on an iPhone asks first, after a tap. How fast it turns is `gyroscope`, above |
-| `pedometer` | `motion.watch_steps`, `motion.steps_between` | ✓ | ◐ | – | | Android keeps no history of steps |
+| `accelerometer`, `gyroscope`, `magnetometer` | `sensors.sense` | ✓ | ✓ | ◐ | – | Few browsers hand these out |
+| `barometer` | `sensors.sense` | ✓ | ✓ | – | – | |
+| `light-sensor` | `sensors.sense` | | ✓ | ◐ | | iPhones tell apps nothing about the room's light |
+| `devicemotion` | `sensors.watch`, `sensors.watch_attitude` and `sensors.sense` | ✓ | ✓ | ✓ | | Phones and tablets. Safari on an iPhone asks first, after a tap. How fast it turns is `gyroscope`, above |
+| `pedometer` | `sensors.watch_steps`, `sensors.steps_between` | ✓ | ◐ | – | | Android keeps no history of steps |
 
 ## Going out to other apps
 

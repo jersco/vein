@@ -1,12 +1,13 @@
 /// Everything vein opens over a page lies in the window, clear of the system's bars: at 200 to 360 points wide, on a
-/// phone lying down with its keyboard up, and at twice the text. A part that stands over the page goes in `PARTS`:
-/// `scripts/check/overlays.mjs` fails for a file of vein that opens a layer and is not named here.
+/// phone lying down with its keyboard up, and at twice the text. In a right-to-left app what each draws reads from the
+/// right. A part that stands over the page goes in `PARTS`: `scripts/check/overlays.mjs` fails for a file of vein that
+/// opens a layer and is not named here.
 namespace testing.inside_tests
 
 /// The parts, each with the file of vein that opens its layer.
 priv const PARTS: [str; 18] = [
     "menu overlays/menu.blood", "commands overlays/menu.blood", "held menu overlays/context_menu.blood",
-    "popover overlays/popover.blood", "tall popover overlays/popover.blood", "tooltip overlays/tooltip.blood",
+    "popover overlays/popover.blood", "tall popover overlays/popover.blood", "tooltip bare/tooltip.blood",
     "combobox controls/combobox.blood", "palette overlays/palette.blood", "toast overlays/toasts.blood",
     "alert overlays/alert.blood", "prompt overlays/alert.blood", "dialog overlays/alert_panel.blood",
     "sheet overlays/sheet.blood", "tall sheet overlays/sheet.blood", "cover overlays/cover.blood",
@@ -29,6 +30,8 @@ priv struct App {
     search: vein.Palette<Msg> = vein.Palette<Msg> {}
     doc: Option<markdown.Document> = .None
     table: vein.Table = vein.Table {}
+    /// The app reads from right to left.
+    mirrored: bool = false
 }
 
 priv struct Data {}
@@ -119,7 +122,8 @@ priv fn App.page(s: App, mut v: ui.View<Msg>, e: vein.Env) {
 
 priv fn App.screen(s: App, mut v: ui.View<Msg>) {
     let e = s.system.env(vein.Theme {})
-    v.stack("app", ui.Box { h: .Fill }) { mut v =>
+    let way = if s.mirrored { v.style(ui.Style { direction: .RightToLeft, pad: ui.Insets.zero() }) } else { ui.StyleId.none() }
+    v.stack("app", ui.Box { h: .Fill, style: way }) { mut v =>
         s.page(mut v, e)
         match s.part {
             0u64 => vein.menu(mut v, e, "menu", choices(), s.from, { i => .Chose(i) })
@@ -185,18 +189,24 @@ priv fn marker_of(part: u64) -> str {
     }
 }
 
-/// A screen of `size` with part `part` open on it, from `at`.
-priv fn opened(part: u64, size: Size, at: u64, dark: bool = false) -> (testing.Phone<Msg>, App) {
+/// A screen of `size` with the page part `part` opens over, with nothing open.
+priv fn closed(part: u64, size: Size, at: u64, dark: bool = false, mirrored: bool = false) -> (testing.Phone<Msg>, App) {
     let p = testing.phone_of<Msg>(size.wide, size.high)
     if dark { p.dark() }
     if size.wide > size.high { p.safe_area(0u32, 21u32) } else { p.safe_area(32u32, 24u32) }
     if size.text != 1.0 { p.text_size(size.text) }
     if part == 5u64 { p.mouse() }
-    let app = App { system: p.system, part, at }
+    let app = App { system: p.system, part, at, mirrored }
     if part == 16u64 { app.doc = .Some(markdown.parse("Alpha bravo charlie.")) }
     p.show(mut app)
     if size.typing { p.keyboard(mut app, true) }
     let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+/// A screen of `size` with part `part` open on it, from `at`.
+priv fn opened(part: u64, size: Size, at: u64, dark: bool = false, mirrored: bool = false) -> (testing.Phone<Msg>, App) {
+    let (p, app) = closed(part, size, at, dark, mirrored)
     // What it opens from.
     match part {
         0u64 | 1u64 | 3u64 | 4u64 | 11u64 => assert p.tap(mut app, "A$at")
@@ -220,7 +230,7 @@ priv fn opened(part: u64, size: Size, at: u64, dark: bool = false) -> (testing.P
         }
         16u64 => {
             let r = p.rect("Alpha bravo charlie.")
-            p.finger_down(mut app, r.x + 20.0, r.y + 8.0)
+            p.finger_down(mut app, if mirrored { r.x + r.w - 20.0 } else { r.x + 20.0 }, r.y + 8.0)
             p.rest(mut app, 0.7)
             p.lift(mut app)
         }
@@ -296,4 +306,177 @@ test "inside: a name too long for its row of the palette is on two" {
 test "inside: an answer that fits on one line set smaller has one line's height" {
     let (p, app) = opened(9u64, Size { wide: 320, high: 640 }, 0u64)
     assert p.rect(LONG).h == p.rect("Cancel").h
+}
+
+/// Whether the words drawn by node `id` are read and set from the right.
+priv fn from_right<M>(p: testing.Phone<M>, id: ui.Id) -> bool {
+    let decl = p.w.slab.v.decl
+    for i in 0..std.num.min<u64>(decl.len(), p.w.slab.shown.style.len()) {
+        if decl.id[i] == id && (decl.kind[i] is ui.engine.Kind.Text || decl.kind[i] is ui.engine.Kind.Button) {
+            let st = p.w.slab.shown.style[i]
+            return st.direction == .RightToLeft && st.text_align != .Some(.Left)
+        }
+    }
+    false
+}
+
+/// How many of the words part `part` draws over its page, right to left, are set from the left.
+priv fn from_left(part: u64) -> u64 {
+    let size = Size { wide: 360, high: 800 }
+    let (before, _app) = closed(part, size, 0u64, false, true)
+    // By node and not by words: the page may hold a copy of a menu's lines for a screen reader.
+    let page = [t.id for t in ui.ios.letterings(before.w)]
+    let (p, app) = opened(part, size, 0u64, false, true)
+    let drawn = 0u64
+    let bad = 0u64
+    for t in ui.ios.letterings(p.w) {
+        if page.contains(t.id) { continue }
+        drawn += 1u64
+        if from_right(p, t.id) { continue }
+        bad += 1u64
+        let _ = dbg("RTL|${PARTS[part]}|${t.words}")
+    }
+    assert drawn > 0u64
+    bad
+}
+
+test "right to left: every part of vein reads from the right" {
+    let bad = 0u64
+    for part in 0u64..18u64 { bad += from_left(part) }
+    assert bad == 0u64
+}
+
+/// How far "Rename" stands from the left of its line of a menu, and how far from the right.
+priv fn in_its_line(part: u64, mirrored: bool) -> (f32, f32) {
+    let (p, app) = opened(part, Size { wide: 360, high: 800 }, 0u64, false, mirrored)
+    let line = p.rect("Rename")
+    for t in ui.ios.letterings(p.w) {
+        // The words inside the line: not the line's own name, nor a copy a point wide for a screen reader.
+        if t.words == "Rename" && t.rect.w > 1.5 && t.rect.w < line.w - 1.0 && t.rect.x >= line.x && t.rect.x + t.rect.w <= line.x + line.w { return (t.rect.x - line.x, line.x + line.w - t.rect.x - t.rect.w) }
+    }
+    assert false
+    (0.0, 0.0)
+}
+
+test "right to left: the words of a menu's lines stand on the other side of their symbols" {
+    for part in [0u64, 2u64] {
+        let (left, right) = in_its_line(part, false)
+        let (mirrored_left, mirrored_right) = in_its_line(part, true)
+        // A symbol takes one side of the line.
+        assert std.f32.abs(left - right) > 8.0
+        assert std.f32.abs(mirrored_left - right) < 0.5 && std.f32.abs(mirrored_right - left) < 0.5
+    }
+}
+
+/// Where the words are that part `part` draws over its page, in a window wider than any of its panels, from the control
+/// at `at`, with the sideways place of each measured from the side the page reads from.
+priv fn stand(part: u64, at: u64, mirrored: bool) -> Vec<str> {
+    let size = Size { wide: 720, high: 800 }
+    let (before, _app) = closed(part, size, at, false, mirrored)
+    let page = [t.id for t in ui.ios.letterings(before.w)]
+    let (p, app) = opened(part, size, at, false, mirrored)
+    let out: Vec<str> = []
+    for t in ui.ios.letterings(p.w) {
+        if page.contains(t.id) { continue }
+        // A shortcut's keys are read from the left whatever the page does: they have a test of their own.
+        if t.words == "⌘" || t.words == "⇧" || t.words == "M" { continue }
+        let from = if mirrored { size.wide.to_f32() - t.rect.x - t.rect.w } else { t.rect.x }
+        // A column's menu says the side the column goes to, so there the word is the other one, in the same place.
+        let words = if !mirrored { t.words } else if t.words == "Move left" { "Move right" } else if t.words == "Move right" { "Move left" } else { t.words }
+        out.push("$words ${std.f32.floor(from + 0.5).to_i32()} ${std.f32.floor(t.rect.y + 0.5).to_i32()}")
+    }
+    out
+}
+
+/// How many of part `part`'s words are not where the left-to-right screen's mirror has them, from each control.
+priv fn astray(part: u64, places: u64) -> u64 {
+    let bad = 0u64
+    for at in 0u64..places {
+        let there = stand(part, at, false)
+        let here = stand(part, at, true)
+        assert there.len() > 0
+        for line in there {
+            if here.contains(line) { continue }
+            bad += 1u64
+            let _ = dbg("RTL|${PARTS[part]}|from $at|not mirrored: $line")
+        }
+    }
+    bad
+}
+
+// Panels stand on the mirrored side of what opened them, and so does all in them. The column menus and the selection open
+// by a finger on the words themselves.
+test "right to left: what opens by a control is the mirror of left to right" {
+    let bad = 0u64
+    for part in [0u64, 1u64, 2u64, 3u64, 4u64, 6u64, 11u64, 16u64] { bad += astray(part, 5u64) }
+    assert bad == 0u64
+}
+
+test "right to left: what opens over the whole window is the mirror of left to right" {
+    let bad = 0u64
+    for part in [7u64, 8u64, 9u64, 10u64, 12u64, 13u64, 14u64, 15u64, 17u64] { bad += astray(part, 1u64) }
+    assert bad == 0u64
+}
+
+/// An app's own two layers: one on vein's behaviour, with words beside the panel and none in it, and one of the framework's.
+priv struct Own {
+    system: vein.System = vein.System {}
+}
+
+impl ui.App<bool> for Own {
+    fn draw(s: Self, mut v: ui.View<bool>) {
+        let e = s.system.env(vein.Theme {})
+        let way = v.style(ui.Style { direction: .RightToLeft, pad: ui.Insets.zero() })
+        v.col("app", ui.Box { h: .Fill, style: way }) { mut v =>
+            vein.bare.layer(mut v, e, "behaviour", true, Option<bool>.None, vein.bare.LayerSpec { holds: .Nothing }) { mut v, move _o =>
+                v.col("beside", ui.Box {}) { mut v => vein.text(mut v, e, "words", "On the behaviour", .Body, .Primary) }
+            }
+            let _ = v.present("framework", ui.Layer { open: true, holds: .Nothing }) { mut v, move _at =>
+                v.col("below", ui.Box { pad: ui.Insets { left: 0.0, top: 100.0, right: 0.0, bottom: 0.0 } }) { mut v => vein.text(mut v, e, "words", "On the framework", .Body, .Primary) }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: bool, mut cmds: ui.Cmds<bool>) {}
+}
+
+test "right to left: an app's own layers read from the right too" {
+    let p = testing.phone_of<bool>(360, 800)
+    let app = Own { system: p.system }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    let seen = 0u64
+    for t in ui.ios.letterings(p.w) {
+        seen += 1u64
+        assert from_right(p, t.id)
+    }
+    assert seen == 2u64
+}
+
+/// A shortcut on a page that reads from the right.
+priv struct Caps {
+    system: vein.System = vein.System {}
+}
+
+impl ui.App<bool> for Caps {
+    fn draw(s: Self, mut v: ui.View<bool>) {
+        let e = s.system.env(vein.Theme {})
+        let way = v.style(ui.Style { direction: .RightToLeft, pad: ui.Insets.zero() })
+        v.col("app", ui.Box { h: .Fill, style: way }) { mut v => vein.key_hint(mut v, e, "keys", "cmd+n") }
+    }
+    fn on(mut s: Self, msg: bool, mut cmds: ui.Cmds<bool>) {}
+}
+
+test "right to left: the keys of a shortcut are still read from the left" {
+    let p = testing.phone_of<bool>(360, 800)
+    let app = Caps { system: p.system }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    let (command, letter) = (-1.0f32, -1.0f32)
+    for t in ui.ios.letterings(p.w) {
+        if t.words == "⌘" { command = t.rect.x }
+        if t.words == "N" { letter = t.rect.x }
+    }
+    assert p.check(command >= 0.0 && command < letter, "⌘ at ${command.to_i32()}, N at ${letter.to_i32()}")
+    // The tray itself stands where the page starts.
+    assert p.check(letter > 180.0, "N at ${letter.to_i32()}")
 }

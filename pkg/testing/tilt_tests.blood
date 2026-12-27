@@ -1,0 +1,254 @@
+/// Ground seen at a tilt (`View.zoom_by_fingers` with a `tilt`) and what is held over its places (`View.pin`).
+namespace testing.tilt_tests
+
+pub enum Msg { Touched(f32, f32), Turned(f32), Pressed }
+
+/// A ground of 300 by 300 in a place as large, at 0, 100, seen 60 degrees from straight down: half as deep as it is.
+pub struct App {
+    system: vein.System = vein.System {}
+    tilt: Option<f32> = .Some(60.0)
+    /// No door: a tap is told to the zoomed container itself, which asks `Zoom.point`.
+    bare: bool = false
+    /// Where on the ground the last tap was told to be.
+    x: f32 = 0.0
+    y: f32 = 0.0
+    turned: f32 = 0.0
+    pressed: u64 = 0
+}
+
+/// Words, where they are on the ground, and how far up.
+priv fn places() -> [(str, f32, f32, f32); 5] {
+    [("Mid", 150.0f32, 150.0f32, 0.0f32), ("East", 250.0f32, 150.0f32, 0.0f32), ("South", 150.0f32, 250.0f32, 0.0f32),
+        ("Up", 150.0f32, 150.0f32, 100.0f32), ("Out", 330.0f32, 150.0f32, 0.0f32)]
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            v.col("space", ui.Box { h: .Fixed(100.0) }) { mut _v => () }
+            v.stack("map", ui.Box { w: .Fixed(300.0), h: .Fixed(300.0) }) { mut v =>
+                let camera = v.zoom_by_fingers(4.0, true, 1.0, 300.0, 300.0, .None, .Box, true, s.tilt)
+                if s.bare {
+                    if v.tap(.All) is .Some(t) { let (x, y) = camera.point(t.rect, t.x, t.y); v.answer(.Touched(x, y)) }
+                } else {
+                    let said = v.door("ground", ui.Box.fill(), ui.Door { draws: [], camera: .Some(camera), wide: 300.0, high: 300.0, follow: true })
+                    if said.tap is .Some(t) { v.answer(.Touched(t.x, t.y)) }
+                    if said.view is .Some(view) && std.f32.abs(view.turn - s.turned) > 0.5 { v.answer(.Turned(view.turn)) }
+                }
+                v.stack("pins", ui.Box.fill()) { mut v =>
+                    for (words, x, y, lift) in places() {
+                        v.col(words, ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
+                            v.pin(camera, x, y, lift)
+                            v.button_box(words, words, .Fixed(20.0), .Fixed(20.0), ui.StyleId.none(), .Pressed)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Touched(x, y) => { s.x = x; s.y = y }
+            .Turned(degrees) => s.turned = degrees
+            .Pressed => s.pressed += 1u64
+        }
+    }
+}
+
+priv fn at(p: testing.Phone<Msg>, words: str, x: f32, y: f32) -> bool {
+    let r = p.rect(words)
+    let ok = std.f32.abs(r.x + r.w / 2.0 - x) < 1.5 && std.f32.abs(r.y + r.h / 2.0 - y) < 1.5
+    p.check(ok, "$words is where the ground has it: ${r.x + r.w / 2.0}, ${r.y + r.h / 2.0} and not $x, $y")
+}
+
+priv fn near(a: (f32, f32), x: f32, y: f32) -> bool { std.f32.abs(a.0 - x) < 2.0 && std.f32.abs(a.1 - y) < 2.0 }
+
+priv fn opened(mut app: App) -> testing.Phone<Msg> {
+    let p = testing.phone<Msg>()
+    p.show(mut app)
+    p
+}
+
+/// Two fingers that go round the middle of the map by `degrees`, come to rest and lift.
+priv fn twisted(mut p: testing.Phone<Msg>, mut app: App, degrees: f32) {
+    let (s, c) = (std.f32.sin(degrees * 0.017453293), std.f32.cos(degrees * 0.017453293))
+    p.finger_down(mut app, 110.0, 250.0)
+    p.second_down(mut app, 190.0, 250.0)
+    p.both_to(mut app, 150.0 - 40.0 * c, 250.0 - 40.0 * s, 150.0 + 40.0 * c, 250.0 + 40.0 * s, 0.5)
+    p.rest(mut app, 0.3)
+    p.second_lift(mut app)
+    p.lift(mut app)
+    p.rest(mut app, 1.0)
+}
+
+test "tilted ground shows half as deep, and what is pinned stands on it, or up from it" {
+    let app = App {}
+    let p = opened(mut app)
+    assert at(p, "Mid", 150.0, 250.0) && at(p, "East", 250.0, 250.0) && at(p, "South", 150.0, 300.0)
+    // 100 points up, seen at 60 degrees from straight down: 87 on screen.
+    assert at(p, "Up", 150.0, 163.4)
+    // Past the zoomed box, though on the screen: cut, for a finger and a screen reader.
+    assert p.gone("Out")
+    let flat = App { tilt: .Some(0.0) }
+    let q = opened(mut flat)
+    assert at(q, "South", 150.0, 350.0) && at(q, "Up", 150.0, 250.0)
+}
+
+test "two fingers turn it all the way round about the middle, and it stays" {
+    let app = App {}
+    let p = opened(mut app)
+    // The first 7 degrees do not turn it.
+    twisted(mut p, mut app, 97.0)
+    assert at(p, "Mid", 150.0, 250.0) && at(p, "East", 150.0, 300.0) && at(p, "South", 50.0, 250.0)
+    assert p.check(std.f32.abs(app.turned - 90.0) < 1.0, "the door is told how far it is turned: ${app.turned}")
+}
+
+test "a finger moves the ground and what is pinned goes along, with no draw" {
+    let app = App {}
+    let p = opened(mut app)
+    p.finger_down(mut app, 100.0, 350.0)
+    let before = p.work()
+    p.move_by(mut app, 30.0, -57.0, 0.5)
+    assert p.work().since(before).draws() == 0u64
+    p.rest(mut app, 0.3)
+    p.lift(mut app)
+    p.rest(mut app, 1.0)
+    // The pan begins 7 points from where the finger came down.
+    assert at(p, "Mid", 150.0 + 26.7, 250.0 - 50.8)
+}
+
+test "a tap is told the place of the ground under it, turned or not, by the door and by Zoom.point" {
+    for bare in [false, true] {
+        let app = App { bare }
+        let p = opened(mut app)
+        // Both past the reach of the button that stands near: see the next tests.
+        p.tap_at(mut app, 250.0, 280.0)
+        assert p.check(near((app.x, app.y), 250.0, 210.0), "not turned: ${app.x}, ${app.y}")
+        twisted(mut p, mut app, 97.0)
+        p.tap_at(mut app, 120.0, 320.0)
+        assert p.check(near((app.x, app.y), 290.0, 180.0), "turned: ${app.x}, ${app.y}")
+    }
+}
+
+test "a tap on a pinned button presses it and tells the ground under it nothing" {
+    let app = App {}
+    let p = opened(mut app)
+    p.tap_at(mut app, 250.0, 250.0)
+    assert p.check(app.pressed == 1u64 && app.x == 0.0 && app.y == 0.0, "pressed ${app.pressed}, the ground told ${app.x}, ${app.y}")
+    twisted(mut p, mut app, 97.0)
+    p.tap_at(mut app, 150.0, 300.0)
+    assert p.check(app.pressed == 2u64 && app.x == 0.0 && app.y == 0.0, "turned: pressed ${app.pressed}, the ground told ${app.x}, ${app.y}")
+}
+
+test "Shift and an arrow turn it, an arrow alone moves it, 0 takes it home" {
+    let app = App {}
+    let p = opened(mut app)
+    for _ in 0..4 { assert p.key(mut app, "shift+left") }
+    p.rest(mut app, 1.0)
+    assert at(p, "East", 150.0, 300.0)
+    assert p.key(mut app, "up")
+    p.rest(mut app, 1.0)
+    // Up the screen is along the ground as it is turned: what was in the middle comes down by 60.
+    assert at(p, "Mid", 150.0, 310.0)
+    assert p.key(mut app, "0")
+    p.rest(mut app, 1.0)
+    assert at(p, "Mid", 150.0, 250.0) && at(p, "East", 250.0, 250.0)
+}
+
+test "a mouse's right button turns it, and its wheel zooms toward the pointer" {
+    let app = App {}
+    let p = testing.phone<Msg>()
+    p.mouse()
+    p.show(mut app)
+    p.finger_down(mut app, 100.0, 350.0, .Right)
+    p.move_by(mut app, 100.0, 0.0, 0.5)
+    p.rest(mut app, 0.3)
+    p.lift(mut app)
+    p.rest(mut app, 1.0)
+    // 0.34 degrees a point past the first 7, and to the right is against the clock.
+    assert at(p, "East", 235.1, 223.8) && at(p, "Mid", 150.0, 250.0)
+    p.wheel(mut app, 235.0, 224.0, -100.0, 1, true)
+    p.rest(mut app, 1.0)
+    // A quarter larger, and what was under the pointer is still there.
+    assert at(p, "East", 235.1, 223.8) && at(p, "Mid", 128.8, 256.5)
+}
+
+/// Two fingers that go round the middle of the map by 97 degrees in a tenth of a second and lift as they go.
+priv fn flicked(mut p: testing.Phone<Msg>, mut app: App) {
+    p.finger_down(mut app, 110.0, 250.0)
+    p.second_down(mut app, 190.0, 250.0)
+    // In small steps, so that they stay as far apart as they began.
+    for k in 1..=12u64 {
+        let turn = k.to_f32() * (97.0f32 / 12.0) * 0.017453293
+        let (s, c) = (std.f32.sin(turn), std.f32.cos(turn))
+        p.both_to(mut app, 150.0 - 40.0 * c, 250.0 - 40.0 * s, 150.0 + 40.0 * c, 250.0 + 40.0 * s, 0.008)
+    }
+    p.second_lift(mut app)
+    p.lift(mut app)
+}
+
+test "two fingers that flick it round leave it turning a little farther" {
+    let app = App {}
+    let p = testing.phone<Msg>()
+    // The headless phone shows everything at once unless told to move as a real one does.
+    p.animations()
+    p.show(mut app)
+    flicked(mut p, mut app)
+    p.rest(mut app, 3.0)
+    // The fingers alone turn it a quarter; as fast as this it goes on by the most it may, 151 degrees.
+    assert at(p, "East", 101.8, 206.2) && at(p, "Mid", 150.0, 250.0)
+}
+
+test "where motion is reduced a flick leaves the ground where the fingers did" {
+    let app = App {}
+    let p = testing.phone<Msg>()
+    p.animations()
+    p.less_motion()
+    p.show(mut app)
+    flicked(mut p, mut app)
+    p.rest(mut app, 1.0)
+    assert at(p, "East", 150.0, 300.0)
+}
+
+test "a tap a little beside a pinned button is the button's, and tells the ground nothing" {
+    let app = App {}
+    let p = opened(mut app)
+    // East is 20 by 20 at 240, 240: 1.2 points under it, within a finger's reach.
+    p.tap_at(mut app, 250.0, 261.2)
+    assert p.check(app.pressed == 1u64 && app.x == 0.0 && app.y == 0.0, "pressed ${app.pressed}, the ground at ${app.x}, ${app.y}")
+}
+
+test "without a tilt a pinned box stays over its place as that is zoomed, and is cut past the box" {
+    let app = App { tilt: .None }
+    let p = opened(mut app)
+    assert at(p, "Mid", 150.0, 250.0) && at(p, "East", 250.0, 250.0) && at(p, "South", 150.0, 350.0) && at(p, "Up", 150.0, 250.0)
+    assert p.pinch(mut app, "Mid", 2.0)
+    p.rest(mut app, 1.0)
+    assert at(p, "Mid", 150.0, 250.0) && p.gone("East") && p.gone("South")
+    assert at(p, "Up", 150.0, 250.0)
+}
+
+/// How many things of 20 by 20 a screen reader is told of with their middle at `x`, `y`.
+priv fn told_at(p: testing.Phone<Msg>, x: f32, y: f32) -> u64 {
+    // As a host is told, so a browser and a phone have it too.
+    let told: Vec<ui.engine.A11yNode> = []
+    ui.ios.visible(p.w, mut told)
+    let n = 0u64
+    for t in told {
+        if std.f32.abs(t.w - 20.0) < 0.5 && std.f32.abs(t.h - 20.0) < 0.5 && std.f32.abs(t.x + 10.0 - x) < 1.5 && std.f32.abs(t.y + 10.0 - y) < 1.5 { n += 1u64 }
+    }
+    n
+}
+
+test "a screen reader is told of what is pinned where the ground has it, and not of what is out of sight" {
+    let app = App {}
+    let p = testing.phone<Msg>()
+    p.screen_reader()
+    p.show(mut app)
+    assert told_at(p, 250.0, 250.0) == 1u64 && told_at(p, 150.0, 300.0) == 1u64 && told_at(p, 330.0 + 0.0, 250.0) == 0u64
+    assert p.key(mut app, "shift+left")
+    p.rest(mut app, 1.0)
+    assert told_at(p, 250.0, 250.0) == 0u64
+    assert told_at(p, 150.0 + 100.0 * 0.92388, 250.0 + 50.0 * 0.38268) == 1u64
+}

@@ -50,8 +50,9 @@ let wrong = 0
 const say = words => { wrong++; console.log(words) }
 try {
   mkdirSync(join(dir, 'm'))
-  writeFileSync(join(dir, 'm/package.blood'), 'Package {\n    name: "m"\n}\n')
-  writeFileSync(join(dir, 'm/m.blood'), 'fn main() {\n}\n')
+  writeFileSync(join(dir, 'm/package.blood'), 'Package {\n    name: "m"\n    ffi: Ffi { symbols: ["m_start"] }\n}\n')
+  // A library has to hand something out, or the compiler builds none.
+  writeFileSync(join(dir, 'm/m.blood'), '@export("m_start") pub fn start() -> u64 { let v: Vec<u64> = [1u64]; v.len() }\nfn main() {\n}\n')
   // Blood archives with llvm-ar, which Xcode does not have; the system's ar does, once the list is read for it.
   mkdirSync(join(dir, 'bin'))
   writeFileSync(join(dir, 'bin/llvm-ar'), '#!/bin/sh\nshift 2; out=$1; list=${2#@}\nxargs ar -rcS "$out" < "$list"\n')

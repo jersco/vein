@@ -8,12 +8,14 @@ priv struct App {
     columns: Vec<board.Column> = []
     plan: board.Board = board.Board {}
     opened: u64 = 0
+    mirrored: bool = false
 }
 
 impl ui.App<Msg> for App {
     fn draw(s: Self, mut v: ui.View<Msg>) {
         let e = s.system.env(vein.Theme {})
-        v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
+        let way = if s.mirrored { v.style(ui.Style { direction: .RightToLeft, pad: ui.Insets.zero() }) } else { ui.StyleId.none() }
+        v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0), style: way }) { mut v =>
             // The example of docs/components.md.
             board.columns(mut v, e, "plan", s.columns, s.plan, { t => .Plan(t) }, { id => title(id) }, { mut v, e, id => card(mut v, e, id) })
         }
@@ -27,13 +29,13 @@ impl ui.App<Msg> for App {
 priv fn title(id: u64) -> str { "Card $id" }
 priv fn card(mut v: ui.View<Msg>, e: vein.Env, id: u64) { vein.text(mut v, e, "words", title(id), .Body, .Primary) }
 
-priv fn started(mut p: testing.Phone<Msg>) -> App {
+priv fn started(mut p: testing.Phone<Msg>, mirrored: bool = false) -> App {
     let columns: Vec<board.Column> = [
         board.Column { id: 1u64, title: "To do", cards: [1u64, 2u64] }
         board.Column { id: 2u64, title: "Doing", cards: [3u64] }
         board.Column { id: 3u64, title: "Done", cards: [4u64] }
     ]
-    let app = App { system: p.system, columns }
+    let app = App { system: p.system, columns, mirrored }
     p.show(mut app)
     assert p.settle(mut app)
     app
@@ -94,4 +96,45 @@ test "a long column scrolls under a card held near its foot" {
     let at: u64 = 0
     for i in 0..app.columns[0].cards.len() { if app.columns[0].cards[i] == 1u64 { at = i } }
     assert at > 18u64
+}
+
+test "right to left the columns lie from the right, and a card is carried and keyed the way it looks" {
+    let p = testing.phone_of<Msg>(900, 600)
+    p.mouse()
+    let app = started(mut p, true)
+    let (first, second, third) = (p.rect("Card 1"), p.rect("Card 3"), p.rect("Card 4"))
+    assert p.check(third.x >= 0.0 && third.x < second.x && second.x < first.x && first.x + first.w <= 900.0, "all three columns are on screen, the first at the right")
+    assert p.hold_and_drag(mut app, "Card 1", "Card 3")
+    assert p.settle(mut app)
+    assert p.check(cards(app, 1) == "1 3 ", "the card went to the column it was let go in")
+    assert p.tap(mut app, "Card 3")
+    // The column after it is to its left.
+    assert p.key(mut app, "opt+left")
+    assert p.settle(mut app)
+    assert p.check(cards(app, 2) == "4 3 " || cards(app, 2) == "3 4 ", "Option and the left arrow went on")
+}
+
+test "right to left on a phone the next column is to the left: a swipe or a card held there brings it" {
+    let p = testing.phone_of<Msg>(320, 640)
+    let app = started(mut p, true)
+    let next = p.rect("Card 3")
+    assert p.check(next.x < 0.0 && next.x + next.w > 0.0, "the next column peeks in at the left")
+    assert p.swipe(mut app, "Card 1", .Right)
+    assert p.settle(mut app)
+    assert p.check(app.plan.at == 1, "a swipe to the right brought the next column")
+    let shown = p.rect("Card 3")
+    assert p.check(shown.x >= 0.0 && shown.x + shown.w <= 320.0, "and it is on screen")
+    assert p.swipe(mut app, "Card 3", .Left)
+    assert p.settle(mut app)
+    assert p.check(app.plan.at == 0, "a swipe to the left brought the first one back")
+    let held = p.rect("Card 1")
+    p.finger_down(mut app, held.x + held.w * 0.5, held.y + held.h * 0.5)
+    p.wait(mut app, 0.7)
+    p.move_to(mut app, 20.0, held.y + held.h * 0.5, 0.3)
+    p.wait(mut app, 0.8)
+    assert p.check(app.plan.at == 1, "held at the left side, the next column came")
+    p.move_to(mut app, 160.0, held.y + held.h * 0.5, 0.3)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert p.check(cards(app, 1) == "1 3 " || cards(app, 1) == "3 1 ", "and the card is let go in it")
 }

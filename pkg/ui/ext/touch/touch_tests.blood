@@ -264,3 +264,34 @@ test "a swipe that is over before a frame was drawn scrolls what the finger move
     // 600 points, less the 7 of play before a drag is one.
     assert (if sum < 0 { 0 - sum } else { sum }) >= 590 * 16
 }
+
+/// Two fingers come down at 100, 200 and 200, 200, the one numbered `lifts` goes up, and the other goes 60 points down.
+/// What the engine heard of pans after that, as `phase` and how far down.
+priv fn after_a_pinch(lifts: u32, zooming: bool) -> Vec<(u32, i32)> {
+    let t = ui.touch.Touch {}
+    let seen = ui.touch.Seen { pinching: true, panning: true, zooming }
+    let heard: Vec<(u32, i32)> = []
+    let stays = 1u32 - lifts
+    let way: Vec<(u32, u32, i32, i32, u64)> = [(ui.touch.DOWN, 0u32, 100, 200, 0u64), (ui.touch.DOWN, 1u32, 200, 200, 10u64),
+        (ui.touch.UP, lifts, 100 + lifts.to_i32() * 100, 200, 100u64), (ui.touch.MOVE, stays, 100 + stays.to_i32() * 100, 230, 200u64),
+        (ui.touch.MOVE, stays, 100 + stays.to_i32() * 100, 260, 220u64)]
+    for (phase, number, x, y, ms) in way {
+        let at = 1_000_000_000u64 + ms * 1_000_000
+        let ev = ui.engine.HostEvent { kind: ui.touch.EV_TOUCH, mods: phase | (number << 8), a: x * 16, b: y * 16, t_ns: at }
+        t.hear(ev, seen) { kind, mods, _a, b => if kind == ui.EV_PAN { heard.push((mods >> 28, b / 16 - 200)) }; seen }
+        t.frame(at, seen) { kind, mods, _a, b => if kind == ui.EV_PAN { heard.push((mods >> 28, b / 16 - 200)) }; seen }
+    }
+    heard
+}
+
+test "the finger that stays after a pinch pans what was zoomed, from where it was, whichever of the two it is" {
+    for lifts in [0u32, 1u32] {
+        let heard = after_a_pinch(lifts, true)
+        // It begins where the 7 points of play end, and goes on to the finger.
+        assert heard.len() == 3 && heard[0].0 == ui.PAN_STAYED && heard[0].1 == 7 && heard[1].0 == ui.PAN_MOVE && heard[1].1 == 30 && heard[2].1 == 60
+    }
+}
+
+test "after a pinch of what is not zoomed, the finger that stays does nothing" {
+    for lifts in [0u32, 1u32] { assert after_a_pinch(lifts, false).len() == 0 }
+}

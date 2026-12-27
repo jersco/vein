@@ -443,7 +443,7 @@ export class Renderer {
 
     icon(ptr, a) {
         const { bytes, ints, floats, scale } = this, kinds = bytes[ptr + 42], weight = bytes[ptr + 43], kind = kinds & 3
-        const rgba = ints[ptr + 44 >> 2], packed = ints[ptr + 36 >> 2], len = packed & 0xFFFF, zoom = packed >>> 16 ? (packed >>> 16) / 2048 : 1
+        const rgba = ints[ptr + 44 >> 2], packed = ints[ptr + 36 >> 2], len = packed & 0x7FFF, zoom = packed >>> 16 ? (packed >>> 16) / 2048 : 1
         const [x, y, w, h] = floats.subarray(ptr >> 2, (ptr >> 2) + 4)
         if (kind & 1 || !len || !(rgba >>> 24) || !(w > 0.5) || !(h > 0.5)) return
         const clip = this.clipOf(ptr, kinds & 0x40, a)
@@ -458,7 +458,7 @@ export class Renderer {
             if (b) this.push(key, x * scale + (w - Math.max(w, h)) * scale / 2, y * scale + (h - Math.max(w, h)) * scale / 2, Math.max(w, h) * scale, Math.max(w, h) * scale, b, rgba, 2, slot, 0)
             return
         }
-        const b = this.bitmaps.symbol(words, weight & 7, this.half16(ptr + 40) / 16, pw, ph, scale, this.again)
+        const b = this.bitmaps.symbol(words, weight & 7 | (packed & 0x8000 ? 8 : 0), this.half16(ptr + 40) / 16, pw, ph, scale, this.again)
         if (!b) return
         if (zoom === 1) this.push(key, Math.round(x * scale), Math.round(y * scale), pw, ph, b, rgba, 1, slot, 0)
         else this.push(key, x * scale, y * scale, w * scale, h * scale, b, rgba, 1, slot, 0)

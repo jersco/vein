@@ -1,0 +1,131 @@
+/// The heads and rows of a table, with nothing of Vein's look on them: what `vein.table` is made of. You keep a
+/// `vein.Table` and hand it every `vein.TableTap`, as with `vein.table`, and lay the heads and rows out yourself.
+namespace vein.bare
+
+/// Makes the `v.stack` this is called in the head of column `col` of a table you draw: a press of all of it sorts the
+/// rows by the column, and with Shift within what is sorted already. It lies under what you draw after. A screen reader
+/// says `words`, which way the rows are sorted by it, and not your drawing again where that begins with `v.read_once()`.
+/// `ground` is a style of yours for what is pressed. `s.on` says that the rows are sorted by this column: `table.sort`
+/// says which way.
+///
+/// ```blood
+/// v.stack("fruit", ui.Box { w: .Fixed(160.0), h: .Fill }) { mut v =>
+///     let h = vein.bare.table_head(mut v, e, s.table, 0, "Fruit", { move t => .Table(move t) })
+///     v.row("words", ui.Box { h: .Fill, align: .Center }) { mut v =>
+///         v.read_once()
+///         vein.span(mut v, e, "name", "Fruit", if h.on { .Headline } else { .Body }, .Primary)
+///     }
+/// }
+/// ```
+pub fn table_head<Msg>(mut v: ui.View<Msg>, e: vein.Env, table: vein.Table, col: u64, words: str, send: |move vein.TableTap| -> Msg from {}, ground: ui.StyleId = ui.StyleId.none()) -> State {
+    let sorted = head_press(mut v, e, table, col, words, { move t => send(move t) }, ground)
+    table_state(mut v, e, v.scope_id().child("sort"), sorted, false)
+}
+
+/// The press of `table_head`, and whether the rows are sorted by its column. `vein.table` calls it, and shows a press
+/// by its ground alone: the number a press moves by would cost it a draw more while an edge is dragged.
+fn head_press<Msg>(mut v: ui.View<Msg>, e: vein.Env, table: vein.Table, col: u64, words: str, send: |move vein.TableTap| -> Msg from {}, ground: ui.StyleId) -> bool {
+    let label = words.clone()
+    let sorted = false
+    for by in table.sort {
+        if by.col != col { continue }
+        sorted = true
+        label = "$label, ${e.say(if by.down { "Sorted descending" } else { "Sorted ascending" })}"
+    }
+    let face = table_face(mut v, e, ground)
+    vein.press_box(mut v, "sort", label, .Fill, .Fill, face, e.is_disabled(), send(.Sort(col, e.keys.mods.shift)))
+    sorted
+}
+
+/// Makes the `v.stack` this is called in the row `place` places down a table you draw, among the rows that `spec` and
+/// `data` tell of. A press of all of it, under what you draw after, chooses as the platform does: a mouse this row
+/// alone, with Cmd this one too, with Shift all from the last to this one, and a finger asks for it to be opened. A
+/// screen reader says every cell after the name of its column, the row's place among all of them and whether it is
+/// chosen, so what you draw begins with `v.read_once()`. `ground` is a style of yours for what is pressed.
+///
+/// The row the keyboard is at has its keys: Up and Down (with Shift they choose on), Left, Right (the other way about
+/// right to left), Home and End along its cells, Return, Space, Escape, Cmd+A and Cmd+C. It is kept in sight as they move, so the rows may be a `v.lazy`
+/// of many thousands: only those on screen are made.
+///
+/// `s.on` says that the row is chosen and `s.active` that the keys are on it, `table.at_cell(place, col)` that they are
+/// on a cell of it, and `table.row(place, rows)` which row of your data it is.
+///
+/// ```blood
+/// v.scroll("body", ui.Box { h: .Fill }) { mut v =>
+///     v.lazy("rows", rows, 32.0) { mut v, place =>
+///         v.stack_ix(place, ui.Box { h: .Fixed(32.0) }) { mut v =>
+///             let r = vein.bare.table_row(mut v, e, place, spec(), s.table, s.fruit, { move t => .Table(move t) })
+///             v.row("cells", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+///                 v.read_once()
+///                 cells(mut v, e, s, place, r.on)
+///             }
+///         }
+///     }
+/// }
+/// ```
+pub fn table_row<Msg, R: vein.TableRows>(mut v: ui.View<Msg>, e: vein.Env, place: u64, spec: vein.TableSpec, table: vein.Table, data: R, send: |move vein.TableTap| -> Msg from {}, ground: ui.StyleId = ui.StyleId.none()) -> State {
+    let (id, on, active) = row_press(mut v, e, place, spec, table, data, { move t => send(move t) }, ground)
+    table_state(mut v, e, id, on, active)
+}
+
+/// The press and the keys of `table_row`: its stop, whether it is chosen and whether the keys are on it.
+fn row_press<Msg, R: vein.TableRows>(mut v: ui.View<Msg>, e: vein.Env, place: u64, spec: vein.TableSpec, table: vein.Table, data: R, send: |move vein.TableTap| -> Msg from {}, ground: ui.StyleId) -> (ui.Id, bool, bool) {
+    let rows = data.row_count()
+    let row = table.row(place, rows)
+    let on = spec.select != .None && table.chosen.has(data.row_key(row))
+    if table.moves > 0 && place == table.cursor { v.reveal(table.moves, .Nearest) }
+    let id = v.scope_id().child("hit")
+    let face = table_face(mut v, e, ground)
+    vein.press_box(mut v, "hit", table_said(e, spec, table, row, data), .Fill, .Fill, face, e.is_disabled(), send(.Press(place, table_how(e))))
+    if spec.select != .None { v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "") }
+    v.describe_place(place + 1, rows)
+    // The cell the keyboard picked is said by itself: its row's button would say every column first.
+    if table.moves > 0 && place == table.cursor && table.editing.is_none() {
+        if table.across is .Some(c) && c < spec.columns.len() { v.announce("${spec.columns[c].head}: ${vein.table_words(e, spec.columns[c], data.row_cell(row, c))}") }
+    }
+    let at_keys = place == std.num.min<u64>(table.cursor, rows - 1)
+    if at_keys {
+        table_keys(mut v, { move t => send(move t) })
+        // The keyboard stays with the row as the arrows move it, and comes back to it after a cell was typed in.
+        if table.moves > 0 && table.editing.is_none() { v.takes_focus() }
+    }
+    (id, on, at_keys)
+}
+
+priv fn table_state<Msg>(mut v: ui.View<Msg>, e: vein.Env, id: ui.Id, on: bool, active: bool) -> State {
+    let off = e.is_disabled()
+    let held = !off && e.held == id
+    let down = v.live("down", if held { 1.0 } else { 0.0 }, e.theme.motion.touch)
+    State { on, active, pressed: held, focused: e.key_focus == id, disabled: off, busy: e.busy, at: down, press: down, lift: down, id }
+}
+
+/// What is pressed under a head or a row: your ground, or nothing but the ring of the keyboard.
+priv fn table_face<Msg>(mut v: ui.View<Msg>, e: vein.Env, ground: ui.StyleId) -> ui.StyleId {
+    if ground == ui.StyleId.none() { return v.style(e.unseen()) }
+    let look = v.lookup_style(ground)
+    v.style(e.ringed(ui.Style { font: e.unseen().font, pad: ui.Insets.zero(), ..look }))
+}
+
+/// How a press on a row chooses, by what is held and what presses.
+fn table_how(e: vein.Env) -> vein.TablePress { if e.keys.mods.shift { .Range } else if e.keys.mods.cmd { .Also } else if e.look.mouse { .Only } else { .Open } }
+
+/// The keys of the row the keyboard is at, heard by what was declared last while it has the keyboard.
+fn table_keys<Msg>(mut v: ui.View<Msg>, send: |move vein.TableTap| -> Msg from {}) {
+    // Where the row is mirrored, the next cell is the one to the left.
+    let next: i64 = if v.rtl() { -1 } else { 1 }
+    let keys: [(str, vein.TableTap); 14] = [("left", .Across(0 - next)), ("right", .Across(next)), ("home", .Across(-1000000)), ("end", .Across(1000000)), ("up", .Move(-1, false)), ("down", .Move(1, false)), ("shift+up", .Move(-1, true)), ("shift+down", .Move(1, true)), ("space", .Toggle), ("enter", .Open), ("shift+enter", .Menu(.None)), ("escape", .Clear), ("cmd+a", .All), ("cmd+c", .Copy)]
+    for (words, tap) in keys {
+        let c = vein.chord(words)
+        if c.key is .Some(k) { v.on_key(k, c.mods, send(tap.clone())) }
+    }
+}
+
+/// What a screen reader says of a row: every cell after the name of its column.
+priv fn table_said<R: vein.TableRows>(e: vein.Env, spec: vein.TableSpec, table: vein.Table, row: u64, data: R) -> str from {} {
+    let out = ""
+    for c in table.shown(spec.columns.len()) {
+        if out != "" { out.push(", ") }
+        out.push("${spec.columns[c].head}: ${vein.table_words(e, spec.columns[c], data.row_cell(row, c))}")
+    }
+    out
+}

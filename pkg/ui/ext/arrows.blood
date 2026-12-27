@@ -16,7 +16,7 @@ priv const ARROWS: str = "ui.arrow_keys"
 pub fn View.arrow_keys<Msg>(mut v: ui.View<Msg>) { let _ = v.slide(ARROWS, 0.0) }
 
 /// The box with `View.arrow_keys` that the node `id` is in, or none.
-priv fn arrow_group<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> ui.Id {
+fn arrow_group<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> ui.Id {
     let .Some(node) = w.slab.v.decl.find(id) else { return ui.Id.none() }
     let i = node.to_u64()
     loop {
@@ -67,15 +67,18 @@ priv fn into_by_arrow<Msg>(mut w: ui.Scene<Msg>, down: bool) -> ui.engine.FrameK
 
 /// Up or Down on a button of such a box: the one before it or after it gets the keyboard.
 fn move_by_arrow<Msg>(mut w: ui.Scene<Msg>, down: bool) -> ui.engine.FrameKind {
+    let left = w.left_by_row()
+    if !left.is_none() { return paint_if(arrow_to_sight(mut w, left)) }
     let group = arrow_group(w, w.eph.focus)
     if group.is_none() { return into_by_arrow(mut w, down) }
-    paint_if(arrow_on(mut w, group, !down, false))
+    paint_if(tab_back(mut w, ui.TabAgain { back: !down, then: w.drawn, arrows: group }) || arrow_on(mut w, group, !down, false))
 }
 
 /// Home and End on a button of such a box: its first or last one gets the keyboard. None leaves the key to others.
 fn arrow_far<Msg>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods) -> Option<ui.engine.FrameKind> {
     if !(key is ui.KeyIn.Home || key is ui.KeyIn.End) || mods.cmd || mods.ctrl || mods.opt || mods.shift { return .None }
-    let group = arrow_group(w, w.eph.focus)
+    let left = w.left_by_row()
+    let group = if left.is_none() { arrow_group(w, w.eph.focus) } else { left }
     if group.is_none() || ui.engine.current_field(w, w.eph.focus) is .Some(_) { return .None }
     .Some(paint_if(arrow_on(mut w, group, key is ui.KeyIn.End, true)))
 }
@@ -85,7 +88,7 @@ fn arrow_far<Msg>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods) -> Option<
 fn arrow_on<Msg>(mut w: ui.Scene<Msg>, group: ui.Id, reverse: bool, far: bool) -> bool {
     let order = tab_order(w)
     let from = w.slab.v.decl.find(w.eph.focus)
-    // A step round the end of a list leaves the row it came from undeclared: what is left is to go to the far end.
+    // Where the row it came from is not there any more, what is left is to go to that end.
     let ends = far || from is .None
     let found: Option<u64> = .None
     let at = w.eph.focus
@@ -107,4 +110,17 @@ fn arrow_on<Msg>(mut w: ui.Scene<Msg>, group: ui.Id, reverse: bool, far: bool) -
     let again = ui.TabAgain { back: reverse, then: w.drawn, arrows: group, far: ends }
     if tab_waits(mut w, order, step, again) { return true }
     tab_take(mut w, node)
+}
+
+/// The row with the keyboard is gone from its list: the first one in sight gets it.
+priv fn arrow_to_sight<Msg>(mut w: ui.Scene<Msg>, group: ui.Id) -> bool {
+    for i in tab_order(w) {
+        let node = i.to_u64()
+        let seen = w.slab.shown.seen(node)
+        if !(seen.w > 0.0 && seen.h > 0.0) || !tab_stop(w, node) { continue }
+        if arrow_group(w, w.slab.v.decl.id[node]) != group { continue }
+        clear_pending_focus(mut w)
+        return tab_take(mut w, node)
+    }
+    false
 }

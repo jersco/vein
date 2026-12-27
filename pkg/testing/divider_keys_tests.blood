@@ -1,0 +1,186 @@
+/// The dividers of a `split_view` and a `sidebar_view` with the keyboard and a screen reader: where Tab comes to them and
+/// what moves them; and the width a sidebar is left at.
+namespace testing.divider_keys_tests
+
+pub enum Msg { Split(vein.SplitTap), Side(vein.SidebarTap), Row(u64) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    rtl: bool = false
+    spec: vein.SplitSpec = vein.SplitSpec {}
+    path: vein.Split<u64> = vein.Split {}
+    pressed: u64 = 99
+    sidebar: bool = false
+    side: vein.Sidebar = vein.Sidebar {}
+    /// How many widths were sent.
+    widths: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        let way = v.style(ui.Style { direction: if s.rtl { .RightToLeft } else { .LeftToRight }, pad: ui.Insets.zero() })
+        v.col("all", ui.Box { w: .Fill, h: .Fill, style: way }) { mut v =>
+            if s.sidebar {
+                let places: Vec<vein.SidebarItem> = [vein.SidebarItem { words: "Inbox" }, vein.SidebarItem { words: "Sent" }]
+                vein.sidebar_view(mut v, e, "side", places, s.side, vein.SidebarSpec {}, { t => .Side(t) }) { mut v, move part =>
+                    if part is .Page(_) { v.button_box("row", "The page", .Fill, .Fixed(44.0), v.style(ui.Style {}), .Row(9)) }
+                }
+            } else {
+                vein.split_view(mut v, e, "split", s.path, s.spec, { t => .Split(t) }) { mut v, move _e, column =>
+                    let words = if column == 0 { "The list" } else if column == 1 { "The middle" } else { "The rest" }
+                    v.button_box("row", words, .Fill, .Fixed(44.0), v.style(ui.Style {}), .Row(column))
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Split(t) => s.path.follow(t)
+            .Side(t) => { if t is .Width(_) { s.widths += 1 }; s.side.follow(t) }
+            .Row(column) => s.pressed = column
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn started(mut p: testing.Phone<Msg>, rtl: bool, spec: vein.SplitSpec) -> App {
+    p.mouse()
+    let app = App { system: p.system, rtl, spec }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    app
+}
+
+priv fn wide(p: testing.Phone<Msg>) -> f32 { p.rect("The list").w }
+
+priv fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 2.0 }
+
+test "divider: Tab comes to it after the column it ends, the arrows move it and Return puts it back" {
+    for rtl in [false, true] {
+        let p = testing.phone_of<Msg>(900, 700)
+        let app = started(mut p, rtl, vein.SplitSpec {})
+        let was = wide(p)
+        assert p.key(mut app, "tab") && p.key(mut app, "return")
+        assert p.check(app.pressed == 0, "right to left $rtl: first ${app.pressed}")
+        assert p.key(mut app, "tab")
+        assert p.key(mut app, if rtl { "left" } else { "right" })
+        assert p.settle(mut app)
+        assert p.check(near(wide(p), was + 24.0), "right to left $rtl: ${was} became ${wide(p)}")
+        assert p.key(mut app, if rtl { "right" } else { "left" })
+        assert p.key(mut app, if rtl { "right" } else { "left" })
+        assert p.settle(mut app)
+        assert p.check(near(wide(p), was - 24.0), "right to left $rtl: the other way ${wide(p)}")
+        assert p.key(mut app, "return")
+        assert p.settle(mut app)
+        assert p.check(near(wide(p), was), "right to left $rtl: Return gives ${wide(p)}")
+        assert p.key(mut app, "tab") && p.key(mut app, "return")
+        assert p.check(app.pressed == 1, "right to left $rtl: then ${app.pressed}")
+    }
+}
+
+test "divider: a screen reader meets it between the columns, is told how wide and steps it" {
+    let p = testing.phone_of<Msg>(900, 700)
+    let app = started(mut p, false, vein.SplitSpec {})
+    let met = [f.words.clone() for f in p.all() if f.words == "The list" || f.words == "Divider" || f.words == "The middle"]
+    assert p.check(std.text.join(met, ", ") == "The list, Divider, The middle", std.text.join(met, ", "))
+    // It is one point, for a screen reader alone, and a test says that it looks for such a thing.
+    let by = testing.By { exact: "Divider", spoken: true }
+    assert p.check(p.find(by) is .Some(f) && f.value == "300 of 540", p.words())
+    assert p.more(mut app, "Divider")
+    assert p.settle(mut app)
+    assert p.check(near(wide(p), 324.0), "a step up: ${wide(p)}")
+    assert p.accessible(mut app)
+}
+
+test "divider: three columns have one after each of the first two" {
+    let p = testing.phone_of<Msg>(1100, 700)
+    let app = started(mut p, false, vein.SplitSpec { columns: 3 })
+    let met = [f.words.clone() for f in p.all() if f.words == "The list" || f.words == "Divider" || f.words == "The middle" || f.words == "The rest"]
+    assert p.check(std.text.join(met, ", ") == "The list, Divider, The middle, Divider, The rest", std.text.join(met, ", "))
+    let middle = p.rect("The middle").w
+    for _ in 0..4 { assert p.key(mut app, "tab") }
+    assert p.key(mut app, "left")
+    assert p.settle(mut app)
+    assert p.check(near(p.rect("The middle").w, middle - 24.0), "the second moved ${middle} to ${p.rect("The middle").w}")
+}
+
+test "divider: a screen that pushes has none" {
+    let p = testing.phone<Msg>()
+    let app = started(mut p, false, vein.SplitSpec {})
+    assert p.sees("The list") && !p.sees(testing.By { exact: "Divider", spoken: true }) && app.pressed == 99
+}
+
+priv fn placed(mut p: testing.Phone<Msg>, rtl: bool, side: vein.Sidebar) -> App {
+    p.mouse()
+    let app = App { system: p.system, rtl, sidebar: true, side }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    app
+}
+
+/// How wide the places stand: what the page leaves of the window.
+priv fn places(p: testing.Phone<Msg>) -> f32 { 900.0 - p.rect("The page").w }
+
+/// Takes the sidebar's edge and pulls it `by` points, away from the places when that is more than nothing.
+priv fn pull(mut p: testing.Phone<Msg>, mut app: App, by: f32) {
+    let page = p.rect("The page")
+    let (edge, way): (f32, f32) = if app.rtl { (page.x + page.w, 0.0 - 1.0) } else { (page.x, 1.0) }
+    p.finger_down(mut app, edge, 500.0)
+    p.move_to(mut app, edge + way * by * 0.5, 500.0)
+    p.move_to(mut app, edge + way * by, 500.0)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+}
+
+test "divider: the edge of a sidebar comes after its places, and the arrows move it" {
+    for rtl in [false, true] {
+        let p = testing.phone_of<Msg>(900, 700)
+        let app = placed(mut p, rtl, vein.Sidebar {})
+        let was = places(p)
+        let met = [f.words.clone() for f in p.all() if f.words == "Sent" || f.words == "Divider" || f.words == "The page"]
+        assert p.check(std.text.join(met, ", ") == "Sent, Divider, The page", std.text.join(met, ", "))
+        assert p.find(testing.By { exact: "Divider", spoken: true }) is .Some(f) && p.check(f.value == "220 of 360", f.value.clone())
+        for _ in 0..3 { assert p.key(mut app, "tab") }
+        assert p.key(mut app, if rtl { "left" } else { "right" })
+        assert p.settle(mut app)
+        assert p.check(near(places(p), was + 24.0) && near(app.side.width, 244.0), "right to left $rtl: ${places(p)}, kept ${app.side.width}")
+        assert p.key(mut app, "return")
+        assert p.settle(mut app)
+        assert p.check(near(places(p), was) && near(app.side.width, 220.0), "right to left $rtl: Return gives ${places(p)}")
+    }
+}
+
+test "divider: a drag on a sidebar's edge tells the app its width once, and far past the least it closes" {
+    for rtl in [false, true] {
+        let p = testing.phone_of<Msg>(900, 700)
+        let app = placed(mut p, rtl, vein.Sidebar {})
+        pull(mut p, mut app, 60.0)
+        assert p.check(app.widths == 1 && app.side.width > 265.0 && app.side.width < 282.0, "right to left $rtl: ${app.widths} of ${app.side.width}")
+        assert p.check(places(p) > 265.0, "right to left $rtl: it shows ${places(p)}")
+        pull(mut p, mut app, 400.0)
+        assert p.check(app.widths == 2 && near(app.side.width, 360.0), "right to left $rtl: past the most ${app.side.width}")
+        pull(mut p, mut app, 0.0 - 300.0)
+        assert p.check(!app.side.open && app.widths == 2 && near(app.side.width, 360.0), "right to left $rtl: open ${app.side.open}, ${app.side.width}")
+    }
+}
+
+test "divider: a saved width is drawn, inside the ends and grown with the text" {
+    let p = testing.phone_of<Msg>(900, 700)
+    let app = placed(mut p, false, vein.Sidebar {})
+    let usual = places(p)
+    app.side.width = 300.0
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.check(near(places(p), usual + 80.0), "300 is drawn ${places(p)}, 220 was ${usual}")
+    app.side.width = 1000.0
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.check(near(places(p), usual + 140.0), "1000 is drawn ${places(p)}")
+    let large = testing.phone_of<Msg>(900, 700)
+    large.text_size(1.35)
+    let kept = placed(mut large, false, vein.Sidebar { width: 200.0 })
+    assert large.check(near(places(large), 200.0 * 1.35 + (usual - 220.0)), "200 at large text is drawn ${places(large)}")
+    pull(mut large, mut kept, 0.0 - 27.0)
+    assert large.check(kept.side.width > 175.0 && kept.side.width < 198.0, "and a drag says it as written: ${kept.side.width}")
+}

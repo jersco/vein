@@ -8,7 +8,7 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Address](#address): `addresses`, `Link`, `Link.text`, `link`, `Link.on`, `Link.query`, `At`, `At.read`, `At.is`, `At.under`, `At.word`, `At.number`, `At.query`, `At.link`, `At.from_url`
 - [Alert](#alert): `Action`, `alert`, `prompt`, `confirmation_dialog`
 - [Arrive](#arrive): `Arrival`, `arrive`
-- [Behaviour alone](#behaviour-alone): `ChooseSpec`, `Choice`, `choose`, `choice`, `Choice.place`, `Choice.lifted`, `Choice.lit`, `Choice.option`, `Choice.area`, `Choice.thumb`, `Choice.swipe`, `Choice.sweep`, `FieldSpec`, `Field`, `field`, `Field.input`, `Field.code`, `digits`, `Field.reveal`, `Field.clear`, `Field.left`, `field_key`, `Field.field`, `HeaderSpec`, `Header`, `header`, `Header.scroll`, `Header.arrives`, `Header.leaves`, `Header.grows`, `Header.holds`, `Header.crosses`, `Header.back_key`, `Header.leading`, `Header.trailing`, `Header.has_foot`, `Header.foot`, `Place`, `LayerSpec`, `Layer`, `layer`, `Layer.rises`, `Layer.covers`, `Layer.pull`, `Layer.panel`, `Layer.inside`, `Layer.focus`, `Layer.tells`, `Held`, `held`, `ListTap`, `ListKeys`, `ListSpec`, `List`, `List.follow`, `Lines`, `list`, `line_keys`, `keys_under`, `lines`, `Lines.lazy`, `Lines.stop`, `Lines.line`, `Swept`, `sweep`, `PagesSpec`, `Paging`, `pages`, `Paging.pages`, `Paging.page`, `PressSpec`, `press`, `AreaSpec`, `press_area`, `also_says`, `press_state`, `hold`, `takes_drops`, `shortcut`, `shows_copied`, `RangeSpec`, `range`, `progress`, `Steps`, `stepper`, `Steps.less`, `Steps.more`, `Spot`, `read`, `read_back`, `reorder`, `Carried`, `carry_row`, `ResizeSpec`, `resize`, `State`, `Part`, `State.of`, `State.stop`, `State.hovered`, `Strip`, `strip`, `Swipe`, `swipe`, `Swipe.shows`, `Swipe.button`, `Swipe.row`, `TabsSpec`, `tabs`, `State.mark`, `State.still`, `State.places`, `State.reached`, `State.unreached`, `State.place_wide`, `State.boxes`, `Says`, `ToggleSpec`, `toggle`, `State.swipe`, `State.thumb`, `State.fill`, `WheelSpec`, `wheel`, `ZoomSpec`, `Zoom`, `zoom`, `Zoom.content`
+- [Behaviour alone](#behaviour-alone): `ChooseSpec`, `Choice`, `choose`, `choice`, `Choice.place`, `Choice.lifted`, `Choice.lit`, `Choice.option`, `Choice.area`, `Choice.thumb`, `Choice.swipe`, `Choice.sweep`, `FieldSpec`, `Field`, `field`, `Field.input`, `Field.code`, `digits`, `Field.reveal`, `Field.clear`, `Field.left`, `field_key`, `Field.field`, `HeaderSpec`, `Header`, `header`, `Header.scroll`, `Header.arrives`, `Header.leaves`, `Header.grows`, `Header.holds`, `Header.crosses`, `Header.back_key`, `Header.leading`, `Header.trailing`, `Header.has_foot`, `Header.foot`, `Place`, `LayerSpec`, `Layer`, `layer`, `Layer.rises`, `Layer.covers`, `Layer.pull`, `Layer.panel`, `Layer.inside`, `Layer.focus`, `Layer.tells`, `Held`, `held`, `ListTap`, `ListKeys`, `ListSpec`, `List`, `List.follow`, `Lines`, `list`, `line_keys`, `keys_under`, `lines`, `Lines.lazy`, `Lines.stop`, `Lines.line`, `Swept`, `sweep`, `PagesSpec`, `Paging`, `pages`, `Paging.pages`, `Paging.page`, `PaletteLine`, `Finding`, `palette`, `Finding.leave`, `Finding.field`, `Finding.rows`, `matched`, `PressSpec`, `press`, `AreaSpec`, `press_area`, `also_says`, `press_state`, `hold`, `takes_drops`, `shortcut`, `shows_copied`, `RangeSpec`, `range`, `progress`, `Steps`, `stepper`, `Steps.less`, `Steps.more`, `Spot`, `read`, `read_back`, `reorder`, `Carried`, `carry_row`, `ResizeSpec`, `resize`, `SidebarPart`, `sidebar`, `SplitPart`, `split`, `State`, `Part`, `State.of`, `State.stop`, `State.hovered`, `Strip`, `strip`, `Swipe`, `swipe`, `Swipe.shows`, `Swipe.button`, `Swipe.row`, `table_head`, `table_row`, `TabsSpec`, `tabs`, `State.mark`, `State.still`, `State.places`, `State.reached`, `State.unreached`, `State.place_wide`, `State.boxes`, `Says`, `ToggleSpec`, `toggle`, `State.swipe`, `State.thumb`, `State.fill`, `TooltipSpec`, `tooltip`, `tree`, `WheelSpec`, `wheel`, `ZoomSpec`, `Zoom`, `zoom`, `Zoom.content`
 - [Bottom accessory](#bottom-accessory): `bottom_accessory`
 - [Button](#button): `ButtonStyle`, `ControlSize`, `Role`, `ButtonSpec`, `button`, `buttons`, `button_row`, `pressable`, `IconSpec`, `icon_button`, `bar_group`, `bar_item`, `bar_chip`, `ActionSpec`, `action_button`
 - [Callout](#callout): `CalloutKind`, `CalloutSpec`, `callout`
@@ -89,7 +89,7 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Styled editor](#styled-editor): `EditorKey`, `EditorSaid`, `EditorSpec`, `styled_editor`
 - [Swipe](#swipe): `SwipeSide`, `RowAction`, `Face`, `delete_action`, `SwipeSpec`, `SwipeStage`, `swipe_row`, `Pages`, `pager`, `carousel`, `Paged`, `page_pan`, `page_dots`, `scroll_row`
 - [Tab bar](#tab-bar): `Tab`, `Env.above_tabs`, `Env.over_tabs`, `tab_view`, `tab_view_look`
-- [Table](#table): `TableCell`, `Column`, `CellAt`, `TableSelect`, `TableNarrow`, `TableSpec`, `TableSort`, `Chosen`, `Chosen.has`, `Chosen.count`, `Chosen.clear`, `Chosen.set`, `Table`, `Table.row`, `TablePress`, `TableTap`, `TableDid`, `Table.follow`, `Table.changed`
+- [Table](#table): `TableCell`, `Column`, `CellAt`, `TableSelect`, `TableNarrow`, `TableSpec`, `TableSort`, `Chosen`, `Chosen.has`, `Chosen.count`, `Chosen.clear`, `Chosen.set`, `Table`, `Table.at_cell`, `Table.row`, `TablePress`, `TableTap`, `TableDid`, `Table.follow`, `Table.changed`
 - [Text](#text): `text`, `span`, `ticking`, `image`, `image_in`, `label`, `badge`, `status`, `divider`, `content_unavailable`, `content_unavailable_with`
 - [Text field](#text-field): `text_field`, `FieldOptions`, `field`, `Env.field_box`, `text_editor`, `growing_lines`, `growing_height`, `growing_field`, `FieldButton`, `search_field`
 - [Theme](#theme): `Theme`, `TextMotion`, `ProgressForm`, `Density`, `Forms`, `States`, `Only`, `Kinds`, `Theme.only`
@@ -407,8 +407,8 @@ pub struct Choice {
     first: u32
     drawn: bool
     /// The springs that take the thumb to the chosen place and to a finger.
-    slide: ui.motion.Token
-    follow: ui.motion.Token
+    slide: motion.Token
+    follow: motion.Token
 }
 ```
 
@@ -988,7 +988,7 @@ pub struct LayerSpec {
     /// lets go. Escape, Back and the reader's scrub still reach a `View.on_back` said in the block.
     pub kept: bool = false
     /// How `at` moves.
-    pub motion: ui.motion.Token = ui.motion.SETTLE
+    pub motion: motion.Token = motion.SETTLE
     /// `at` still moves for someone who asked for less motion: for what only fades with it then.
     pub fades: bool = false
     /// A box the app declares after it with `ui.Style { overlay: true }` lies over it, such as a notice over a sheet.
@@ -1029,7 +1029,8 @@ pub struct Layer {
     spec: vein.bare.LayerSpec
     /// Where the view holds the message that closes it.
     closed: Option<u32> = .None
-    /// It was opened from a right-to-left place, and its panel is laid that way too.
+    /// It was opened from a right-to-left place. Its tree reads that way too, so a box placed by the window's
+    /// coordinates says `.LeftToRight` for itself, and what is in it says this again.
     rtl: bool = false
     window: ui.Size
     /// For a panel at the foot: its points in sight at 1, and the part of them where it rests first.
@@ -1057,6 +1058,9 @@ What your block declares lies over the whole window: what is behind the panel as
 
 `beside` is the key of a box declared just before, in the same box, that it opens from. It then stands by that box,
 whatever `spec.stands` says, and `o.from` is where the box was last seen, scrolled, zoomed or turned.
+
+It all reads the way the place that asked for it does. A box you place by the window's coordinates, such as by
+`o.from`, gives itself `direction: .LeftToRight`, and what is in it `.RightToLeft`.
 
 ```blood
 vein.bare.layer(mut v, e, "filters", s.open, .Some(.Closed), vein.bare.LayerSpec { stands: .Foot }) { mut v, move o =>
@@ -1488,6 +1492,8 @@ pub struct Paging {
     peek: f32
     /// A screen reader is on.
     read: bool
+    /// `PagesSpec.wheel_turns`.
+    wheel: bool
 }
 ```
 
@@ -1496,6 +1502,8 @@ pub struct Paging {
 One page at a time of `count`, `at` the one your app says is shown, drawn by you in a box `b`. A finger turns them,
 and two fingers on a trackpad, a push to a page; so do a wheel (see `PagesSpec.wheel_turns`), the arrow keys with the
 keyboard on them and a screen reader, which is told "Page 2 of 5" and comes to each page in turn, the pages following.
+Right to left the next page lies to the left, as in Photos, and what follows `p.at` yourself goes that way too; with
+`wheel_turns` they stay left to right.
 `send` gets the page that was turned to. What is pressed on a page keeps its own taps.
 
 Where a page fills its place, the finger moves it and what `p.page` draws with no `draw` until it lets go.
@@ -1541,6 +1549,128 @@ m.reached(mut v) { mut v => bar(mut v, ink) }
 
 ```blood
 pub fn Paging.page(p: Paging, i: u64) -> State
+```
+
+### PaletteLine
+
+One line of what a palette found: a heading, or a command.
+
+```blood
+pub struct PaletteLine {
+    pub head: bool
+    /// The heading, or the command's name.
+    pub words: str
+    pub detail: str = ""
+    pub symbol: str = ""
+    pub keys: str = ""
+    pub disabled: bool = false
+}
+```
+
+### Finding
+
+What a palette shows now, and what its field and rows send: see `palette`.
+
+```blood
+pub struct Finding<Msg> {
+    pub open: bool
+    pub busy: bool
+    /// The words in the field.
+    pub typed: str
+    /// The lines, headings and all, in the order they stand.
+    pub lines: Vec<PaletteLine> = []
+    /// How many of them are commands, and which of those is chosen.
+    pub count: u64 = 0
+    pub on: u64 = 0
+    /// The further list that shows: its name and what its empty field says. "" without one.
+    pub title: str = ""
+    pub hint: str = ""
+    /// What closes the palette.
+    pub close: Msg
+    asked: u64 = 0
+    presses: Vec<Msg> = []
+    takes: Vec<Msg> = []
+    /// Return and Backspace, each only where it does something.
+    enter: Vec<Msg> = []
+    back: Vec<Msg> = []
+    page: Vec<Msg> = []
+}
+```
+
+### vein.bare.palette
+
+Everything a command palette does but its look. Call it once in `draw`, where `vein.palette` would stand: it binds
+the keys of every command and cmd+k, searches what `state.typed` asks for, and hands back what to show. `state` and
+`list` are those of `vein.palette`, and `Palette.follow` follows what `send` makes.
+
+Draw it in a `vein.bare.layer` that is open while `state.open` and closes with `p.close`: the field with `p.field`,
+the lines with `p.rows`, and all around them what you like.
+
+```blood
+let p = vein.bare.palette(mut v, e, s.palette, s.commands(), { move t => .Palette(t) })
+vein.bare.layer(mut v, e, "find", p.open, .Some(p.close.clone())) { mut v, move o =>
+    let ground = v.style(ui.Style { bg: .Some(e.card(v)), radius: 8.0 })
+    o.panel(mut v, e, ui.Box { w: .Fixed(360.0), pad: ui.Insets.all(8.0), style: ground }) { mut v, move _ =>
+        p.field(mut v, "Search", ui.FieldSpec { h: .Fixed(40.0) }, { move words => .Palette(.Typed(move words)) })
+        p.rows(mut v, e, 320.0, { i => 36.0 }) { mut v, i, move s =>
+            vein.text(mut v, e, "words", p.lines[i].words, if s.on { .Headline } else { .Body }, .Primary)
+        }
+    }
+}
+```
+
+```blood
+pub fn palette<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, state: vein.Palette<Msg>, list: [vein.Command<Msg>], send: |move vein.PaletteTap<Msg>| -> Msg) -> Finding<Msg>
+```
+
+### vein.bare.Finding.leave
+
+What leaves a further list for the one before, for a chip that names it: `.None` in the first.
+
+```blood
+pub fn Finding.leave<Msg: std.Clone>(p: Finding<Msg>) -> Option<Msg>
+```
+
+### vein.bare.Finding.field
+
+The field, with what it does while the palette is up: it takes the keyboard, Backspace in it while empty leaves a
+further list, the way back does the same, cmd+k closes, and a screen reader is told what is chosen as it is typed.
+`typed` makes `.Typed` of what is in it. `look.h` should be set. The arrows and Return are `rows`'.
+
+```blood
+p.field(mut v, "Search", ui.FieldSpec { h: .Fixed(40.0) }, { move words => .Palette(.Typed(move words)) })
+```
+
+```blood
+pub fn Finding.field<Msg: std.Clone + std.Storable>(p: Finding<Msg>, mut v: ui.View<Msg>, e: vein.Env, hint: str, look: ui.FieldSpec, typed: |move str| -> Msg)
+```
+
+### vein.bare.Finding.rows
+
+The lines, in a box `high` points high that scrolls, with all that makes them a list under the field: Up and Down go
+round, Return and a press choose, the mouse takes the choice when it moves, and the chosen one stays in sight.
+`tall(i)` is how high `lines[i]` is, and `line` draws it: a heading where `lines[i].head`, else a command, with
+`s.on` for the chosen one. It draws nothing while there are no lines: say so yourself where `p.count` is 0.
+
+```blood
+p.rows(mut v, e, 320.0, { i => 36.0 }) { mut v, i, move s => command(mut v, e, p.lines[i].words, s.on) }
+```
+
+```blood
+pub fn Finding.rows<Msg: std.Clone + std.Storable>(p: Finding<Msg>, mut v: ui.View<Msg>, e: vein.Env, high: f32, tall: |u64| -> f32, line: |mut ui.View<Msg>, u64, move State| -> ())
+```
+
+### vein.bare.matched
+
+Where the letters that were typed stand in `words`, as runs of a first letter and how many: what a row shows in
+stronger ink. Empty when they are not all there.
+
+```blood
+let runs = vein.bare.matched(p.lines[i].words, p.typed)
+```
+
+```blood
+pub fn matched(words: str, typed: str) -> Vec<(u64, u64)>
 ```
 
 ### PressSpec
@@ -1942,6 +2072,92 @@ v.row("split", ui.Box { h: .Fill }) { mut v =>
 pub fn resize<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, b: ui.Box, at: ui.Slide, ends: vein.Range, send: |f32| -> Msg, spec: ResizeSpec = ResizeSpec {}, body: |mut ui.View<Msg>, move State| -> ())
 ```
 
+### SidebarPart
+
+What a `sidebar` asks its block to draw.
+
+```blood
+pub enum SidebarPart {
+    /// The column of places, beside the page or in the drawer: the box is the sidebar's width and the window's height.
+    Places
+    /// The page of the place with this number. The box lies beside the places, or over all of the window.
+    Page(u64)
+    /// The line on the sidebar's edge: the box is the strip that a finger or the mouse drags it by. `s.focused` says
+    /// that the keys are on it.
+    Divider
+    /// What lies over the page behind the drawer: the box is the window. A press there puts the drawer away.
+    Shade
+}
+```
+
+### vein.bare.sidebar
+
+A sidebar, drawn by you: it stands beside the page where there is room, and elsewhere it is a drawer that a finger
+pulls out from the edge and puts away, that a press beside it, Escape and cmd+B close, and that a screen reader hears
+as a dialog. Each place's `keys` choose it. Its edge is dragged to size it, and dragged well past `spec.min` it
+closes. The arrow keys and a screen reader move the edge too: after the places stands a `vein.bare.resize` that says
+how wide they are, and whose Return puts that back as `spec` has it. Your app keeps `side`, which has that width,
+and passes what `send` got to `side.follow`, as with `vein.sidebar_view`.
+
+Your block draws each `SidebarPart`, and `s` says how the sidebar stands: `s.on` that your app has it showing,
+`s.open` that there is no room beside the page and it is a drawer, `s.pos` how much of it is there from 0 to 1 and
+`s.at` the number that moves so, for a `View.follow`. For the divider `s.lifted` says that a finger holds the edge.
+
+A place's row is a press that says which is chosen (`vein.bare.press` with `on`). The key that shows or hides the
+places is yours, and `vein.sidebar_step` says what it sends. Of `spec`, `footer`, `button`, `button_symbol` and
+`buttons` are `vein.sidebar_view`'s look, and say nothing here.
+
+```blood
+let places: Vec<vein.SidebarItem> = [vein.SidebarItem { words: "Inbox" }, vein.SidebarItem { words: "Sent" }]
+vein.bare.sidebar(mut v, e, "side", places, s.side, vein.SidebarSpec {}, { t => .Side(t) }) { mut v, move s, move part =>
+    if part is .Page(_) { vein.text(mut v, e, "words", "The page", .Body, .Primary) }
+}
+```
+
+```blood
+pub fn sidebar<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, places: Vec<vein.SidebarItem>, side: vein.Sidebar, spec: vein.SidebarSpec, send: |vein.SidebarTap| -> Msg, body: |mut ui.View<Msg>, move State, move SidebarPart| -> ())
+```
+
+### SplitPart
+
+What a `split` asks its block to draw.
+
+```blood
+pub enum SplitPart {
+    /// What column `i` holds, as the `column` of a `vein.split_view` gets it: the box is the column, or the screen.
+    Page(u64)
+    /// The line on a column's edge: the box is the strip that a finger or the mouse drags it by, and lies over both
+    /// columns. `s.focused` says that the keys are on it.
+    Divider
+}
+```
+
+### vein.bare.split
+
+The columns of an app, drawn by you: which of them stand, which one a narrow window shows and the swipe from the edge
+that goes back, and the drag of an edge. Your app keeps `split` and passes what `send` got to `split.follow`, as with
+`vein.split_view`.
+
+The arrow keys and a screen reader move an edge too: after the column it ends stands a `vein.bare.resize` that says
+how wide that column is, and whose Return puts it back as `spec` has it.
+
+Your block draws each `SplitPart`. A page gets the `Env` of its column, for its own header, rows and keys: hand it to
+them. For the divider, `s.lifted` says that a finger holds the edge, and `s.hovered(v)` that the mouse is over it.
+In a narrow window the screens push as `vein.navigation_stack`'s do, on your theme's background and `pushed_dim`.
+
+```blood
+vein.bare.split(mut v, e, "mail", s.mail, vein.SplitSpec {}, { t => .Mail(t) }) { mut v, move e, move s, move part =>
+    match part {
+        .Page(i) => vein.text(mut v, e, "words", if i == 0 { "The list" } else { "The letter" }, .Body, .Primary)
+        .Divider => vein.shape(mut v, "line", .Fixed(1.0), .Fill, e.color(if s.lifted { .Tint } else { .Tertiary }), .Sharp, 0.0)
+    }
+}
+```
+
+```blood
+pub fn split<Msg, T: std.Clone>(mut v: ui.View<Msg>, e: vein.Env, key: str, split: vein.Split<T>, spec: vein.SplitSpec, send: |vein.SplitTap| -> Msg, body: |mut ui.View<Msg>, move vein.Env, move State, move SplitPart| -> ())
+```
+
 ### State
 
 How the thing you draw is, with the same names in every behaviour of `vein.bare`. What is so is a `bool`; what moves
@@ -1985,7 +2201,7 @@ pub struct State {
     /// runs while it moves.
     msg: u32 = 0u32
     travel: f32 = 0.0
-    spring: ui.motion.Token = ui.motion.SETTLE
+    spring: motion.Token = motion.SETTLE
     drawn: bool = false
     /// Of `toggle_with` and `slider_with`: your block's box already goes where the thumb goes, so a look fills it.
     placed: bool = false
@@ -2190,6 +2406,61 @@ w.row(mut v)
 pub fn Swipe.row<Msg>(w: Swipe, mut v: ui.View<Msg>)
 ```
 
+### vein.bare.table_head
+
+Makes the `v.stack` this is called in the head of column `col` of a table you draw: a press of all of it sorts the
+rows by the column, and with Shift within what is sorted already. It lies under what you draw after. A screen reader
+says `words`, which way the rows are sorted by it, and not your drawing again where that begins with `v.read_once()`.
+`ground` is a style of yours for what is pressed. `s.on` says that the rows are sorted by this column: `table.sort`
+says which way.
+
+```blood
+v.stack("fruit", ui.Box { w: .Fixed(160.0), h: .Fill }) { mut v =>
+    let h = vein.bare.table_head(mut v, e, s.table, 0, "Fruit", { move t => .Table(move t) })
+    v.row("words", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.read_once()
+        vein.span(mut v, e, "name", "Fruit", if h.on { .Headline } else { .Body }, .Primary)
+    }
+}
+```
+
+```blood
+pub fn table_head<Msg>(mut v: ui.View<Msg>, e: vein.Env, table: vein.Table, col: u64, words: str, send: |move vein.TableTap| -> Msg from {}, ground: ui.StyleId = ui.StyleId.none()) -> State
+```
+
+### vein.bare.table_row
+
+Makes the `v.stack` this is called in the row `place` places down a table you draw, among the rows that `spec` and
+`data` tell of. A press of all of it, under what you draw after, chooses as the platform does: a mouse this row
+alone, with Cmd this one too, with Shift all from the last to this one, and a finger asks for it to be opened. A
+screen reader says every cell after the name of its column, the row's place among all of them and whether it is
+chosen, so what you draw begins with `v.read_once()`. `ground` is a style of yours for what is pressed.
+
+The row the keyboard is at has its keys: Up and Down (with Shift they choose on), Left, Right (the other way about
+right to left), Home and End along its cells, Return, Space, Escape, Cmd+A and Cmd+C. It is kept in sight as they move, so the rows may be a `v.lazy`
+of many thousands: only those on screen are made.
+
+`s.on` says that the row is chosen and `s.active` that the keys are on it, `table.at_cell(place, col)` that they are
+on a cell of it, and `table.row(place, rows)` which row of your data it is.
+
+```blood
+v.scroll("body", ui.Box { h: .Fill }) { mut v =>
+    v.lazy("rows", rows, 32.0) { mut v, place =>
+        v.stack_ix(place, ui.Box { h: .Fixed(32.0) }) { mut v =>
+            let r = vein.bare.table_row(mut v, e, place, spec(), s.table, s.fruit, { move t => .Table(move t) })
+            v.row("cells", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                v.read_once()
+                cells(mut v, e, s, place, r.on)
+            }
+        }
+    }
+}
+```
+
+```blood
+pub fn table_row<Msg, R: vein.TableRows>(mut v: ui.View<Msg>, e: vein.Env, place: u64, spec: vein.TableSpec, table: vein.Table, data: R, send: |move vein.TableTap| -> Msg from {}, ground: ui.StyleId = ui.StyleId.none()) -> State
+```
+
 ### TabsSpec
 
 How the places are laid out and move.
@@ -2200,8 +2471,8 @@ pub struct TabsSpec {
     pub air: f32 = 0.0
     /// The springs of the mark's edge that goes ahead and of the one that comes after: the farther apart they are, the
     /// more the mark stretches on its way. `.None` is the theme's.
-    pub ahead: Option<ui.motion.Token> = .None
-    pub behind: Option<ui.motion.Token> = .None
+    pub ahead: Option<motion.Token> = .None
+    pub behind: Option<motion.Token> = .None
     /// Whether a finger can slide along the places and choose where it lets go.
     pub slides: bool = true
 }
@@ -2415,6 +2686,70 @@ v.col("fill", ui.Box { w: .Fixed(14.0), h: .Fixed(4.0), style: blue }) { mut v =
 
 ```blood
 pub fn State.fill<Msg>(s: State, mut v: ui.View<Msg>)
+```
+
+### TooltipSpec
+
+Where a tooltip of your own stands: `side` and `lean` are those of `vein.TipSpec`. `size` is how large what you draw
+is, where you know it. Without it what you drew is measured, and it is seen a frame later. A screen reader says `keys`
+after the words, as you write them.
+
+```blood
+pub struct TooltipSpec { pub side: vein.TipSide = .Below, pub lean: f32 = 0.0, pub size: Option<ui.Size> = .None, pub keys: str = "" }
+```
+
+### vein.bare.tooltip
+
+A tooltip drawn by you. `body` draws the control, and `tip` what comes by it: when the mouse has rested on it, at once
+if another tooltip was just up, when the keyboard reaches it and while a finger is held on it. A press puts it away
+until the mouse has left. It is drawn over all that is on the screen, on the side asked for while there is room and
+inside the window, and takes no tap. A screen reader says `words` after the control.
+
+`s.open` is whether it is up, and `s.at` goes from 0 to 1 as it comes and back as it goes: follow it, and `draw` does
+not run meanwhile.
+
+```blood
+let ground = v.style(ui.Style { bg: .Some(black), radius: 6.0, pad: ui.Insets.xy(8.0, 4.0) })
+vein.bare.tooltip(mut v, e, "tip", "Water the bed", vein.bare.TooltipSpec { side: .Above }, { mut v => drop(mut v, e) }) { mut v, move s =>
+    v.col("bubble", ui.Box { style: ground }) { mut v =>
+        v.follow(s.at, [ui.Stop { at: 0.0, opacity: 0.0, y: 4.0 }, ui.Stop { at: 1.0 }])
+        vein.text(mut v, e, "words", "Water the bed", .Footnote, .White)
+    }
+}
+```
+
+```blood
+pub fn tooltip<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, spec: vein.bare.TooltipSpec, body: |mut ui.View<Msg>| -> (), tip: |mut ui.View<Msg>, move State| -> ())
+```
+
+### vein.bare.tree
+
+A tree whose lines are drawn by you. `items`, `state` and `send` are those of `vein.editable_tree`, and `Tree.edit`
+follows what it sends; with `spec.renames` and `spec.moves` off it only opens, closes and chooses. Only the lines
+near the screen are made. A press opens or closes a folder, the arrows work as in Finder, a line is held and carried
+into a folder, and a screen reader hears each line's words and whether it is open.
+
+`line` draws the line of `items[i]`, over all its width: `s.on` is chosen, `s.open` a folder that is open,
+`s.lifted` the one in the hand and `s.active` the folder it would go into. Indent it by `items[i].depth`.
+
+`over` draws what lies over the lines: with `s.lifted`, the card that goes with the finger, else what stands before
+the name of line `i` while it is written, such as the line's indent. The field it is written in is the tree's, a
+`vein.text_field` over the rest of the line.
+
+```blood
+vein.bare.tree(mut v, e, "files", s.items, s.files, { move t => .Files(t) }, vein.TreeSpec {}, { mut v, i, move s =>
+    let pad = ui.Insets { left: 12.0 + 16.0 * items[i].depth.to_f32(), top: 0.0, right: 12.0, bottom: 0.0 }
+    v.row("line", ui.Box { w: .Fill, h: .Fill, align: .Center, pad }) { mut v =>
+        vein.span(mut v, e, "words", items[i].words, if s.on { .Headline } else { .Body }, .Primary)
+    }
+}) { mut v, i, move s =>
+    if s.lifted { vein.text(mut v, e, "card", items[i].words, .Body, .Primary) }
+    else { v.rect("before", ui.Box { w: .Fixed(12.0 + 16.0 * items[i].depth.to_f32()), h: .Fill }) }
+}
+```
+
+```blood
+pub fn tree<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, items: [vein.TreeItem], state: vein.Tree, send: |move vein.TreeEdit| -> Msg from {}, spec: vein.TreeSpec, line: |mut ui.View<Msg>, u64, move State| -> (), over: |mut ui.View<Msg>, u64, move State| -> ())
 ```
 
 ### WheelSpec
@@ -4358,11 +4693,11 @@ pub struct Feel {
     pub lean: f32 = 1.0
     pub take: Take = .Hold
     /// The spring the others make room on.
-    pub room: Option<ui.motion.Spring> = .None
+    pub room: Option<motion.Spring> = .None
     /// The spring a card that was let go comes down on.
-    pub drop: Option<ui.motion.Spring> = .None
+    pub drop: Option<motion.Spring> = .None
     /// The spring it rises into the hand on.
-    pub rise: Option<ui.motion.Spring> = .None
+    pub rise: Option<motion.Spring> = .None
     /// The phone's knock as a card is taken and lands, and a tick at each new place.
     pub haptics: bool = true
     /// Degrees a card of an arranged page sways either way, as the icons of a home screen do. 0 for none. A large card
@@ -4492,7 +4827,7 @@ pub struct Steps {
 Fills the screen it is given, such as a page without a bar or a `cover` drawn at the root, over the tabs. The app holds `at`, so it can pass questions
 over; `body` draws the answers of the page with that number, also of the one on its way out. Pages slide forward or
 back, and only fade for someone who asked for less motion. Back is also Android's Back and a swipe from the left
-edge, and Return is "Continue".
+edge, and Return is "Continue". Right to left the pages and the swipe are the other way round.
 
 ```blood
 vein.steps(mut v, e, "ask", vein.Steps { at: s.at, of: 2, title: titles[s.at], ready: s.ready() }, { x => .Step(x) }) { mut v, at =>
@@ -4696,7 +5031,7 @@ Lets go of a driven animation, which springs on to `to`. The component still goe
 stop asking, so change that state too (open the sheet, set the toggle).
 
 ```blood
-pub fn release<Msg>(mut v: ui.View<Msg>, key: str, kind: Component, to: f32, token: ui.motion.Token)
+pub fn release<Msg>(mut v: ui.View<Msg>, key: str, kind: Component, to: f32, token: motion.Token)
 ```
 
 ### Anim
@@ -4722,7 +5057,7 @@ if a.arrived { v.answer(.Filled) }
 ```
 
 ```blood
-pub fn animate<Msg>(mut v: ui.View<Msg>, name: str, target: f32, token: ui.motion.Token) -> Anim
+pub fn animate<Msg>(mut v: ui.View<Msg>, name: str, target: f32, token: motion.Token) -> Anim
 ```
 
 ### vein.clock
@@ -4779,7 +5114,7 @@ How far a spring from 0 to 1 is that starts `delay` seconds into the clock `t`. 
 own delay. For a list, `vein.after(t, i.to_f32() * 0.04, spring)` staggers the rows.
 
 ```blood
-pub fn after(t: f32, delay: f32, token: ui.motion.Token) -> f32
+pub fn after(t: f32, delay: f32, token: motion.Token) -> f32
 ```
 
 ### Pose
@@ -4852,7 +5187,7 @@ How to appear. `pose` is `vein.fade` when left out, and `token` the theme's `set
 pub struct Appear {
     pub pose: Option<fn(f32) -> Pose> = .None
     pub delay: f32 = 0.0
-    pub token: Option<ui.motion.Token> = .None
+    pub token: Option<motion.Token> = .None
 }
 ```
 
@@ -4988,6 +5323,7 @@ pub fn keycap<Msg>(mut v: ui.View<Msg>, e: Env, key: str, label: str, down: bool
 ### vein.key_hint
 
 The keys of a shortcut side by side in a tray, as it is written in Vein: "cmd+k". Each goes down while it is held.
+They are read from the left in a right-to-left app too.
 
 ```blood
 pub fn key_hint<Msg>(mut v: ui.View<Msg>, e: Env, key: str, shortcut: str, size: KeySize = .Small)
@@ -5289,15 +5625,15 @@ The springs a list moves on. Replace any of them.
 ```blood
 pub struct ListMotion {
     /// Rows making room and closing up, and a row finding its place.
-    pub make_room: ui.motion.Token = ui.motion.REFLOW
-    pub appear: ui.motion.Token = ui.motion.REFLOW
+    pub make_room: motion.Token = motion.REFLOW
+    pub appear: motion.Token = motion.REFLOW
     /// A row that is taken away.
-    pub leave: ui.motion.Token = ui.motion.REFLOW
+    pub leave: motion.Token = motion.REFLOW
     /// A swiped row going back or staying open.
-    pub swipe: ui.motion.Token = ui.motion.REFLOW
+    pub swipe: motion.Token = motion.REFLOW
     /// The circles of edit mode.
-    pub edit: ui.motion.Token = ui.motion.REFLOW
-    pub scroll: ui.motion.Token = ui.motion.SETTLE
+    pub edit: motion.Token = motion.REFLOW
+    pub scroll: motion.Token = motion.SETTLE
 }
 ```
 
@@ -6216,7 +6552,7 @@ A number on its way to `target`. It begins at `start` when the component appears
 the end.
 
 ```blood
-pub fn glide<Msg>(mut v: ui.View<Msg>, name: str, start: f32, target: f32, token: ui.motion.Token) -> f32
+pub fn glide<Msg>(mut v: ui.View<Msg>, name: str, start: f32, target: f32, token: motion.Token) -> f32
 ```
 
 ### vein.unfold
@@ -6284,7 +6620,7 @@ pub fn Path.len<T>(p: Path<T>) -> u64
 ### vein.navigation_stack
 
 `NavigationStack`: a new screen slides in from the right over the last one, and a finger from the left edge pulls
-it back out. `root` draws the first screen and `screen` the one that `path.at` gives for a level, each with its own
+it back out; right to left both are the other way round. `root` draws the first screen and `screen` the one that `path.at` gives for a level, each with its own
 `navigation`. Answer `back` with `path.pop()`.
 
 ```blood
@@ -7442,13 +7778,20 @@ pub struct Sidebar {
     pub open: bool = true
     /// Pulled out over the page, in a narrow one.
     pub out: bool = false
+    /// How wide a drag on its edge or a key left it, counted as `SidebarSpec.width` is, before larger text grows it; 0
+    /// is as the spec has it. Save it to have it come back: one outside `min..max` is drawn inside them.
+    pub width: f32 = 0.0
 }
 ```
 
 ### SidebarTap
 
 ```blood
-pub enum SidebarTap { Chosen(u64), Open(bool), Out(bool) }
+pub enum SidebarTap {
+    Chosen(u64), Open(bool), Out(bool)
+    /// A drag on its edge or a key left it this wide: see `Sidebar.width`.
+    Width(f32)
+}
 ```
 
 ### vein.Sidebar.follow
@@ -7479,7 +7822,7 @@ pub enum SidebarAct {
 ### vein.sidebar_step
 
 What `act` asks of a sidebar that stands at `side`, or `.None` when nothing changes. `narrow` is a window with no room
-beside the page, and `min` is the narrowest a drag on the edge leaves it.
+beside the page, and `min` is the narrowest a drag on the edge leaves it, in the measure of the width `.Sized` says.
 
 ```blood
 pub fn sidebar_step(side: Sidebar, narrow: bool, min: f32, act: SidebarAct) -> Option<SidebarTap>
@@ -7521,7 +7864,8 @@ pub fn SidebarSpec.drawer(spec: SidebarSpec, e: Env, wide: f32) -> bool
 
 ```blood
 pub struct SidebarSpec {
-    /// How wide the sidebar starts, and how far a drag on its edge takes it. Drag it well past `min` to close it.
+    /// How wide the sidebar starts, and how far a drag on its edge takes it: what was left since is `Sidebar.width`.
+    /// Drag it well past `min` to close it.
     pub width: f32 = 220.0
     pub min: f32 = 170.0
     pub max: f32 = 360.0
@@ -7535,7 +7879,7 @@ pub struct SidebarSpec {
     /// the sidebar is away.
     pub button: bool = false
     /// The picture of that button.
-    pub button_symbol: str = "sidebar.left"
+    pub button_symbol: str = "sidebar.leading"
     pub footer: bool = false
 }
 ```
@@ -7858,8 +8202,9 @@ pub fn split_columns(room: f32, spec: SplitSpec, kept: [f32; 2], depth: u64) -> 
 
 The columns of an app: column 0 is what there is to choose from, column 1 shows what was chosen there, and with
 three columns the last shows what was chosen in the middle one. `column` draws each by its number. Side by side
-their edges can be dragged. Without the room for that they are screens that push, and a finger from the left edge
-goes back. Give each its own `vein.navigation` or `vein.screen`: the back button comes by itself where one is needed.
+their edges can be dragged, and the arrow keys and a screen reader move them too. Without the room for that they are
+screens that push, and a finger from the left edge (right to left, the right one) goes back. Give each its own
+`vein.navigation` or `vein.screen`: the back button comes by itself where one is needed.
 
 ```blood
 vein.split_view(mut v, e, "mail", s.mail, vein.SplitSpec {}, { t => .Mail(t) }) { mut v, move e, column =>
@@ -7954,7 +8299,7 @@ pub fn split_button<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: 
 A spring that takes about `duration` seconds, with `bounce` from 0, none, to 1.
 
 ```blood
-pub fn spring(duration: f32, bounce: f32) -> ui.motion.Token
+pub fn spring(duration: f32, bounce: f32) -> motion.Token
 ```
 
 ### vein.springs
@@ -7962,7 +8307,7 @@ pub fn spring(duration: f32, bounce: f32) -> ui.motion.Token
 A spring that comes (`duration`, `bounce`) and goes (`out`, `out_bounce`) differently.
 
 ```blood
-pub fn springs(duration: f32, bounce: f32, out: f32, out_bounce: f32) -> ui.motion.Token
+pub fn springs(duration: f32, bounce: f32, out: f32, out_bounce: f32) -> motion.Token
 ```
 
 ### vein.instant_spring
@@ -7970,7 +8315,7 @@ pub fn springs(duration: f32, bounce: f32, out: f32, out_bounce: f32) -> ui.moti
 Tied to the pointer: hover, a press taking hold, catching up with a finger.
 
 ```blood
-pub fn instant_spring() -> ui.motion.Token
+pub fn instant_spring() -> motion.Token
 ```
 
 ### vein.snap_spring
@@ -7978,7 +8323,7 @@ pub fn instant_spring() -> ui.motion.Token
 Small controls answering a click: a switch, a sliding plate, a tab's line.
 
 ```blood
-pub fn snap_spring() -> ui.motion.Token
+pub fn snap_spring() -> motion.Token
 ```
 
 ### vein.settle_spring
@@ -7986,7 +8331,7 @@ pub fn snap_spring() -> ui.motion.Token
 The usual change of state.
 
 ```blood
-pub fn settle_spring() -> ui.motion.Token
+pub fn settle_spring() -> motion.Token
 ```
 
 ### vein.reflow_spring
@@ -7994,7 +8339,7 @@ pub fn settle_spring() -> ui.motion.Token
 Layout moving out of the way: rows closing a gap, a box changing size.
 
 ```blood
-pub fn reflow_spring() -> ui.motion.Token
+pub fn reflow_spring() -> motion.Token
 ```
 
 ### vein.glide_spring
@@ -8002,7 +8347,7 @@ pub fn reflow_spring() -> ui.motion.Token
 Large surfaces travelling: sheets, drawers, screens.
 
 ```blood
-pub fn glide_spring() -> ui.motion.Token
+pub fn glide_spring() -> motion.Token
 ```
 
 ### vein.morph_spring
@@ -8010,7 +8355,7 @@ pub fn glide_spring() -> ui.motion.Token
 One shape becoming another: a menu out of its button.
 
 ```blood
-pub fn morph_spring() -> ui.motion.Token
+pub fn morph_spring() -> motion.Token
 ```
 
 ### vein.pop_spring
@@ -8018,7 +8363,7 @@ pub fn morph_spring() -> ui.motion.Token
 A release with a little life in it: presses and confirmations.
 
 ```blood
-pub fn pop_spring() -> ui.motion.Token
+pub fn pop_spring() -> motion.Token
 ```
 
 ### Motion
@@ -8034,43 +8379,43 @@ vein.Theme { motion: vein.Motion {}.paced(1.5) }       // everything 1.5 times a
 ```blood
 pub struct Motion {
     /// A button swelling under a finger, and letting go.
-    pub press: ui.motion.Token = pop_spring()
+    pub press: motion.Token = pop_spring()
     /// A card picked up to be moved, and set down.
-    pub lift: ui.motion.Token = snap_spring()
+    pub lift: motion.Token = snap_spring()
     /// Down under the finger at once, and slowly up again.
-    pub touch: ui.motion.Token = springs(0.1, 0.0, 0.2, 0.0)
+    pub touch: motion.Token = springs(0.1, 0.0, 0.2, 0.0)
     /// A plate, thumb or lens going to another place.
-    pub slide: ui.motion.Token = snap_spring()
+    pub slide: motion.Token = snap_spring()
     /// The knob of a toggle that was tapped.
-    pub travel: ui.motion.Token = snap_spring()
+    pub travel: motion.Token = snap_spring()
     /// Catching up with a finger that came down somewhere else.
-    pub follow: ui.motion.Token = instant_spring()
+    pub follow: motion.Token = instant_spring()
     /// A checkmark, star or ring turning up, and leaving.
-    pub mark: ui.motion.Token = pop_spring()
+    pub mark: motion.Token = pop_spring()
     /// A menu running out of its control as a drop, and how soon it can be seen.
-    pub droplet: ui.motion.Token = morph_spring()
-    pub appear: ui.motion.Token = instant_spring()
+    pub droplet: motion.Token = morph_spring()
+    pub appear: motion.Token = instant_spring()
     /// A panel with a tail, out of its point.
-    pub point: ui.motion.Token = morph_spring()
-    pub alert: ui.motion.Token = settle_spring()
+    pub point: motion.Token = morph_spring()
+    pub alert: motion.Token = settle_spring()
     /// The command palette, coming and going: at once, as a window of the system does.
-    pub palette: ui.motion.Token = springs(0.14, 0.0, 0.1, 0.0)
-    pub sheet: ui.motion.Token = glide_spring()
-    pub toast: ui.motion.Token = settle_spring()
+    pub palette: motion.Token = springs(0.14, 0.0, 0.1, 0.0)
+    pub sheet: motion.Token = glide_spring()
+    pub toast: motion.Token = settle_spring()
     /// One screen pushing another away.
-    pub push: ui.motion.Token = glide_spring()
+    pub push: motion.Token = glide_spring()
     /// The default change of state: bars, fades, chips.
-    pub settle: ui.motion.Token = settle_spring()
+    pub settle: motion.Token = settle_spring()
     /// Layout moving out of the way: rows, a disclosure group, a new value of a chart.
-    pub reflow: ui.motion.Token = reflow_spring()
+    pub reflow: motion.Token = reflow_spring()
     /// Small indicators, such as the lit tab.
-    pub snap: ui.motion.Token = snap_spring()
+    pub snap: motion.Token = snap_spring()
     /// A chart growing out of its base.
-    pub grow: ui.motion.Token = reflow_spring()
+    pub grow: motion.Token = reflow_spring()
     /// A calendar or a pager turning to another page.
-    pub turn: ui.motion.Token = glide_spring()
+    pub turn: motion.Token = glide_spring()
     /// A wheel coming to rest after a flick.
-    pub spin: ui.motion.Token = spring(0.7, 0.0)
+    pub spin: motion.Token = spring(0.7, 0.0)
 }
 ```
 
@@ -8424,10 +8769,11 @@ pub struct Paged {
 
 Turns pages under a finger. `pos` is where they stand, a `slide` of yours counted in pages, out of `count`. Unless a
 finger holds them or a swipe has just turned them, they rest at page `at`; with `.None` they stay where a swipe left
-them.
+them. Pass `mirrored` where you lay your pages from the right, as reading goes right to left: the next one then lies to
+the left.
 
 ```blood
-pub fn page_pan<Msg>(mut v: ui.View<Msg>, pos: ui.Slide, count: u64, at: Option<u64>, spec: Pages) -> Paged
+pub fn page_pan<Msg>(mut v: ui.View<Msg>, pos: ui.Slide, count: u64, at: Option<u64>, spec: Pages, mirrored: bool = false) -> Paged
 ```
 
 ### vein.page_dots
@@ -8556,7 +8902,7 @@ One column. `head` names it.
 ```blood
 pub struct Column {
     pub head: str
-    /// Numbers stand on the right, under their head.
+    /// Numbers stand at the end of their column, under their head: on the right, or on the left right to left.
     pub number: bool = false
     /// Digits after the point of a `.Number`, and its unit, a word of yours.
     pub places: u64 = 0
@@ -8727,6 +9073,14 @@ pub struct Table {
 }
 ```
 
+### vein.Table.at_cell
+
+Whether the arrow keys are on the cell in column `col` of the row `place` places down: draw it picked.
+
+```blood
+pub fn Table.at_cell(t: Table, place: u64, col: u64) -> bool
+```
+
 ### vein.Table.row
 
 The row of your data that is `at` places down the table of `rows` rows.
@@ -8825,7 +9179,7 @@ pub fn Table.follow<R: vein.TableRows>(mut t: Table, tap: TableTap, spec: TableS
 ### vein.Table.changed
 
 Call it once your rows are there, and when they change: it sorts them and adds up the columns, and both are kept
-until you call it again.
+until you call it again. A table never told adds up its summed columns at every draw, over all rows.
 
 ```blood
 pub fn Table.changed<R: vein.TableRows>(mut t: Table, spec: TableSpec, data: R)
@@ -9530,7 +9884,7 @@ pub struct TipSpec {
 
 ```blood
 vein.tooltip(mut v, e, "tip", "Show the sidebar", vein.TipSpec { keys: "cmd+b" }) { mut v =>
-    vein.icon_button(mut v, e, "side", "Show the sidebar", "sidebar.left", .Side)
+    vein.icon_button(mut v, e, "side", "Show the sidebar", "sidebar.leading", .Side)
 }
 ```
 
@@ -9619,6 +9973,8 @@ pub struct TreeSpec {
     pub renames: bool = true
     /// Hold a line and carry it into a folder; with the keyboard `opt` and the arrows left and right.
     pub moves: bool = true
+    /// How high a line is, in points at the normal text size; 0 is the theme's touch size.
+    pub row: f32 = 0.0
 }
 ```
 

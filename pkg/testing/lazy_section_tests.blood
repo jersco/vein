@@ -11,6 +11,8 @@ pub struct App {
     tasks: Vec<Task> = []
     /// The tasks in a `section` with a `for`, not a `lazy_section`.
     all_at_once: bool = false
+    /// The task ticked or unticked last.
+    last: u64 = 0
 }
 
 /// A thousand tasks. Those `done` says so of are ticked.
@@ -24,7 +26,7 @@ fn App.task(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64) {
     vein.swipe_row(mut v, e, "swipe", [vein.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .Delete }]) { mut v =>
         let id = s.tasks[i].id
         // How far the row's own movement is, on the screen for the test to read.
-        let at = v.spring("on", if s.tasks[i].done { 1.0 } else { 0.0 }, ui.motion.SETTLE)
+        let at = v.spring("on", if s.tasks[i].done { 1.0 } else { 0.0 }, motion.SETTLE)
         let percent = std.f32.floor(ui.nonneg_f32(at) * 100.0 + 0.5).to_u64()
         vein.check(mut v, e, "done", "Task $id at $percent", s.tasks[i].done, { _on => .Tick(id) })
     }
@@ -45,7 +47,7 @@ impl ui.App<Msg> for App {
     }
     fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         match msg {
-            .Tick(id) => { for t in mut s.tasks { if t.id == id { t.done = !t.done } } }
+            .Tick(id) => { s.last = id; for t in mut s.tasks { if t.id == id { t.done = !t.done } } }
             .Delete => ()
         }
     }
@@ -115,4 +117,38 @@ priv fn buttons_out(p: testing.Phone<Msg>) -> Vec<f32> {
     let out: Vec<f32> = []
     for found in p.find_all("Delete") { if found.rect.x > 200.0 { out.push(found.rect.y) } }
     out
+}
+
+/// The task whose box the keyboard is on, told by ticking it.
+priv fn on_task(mut p: testing.Phone<Msg>, mut app: App) -> u64 needs { std.test.Asserts } {
+    app.last = 9_999
+    assert p.key(mut app, "return")
+    let _ = p.settle(mut app)
+    app.last
+}
+
+test "scrolled far from the task with the keyboard, Tab goes on from it, also where tasks were put in over it" {
+    for put in [0u64, 100u64] {
+        let p = testing.phone<Msg>()
+        let app = App { system: p.system, tasks: tasks({ _id => false }) }
+        p.show(mut app)
+        let _ = p.settle(mut app)
+        for _ in 0..3 { assert p.key(mut app, "tab") }
+        let was = on_task(mut p, mut app)
+        p.scroll(mut app, 20_000.0)
+        let _ = p.settle(mut app)
+        assert p.find(testing.Target.by("Task $was at 100")) is .None || !p.on_screen(p.rect("Task $was at 100"))
+        if put > 0 {
+            let all: Vec<Task> = [Task { id: 5_000 + n, done: false } for n in 0..put]
+            for t in app.tasks { all.push(Task { id: t.id, done: t.done }) }
+            app.tasks = all
+            p.w.invalidate()
+            let _ = p.settle(mut app)
+        }
+        assert p.key(mut app, "tab")
+        let _ = p.settle(mut app)
+        let got = on_task(mut p, mut app)
+        assert p.check(got == was + 1, "${put} put in: task ${got}, not ${was + 1}")
+        assert p.on_screen(p.rect("Task $got at 100"))
+    }
 }

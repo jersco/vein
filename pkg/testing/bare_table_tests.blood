@@ -1,0 +1,232 @@
+/// A table drawn by you with `vein.bare.table_head` and `table_row`, as the sample of docs/behaviour.md draws it: the
+/// keys, ranges, sorting, an edge dragged, and what a screen reader hears.
+namespace testing.bare_table_tests
+
+pub enum Msg { Table(vein.TableTap), Width(f32) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    table: vein.Table = vein.Table {}
+    fruit: Fruits = Fruits {}
+    width: f32 = 160.0
+    open: Option<u64> = .None
+}
+
+pub struct Fruit { pub id: u64, pub name: str, pub kilos: f64 }
+pub struct Fruits { pub all: Vec<Fruit> = [] }
+impl vein.TableRows for Fruits {
+    fn row_count(rows: Self) -> u64 { rows.all.len() }
+    fn row_key(rows: Self, row: u64) -> u64 { rows.all[row].id }
+    fn row_cell(rows: Self, row: u64, col: u64) -> vein.TableCell {
+        if col == 0 { .Words(rows.all[row].name.clone()) } else { .Number(rows.all[row].kilos) }
+    }
+}
+
+fn fruit_spec() -> vein.TableSpec {
+    vein.TableSpec { columns: [vein.Column { head: "Fruit" }, vein.Column { head: "Kilos", number: true }], select: .Many }
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        screen(mut v, e, s)
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+// in `on`:
+.Width(x) => s.width = x
+.Table(t) => if s.table.follow(t, fruit_spec(), s.fruit) is .Some(.Open(row)) { s.open = .Some(row) }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn word<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, marked: bool) { vein.text(mut v, e, "word", words, if marked { .Headline } else { .Body }, .Primary) }
+
+priv fn screen(mut v: ui.View<Msg>, e: vein.Env, s: App) {
+// in `draw`:
+let wide = v.slide("wide", s.width)
+let rows = s.fruit.all.len()
+v.col("table", ui.Box { h: .Fill }) { mut v =>
+    v.row("head", ui.Box { h: .Fixed(32.0) }) { mut v =>
+        v.stack("fruit", ui.Box { w: .Fixed(v.slide_now(wide).x), h: .Fill }) { mut v =>
+            let h = vein.bare.table_head(mut v, e, s.table, 0, "Fruit", { move t => .Table(move t) })
+            v.row("words", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                v.read_once()
+                word(mut v, e, "Fruit", h.on)
+            }
+        }
+        let size = vein.bare.ResizeSpec { first: 160.0 }
+        vein.bare.resize(mut v, e, "edge", "Width of Fruit", ui.Box { w: .Fixed(12.0), h: .Fill }, wide, vein.Range { min: 80.0, max: 280.0 }, { x => .Width(x) }, size) { mut v, move r =>
+            vein.shape(mut v, "line", .Fixed(2.0), .Fill, e.color(if r.lifted { .Tint } else { .Tertiary }), .Sharp, 0.0)
+        }
+        v.stack("kilos", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let h = vein.bare.table_head(mut v, e, s.table, 1, "Kilos", { move t => .Table(move t) })
+            v.row("words", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                v.read_once()
+                word(mut v, e, "Kilos", h.on)
+            }
+        }
+    }
+    v.scroll("body", ui.Box { h: .Fill }) { mut v =>
+        v.lazy("rows", rows, 44.0) { mut v, place =>
+            let row = s.table.row(place, rows)
+            v.stack("row", ui.Box { h: .Fixed(44.0) }) { mut v =>
+                let r = vein.bare.table_row(mut v, e, place, fruit_spec(), s.table, s.fruit, { move t => .Table(move t) })
+                let fill = v.style(ui.Style { bg: .Some(e.color(.Tint).with_alpha(if r.on { 0.15 } else { 0.0 })) })
+                v.row("cells", ui.Box { w: .Fill, h: .Fill, align: .Center, style: fill }) { mut v =>
+                    v.read_once()
+                    v.row("fruit", ui.Box { w: .Fixed(v.slide_now(wide).x + 12.0) }) { mut v =>
+                        word(mut v, e, s.fruit.all[row].name.clone(), s.table.at_cell(place, 0))
+                    }
+                    word(mut v, e, e.decimal(s.fruit.all[row].kilos, 0), s.table.at_cell(place, 1))
+                }
+            }
+        }
+    }
+}
+}
+
+const NAMES: [str; 6] = ["Apple", "Banana", "Cherry", "Date", "Elder", "Fig"]
+const KILOS: [f64; 6] = [3.0, 5.0, 2.0, 8.0, 1.0, 9.0]
+const APPLE: str = "Fruit: Apple, Kilos: 3"
+const BANANA: str = "Fruit: Banana, Kilos: 5"
+const DATE: str = "Fruit: Date, Kilos: 8"
+const ELDER: str = "Fruit: Elder, Kilos: 1"
+const FIG: str = "Fruit: Fig, Kilos: 9"
+
+priv fn ready(mouse: bool = true, many: u64 = 0) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    if mouse { p.mouse() }
+    let fruit = Fruits {}
+    for i in 0..6u64 { fruit.all.push(Fruit { id: i + 1, name: NAMES[i].clone(), kilos: KILOS[i] }) }
+    for i in 6..many { fruit.all.push(Fruit { id: i + 1, name: "Plum $i", kilos: 4.0 }) }
+    let app = App { system: p.system, fruit }
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+priv fn key(mut p: testing.Phone<Msg>, mut app: App, keys: str) {
+    assert p.key(mut app, keys)
+    let _ = p.settle(mut app)
+}
+
+priv fn tap(mut p: testing.Phone<Msg>, mut app: App, words: str) {
+    assert p.tap(mut app, words)
+    let _ = p.settle(mut app)
+}
+
+/// Shift goes down or comes up, as a keyboard says it: the draw after it is the one a press then means.
+priv fn shift(mut p: testing.Phone<Msg>, mut app: App, down: bool) {
+    p.holding(ui.Mods { shift: down })
+    p.send(mut app, ui.engine.EV_MODS, if down { 2u32 } else { 0u32 }, 0, 0)
+    let _ = p.settle(mut app)
+}
+
+priv fn chosen(app: App) -> u64 { app.table.chosen.count(app.fruit.all.len()) }
+
+test "bare table: a press chooses as the platform does, with shift all from the last and with cmd one more" {
+    let (p, app) = ready()
+    tap(mut p, mut app, BANANA)
+    assert chosen(app) == 1 && p.chosen(BANANA) && !p.chosen(APPLE)
+    shift(mut p, mut app, true)
+    tap(mut p, mut app, DATE)
+    assert p.check(chosen(app) == 3, "shift chose ${chosen(app)}")
+    shift(mut p, mut app, false)
+    p.holding(ui.Mods { cmd: true })
+    p.send(mut app, ui.engine.EV_MODS, 1u32, 0, 0)
+    let _ = p.settle(mut app)
+    tap(mut p, mut app, FIG)
+    assert chosen(app) == 4 && p.chosen(FIG)
+    p.holding()
+    // A finger's press opens the row.
+    let (p, app) = ready(false)
+    tap(mut p, mut app, BANANA)
+    assert app.open == .Some(1) && chosen(app) == 0
+}
+
+test "bare table: the keys go down the rows and along the cells, and are heard" {
+    let (p, app) = ready()
+    tap(mut p, mut app, APPLE)
+    key(mut p, mut app, "down")
+    assert chosen(app) == 1 && p.chosen(BANANA)
+    key(mut p, mut app, "shift+down")
+    key(mut p, mut app, "shift+down")
+    assert p.check(chosen(app) == 3, "shift+down chose ${chosen(app)}")
+    key(mut p, mut app, "right")
+    assert app.table.at_cell(3, 0) && !app.table.at_cell(3, 1) && p.heard("Fruit: Date") == 1
+    key(mut p, mut app, "right")
+    assert app.table.at_cell(3, 1) && p.heard("Kilos: 8") == 1
+    key(mut p, mut app, "home")
+    assert app.table.at_cell(3, 0)
+    key(mut p, mut app, "end")
+    assert app.table.at_cell(3, 1)
+    key(mut p, mut app, "return")
+    assert app.open == .Some(3)
+    // Escape lets the cell go first, then the rows.
+    key(mut p, mut app, "escape")
+    assert !app.table.at_cell(3, 1) && chosen(app) == 3
+    key(mut p, mut app, "escape")
+    assert chosen(app) == 0
+    key(mut p, mut app, "space")
+    assert chosen(app) == 1
+    key(mut p, mut app, "cmd+a")
+    assert chosen(app) == 6
+}
+
+test "bare table: a head sorts both ways, and with shift within what is sorted" {
+    let (p, app) = ready()
+    tap(mut p, mut app, "Kilos")
+    assert p.sees("Kilos, Sorted ascending")
+    assert p.rect(ELDER).y < p.rect(APPLE).y && p.rect(APPLE).y < p.rect(FIG).y
+    tap(mut p, mut app, "Kilos, Sorted ascending")
+    assert p.sees("Kilos, Sorted descending") && p.rect(FIG).y < p.rect(APPLE).y && p.rect(APPLE).y < p.rect(ELDER).y
+    shift(mut p, mut app, true)
+    tap(mut p, mut app, "Fruit")
+    shift(mut p, mut app, false)
+    assert app.table.sort.len() == 2 && p.sees("Fruit, Sorted ascending") && p.sees("Kilos, Sorted descending")
+}
+
+test "bare table: the edge beside a head is dragged, stepped and put back, and the cells go with it" {
+    let (p, app) = ready()
+    let before = p.rect("Fruit").w
+    let cells = p.rect("Kilos").x
+    assert p.drag_by(mut app, "Width of Fruit", 60.0, 0.0)
+    let _ = p.settle(mut app)
+    assert p.check(app.width > 195.0 && app.width <= 220.0, "dragged to ${app.width}")
+    assert p.rect("Fruit").w == app.width && p.rect("Kilos").x == cells + app.width - before
+    let dragged = app.width
+    assert p.more(mut app, "Width of Fruit")
+    let _ = p.settle(mut app)
+    assert p.check(app.width == std.num.min<f32>(dragged + 24.0, 280.0), "stepped to ${app.width}")
+    assert p.double_tap(mut app, "Width of Fruit")
+    p.rest(mut app, 1.0)
+    assert p.check(app.width == 160.0, "put back to ${app.width}")
+}
+
+test "bare table: a screen reader hears each row's cells once, its place and whether it is chosen" {
+    let (p, app) = ready()
+    let words = 0u64
+    for n in ui.ios.spoken(p.w) { if n.words == "Apple" || n.words == "3" { words += 1 } }
+    assert p.check(words == 0, "a cell is heard again")
+    assert p.sees(APPLE) && p.sees("Fruit") && p.sees("Kilos")
+    let told: Vec<ui.engine.A11yNode> = []
+    ui.ios.visible(p.w, mut told)
+    let places = 0u64
+    for n in told { if n.set_size == 6u32 { places += 1; assert (n.flags & ui.SELECTABLE) != 0u8 && (n.flags & ui.SELECTED) == 0u8 } }
+    assert p.check(places == 6u64, "places $places")
+}
+
+test "bare table: of ten thousand rows only those on screen are made, and the keys bring theirs into view" {
+    let (p, app) = ready(true, 10000)
+    let few = p.w.slab.v.decl.len()
+    assert p.check(few < 700, "boxes $few")
+    tap(mut p, mut app, APPLE)
+    // Sixty rows down is far past the foot of the screen.
+    for _ in 0..60 { key(mut p, mut app, "down") }
+    assert p.check(app.table.cursor == 60, "row ${app.table.cursor} after sixty downs")
+    let at = p.rect("Fruit: Plum 60, Kilos: 4")
+    assert p.check(at.y >= 32.0 && at.y + at.h <= 874.0, "the row is at ${at.y}")
+    assert p.gone("Fruit: Plum 5000, Kilos: 4")
+    assert p.check(p.w.slab.v.decl.len() < few + 100, "boxes ${p.w.slab.v.decl.len()} after $few")
+}

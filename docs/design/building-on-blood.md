@@ -49,23 +49,8 @@ again. Their code that splits wrapped runs for a painter came with it and is not
 
 ## Hooks that would let us use `ui` as it is
 
-Their packages keep fields private, so each of these needs a public way in. None is tried yet.
-
-1. **Ask `draw` a question.** A public probe: name a node, set a request, run `draw`, read the reply. Pans, native views,
-   list news and Dismiss all need it.
-2. **Our data on a node.** A table a package owns, carried through memo, probes, retained frames and exits, as their own
-   columns are. Clocks, numbers to follow, zooms, turns and what a painter drew.
-3. **A transform and an opacity per node** that paint, clips, hit tests and screen reader boxes all use. Turn and zoom.
-4. **Paint from outside.** A step before and after a node's own shapes: painters, letters that arrive one by one.
-5. **Events they do not know.** What a host sends and `ui` does not handle goes to the package, with `Cmds` it can add to.
-6. **Springs a package owns** in the spring book: aim, hold, let go.
-7. **Room in a text run** for a fade, line count and letter spacing, and a font face wider than 8 bits for the weight.
-8. **A screen reader's extras:** reading order, headings, a value that can be adjusted, announcements.
-9. **A box closed by a later call.** `keep_open` (`view.blood`), `end_to`, `draws_inside` and `key_held` (`by_call.blood`): `sidebar_view` and
-   `split_view` open boxes in one function and close them in another, so as to call the app's closure from one place.
-
-With 1 to 4, most of what we added could sit in a package of ours. Glass, frost, field layout and handoff, which we took
-out, would come back as weight in every build unless they can be left out.
+Their packages keep fields private, so each thing we add needs a public way in. Which ones, with a shape for each, is
+[blood-hooks.md](blood-hooks.md).
 
 ## What we have that they might want
 

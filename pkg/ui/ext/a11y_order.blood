@@ -1,30 +1,66 @@
 /// The order the nodes are read in, where it is not the order they were declared in.
 namespace ui.engine
 
-/// A part that is read first: where its nodes begin and end among those given out, and where it ends in `decl`.
-@derive(Copy)
-priv struct A11yEarly { from: u64, to: u64, until: u64 }
-
-/// The innermost part still being walked ends at node `at`.
-priv fn end_early(mut early: Vec<A11yEarly>, mut done: Vec<A11yEarly>, at: u64) {
-    let part = early[early.len() - 1u64]
-    early.truncate(early.len() - 1u64)
-    done.push(A11yEarly { to: at, ..part })
+/// Puts what says where it is read there: a part that is read first (`View.reads_first`) before the rest of the group
+/// around it, and one with a number of its own (`View.describe_traversal`) among its like by that number, lower ones
+/// sooner; one with no number counts as 0. Each moves whole, with what is in it.
+priv fn read_in_turn(decl: ui.engine.Decl, mut t: ui.engine.SemTree) {
+    let marked = false
+    for mark in decl.marks { if mark.reads_first || mark.extra == ui.engine.MARK_TRAVERSAL { marked = true; break } }
+    if !marked { return }
+    let n = t.nodes.len()
+    // Where each node was declared, and which of these nodes holds it; `n` for none.
+    let at: Vec<u64> = []
+    let holder: Vec<u64> = []
+    for i in 0..n {
+        at.push(match decl.find(t.ids[i]) { .Some(d) => d.to_u64(), .None => decl.len() })
+        let held = n
+        for k in 0..i { if t.ids[k] == t.nodes[i].parent { held = k } }
+        holder.push(held)
+    }
+    // Among those one node holds, lower turns are read sooner, and equal ones as they were declared.
+    let turn: Vec<i64> = []
+    for i in 0..n {
+        let (first, number) = (0i64, 0i64)
+        for mark in decl.marks {
+            if !mark.reads_first && mark.extra != ui.engine.MARK_TRAVERSAL { continue }
+            let (from, until) = (mark.node.to_u64(), decl.end[mark.node.to_u64()].to_u64())
+            if at[i] < from || at[i] >= until { continue }
+            if mark.reads_first { t.nodes[i].flags = t.nodes[i].flags | ui.ON_TOP }
+            // A part that holds what holds this one has moved them both.
+            if holder[i] < n && at[holder[i]] >= from && at[holder[i]] < until { continue }
+            if mark.reads_first { first += 1 } else { number = signed(mark.aux0) }
+        }
+        turn.push(number - first * 0x1_0000_0000i64)
+    }
+    let order: Vec<u64> = []
+    let waiting: Vec<u64> = []
+    push_held(holder, turn, n, mut waiting)
+    while waiting.len() > 0u64 {
+        let i = waiting[waiting.len() - 1u64]
+        waiting.truncate(waiting.len() - 1u64)
+        order.push(i)
+        push_held(holder, turn, i, mut waiting)
+    }
+    let ids = [x for x in t.ids]
+    let nodes = [x for x in t.nodes]
+    for k in 0..order.len() { t.ids[k] = ids[order[k]]; t.nodes[k] = nodes[order[k]] }
 }
 
-/// Moves the nodes `from..to`, a whole part with what is in it, to just after the node that holds it. A part inside
-/// another is moved before it, and of two beside each other the earlier one first: neither move shifts the next.
-priv fn read_first(mut t: ui.engine.SemTree, from: u64, to: u64) {
-    let holder = t.nodes[from].parent
-    let at = 0u64
-    for i in 0..from { if t.ids[i] == holder { at = i + 1u64 } }
-    let ids: Vec<ui.Id> = []
-    let nodes: Vec<ui.engine.Sem> = []
-    for i in from..to { ids.push(t.ids[i]); nodes.push(t.nodes[i]) }
-    for i in at..from { ids.push(t.ids[i]); nodes.push(t.nodes[i]) }
-    for k in 0..to - from { nodes[k].flags = nodes[k].flags | ui.ON_TOP }
-    for k in 0..to - at { t.ids[at + k] = ids[k]; t.nodes[at + k] = nodes[k] }
+/// Puts what `holder` holds on the end of `waiting`, the one to be read first of them last.
+priv fn push_held(holder: Vec<u64>, turn: Vec<i64>, of: u64, mut waiting: Vec<u64>) {
+    let base = waiting.len()
+    for i in 0..holder.len() {
+        if holder[i] != of { continue }
+        waiting.push(i)
+        let k = waiting.len() - 1u64
+        while k > base && turn[waiting[k - 1u64]] <= turn[i] { waiting[k] = waiting[k - 1u64]; k -= 1u64 }
+        waiting[k] = i
+    }
 }
+
+/// The number `View.describe_traversal` was given, from the bits its mark keeps.
+priv fn signed(bits: u32) -> i64 { if bits >= 0x8000_0000u32 { bits.to_i64() - 0x1_0000_0000i64 } else { bits.to_i64() } }
 
 /// Puts what rows that stand hold into the order it is read, from the top.
 priv fn read_standing(decl: ui.engine.Decl, shown: ui.engine.Shown, mut t: ui.engine.SemTree) {

@@ -1,8 +1,8 @@
 // Behaviour is written once, in `vein.bare`, and every part of Vein says where it gets it: the table in
 // docs/design/bare.md gives each public part that draws one mark. a: made of a behaviour. b: to be made of one. c: only a
-// look, nothing to press, drag, type or announce. This fails for a part without a mark, for a line about a part that is
-// gone, and for a part marked a or c that presses, listens or speaks by itself, in its own body or in a private function
-// of its file.
+// look, nothing to press, drag, type or announce. d: not made of one and not to be, since an app that draws its own has
+// the blocks its line names. This fails for a part without a mark, for a line about a part that is gone, and for a part
+// marked a or c that presses, listens or speaks by itself, in its own body or in a private function of its file.
 //   node scripts/check/behaviours.mjs           check
 //   node scripts/check/behaviours.mjs FOLDER    the same for another checkout of BloodApp
 import { readFileSync, readdirSync, statSync } from 'node:fs'
@@ -76,14 +76,14 @@ function wrong(files, table) {
     const have = parts(files), said = new Map(), out = []
     for (const [name, mark] of marks(table)) {
         if (said.has(name)) out.push(`${name} has two lines`)
-        if (!['a', 'b', 'c'].includes(mark)) out.push(`${name} is marked "${mark}": a, b or c`)
+        if (!['a', 'b', 'c', 'd'].includes(mark)) out.push(`${name} is marked "${mark}": a, b, c or d`)
         if (!have.has(name)) out.push(`${name} has a line and is no public part that draws: take it out`)
         said.set(name, mark)
     }
     for (const [name, part] of have) {
         const mark = said.get(name)
         if (mark === undefined) out.push(`${name} (${part.file}) has no line: say which behaviour it is made of, or that it needs none`)
-        else if (mark !== 'b' && part.does.length) out.push(`${name} is marked ${mark} and calls ${part.does.join(', ')} by itself (${part.file})`)
+        else if ((mark === 'a' || mark === 'c') && part.does.length) out.push(`${name} is marked ${mark} and calls ${part.does.join(', ')} by itself (${part.file})`)
     }
     const of = mark => [...have.keys()].filter(name => said.get(name) === mark).length
     return { out, count: have.size, made: of('a'), toMake: of('a') + of('b') }
@@ -91,10 +91,10 @@ function wrong(files, table) {
 
 // It reads made-up files with every mistake first, so that it cannot pass by reading nothing.
 const made = {
-    'a.blood': 'namespace vein\npub fn good<Msg>(mut v: ui.View<Msg>) { vein.bare.press(mut v); bare.field(mut v); f.field() }\npub fn sly<Msg>(mut v: ui.View<Msg>) { helper(mut v) }\npriv fn helper<Msg>(mut v: ui.View<Msg>) { v.on_click(.A) }\npub fn lost<Msg>(mut v: ui.View<Msg>) {}\n/// `v.pan(` is how\npub fn quiet<Msg>(mut v: ui.View<Msg>) {}\n',
+    'a.blood': 'namespace vein\npub fn good<Msg>(mut v: ui.View<Msg>) { vein.bare.press(mut v); bare.field(mut v); f.field() }\npub fn sly<Msg>(mut v: ui.View<Msg>) { helper(mut v) }\npriv fn helper<Msg>(mut v: ui.View<Msg>) { v.on_click(.A) }\npub fn lost<Msg>(mut v: ui.View<Msg>) {}\npub fn own<Msg>(mut v: ui.View<Msg>) { v.pan(.Any) }\n/// `v.pan(` is how\npub fn quiet<Msg>(mut v: ui.View<Msg>) {}\n',
     'b.blood': 'namespace vein.bare\npub fn press<Msg>(mut v: ui.View<Msg>) { v.pan(.Any) }\n',
 }
-const list = '## Which component needs which behaviour\n| `vein.good`, `vein.quiet` | a |\n| `vein.sly` | c |\n| `vein.gone` | b |\n### Who builds what\n'
+const list = '## Which component needs which behaviour\n| `vein.good`, `vein.quiet` | a |\n| `vein.sly` | c |\n| `vein.gone` | b |\n| `vein.own` | d |\n### Who builds what\n'
 const found = wrong(made, list).out.map(l => l.split(' ')[0]).sort().join()
 if (found !== 'vein.gone,vein.lost,vein.sly') { console.error(`behaviours.mjs does not check what it says: it found ${found}`); process.exit(2) }
 

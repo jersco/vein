@@ -1,5 +1,6 @@
 /// What `View.zoom_by_fingers` zooms, without fingers: a mouse's wheel zooms it toward the pointer and two fingers on a
-/// trackpad move it; with the keyboard on it, the arrows move it, = and - zoom it about its middle and 0 takes it home;
+/// trackpad move it; with the keyboard on it, the arrows move it (with Shift, left and right turn tilted ground), = and -
+/// zoom it about its middle and 0 takes it home;
 /// a screen reader swipes it larger and smaller. It does all of this without `draw`, as the fingers do.
 namespace ui
 
@@ -39,10 +40,11 @@ priv fn Scene.zoom_step<Msg>(mut w: ui.Scene<Msg>, of: ui.Zoomed, i: u64, by: f3
 /// Moves what is seen of it by `dx`, `dy`, as far as its edges let it. False when they let it no further.
 priv fn Scene.zoom_look<Msg>(mut w: ui.Scene<Msg>, of: ui.Zoomed, i: u64, dx: f32, dy: f32) -> bool {
     let now = w.zoom_going(of)
+    let (dx, dy) = of.back(dx, dy, now.turn)
     let (x, y) = held(of, now.scale, w.slab.shown.presented[i], now.x + dx, now.y + dy)
     if std.f32.abs(x - now.x) < 0.5 && std.f32.abs(y - now.y) < 0.5 { return false }
-    w.free_slide(of.x, x, ui.motion.SETTLE)
-    w.free_slide(of.y, y, ui.motion.SETTLE)
+    w.free_slide(of.x, x, motion.SETTLE)
+    w.free_slide(of.y, y, motion.SETTLE)
     w.zoom_moved()
     true
 }
@@ -52,10 +54,10 @@ priv fn Scene.zoom_home<Msg>(mut w: ui.Scene<Msg>, of: ui.Zoomed, i: u64) {
     let now = w.zoom_going(of)
     let to = std.num.max<f32>(of.least, 1.0)
     let (x, y) = held(of, to, w.slab.shown.presented[i], of.home_x, of.home_y)
-    w.free_slide(of.scale, to, ui.motion.SETTLE)
-    w.free_slide(of.x, x, ui.motion.SETTLE)
-    w.free_slide(of.y, y, ui.motion.SETTLE)
-    w.free_slide(of.turn, std.f32.floor(now.turn / 360.0 + 0.5) * 360.0, ui.motion.SETTLE)
+    w.free_slide(of.scale, to, motion.SETTLE)
+    w.free_slide(of.x, x, motion.SETTLE)
+    w.free_slide(of.y, y, motion.SETTLE)
+    w.free_slide(of.turn, std.f32.floor(now.turn / 360.0 + 0.5) * 360.0, motion.SETTLE)
     w.zoom_moved()
 }
 
@@ -83,7 +85,8 @@ pub fn zoom_roll<Msg>(mut w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32, fl
             if std.f32.abs(to - now.scale) < 0.001 { return false }
             w.zoom_to(now, to, x - rect.x - rect.w / 2.0, y - rect.y - rect.h / 2.0, rect)
         } else {
-            let (to_x, to_y) = held(of, now.scale, rect, now.x + dx, now.y + dy)
+            let (gx, gy) = of.back(dx, dy, now.turn)
+            let (to_x, to_y) = held(of, now.scale, rect, now.x + gx, now.y + gy)
             // A trackpad may say that two fingers came down before they have gone anywhere.
             let still = fresh && dx == 0.0 && dy == 0.0 && w.has_room(of, i)
             if std.f32.abs(to_x - now.x) < 0.5 && std.f32.abs(to_y - now.y) < 0.5 && !still { return false }
@@ -137,8 +140,9 @@ pub fn zoom_key<Msg>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods) -> bool
     if mods.cmd || mods.ctrl || mods.opt { return false }
     let .Some((of, i)) = w.zoom_for_keys() else { return false }
     match key {
-        .Left => w.zoom_look(of, i, STEP, 0.0)
-        .Right => w.zoom_look(of, i, 0.0 - STEP, 0.0)
+        // With Shift an arrow turns ground that turns.
+        .Left => if mods.shift && w.zoom_spin(of, true) { true } else { w.zoom_look(of, i, STEP, 0.0) }
+        .Right => if mods.shift && w.zoom_spin(of, false) { true } else { w.zoom_look(of, i, 0.0 - STEP, 0.0) }
         .Up => w.zoom_look(of, i, 0.0, STEP)
         .Down => w.zoom_look(of, i, 0.0, 0.0 - STEP)
         .Char { ch } => {

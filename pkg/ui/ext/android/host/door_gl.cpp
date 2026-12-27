@@ -165,12 +165,15 @@ void Gl::Doors::frame(const uint8_t *data, size_t size) {
         for (float &x : place.uniforms) x = in.real();
         for (float &x : place.scissor) x = in.real();
         place.samples = in.word();
+        place.fine = in.real();
         for (uint32_t n = in.word(); n > 0 && in.more(); n--) {
             Call call;
             call.shader = in.name(); call.records = in.name(); call.vertices = in.name(); call.indices = in.name();
             call.instances = in.word(); call.corners = in.word();
             const uint32_t numbers = in.word(), textures = in.word();
-            call.cull = in.word() == 1;
+            const uint32_t how = in.word();
+            call.cull = how & 1;
+            call.sheer = how & 2;
             for (uint32_t i = 0; i < numbers && in.more(); i++) call.numbers.push_back(in.real());
             // A uniform block ends at a whole row of four.
             call.numbers.resize((call.numbers.size() + 3) / 4 * 4, 0.f);
@@ -273,8 +276,8 @@ void Gl::Doors::hold(size_t count, int w, int h, bool plain, bool four) {
         glActiveTexture(GL_TEXTURE6);
         glBindTexture(GL_TEXTURE_2D, s.color);
         glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glBindTexture(GL_TEXTURE_2D, 0);
         glGenFramebuffers(1, &s.frame);
         glBindFramebuffer(GL_FRAMEBUFFER, s.frame);
@@ -341,17 +344,19 @@ void Gl::door_one(const Doors::Call &call) {
     attributes(program.shapes, vertices ? vertices->buffer : 0, program.shape, 0);
     // The front is what goes anticlockwise on screen, as OpenGL has it from the start.
     if (call.cull) glEnable(GL_CULL_FACE);
+    if (call.sheer) glDepthMask(GL_FALSE);
     if (indices) {
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices->buffer);
         glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)corners, GL_UNSIGNED_SHORT, nullptr, (GLsizei)instances);
     } else glDrawArraysInstanced(GL_TRIANGLES, 0, (GLsizei)corners, (GLsizei)instances);
     if (call.cull) glDisable(GL_CULL_FACE);
+    if (call.sheer) glDepthMask(GL_TRUE);
 }
 
 /// Runs the draws of one door, inside `box`, into what is bound.
 void Gl::door_paint(const Composed &c, const Doors::Place &place, const Box &box) {
     glScissor(box.x0, c.h - box.y1, box.x1 - box.x0, box.y1 - box.y0);
-    float uniforms[24];
+    float uniforms[28];
     memcpy(uniforms, place.uniforms, sizeof uniforms);
     uniforms[0] = c.width; uniforms[1] = c.height; uniforms[2] = c.scale;
     if (!doors.uniforms) { glGenBuffers(1, &doors.uniforms); glGenBuffers(1, &doors.numbers); }
@@ -361,7 +366,9 @@ void Gl::door_paint(const Composed &c, const Doors::Place &place, const Box &box
     for (const Doors::Call &call : place.calls) door_one(call);
 }
 
-/// Doors with depth that do not meet and have as many samples share a layer. Without one, nothing is held.
+/// Each door with depth, and each that is drawn coarser, is painted into a layer as large as the frame ahead of it. A
+/// coarser door fills only the layer's lower left, and is stretched from there. Doors that do not meet there and are alike
+/// share a layer. Without one, nothing is held.
 void Gl::doors_prepare(const Composed &c) {
     // Every picture is cut before anything is bound to paint into: cutting one copies out of another framebuffer.
     for (const Doors::Place &place : doors.places)
@@ -371,37 +378,57 @@ void Gl::doors_prepare(const Composed &c) {
     // One sample, where a chip has no four.
     GLint most = 0;
     glGetIntegerv(GL_MAX_SAMPLES, &most);
-    std::vector<uint32_t> layers;  // the samples of each
+    std::vector<std::pair<uint32_t, float>> layers;  // the samples of each, and how fine it is
+    // The frame as a layer's doors see it: smaller where they are coarser.
+    const auto seen = [&](float fine) {
+        Composed in;
+        in.w = (int)std::lround((float)c.w * fine); in.h = (int)std::lround((float)c.h * fine);
+        in.width = c.width; in.height = c.height; in.scale = c.scale * fine;
+        return in;
+    };
     for (size_t i = 0; i < doors.places.size(); i++) {
         Doors::Place &place = doors.places[i];
         place.layer = -1;
-        if (!place.samples || !pixels(place.scissor, c.scale, { 0, 0, c.w, c.h }, place.box)) continue;
-        const uint32_t samples = place.samples > 1 && most >= 4 ? 4 : 1;
+        // No coarser than 1.5 pixels to a point.
+        place.fine = std::max(place.fine, std::min(1.f, 1.5f / c.scale));
+        Box full;
+        if ((!place.samples && place.fine >= 1.f) || !pixels(place.scissor, c.scale, { 0, 0, c.w, c.h }, full)) continue;
+        const Composed in = seen(place.fine);
+        const float x = (float)in.w / (float)c.w, y = (float)in.h / (float)c.h;
+        // From the bottom, as OpenGL counts.
+        const float left = (float)full.x0 * x, right = (float)full.x1 * x, bottom = (float)(c.h - full.y1) * y, top = (float)(c.h - full.y0) * y;
+        place.box = { (int)std::floor(left), in.h - (int)std::ceil(top), (int)std::ceil(right), in.h - (int)std::floor(bottom) };
+        place.by[0] = x; place.by[1] = y;
+        place.inner[0] = std::ceil(left - .5f) + .5f; place.inner[1] = std::ceil(bottom - .5f) + .5f;
+        place.inner[2] = std::floor(right - .5f) + .5f; place.inner[3] = std::floor(top - .5f) + .5f;
+        const std::pair<uint32_t, float> kind{ !place.samples ? 0 : place.samples > 1 && most >= 4 ? 4 : 1, place.fine };
         size_t n = 0;
         for (bool taken = true; taken && n < layers.size(); n += taken) {
-            taken = layers[n] != samples;
+            taken = layers[n] != kind;
             for (size_t j = 0; j < i && !taken; j++) taken = doors.places[j].layer == (int)n && meet(doors.places[j].box, place.box);
         }
-        if (n == layers.size()) layers.push_back(samples);
+        if (n == layers.size()) layers.push_back(kind);
         place.layer = (int)n;
     }
-    const auto any = [&](uint32_t samples) { return std::find(layers.begin(), layers.end(), samples) != layers.end(); };
+    const auto any = [&](uint32_t samples) { return std::any_of(layers.begin(), layers.end(), [&](const auto &l) { return l.first == samples; }); };
     doors.hold(layers.size(), c.w, c.h, any(1), any(4));
     if (layers.empty()) return;
-    glViewport(0, 0, c.w, c.h);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glDepthFunc(GL_LEQUAL);
     for (size_t n = 0; n < layers.size(); n++) {
-        const bool four = layers[n] == 4;
+        const auto [samples, fine] = layers[n];
+        const bool four = samples == 4;
+        const Composed in = seen(fine);
         doors.open(n, four);
+        glViewport(0, 0, in.w, in.h);
         glDisable(GL_SCISSOR_TEST);
         glClearColor(0, 0, 0, 0);
         glClearDepthf(1);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glEnable(GL_SCISSOR_TEST);
-        glEnable(GL_DEPTH_TEST);
-        for (const Doors::Place &place : doors.places) if (place.layer == (int)n) door_paint(c, place, place.box);
+        if (samples) glEnable(GL_DEPTH_TEST);
+        for (const Doors::Place &place : doors.places) if (place.layer == (int)n) door_paint(in, place, place.box);
         glDisable(GL_DEPTH_TEST);
         // Nothing reads them again: a chip that works in tiles need not write them out.
         const GLenum gone[] = { GL_DEPTH_ATTACHMENT, GL_COLOR_ATTACHMENT0 };
@@ -411,19 +438,21 @@ void Gl::doors_prepare(const Composed &c) {
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, doors.surfaces[n].frame);
         for (const Doors::Place &place : doors.places) {
             const Box &b = place.box;
-            if (place.layer == (int)n) glBlitFramebuffer(b.x0, c.h - b.y1, b.x1, c.h - b.y0, b.x0, c.h - b.y1, b.x1, c.h - b.y0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            if (place.layer == (int)n) glBlitFramebuffer(b.x0, in.h - b.y1, b.x1, in.h - b.y0, b.x0, in.h - b.y1, b.x1, in.h - b.y0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
         }
         glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 2, gone);
     }
     glDisable(GL_SCISSOR_TEST);
+    glViewport(0, 0, c.w, c.h);
 }
 
-/// Lays what layer `n` holds of one door into the frame.
-void Gl::door_lay(const Composed &c, int n, const Box &box) {
+/// Lays what its layer holds of one door into the frame.
+void Gl::door_lay(const Composed &c, const Doors::Place &place, const Box &box) {
     if (!doors.laid) {
         doors.laid = glCreateProgram();
         for (GLuint s : { stage(GL_VERTEX_SHADER, "#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }"),
-                          stage(GL_FRAGMENT_SHADER, "#version 300 es\nprecision highp float;\nuniform highp sampler2D layer;\nout vec4 color;\nvoid main() { color = texelFetch(layer, ivec2(gl_FragCoord.xy), 0); }") }) {
+                          stage(GL_FRAGMENT_SHADER, "#version 300 es\nprecision highp float;\nuniform highp sampler2D layer;\nuniform vec2 fine;\nuniform vec4 inner;\nout vec4 color;\n"
+                                                     "void main() { color = texture(layer, clamp(gl_FragCoord.xy * fine, inner.xy, inner.zw) / vec2(textureSize(layer, 0))); }") }) {
             glAttachShader(doors.laid, s);
             glDeleteShader(s);
         }
@@ -433,8 +462,10 @@ void Gl::door_lay(const Composed &c, int n, const Box &box) {
     }
     glScissor(box.x0, c.h - box.y1, box.x1 - box.x0, box.y1 - box.y0);
     glUseProgram(doors.laid);
+    glUniform2fv(glGetUniformLocation(doors.laid, "fine"), 1, place.by);
+    glUniform4fv(glGetUniformLocation(doors.laid, "inner"), 1, place.inner);
     glActiveTexture(GL_TEXTURE3);
-    glBindTexture(GL_TEXTURE_2D, doors.surfaces[(size_t)n].color);
+    glBindTexture(GL_TEXTURE_2D, doors.surfaces[(size_t)place.layer].color);
     glBindVertexArray(empty);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     // Not bound while the next frame paints into it.
@@ -447,6 +478,6 @@ void Gl::door_at(const Composed &c, uint32_t at, const Box &only) {
     const Doors::Place &place = doors.places[at];
     Box box;
     if (!pixels(place.scissor, c.scale, only, box)) return;
-    if (!place.samples) door_paint(c, place, box);
-    else if (place.layer >= 0 && (size_t)place.layer < doors.surfaces.size()) door_lay(c, place.layer, box);
+    if (!place.samples && place.fine >= 1.f) door_paint(c, place, box);
+    else if (place.layer >= 0 && (size_t)place.layer < doors.surfaces.size()) door_lay(c, place, box);
 }

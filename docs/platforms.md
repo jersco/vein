@@ -235,7 +235,7 @@ older one, the app comes out a quarter larger, and vein says so.
 | `betterauth` | Yes | Yes. A server on another host has to allow your app's address: [the server](betterauth.md#the-server) |
 | `contacts` | Yes | Picking one, in Chrome on Android. No reading |
 | `calendar` | Yes. Android has no reminders | A calendar file to save. No reading |
-| `motion` | No | Tilt on phones, the other sensors in few browsers. No steps |
+| `sensors` | No | Tilt on phones, the other sensors in few browsers. No steps |
 | `scanner` | No | No |
 | `ocr` | Not tried | No |
 | `nfc` | No | Chrome on Android |

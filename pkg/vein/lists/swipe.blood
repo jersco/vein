@@ -86,7 +86,7 @@ priv fn swipe_open<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, k
     let (rows, lined) = row_place(v)
     let ground = v.style(moving(rows))
     // By keyboard the actions are a menu (see `held_menu`), so the row does not open for it.
-    let (w, rest) = vein.bare.swipe_begin(mut v, e, key, ui.Box { style: ground }, actions, SwipeSpec {}, ui.motion.REFLOW, false)
+    let (w, rest) = vein.bare.swipe_begin(mut v, e, key, ui.Box { style: ground }, actions, SwipeSpec {}, motion.REFLOW, false)
     if w.x != 0.0 {
         for i in 0..actions.len() { swipe_key(mut v, e, w, i, actions) }
     }
@@ -210,7 +210,7 @@ pub fn pager<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, at: u64, sp
             let (pos, Paged { step, view: _, turned }) = if still {
                 let (pos, turned) = vein.bare.pages_still(mut v, e, count, at, spec, view, false)
                 (pos, Paged { step: vein.bare.page_step(count, spec, view), view, turned })
-            } else { (slid, vein.bare.page_turn(mut v, slid, count, .Some(at), spec, view, false)) }
+            } else { (slid, vein.bare.page_turn(mut v, slid, count, .Some(at), spec, view, vein.bare.onward(v, false), false)) }
             let before = if at > 0 { at - 1 } else { 0u64 }
             let after = if at + 1 < count { at + 1 } else { at }
             // Everything the pager can say, made in the one place that calls `send`: the two arrows' first, then the four
@@ -218,9 +218,9 @@ pub fn pager<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, at: u64, sp
             let targets: [u64; 6] = [before, after, before, after, turned ?? at, at]
             let msgs: Vec<Msg> = [send(targets[i]) for i in 0..6u64]
             let turned_away = turned is .Some(i) && i != at
-            vein.bare.turn_element(mut v, e, at, count, turned_away, spec.said, mut msgs)
+            vein.bare.turn_element(mut v, e, at, count, turned_away, spec.said, v.rtl(), mut msgs)
             let resting: Option<u64> = if still { .Some(at) } else { .None }
-            vein.bare.pages_strip(mut v, pos, count, spec, .Fixed(spec.height), step, view, resting, e.look.screen_reader) { mut v, i => body(mut v, i) }
+            vein.bare.pages_strip(mut v, pos, count, spec, .Fixed(spec.height), step, view, vein.bare.onward(v, false), resting, e.look.screen_reader) { mut v, i => body(mut v, i) }
             if spec.arrows && e.look.mouse && count > 1 { page_arrows(mut v, e, at, count, mut msgs) }
         }
         if spec.dots { page_dots(mut v, e, count, v.slide_now(slid).x) }
@@ -237,14 +237,14 @@ pub fn carousel<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, spec: Pa
         v.stack("window", ui.Box { h: .Fixed(spec.height), style: clip }) { mut v =>
             v.reads_out_of_sight()
             let view = v.room(ui.Size { w: v.width() - 32.0, h: spec.height }).w
-            let Paged { step, view: _, turned: _ } = vein.bare.page_turn(mut v, pos, count, .None, spec, view, false)
-            vein.bare.pages_strip(mut v, pos, count, spec, .Fixed(spec.height), step, view, .None, false) { mut v, i => body(mut v, i) }
+            let Paged { step, view: _, turned: _ } = vein.bare.page_turn(mut v, pos, count, .None, spec, view, vein.bare.onward(v, false), false)
+            vein.bare.pages_strip(mut v, pos, count, spec, .Fixed(spec.height), step, view, vein.bare.onward(v, false), .None, false) { mut v, i => body(mut v, i) }
         }
         if spec.dots { page_dots(mut v, e, count, v.slide_now(pos).x) }
     }
 }
 
-priv const TURN: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.42, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.42, bounce: 0.0 } }
+priv const TURN: motion.Token = motion.Token { enter: motion.Spring { duration: 0.42, bounce: 0.0 }, exit: motion.Spring { duration: 0.42, bounce: 0.0 } }
 
 /// Where `page_pan` found its pages.
 pub struct Paged {
@@ -257,21 +257,25 @@ pub struct Paged {
 
 /// Turns pages under a finger. `pos` is where they stand, a `slide` of yours counted in pages, out of `count`. Unless a
 /// finger holds them or a swipe has just turned them, they rest at page `at`; with `.None` they stay where a swipe left
-/// them.
-pub fn page_pan<Msg>(mut v: ui.View<Msg>, pos: ui.Slide, count: u64, at: Option<u64>, spec: Pages) -> Paged {
+/// them. Pass `mirrored` where you lay your pages from the right, as reading goes right to left: the next one then lies to
+/// the left.
+pub fn page_pan<Msg>(mut v: ui.View<Msg>, pos: ui.Slide, count: u64, at: Option<u64>, spec: Pages, mirrored: bool = false) -> Paged {
     let view = v.room(ui.Size { w: v.width() - 32.0, h: spec.height }).w
-    vein.bare.page_turn(mut v, pos, count, at, spec, view, false)
+    // Your own pages lie where you put them, so only you know which side the next one is on.
+    vein.bare.page_turn(mut v, pos, count, at, spec, view, if mirrored { -1.0 } else { 1.0 }, false)
 }
 
 /// An arrow at each side of a `pager` that there is a page beyond.
 priv fn page_arrows<Msg>(mut v: ui.View<Msg>, e: Env, at: u64, count: u64, mut msgs: Vec<Msg>) {
     v.row("arrows", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(e.space(.Near), 0.0) }) { mut v =>
+        // Each points to the side its page lies on.
+        let (left, right) = if v.rtl() { ("chevron.right", "chevron.left") } else { ("chevron.left", "chevron.right") }
         try {
             let after = msgs.pop()?
             let before = msgs.pop()?
-            if at > 0 { page_arrow(mut v, e, "previous", e.say("Previous page"), "chevron.left", move before) }
+            if at > 0 { page_arrow(mut v, e, "previous", e.say("Previous page"), left, move before) }
             spacer(mut v)
-            if at + 1 < count { page_arrow(mut v, e, "next", e.say("Next page"), "chevron.right", move after) }
+            if at + 1 < count { page_arrow(mut v, e, "next", e.say("Next page"), right, move after) }
         } catch { _ => {} }
     }
 }

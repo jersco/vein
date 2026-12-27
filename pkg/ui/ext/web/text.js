@@ -284,18 +284,20 @@ export class Bitmaps {
         return atlas.keep(key, w, h, pen.getImageData(0, 0, w, h).data, { left, up })
     }
 
-    /** A symbol for a box of `w` by `h` pixels, drawn as large as SF Symbols draws one at `size` points. */
+    /** A symbol for a box of `w` by `h` pixels, drawn as large as SF Symbols draws one at `size` points. With 8 in
+     *  `weight` it is drawn mirrored. */
     symbol(name, weight, size, w, h, scale, ready) {
         const key = `${name}|${weight}|${size}|${w}|${h}`
         const known = this.masks.found.get(key)
         if (known !== undefined) return known
-        const found = this.symbols.find(name, weight)
+        const found = this.symbols.find(name, weight & 7)
         if (found?.then) { found.then(ready); return null }
         this.room(w, h)
         const pen = this.pen
         // A symbol is a little wider than its font is high.
         const side = size ? Math.min(w * 0.96, h * 0.96, size * scale * 1.2) : Math.min(w, h) * 0.86
         pen.save()
+        if (weight & 8) { pen.translate(w, 0); pen.scale(-1, 1) }
         pen.fillStyle = '#fff'
         if (found) {
             const [x, y, vw, vh] = found.view, k = side / Math.max(vw, vh)

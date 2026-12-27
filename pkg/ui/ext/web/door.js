@@ -23,10 +23,11 @@ function sections(code) {
     return found
 }
 
-// What lays a layer of doors with depth into the frame: one triangle over the screen, cut by the scissor to the door.
+// What lays a layer of doors into the frame: one triangle over the screen, cut by the scissor to the door. `fine` is the
+// layer's pixels to one of the screen, and `inner` the middles of the first and last of them that the door filled.
 const laying = [
     '#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }',
-    '#version 300 es\nprecision highp float;\nuniform highp sampler2D layer;\nout vec4 color;\nvoid main() { color = texelFetch(layer, ivec2(gl_FragCoord.xy), 0); }',
+    '#version 300 es\nprecision highp float;\nuniform highp sampler2D layer;\nuniform vec2 fine;\nuniform vec4 inner;\nout vec4 color;\nvoid main() { color = texture(layer, clamp(gl_FragCoord.xy * fine, inner.xy, inner.zw) / vec2(textureSize(layer, 0))); }',
 ]
 // In a frame's bytes, a count of instances or corners that the painter takes from a file's size.
 const FROM_FILE = 0xFFFFFFFF
@@ -46,7 +47,7 @@ export class Doors {
         this.arrays = new Map()
         this.places = []
         this.made = null
-        // For doors with depth: the layers they are painted in, the depth buffer of those with one sample a pixel, the
+        // For doors with depth or drawn coarser: the layers they are painted in, the depth buffer of those with one sample a pixel, the
         // buffers of those with four, what all of it was made for and what lays a layer.
         this.surfaces = []
         this.deep = this.smooth = null
@@ -56,7 +57,7 @@ export class Doors {
 
     make() {
         const gl = this.renderer.gl
-        this.made ??= { uniforms: gl.createBuffer(), numbers: gl.createBuffer(), copy: gl.createFramebuffer(), formats: formats(gl), door: new Float32Array(24) }
+        this.made ??= { uniforms: gl.createBuffer(), numbers: gl.createBuffer(), copy: gl.createFramebuffer(), formats: formats(gl), door: new Float32Array(28) }
         return this.made
     }
 
@@ -177,17 +178,19 @@ export class Doors {
         this.places = []
         for (let p = u32(); p > 0; p--) {
             // `samples` of the layer a door with depth is painted in, and 0 without depth.
-            const uniforms = Float32Array.from({ length: 24 }, f32), scissor = [f32(), f32(), f32(), f32()], samples = u32(), draws = []
+            const uniforms = Float32Array.from({ length: 28 }, f32), scissor = [f32(), f32(), f32(), f32()], samples = u32(), fine = f32(), draws = []
             for (let d = u32(); d > 0; d--) {
                 const draw = { shader: u64(), records: u64(), vertices: u64(), indices: u64(), instances: u32(), corners: u32() }
                 const numbers = u32(), textures = u32()
-                draw.cull = u32() === 1
+                const how = u32()
+                draw.cull = (how & 1) !== 0
+                draw.sheer = (how & 2) !== 0
                 draw.numbers = new Float32Array(Math.ceil(numbers / 4) * 4)
                 for (let i = 0; i < numbers; i++) draw.numbers[i] = f32()
                 draw.textures = Array.from({ length: textures }, () => { const t = { slot: u32(), across: u32(), down: u32() }; u32(); return t })
                 draws.push(draw)
             }
-            this.places.push({ uniforms, scissor, samples, draws })
+            this.places.push({ uniforms, scissor, samples, fine, draws })
         }
     }
 
@@ -222,9 +225,9 @@ export class Doors {
     }
 
     /**
-     * Before the frame's own drawing: paints each door with depth into a layer as large as the canvas, with a depth buffer,
-     * which `draw` then lays where the door stands. Doors that do not meet and have as many samples share a layer. Without
-     * one, nothing is held.
+     * Before the frame's own drawing: paints each door with depth, and each that is drawn coarser, into a layer as large
+     * as the canvas, which `draw` then lays where the door stands. A coarser door fills only the layer's lower left, and
+     * is stretched from there. Doors that do not meet there and are alike share a layer. Without one, nothing is held.
      */
     prepare() {
         const gl = this.renderer.gl, { width, height } = this.renderer.canvas, layers = []
@@ -236,18 +239,25 @@ export class Doors {
         // One sample, where a chip has no four.
         const four = this.places.some((place) => place.samples > 1) && gl.getParameter(gl.MAX_SAMPLES) >= 4
         for (const place of this.places) {
+            // No coarser than 1.5 pixels to a point.
+            const fine = Math.max(place.fine, Math.min(1, 1.5 / this.renderer.scale))
+            place.layered = place.samples > 0 || fine < 1
             place.layer = -1
-            const box = place.samples && this.box(place, [0, 0, width, height])
+            const box = place.layered && this.box(place, [0, 0, width, height])
             if (!box) continue
+            const view = [Math.round(width * fine), Math.round(height * fine)], by = [view[0] / width, view[1] / height]
+            const [x, y] = [0, 1].map((i) => Math.floor(box[i] * by[i])), [right, top] = [0, 1].map((i) => Math.ceil((box[i] + box[i + 2]) * by[i]))
+            const small = [x, y, right - x, top - y]
+            place.inner = [...[0, 1].map((i) => Math.ceil(box[i] * by[i] - 0.5) + 0.5), ...[0, 1].map((i) => Math.floor((box[i] + box[i + 2]) * by[i] - 0.5) + 0.5)]
+            place.by = by
             const smooth = four && place.samples > 1
-            let n = layers.findIndex((all) => all.smooth === smooth && all.every((other) => !meet(other.box, box)))
-            if (n < 0) n = layers.push(Object.assign([], { smooth })) - 1
-            layers[n].push({ place, box })
+            let n = layers.findIndex((all) => all.smooth === smooth && all.fine === fine && all.every((other) => !meet(other.box, small)))
+            if (n < 0) n = layers.push(Object.assign([], { smooth, fine, view })) - 1
+            layers[n].push({ place, box: small })
             place.layer = n
         }
-        this.hold(layers.length, width, height, layers.some((all) => !all.smooth), layers.some((all) => all.smooth))
+        this.hold(layers.length, width, height, layers.some((all) => !all.smooth && all.some(({ place }) => place.samples)), layers.some((all) => all.smooth))
         if (!layers.length) return
-        gl.viewport(0, 0, width, height)
         gl.enable(gl.BLEND)
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
         gl.depthFunc(gl.LEQUAL)
@@ -257,9 +267,12 @@ export class Doors {
             gl.clearColor(0, 0, 0, 0)
             gl.clearDepth(1)
             gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
-            gl.enable(gl.DEPTH_TEST)
-            for (const { place, box } of doors) this.paint(place, box)
-            gl.disable(gl.DEPTH_TEST)
+            gl.viewport(0, 0, ...doors.view)
+            for (const { place, box } of doors) {
+                if (place.samples) gl.enable(gl.DEPTH_TEST)
+                this.paint(place, box, doors.fine)
+                gl.disable(gl.DEPTH_TEST)
+            }
             if (doors.smooth) {
                 // The samples of each pixel of a door become the layer's one.
                 gl.disable(gl.SCISSOR_TEST)
@@ -272,6 +285,7 @@ export class Doors {
         }
         gl.bindFramebuffer(gl.FRAMEBUFFER, null)
         gl.disable(gl.SCISSOR_TEST)
+        gl.viewport(0, 0, width, height)
     }
 
     /**
@@ -313,8 +327,8 @@ export class Doors {
             gl.activeTexture(gl.TEXTURE6)
             gl.bindTexture(gl.TEXTURE_2D, color)
             gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height)
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
             gl.bindTexture(gl.TEXTURE_2D, null)
             gl.bindFramebuffer(gl.FRAMEBUFFER, frame)
             gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, color, 0)
@@ -324,8 +338,8 @@ export class Doors {
         gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     }
 
-    /** Lays what layer `n` holds of one door into the frame. */
-    lay(n, box) {
+    /** Lays what its layer holds of one door into the frame. */
+    lay(place, box) {
         const gl = this.renderer.gl
         if (!this.laid) {
             this.laid = gl.createProgram()
@@ -338,12 +352,16 @@ export class Doors {
             gl.linkProgram(this.laid)
             gl.useProgram(this.laid)
             gl.uniform1i(gl.getUniformLocation(this.laid, 'layer'), 3)
+            this.laid.fine = gl.getUniformLocation(this.laid, 'fine')
+            this.laid.inner = gl.getUniformLocation(this.laid, 'inner')
         }
         gl.enable(gl.SCISSOR_TEST)
         gl.scissor(...box)
         gl.useProgram(this.laid)
+        gl.uniform2fv(this.laid.fine, place.by)
+        gl.uniform4fv(this.laid.inner, place.inner)
         gl.activeTexture(gl.TEXTURE3)
-        gl.bindTexture(gl.TEXTURE_2D, this.surfaces[n].color)
+        gl.bindTexture(gl.TEXTURE_2D, this.surfaces[place.layer].color)
         gl.bindVertexArray(this.renderer.empty)
         gl.drawArrays(gl.TRIANGLES, 0, 3)
         // Not bound while the next frame paints into it.
@@ -357,13 +375,13 @@ export class Doors {
         const place = this.places[at]
         const box = place && this.box(place, within)
         if (!box) return
-        if (place.samples) { if (place.layer >= 0) this.lay(place.layer, box); return }
+        if (place.layered) { if (place.layer >= 0) this.lay(place, box); return }
         this.paint(place, box)
         this.renderer.gl.disable(this.renderer.gl.SCISSOR_TEST)
     }
 
-    /** Runs the draws of one door, inside `box`, into what is bound. */
-    paint(place, box) {
+    /** Runs the draws of one door, inside `box`, into what is bound, with `fine` of the screen's pixels across. */
+    paint(place, box, fine = 1) {
         const renderer = this.renderer, gl = renderer.gl, made = this.make(), scale = renderer.scale
         gl.enable(gl.SCISSOR_TEST)
         gl.scissor(...box)
@@ -371,7 +389,7 @@ export class Doors {
         door.set(place.uniforms)
         door[0] = renderer.width
         door[1] = renderer.height
-        door[2] = scale
+        door[2] = scale * fine
         gl.bindBuffer(gl.UNIFORM_BUFFER, made.uniforms)
         gl.bufferData(gl.UNIFORM_BUFFER, door, gl.STREAM_DRAW)
         gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, made.uniforms)
@@ -419,10 +437,12 @@ export class Doors {
         attributes(layout.shapes, vertices?.buffer, layout.shape, 0)
         // The front is what goes anticlockwise on screen, as GL has it from the start.
         if (draw.cull) gl.enable(gl.CULL_FACE)
+        if (draw.sheer) gl.depthMask(false)
         if (indices) {
             gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices.buffer)
             gl.drawElementsInstanced(gl.TRIANGLES, count.corners, gl.UNSIGNED_SHORT, 0, count.instances)
         } else gl.drawArraysInstanced(gl.TRIANGLES, 0, count.corners, count.instances)
         if (draw.cull) gl.disable(gl.CULL_FACE)
+        if (draw.sheer) gl.depthMask(true)
     }
 }

@@ -97,7 +97,7 @@ uint32_t Painter::addClip(float x, float y, float cw, float ch, uint32_t like) {
 }
 
 void Painter::icon(const uint8_t *p, const Frame &a) {
-    const uint32_t kinds = p[42], weight = p[43], kind = kinds & 3, rgba = u32(p, 44), packed = u32(p, 36), len = packed & 0xFFFF, from = u32(p, 32);
+    const uint32_t kinds = p[42], weight = p[43], kind = kinds & 3, rgba = u32(p, 44), packed = u32(p, 36), len = packed & 0x7FFF, from = u32(p, 32);
     const float zoom = packed >> 16 ? (packed >> 16) / 2048.f : 1, x = f32(p, 0), y = f32(p, 4), iw = f32(p, 8), ih = f32(p, 12);
     if (kind & 1 || !len || !(rgba >> 24) || !(iw > 0.5f) || !(ih > 0.5f) || from + (uint64_t)len > a.textSize) return;
     uint32_t slot; float c[4];
@@ -111,7 +111,8 @@ void Painter::icon(const uint8_t *p, const Frame &a) {
         if (auto b = emoji(words, std::max(pw, ph))) push(key, x * scale + (iw - side) * scale / 2, y * scale + (ih - side) * scale / 2, side * scale, side * scale, *b, rgba, 2, slot, 0);
         return;
     }
-    const Placed *b = symbol(words, weight & 7, at<uint16_t>(p, 40) / 16.f, pw, ph);
+    // Bit 3 of the weight asks Letters for it mirrored (IconSpec.faced).
+    const Placed *b = symbol(words, (weight & 7) | (packed & 0x8000 ? 8 : 0), at<uint16_t>(p, 40) / 16.f, pw, ph);
     if (!b) return;
     if (zoom == 1) push(key, roundf(x * scale), roundf(y * scale), (float)pw, (float)ph, *b, rgba, 1, slot, 0);
     else push(key, x * scale, y * scale, iw * scale, ih * scale, *b, rgba, 1, slot, 0);

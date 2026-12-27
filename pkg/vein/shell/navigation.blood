@@ -1,21 +1,23 @@
 /// NavigationStack, NavigationLink and DisclosureGroup.
 namespace vein
 
-/// The `chevron` of what opens: right while shut, and down while open.
+/// The `chevron` of what opens: on while shut (right, or left in a view that reads right to left), and down while open.
 fn turning_chevron<Msg>(mut v: ui.View<Msg>, e: Env, key: str, size: f32, open: bool, ink: ui.Color) {
     let turn = v.live("turn", if open { 1.0 } else { 0.0 }, e.theme.motion.reflow)
+    let quarter: f32 = if v.rtl() { 0.0 - 90.0 } else { 90.0 }
     chevron(mut v, key, size, 0.0, ink)
-    v.follow_last(turn, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, turn: 90.0 }])
+    v.follow_last(turn, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, turn: quarter }])
 }
 
-/// A chevron that points right, and down once `turn` is 1. Drawn, because a symbol cannot turn.
+/// A chevron that points on, and down once `turn` is 1. Drawn, because a symbol cannot turn.
 priv fn chevron<Msg>(mut v: ui.View<Msg>, key: str, size: f32, turn: f32, ink: ui.Color) {
+    let on: f32 = if v.rtl() { 0.0 - 1.0 } else { 1.0 }
     v.canvas_static(key, ui.Size { w: size, h: size }) { mut g =>
-        let (c, s) = (std.f32.cos(turn * ui.motion.TAU * 0.25), std.f32.sin(turn * ui.motion.TAU * 0.25))
+        let (c, s) = (std.f32.cos(turn * motion.TAU * 0.25), std.f32.sin(turn * motion.TAU * 0.25))
         let (mid, a) = (size * 0.5, size * 0.155)
         let line = ui.canvas.StrokeStyle { width: size * 0.09, ink, caps: ui.CAP_ROUND }
-        let tip = ui.canvas.Pt.new(mid + a * c, mid + a * s)
-        for y in [a * -2.0, a * 2.0] { g.line(ui.canvas.Pt.new(mid - a * c - y * s, mid - a * s + y * c), tip, line) }
+        let tip = ui.canvas.Pt.new(mid + on * a * c, mid + a * s)
+        for y in [a * -2.0, a * 2.0] { g.line(ui.canvas.Pt.new(mid - on * (a * c + y * s), mid - a * s + y * c), tip, line) }
     }
     v.decorative()
 }
@@ -39,7 +41,7 @@ pub fn Path.at<T: std.Clone>(p: Path<T>, level: u64) -> Option<T> {
 pub fn Path.len<T>(p: Path<T>) -> u64 { p.items.len() }
 
 /// `NavigationStack`: a new screen slides in from the right over the last one, and a finger from the left edge pulls
-/// it back out. `root` draws the first screen and `screen` the one that `path.at` gives for a level, each with its own
+/// it back out; right to left both are the other way round. `root` draws the first screen and `screen` the one that `path.at` gives for a level, each with its own
 /// `navigation`. Answer `back` with `path.pop()`.
 @inline
 pub fn navigation_stack<Msg, T: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, path: Path<T>, move back: Msg, root: |mut ui.View<Msg>| -> (), screen: |mut ui.View<Msg>, u64| -> ()) {
@@ -60,6 +62,8 @@ pub fn navigation_stack<Msg, T: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str
 struct Stacking {
     at: ui.Slide
     w: f32
+    /// 1, or -1 right to left: see `onward`.
+    way: f32
     /// Whether a swipe just went back.
     gone: bool
     /// The screens to draw are `low` to `high`: one, or two while it is between them.
@@ -83,6 +87,7 @@ fn stack_open<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64) -> Stackin
     let top = count.to_f32()
     count_pushes(mut v, count, true)
     let w = v.room(ui.Size { w: v.width(), h: v.height() }).w
+    let way = onward(v)
     let (at, gone) = stack_pan(mut v, e, count, w)
     // While it is between two screens both are there, and follow `at` without `draw`. It runs once more when they
     // have arrived, to leave out the one that is gone.
@@ -91,7 +96,7 @@ fn stack_open<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64) -> Stackin
     let x = std.num.max<f32>(at.x, 0.0)
     let low = if at.held && count > 0 { count - 1 } else if moving { std.f32.floor(std.num.min<f32>(x, top)).to_u64() } else { count }
     let high = if at.held { count } else if moving { std.f32.ceil(std.num.max<f32>(x, top)).to_u64() } else { count }
-    Stacking { at, w, gone, low, high, moving, outside, under: 0, over: false, from: 0, before: v.springs.handed.len(), alone: [0.0, 0.0] }
+    Stacking { at, w, way, gone, low, high, moving, outside, under: 0, over: false, from: 0, before: v.springs.handed.len(), alone: [0.0, 0.0] }
 }
 
 /// Counts the pushes to each level. A screen is drawn under its count, so one pushed again is a new one, which starts
@@ -129,7 +134,8 @@ fn stack_page<Msg>(mut v: ui.View<Msg>, e: Env, mut s: Stacking, level: u64) {
     // For the page's bar: see `pushed`.
     let mark = if !s.moving { 0.0 } else if level == s.high { l + 1.0 } else { 0.0 - (l + 1.0) }
     v.slide_set(v.live(PUSHED, mark, e.theme.motion.push), mark)
-    if s.moving { v.follow(s.at, [ui.Stop { at: l - 1.0, x: s.w }, ui.Stop { at: l }, ui.Stop { at: l + 1.0, x: 0.0 - s.w * BEHIND }]) }
+    let off = s.w * s.way
+    if s.moving { v.follow(s.at, [ui.Stop { at: l - 1.0, x: off }, ui.Stop { at: l }, ui.Stop { at: l + 1.0, x: 0.0 - off * BEHIND }]) }
     if s.moving && level > s.low {
         // It lies on paper of its own, also where it draws none, as beside the box of a chat.
         let round = e.screen_corners()
@@ -183,7 +189,7 @@ priv fn stack_pan<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, w: f32) -> (ui.S
     }
     let gone = false
     // No faster than it can stop without going past.
-    let news: Option<ui.DragNews> = if count > 0 { v.drag(at, .Edge, 0.0 - w, [top - 1.0, top], e.theme.motion.push, 0.0, 0.2, true) } else { .None }
+    let news: Option<ui.DragNews> = if count > 0 { v.drag(at, back_swipe(v), 0.0 - w * onward(v), [top - 1.0, top], e.theme.motion.push, 0.0, 0.2, true) } else { .None }
     match news {
         // The screen underneath is not there yet.
         .Some(.Began) => v.keep_drawing()
@@ -192,6 +198,12 @@ priv fn stack_pan<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, w: f32) -> (ui.S
     }
     (at, gone)
 }
+/// Which way a page goes on as it reads here: 1 to the right, or -1 right to left. What lies ahead waits at that side.
+fn onward<Msg>(v: ui.View<Msg>) -> f32 { if v.rtl() { -1.0 } else { 1.0 } }
+
+/// The swipe that goes back: from the edge the page reads from.
+fn back_swipe<Msg>(v: ui.View<Msg>) -> ui.Pan { if v.rtl() { .EdgeRight } else { .Edge } }
+
 /// The screen underneath moves by this share of its width.
 const BEHIND: f32 = 0.3
 

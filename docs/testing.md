@@ -212,7 +212,7 @@ test "a hand can do more than tap" {
 `more` and `less` (a slider or a wheel by one, as with VoiceOver or the arrow keys: `p.more(mut app, "hour")`),
 `activate` (what VoiceOver's double tap does), `act(mut app, "Milk", "Delete")` (what its rotor and TalkBack's menu offer
 on a thing: the actions of a swipe row, a list's row, a held menu and `v.spoken_action`) and `back` (Android's gesture,
-and the swipe from the left edge).
+and the swipe from the edge).
 
 `write` replaces all of a field's words. To type where the caret is, `insert(mut app, "@")`; `caret(mut app, 4)` puts it
 after four bytes of the words, as a tap between two letters does.
@@ -284,6 +284,11 @@ way, a height in points around text is the least height, a width in points is he
 ground cuts off what still sticks out. `bleed: true` in a style lets a box or a canvas paint outside.
 
 ## Pictures
+
+`p.pictures_drawn()` is how many pictures the frame on screen draws, for what a screen of many costs: one for each
+`v.picture` or `v.image`, but for those a scroll view or a box that cuts has out of sight.
+
+To compare what a whole screen looks like:
 
 ```blood
 test "what the first screen looks like" {

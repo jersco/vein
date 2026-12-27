@@ -3,6 +3,7 @@
 
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
+#import "faced.h"
 
 typedef struct { const char *at, *end; } SvgText;
 
@@ -93,6 +94,23 @@ static CGPathRef svg_path(NSString *d) {
     }
 }
 
+// An icon with nothing to draw it, said once: a build says the names it can read in the code, this the ones put together
+// while running.
+static void ui_icon_missing(NSString *name) {
+    static NSMutableSet *said;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ said = [NSMutableSet set]; });
+    @synchronized (said) {
+        if ([said containsObject:name]) return;
+        [said addObject:name];
+    }
+    NSRange colon = [name rangeOfString:@":"];
+    NSString *cure = colon.location != NSNotFound
+        ? [NSString stringWithFormat:@"Get it with: vein icons add %@ %@", [name substringToIndex:colon.location], [name substringFromIndex:colon.location + 1]]
+        : [NSString stringWithFormat:@"It is not an SF Symbol's name. For your own drawing, name it with a set, as in \"own:%@\".", name];
+    NSLog(@"Blood: no drawing for the icon \"%@\". %@", name, cure);
+}
+
 // The drawing of "set:name" from symbols.json, nil without one.
 static NSDictionary *named_icon(NSString *name) {
     static NSDictionary *drawn;
@@ -102,7 +120,9 @@ static NSDictionary *named_icon(NSString *name) {
         id all = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
         drawn = [all isKindOfClass:NSDictionary.class] ? all[@"icons"] : nil;
     });
-    return drawn[name] ?: ([name hasSuffix:@".fill"] ? drawn[[name substringToIndex:name.length - 5]] : nil);
+    NSDictionary *icon = drawn[name] ?: ([name hasSuffix:@".fill"] ? drawn[[name substringToIndex:name.length - 5]] : nil);
+    if (!icon) ui_icon_missing(name);
+    return icon;
 }
 
 // Draws into a bitmap context of `w` by `h` pixels, black on clear, in a square of `side` pixels squeezed by `fit`.

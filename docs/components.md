@@ -247,6 +247,17 @@ A sheet, a menu or a dialog that comes up takes a screen reader to its title, or
 goes, back to what was pressed to open it. `v.describe_dialog()` makes a box of your own one. On the web this happens
 only for someone who pressed with the screen reader, so that nothing moves the focus under a mouse or a keyboard.
 
+Blood's own calls for a screen reader say more of the thing declared last, or of a box when called first in it:
+`describe_live_polite` has what it says spoken when that changes, `request_a11y_focus` moves the screen reader to it,
+`describe_traversal` sets its place among its neighbours, and `describe_range` says how far along it is. For a thing
+that goes up and down there is `v.adjusts`. An iPhone, Android and the web act on these.
+
+A Mac app is built with the iPhone's host, and macOS hands what an iPhone would be told to a Mac's screen reader:
+the words and roles, whether a thing is on, selected or disabled, a slider's steps, a row's actions, what is
+announced, and a page up or down. In the single-line field being typed in, it also reads the caret and the selection;
+in a longer editor it reads the words only. This is checked by reading the app from outside
+(`scripts/test/mac-reader.swift`), not yet with VoiceOver on, so where its cursor goes of its own accord is not known.
+
 Something with steps of its own, such as a browser, a wizard in a sheet or pages inside a menu, says what the way back
 does while there is a step to go back. It is one call for Android's Back, Escape on a computer and VoiceOver's scrub:
 
@@ -290,7 +301,7 @@ vein.navigation_stack(mut v, e, "home", s.path, .Back, { mut v =>
 `s.path` holds the pages over the first, newest last: `push` adds one and `pop` takes it off, and `path.at(level)` is the
 one at a level above the first. The first closure draws the first page; the second draws the page at each level, each
 with a `navigation` (or `screen`) of its own. The bar's back button and a swipe from the left edge send `back`: here
-`.Back`.
+`.Back`. Right to left the swipe comes from the right edge, and the pages move the other way.
 
 ## Addresses
 
@@ -678,7 +689,8 @@ it and put it down in any column:
 the card the keyboard is on, and a screen reader has "Move up", "Move down" and "Move to Doing" on each. Where not
 every column has `board.Spec.column` of room, one fills the screen, the next peeks in, and a card held at the side turns
 to it. Only the cards near the screen are made, as in `vein.list`, so there may be thousands: draw a card from your
-state, and do not count on one far down being drawn.
+state, and do not count on one far down being drawn. Right to left the first column is at the right, and the next one
+comes from the left.
 
 ## Cards a person lays out
 
@@ -863,7 +875,7 @@ and two shelves of the app's own with things carried between them.
 What `board` is made of, for cards or pages of your own that a person drags. `vein.page_pan` turns pages under a finger
 or a sideways wheel:
 give it a `slide` for where you are and the page to rest at, and it says how far apart the pages lie, how wide the window
-is and which page a swipe turned to. `vein.page_dots` draws the dots under them. `vein.edge_speed` says how fast to scroll
+is and which page a swipe turned to; pass `mirrored: v.rtl()` where you lay your pages from the right. `vein.page_dots` draws the dots under them. `vein.edge_speed` says how fast to scroll
 for a held thing near the head or the foot of what scrolls. `vein.move_buttons` are the "Move up" and "Move down" that only
 a screen reader finds. For a list of rows, `vein.reorder` does all of this for you. A carry of your own holds a finger
 with `v.pan(.Lift, .Some(x), .Some(y))`, shows it with `View.follow`, so that no `draw` runs while it moves, and takes
@@ -910,7 +922,7 @@ too: someone who came back has no button to press. The button's room stays, so t
 
 It fills what it is in. For a first run over a whole app, put it in a `cover` at the root, beside the tabs:
 
-- Back is also Android's Back and a swipe from the left edge. Return is "Continue".
+- Back is also Android's Back and a swipe from the left edge, from the right one right to left. Return is "Continue".
 - Up and down move the keyboard from card to card, space presses one.
 - A screen reader hears "Step 2 of 5" and the question when the page changes, and the cards as radio buttons or
   checkboxes.
@@ -1342,7 +1354,8 @@ vein.split_view(mut v, e, "mail", s.mail, vein.SplitSpec {}, { t => .Mail(t) }) 
 - `vein.SplitSpec { columns: 3 }` has one more in the middle, such as folders, letters and the letter.
 - `s.mail.show(1, id)` chooses, and `e.chosen(s.mail.chosen(1) == .Some(id))` lights the chosen row.
 - Give each column its own `vein.navigation` or `vein.screen`: the back button comes by itself where one is needed.
-- The edges between columns can be dragged.
+- The edges between columns can be dragged. The arrow keys and a screen reader move them too: Tab comes to an edge
+  after the column it ends, a screen reader says "Divider, 300 of 540", and Return puts the width back.
 
 ## Settings windows
 
@@ -1378,8 +1391,13 @@ vein.sidebar_view(mut v, e, "side", places, s.side, vein.SidebarSpec { footer: t
 - The body is asked for each part by name: `.Top` and `.Foot` of the sidebar, `.Bar` and `.Actions` of the page's
   header (after the title and at its end), and `.Page(i)`.
 - A click or an item's `keys` chooses a place, and the gray ground glides to it. cmd+B closes and opens the sidebar.
-  Drag its edge to make it wider, or far past `min` to close it.
+  Drag its edge to make it wider, or far past `min` to close it. The arrow keys and a screen reader move the edge
+  too: Tab comes to it after the places, a screen reader says "Divider, 220 of 360", and Return puts the width back.
+- `s.side.width` is what a drag or a key left, counted as `SidebarSpec.width` is, before larger text grows it; 0 is as
+  the spec has it. `follow` keeps it: save it with your app's settings to have it come back. One outside `min..max` is
+  drawn inside them, and the drawer of a narrow window keeps `spec.width`.
 - A window narrower than `narrow` has the sidebar as a drawer, pulled from the left edge by a finger and thrown back.
+  Right to left it stands at the right and comes from there.
 - On a Mac with a hidden title bar it leaves room for the window's three buttons. `buttons: .Some(size)` sets the room
   yourself.
 
@@ -1559,8 +1577,10 @@ fn spec() -> vein.TableSpec {
 
 `.Open` comes from enter, from a finger's tap on a row, and from a click where nothing can be chosen (`select: .None`).
 
-- **Call `s.table.changed(spec(), s.invoices)` when your rows are there and when they change.** Sums and the sorted
-  order are kept, not made again in every frame.
+- **Call `s.table.changed(spec(), s.invoices)` when your rows are there and when they change**: in `on`, right after you
+  put rows in or change one, and once for rows your app starts with (in `App.load`, or the first time `system_event`
+  runs). From then on the sums and the sorted order are kept until you call it again: the table cannot see that a row
+  of yours changed. Without the call a summed column asks `row_cell` for every row at every draw.
 - **Cells.** `.Words`, `.Number` (right, digits under each other, `places` and `unit`) and `.Value`, shown as written and
   sorted by the number. For cells of your own, mark the column `own: true` and use `vein.table_with`;
   `vein.status(mut v, e, "state", "Late", .Red)` is a state as a dot and its word.
@@ -1952,7 +1972,7 @@ let at = v.slide("at", 0.0)
 v.col("card", ui.Box {}) { mut v =>
     v.shift(at.x, 0.0)
     if v.pan(.Sideways) is .Some(ev) {
-        if ev.kind is .End { v.slide_to(at, 0.0, ui.motion.SETTLE) } else { v.slide_hold(at, ev.dx, ev.vx) }
+        if ev.kind is .End { v.slide_to(at, 0.0, motion.SETTLE) } else { v.slide_hold(at, ev.dx, ev.vx) }
     }
 }
 ```
@@ -2002,7 +2022,7 @@ v.col("photo", ui.Box {}) { mut v =>
         if ev.kind is .Start {
             v.slide_set(from, size.x)
         } else if ev.kind is .End | .Cancel {
-            v.slide_to(size, std.num.min<f32>(std.num.max<f32>(to, 1.0), 4.0), ui.motion.SETTLE)
+            v.slide_to(size, std.num.min<f32>(std.num.max<f32>(to, 1.0), 4.0), motion.SETTLE)
         } else {
             v.slide_hold(size, to, 0.0)
         }
@@ -2021,7 +2041,10 @@ What `zoom_by_fingers` zooms is also zoomed by a mouse's wheel and worked with t
 ### Taps on anything, and a frame drawn over things
 
 A map, a board, a picture being edited or a chart has things on it that are no controls. `v.tap()` says where the
-container was tapped or clicked, when it was no drag, no control in it took it and nothing covers it. It is told at
+container was tapped or clicked, when it was no drag, no control in it took it and nothing covers it. A button smaller
+than 44 points also takes a finger or a click a little beside it, as far as 44 by 44 about its middle, and what lies
+there then hears nothing of it: not `v.tap()`, not `v.tap_over()`, and not the double tap of something zoomed that the
+button is no part of. A tap is told
 once; `clicks` is 2 for the second of a double tap. `v.pan(.Frame)` draws a frame to take several things with: the
 mouse's left button draws at once, a finger holds still and then draws, and a finger that moves at once still scrolls or
 moves what is under it. Let go without moving, a finger's hold is a long press: a frame of no size.
@@ -2030,8 +2053,8 @@ moves what is under it. Let go without moving, a finger's hold is a long press: 
 v.col("board", ui.Box { w: .Fill, h: .Fixed(420.0) }) { mut v =>
     // No zoom on a double tap, the last `false`: two taps are the app's.
     let z = v.zoom_by_fingers(3.0, false, 0.4, s.wide, s.high, .None, .Box, false)
-    let across = v.live("across", 0.0, ui.motion.SETTLE)
-    let down = v.live("down", 0.0, ui.motion.SETTLE)
+    let across = v.live("across", 0.0, motion.SETTLE)
+    let down = v.live("down", 0.0, motion.SETTLE)
     if v.pan(.Frame, .Some(across), .Some(down)) is .Some(e) {
         // The box follows the two slides, so `draw` need not hear of the moves.
         v.quiet_within(ui.Rect { x: -100000.0, y: -100000.0, w: 200000.0, h: 200000.0 })
@@ -2052,7 +2075,7 @@ moves on by itself and the first corner stays at its place on it. A mouse's righ
 and its wheel zooms it. A second finger ends the frame with `.Cancel` and pinches.
 
 A box whose only control is for the keys and a screen reader, as the track of a slider, asks with `v.tap_over()`:
-it hears a finger or the left button there too, and the control is not pressed by it.
+it hears a finger or the left button there too, and the control is not pressed by it, from beside either.
 
 `v.tap(.All)` hears the right and the middle button too, and over that container the right button no
 longer shows what a hold shows. `mods` in a tap and in a pan's event are the keys held, where there is a keyboard. In a
@@ -2061,7 +2084,7 @@ test see [testing.md](testing.md).
 A picture or anything else to look at closely needs none of that. `vein.zoomable` pinches about the fingers' middle,
 drags with a glide once it is zoomed in, zooms in and out again on a double tap, and springs back from too large or too
 small, without running `draw` while it moves. Not zoomed in, a finger on it scrolls the page. A control inside it is
-pressed by each tap of a double tap.
+pressed by each tap of a double tap, which zooms all the same.
 
 ```blood
 vein.zoomable(mut v, e, "plan", vein.Zoomable { h: 300.0, turns: true }) { mut v =>
@@ -2081,11 +2104,24 @@ let answer = v.door("world", ui.Box.fill(), ui.Door { draws: [move draw], camera
 if answer.tap is .Some(tap) { v.answer(.Tapped(tap.x, tap.y)) }
 ```
 
-The camera's `at` opens it on a point of the world, and `bounds: .Diamond` keeps the middle of the screen on an
-isometric map's diamond of land. For shapes in three dimensions, such as real meshes, `ui.Door { depth: true }` gives
+The camera's `at` opens it on a point of the world, and `bounds: .Diamond` keeps the middle of the screen on a
+diamond of land. A `tilt` of so many degrees sees the world as ground from above and to one side, which two fingers
+then turn all the way round; a box over a place of it, such as a name, asks `v.pin(camera, x, y)` and goes along
+([door.md](design/door.md#ground-seen-at-a-tilt) has a sample):
+
+```blood
+let camera = v.zoom_by_fingers(4.0, true, 0.5, wide, high, .None, .Box, true, .Some(50.0))
+v.col("town", ui.Box { w: .Fixed(96.0), h: .Fixed(24.0) }) { mut v =>
+    v.pin(camera, town.x, town.y, 0.0, 0.5, 1.0)
+    vein.span(mut v, e, "name", town.name, .Caption, .Primary)
+}
+```
+
+For shapes in three dimensions, such as real meshes, `ui.Door { depth: true }` gives
 the door a depth buffer of its own. A screen reader hears nothing of what a door paints, so say what matters in words
-beside it. A shape too large to make in code can be a file of `assets/` (`ui.Kept.asset`). [door.md](design/door.md) has
-the parts. For sprites and textured ground there is a package,
+beside it. A shape too large to make in code can be a file of `assets/` (`ui.Kept.asset`). A shader of your own is WGSL,
+which `vein shaders` turns into Blood: a record is the struct its `vs` takes, packed as the fields stand, and a vertex of
+the shape is the struct named `shape`. [door.md](design/door.md) has the parts. For sprites and textured ground there is a package,
 [life](https://github.com/jersco/life).
 
 ### Without drawing the screen again
@@ -2096,7 +2132,7 @@ values. The screen is then only painted until the number has arrived, and touche
 stop or more than three nothing would follow, so a test fails on it and says so.
 
 ```blood
-let up = v.live("up", if s.open { 1.0 } else { 0.0 }, ui.motion.SETTLE, 0.0)
+let up = v.live("up", if s.open { 1.0 } else { 0.0 }, motion.SETTLE, 0.0)
 v.col("panel", ui.Box {}) { mut v =>
     v.follow(up, [ui.Stop { at: 0.0, y: 300.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
     body(mut v)
@@ -2109,7 +2145,7 @@ declaring what should be seen on its way out, and ask `v.draw_when_there(up)` to
 that what is shut can be left out. A number you send back each time it arrives, to go to and fro for as long as it is
 there, asks with `v.draw_when_there(at, true)`, and then moves only while what follows it can be seen. Neighbours stay where they are: for a size that moves them, use `spring`.
 
-`v.trail("lag", hand, ui.motion.SETTLE)` is a number that goes after one a finger moves, and stays the farther behind
+`v.trail("lag", hand, motion.SETTLE)` is a number that goes after one a finger moves, and stays the farther behind
 the faster the finger is. Follow `hand` on one box and the trail on a box inside it with opposite turns, and a card
 leans as it is pulled along, still without `draw`. With Reduce Motion it is wherever `hand` is.
 
@@ -2121,11 +2157,11 @@ last rest, and flies to a rest with the finger's speed. `draw` runs only to hear
 rest (a moment for `v.feel`) or was let go:
 
 ```blood
-let at = v.live("at", if s.open { 1.0 } else { 0.0 }, ui.motion.SETTLE)
+let at = v.live("at", if s.open { 1.0 } else { 0.0 }, motion.SETTLE)
 v.col("panel", ui.Box {}) { mut v =>
     v.follow(at, [ui.Stop { at: 0.0, y: 300.0 }, ui.Stop { at: 1.0 }])
     // 300 points up make 1.0.
-    if v.drag(at, .Vertical, -300.0, [0.0, 1.0], ui.motion.SETTLE) is .Some(.LetGo { rest }) && rest == 0.0 { v.answer(.Close) }
+    if v.drag(at, .Vertical, -300.0, [0.0, 1.0], motion.SETTLE) is .Some(.LetGo { rest }) && rest == 0.0 { v.answer(.Close) }
     body(mut v)
 }
 ```
@@ -2215,8 +2251,8 @@ pub fn sorting<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, 
                             let to: Option<u64> = .None
                             for i in 0..places.len() { if v.where_is(places[i], ui.Rect.zero()).contains(ev.x, ev.y) { to = .Some(i) } }
                             if ev.kind is .End | .Cancel {
-                                v.slide_to(x, 0.0, ui.motion.SETTLE)
-                                v.slide_to(y, 0.0, ui.motion.SETTLE)
+                                v.slide_to(x, 0.0, motion.SETTLE)
+                                v.slide_to(y, 0.0, motion.SETTLE)
                                 if ev.kind is .End && to is .Some(i) { v.answer(moved(n, i)) } else { v.answer(lit(.None)) }
                             } else {
                                 v.slide_hold(x, ev.dx, ev.vx)

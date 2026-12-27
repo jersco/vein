@@ -1,0 +1,57 @@
+/// `vein.bare.palette`: a command palette in a panel of one's own finds, chooses and goes back as `vein.palette` does.
+namespace testing.bare_palette_tests
+
+pub enum Msg { Found(vein.PaletteTap<Msg>), Water, Sow, Pick }
+
+pub struct App { system: vein.System = vein.System {}, search: vein.Palette<Msg> = vein.Palette {}, watered: u64 = 0, sown: u64 = 0 }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Found(t) => s.search.follow(t, mut cmds)
+            .Water => s.watered += 1
+            .Sow => s.sown += 1
+            .Pick => s.search.into("Beds", "Which bed?", [vein.Command { words: "North bed", send: .Sow }])
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn commands() -> Vec<vein.Command<Msg>> {
+    [vein.Command { words: "Water the garden", send: .Water }, vein.Command { words: "Sow in…", send: .Pick }]
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    let p = vein.bare.palette(mut v, e, s.search, commands(), { move t => .Found(t) })
+    vein.bare.layer(mut v, e, "find", p.open, .Some(p.close.clone())) { mut v, move o =>
+        let ground = v.style(ui.Style { bg: .Some(e.card(v)), radius: 8.0 })
+        o.panel(mut v, e, ui.Box { w: .Fixed(360.0), pad: ui.Insets.all(8.0), style: ground }) { mut v, move _p =>
+            if p.title != "" { vein.text(mut v, e, "page", "In ${p.title}", .Footnote, .Secondary) }
+            p.field(mut v, e, "Search", ui.FieldSpec { h: .Fixed(40.0) }, { move words => .Found(.Typed(move words)) })
+            p.rows(mut v, e, 200.0, { i => 36.0 }) { mut v, i, move row =>
+                let mark = if row.on { "> " } else { "" }
+                vein.text(mut v, e, "words", "$mark${p.lines[i].words}", .Body, .Primary)
+            }
+        }
+    }
+}
+
+test "a palette of one's own finds by letters, chooses with Return and goes back from a further list" {
+    let p = testing.phone_of<Msg>(700, 600)
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    assert p.key(mut app, "cmd+k") && p.settle(mut app)
+    assert p.check(app.search.open && p.sees("Water the garden"), "open")
+    p.write(mut app, "sow")
+    assert p.settle(mut app)
+    assert p.check(!p.sees("Water the garden") && p.sees("Sow in…"), "found by its letters")
+    assert p.key(mut app, "return") && p.settle(mut app)
+    assert p.check(p.sees("In Beds") && p.sees("North bed"), "a further list")
+    assert p.key(mut app, "backspace") && p.settle(mut app)
+    assert p.check(!p.sees("In Beds") && p.sees("Water the garden"), "back")
+    assert p.tap(mut app, "Water the garden") && p.settle(mut app)
+    assert p.check(app.watered == 1 && !app.search.open, "a press chooses: ${app.watered}")
+}

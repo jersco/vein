@@ -536,7 +536,7 @@ pub fn Phone.act<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Targe
 
 priv fn leaving(way: u8) -> testing.By { testing.By { way, spoken: true } }
 
-/// Goes back, as Android's gesture and the swipe from the left edge do: closes what lies on top, or leaves the screen.
+/// Goes back, as Android's gesture and the swipe from the edge do: closes what lies on top, or leaves the screen.
 pub fn Phone.back<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) -> bool {
     p.ready(mut app)
     // A step of the app's own comes first (`View.on_back`).
@@ -557,12 +557,18 @@ pub fn Phone.back<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Ms
     defer { p.real = real }
     if on_top { return p.activate(mut app, leaving(1u8)) }
     let .Some(n) = back else { p.note("back: there is nowhere to go back from. No button is a way out: see `View.way_out`."); return false }
-    let y = p.down().to_f32() * 0.5
-    p.finger_down(mut app, 5.0, y)
-    p.move_to(mut app, 25.0, y, 0.05)
-    // A stack of screens follows the finger. A screen with only a Back button has the button pressed, as on Android.
-    if !p.w.is_panning() { p.lose_touch(mut app); return p.activate(mut app, leaving(2u8).nth(n)) }
-    p.move_to(mut app, p.wide.to_f32() * 0.75, y, 0.25)
-    p.lift(mut app)
+    // A stack of screens follows the gesture, whichever way it reads. A screen with only a Back button has the button
+    // pressed, as on Android.
+    p.back_told(mut app, ui.PAN_BACK, 25.0)
+    if !p.w.is_panning() { return p.activate(mut app, leaving(2u8).nth(n)) }
+    p.wait(mut app, 0.25)
+    for phase in [ui.PAN_MOVE, ui.PAN_END] { p.back_told(mut app, phase, p.wide.to_f32() * 0.75) }
     true
+}
+
+/// What Android says of its gesture back: a pan from the left edge, halfway down, now `x` across. See `ui.PAN_BACK`.
+priv fn Phone.back_told<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, phase: u32, x: f32) {
+    let y = p.down().to_f32() * 0.5
+    let at = (phase << 28) | (1u32 << 14) | std.f32.floor(y).to_u32()
+    p.send(mut app, ui.EV_PAN, at, std.f32.floor(x * 16.0).to_i32(), std.f32.floor(y * 16.0).to_i32())
 }

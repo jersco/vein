@@ -8,8 +8,14 @@ namespace ui.engine
 pub struct Mark {
     node: u32
     is_switch: bool = false
-    /// 1 a radio button, 2 a checkbox: see `View.describe_choice`.
-    choice: u8 = 0u8
+    /// What else Blood's marks say, one of `MARK_*`; 0 for what `View.describe` said.
+    pub extra: u8 = 0u8
+    /// Blood's numbers for `extra`: a range's value and ends, a place in the reader's order.
+    pub aux0: u32 = 0u32
+    pub aux1: u32 = 0u32
+    pub aux2: u32 = 0u32
+    /// A checkbox: see `View.describe_choice`.
+    checkbox: bool = false
     is_dialog: bool = false
     is_heading: bool = false
     /// A button that is drawn as words because it takes no press: see `View.describe_disabled`.
@@ -74,10 +80,30 @@ priv fn told_place(mut a: ui.engine.Access, words: ui.Words) {
     }
 }
 
-/// Keeps as news what `decl` announces and the declaration before it did not.
+/// Keeps as news what `decl` announces and the declaration before it did not, and what a live region
+/// (`View.describe_live_polite`) says now that it did not say before.
 priv fn listen(decl: ui.engine.Decl, mut a: ui.engine.Access) {
     let now: Vec<u64> = []
     for mark in decl.marks {
+        if mark.extra == ui.engine.MARK_LIVE_POLITE {
+            // Two keys for a region: that it is there, and what it says. A region that comes up says nothing, as the
+            // platforms have it: what it says later is news.
+            let words = live_words(decl, mark.node.to_u64())
+            let there = (decl.id[mark.node.to_u64()].bits ^ LIVE).wrapping_mul(std.hash.FNV_PRIME)
+            let said = (there ^ std.hash.fnv1a_from(std.hash.FNV_BASIS, std.bytes.of_str(words).view_of())).wrapping_mul(std.hash.FNV_PRIME)
+            let (was_there, was_said) = (false, false)
+            for old in a.asked { was_there = was_there || old == there; was_said = was_said || old == said }
+            now.push(there)
+            now.push(said)
+            if was_there && !was_said && words.len() > 0 { a.news.push(ui.engine.News { words, urgent: false }) }
+            continue
+        }
+        // A focus already given to what asked is remembered while it asks (`asked_focus`).
+        if mark.extra == ui.engine.MARK_FOCUS_REQ {
+            let key = focus_key(decl.id[mark.node.to_u64()], mark)
+            for old in a.asked { if old == key { now.push(key); break } }
+            continue
+        }
         if mark.live == 0u8 || mark.value_len == 0u32 { continue }
         let key = (decl.id[mark.node.to_u64()].bits ^ text_hash(decl.bytes, mark.value_at, mark.value_len)).wrapping_mul(std.hash.FNV_PRIME)
         now.push(key)
@@ -88,6 +114,60 @@ priv fn listen(decl: ui.engine.Decl, mut a: ui.engine.Access) {
         a.news.push(ui.engine.News { words: std.text.from_utf8_lossy(decl.bytes[from..from + mark.value_len.to_u64()]), urgent: mark.live == 3u8 })
     }
     a.asked = move now
+}
+
+/// What keeps a live region's keys apart from an announcement's.
+const LIVE: u64 = 0x9E3779B97F4A7C15u64
+
+priv fn say_more(mut out: str, bytes: Vec<u8>, at: u32, len: u32) {
+    if len == 0u32 { return }
+    if out.len() > 0 { out.push(", ") }
+    let from = at.to_u64()
+    out.push(std.text.from_utf8_lossy(bytes[from..from + len.to_u64()]))
+}
+
+/// What is said of the part at `node`: the words written in it and the values told of its parts, in the order they
+/// were declared. What is decorative says nothing.
+priv fn live_words(decl: ui.engine.Decl, node: u64) -> str {
+    let out = ""
+    let m: u64 = 0
+    while m < decl.marks.len() && decl.marks[m].node.to_u64() < node { m += 1 }
+    let quiet: u64 = 0
+    for i in node..decl.end[node].to_u64() {
+        let (at, len) = (0u32, 0u32)
+        while m < decl.marks.len() && decl.marks[m].node.to_u64() == i {
+            let mark = decl.marks[m]
+            if mark.decorative { quiet = std.num.max<u64>(quiet, decl.end[i].to_u64()) }
+            if mark.extra == 0u8 && mark.live == 0u8 && mark.value_len > 0u32 { at = mark.value_at; len = mark.value_len }
+            m += 1
+        }
+        if i < quiet { continue }
+        if decl.kind[i] is ui.engine.Kind.Text | ui.engine.Kind.Button { say_more(mut out, decl.bytes, decl.text_at[i], decl.text_len[i]) }
+        say_more(mut out, decl.bytes, at, len)
+    }
+    out
+}
+
+/// What a mark asks of the tree once it is built: words for a range, and where the cursor goes.
+priv fn answer_marks(decl: ui.engine.Decl, mut a: ui.engine.Access) {
+    say_ranges(decl, mut a.curr)
+    take_cursor(decl, mut a)
+}
+
+/// `View.describe_range` on a part with no words for its value: how far along it is, as a slider of ours says its own.
+/// Blood hands a screen reader the numbers and no way for its steps to reach the app, so it is told as words alone;
+/// `View.adjusts` is what makes a part go up and down.
+priv fn say_ranges(decl: ui.engine.Decl, mut t: ui.engine.SemTree) {
+    for mark in decl.marks {
+        if mark.extra < ui.engine.MARK_RANGE || mark.extra > ui.engine.MARK_SLIDER { continue }
+        let id = decl.id[mark.node.to_u64()]
+        let .Some(i) = t.find(id) else { continue }
+        let node = t.nodes[i]
+        let (now, least, most) = (std.f32.from_bits(mark.aux0), std.f32.from_bits(mark.aux1), std.f32.from_bits(mark.aux2))
+        if node.value_len != 0u32 || !(most > least) { continue }
+        let (at, len) = put_percent(mut t, (ui.clamp01((now - least) / (most - least)) * 100.0 + 0.5).to_u64().to_u32())
+        t.nodes[i] = ui.engine.Sem { value_at: at, value_len: len, value: text_hash(t.bytes, at, len), ..node }
+    }
 }
 
 /// What zooms at `node`, in hundredths of how large it was at first: how large it is, and the ends it goes between.
@@ -122,12 +202,13 @@ fn mark_bits(mark: Mark) -> u64 {
         | (if mark.grave { 1u64 << 49u64 } else { 0u64 })
         | (mark.live.to_u64() << 17u64)
         | (mark.way.to_u64() << 25u64)
-        | (mark.choice.to_u64() << 33u64) | (mark.stop.to_u64() << 41u64)
+        | (if mark.checkbox { 1u64 << 33u64 } else { 0u64 }) | (mark.stop.to_u64() << 41u64)
         | (if mark.keys_only { 1u64 << 50u64 } else { 0u64 })
         | (if mark.named { 1u64 << 52u64 } else { 0u64 })
         | (if mark.zooms { 1u64 << 53u64 } else { 0u64 })
-        | (if mark.value_names { 1u64 << 54u64 } else { 0u64 })
+        | (if mark.value_names { 1u64 << 62u64 } else { 0u64 })
         | (mark.flags.to_u64() << 9u64)
+        | (mark.extra.to_u64() << 54u64)
 }
 
 /// Only sparse semantic rows can change independently of a declaration.
@@ -140,6 +221,17 @@ fn mark_signature(decl: Decl) -> u64 {
         h = (h ^ mark.node.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
         if mark.place is .Some((at, n)) { h = (h ^ (at.to_u64() << 32u64) ^ n.to_u64()).wrapping_mul(std.hash.FNV_PRIME) }
         h = (h ^ mark_bits(mark)).wrapping_mul(std.hash.FNV_PRIME)
+        // A live region's words may change with no mark doing so.
+        if mark.extra == ui.engine.MARK_LIVE_POLITE {
+            for i in mark.node.to_u64()..decl.end[mark.node.to_u64()].to_u64() {
+                if decl.kind[i] is ui.engine.Kind.Text | ui.engine.Kind.Button { h = (h ^ text_hash(decl.bytes, decl.text_at[i], decl.text_len[i])).wrapping_mul(std.hash.FNV_PRIME) }
+            }
+        }
+        if mark.extra != 0u8 {
+            h = (h ^ mark.aux0.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
+            h = (h ^ mark.aux1.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
+            h = (h ^ mark.aux2.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
+        }
         if mark.field_label is .Some((lat, llen)) {
             h = (h ^ llen.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
             if llen != 0u32 {
@@ -223,7 +315,7 @@ pub fn View.on_back<Msg>(mut v: ui.View<Msg>, move msg: Msg) { v.key(ui.KeyIn.Ba
 test "no two things a mark says share a bit" {
     let plain = ui.engine.Mark { node: 0u32, flags: 0u8, value_at: 0u32, value_len: 0u32 }
     let marks: Vec<ui.engine.Mark> = []
-    for k in 0..19u64 {
+    for k in 0..20u64 {
         let m = plain
         match k {
             0 => m.is_switch = true
@@ -239,11 +331,12 @@ test "no two things a mark says share a bit" {
             10 => m.keys_only = true
             11 => m.live = 255u8
             12 => m.way = 255u8
-            13 => m.choice = 255u8
+            13 => m.checkbox = true
             14 => m.on_button = true
             15 => m.named = true
             16 => m.zooms = true
-            17 => m.value_names = true
+            17 => m.extra = ui.engine.MARK_LOCALE
+            18 => m.value_names = true
             _ => m.stop = 255u8
         }
         marks.push(m)

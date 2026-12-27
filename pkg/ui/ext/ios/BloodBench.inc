@@ -157,10 +157,11 @@ static void bench_event(double took, double waited, uint32_t kind, double chip, 
             _still = 0.1;
             if ([verb isEqualToString:@"carry"]) _held = 0.6;
         } else v[4] = 30;
-        UIAccessibilityElement *found = nil;
-        for (UIAccessibilityElement *e in _surface.accessibilityElements) if ([e.accessibilityLabel isEqualToString:label]) found = e;
+        // Read in the tree: asking the view for its elements would make a reader of the bench, and be measured with the app.
+        BloodSurface *surface = _surface;
+        const UiA11yNode *found = [surface lastNode:^BOOL(const UiA11yNode *node) { return [[surface word:node->label_at length:node->label_len] isEqualToString:label]; }];
         if (!found) { fprintf(stderr, "BLOOD_BENCH: nothing on the screen is called %s\n", label.UTF8String); exit(2); }
-        CGRect r = found.accessibilityFrameInContainerSpace;
+        CGRect r = a11yFrame(found);
         _from = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
     }
     _by = CGPointMake(v[2], v[3]);
@@ -175,7 +176,11 @@ static void bench_event(double took, double waited, uint32_t kind, double chip, 
 // Every word and value a screen reader gets of the screen.
 - (NSString *)said {
     NSMutableString *all = [NSMutableString new];
-    for (UIAccessibilityElement *e in _surface.accessibilityElements) [all appendFormat:@"%@ %@\n", e.accessibilityLabel, e.accessibilityValue];
+    BloodSurface *surface = _surface;
+    [surface lastNode:^BOOL(const UiA11yNode *node) {
+        [all appendFormat:@"%@ %@ %u\n", [surface word:node->label_at length:node->label_len], [surface word:node->value_at length:node->value_len], (unsigned)node->flags];
+        return NO;
+    }];
     return all;
 }
 

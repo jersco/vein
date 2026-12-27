@@ -31,7 +31,6 @@ What each plugin offers. Every one also has `heard`, which turns a reply into it
 - [livephoto](#livephoto): `here`, `picked`, `Event`, `View`, `here`, `pick`, `photo`
 - [location](#location): `at`, `Place`, `Accuracy`, `Address`, `Spot`, `Event`, `here`, `access`, `ask`, `once`, `watch`, `last`, `compass`, `address_of`, `find`, `Place.distance`, `unwatch`
 - [maps](#maps): `Region`, `Pin`, `Style`, `Spec`, `Event`, `View`, `map`, `said`
-- [motion](#motion): `here`, `reading`, `attitude`, `Sensor`, `Here`, `Event`, `watch`, `watch_attitude`, `watch_steps`, `sense`, `steps_between`, `here`, `access`, `ask`, `unwatch`
 - [nfc](#nfc): `Kind`, `Record`, `Tag`, `Event`, `here`, `read`, `write`, `cancel`, `text`, `link`, `data`
 - [notify](#notify): `access`, `exact`, `Note`, `Importance`, `Channel`, `Button`, `Every`, `Event`, `here`, `access`, `ask`, `after`, `daily`, `at`, `every`, `cancel`, `cancel_all`, `waiting`, `badge`, `category`, `channel`, `exact`, `ask_exact`
 - [ocr](#ocr): `here`, `read`, `Point`, `Corners`, `Word`, `Line`, `Page`, `Event`, `here`, `read`
@@ -51,6 +50,7 @@ What each plugin offers. Every one also has `heard`, which turns a reply into it
 - [screen](#screen): `here`, `screenshot`, `recording`, `brightness`, `Turn`, `Ink`, `Here`, `Event`, `ready`, `here`, `lock`, `brightness`, `set_brightness`, `restore_brightness`, `protect`, `watch_capture`, `status_bar`, `bottom_bar`, `unwatch`
 - [search](#search): `Item`, `Event`, `item`, `here`, `add`, `remove`, `clear`
 - [secure](#secure): `Event`, `put`, `get`, `put_locked`, `get_locked`, `remove`, `seed`, `Dice`, `Dice.new`, `Dice.unset`, `Dice.ready`, `Dice.roll`, `Dice.secret`, `Dice.uuid`, `challenge`
+- [sensors](#sensors): `here`, `reading`, `attitude`, `Sensor`, `Here`, `Event`, `watch`, `watch_attitude`, `watch_steps`, `sense`, `steps_between`, `here`, `access`, `ask`, `unwatch`
 - [share](#share): `Event`, `text`, `link`, `file`, `files`
 - [shortcuts](#shortcuts): `Action`, `Event`, `here`, `set`
 - [sound](#sound): `voices`, `Event`, `Speaker`, `Voice`, `play`, `speak`, `cancel`, `voices`
@@ -3329,171 +3329,6 @@ pub fn map<Msg>(mut v: ui.View<Msg>, key: str, area: Region, pins: [Pin], spec: 
 pub fn said(mut r: native.Reply) -> Option<Event>
 ```
 
-## motion
-
-### motion.here
-
-What `motion.here` answers: a phone with every sensor, or none.
-
-```blood
-pub fn here(all: bool = true) -> motion.Event
-```
-
-### motion.reading
-
-A reading of one of `motion.sense`'s sensors.
-
-```blood
-pub fn reading(sensor: motion.Sensor, x: f64, y: f64, z: f64) -> motion.Event
-```
-
-### motion.attitude
-
-The angles from `motion.watch_attitude`, in radians.
-
-```blood
-pub fn attitude(pitch: f64, roll: f64, yaw: f64) -> motion.Event
-```
-
-### Sensor
-
-```blood
-pub enum Sensor {
-    /// The pull on the phone, gravity included, in g. Lying on its back it reads z -1.
-    Accelerometer
-    /// How fast it turns around each axis, in radians a second.
-    Gyroscope
-    /// The magnetic field, in microteslas.
-    Magnetometer
-    /// The air's pressure. It comes as `Pressure`.
-    Barometer
-    /// How bright it is around the phone. It comes as `Light`. An iPhone does not tell apps.
-    Light
-}
-```
-
-### Here
-
-Which of them this device has, so that you can leave out what it lacks.
-
-```blood
-pub struct Here {
-    pub accelerometer: native.Here = .NoneHere, pub gyroscope: native.Here = .NoneHere, pub magnetometer: native.Here = .NoneHere, pub barometer: native.Here = .NoneHere, pub light: native.Here = .NoneHere
-    /// `watch_steps` works. `.NotSetUp` in an Android app that does not name the permission for it.
-    pub steps: native.Here = .NoneHere
-    /// `steps_between` works.
-    pub history: native.Here = .NoneHere
-    /// `watch_attitude` works.
-    pub angles: native.Here = .NoneHere
-}
-```
-
-### Event
-
-```blood
-pub enum Event {
-    /// `x`, `y`, `z` point where gravity pulls, 1.0 long. `push` is the movement without gravity, in g.
-    Tilt { x: f64, y: f64, z: f64, push_x: f64, push_y: f64, push_z: f64 }
-    /// From `watch_attitude`: how the phone is held, in radians. `pitch` is how far its top is tipped up: 0 flat on a
-    /// table, half of π upright. `roll` is how far its right side is tipped down, up to π with its face down. `yaw` is
-    /// how far it has been turned since you began, counterclockwise seen from above.
-    Attitude { pitch: f64, roll: f64, yaw: f64 }
-    /// Steps and meters since you started to watch.
-    Steps { steps: i64, meters: f64 }
-    /// From `sense`. `x` is to the right of the screen, `y` up it and `z` out of it.
-    Reading { sensor: Sensor, x: f64, y: f64, z: f64 }
-    /// `meters` is how much higher the phone is than when you began to watch, worked out from the pressure.
-    Pressure { hpa: f64, meters: f64 }
-    /// In lux: about 10 in a dim room, 10000 and more outdoors.
-    Light(f64)
-    /// What `steps_between` asked for.
-    History { steps: i64, meters: f64 }
-    /// What `here` asked for.
-    Here(Here)
-    /// From `access` and `ask`: whether the app may count steps, and in Safari read the sensors. Most sensors need no
-    /// permission, so an Android app that does not name the one for steps is answered `.Allowed` too, for those
-    /// sensors: that it can count no steps is `here`'s to say, with `.NotSetUp`, and `watch_steps` fails saying why. A device that
-    /// counts no steps answers `.Allowed` as well, since there is no question to ask on it.
-    Access(native.Access)
-    Failed(native.Error)
-}
-```
-
-### motion.watch
-
-Sends `Tilt` that many times a second, until `unwatch`.
-
-```blood
-pub fn watch<Msg>(mut c: ui.Cmds<Msg>, times_per_second: f64) -> u64
-```
-
-### motion.watch_attitude
-
-Sends `Attitude` that many times a second, until `unwatch`: the phone's angles, for a level or a view that
-turns with it. Held near upright, `yaw` and `roll` turn about nearly the same line and can jump by half a turn; there,
-`watch` and its gravity say more.
-
-```blood
-pub fn watch_attitude<Msg>(mut c: ui.Cmds<Msg>, times_per_second: f64) -> u64
-```
-
-### motion.watch_steps
-
-Sends `Steps`, those taken since now, as they are counted, until `unwatch`. An Android app names the permission for
-it in app.json, `"android": { "permissions": ["ACTIVITY_RECOGNITION"] }`, or this answers `Failed`.
-
-```blood
-pub fn watch_steps<Msg>(mut c: ui.Cmds<Msg>) -> u64
-```
-
-### motion.sense
-
-Sends what `sensor` reads that many times a second, until `unwatch`.
-
-```blood
-pub fn sense<Msg>(mut c: ui.Cmds<Msg>, sensor: Sensor, times_per_second: f64) -> u64
-```
-
-### motion.steps_between
-
-The steps counted between two moments, in seconds since 1970, answered with `History`. An iPhone remembers a week.
-
-```blood
-pub fn steps_between<Msg>(mut c: ui.Cmds<Msg>, from: i64, to: i64) -> u64
-```
-
-### motion.here
-
-Asks which sensors there are, answered with `Here`.
-
-```blood
-pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64
-```
-
-### motion.access
-
-Whether the app may count steps (in Safari, read the sensors), without asking the person. Answered with `Access`.
-
-```blood
-pub fn access<Msg>(mut c: ui.Cmds<Msg>) -> u64
-```
-
-### motion.ask
-
-Asks for permission where the system still asks, and answers `Access` either way. In Safari, call it from a tap.
-
-```blood
-pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64
-```
-
-### motion.unwatch
-
-Ends a `watch`, `watch_attitude`, `watch_steps` or `sense`.
-
-```blood
-pub fn unwatch<Msg>(mut c: ui.Cmds<Msg>, id: u64)
-```
-
 ## nfc
 
 ### Kind
@@ -5930,6 +5765,171 @@ What a sign-in page is given of a secret, so that only the app that asked can us
 
 ```blood
 pub fn challenge(secret: str) -> str
+```
+
+## sensors
+
+### sensors.here
+
+What `sensors.here` answers: a phone with every sensor, or none.
+
+```blood
+pub fn here(all: bool = true) -> sensors.Event
+```
+
+### sensors.reading
+
+A reading of one of `sensors.sense`'s sensors.
+
+```blood
+pub fn reading(sensor: sensors.Sensor, x: f64, y: f64, z: f64) -> sensors.Event
+```
+
+### sensors.attitude
+
+The angles from `sensors.watch_attitude`, in radians.
+
+```blood
+pub fn attitude(pitch: f64, roll: f64, yaw: f64) -> sensors.Event
+```
+
+### Sensor
+
+```blood
+pub enum Sensor {
+    /// The pull on the phone, gravity included, in g. Lying on its back it reads z -1.
+    Accelerometer
+    /// How fast it turns around each axis, in radians a second.
+    Gyroscope
+    /// The magnetic field, in microteslas.
+    Magnetometer
+    /// The air's pressure. It comes as `Pressure`.
+    Barometer
+    /// How bright it is around the phone. It comes as `Light`. An iPhone does not tell apps.
+    Light
+}
+```
+
+### Here
+
+Which of them this device has, so that you can leave out what it lacks.
+
+```blood
+pub struct Here {
+    pub accelerometer: native.Here = .NoneHere, pub gyroscope: native.Here = .NoneHere, pub magnetometer: native.Here = .NoneHere, pub barometer: native.Here = .NoneHere, pub light: native.Here = .NoneHere
+    /// `watch_steps` works. `.NotSetUp` in an Android app that does not name the permission for it.
+    pub steps: native.Here = .NoneHere
+    /// `steps_between` works.
+    pub history: native.Here = .NoneHere
+    /// `watch_attitude` works.
+    pub angles: native.Here = .NoneHere
+}
+```
+
+### Event
+
+```blood
+pub enum Event {
+    /// `x`, `y`, `z` point where gravity pulls, 1.0 long. `push` is the movement without gravity, in g.
+    Tilt { x: f64, y: f64, z: f64, push_x: f64, push_y: f64, push_z: f64 }
+    /// From `watch_attitude`: how the phone is held, in radians. `pitch` is how far its top is tipped up: 0 flat on a
+    /// table, half of π upright. `roll` is how far its right side is tipped down, up to π with its face down. `yaw` is
+    /// how far it has been turned since you began, counterclockwise seen from above.
+    Attitude { pitch: f64, roll: f64, yaw: f64 }
+    /// Steps and meters since you started to watch.
+    Steps { steps: i64, meters: f64 }
+    /// From `sense`. `x` is to the right of the screen, `y` up it and `z` out of it.
+    Reading { sensor: Sensor, x: f64, y: f64, z: f64 }
+    /// `meters` is how much higher the phone is than when you began to watch, worked out from the pressure.
+    Pressure { hpa: f64, meters: f64 }
+    /// In lux: about 10 in a dim room, 10000 and more outdoors.
+    Light(f64)
+    /// What `steps_between` asked for.
+    History { steps: i64, meters: f64 }
+    /// What `here` asked for.
+    Here(Here)
+    /// From `access` and `ask`: whether the app may count steps, and in Safari read the sensors. Most sensors need no
+    /// permission, so an Android app that does not name the one for steps is answered `.Allowed` too, for those
+    /// sensors: that it can count no steps is `here`'s to say, with `.NotSetUp`, and `watch_steps` fails saying why. A device that
+    /// counts no steps answers `.Allowed` as well, since there is no question to ask on it.
+    Access(native.Access)
+    Failed(native.Error)
+}
+```
+
+### sensors.watch
+
+Sends `Tilt` that many times a second, until `unwatch`.
+
+```blood
+pub fn watch<Msg>(mut c: ui.Cmds<Msg>, times_per_second: f64) -> u64
+```
+
+### sensors.watch_attitude
+
+Sends `Attitude` that many times a second, until `unwatch`: the phone's angles, for a level or a view that
+turns with it. Held near upright, `yaw` and `roll` turn about nearly the same line and can jump by half a turn; there,
+`watch` and its gravity say more.
+
+```blood
+pub fn watch_attitude<Msg>(mut c: ui.Cmds<Msg>, times_per_second: f64) -> u64
+```
+
+### sensors.watch_steps
+
+Sends `Steps`, those taken since now, as they are counted, until `unwatch`. An Android app names the permission for
+it in app.json, `"android": { "permissions": ["ACTIVITY_RECOGNITION"] }`, or this answers `Failed`.
+
+```blood
+pub fn watch_steps<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+### sensors.sense
+
+Sends what `sensor` reads that many times a second, until `unwatch`.
+
+```blood
+pub fn sense<Msg>(mut c: ui.Cmds<Msg>, sensor: Sensor, times_per_second: f64) -> u64
+```
+
+### sensors.steps_between
+
+The steps counted between two moments, in seconds since 1970, answered with `History`. An iPhone remembers a week.
+
+```blood
+pub fn steps_between<Msg>(mut c: ui.Cmds<Msg>, from: i64, to: i64) -> u64
+```
+
+### sensors.here
+
+Asks which sensors there are, answered with `Here`.
+
+```blood
+pub fn here<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+### sensors.access
+
+Whether the app may count steps (in Safari, read the sensors), without asking the person. Answered with `Access`.
+
+```blood
+pub fn access<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+### sensors.ask
+
+Asks for permission where the system still asks, and answers `Access` either way. In Safari, call it from a tap.
+
+```blood
+pub fn ask<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+### sensors.unwatch
+
+Ends a `watch`, `watch_attitude`, `watch_steps` or `sense`.
+
+```blood
+pub fn unwatch<Msg>(mut c: ui.Cmds<Msg>, id: u64)
 ```
 
 ## share

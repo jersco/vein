@@ -1,4 +1,4 @@
-// Samples from docs/behaviour.md: the bare behaviours: press, toggle, range, choose, field, layer, zoom, reorder and the rest.
+// Samples from docs/behaviour.md: the bare behaviours: press, toggle, range, choose, field, layer, zoom, reorder, the table and the rest.
 
 namespace samples.behaviour_press
 
@@ -372,6 +372,48 @@ v.row("split", ui.Box { h: .Fill }) { mut v =>
 }
 }
 
+namespace samples.behaviour_split
+
+pub fn behaviour_split(mut v: ui.View<samples.Msg>, e: vein.Env, s: samples.App) {
+
+vein.bare.split(mut v, e, "mail", s.mail, vein.SplitSpec {}, { t => .Mail(t) }) { mut v, move e, move st, move part =>
+    match part {
+        .Page(i) => vein.text(mut v, e, "words", if i == 0 { "The list" } else { "The letter" }, .Body, .Primary)
+        .Divider => vein.shape(mut v, "line", .Fixed(1.0), .Fill, e.color(if st.lifted { .Tint } else { .Tertiary }), .Sharp, 0.0)
+    }
+}
+}
+
+namespace samples.behaviour_sidebar
+
+pub fn behaviour_sidebar(mut v: ui.View<samples.Msg>, e: vein.Env, s: samples.App) {
+
+let places: Vec<vein.SidebarItem> = [vein.SidebarItem { words: "Inbox", keys: "cmd+1" }, vein.SidebarItem { words: "Sent", keys: "cmd+2" }]
+let spec = vein.SidebarSpec {}
+let narrow = spec.drawer(e, v.width())
+let night = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x1C1C1Eu32, 1.0)), corners: .Sharp })
+vein.bare.sidebar(mut v, e, "side", places, s.side, spec, { t => .Side(t) }) { mut v, move st, move part =>
+    match part {
+        .Places => v.col("places", ui.Box { w: .Fill, h: .Fill, style: night }) { mut v =>
+            for i in 0..places.len() {
+                vein.bare.press(mut v, e, "p$i", places[i].words, ui.Box { h: .Fixed(44.0) }, .Side(.Chosen(i)), vein.bare.PressSpec { on: .Some(s.side.chosen == i) }) { mut v, move p =>
+                    vein.span(mut v, e, "words", places[i].words, .Body, if p.on { .White } else { .Tertiary })
+                }
+            }
+        }
+        .Page(i) => v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if vein.sidebar_step(s.side, narrow, spec.min, .Toggle) is .Some(t) { vein.button(mut v, e, "key", "Places", .Side(t)) }
+            vein.text(mut v, e, "title", places[i].words, .Title, .Primary)
+        }
+        .Divider => vein.shape(mut v, "line", .Fixed(1.0), .Fill, e.color(if st.lifted { .Tint } else { .Tertiary }), .Sharp, 0.0)
+        .Shade => {
+            v.rect("shade", ui.Box { w: .Fill, h: .Fill, style: night })
+            v.follow_last(st.at, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0, opacity: 0.4 }])
+        }
+    }
+}
+}
+
 namespace samples.behaviour_header
 fn rows(mut v: ui.View<samples.Msg>) { v.text("row", "Rows", v.style(ui.Style {})) }
 fn chevron(mut v: ui.View<samples.Msg>, e: vein.Env, pressed: bool) { vein.span(mut v, e, "chevron", "<", .Body, .Primary) }
@@ -443,4 +485,199 @@ vein.bare.pages(mut v, e, "photos", ui.Box { gap: 8.0 }, s.photos.len(), s.photo
     }
 }
 // in `on`:  .Photo(i) => s.photo = i
+}
+
+namespace samples.behaviour_table
+
+pub enum Msg { Table(vein.TableTap), Width(f32) }
+pub struct S { pub table: vein.Table = vein.Table {}, pub fruit: Fruits = Fruits {}, pub width: f32 = 160.0, pub open: Option<u64> = .None }
+
+pub struct Fruit { pub id: u64, pub name: str, pub kilos: f64 }
+pub struct Fruits { pub all: Vec<Fruit> = [] }
+impl vein.TableRows for Fruits {
+    fn row_count(rows: Self) -> u64 { rows.all.len() }
+    fn row_key(rows: Self, row: u64) -> u64 { rows.all[row].id }
+    fn row_cell(rows: Self, row: u64, col: u64) -> vein.TableCell {
+        if col == 0 { .Words(rows.all[row].name.clone()) } else { .Number(rows.all[row].kilos) }
+    }
+}
+
+fn fruit_spec() -> vein.TableSpec {
+    vein.TableSpec { columns: [vein.Column { head: "Fruit" }, vein.Column { head: "Kilos", number: true }], select: .Many }
+}
+
+fn word<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, marked: bool) { vein.text(mut v, e, "word", words, if marked { .Headline } else { .Body }, .Primary) }
+
+pub fn behaviour_table(mut v: ui.View<Msg>, e: vein.Env, s: S) {
+// in `draw`:
+let wide = v.slide("wide", s.width)
+let rows = s.fruit.all.len()
+v.col("table", ui.Box { h: .Fill }) { mut v =>
+    v.row("head", ui.Box { h: .Fixed(32.0) }) { mut v =>
+        v.stack("fruit", ui.Box { w: .Fixed(v.slide_now(wide).x), h: .Fill }) { mut v =>
+            let h = vein.bare.table_head(mut v, e, s.table, 0, "Fruit", { move t => .Table(move t) })
+            v.row("words", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                v.read_once()
+                word(mut v, e, "Fruit", h.on)
+            }
+        }
+        let size = vein.bare.ResizeSpec { first: 160.0 }
+        vein.bare.resize(mut v, e, "edge", "Width of Fruit", ui.Box { w: .Fixed(12.0), h: .Fill }, wide, vein.Range { min: 80.0, max: 280.0 }, { x => .Width(x) }, size) { mut v, move r =>
+            vein.shape(mut v, "line", .Fixed(2.0), .Fill, e.color(if r.lifted { .Tint } else { .Tertiary }), .Sharp, 0.0)
+        }
+        v.stack("kilos", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let h = vein.bare.table_head(mut v, e, s.table, 1, "Kilos", { move t => .Table(move t) })
+            v.row("words", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                v.read_once()
+                word(mut v, e, "Kilos", h.on)
+            }
+        }
+    }
+    v.scroll("body", ui.Box { h: .Fill }) { mut v =>
+        v.lazy("rows", rows, 44.0) { mut v, place =>
+            let row = s.table.row(place, rows)
+            v.stack("row", ui.Box { h: .Fixed(44.0) }) { mut v =>
+                let r = vein.bare.table_row(mut v, e, place, fruit_spec(), s.table, s.fruit, { move t => .Table(move t) })
+                let fill = v.style(ui.Style { bg: .Some(e.color(.Tint).with_alpha(if r.on { 0.15 } else { 0.0 })) })
+                v.row("cells", ui.Box { w: .Fill, h: .Fill, align: .Center, style: fill }) { mut v =>
+                    v.read_once()
+                    v.row("fruit", ui.Box { w: .Fixed(v.slide_now(wide).x + 12.0) }) { mut v =>
+                        word(mut v, e, s.fruit.all[row].name.clone(), s.table.at_cell(place, 0))
+                    }
+                    word(mut v, e, e.decimal(s.fruit.all[row].kilos, 0), s.table.at_cell(place, 1))
+                }
+            }
+        }
+    }
+}
+}
+
+pub fn S.on(mut s: S, msg: Msg) {
+    match msg {
+// in `on`:
+.Width(x) => s.width = x
+.Table(t) => if s.table.follow(t, fruit_spec(), s.fruit) is .Some(.Open(row)) { s.open = .Some(row) }
+    }
+}
+
+namespace samples.behaviour_flow
+
+pub enum Msg { Next, Back }
+pub struct Signup { pub path: vein.Path<u64> = vein.Path {} }
+
+pub fn Signup.on(mut s: Signup, msg: Msg) {
+    match msg {
+        .Next => if s.path.len() < 2 { s.path.push(s.path.len() + 1) }
+        .Back => s.path.pop()
+    }
+}
+
+pub fn step(mut v: ui.View<Msg>, e: vein.Env, at: u64) {
+    let track = v.style(ui.Style { bg: .Some(e.color(.Tertiary)), radius: 4.0, pad: ui.Insets.zero() })
+    let blue = v.style(ui.Style { bg: .Some(e.color(.Tint)), radius: 4.0, pad: ui.Insets.zero() })
+    let room = ui.Insets { top: e.look.safe.top + 20.0, right: 20.0, bottom: e.look.safe.bottom + 20.0, left: 20.0 }
+    v.col("step", ui.Box { h: .Fill, gap: 16.0, pad: room }) { mut v =>
+        let n = at + 1
+        vein.bare.progress(mut v, e, "bar", "Step $n of 3", ui.Box { h: .Fixed(8.0), style: track }, n.to_f32() / 3.0) { mut v, move s =>
+            v.col("fill", ui.Box { w: .Fixed(0.0), h: .Fill, style: blue }) { mut v => s.fill(mut v) }
+        }
+        let titles = ["Your name", "Your garden", "All set"]
+        vein.text(mut v, e, "title", titles[at], .Title, .Primary)
+        vein.bare.press(mut v, e, "go", "Continue", ui.Box { pad: ui.Insets.all(14.0), style: blue }, .Next) { mut v, move s =>
+            vein.span(mut v, e, "label", "Continue", .Headline, .White)
+        }
+    }
+}
+
+pub fn signup(mut v: ui.View<Msg>, e: vein.Env, s: Signup) {
+    vein.bare.shortcut(mut v, "enter", .Next)
+    if s.path.len() > 0 { v.on_back(.Back) }
+    vein.navigation_stack(mut v, e, "flow", s.path, .Back, { mut v => step(mut v, e, 0) }, { mut v, level => step(mut v, e, level) })
+}
+
+namespace samples.behaviour_tooltip
+
+pub fn behaviour_tooltip(mut v: ui.View<samples.Msg>, e: vein.Env, s: samples.App) {
+let ground = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x222222u32, 1.0)), radius: 6.0, pad: ui.Insets.xy(8.0, 4.0) })
+vein.bare.tooltip(mut v, e, "tip", "Water the bed", vein.bare.TooltipSpec { side: .Above }, { mut v =>
+    vein.icon_button(mut v, e, "water", "Water the bed", "drop", .Start)
+}) { mut v, move s =>
+    v.col("bubble", ui.Box { style: ground }) { mut v =>
+        v.follow(s.at, [ui.Stop { at: 0.0, opacity: 0.0, y: 4.0 }, ui.Stop { at: 1.0 }])
+        vein.text(mut v, e, "words", "Water the bed", .Footnote, .White)
+    }
+}
+}
+
+namespace samples.behaviour_tree
+
+pub enum Msg { Files(vein.TreeEdit) }
+pub struct Notes { pub items: Vec<vein.TreeItem> = [], pub files: vein.Tree = vein.Tree {} }
+
+pub fn Notes.on(mut s: Notes, msg: Msg) {
+    match msg { .Files(t) => if s.files.edit(t, mut s.items) is .Some(news) { let _ = news } }
+}
+
+pub fn files(mut v: ui.View<Msg>, e: vein.Env, s: Notes) {
+    vein.bare.tree(mut v, e, "files", s.items.view_of(), s.files, { move t => .Files(t) }, vein.TreeSpec { row: 36.0 }, { mut v, i, move state =>
+        let ground = v.style(ui.Style { bg: .Some(if state.active || state.on { e.color(.Tertiary) } else { ui.Color.clear() }), pad: ui.Insets.zero() })
+        let pad = ui.Insets { left: 8.0 + 16.0 * s.items[i].depth.to_f32(), top: 0.0, right: 8.0, bottom: 0.0 }
+        v.row("line", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 8.0, pad, style: ground }) { mut v =>
+            let mark = if !s.items[i].folder { "·" } else if state.open { "−" } else { "+" }
+            vein.text(mut v, e, "mark", mark, .Body, .Secondary)
+            vein.text(mut v, e, "words", s.items[i].words, .Body, .Primary)
+        }
+    }) { mut v, i, move state =>
+        if state.lifted { vein.text(mut v, e, "card", s.items[i].words, .Headline, .Primary) }
+        else { v.rect("before", ui.Box { w: .Fixed(24.0 + 16.0 * s.items[i].depth.to_f32()), h: .Fill }) }
+    }
+}
+
+namespace samples.behaviour_columns
+
+pub enum Msg { Plan(board.Tap) }
+pub struct Week { pub columns: Vec<board.Column> = [], pub plan: board.Board = board.Board {} }
+
+pub fn Week.on(mut s: Week, msg: Msg) {
+    match msg { .Plan(t) => if s.plan.follow(t, mut s.columns) is .Some(card) { let _ = card } }
+}
+
+pub fn week(mut v: ui.View<Msg>, e: vein.Env, s: Week) {
+    let ground = v.style(ui.Style { bg: .Some(e.color(.Tertiary)), radius: 6.0 })
+    let card = v.style(ui.Style { bg: .Some(e.card(v)), radius: 4.0, pad: ui.Insets.all(8.0) })
+    board.bare.columns(mut v, e, "plan", s.columns.view_of(), s.plan, { t => .Plan(t) }, { id => "Card $id" }, { mut v, c =>
+        vein.text(mut v, e, "title", s.columns[c].title, .Headline, .Primary)
+    }, { mut v, id, move state =>
+        let words = if state.lifted { "Holding $id" } else { "Card $id" }
+        vein.text(mut v, e, "words", words, .Body, .Primary)
+    }, { mut v, at => vein.page_dots(mut v, e, s.columns.len(), at) }, board.bare.ColumnsSpec { ground, card, foot: 8.0 })
+}
+
+namespace samples.behaviour_palette
+
+pub enum Msg { Found(vein.PaletteTap<Msg>), Water }
+pub struct Garden { pub search: vein.Palette<Msg> = vein.Palette {}, pub watered: u64 = 0 }
+
+pub fn Garden.on(mut s: Garden, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Found(t) => s.search.follow(t, mut cmds)
+        .Water => s.watered += 1
+    }
+}
+
+pub fn find(mut v: ui.View<Msg>, e: vein.Env, s: Garden) {
+    let commands: Vec<vein.Command<Msg>> = [vein.Command { words: "Water the garden", send: .Water, keys: "cmd+g" }]
+    let p = vein.bare.palette(mut v, e, s.search, commands, { move t => .Found(t) })
+    vein.bare.layer(mut v, e, "find", p.open, .Some(p.close.clone())) { mut v, move o =>
+        let ground = v.style(ui.Style { bg: .Some(e.card(v)), radius: 8.0 })
+        o.panel(mut v, e, ui.Box { w: .Fixed(360.0), pad: ui.Insets.all(8.0), style: ground }) { mut v, move _p =>
+            if p.title != "" { vein.text(mut v, e, "page", p.title, .Footnote, .Secondary) }
+            p.field(mut v, e, "Search", ui.FieldSpec { h: .Fixed(40.0) }, { move words => .Found(.Typed(move words)) })
+            if p.count == 0 { vein.text(mut v, e, "none", "Nothing by that name", .Body, .Secondary) }
+            p.rows(mut v, e, 240.0, { i => 36.0 }) { mut v, i, move row =>
+                let size: vein.TextStyle = if p.lines[i].head { .Footnote } else if row.on { .Headline } else { .Body }
+                vein.text(mut v, e, "words", p.lines[i].words, size, .Primary)
+            }
+        }
+    }
 }

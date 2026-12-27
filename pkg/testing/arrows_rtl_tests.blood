@@ -1,0 +1,167 @@
+/// Arrows right to left: an icon whose name ends in `.backward`, `.forward`, `.leading` or `.trailing` is drawn
+/// mirrored, and no other.
+namespace testing.arrows_rtl_tests
+
+pub enum Msg { Back(vein.BarTap), Path(vein.CrumbTap), Page(u64), Branch(vein.TreeTap), Fold(Option<u64>), Turn, Side(vein.SidebarTap) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    rtl: bool = false
+    /// 0 names of every kind, 1 Vein's own arrows, 2 a shut head and an icon that becomes another, 3 a sidebar.
+    what: u64 = 0
+    path: vein.Breadcrumb = vein.Breadcrumb {}
+    tree: vein.Tree = vein.Tree {}
+    open: Option<u64> = .None
+    turned: bool = false
+    side: vein.Sidebar = vein.Sidebar {}
+}
+
+priv fn mark(mut v: ui.View<Msg>, name: str) { v.system_symbol(name, name, 24.0, 17.0, ui.FACE_REGULAR, .StyleInk) }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        let way = v.style(ui.Style { direction: if s.rtl { .RightToLeft } else { .LeftToRight }, pad: ui.Insets.zero() })
+        v.col("all", ui.Box { w: .Fill, h: .Fill, style: way }) { mut v =>
+            if s.what == 0 {
+                for name in ["chevron.backward", "chevron.forward", "arrow.uturn.backward", "arrow.forward|arrow_forward", "chevron.left", "arrow.right", "forward.end", "mine:step.forward", "sidebar.leading", "sidebar.trailing", "sidebar.left"] { mark(mut v, name) }
+                let held = v.style(ui.Style { direction: .LeftToRight, pad: ui.Insets.zero() })
+                v.col("held", ui.Box { style: held }) { mut v => mark(mut v, "arrow.backward") }
+            } else if s.what == 1 {
+                vein.navigation(mut v, e, "page", vein.Bar { title: "Soups", large: false, back: true }, { t => .Back(t) }) { mut v =>
+                    vein.breadcrumb(mut v, e, "path", ["Library", "Soups"], s.path, { move t => .Path(t) })
+                    vein.pagination(mut v, e, "pages", 2, 20, { i => .Page(i) })
+                    vein.tree(mut v, e, "tree", [vein.TreeItem { id: 1, words: "Broths", folder: true }], s.tree, { t => .Branch(t) })
+                }
+            } else if s.what == 3 {
+                let items: Vec<vein.SidebarItem> = [vein.SidebarItem { words: "Inbox" }]
+                vein.sidebar_view(mut v, e, "side", items, s.side, vein.SidebarSpec {}, { t => .Side(t) }) { mut v, move part =>
+                    if part is .Page(_) { vein.text(mut v, e, "words", "Your inbox", .Body, .Primary) }
+                }
+            } else {
+                vein.accordion(mut v, e, "faq", [vein.Fold { title: "Which milk?" }], s.open, { i => .Fold(i) }) { mut v, _i =>
+                    vein.text(mut v, e, "answer", "Oat", .Body, .Primary)
+                }
+                v.button("turn", "Turn", .Turn)
+                v.system_symbol("arrow", if s.turned { "checkmark" } else { "chevron.forward" }, 24.0, 17.0, ui.FACE_REGULAR, .StyleInk)
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Fold(i) => s.open = i
+            .Turn => s.turned = true
+            .Side(t) => s.side.follow(t)
+            .Back(_) | .Path(_) | .Page(_) | .Branch(_) => ()
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn start(mut p: testing.Phone<Msg>, rtl: bool, what: u64) -> App {
+    let app = App { system: p.system, rtl, what }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    app
+}
+
+/// The names of the icons of the frame on the screen, a mirrored one with a `~` before it.
+priv fn drawn(p: testing.Phone<Msg>) -> Vec<str> {
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(p.w.slab.v.decl, p.w.slab.shown)
+    ui.engine.encode_gpu(p.w.slab.v.decl, p.w.slab.shown, ui.tokens.Theme.Light, mut fb)
+    let out: Vec<str> = []
+    for r in fb.icons {
+        let from = r.byte_off.to_u64()
+        let to = from + (r.byte_len & 0x7FFFu32).to_u64()
+        let name = if fb.text.len() > 0 { std.text.from_utf8_lossy(fb.text[from..to]) } else { std.text.from_utf8_lossy(p.w.slab.v.decl.bytes[from..to]) }
+        out.push(if r.byte_len & ui.engine.ICON_MIRRORED != 0u32 { "~$name" } else { name })
+    }
+    out
+}
+
+priv fn has(names: Vec<str>, name: str) -> bool { for n in names { if n == name { break true } } else { false } }
+
+/// Where the drawn chevron's two strokes end across, less where they begin.
+priv fn points(p: testing.Phone<Msg>) -> f32 {
+    let x: f32 = 0.0
+    for s in p.w.slab.v.decl.strokes { x += std.simd.f32x4.to_array(s.end_w)[0u64] - std.simd.f32x4.to_array(s.ctrl)[0u64] }
+    x
+}
+
+/// How far the chevron turns as its head opens.
+priv fn turns(p: testing.Phone<Msg>) -> f32 {
+    for f in p.w.slab.v.decl.follows { if f.stops[1u64].turn != 0.0 { return f.stops[1u64].turn } }
+    0.0
+}
+
+test "arrows: right to left a name that ends in .backward or .forward is mirrored, and no other" {
+    for rtl in [false, true] {
+        let p = testing.phone<Msg>()
+        let app = start(mut p, rtl, 0)
+        let names = drawn(p)
+        let m = if rtl { "~" } else { "" }
+        let all = std.text.join(names.clone(), " ")
+        for name in ["chevron.backward", "chevron.forward", "arrow.uturn.backward", "arrow.forward|arrow_forward", "sidebar.leading", "sidebar.trailing"] {
+            assert p.check(has(names, "$m$name"), "$name, rtl $rtl: $all")
+        }
+        // A side of the screen, another word, a set's own icon, and one in a view held left to right.
+        for name in ["chevron.left", "arrow.right", "forward.end", "mine:step.forward", "arrow.backward", "sidebar.left"] {
+            assert p.check(has(names, name), "$name, rtl $rtl: $all")
+        }
+    }
+}
+
+test "arrows: right to left Vein's header, breadcrumb, page numbers and tree point the other way" {
+    for rtl in [false, true] {
+        let p = testing.phone<Msg>()
+        let app = start(mut p, rtl, 1)
+        let names = drawn(p)
+        let m = if rtl { "~" } else { "" }
+        let back: u64 = 0
+        let on: u64 = 0
+        for n in names {
+            if n == "${m}chevron.backward" { back += 1 }
+            if n == "${m}chevron.forward" { on += 1 }
+        }
+        // Back in the header and to the page before, and on to the next one, the next crumb and into the folder.
+        let all = std.text.join(names.clone(), " ")
+        assert p.check(back == 2 && on == 3, "rtl $rtl: $all")
+    }
+}
+
+test "arrows: the sidebar's button shows the side the sidebar is at" {
+    for rtl in [false, true] {
+        let p = testing.phone<Msg>()
+        let app = start(mut p, rtl, 3)
+        let names = drawn(p)
+        let all = std.text.join(names.clone(), " ")
+        assert p.check(has(names, if rtl { "~sidebar.leading" } else { "sidebar.leading" }), "rtl $rtl: $all")
+    }
+}
+
+test "arrows: a shut head points on and an open one down, whichever way it reads" {
+    for rtl in [false, true] {
+        let p = testing.phone<Msg>()
+        let app = start(mut p, rtl, 2)
+        // Its tip is on the side the view reads towards, and it turns from there to point down.
+        let x = points(p)
+        assert p.check(if rtl { x < 0.0 } else { x > 0.0 }, "rtl $rtl: $x")
+        assert p.tap(mut app, "Which milk?") && p.settle(mut app)
+        let turn = turns(p)
+        assert p.check(turn == (if rtl { 0.0 - 90.0 } else { 90.0 }), "rtl $rtl: $turn")
+    }
+}
+
+test "arrows: an arrow that becomes another icon stays mirrored while it leaves" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = start(mut p, true, 2)
+    assert p.tap(mut app, "Turn")
+    p.wait(mut app, 0.05)
+    let names = drawn(p)
+    let all = std.text.join(names.clone(), " ")
+    assert p.check(has(names, "~chevron.forward") && has(names, "checkmark"), all.clone())
+    let _ = p.settle(mut app)
+    assert !has(drawn(p), "~chevron.forward")
+}

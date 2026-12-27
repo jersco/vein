@@ -36,12 +36,13 @@ pub fn table_with<Msg: std.Clone + std.Storable, R: vein.TableRows>(mut v: ui.Vi
         }
         // The menus lie over the whole window, where a tap anywhere else closes them.
         let open = state.menu is .Some(_) || state.head_menu is .Some(_) || state.picking
+        let mirrored = v.rtl()
         let left = v.present("menus", ui.Layer { open, holds: .Touch, motion: e.theme.motion.droplet }) { mut v, move at =>
             v.stack("over", ui.Box { h: .Fill }) { mut v =>
                 v.follow(at.shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
                 if state.menu is .Some(_) { menu(mut v, e, "row-menu", spec.actions.view_of(), .Some(state.menu_at ?? e.pressed)) { i => send(.Acted(i)) } }
                 if state.picking { sort_menu(mut v, e, spec, state, { move t => send(move t) }) }
-                if state.head_menu is .Some(c) && c < spec.columns.len() { menu(mut v, e, "head-menu", head_actions(e, spec, state, c).view_of(), .Some(state.head_at)) { i => send(.HeadActed(i)) } }
+                if state.head_menu is .Some(c) && c < spec.columns.len() { menu(mut v, e, "head-menu", head_actions(e, spec, state, c, mirrored).view_of(), .Some(state.head_at)) { i => send(.HeadActed(i)) } }
             }
         }
         if left is .Some(_) { v.answer(send(.Shut)) }
@@ -68,7 +69,7 @@ priv struct TableFit {
 }
 
 /// The words of a cell.
-priv fn table_words(e: Env, col: Column, c: TableCell) -> str from {} {
+fn table_words(e: Env, col: Column, c: TableCell) -> str from {} {
     match c {
         .Words(w) => "$w"
         .Number(n) => if col.unit != "" { e.amount(n, col.places, col.unit) } else { e.decimal(n, col.places) }
@@ -180,7 +181,7 @@ priv fn cell_text<Msg>(mut v: ui.View<Msg>, e: Env, c: u64, words: str, w: f32, 
     // A number is never broken in two: it is set smaller, and cut only after that.
     let number = !two && has_digits(words)
     let fitted = if two { unbroken(mut v, e, words, font, w - 2.0 * pad) } else if number { font.shrinks(e.theme.text.figure_least) } else if names { font.shrinks(e.theme.text.label_least) } else { font }
-    let words_style = ui.Style { font: ui.Font { align: if right { .Right } else { .Left }, ..fitted }, color: .Some(e.color(ink)), pad: ui.Insets { left: pad, top, right: pad, bottom: h - line - top } }
+    let words_style = ui.Style { font: ui.Font { align: if right && !v.rtl() { .Right } else { .Left }, ..fitted }, text_align: at_end(v, right), color: .Some(e.color(ink)), pad: ui.Insets { left: pad, top, right: pad, bottom: h - line - top } }
     if around is .Some(mark) {
         // A fill behind words alone is not painted: it is a box around them.
         let room: ui.Group = v.open_row("k$c", ui.Box { style: v.style(mark), w: .Fixed(w), h: .Fixed(h), align: .Center })
@@ -193,6 +194,10 @@ priv fn cell_text<Msg>(mut v: ui.View<Msg>, e: Env, c: u64, words: str, w: f32, 
     // A line limit ends at a word, which suits a number and not a name: a name keeps as many letters as fit.
     v.text_box("c$c", words, .Fixed(w), .Fixed(h), st, if number { 1 } else { 0 })
 }
+
+/// What stands at its line's end, as a number under its head, is at the right, and at the left where the app reads from
+/// there. Said outright: words that ask for nothing but their start come to the right.
+fn at_end<Msg>(v: ui.View<Msg>, end: bool) -> Option<ui.TextAlign> { if end && v.rtl() { .Some(.Left) } else { .None } }
 
 priv fn table_line<Msg>(mut v: ui.View<Msg>, e: Env, key: str) {
     v.rect(key, ui.Box { w: .Fill, h: .Fixed(e.theme.shape.line), style: v.style(ui.Style { bg: .Some(e.of(e.theme.colors.line)), pad: ui.Insets.zero() }) })
@@ -241,8 +246,6 @@ priv fn sorted_of(state: Table, col: u64) -> Option<(u64, bool)> {
 priv fn head_cell<Msg>(mut v: ui.View<Msg>, e: Env, c: u64, col: Column, w: f32, state: Table, send: |move TableTap| -> Msg from {}) {
     let pad = e.pt(e.theme.size.table_pad)
     let sorted = sorted_of(state, c)
-    let label = col.head.clone()
-    if sorted is .Some((_, down)) { label = "$label, ${e.say(if down { "Sorted descending" } else { "Sorted ascending" })}" }
     v.stack_ix(c, ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
         // While a cell of the column is typed in, its head ends that: a keyboard of digits has no key for it.
         let sizing = state.sizing == .Some(c)
@@ -258,8 +261,7 @@ priv fn head_cell<Msg>(mut v: ui.View<Msg>, e: Env, c: u64, col: Column, w: f32,
             if sizing { head_edge(mut v, e, c, w, state, { move t => send(move t) }) }
             return
         }
-        let face = v.style(e.unseen())
-        press_box(mut v, "sort", label, .Fill, .Fill, face, e.is_disabled(), send(.Sort(c, e.keys.mods.shift)))
+        let _ = vein.bare.head_press(mut v, e, state, c, col.head, { move t => send(move t) }, ui.StyleId.none())
         if !e.is_disabled() && v.pan(.Hold) is .Some(ev) && ev.kind is .Start { v.answer(send(.HeadMenu(c, ev.rect))); v.feel(.Tick) }
         v.row("name", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: e.space(.Tight), justify: if col.number { .End } else { .Start }, pad: ui.Insets { left: pad, top: 0.0, right: pad, bottom: 0.0 } }) { mut v =>
             v.decorative()
@@ -273,9 +275,6 @@ priv fn head_cell<Msg>(mut v: ui.View<Msg>, e: Env, c: u64, col: Column, w: f32,
         head_edge(mut v, e, c, w, state, { move t => send(move t) })
     }
 }
-
-/// How a press on a row chooses, by what is held and what presses.
-priv fn press_of(e: Env) -> TablePress { if e.keys.mods.shift { .Range } else if e.keys.mods.cmd { .Also } else if e.look.mouse { .Only } else { .Open } }
 
 /// The box of a row as something to press: the whole of its column, to the row's left edge.
 priv fn row_tick<Msg: std.Clone, R: vein.TableRows>(mut v: ui.View<Msg>, e: Env, spec: TableSpec, at: u64, row: u64, w: f32, on: bool, send: |move TableTap| -> Msg from {}, data: R) {
@@ -302,43 +301,6 @@ priv fn row_menu<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, spe
                 v.system_symbol("icon", "ellipsis", e.pt(14.0), e.pt(14.0), ui.FACE_SEMIBOLD, .Color { color: e.color(.Secondary) })
             }
         }
-    }
-}
-
-/// The keys of the row the keyboard is at.
-priv fn table_keys<Msg>(mut v: ui.View<Msg>, send: |move TableTap| -> Msg from {}) {
-    let keys: [(str, TableTap); 14] = [("left", .Across(-1)), ("right", .Across(1)), ("home", .Across(-1000000)), ("end", .Across(1000000)), ("up", .Move(-1, false)), ("down", .Move(1, false)), ("shift+up", .Move(-1, true)), ("shift+down", .Move(1, true)), ("space", .Toggle), ("enter", .Open), ("shift+enter", .Menu(.None)), ("escape", .Clear), ("cmd+a", .All), ("cmd+c", .Copy)]
-    for (words, tap) in keys {
-        let c = chord(words)
-        if c.key is .Some(k) { v.on_key(k, c.mods, send(tap.clone())) }
-    }
-}
-
-/// What a screen reader says of a row: every cell after the name of its column.
-priv fn table_said<R: vein.TableRows>(e: Env, spec: TableSpec, state: Table, row: u64, data: R) -> str from {} {
-    let out = ""
-    for c in state.shown(spec.columns.len()) {
-        if out != "" { out.push(", ") }
-        out.push("${spec.columns[c].head}: ${table_words(e, spec.columns[c], data.row_cell(row, c))}")
-    }
-    out
-}
-
-/// The button under a row, which is all of it: what it chooses, what a screen reader says and the keyboard.
-priv fn row_hit<Msg: std.Clone, R: vein.TableRows>(mut v: ui.View<Msg>, e: Env, spec: TableSpec, state: Table, at: u64, row: u64, on: bool, send: |move TableTap| -> Msg from {}, data: R) {
-    let c = e.theme.colors
-    let st = v.style(e.ringed(ui.Style { bg: .Some(if on { e.picked(c.chosen, e.of(c.pressed)) } else { ui.Color.clear() }), pressed_bg: .Some(e.of(c.pressed)), font: silent(), pad: ui.Insets.zero() }))
-    press_box(mut v, "hit", table_said(e, spec, state, row, data), .Fill, .Fill, st, e.is_disabled(), send(.Press(at, press_of(e))))
-    if spec.select != .None { v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "") }
-    v.describe_place(at + 1, data.row_count())
-    // The cell the keyboard picked is said by itself: its row's button would say every column first.
-    if state.moves > 0 && at == state.cursor && state.editing.is_none() {
-        if state.across is .Some(c) && c < spec.columns.len() { v.announce("${spec.columns[c].head}: ${table_words(e, spec.columns[c], data.row_cell(row, c))}") }
-    }
-    if at == std.num.min<u64>(state.cursor, data.row_count() - 1) {
-        table_keys(mut v, { move t => send(move t) })
-        // The keyboard stays with the row as the arrows move it, and comes back to it after a cell was typed in.
-        if state.moves > 0 && state.editing.is_none() { v.takes_focus() }
     }
 }
 
@@ -375,8 +337,11 @@ priv fn edit_cell<Msg: std.Clone + std.Storable, R: vein.TableRows>(mut v: ui.Vi
     let col = spec.columns[c]
     if state.editing == .Some((at, c)) && state.edit_key == data.row_key(row) {
         let high = e.theme.size.table_row - 4.0
-        v.col("edit$c", ui.Box { w: .Fixed(w), h: .Fixed(h), justify: .Center, pad: ui.Insets.xy(e.space(.Tight), 0.0) }) { mut v =>
-            let o = FieldOptions { name: col.head.clone(), holds: if col.number { .Decimal } else { .Text }, height: high, right: col.number }
+        // A field knows left and right and no end, so where the app reads from the right a number's is laid from the left.
+        let turned = col.number && v.rtl()
+        let way = if turned { v.style(ui.Style { direction: .LeftToRight, pad: ui.Insets.zero() }) } else { ui.StyleId.none() }
+        v.col("edit$c", ui.Box { w: .Fixed(w), h: .Fixed(h), justify: .Center, pad: ui.Insets.xy(e.space(.Tight), 0.0), style: way }) { mut v =>
+            let o = FieldOptions { name: col.head.clone(), holds: if col.number { .Decimal } else { .Text }, height: high, right: col.number && !turned }
             // What was typed is kept when the keyboard goes elsewhere.
             let done = send(.Done)
             field_leaving(mut v, e, "field", o, state.draft, true, { move x => send(.Typed(move x)) }, { => .Some(done.clone()) })
@@ -390,16 +355,22 @@ priv fn edit_cell<Msg: std.Clone + std.Storable, R: vein.TableRows>(mut v: ui.Vi
     v.stack_ix(c, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
         // A mouse's first click chooses the row, as anywhere in it, and the next one types.
         let again = !e.look.mouse || at == state.cursor && state.chosen.has(data.row_key(row))
-        let tap: TableTap = if again && !e.keys.mods.shift && !e.keys.mods.cmd { .Edit(at, c) } else { .Press(at, press_of(e)) }
+        let tap: TableTap = if again && !e.keys.mods.shift && !e.keys.mods.cmd { .Edit(at, c) } else { .Press(at, vein.bare.table_how(e)) }
         let face = v.style(e.unseen())
         press_box(mut v, "cell", "${col.head}: $words", .Fill, .Fill, face, e.is_disabled(), send(tap))
         // A click leaves the keyboard here, so the keys are heard here too.
-        if at == state.cursor { table_keys(mut v, { move t => send(move t) }) }
+        if at == state.cursor { vein.bare.table_keys(mut v, { move t => send(move t) }) }
         v.col("words", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.decorative()
-            cell_text(mut v, e, c, words, w, h, false, .Primary, col.number, if at_cell(state, at, c) { .Some(picked) } else { .None }, names)
+            cell_text(mut v, e, c, words, w, h, false, .Primary, col.number, if state.at_cell(at, c) { .Some(picked) } else { .None }, names)
         }
     }
+}
+
+/// The ground of a row, which is all of it and what is pressed.
+fn row_ground<Msg>(mut v: ui.View<Msg>, e: Env, on: bool) -> ui.StyleId {
+    let c = e.theme.colors
+    v.style(ui.Style { bg: .Some(if on { e.picked(c.chosen, e.of(c.pressed)) } else { ui.Color.clear() }), pressed_bg: .Some(e.of(c.pressed)) })
 }
 
 /// The cell the keyboard picked: a quiet fill, unless its row is filled as chosen, and the row's keyboard ring goes
@@ -410,8 +381,6 @@ priv fn picked_cell(e: Env, row: ui.Id, chosen: bool) -> ui.Style {
     e.ringed(ui.Style { bg, radius: r, corners: e.corners(r), focus_for: row, pad: ui.Insets.zero() })
 }
 
-priv fn at_cell(state: Table, place: u64, col: u64) -> bool { state.moves > 0 && place == state.cursor && state.across == .Some(col) }
-
 /// The room of a cell of your own.
 priv fn own_box(w: ui.Sizing, h: f32, right: bool, pad: f32, style: ui.StyleId = ui.StyleId.none()) -> ui.Box { ui.Box { style, w, h: .Fixed(h), align: .Center, justify: if right { .End } else { .Start }, pad: ui.Insets { left: pad, top: 0.0, right: pad, bottom: 0.0 } } }
 
@@ -421,13 +390,13 @@ priv fn table_cells<Msg: std.Clone + std.Storable, R: vein.TableRows>(mut v: ui.
     for i in from..to {
         let c = f.cols[i]
         if spec.columns[c].own {
-            let room: ui.Group = v.open_row("c$c", own_box(.Fixed(f.w[i]), row_h, spec.columns[c].number, e.pt(e.theme.size.table_pad), v.style(if at_cell(state, p, c) { picked } else { ui.Style { pad: ui.Insets.zero() } })))
+            let room: ui.Group = v.open_row("c$c", own_box(.Fixed(f.w[i]), row_h, spec.columns[c].number, e.pt(e.theme.size.table_pad), v.style(if state.at_cell(p, c) { picked } else { ui.Style { pad: ui.Insets.zero() } })))
             v.decorative()
             cell(mut v, CellAt { row, col: c })
             v.end(move room)
         } else if spec.columns[c].edits { edit_cell(mut v, e, spec, state, p, row, c, f.w[i], row_h, { move t => send(move t) }, data, picked, i == 0) }
         else {
-            cell_text(mut v, e, c, table_words(e, spec.columns[c], data.row_cell(row, c)), f.w[i], row_h, false, .Primary, spec.columns[c].number, if at_cell(state, p, c) { .Some(picked) } else { .None }, i == 0)
+            cell_text(mut v, e, c, table_words(e, spec.columns[c], data.row_cell(row, c)), f.w[i], row_h, false, .Primary, spec.columns[c].number, if state.at_cell(p, c) { .Some(picked) } else { .None }, i == 0)
             v.decorative()
         }
     }
@@ -452,8 +421,8 @@ priv fn table_wide<Msg: std.Clone + std.Storable, R: vein.TableRows>(mut v: ui.V
             end += f.w[i]
             if !(want == .Some(f.cols[i])) { continue }
             let seen = f.room - f.check - f.fixed
-            if end - at.x > seen { v.slide_to(at, end - seen, ui.motion.SETTLE) }
-            else if end - f.w[i] < at.x { v.slide_to(at, end - f.w[i], ui.motion.SETTLE) }
+            if end - at.x > seen { v.slide_to(at, end - seen, motion.SETTLE) }
+            else if end - f.w[i] < at.x { v.slide_to(at, end - f.w[i], motion.SETTLE) }
         }
     }
     let head_h = e.pt(e.theme.size.table_head)
@@ -478,10 +447,10 @@ priv fn table_wide<Msg: std.Clone + std.Storable, R: vein.TableRows>(mut v: ui.V
             let row = state.row(p, rows)
             let on = spec.select != .None && state.chosen.has(data.row_key(row))
             v.stack("row", ui.Box { h: .Fixed(row_h) }) { mut v =>
-                if state.moves > 0 && p == state.cursor { v.reveal(state.moves, .Nearest) }
-                row_hit(mut v, e, spec, state, p, row, on, { move t => send(move t) }, data)
+                let ground = row_ground(mut v, e, on)
+                let (hit, _, _) = vein.bare.row_press(mut v, e, p, spec, state, data, { move t => send(move t) }, ground)
                 let boxes = box_wanted(mut v, e, state, p)
-                let picked = picked_cell(e, v.scope_id().child("hit"), on)
+                let picked = picked_cell(e, hit, on)
                 v.row("cells", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
                     // The row's button says what is in it, unless its cells are buttons of their own.
                     let typed = spec.columns.any({ c => c.edits })

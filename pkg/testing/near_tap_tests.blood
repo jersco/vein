@@ -1,0 +1,183 @@
+/// A finger means one thing: a tap a little beside a small button is the button's, and what lies there hears nothing
+/// of it (`View.tap`, `View.tap_over`, the double tap of `View.zoom_by_fingers`).
+namespace testing.near_tap_tests
+
+pub enum Msg { Dot, Under, Row, Star, Mark, Lid, Track, Slid(f32), Pane, Width(f32), Gap, Out }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    dot: u64 = 0
+    under: u64 = 0
+    row: u64 = 0
+    star: u64 = 0
+    mark: u64 = 0
+    lid: u64 = 0
+    track: u64 = 0
+    slid: f32 = 0.5
+    slides: u64 = 0
+    pane: u64 = 0
+    width: f32 = 100.0
+    widths: u64 = 0
+    gap: u64 = 0
+    out: u64 = 0
+}
+
+/// A button of 20 by 20, which answers a finger 12 points beyond each side.
+priv fn small<Msg>(mut v: ui.View<Msg>, words: str, move msg: Msg) {
+    v.button_box(words, words, .Fixed(20.0), .Fixed(20.0), ui.StyleId.none(), move msg)
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            // 0 to 100.
+            v.col("under", ui.Box { w: .Fixed(300.0), h: .Fixed(100.0) }) { mut v =>
+                if v.tap(.All) is .Some(_) { v.answer(.Under) }
+                small(mut v, "Dot", .Dot)
+            }
+            // 100 to 160, a row that is pressed as a whole.
+            v.row("row", ui.Box { w: .Fixed(300.0), h: .Fixed(60.0) }) { mut v =>
+                v.on_click(.Row)
+                small(mut v, "Star", .Star)
+            }
+            // 160 to 360, zoomed by two taps.
+            v.col("photo", ui.Box { w: .Fixed(300.0), h: .Fixed(200.0) }) { mut v =>
+                let camera = v.zoom_by_fingers(4.0, false, 1.0, 300.0, 200.0, .None, .Box, true)
+                small(mut v, "Mark", .Mark)
+                v.text("zoomed", "at ${(v.slide_now(camera.scale).x * 100.0 + 0.5).to_u64()}%", ui.StyleId.none())
+            }
+            // Under the zoomable and no part of it, from 360.
+            v.col("gap", ui.Box { h: .Fixed(40.0) }) { mut v => small(mut v, "Out", .Out) }
+            // 400 to 424: a slider lower than a finger is wide.
+            vein.bare.range(mut v, e, "slider", "Volume", ui.Box { w: .Fixed(228.0), h: .Fixed(24.0) }, s.slid, { x => .Slid(x) }) { mut v, move state =>
+                v.col("knob", ui.Box { w: .Fixed(28.0), h: .Fill }) { mut v => state.thumb(mut v) }
+            }
+            // 424 to 464, with a cover of 20 by 20: it is nothing to press.
+            v.col("gap2", ui.Box { w: .Fixed(300.0), h: .Fixed(40.0) }) { mut v =>
+                if v.tap() is .Some(_) { v.answer(.Gap) }
+                v.col("cover", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut _v => () }
+                v.covers()
+            }
+            // 464 to 564: a pane, a divider of 12 points and the rest.
+            v.row("split", ui.Box { w: .Fixed(300.0), h: .Fixed(100.0) }) { mut v =>
+                let at = v.slide("width", s.width)
+                v.col("pane", ui.Box { w: .Fixed(100.0), h: .Fill }) { mut v =>
+                    if v.tap() is .Some(_) { v.answer(.Pane) }
+                }
+                vein.bare.resize(mut v, e, "bar", "Divider", ui.Box { w: .Fixed(12.0), h: .Fill }, at, vein.Range { min: 50.0, max: 200.0 }, { x => .Width(x) }) { mut _v, move _s => () }
+            }
+            // 564 to 584, and under it from 584 a track that hears a tap over what is in it.
+            small(mut v, "Lid", .Lid)
+            v.col("track", ui.Box { w: .Fixed(300.0), h: .Fixed(40.0) }) { mut v =>
+                if v.tap_over() is .Some(_) { v.answer(.Track) }
+            }
+        }
+    }
+
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Dot => s.dot += 1u64
+            .Under => s.under += 1u64
+            .Row => s.row += 1u64
+            .Star => s.star += 1u64
+            .Mark => s.mark += 1u64
+            .Lid => s.lid += 1u64
+            .Track => s.track += 1u64
+            .Slid(x) => { s.slid = x; s.slides += 1u64 }
+            .Pane => s.pane += 1u64
+            .Width(x) => { s.width = x; s.widths += 1u64 }
+            .Gap => s.gap += 1u64
+            .Out => s.out += 1u64
+        }
+    }
+
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn opened(mut app: App) -> testing.Phone<Msg> {
+    let p = testing.phone<Msg>()
+    app.system = p.system
+    p.show(mut app)
+    p
+}
+
+test "a tap beside a small button is the button's alone, and past its reach it is the box's" {
+    let app = App {}
+    let p = opened(mut app)
+    p.tap_at(mut app, 10.0, 26.0)
+    assert p.check(app.dot == 1u64 && app.under == 0u64, "beside: Dot ${app.dot}, the box ${app.under}")
+    p.tap_at(mut app, 10.0, 34.0)
+    assert p.check(app.dot == 1u64 && app.under == 1u64, "past its reach: Dot ${app.dot}, the box ${app.under}")
+}
+
+test "a mouse's click beside a small button is the button's alone" {
+    let app = App {}
+    let p = opened(mut app)
+    p.mouse()
+    p.tap_at(mut app, 10.0, 26.0)
+    assert p.check(app.dot == 1u64 && app.under == 0u64, "Dot ${app.dot}, the box ${app.under}")
+}
+
+test "a row that is a button keeps a tap beside a button in it" {
+    let app = App {}
+    let p = opened(mut app)
+    p.tap_at(mut app, 10.0, 126.0)
+    assert p.check(app.row == 1u64 && app.star == 0u64, "the row ${app.row}, Star ${app.star}")
+    p.tap_at(mut app, 10.0, 110.0)
+    assert p.check(app.row == 1u64 && app.star == 1u64, "on it: the row ${app.row}, Star ${app.star}")
+}
+
+test "two taps beside a button over what is zoomed press it twice and zoom nothing" {
+    let app = App {}
+    let p = opened(mut app)
+    p.tap_at(mut app, 10.0, 354.0)
+    p.tap_at(mut app, 10.0, 354.0)
+    p.rest(mut app, 1.0)
+    assert p.check(app.out == 2u64, "Out ${app.out}") && p.check(p.sees("at 100%"), "zoomed")
+    // Away from it, two taps zoom as ever.
+    p.tap_at(mut app, 150.0, 260.0)
+    p.tap_at(mut app, 150.0, 260.0)
+    p.rest(mut app, 1.0)
+    assert p.gone("at 100%")
+}
+
+test "two taps beside a button in what is zoomed press it twice and zoom, as two on it do" {
+    let app = App {}
+    let p = opened(mut app)
+    p.tap_at(mut app, 10.0, 186.0)
+    p.tap_at(mut app, 10.0, 186.0)
+    p.rest(mut app, 1.0)
+    assert p.check(app.mark == 2u64, "Mark ${app.mark}") && p.gone("at 100%")
+}
+
+test "a tap beside a slider presses nothing of it" {
+    let app = App {}
+    let p = opened(mut app)
+    // Its one control is for the keys and a screen reader: a finger's tap is heard by the track alone.
+    p.tap_at(mut app, 100.0, 430.0)
+    assert p.check(app.slides == 0u64, "the slider was told ${app.slides} times and is at ${app.slid}")
+}
+
+test "a tap beside a divider is the pane's, and the divider stays" {
+    let app = App {}
+    let p = opened(mut app)
+    p.tap_at(mut app, 94.0, 514.0)
+    assert p.check(app.widths == 0u64 && app.pane == 1u64, "the divider ${app.widths}, the pane ${app.pane}")
+}
+
+test "a tap beside a small cover is the box's" {
+    let app = App {}
+    let p = opened(mut app)
+    p.tap_at(mut app, 10.0, 450.0)
+    assert p.check(app.gap == 1u64, "beside: the box ${app.gap}")
+}
+
+test "a tap that a button beside takes is not heard over it either" {
+    let app = App {}
+    let p = opened(mut app)
+    p.tap_at(mut app, 10.0, 588.0)
+    assert p.check(app.lid == 1u64 && app.track == 0u64, "Lid ${app.lid}, the track ${app.track}")
+    p.tap_at(mut app, 10.0, 610.0)
+    assert p.check(app.lid == 1u64 && app.track == 1u64, "past its reach: Lid ${app.lid}, the track ${app.track}")
+}

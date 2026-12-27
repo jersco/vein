@@ -1,0 +1,214 @@
+/// A command palette with nothing of Vein's look on it: what `vein.palette` is made of.
+namespace vein.bare
+
+/// One line of what a palette found: a heading, or a command.
+pub struct PaletteLine {
+    pub head: bool
+    /// The heading, or the command's name.
+    pub words: str
+    pub detail: str = ""
+    pub symbol: str = ""
+    pub keys: str = ""
+    pub disabled: bool = false
+}
+
+/// What a palette shows now, and what its field and rows send: see `palette`.
+pub struct Finding<Msg> {
+    pub open: bool
+    pub busy: bool
+    /// The words in the field.
+    pub typed: str
+    /// The lines, headings and all, in the order they stand.
+    pub lines: Vec<PaletteLine> = []
+    /// How many of them are commands, and which of those is chosen.
+    pub count: u64 = 0
+    pub on: u64 = 0
+    /// The further list that shows: its name and what its empty field says. "" without one.
+    pub title: str = ""
+    pub hint: str = ""
+    /// What closes the palette.
+    pub close: Msg
+    asked: u64 = 0
+    presses: Vec<Msg> = []
+    takes: Vec<Msg> = []
+    /// Return and Backspace, each only where it does something.
+    enter: Vec<Msg> = []
+    back: Vec<Msg> = []
+    page: Vec<Msg> = []
+}
+
+/// Everything a command palette does but its look. Call it once in `draw`, where `vein.palette` would stand: it binds
+/// the keys of every command and cmd+k, searches what `state.typed` asks for, and hands back what to show. `state` and
+/// `list` are those of `vein.palette`, and `Palette.follow` follows what `send` makes.
+///
+/// Draw it in a `vein.bare.layer` that is open while `state.open` and closes with `p.close`: the field with `p.field`,
+/// the lines with `p.rows`, and all around them what you like.
+///
+/// ```blood
+/// let p = vein.bare.palette(mut v, e, s.palette, s.commands(), { move t => .Palette(t) })
+/// vein.bare.layer(mut v, e, "find", p.open, .Some(p.close.clone())) { mut v, move o =>
+///     let ground = v.style(ui.Style { bg: .Some(e.card(v)), radius: 8.0 })
+///     o.panel(mut v, e, ui.Box { w: .Fixed(360.0), pad: ui.Insets.all(8.0), style: ground }) { mut v, move _ =>
+///         p.field(mut v, "Search", ui.FieldSpec { h: .Fixed(40.0) }, { move words => .Palette(.Typed(move words)) })
+///         p.rows(mut v, e, 320.0, { i => 36.0 }) { mut v, i, move s =>
+///             vein.text(mut v, e, "words", p.lines[i].words, if s.on { .Headline } else { .Body }, .Primary)
+///         }
+///     }
+/// }
+/// ```
+pub fn palette<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, state: vein.Palette<Msg>, list: [vein.Command<Msg>], send: |move vein.PaletteTap<Msg>| -> Msg) -> Finding<Msg> {
+    vein.commands(mut v, list)
+    if !state.open { v.key(.Char { ch: 107u32 }, ui.Mods { cmd: true }, send(.Open)) }
+    let p = Finding<Msg> { open: state.open, busy: state.busy, typed: state.typed.clone(), close: send(.Close), asked: state.asked }
+    if !state.open { return p }
+    let picks: Vec<vein.Hit> = []
+    let paged = state.pages.len() > 0
+    if paged {
+        let top = state.pages.len() - 1
+        let none: Vec<vein.Command<Msg>> = []
+        p.lines = vein.lines_found(state.pages[top].commands, none, state.typed, mut picks)
+        p.title = state.pages[top].title.clone()
+        p.hint = state.pages[top].hint.clone()
+    } else {
+        p.lines = vein.lines_found(list, state.things, state.typed, mut picks)
+    }
+    p.count = picks.len()
+    p.on = if p.count == 0 { 0u64 } else { std.num.min<u64>(state.at, p.count - 1) }
+    let n: u64 = 0
+    let off = false
+    for l in p.lines {
+        if l.head { continue }
+        if n == p.on { off = l.disabled }
+        n += 1
+    }
+    // All of it is made here, from the app's own list, so that what is sent is what is drawn.
+    for i in 0..p.count {
+        let h = picks[i]
+        let chosen = if paged { state.pages[state.pages.len() - 1].commands[h.ix].send.clone() } else if h.thing { state.things[h.ix].send.clone() } else { list[h.ix].send.clone() }
+        let after = send(.Settled)
+        p.presses.push(send(.Choose([move chosen, move after])))
+        p.takes.push(send(.At(i)))
+    }
+    if p.count > 0 && !off { p.enter.push(p.presses[p.on].clone()) }
+    if state.typed == "" && paged { p.back.push(send(.Back)) }
+    if paged { p.page.push(send(.Back)) }
+    p
+}
+
+/// What leaves a further list for the one before, for a chip that names it: `.None` in the first.
+pub fn Finding.leave<Msg: std.Clone>(p: Finding<Msg>) -> Option<Msg> {
+    if p.page.len() > 0 { .Some(p.page[0].clone()) } else { .None }
+}
+
+/// The field, with what it does while the palette is up: it takes the keyboard, Backspace in it while empty leaves a
+/// further list, the way back does the same, cmd+k closes, and a screen reader is told what is chosen as it is typed.
+/// `typed` makes `.Typed` of what is in it. `look.h` should be set. The arrows and Return are `rows`'.
+///
+/// ```blood
+/// p.field(mut v, "Search", ui.FieldSpec { h: .Fixed(40.0) }, { move words => .Palette(.Typed(move words)) })
+/// ```
+pub fn Finding.field<Msg: std.Clone + std.Storable>(p: Finding<Msg>, mut v: ui.View<Msg>, e: vein.Env, hint: str, look: ui.FieldSpec, typed: |move str| -> Msg) {
+    v.key(.Char { ch: 107u32 }, ui.Mods { cmd: true }, p.close.clone())
+    if p.open && p.typed != "" {
+        let said = e.say("No results")
+        let n: u64 = 0
+        for l in p.lines {
+            if l.head { continue }
+            if n == p.on { said = l.words.clone() }
+            n += 1
+        }
+        v.announce(said)
+    }
+    // A new field takes the keyboard, so a new key is how it is asked to.
+    v.row_ix(p.asked, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.field("typed", hint, p.typed, look) { move x => typed(move x) }
+        v.takes_focus()
+        if p.back.len() > 0 { v.key(.Backspace, ui.Mods {}, p.back[0].clone()) }
+        // A page within the palette is a step: the way back leaves it before the palette.
+        if p.page.len() > 0 { v.on_back(p.page[0].clone()) }
+    }
+}
+
+/// The lines, in a box `high` points high that scrolls, with all that makes them a list under the field: Up and Down go
+/// round, Return and a press choose, the mouse takes the choice when it moves, and the chosen one stays in sight.
+/// `tall(i)` is how high `lines[i]` is, and `line` draws it: a heading where `lines[i].head`, else a command, with
+/// `s.on` for the chosen one. It draws nothing while there are no lines: say so yourself where `p.count` is 0.
+///
+/// ```blood
+/// p.rows(mut v, e, 320.0, { i => 36.0 }) { mut v, i, move s => command(mut v, e, p.lines[i].words, s.on) }
+/// ```
+pub fn Finding.rows<Msg: std.Clone + std.Storable>(p: Finding<Msg>, mut v: ui.View<Msg>, e: vein.Env, high: f32, tall: |u64| -> f32, line: |mut ui.View<Msg>, u64, move State| -> ()) {
+    // The mouse takes the choice only when it has moved, and to another row. A list that changes or scrolls under a
+    // resting mouse leaves the keyboard's choice.
+    let was = v.slide("over", -1.0)
+    let from_x = v.slide("x", -2.0)
+    let from_y = v.slide("y", -2.0)
+    let (x, y) = v.pointer_at()
+    let moved = from_x.x > -2.0 && (x != from_x.x || y != from_y.x)
+    v.slide_note(from_x, x)
+    v.slide_note(from_y, y)
+    let over: f32 = -1.0
+    let how = vein.bare.ListSpec { keys: .Field, counts: false }
+    vein.bare.list(mut v, e, "found", ui.Box {}, p.count, .Some(p.on), { t => p.asks(t) }, how) { mut v, move l =>
+        v.scroll("rows", ui.Box { h: .Fixed(high) }) { mut v =>
+            let n: u64 = 0
+            for i in 0..p.lines.len() {
+                if p.lines[i].head {
+                    v.col_ix(i, ui.Box { h: .Fixed(tall(i)) }) { mut v => line(mut v, i, found_line(false, false, false)) }
+                    continue
+                }
+                v.stack_ix(i, ui.Box { h: .Fixed(tall(i)) }) { mut v =>
+                    if v.is_hovered(l.stop(n)) { over = n.to_f32() }
+                    // Moves the list only when the choice is out of sight.
+                    if n == p.on { v.reveal(p.asked * 4096 + p.typed.len() * 256 + p.on, .Nearest) }
+                    let dim = p.lines[i].disabled
+                    line(mut v, i, found_line(n == p.on, dim, !dim && e.held == l.stop(n)))
+                    let label = if p.lines[i].detail == "" { p.lines[i].words.clone() } else { "${p.lines[i].words}, ${p.lines[i].detail}" }
+                    // A box of its own: the line says where it is when the keys come to it, and the row does so for a
+                    // new search.
+                    v.col("hit", ui.Box { h: .Fill }) { mut v =>
+                        let _ = l.line(mut v, e.disabled(dim), n, label, n == p.on, p.presses[n].clone())
+                        if n != p.on { v.describe(ui.SELECTABLE, "") }
+                    }
+                }
+                n += 1
+            }
+        }
+    }
+    if over != was.x {
+        v.slide_set(was, over)
+        if moved && over >= 0.0 && over.to_u64() != p.on { v.answer(p.takes[over.to_u64()].clone()) }
+    }
+}
+
+/// The message for what the list's keys ask: its Up and Down stop at the ends, and the palette's go round.
+priv fn Finding.asks<Msg: std.Clone>(p: Finding<Msg>, t: vein.bare.ListTap) -> Msg {
+    let count = p.takes.len()
+    match t {
+        .To(i) => p.takes[if i != p.on { i } else if i == 0 { count - 1 } else { 0 }].clone()
+        .Pick(_) => if p.enter.len() > 0 { p.enter[0].clone() } else { p.takes[p.on].clone() }
+        // Under a field that is typed in, the list asks for nothing else.
+        _ => p.takes[p.on].clone()
+    }
+}
+
+priv fn found_line(on: bool, disabled: bool, pressed: bool) -> State {
+    let at = ui.Slide { id: ui.Id.none(), x: if on { 1.0 } else { 0.0 }, v: 0.0, to: 0.0, held: false }
+    State { on, active: on, pressed, disabled, at, press: at, lift: at }
+}
+
+/// Where the letters that were typed stand in `words`, as runs of a first letter and how many: what a row shows in
+/// stronger ink. Empty when they are not all there.
+///
+/// ```blood
+/// let runs = vein.bare.matched(p.lines[i].words, p.typed)
+/// ```
+pub fn matched(words: str, typed: str) -> Vec<(u64, u64)> {
+    let low: Vec<std.text.Char> = []
+    vein.lowered(words, mut low)
+    let letters: Vec<std.text.Char> = []
+    vein.lowered(typed, mut letters)
+    let marks: Vec<(u64, u64)> = []
+    let _ = vein.fit(low, letters, mut marks)
+    marks
+}

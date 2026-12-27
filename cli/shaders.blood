@@ -126,8 +126,9 @@ fn moved_up(line: str, file: str, before: u64) -> str {
 
 // What `vs` takes
 
-/// The fields of the record or of the shape, each as "location kindxcount offset".
-struct Part { fields: Vec<str> = [], size: u64 = 0 }
+/// The fields of the record or of the shape, each as "location kindxcount offset", and the last of them by its name and
+/// its `@location`.
+struct Part { fields: Vec<str> = [], size: u64 = 0, last: str = "", location: u64 = 0 }
 
 struct Layout { record: Part, shape: Part }
 
@@ -167,6 +168,9 @@ fn round_closes(code: str, open: u64) -> Option<u64> {
     .None
 }
 
+/// A struct that `vs` takes: the argument's name, the struct's, and the line the argument is on.
+struct Taken { name: str, kind: str, line: u64 }
+
 /// The fields `vs` takes, packed one after another: the record's and, of the argument named `shape`, the shape's.
 fn wgsl_layout(path: str, own: str) -> Layout fails { Stop } {
     let code = without_comments(own)
@@ -174,16 +178,45 @@ fn wgsl_layout(path: str, own: str) -> Layout fails { Stop } {
     let close = round_closes(code, open) ?? fail Stop { words: "$path: what `fn vs(` opens is never closed." }
     let out = Layout { record: Part {}, shape: Part {} }
     let takes = code[open + 1..close].clone()
+    let structs: Vec<Taken> = []
+    let records: Vec<Taken> = []
+    let loose: Vec<Taken> = []
+    let from = open + 1
     for argument in takes.split(",") {
+        let line = line_at(own, wgsl_space(code, from))
+        from += argument.len() + 1
         let a = argument.trim()
+        if found_at(a, "@location", 0) is .Some(_) {
+            let before = a.split(":")[0].split(")")
+            loose.push(Taken { name: before[before.len() - 1].trim(), kind: "", line })
+            continue
+        }
         let name = wgsl_word(a, 0)
         let colon = wgsl_space(a, name.len())
         if name == "" || colon >= a.len() || a.byte(colon) != ':' { continue }
         let kind = wgsl_word(a, wgsl_space(a, colon + 1))
-        if kind == "" || kind.byte(0) < 'A' || kind.byte(0) > 'Z' { continue }
-        let at = pair_at(code, "struct $kind", "{", 0) ?? fail Stop { words: "$path: no struct $kind." }
-        let end = closes(code, at) ?? fail Stop { words: "$path: struct $kind does not end." }
-        if name == "shape" { fields(path, own, code, at + 1, end, mut out.shape)? } else { fields(path, own, code, at + 1, end, mut out.record)? }
+        if pair_at(code, "struct $kind", "{", 0) is .None {
+            if kind != "" && kind.byte(0) >= 'A' && kind.byte(0) <= 'Z' { fail Stop { words: "$path: no struct $kind." } }
+            continue
+        }
+        let one = Taken { name: name.clone(), kind: kind.clone(), line }
+        if name != "shape" { records.push(Taken { name, kind, line }) }
+        structs.push(one)
+    }
+    // Which of two is meant as the vertex's cannot be told by anything but the name.
+    if records.len() > 1 && records.len() == structs.len() {
+        let (one, two) = (records[0].clone(), records[1].clone())
+        fail Stop { words: "$path:${two.line}: `vs` takes two structs and neither is named `shape`: call `${two.name}` `shape` if it is a vertex of the shape, or else put its fields into ${one.kind}." }
+    }
+    // The painters give bytes to the fields of a struct and to nothing else.
+    if loose.len() > 0 {
+        let into = if records.len() > 0 { records[0].kind.clone() } else { "a struct that `vs` takes" }
+        fail Stop { words: "$path:${loose[0].line}: `${loose[0].name}` is an argument of `vs` on its own, and no bytes are read for it: put it, with its @location, into $into." }
+    }
+    for taken in structs {
+        let at = pair_at(code, "struct ${taken.kind}", "{", 0) ?? continue
+        let end = closes(code, at) ?? fail Stop { words: "$path: struct ${taken.kind} does not end." }
+        if taken.name == "shape" { fields(path, own, code, at + 1, end, mut out.shape)? } else { fields(path, own, code, at + 1, end, mut out.record)? }
     }
     out.record.size = rounded(out.record.size, 4)
     out.shape.size = rounded(out.shape.size, 4)
@@ -240,6 +273,14 @@ fn fields(path: str, own: str, code: str, from: u64, end: u64, mut into: Part) f
         } else { "" }
         let kind = if note != "" { note.clone() } else { wgsl_plain(of) }
         if kind == "" { fail Stop { words: "$path:${line_at(own, j)}: what `vs` takes is f32, u32, i32 or a vec of 2 to 4 of them, and $name is something else." } }
+        let number = try { std.text.parse_u64(location)? } catch { _ => fail Stop { words: "$path:${line_at(own, j)}: write the @location of `$name` as a number." } }
+        // The bytes are packed as the fields stand, and whoever numbers them another way means another order. Which one
+        // the app packs cannot be told from here.
+        if into.last != "" && number < into.location {
+            fail Stop { words: "$path:${line_at(own, j)}: `$name` has @location($number) but stands after `${into.last}` with @location(${into.location}): the bytes are packed as the fields stand, so write them in the order your bytes come and number them upward." }
+        }
+        into.last = name.clone()
+        into.location = number
         let one = wgsl_size(kind)
         into.size = rounded(into.size, one)
         into.fields.push("$location ${kind}x$count ${into.size}")

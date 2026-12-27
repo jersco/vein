@@ -277,6 +277,7 @@ pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, e
     // A picture's next try: the frame asks for it.
     if ev.kind == ui.engine.EV_TICK && w.pictures.due_ns != 0 && w.now_ns >= w.pictures.due_ns { w.pictures.due_ns = 0; w.repaint() }
     if ev.kind == ui.engine.EV_TICK && w.doors.due_ns != 0 && w.now_ns >= w.doors.due_ns { w.doors.due_ns = 0; w.repaint() }
+    if ev.kind == ui.engine.EV_DOWN { ui.press_began(mut w, ev) }
     let zoomed = (ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP) && ui.zoom_tap(mut w, ev)
     // A press beside an open swipe row only closes it.
     if ev.kind == ui.engine.EV_DOWN {
@@ -493,12 +494,14 @@ pub fn present<Msg>(mut w: ui.Scene<Msg>, mut shell: ui.Window, mut kept: ui.ios
 
 /// Gives the window `handle` what the frame's doors need that it has not got, before the frame that shows them.
 priv fn send_doors<Msg>(mut w: ui.Scene<Msg>, fb: ui.engine.FrameBuffers, handle: u64) needs { ui.WindowHost } {
+    if w.doors.coarse {
+        let next = w.wants_frame_now()
+        w.doors.pace.saw(w.now_ns, next, w.slab.v.vw, w.slab.v.vh)
+    }
     let calls = w.slab.v.decl.door_calls(fb.doors, fb.images, mut w.doors, w.now_ns, w.calm())
     let lost = false
     for c in calls { if w.doors.heard(ui.WindowHost.door(handle, c.op.to_u64(), c.id, c.data.view_of())) { lost = true } }
-    if calls.len() > 0u64 { w.note_held() }
-    // What was lost goes with the next draw.
-    if lost { w.invalidate() }
+    w.doors_given(calls.len(), lost)
 }
 
 /// Whether a finger at this place comes down on a text field.
@@ -509,7 +512,7 @@ pub fn on_field<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> bool {
 
 /// What the finger rules need to know of the window: see `ui.touch`.
 pub fn seen<Msg>(w: ui.Scene<Msg>) -> ui.touch.Seen {
-    ui.touch.Seen { grabbed: w.is_dragging(), panning: w.is_panning(), sideways: w.pans_a_list(), glides: w.glides, pinching: w.is_pinching(), past_end: past_end(w), typing: editor(w) is .Some(_), elsewhere: w.elsewhere, rolled: w.rolled, notches: w.has_notch_turns() }
+    ui.touch.Seen { grabbed: w.is_dragging(), panning: w.is_panning(), sideways: w.pans_a_list(), glides: w.glides, pinching: w.is_pinching(), zooming: w.pinches_zoomed(), past_end: past_end(w), typing: editor(w) is .Some(_), elsewhere: w.elsewhere, rolled: w.rolled, notches: w.has_notch_turns() }
 }
 
 const SOON_NS: u64 = 50_000_000

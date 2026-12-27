@@ -20,6 +20,13 @@
 @end
 @implementation BloodField
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event { (void)point; (void)event; return nil; }
+#if TARGET_OS_MACCATALYST
+// Where a reader would click: Catalyst says the window's corner.
+- (CGPoint)accessibilityActivationPoint {
+    CGRect at = UIAccessibilityConvertFrameToScreenCoordinates(self.bounds, self);
+    return CGPointMake(CGRectGetMidX(at), CGRectGetMidY(at));
+}
+#endif
 @end
 
 // The order of `ui.Content`.

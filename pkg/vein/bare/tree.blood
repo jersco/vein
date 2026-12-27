@@ -1,0 +1,259 @@
+/// Folders and files that open and close, with nothing of Vein's look on it: what `vein.tree` and `vein.editable_tree`
+/// are made of.
+namespace vein.bare
+
+/// A tree whose lines are drawn by you. `items`, `state` and `send` are those of `vein.editable_tree`, and `Tree.edit`
+/// follows what it sends; with `spec.renames` and `spec.moves` off it only opens, closes and chooses. Only the lines
+/// near the screen are made. A press opens or closes a folder, the arrows work as in Finder, a line is held and carried
+/// into a folder, and a screen reader hears each line's words and whether it is open.
+///
+/// `line` draws the line of `items[i]`, over all its width: `s.on` is chosen, `s.open` a folder that is open,
+/// `s.lifted` the one in the hand and `s.active` the folder it would go into. Indent it by `items[i].depth`.
+///
+/// `over` draws what lies over the lines: with `s.lifted`, the card that goes with the finger, else what stands before
+/// the name of line `i` while it is written, such as the line's indent. The field it is written in is the tree's, a
+/// `vein.text_field` over the rest of the line.
+///
+/// ```blood
+/// vein.bare.tree(mut v, e, "files", s.items, s.files, { move t => .Files(t) }, vein.TreeSpec {}, { mut v, i, move s =>
+///     let pad = ui.Insets { left: 12.0 + 16.0 * items[i].depth.to_f32(), top: 0.0, right: 12.0, bottom: 0.0 }
+///     v.row("line", ui.Box { w: .Fill, h: .Fill, align: .Center, pad }) { mut v =>
+///         vein.span(mut v, e, "words", items[i].words, if s.on { .Headline } else { .Body }, .Primary)
+///     }
+/// }) { mut v, i, move s =>
+///     if s.lifted { vein.text(mut v, e, "card", items[i].words, .Body, .Primary) }
+///     else { v.rect("before", ui.Box { w: .Fixed(12.0 + 16.0 * items[i].depth.to_f32()), h: .Fill }) }
+/// }
+/// ```
+@inline
+pub fn tree<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, items: [vein.TreeItem], state: vein.Tree, send: |move vein.TreeEdit| -> Msg from {}, spec: vein.TreeSpec, line: |mut ui.View<Msg>, u64, move State| -> (), over: |mut ui.View<Msg>, u64, move State| -> ()) {
+    let shown = vein.tree_shown(items, state)
+    let t = tree_open(mut v, e, key, items, shown.view_of(), state, send, spec)
+    vein.list_rows(mut v, e, key, t.rows.clone(), { i => items[shown[i].to_u64()].id }, { i =>
+        let item = items[shown[i].to_u64()]
+        let kind = if !item.folder { "" } else if state.is_open(item.id) { e.say(", folder, open") } else { e.say(", folder, closed") }
+        vein.RowSpec { selected: state.chosen == .Some(item.id), label: "${item.words}$kind" }
+    }, { x => send(.Tap(if x is .Tap { key, .. } { .Press(key) } else { .Stays })) }) { mut v, r =>
+        let ix = shown[r.row].to_u64()
+        let chosen = state.chosen == .Some(items[ix].id)
+        if chosen { v.reveal(state.turn, .Nearest) }
+        let s = tree_line(e, chosen, items[ix].folder && state.is_open(items[ix].id), t.marked == .Some(r.row), t.carried == .Some(r.row))
+        // A stack, so that what a screen reader can do with the chosen line lies over it.
+        v.stack("line", ui.Box { w: .Fill, h: .Fixed(t.tall) }) { mut v =>
+            v.read_once()
+            line(mut v, ix, s)
+            if chosen { for a in 0..t.acts.len() { v.spoken_action(t.acts[a].clone(), t.does[a].clone()) } }
+        }
+    }
+    let up = tree_over(mut v, e, key, items, shown.view_of(), state, t.carried, t.finger, t.tall)
+    match up {
+        .Some(on) => {
+            over(mut v, on.ix, on.state)
+            tree_under(mut v, e, state, move on, send, t.tall)
+        }
+        .None => {}
+    }
+    tree_close(mut v, e, items, shown, state, send, spec, move t)
+}
+
+/// What a tree keeps while its lines are drawn.
+struct Treeing<Msg> {
+    rows: vein.ListSpec
+    tall: f32
+    /// The line a finger carries, among those shown, and the folder it would go into.
+    carried: Option<u64>
+    marked: Option<u64>
+    /// Where the finger is. Read here: inside the card's layer, the same names would be other numbers.
+    finger: (f32, f32)
+    /// What a screen reader can do with the chosen line.
+    acts: Vec<str>
+    does: Vec<Msg>
+    mark: u64
+    room: ui.Group
+}
+
+/// What is over the lines: the box it is in is open.
+struct Over { ix: u64, state: State, card: bool, layer: Option<ui.Presented>, outer: ui.Group, inner: ui.Group }
+
+priv fn tree_line(e: vein.Env, chosen: bool, open: bool, marked: bool, lifted: bool) -> State {
+    let at = still(if open { 1.0 } else { 0.0 })
+    State { on: chosen, open, active: marked, lifted, disabled: e.is_disabled(), busy: e.busy, at, press: still(0.0), lift: still(if lifted { 1.0 } else { 0.0 }) }
+}
+
+/// A number that does not move, where a part has nothing to move.
+priv fn still(x: f32) -> ui.Slide { ui.Slide { id: ui.Id.none(), x, v: 0.0, to: x, held: false } }
+
+/// The finger that carries a line, the actions of the chosen one and the list the lines are in.
+priv fn tree_open<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, items: [vein.TreeItem], shown: [u32], state: vein.Tree, send: |move vein.TreeEdit| -> Msg from {}, spec: vein.TreeSpec) -> Treeing<Msg> {
+    let mark = v.declared()
+    let each = if spec.row > 0.0 { spec.row } else { std.num.max<f32>(e.theme.size.touch, 30.0) }
+    let tall = e.pt(each)
+    let clear = vein.Tone { light: 0u32, dark: 0u32, light_a: 0.0, dark_a: 0.0 }
+    let look = vein.RowLook { bg: .Some(clear), line: false, min_height: .Some(tall), ..e.theme.rows }
+    // A line in the hand, kept in live numbers: where it was, the finger, and where the first line stands.
+    let up = v.slide("$key.up", 0.0)
+    let lifted = v.slide("$key.lifted", 0.0)
+    let finger_x = v.slide("$key.x", 0.0)
+    let finger_y = v.slide("$key.y", 0.0)
+    let gone = v.slide("$key.gone", 0.0)
+    let start = v.slide("$key.start", 0.0)
+    let from = lifted.x.to_u64()
+    let held = up.x > 0.0 && from < shown.len()
+    let carrying = held && spec.moves && gone.x > 0.0
+    // Where its box is, the first line at its head. Only a line in the air is drawn by it: without one, a page that
+    // scrolls under it draws nothing again.
+    let room_id = v.scope_id().child("$key.tree")
+    let port = v.where_is(room_id, ui.Rect.zero(), carrying)
+    // The folder it would go into, and the line of it that says so.
+    let goes = false
+    let into: Option<u64> = .None
+    let marked: Option<u64> = .None
+    if carrying {
+        let over = ui.nonneg_f32((finger_y.x - port.y) / tall).to_u64()
+        let at: Option<u64> = .None
+        if over < shown.len() {
+            let line = shown[over].to_u64()
+            at = if items[line].folder { .Some(line) } else { vein.tree_holder(items, line) }
+        }
+        goes = vein.tree_may_move(items, shown[from].to_u64(), at)
+        if at is .Some(f) {
+            into = .Some(items[f].id)
+            for k in 0..shown.len() { if goes && shown[k].to_u64() == f { marked = .Some(k) } }
+        }
+    }
+    // What a screen reader can do with the chosen line, made here: the rows' own closure builds no messages.
+    let acts: Vec<str> = []
+    let does: Vec<Msg> = []
+    if state.chosen is .Some(id) && state.renaming is .None {
+        if vein.tree_place(items, id) is .Some(line) {
+            if spec.renames { acts.push(e.say("Rename")); does.push(send(.Rename(id))) }
+            if spec.moves {
+                if vein.tree_folder_before(items, line) is .Some(f) { acts.push(e.fill("Move to {name}", [("name", items[f].words.clone())])); does.push(send(.Move(id, .Some(items[f].id)))) }
+                if vein.tree_holder(items, line) is .Some(f) { acts.push(e.say("Move out")); does.push(send(.Move(id, vein.tree_out_of(items, f)))) }
+            }
+        }
+    }
+    let rows = vein.ListSpec { count: shown.len(), tap: true, plain: true, look: .Some(look), row_height: each }
+    // The arrows may have gone to a line that is not drawn: scrolled away from, or a folder far above. A line that was
+    // not drawn cannot bring itself into view, so then the list is sent to it, as for one above what can be seen: the
+    // list goes below a bar that covers the page's head.
+    let turned = v.slide("$key.turn", 0.0)
+    // Not the lines the last draw made: the one with the keyboard is made wherever it is.
+    let (first, end) = v.list_made(room_id.child(key))
+    if turned.x != state.turn.to_f32() {
+        v.slide_set(turned, state.turn.to_f32())
+        for i in 0..shown.len() {
+            if state.chosen != .Some(items[shown[i].to_u64()].id) { continue }
+            let above = vein.list_sight(mut v, e, rows, room_id.child(key)) is .Some(sight) && port.y + i.to_f32() * tall < sight.y
+            if i < first || i >= end || above { rows.scroll_to = .Some(vein.ScrollTo { row: i, turn: state.turn }) }
+            break
+        }
+    }
+    // Opened and ended, not a closure's body: inside one, the closures below would take `send` for themselves.
+    let room = v.open_stack("$key.tree", ui.Box { w: .Fill, h: .Hug })
+    if carrying && vein.list_sight(mut v, e, rows, room_id.child(key)) is .Some(sight) {
+        // Only toward an edge the finger has moved to, and only while the tree goes on past it.
+        let speed = vein.edge_speed(finger_y.x, sight)
+        let more = if speed < 0.0 { finger_y.x < start.x - 4.0 && port.y < sight.y } else { finger_y.x > start.x + 4.0 && port.y + port.h > sight.y + sight.h }
+        // Where the box is, above, is what draws it as the page moves: the page's moving alone need not.
+        let _ = v.autoscroll(if more { speed } else { 0.0 }, false)
+    }
+    if (spec.renames || spec.moves) && state.renaming is .None {
+        if v.pan(.Hold) is .Some(ev) {
+            let row = if ev.kind is .Start { ui.nonneg_f32((ev.y - port.y) / tall).to_u64() } else { from }
+            if ev.kind is .Start && row < shown.len() {
+                v.feel(.Knock)
+                v.slide_set(up, 1.0)
+                v.slide_set(lifted, row.to_f32())
+                v.slide_set(gone, 0.0)
+                v.slide_set(start, ev.y)
+            }
+            v.slide_set(finger_x, ev.x)
+            v.slide_set(finger_y, ev.y)
+            if std.f32.abs(ev.dx) + std.f32.abs(ev.dy) > 10.0 { v.slide_set(gone, 1.0) }
+            if ev.kind is .End | .Cancel {
+                v.slide_set(up, 0.0)
+                if ev.kind is .End && held {
+                    let name = items[shown[from].to_u64()].id
+                    if gone.x == 0.0 && spec.renames { v.answer(send(.Rename(name))) }
+                    else if carrying && goes { v.answer(send(.Move(name, into))) }
+                }
+            }
+        }
+    }
+    Treeing { rows, tall, carried: if carrying { .Some(from) } else { .None }, finger: (finger_x.x, finger_y.x), marked, acts, does, mark, room }
+}
+
+/// Opens the box over the lines, where there is something to put in it: the card at the finger, or the line being
+/// renamed.
+priv fn tree_over<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, items: [vein.TreeItem], shown: [u32], state: vein.Tree, carried: Option<u64>, finger: (f32, f32), tall: f32) -> Option<Over> {
+    if carried is .Some(from) {
+        let ix = shown[from].to_u64()
+        let (x, y) = finger
+        let .Some(layer) = v.open_layer("$key.carried", ui.Layer { open: true, holds: .Nothing }) else { return .None }
+        // It goes by where the finger is in the window: left is left here, and what is drawn reads the page's way.
+        let rtl = v.rtl()
+        let pass = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), direction: .LeftToRight })
+        // It rides ahead of the finger in the direction of reading: to its right, or to its left right to left.
+        let (left, right) = if rtl { (0.0f32, v.width() - x + 12.0) } else { (x + 12.0, 0.0f32) }
+        let outer = v.open_col("over", ui.Box { w: .Fill, h: .Fill, align: if rtl { .End } else { .Start }, pad: ui.Insets { left: ui.nonneg_f32(left), top: ui.nonneg_f32(y - tall * 0.5), right: ui.nonneg_f32(right), bottom: 0.0 }, style: pass })
+        let read = v.style(ui.Style { direction: if rtl { .RightToLeft } else { .Inherit }, pad: ui.Insets.zero() })
+        let inner = v.open_row("card", ui.Box { w: .Hug, h: .Fixed(tall), align: .Center, style: read })
+        let state = tree_line(e, false, false, false, true)
+        return .Some(Over { ix, state, card: true, layer: .Some(move layer), outer, inner })
+    }
+    let .Some(id) = state.renaming else { return .None }
+    for k in 0..shown.len() {
+        let ix = shown[k].to_u64()
+        if items[ix].id != id { continue }
+        let outer = v.open_col("name", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: k.to_f32() * tall, right: 0.0, bottom: 0.0 } })
+        let inner = v.open_row("field", ui.Box { w: .Fill, h: .Fixed(tall), align: .Center })
+        return .Some(Over { ix, state: tree_line(e, true, false, false, false), card: false, layer: .None, outer, inner })
+    }
+    .None
+}
+
+/// Ends what `tree_over` opened. After what stands before a name comes the field it is written in.
+priv fn tree_under<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, state: vein.Tree, move on: Over, send: |move vein.TreeEdit| -> Msg from {}, tall: f32) {
+    let Over { ix: _, state: _, card, layer, outer, inner } = move on
+    if !card {
+        v.col("write", ui.Box { w: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: e.space(.Near), bottom: 0.0 } }) { mut v =>
+            // What was written is kept when the keyboard goes elsewhere.
+            let done = send(.Done)
+            let leave = done.clone()
+            let o = vein.FieldOptions { name: e.say("Name"), height: tall / e.pt(1.0) - 6.0 }
+            vein.field_leaving(mut v, e, "field", o, state.draft, true, { move x => send(.Typed(move x)) }, { => .Some(leave.clone()) })
+            v.takes_focus()
+            v.key(.Enter, ui.Mods {}, done)
+            v.key(.Escape, ui.Mods {}, send(.Undo))
+        }
+    }
+    v.end(inner)
+    v.end(outer)
+    match move layer {
+        .Some(over) => { let _ = v.close_layer(move over) }
+        .None => {}
+    }
+}
+
+/// Ends the tree's box and declares its keys.
+priv fn tree_close<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, items: [vein.TreeItem], shown: Vec<u32>, state: vein.Tree, send: |move vein.TreeEdit| -> Msg from {}, spec: vein.TreeSpec, move t: Treeing<Msg>) {
+    v.end(t.room)
+    if state.renaming is .Some(_) || e.is_disabled() { return }
+    if !((e.focused.is_none() && state.chosen.is_some()) || v.has_since(t.mark, e.focused)) { return }
+    if state.chosen is .Some(id) {
+        if spec.renames { v.key(.F { n: 2u8 }, ui.Mods {}, send(.Rename(id))) }
+        if spec.moves && vein.tree_place(items, id) is .Some(line) {
+            if vein.tree_folder_before(items, line) is .Some(f) { v.key(.Right, ui.Mods { opt: true }, send(.Move(id, .Some(items[f].id)))) }
+            if vein.tree_holder(items, line) is .Some(f) { v.key(.Left, ui.Mods { opt: true }, send(.Move(id, vein.tree_out_of(items, f)))) }
+        }
+    }
+    // Left and Right close and open, and Return presses what is chosen wherever the keyboard was tabbed to; the rest are
+    // a list's.
+    v.key(.Left, ui.Mods {}, send(.Tap(.Left)))
+    v.key(.Right, ui.Mods {}, send(.Tap(.Right)))
+    v.key(.Enter, ui.Mods {}, send(.Tap(.Enter)))
+    let here: Option<u64> = .None
+    for k in 0..shown.len() { if state.chosen == .Some(items[shown[k].to_u64()].id) { here = .Some(k); break } }
+    vein.bare.line_keys(mut v, e, t.mark, shown.len(), here, { m => send(.Tap(vein.tree_step(m, here, items, shown))) })
+}

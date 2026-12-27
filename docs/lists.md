@@ -321,7 +321,7 @@ mode and scrolling to a row.
 
 ```blood
 pub fn bouncy() -> vein.ListMotion {
-    vein.ListMotion { make_room: ui.motion.SETTLE, leave: ui.motion.SETTLE }
+    vein.ListMotion { make_room: motion.SETTLE, leave: motion.SETTLE }
 }
 ```
 

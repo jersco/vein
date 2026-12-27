@@ -1,8 +1,300 @@
 # What changed
 
-The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
+The newest first. Until 1.0 any release may ask for changes in your app: where one does, they stand first, under "To change in your app".
 
 ## Unreleased
+
+## 0.5.17
+
+The versions from 0.4.18 to 0.5.16 were not released by themselves: this one brings all that stands under them below, with what
+they ask you to change.
+
+### A tap beside a small button
+
+- A tap or a click that a small button takes from a little beside it now presses that button and nothing else. What lay
+  under the point heard it too: `v.tap()`, `v.tap_over()` and the double tap of `View.zoom_by_fingers`.
+- A tap just beside a slider or a divider no longer steps the slider or puts the divider back to its first size.
+
+### The test phone
+
+- `p.pictures_drawn()` is how many pictures the frame on screen draws.
+
+## 0.5.16
+
+### No more empty boxes where an icon should be
+
+- A name written `apple|android` or `apple|android|web` in the call, as in `v.system_symbol` or `vein.icon_button`,
+  reaches the Android and web builds as the same name in `vein.Icon` does. It drew an empty box there.
+- `vein check` says which icons have nothing to draw them, one line for each name with file, line and what to write,
+  and what only the web lacks in one line for the app. `vein build` and `vein dev` say file and line too. A name put
+  together while running is said once in the console, on iPhone and Mac now too.
+- Building or developing one app says nothing about another's icons, and the share screen's are now read.
+- What takes an icon is read from your code: a parameter or field called `symbol` or ending in `_symbol`. Your own
+  functions count.
+
+## 0.5.15
+
+### Screen readers
+
+- An iPhone or Mac app makes what a screen reader is told only once something asks for it: VoiceOver, Switch Control,
+  Voice Control, Full Keyboard Access, a UI test or any other outside reader. Until then a scroll or a moving sheet no
+  longer spends 0.07 to 0.33 ms of each frame on it, and what asks gets the screen as it is at that moment.
+
+## 0.5.14
+
+### Behaviour without a look
+
+- `vein.bare.tooltip`: what comes by a control, drawn by you, with Vein's timing, placement, keyboard, held finger and
+  screen reader words. `vein.tooltip` is made of it.
+- `vein.bare.tree`: folders and files whose lines you draw, with the opening, the arrows, carrying, renaming and screen
+  reader actions of `vein.editable_tree`, which is made of it now, as `vein.tree` is. `vein.TreeSpec` has `row`, how
+  high a line is.
+- `board.bare.columns`: cards carried between columns whose heads, cards and dots you draw. `board.columns` is made of
+  it.
+- `vein.bare.palette`: the searching, keys and further lists of `vein.palette` around a panel and rows you draw.
+  `vein.palette` is made of it, and the mouse now takes the choice in a narrow window too.
+
+## 0.5.13
+
+### Doors and pinching
+
+- `View.zoom_by_fingers` with a `tilt` is ground seen at so many degrees from straight down: two fingers, the right
+  mouse button or Shift with an arrow turn it all the way round. `door_on_screen` in a door's shader takes a place with
+  its height above the ground, and `ui.DoorView.turn` says how it is turned
+  (`docs/design/door.md`, "Ground seen at a tilt").
+- `View.pin` holds a box over a place of what `View.zoom_by_fingers` moves, such as a name on a map: it goes along
+  without `draw`, keeps its size and stays upright.
+
+## 0.5.12
+
+### Doors and pinching
+
+- `ui.Draw.sheer`: in a door with `depth`, what is nearer hides such a draw and it hides nothing itself, for shadows,
+  smoke and other see-through things (`docs/design/door.md`).
+- A finger that stays when the other of a pinch lifts goes on dragging what is zoomed
+  (`View.zoom_by_fingers`, `vein.zoomable`, `vein.viewer`). It did nothing until it lifted too.
+
+## 0.5.11
+
+### To change in your app
+
+- Only a right-to-left app that swaps a `.leading` and a `.trailing` icon itself: take the swap out. They are mirrored
+  now, so it would turn them back.
+
+### The keyboard in long lists
+
+- A row that has the keyboard keeps it, however far the page is scrolled, in `vein.lazy_section`, `vein.lazy_grid` and a
+  long markdown text too. In markdown the next Tab began again at the first task box or link on the screen.
+- `v.lazy_keyed` is `v.lazy` for rows keyed by ids of your own, which keep what they have going when rows before them
+  come or go.
+
+### The sidebar's button, right to left
+
+- The button of a `sidebar_view` shows the sidebar at the side it is at. It showed it at the left also right to left,
+  where it stands at the right. Its symbol is `sidebar.leading` now (`SidebarSpec.button_symbol`), and Android and the
+  web draw it with what they have for `sidebar.left`, your own drawing of that included.
+- An icon whose name ends in `.leading` or `.trailing` is mirrored right to left, as one that ends in `.backward` or
+  `.forward` is. A `button_symbol` of yours that says `sidebar.left` means that side, and stays.
+
+## 0.5.10
+
+### To change in your app
+
+- Only a right-to-left app that swaps a `.backward` and a `.forward` icon itself: take the swap out. They are mirrored
+  now, so it would turn them back.
+
+### Arrows, right to left
+
+- Right to left, an icon whose name ends in `.backward` or `.forward` is drawn mirrored, on iPhone, Mac, Android and
+  the web. The back button, the breadcrumb, the page numbers, the tree, the month arrows of a date picker and the undo
+  key of the Markdown editor point the right way, as does the drawn arrow of a shut `accordion` or of a row that
+  opens (`ends: .Open`).
+- If you draw a back or an on arrow of your own with `chevron.left` or `chevron.right`, name it `chevron.backward` or
+  `chevron.forward`, and it follows too.
+
+## 0.5.9
+
+### Right to left
+
+- `board.columns` starts its columns at the right. Only the first was on screen, on a wide screen as on a phone: the
+  others were placed past the right edge. A swipe to the right, or a card held at the left side, brings the next column,
+  and Option with the left arrow moves a card on to it. `vein.page_pan` takes `mirrored` for pages you lay from the right
+  yourself.
+- In `vein.table` a column of numbers stands under its head: its cells, a number being typed and a list's sum are at the
+  left end, as the head was.
+- "Move left" and "Move right" in a column's menu say the side the column goes to, and on a row's cells the left arrow
+  goes to the cell on the left.
+
+### The web
+
+- What is flung right after being dragged glides at its pace from the first step: the first five or so came out up to
+  1.4 ms of travel short.
+- Back pressed while a web app is still loading, such as right after a reload, is kept when it leads to the site's own
+  address: an app that saves where it was showed that again instead of the first page.
+
+## 0.5.8
+
+### To change in your app
+
+- `vein.SidebarTap` has a new case, `.Width(f32)`: how wide a drag or a key left the sidebar. `s.side.follow(t)` takes
+  it. Only an app that matches every `SidebarTap` itself has to add it: `.Width(width) => s.side.width = width`.
+
+### The width of a sidebar
+
+- The width of a `sidebar_view` (`vein.bare.sidebar`) is your app's now, in `vein.Sidebar.width`, so that it can be
+  saved and set. It counts as `SidebarSpec.width` does, before larger text grows it, and is sent once, when a drag ends.
+  It was kept by the drawing, and gone at the next start.
+- The arrow keys and a screen reader move the edge, which only a finger or the mouse could. Tab comes to it after the
+  places, a screen reader says "220 of 360", and Return puts the width back as the spec has it.
+- `vein.sidebar_step` gives `.Width` for a drag that ended (`.Sized`) and did not close the sidebar, where it gave
+  nothing.
+
+## 0.5.7
+
+### The edges of a split view, with the keys
+
+- The arrow keys and a screen reader move the edges between the columns of a `split_view` (`vein.bare.split`), which only
+  a finger or the mouse could. Tab comes to an edge after the column it ends, the line lights while the keys are on it,
+  a screen reader says how wide the column is, "300 of 540", and Return puts it back as the spec has it.
+
+## 0.5.6
+
+### To change in your app
+
+- **`vein shaders` refuses three things in a `.wgsl` that it took and drew wrong**, and says the file, the line and what to
+  write. Fields of a record or of the shape numbered in another order than they stand (the bytes follow the order they
+  stand in): write them in the order your bytes come, numbered upward. Two structs in `vs` with neither named `shape` (the
+  second was read as more of the record): name the vertex's `shape`, or make the two one struct. An argument of `vs` with
+  a `@location` of its own, in no struct (no bytes were read for it): put it into the record's struct. What it took
+  rightly comes out as before, and a `shaders.gen.blood` you have goes on working.
+
+## 0.5.5
+
+### The keyboard in long lists
+
+- Scrolled far from the row that has the keyboard, the arrows and Tab go on from that row: it lost the keyboard when it
+  went out of sight, and the next arrow began again at the first row. So in `vein.list` and in a `v.lazy`.
+
+### Screen readers
+
+- A Mac app says whether a switch or a checkbox is on, and in the single-line field you type in where the caret is and
+  what is selected, which a screen reader can also set.
+
+## 0.5.4
+
+### To change in your app
+
+- Only a right-to-left app that moves something of its own by `p.at` of `vein.bare.pages`, or gave its pages in turned
+  order to make them read from the right: the pages now lie from the right themselves. Mirror what follows them, and
+  give them in their own order.
+
+### Right to left
+
+- The next page of `vein.pager`, `vein.carousel`, `vein.bare.pages` and the month of `vein.date_picker` lies to the
+  left, and a finger going right brings it, as in Photos; a sideways wheel, the arrow keys and the arrows of a pager go
+  the same way. With a `peek`, the first page stood against the right edge with nothing beside it. Pages that an
+  ordinary wheel turns (`wheel_turns`) are as before, and `vein.page_pan` leaves your own pages where you put them.
+- The line a finger carries in a tree rides to the left of the finger, not to its right.
+- The Copy button over a selection stands under the start of the line, and the menu of a row's choice (`ends: .Menu`)
+  opens at the choice. Both were placed as for left to right.
+
+## 0.5.3
+
+### Back, right to left
+
+- Right to left, the swipe back of `navigation_stack`, of a narrow `split_view` and of `vein.steps` comes from the right
+  edge, and the screens move that way. It was pulled from the left, against the way the pages read. A page under
+  Android's back gesture moves that way too, from whichever edge the gesture comes.
+- Right to left, the panel beside a `sidebar_view` is round where it meets the sidebar, not on its far side.
+- In tests, `p.back` goes back as Android's gesture does, so that no row under the finger takes it.
+
+## 0.5.2
+
+### Screen readers
+
+- Blood's calls work on iPhone, Android and the web: `View.describe_live_polite` (what a part says is spoken when it
+  changes), `View.request_a11y_focus`, `View.describe_traversal` and `View.describe_range` (spoken as a percentage
+  where nothing else is said of the value; `View.adjusts` is still what makes a part go up and down).
+- Android says a picture as a picture, no longer as something that is not checked, and a double tap presses a radio
+  button or a checkbox.
+
+## 0.5.1
+
+### The keyboard in long tables
+
+- The arrows keep the keyboard as they go down past the foot of the screen, in `vein.table` and in a table of your own
+  with `vein.bare.table_row`: it was lost after some twenty rows, and the keys then did nothing. So does any box of
+  yours that asks for the keyboard with `v.takes_focus()` while `v.reveal` is still to bring it into sight.
+- A `vein.table` whose app never calls `Table.changed` shows the right sum after a tap too: it went on showing the one
+  of that tap when a row changed. The docs say what such a column costs until `Table.changed` is called: every row, at every draw.
+
+## 0.5.0
+
+### To change in your app
+
+- **Blood 0.0.24: its springs are a package of their own, `motion`.** Write `motion.SETTLE`, `motion.Token` and
+  `motion.Spring` where you wrote `ui.motion.…`; your package.blood needs nothing new. `ui.motion.FLING`, `Track`,
+  `Curve` and `Clock` stay where they were.
+- **The sensors plugin is called `sensors`.** It was `motion`, which is now the springs. In package.blood the dep
+  `motion` becomes `sensors` (and `motion.fake` becomes `sensors.fake`), and in your code `motion.watch(…)` becomes
+  `sensors.watch(…)`, and the same for its other calls and types. The compiler's error is followed by the line to write.
+- A package of your own called `motion`, `color` or `gpu` needs another name: Blood's `ui` now comes with those.
+- `ui.srgb_u8_to_linear` is `color.from_srgb_u8`. `ui.canvas.Time`, `sample_uniform` and `sample_stops` are gone,
+  as Blood took them out.
+- Blood's compiler is stricter about values it borrows. Two shapes of your own code may now be refused: a `body` block
+  you were handed, called in a loop inside a block that itself runs in a loop (`call_aliases`: declare those boxes
+  with `v.open_col_ix(i, box)` and `v.end(group)` in the loop instead of a block), and a value kept from borrowed
+  state while you change that state (`view_escapes`: add `.clone()`).
+- `vein add motion` now says to add `sensors`.
+
+## 0.4.21
+
+### To change in your app
+
+- Only a right-to-left app that places a box of its own by the window's coordinates, in a layer of its own (by
+  `o.from`, `Stands.from` or a finger): that box is now mirrored. Give it `direction: .LeftToRight`, and what is in it
+  `.RightToLeft`.
+
+### Right to left
+
+- What opens over a page reads the way the place that asked for it does: menus and held menus, the command palette,
+  toasts, the photo viewer, a table's column menus, the keys over a selection, what is carried in a tree or a board, the
+  bar over the tabs, and layers of your own (`vein.bare.layer`, `View.present`). Most of them stayed left to right.
+- The keys of a shortcut (`vein.key_hint`) are read from the left, ⌘N, on a page and in the palette. Their tray turned
+  them about.
+
+## 0.4.20
+
+- A date such as 2026-12-25 beside digits of one width is measured with the wider hyphens it is drawn with: on a test
+  phone, and in the first moment on a real one, a narrow row cut its end off.
+- A door inside a `v.memo`, its bytes declared with `View.held`, stayed empty after the screen had lost what it kept,
+  as with a lost graphics context. The memos are dropped then, and `draw` brings the bytes again.
+- A draw stayed empty when `View.held` left out bytes that the screen held under another use: indices whose bytes were
+  also records or a shape, or `written` records that another draw keeps.
+
+### A door drawn coarser
+
+- `ui.Door { coarser: true }` lets the engine draw that door with fewer pixels than the screen has, and stretch it over
+  its box, when its frames come too slowly. What lies over the door stays sharp. Off by default
+  ([design](docs/design/door.md)).
+
+## 0.4.19
+
+### Controls without a look
+
+- `vein.bare.table_head` and `vein.bare.table_row` are the heads and rows of a table you draw, with its sorting, its
+  choosing, its keys and what a screen reader hears, and `Table.at_cell` says which cell the keys are on. `vein.table`
+  is made of them, and looks and answers as before.
+
+## 0.4.18
+
+### Columns without a look
+
+- `vein.bare.split` and `vein.bare.sidebar`: what `vein.split_view` and `vein.sidebar_view` do, with every box drawn by
+  you. Their blocks are asked for a `vein.bare.SplitPart` and a `vein.bare.SidebarPart`. Both of Vein's are made of them
+  and look as before.
+- Right to left, the drawer of a `sidebar_view` is pulled from the right edge, put away to the right and moves that
+  way. It could not be pulled out at all. `ui.Pan.EdgeRight` is such a swipe for a component of yours.
 
 ## 0.4.17
 

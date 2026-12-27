@@ -3,9 +3,12 @@ namespace tool.icons_tests
 
 priv fn missing() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let named = tool.Names { seen: Set.new(), meant: Set.new(), filled: Set.new() }
+    let code: Vec<str> = []
     for f in tool.walk("pkg") {
-        if f.ends_with(".blood") && !f.ends_with("_tests.blood") { tool.scan_icons(std.sys.Fs.read_text("pkg/$f")?, mut named) }
+        if f.ends_with(".blood") && !f.ends_with("_tests.blood") { code.push(std.sys.Fs.read_text("pkg/$f")?) }
     }
+    for text in code { tool.learn_icons(text, mut named) }
+    for text in code { tool.scan_icons(text, mut named) }
     let android = std.sys.Fs.read_text("pkg/icons/material.json")?
     let web = std.sys.Fs.read_text("pkg/icons/marks.json")?
     let out = ""
@@ -14,7 +17,8 @@ priv fn missing() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malfo
             let name = tool.icon_part(whole, platform)
             let base = if name.ends_with(".fill") { name[0..name.len() - 5].clone() } else { name.clone() }
             // A name with a set, `lucide:heart`, is a file of the app's.
-            if !name.contains(":") && !table.contains("\"$name\":") && !table.contains("\"$base\":") { out.push("$platform $name; ") }
+            let as_ = tool.drawn_as(name)
+            if !name.contains(":") && !table.contains("\"$name\":") && !table.contains("\"$base\":") && !table.contains("\"$as_\":") { out.push("$platform $name; ") }
         }
     }
     out
@@ -25,6 +29,78 @@ test "a symbol that a part names is drawn on Android and on the web" {
         let none = missing()?
         if none != "" { std.sys.Stdio.eprintln("No drawing: $none") }
         assert none == ""
+    }
+}
+
+test "a name written apple|android where an icon goes is found, whatever takes it" {
+    let names = tool.Names { seen: Set.new(), meant: Set.new(), filled: Set.new() }
+    tool.scan_icons("""
+        fn View.system_symbol<Msg>(mut v: ui.View<Msg>, key: str, symbol: str, box_pt: f32) { }
+        pub fn chip<Msg>(mut v: ui.View<Msg>, held: Map<str, u64>, symbol: str) { }
+        pub struct Row { pub lead_symbol: str = "tray.full|inbox" }
+        fn draw() {
+            v.system_symbol("out", "rectangle.portrait.and.arrow.forward|logout", 26.0)
+            chip(mut v, held, if on == "no" { "star.fill|star" } else { "moon||moon" })
+            Row { lead_symbol: "bell|notifications|bell.simple" }
+        }
+        """, mut names)
+    for n in ["rectangle.portrait.and.arrow.forward|logout", "star.fill|star", "moon||moon", "bell|notifications|bell.simple", "tray.full|inbox"] { assert names.meant.contains(n) }
+    assert !names.meant.contains("out") && !names.meant.contains("no")
+}
+
+test "a symbol with no drawing is said once, with its file, its line and what to write" {
+    provide { std.sys.Host } {
+        let at = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/vein-lacking-${std.sys.Process.pid()}"
+        let _ = tool.run(["mkdir", "-p", "$at/pkg/icons", "$at/notes"])
+        assert try {
+            tool.write("$at/pkg/icons/material.json", "{\"heart\":\"favorite\",\"camera\":\"photo_camera\",\"trash\":\"delete\"}")?
+            tool.write("$at/pkg/icons/phosphor.json", "{}")?
+            tool.write("$at/pkg/icons/marks.json", "{\"heart\":{\"fill\":\"M0 0\"}}")?
+            tool.write("$at/pkg/icons/material.txt", "favorite x\n")?
+            tool.write("$at/notes/app.blood", "namespace notes\n\nfn chip(symbol: str) { }\n\nfn draw() {\n    chip(\"heart\")\n    chip(\"pin.slash\")\n    chip(\"camera\")\n    chip(\"trash\")\n    chip(\"heart|no_such_material\")\n}\n")?
+            let app: tool.App = tool.App { name: "notes", folder: "notes", config: .Null }
+            let p = tool.Project { home: at.clone(), root: at.clone(), pkg: "pkg", apps: [app.clone()], packs: [tool.Pack { name: "notes", folder: "notes", deps: [] }] }
+            let said = p.icon_warnings(app)?
+            for l in said { std.sys.Stdio.eprintln(l) }
+            // One line for a name, whatever lacks it.
+            assert said.any({ l => l == "notes/app.blood:7: no icon \"pin.slash\" on Android and the web. Put one in assets/symbols/pin.slash.svg, or write Android's name beside it: \"pin.slash|its_material_name\"." })
+            assert said.any({ l => l.starts_with("notes/app.blood:10: no icon \"no_such_material\" on Android. It is not a Material Symbol's name") })
+            // What only the web lacks is one line together.
+            assert said.any({ l => l.contains("only the web") && l.contains("\"camera\" (notes/app.blood:8)") && l.contains("\"trash\" (notes/app.blood:9)") && l.contains("--for-web --app notes") })
+            assert said.len() == 3
+            true
+        } catch { tool.Stop { .. } => false }
+        tool.remove(at)
+    }
+}
+
+test "no starter of vein new, with a widget or without, is said to lack a drawing" {
+    provide { std.sys.Host } {
+        assert try {
+            // Read, not opened: opening a project writes into it.
+            let p = tool.Project { home: ".", root: ".", pkg: "pkg", apps: [], packs: [] }
+            for top in ["pkg", "templates"] {
+                for f in tool.walk(top) {
+                    if !f.ends_with("package.blood") { continue }
+                    let folder = tool.folder_of("$top/$f")
+                    p.packs.push(tool.read_pack(tool.read_text("$top/$f")?, folder.clone()))
+                    if top == "templates" && tool.exists("$folder/app.json") {
+                        let config = tool.parse(tool.read_text("$folder/app.json")?, folder.clone())?
+                        p.apps.push(tool.App { name: p.packs[p.packs.len() - 1].name.clone(), folder: folder.clone(), config: config })
+                    }
+                }
+            }
+            let said: Vec<str> = []
+            for a in p.apps { for l in p.icon_warnings(a)? { said.push(l.clone()) } }
+            // `vein new --widget` copies the Gallery's widget in.
+            p.packs.push(tool.Pack { name: "blank.widget", folder: "gallery/widget", deps: [] })
+            let widgets: tool.Data = .Dict([tool.Field { key: "water", value: .Null }])
+            let with: tool.App = tool.App { name: "blank", folder: "templates/blank", config: .Dict([tool.Field { key: "widgets", value: widgets }]) }
+            for l in p.icon_warnings(with)? { said.push(l.clone()) }
+            for l in said { std.sys.Stdio.eprintln(l) }
+            assert p.apps.len() >= 5 && said.len() == 0
+            true
+        } catch { tool.Stop { .. } => false }
     }
 }
 

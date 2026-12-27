@@ -201,115 +201,6 @@ pub fn icon_part(name: str, platform: str) -> str {
     if k < parts.len() && parts[k] != "" { parts[k].clone() } else if parts.len() > 0 { parts[0].clone() } else { "" }
 }
 
-/// What code names: `meant` stands where an icon goes, `seen` is any text that could be one, since names are often
-/// kept in lists and handed on. `filled` is a tab's icon, which is filled while the tab is chosen.
-pub struct Names { seen: Set<str>, meant: Set<str>, filled: Set<str> }
-
-fn could_be_name(s: str) -> bool {
-    if s.len() == 0 || s.len() > 100 || !std.text.is_ascii_lower(s.byte(0)) { return false }
-    for i in 0..s.len() {
-        let c = s.byte(i)
-        if !std.text.is_ascii_lower(c) && !std.text.is_ascii_digit(c) && c != '.' && c != '_' && c != ':' && c != '-' { return false }
-    }
-    !s.ends_with(".") && !s.ends_with(":")
-}
-
-/// Which argument of each call is an icon's name, counted from 0.
-const ICON_CALLS: [(str, u64); 12] = [("control", 1), ("image", 3), ("image_in", 3), ("label", 4), ("Symbol", 0), ("icon_button", 4), ("content_unavailable", 4), ("content_unavailable_with", 4), ("toast", 5), ("system_symbol", 1), ("system_symbol_styled", 1), ("lead_icon", 2)]
-
-/// The text between the quotes that open at `i`, and where it ends. Text does not go over a line.
-fn literal(code: str, i: u64) -> Option<(str, u64)> {
-    let j = i + 1
-    while j < code.len() && code.byte(j) != '"' && code.byte(j) != '\n' { if code.byte(j) == '\\' { j += 1 }; j += 1 }
-    if j < code.len() && code.byte(j) == '"' { .Some((code[i + 1..j].clone(), j + 1)) } else { .None }
-}
-
-/// The arguments of the call whose `(` is at `open`, as written.
-fn arguments(code: str, open: u64) -> Vec<str> {
-    let out: Vec<str> = []
-    let depth: u64 = 0
-    let from = open + 1
-    let i = open + 1
-    while i < code.len() {
-        let c = code.byte(i)
-        if c == '"' { if literal(code, i) is .Some(l) { i = l.1; continue } }
-        if c == '(' || c == '[' || c == '{' { depth += 1 }
-        if c == ')' || c == ']' || c == '}' { if depth == 0 { break }; depth -= 1 }
-        if c == ',' && depth == 0 { out.push(code[from..i].trim()); from = i + 1 }
-        i += 1
-    }
-    out.push(code[from..i].trim())
-    out
-}
-
-fn quoted_word(s: str) -> str { if s.len() > 2 && s.starts_with("\"") && s.ends_with("\"") { s[1..s.len() - 1].clone() } else { "" } }
-
-/// `apple: "x"` in the fields of an `Icon`, "" without it.
-fn field_of(fields: Vec<str>, name: str) -> str {
-    for f in fields { if f.starts_with("$name:") { return quoted_word(f[name.len() + 1..].trim()) } }
-    ""
-}
-
-pub fn scan_icons(blood: str, mut into: Names) {
-    let code = uncommented(blood)
-    let n = code.len()
-    let i: u64 = 0
-    while i < n {
-        let c = code.byte(i)
-        if c == '\'' && i + 2 < n && code.byte(i + 2) == '\'' { i += 3; continue }
-        if c == '"' {
-            if literal(code, i) is .Some(l) { if could_be_name(l.0) { let _ = into.seen.insert(l.0.clone()) }; i = l.1 } else { i += 1 }
-            continue
-        }
-        if !std.text.is_ascii_alpha(c) && c != '_' { i += 1; continue }
-        let j = i
-        while j < n && (std.text.is_ascii_alnum(code.byte(j)) || code.byte(j) == '_') { j += 1 }
-        let word = code[i..j].clone()
-        let k = j
-        while k < n && code.byte(k) == ' ' { k += 1 }
-        if word == "Icon" && k < n && code.byte(k) == '{' {
-            let fields = arguments(code, k)
-            let apple = field_of(fields, "apple")
-            if apple != "" { let _ = into.meant.insert("$apple|${field_of(fields, "android")}|${field_of(fields, "web")}") }
-            // The parts are not names of their own.
-            i = code.find_from("}", k) ?? n
-            continue
-        }
-        if word == "Tab" && k < n && code.byte(k) == '{' {
-            let name = field_of(arguments(code, k), "symbol")
-            if could_be_name(name) && !name.ends_with(".fill") { let _ = into.filled.insert("$name.fill") }
-        }
-        if word == "symbol" && k < n && code.byte(k) == ':' {
-            let v = k + 1
-            while v < n && code.byte(v) == ' ' { v += 1 }
-            if v < n && code.byte(v) == '"' { if literal(code, v) is .Some(l) { if could_be_name(l.0) { let _ = into.meant.insert(l.0.clone()) } } }
-        }
-        if j < n && code.byte(j) == '(' {
-            for call in 0..ICON_CALLS.len() {
-                if ICON_CALLS[call].0 != word { continue }
-                let args = arguments(code, j)
-                let at = ICON_CALLS[call].1
-                if at < args.len() { let name = quoted_word(args[at]); if could_be_name(name) { let _ = into.meant.insert(name) } }
-            }
-        }
-        i = j
-    }
-}
-
-/// The names an app's code and app.json write.
-pub fn Project.icon_names(p: Project, a: App) -> Names needs { Mac } fails { Stop } {
-    let names = Names { seen: Set.new(), meant: Set.new(), filled: Set.new() }
-    for s in a.config.words("symbols") { let _ = names.meant.insert(s.clone()) }
-    for k in p.used(a.name) {
-        // A package keeps parts in folders of its own, as `vein` does.
-        for f in walk(p.path(k.folder)) {
-            if !f.ends_with(".blood") || f.ends_with("_tests.blood") { continue }
-            scan_icons(read_text(p.path(join(k.folder, f)))?, mut names)
-        }
-    }
-    names
-}
-
 // Where drawings come from
 
 /// Whether a file under assets is the drawing of an icon, which a build draws from symbols.json and does not send along. A
@@ -345,6 +236,10 @@ pub fn Project.tables(p: Project) -> Tables needs { Mac } fails { Stop } {
     }
     t
 }
+
+/// The name whose drawing stands for `name` where there is none of its own: `sidebar.leading` is `sidebar.left`, which
+/// right to left is drawn mirrored.
+pub fn drawn_as(name: str) -> str { if name == "sidebar.leading" { "sidebar.left" } else { name.clone() } }
 
 fn without_fill(s: str) -> str { if s.ends_with(".fill") { s[0..s.len() - 5].clone() } else { s.clone() } }
 fn filled(s: str) -> str { if s.ends_with(".fill") { ".fill" } else { "" } }
@@ -449,32 +344,43 @@ fn Project.own_drawing(p: Project, a: App, folder: str, name: str) -> str needs 
 /// Where the drawing of one name comes from on one platform, and the drawing. Both "" when there is none.
 struct Found { from: str, drawing: str }
 
+/// Where one name's drawing is to be had on a platform, without getting it: an app's own file or one of vein's marks,
+/// or a Material Symbol still to be fetched.
+enum Source { Nowhere, Here(Found), Material(str) }
+
 /// `direct` also takes `name` as a Material Symbol's own name.
-fn Project.draw(p: Project, a: App, t: Tables, platform: str, name: str, direct: bool) -> Found needs { Mac } fails { Stop } {
-    let none = Found { from: "", drawing: "" }
+fn Project.source(p: Project, a: App, t: Tables, platform: str, name: str, direct: bool) -> Source needs { Mac } fails { Stop } {
     if name.contains(":") {
         let set = before(name, ":")
         let file = name[set.len() + 1..].clone()
         let own = p.own_drawing(a, "icons/$set", file)?
-        if own != "" { return Found { from: "assets/icons/$set", drawing: own } }
-        if set == "material" && platform == "android" && t.known.lookup(without_fill(file)) is .Some(_) { return p.from_material(t, file)? }
-        return none
+        if own != "" { return .Here(Found { from: "assets/icons/$set", drawing: own }) }
+        if set == "material" && platform == "android" && t.known.lookup(without_fill(file)) is .Some(_) { return .Material(file) }
+        return .Nowhere
     }
-    if platform == "apple" { return none }
+    if platform == "apple" { return .Nowhere }
     let folders: Vec<str> = if platform == "web" { ["symbols/web", "symbols"] } else { ["symbols"] }
     let base = without_fill(name)
     for folder in folders {
-        for n in [name.clone(), base.clone()] {
+        for n in [name.clone(), base.clone(), drawn_as(name)] {
             let own = p.own_drawing(a, folder, n)?
-            if own != "" { return Found { from: "assets/$folder", drawing: own } }
+            if own != "" { return .Here(Found { from: "assets/$folder", drawing: own }) }
         }
     }
     if platform == "android" {
-        let m = t.material_of(name, direct)
-        return if m == "" { none } else { p.from_material(t, m)? }
+        let m = t.material_of(drawn_as(name), direct)
+        return if m == "" { .Nowhere } else { .Material(m) }
     }
-    for n in [name.clone(), base.clone()] { if t.marks.lookup(n) is .Some(d) { return Found { from: "vein's marks", drawing: d.clone() } } }
-    none
+    for n in [name.clone(), base.clone(), drawn_as(name)] { if t.marks.lookup(n) is .Some(d) { return .Here(Found { from: "vein's marks", drawing: d.clone() }) } }
+    .Nowhere
+}
+
+fn Project.draw(p: Project, a: App, t: Tables, platform: str, name: str, direct: bool) -> Found needs { Mac } fails { Stop } {
+    match p.source(a, t, platform, name, direct)? {
+        .Here(found) => found
+        .Material(m) => p.from_material(t, m)?
+        .Nowhere => Found { from: "", drawing: "" }
+    }
 }
 
 fn Project.from_material(p: Project, t: Tables, name: str) -> Found needs { Mac } fails { Stop } {
@@ -498,17 +404,14 @@ fn sf_names() -> Set<str> needs { Mac } {
 
 /// The drawings of one platform: symbols.json, what is missing, and where each name's drawing is from.
 /// `maybe` are texts that are also SF names, with no drawing: kept in a list they are icons, and elsewhere just words.
-pub struct Drawings { json: str, missing: Vec<str>, maybe: Vec<str>, from: Vec<(str, str)> }
+/// `said` is the line about each missing name: where it is written, what it is and what to write.
+pub struct Drawings { json: str, missing: Vec<str>, maybe: Vec<str>, from: Vec<(str, str)>, said: Vec<str> }
 
 /// `platform` is "apple", "android" or "web". Apple only needs the drawings of named sets.
 pub fn Project.drawings(p: Project, a: App, platform: str) -> Drawings needs { Mac } fails { Stop } {
     let t = p.tables()?
-    let names = p.icon_names(a)?
-    // An Android widget draws these itself. An iPhone's has SF Symbols.
-    if platform == "android" && a.config.at("widgets").fields().len() > 0 && p.pack("${a.name}.widget") is .Some(w) {
-        for f in code_in(p.path(w.folder)) { scan_icons(read_text(p.path(join(w.folder, f)))?, mut names) }
-    }
-    let out = Drawings { json: "", missing: [], maybe: [], from: [] }
+    let names = p.icon_names(a, platform)?
+    let out = Drawings { json: "", missing: [], maybe: [], from: [], said: [] }
     let done: Map<str, str> = Map.new()
     let meant = names.meant.items()
     meant.sort()
@@ -517,8 +420,7 @@ pub fn Project.drawings(p: Project, a: App, platform: str) -> Drawings needs { M
         let name = icon_part(whole, platform)
         let f = p.draw(a, t, platform, name, true)?
         if f.drawing != "" { done.insert(name.clone(), f.drawing.clone()); out.from.push((name.clone(), f.from.clone())) }
-        else if platform != "apple" || name.contains(":") { out.missing.push(name.clone()) }
-        else if apple.len() > 0 && !apple.contains(name) { out.missing.push(name.clone()) }
+        else if lacks(apple, platform, name) { out.missing.push(name.clone()); out.said.push(lack_line(names, whole, platform, a.name)) }
         else { out.from.push((name.clone(), "SF Symbols")) }
     }
     // Without a filled drawing the plain one stays, so none of these is missing.
@@ -538,7 +440,8 @@ pub fn Project.drawings(p: Project, a: App, platform: str) -> Drawings needs { M
     for whole in seen {
         let name = icon_part(whole, platform)
         if done.lookup(name) is .Some(_) || names.meant.contains(name) { continue }
-        let f = p.draw(a, t, platform, name, false)?
+        // A name written `apple|android` says Android's own, so that one is taken as it stands.
+        let f = p.draw(a, t, platform, name, whole.contains("|"))?
         if f.drawing != "" { done.insert(name.clone(), f.drawing.clone()); out.from.push((name.clone(), f.from.clone())) }
         else if platform == "web" && t.material_of(name, false) != "" {
             // A dot makes it an SF name for sure: "list.bullet" is not a word anyone shows.
@@ -555,21 +458,97 @@ pub fn Project.drawings(p: Project, a: App, platform: str) -> Drawings needs { M
 
 fn platform_words(platform: str) -> str { if platform == "web" { "the web" } else if platform == "android" { "Android" } else { "iPhone and Mac" } }
 
-/// What to do about an icon with no drawing.
-fn cure(name: str, platform: str, app: str) -> str {
+/// What to do about an icon with no drawing. `whole` is the name as written, `apple|android|web`.
+fn cure(whole: str, platform: str, app: str) -> str {
+    let name = icon_part(whole, platform)
+    let apple = icon_part(whole, "apple")
     if name.contains(":") {
         let set = before(name, ":")
         "Get it with: vein icons add $set ${name[set.len() + 1..]} --app $app"
     } else if platform == "apple" { "It is not an SF Symbol's name. For your own drawing, name it with a set, as in \"own:$name\"." }
     else if platform == "web" { "Put one in assets/symbols/$name.svg, or: vein icons add phosphor --for-web --app $app" }
-    else { "Put one in assets/symbols/$name.svg, or name Android's in vein.Icon." }
+    else if name != apple { "It is not a Material Symbol's name (https://fonts.google.com/icons). Or put one in assets/symbols/$name.svg." }
+    else { "Put one in assets/symbols/$name.svg, or write Android's name beside it: \"$name|its_material_name\"." }
+}
+
+/// Whether a name with nothing to draw it is missing: iPhone and Mac draw SF Symbols themselves, whose names `apple`
+/// has, none where they cannot be read.
+fn lacks(apple: Set<str>, platform: str, name: str) -> bool { platform != "apple" || name.contains(":") || (apple.len() > 0 && !apple.contains(name)) }
+
+/// One line about a name with no drawing on a platform, where it is written when that is known.
+fn lack_line(names: Names, whole: str, platform: str, app: str) -> str {
+    let place = names.written.lookup(whole) ?? ""
+    let at: str = if place == "" { "" } else { "$place: " }
+    "${at}No icon \"${icon_part(whole, platform)}\" on ${platform_words(platform)}. ${cure(whole, platform, app)}"
 }
 
 /// symbols.json for one platform, saying which icons have no drawing there.
 pub fn Project.symbols(p: Project, a: App, platform: str) -> str needs { Mac } fails { Stop } {
     let d = p.drawings(a, platform)?
-    for name in d.missing { say(yellow("No icon \"$name\" on ${platform_words(platform)}. ${cure(name, platform, a.name)}")) }
+    for line in d.said { say(yellow(line)) }
     d.json.clone()
+}
+
+/// What a name with nothing to draw it lacks it on, how it was written and where.
+struct Lacking { on: Map<str, Vec<str>>, whole: Map<str, str>, place: Map<str, str> }
+
+/// What `vein check` says, without getting any drawing: one line for each name, and one for the app about all that only
+/// the web lacks, which matters to nobody who does not build for it.
+pub fn Project.icon_warnings(p: Project, a: App) -> Vec<str> needs { Mac } fails { Stop } {
+    let t = p.tables()?
+    let apple = sf_names()
+    let found = Lacking { on: Map.new(), whole: Map.new(), place: Map.new() }
+    let names = p.icon_names(a, "web")?
+    p.lacking(a, t, apple, names, "apple", mut found)?
+    // An Android widget adds names of its own.
+    if a.config.at("widgets").fields().len() > 0 { p.lacking(a, t, apple, p.icon_names(a, "android")?, "android", mut found)? }
+    else { p.lacking(a, t, apple, names, "android", mut found)? }
+    p.lacking(a, t, apple, names, "web", mut found)?
+    let all = found.on.keys()
+    all.sort()
+    let out: Vec<str> = []
+    let web: Vec<str> = []
+    for name in all {
+        let on = found.on.lookup(name) ?? []
+        let place = found.place.lookup(name) ?? ""
+        if on.len() == 1u64 && has(on, "web") { web.push(if place == "" { "\"$name\"" } else { "\"$name\" ($place)" }); continue }
+        let at: str = if place == "" { "" } else { "$place: " }
+        let how = cure(found.whole.lookup(name) ?? name, if has(on, "apple") { "apple" } else { "android" }, a.name)
+        out.push("${at}no icon \"$name\" on ${all_words(on)}. $how")
+    }
+    if web.len() > 0 { out.push("${a.name}: only the web has no drawing for ${std.text.join(web, ", ")}. It matters if you build for the web: put one for each in assets/symbols/, or: vein icons add phosphor --for-web --app ${a.name}") }
+    out
+}
+
+fn Project.lacking(p: Project, a: App, t: Tables, apple: Set<str>, names: Names, platform: str, mut found: Lacking) needs { Mac } fails { Stop } {
+    let meant = names.meant.items()
+    meant.sort()
+    for whole in meant {
+        let name = icon_part(whole, platform)
+        if !(p.source(a, t, platform, name, true)? is .Nowhere && lacks(apple, platform, name)) { continue }
+        let on = found.on.lookup(name) ?? []
+        if has(on, platform) { continue }
+        if on.len() == 0 { found.whole.insert(name.clone(), whole.clone()); found.place.insert(name.clone(), names.written.lookup(whole) ?? "") }
+        on.push(platform.clone())
+        found.on.insert(name.clone(), on)
+    }
+}
+
+/// "iPhone, Mac and Android", for the platforms given.
+fn all_words(on: Vec<str>) -> str {
+    let all: Vec<str> = []
+    if has(on, "apple") { all.push("iPhone"); all.push("Mac") }
+    if has(on, "android") { all.push("Android") }
+    if has(on, "web") { all.push("the web") }
+    let last = all.pop() ?? ""
+    if all.len() == 0 { last } else { "${std.text.join(all, ", ")} and $last" }
+}
+
+/// What a build of an app for iPhone or Mac says about its own icons. The Xcode project holds every app, so making it
+/// says nothing.
+pub fn Project.say_icons(p: Project, a: App) needs { Mac } fails { Stop } {
+    let d = p.drawings(a, "apple")?
+    for line in d.said { say(yellow(line)) }
 }
 
 // Licences
@@ -674,7 +653,7 @@ pub fn Project.add_icons(p: Project, a: App, set: str, names: Vec<str>, saved: s
         let left: Vec<str> = []
         for name in wanted {
             if name.contains(":") { continue }
-            let known = if set == "material" { t.material_of(name, false) } else if t.phosphor.lookup(name) is .Some(x) { x.clone() } else if t.phosphor.lookup(without_fill(name)) is .Some(x) { "$x${filled(name)}" } else { "" }
+            let known = if set == "material" { t.material_of(drawn_as(name), false) } else if t.phosphor.lookup(drawn_as(name)) is .Some(x) { x.clone() } else if t.phosphor.lookup(without_fill(name)) is .Some(x) { "$x${filled(name)}" } else { "" }
             if known != "" && p.keep_icon(a, set, known, "symbols/web", name)? { added += 1 } else { left.push(name.clone()) }
         }
         say(green("Added $added drawings for the web in ${a.path("assets/symbols/web")}."))

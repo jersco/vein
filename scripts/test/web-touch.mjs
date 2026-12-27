@@ -177,10 +177,15 @@ const checks = []
     // What Vein adds to the browser's own unevenness is judged: Safari's clock counts whole milliseconds, which alone
     // makes a step one longer or shorter.
     const even = one > 0 && (one > 34 || slower > 1 || own >= 1.5 || uneven - own < 1.5)
+    // The glide starts at the pace it keeps: that frames were drawn only as the finger moved, maybe every other refresh,
+    // says nothing of how long a refresh is (`seenAt` in host.js). A missed refresh counts as two here too.
+    const pace = (all) => all.reduce((sum, d) => sum + d, 0) / all.reduce((sum, d) => sum + Math.max(1, Math.round(d / one)), 0)
+    const early = steps.length >= 10 ? pace(steps.slice(5)) - pace(steps.slice(0, 5)) : 0
     checks.push(
         [`a flick follows the finger (${dragged} steps)`, dragged >= 3],
         [`it goes on when the finger lets go (${flung.length} steps)`, flung.length >= 5],
         [`every step is as long as the others (${one.toFixed(1)} ms, off by ${uneven.toFixed(2)} ms at most${one > 34 ? ': too slow here to judge' : ''}${own >= 1.5 ? `: not judged, as ${kind} without a screen refreshed ${own.toFixed(1)} ms unevenly meanwhile` : `, the browser by ${own.toFixed(2)}`})`, even],
+        [`its first steps are as long as the later ones (${early.toFixed(2)} ms shorter${one > 34 || own >= 1.5 ? ', not judged here' : ''})`, one > 34 || slower > 1 || own >= 1.5 || Math.abs(early) < 0.3],
         ['it comes to rest', rests])
     await context.close()
 }

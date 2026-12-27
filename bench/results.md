@@ -149,6 +149,51 @@ The first rebuild after a clean one used to check the whole app again, because t
 into the workspace after it had compiled. The times above are without that. Those measured with it in were 18.8 s and
 10.3 s.
 
+## A later visit to a web app
+
+GitHub, 4 cores, AMD EPYC 9V45, December 2026, Vein as it stood after 0.4.5, unreleased. The app `vein new` makes
+(`tasks`), built with `vein build web`, over HTTP/2 at 10 Mbit/s with a 50 ms round trip; headless Chromium, which draws
+in software, started anew for each visit. Seconds until the app's first frame, 5 visits each
+([the lines](raw/web-visit.txt)).
+
+| Seconds | The host reads `_headers`: Netlify, Cloudflare Pages | Every file fresh for a while: GitHub Pages | No `Cache-Control` at all |
+|---|---|---|---|
+| The first visit | 1.49 | 1.49 | 1.49 |
+| A later one | 0.40 | 0.41 | 0.29 |
+| The first after a deploy that changed one word | 1.29 | 1.29 | 0.28, **showing the old build** |
+| The one after that | 0.40 | 0.41 | 0.28 |
+
+- **A later visit** asks for `index.html`, which has not changed (no bytes), and after the first frame for `sw.js`. Code,
+  pictures and fonts come from the copy the service worker keeps.
+- **After a deploy** it asks for `index.html` and every file of the new `code-…/` folder: 20 requests, 675 KB. 602 KB of
+  that is `app.wasm`, which did change. The other 73 KB did not and come again only because the folder's name did, which
+  is 0.06 s on this line. After the frame the worker makes its copy, taking unchanged files from the one before.
+- **Without `Cache-Control`** the browser guesses how long a page stays good, a tenth of its age, and asks nothing: the
+  first visit after a deploy shows the old build, and the next one the new. GitHub Pages was measured with one second in
+  place of its ten minutes, as for a person who comes back later; within those ten minutes the same would happen there,
+  which follows from the header and was not measured.
+
+**Offline** is on in every built web app: none has to ask for it. On the first host:
+
+| Seconds to the first frame | |
+|---|---|
+| The server cannot be reached | 0.44 |
+| The line takes requests and answers none | 3.20, of which 3 are the wait for the network before the kept page is shown |
+
+Nothing is missing for the app to open. What a plugin keeps only once it is first used (`web_later`) is not there before.
+
+**Nothing was changed.** Nothing found costs over 0.1 s and is free to win back:
+
+- *Navigation preload*, so that the page is asked for while the service worker still starts: 0.47 and 0.44 s with it,
+  0.45 and 0.44 s without (8 visits each). The worker starts in 0.01 s here. A phone starts one more slowly, not measured.
+- *Showing the kept page at once* and asking behind it would save about 0.11 s on every later visit, and show every deploy
+  one visit late.
+- *Waiting less than 3 s* would save up to 2 s on a line that answers nothing, and give the old build on a slow line that
+  would have answered.
+
+The hosts were imitated by a server of ours that compresses with gzip. Not measured: a real host, a phone, Safari, Firefox,
+Brotli and HTTP/3.
+
 ## Start, memory and scrolling
 
 GitHub, 4 cores, AMD EPYC 9V74, an x86_64 emulator on the same machine with graphics in software. Release builds, 5 runs,
@@ -231,6 +276,27 @@ draws in software. Read a row across, not down.
 - On the Android emulator the 5 MB file takes 31 ms to read, where taking the decoded bytes takes 7 ms. The APK holds it
   compressed, so it is unpacked in that frame.
 - `vein build web`'s "KB to load" does not count such a file, as it does not count pictures.
+
+## A door drawn coarser
+
+What `ui.Door { coarser: true }` can win, taken before it was built: a door over a whole window of 1170 by 2532 pixels
+whose `fs` is slow on purpose (a loop), painted straight into the window as a door is, and into a picture with 1, 0.82,
+0.67 and 0.5 of the window's pixels across that is then stretched over the window. **No phone.** Milliseconds a frame:
+
+| | straight | 1 | 0.82 | 0.67 | 0.5 |
+|---|---|---|---|---|---|
+| Mac, Metal (time on the graphics chip) | 51.0 | 55.2 | 39.5 | 26.8 | 17.2 |
+| Mac, Chromium | 53.4 | 52.0 | 47.4 | 28.4 | 16.4 |
+| GitHub, Chromium that draws in software | 59.7 | 80.6 | 61.6 | 48.2 | 37.4 |
+| The same, a longer loop | 199 | 221 | 157 | 111 | 72 |
+
+A door that does nothing costs what the stretching costs: 3.2 straight and 5.6 stretched on the Mac with Metal, 6.1 and
+6.6 in Chromium there, 14 and 27 in software.
+
+- At 0.67 a slow door on a graphics chip takes about half the time. The first step, 0.82, wins less: a fifth on Metal, a
+  tenth in Chromium on the same Mac.
+- Where the processor draws, stretching the whole window costs 13 to 21 ms itself, and the first step can be slower than
+  none. That is why the engine judges after the second step, and takes both back where they won no tenth.
 
 ## Words in the first frames on the web
 

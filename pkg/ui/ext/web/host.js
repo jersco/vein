@@ -23,7 +23,7 @@ const Editor = 0xFFFFFFFF
 const keys = { Escape: 27, Tab: 9, Enter: 13, ' ': 32, Backspace: 127, ArrowUp: 0xF700, ArrowDown: 0xF701, ArrowLeft: 0xF702, ArrowRight: 0xF703, Delete: 0xF728, Home: 0xF729, End: 0xF72B, PageUp: 0xF72C, PageDown: 0xF72D, ContextMenu: 0xF70D }
 // F1 to F12, numbered as on a Mac. The Menu key is sent as Shift+F10, which asks for the same.
 for (let n = 1; n <= 12; n += 1) keys['F' + n] = 0xF703 + n
-const roles = { 3: 'list', 4: 'listitem', 5: 'heading', 7: 'button', 8: 'textbox', 9: 'switch', 10: 'dialog', 12: 'radio', 13: 'checkbox', 14: 'button' }
+const roles = { 3: 'list', 4: 'listitem', 5: 'heading', 7: 'button', 8: 'textbox', 9: 'switch', 10: 'dialog', 12: 'radio', 13: 'img', 14: 'checkbox', 15: 'button' }
 const modifiers = ['Meta', 'Shift', 'Alt', 'Control']
 const codeOf = (e) => keys[e.key] ?? (e.key.length === 1 ? e.key.toLowerCase().charCodeAt(0) : 0)
 // `HostEvent.mods`: command, shift, option and, on Apple's keyboards, control.
@@ -432,9 +432,11 @@ export class BloodView {
     wake() {
         if (this.waiting) return
         this.waiting = true
+        // Asked for while a refresh is drawn, this is the very next one.
+        const next = this.shows > 0
         requestAnimationFrame((at) => {
             this.waiting = false
-            this.shows = this.seenAt(at)
+            this.shows = this.seenAt(at, next)
             this.showFresh()
             this.tock(at)
             this.shows = 0
@@ -442,12 +444,13 @@ export class BloodView {
     }
     /** When the screen shows what is drawn in the refresh that began at `at`: one refresh later. What moves is placed
      *  for that moment, so it steps evenly however late in the refresh its turn comes. */
-    seenAt(at) {
+    seenAt(at, next) {
         const gap = at - this.refreshed
         this.refreshed = at
         // Shorter gaps count for more, as a longer one can be a refresh that was missed. Neither is taken whole: after a
-        // late refresh comes a short one, which would move everything that glides by the difference.
-        if (gap > 3 && gap < 40) this.refresh += (gap - this.refresh) * (gap < this.refresh ? 0.2 : 0.05)
+        // late refresh comes a short one, which would move everything that glides by the difference. A longer gap counts
+        // only between a refresh and the very next one: a finger that moves may ask for every other one.
+        if (gap > 3 && gap < 40 && (next || gap < this.refresh)) this.refresh += (gap - this.refresh) * (gap < this.refresh ? 0.2 : 0.05)
         return at + this.refresh
     }
     /** A frame of a moving picture arrived. It goes on screen together with everything else that moves. */
@@ -573,8 +576,8 @@ export class BloodView {
 
     /** The hand over what can be pressed, as on any page. */
     pointer(p) {
-        const over = this.nodes.findLast((n) => n.role !== 14 && p.x >= n.x && p.x < n.x + n.w && p.y >= n.y && p.y < n.y + n.h)
-        const cursor = !over || over.flags & 8 ? '' : over.role === 8 ? 'text' : over.role === 7 || over.role === 9 || over.role === 12 || over.role === 13 ? 'pointer' : ''
+        const over = this.nodes.findLast((n) => n.role !== 15 && p.x >= n.x && p.x < n.x + n.w && p.y >= n.y && p.y < n.y + n.h)
+        const cursor = !over || over.flags & 8 ? '' : over.role === 8 ? 'text' : over.role === 7 || over.role === 9 || over.role === 12 || over.role === 14 ? 'pointer' : ''
         if (cursor !== this.cursor) this.touch.style.cursor = this.cursor = cursor
     }
 
@@ -683,7 +686,7 @@ export class BloodView {
         let last = null
         for (const n of this.nodes) {
             // What can be done with a thing is told after it, again for each thing that offers it: one button each.
-            if (n.role === 14 && seen.has(n.id)) continue
+            if (n.role === 15 && seen.has(n.id)) continue
             seen.add(n.id)
             let e = this.shown.get(n.id)
             if (!e) {
@@ -705,7 +708,7 @@ export class BloodView {
             if ((last ? last.nextSibling : this.tree.firstChild) !== e) this.tree.insertBefore(e, last ? last.nextSibling : this.tree.firstChild)
             last = e
             // No screen reader has actions of an element: a button after it, which it describes, says of what.
-            const action = n.role === 14
+            const action = n.role === 15
             e.id = `blood-${n.id}`
             if (action) e.setAttribute('aria-describedby', `blood-${n.parent}`)
             else e.removeAttribute('aria-describedby')
@@ -729,7 +732,7 @@ export class BloodView {
             // Where a slider does not go from 0 to 100, as what zooms does not, its ends are said.
             set('aria-valuemin', adjusts && n.to ? n.from : null)
             set('aria-valuemax', adjusts && n.to ? n.to : null)
-            set('aria-checked', n.role === 9 || n.role === 12 || n.role === 13 ? String(!!(n.flags & 1)) : null)
+            set('aria-checked', n.role === 9 || n.role === 12 || n.role === 14 ? String(!!(n.flags & 1)) : null)
             set('aria-pressed', n.role === 7 && n.flags & 16 ? String(!!(n.flags & 4)) : null)
             set('aria-disabled', n.flags & 8 ? 'true' : null)
             set('aria-expanded', n.opens ? String(n.opens === 2) : null)

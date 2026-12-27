@@ -1,0 +1,53 @@
+/// A long text makes only the rows near the screen. The one with the keyboard, on a task's box, is made wherever it is.
+namespace testing.markdown_keys_tests
+
+priv enum Msg { Md(vein.MarkdownEvent) }
+
+priv struct App {
+    system: vein.System = vein.System {}
+    doc: markdown.Document
+    /// Where in the text the box pressed last stands.
+    last: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.scroll("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            vein.markdown_of(mut v, e, "doc", s.doc, { move x => .Md(x) }, vein.MarkdownSpec { lazy: true, tick: true })
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg { .Md(event) => if event is .Tick { at, .. } { s.last = at } }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn pressed(mut p: testing.Phone<Msg>, mut app: App) -> u64 needs { std.test.Asserts } {
+    app.last = 999_999
+    assert p.key(mut app, "return")
+    let _ = p.settle(mut app)
+    app.last
+}
+
+test "scrolled far from the task box with the keyboard, Tab goes on from it in a long text" {
+    let text = ""
+    for i in 100..400u64 { text.push("- [ ] Task $i\n\nAbout task $i.\n\n") }
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, doc: markdown.parse(text) }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    assert p.key(mut app, "tab")
+    let first = pressed(mut p, mut app)
+    assert p.key(mut app, "tab")
+    let second = pressed(mut p, mut app)
+    assert p.check(second > first, "the boxes at ${first} and ${second}")
+    p.scroll(mut app, 20_000.0)
+    let _ = p.settle(mut app)
+    assert p.find("Task 101") is .None || !p.on_screen(p.rect("Task 101"))
+    assert p.key(mut app, "tab")
+    let _ = p.settle(mut app)
+    let third = pressed(mut p, mut app)
+    assert p.check(third == second + (second - first), "the box at ${third}, not ${second + (second - first)}")
+    assert p.on_screen(p.rect("Task 102"))
+}

@@ -34,6 +34,7 @@ On a Linux x86_64 machine with KVM and `sudo` (a GitHub `ubuntu-latest` runner i
 bash bench/cloud/new.sh      # a new app, cold and warm: seconds and bytes downloaded
 bash bench/cloud/release.sh  # release builds, clean and second: seconds and size
 bash bench/cloud/web.sh      # web builds and the bytes a browser gets
+bash bench/cloud/visit.sh    # a first and a later visit to a deployed web app (needs playwright)
 bash bench/cloud/r8.sh       # Compose's release APK with shrinking turned on
 bash bench/cloud/run.sh      # cold start, memory and frames, on an emulator of its own
 bash bench/cloud/dev.sh      # a changed word and a changed line of logic to the screen, emulator and web (needs playwright)
@@ -57,6 +58,10 @@ To remove it all, delete `~/bench`.
   and the clock runs until the screen (or the page in a browser) shows it. Each is a session of its own: the first save
   by itself, then 20 ([devloop.js](scripts/devloop.js)). Compose has no hot reload from the command line, so its number
   is a build, an install and a start.
+- **A visit to a web app.** From opening the page to the first frame the app draws, in headless Chromium, over HTTP/2
+  with the line shaped by the kernel, so that the service worker waits for it too ([visit.mjs](scripts/visit.mjs)). The
+  browser is started anew for each visit, as on another day: nothing is connected and no service worker runs. The
+  certificate is one it trusts, because Chrome keeps no HTTP cache for one it only overlooks.
 - **Release build.** Clean, with no build cache (Gradle's is turned off and Blood's compiled objects are deleted),
   then a second one after the word changed. Downloads are not timed: one build of each is made before.
 - **Cold start.** `am start -W` after the app was stopped; and the time until the app's own log line says the content is

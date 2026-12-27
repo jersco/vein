@@ -34,11 +34,15 @@ pub struct Paging {
     peek: f32
     /// A screen reader is on.
     read: bool
+    /// `PagesSpec.wheel_turns`.
+    wheel: bool
 }
 
 /// One page at a time of `count`, `at` the one your app says is shown, drawn by you in a box `b`. A finger turns them,
 /// and two fingers on a trackpad, a push to a page; so do a wheel (see `PagesSpec.wheel_turns`), the arrow keys with the
 /// keyboard on them and a screen reader, which is told "Page 2 of 5" and comes to each page in turn, the pages following.
+/// Right to left the next page lies to the left, as in Photos, and what follows `p.at` yourself goes that way too; with
+/// `wheel_turns` they stay left to right.
 /// `send` gets the page that was turned to. What is pressed on a page keeps its own taps.
 ///
 /// Where a page fills its place, the finger moves it and what `p.page` draws with no `draw` until it lets go.
@@ -66,14 +70,14 @@ pub fn pages<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, count: 
         let slid = v.slide("pos", at.to_f32())
         // Pages that fill their place go under the finger without a draw.
         let still = spec.width == 0.0 && spec.peek == 0.0
-        let (pos, turned) = if still { pages_still(mut v, e, count, at, lie, wide.x, spec.wheel_turns) } else { (slid, page_turn(mut v, slid, count, .Some(at), lie, wide.x, spec.wheel_turns).turned) }
+        let (pos, turned) = if still { pages_still(mut v, e, count, at, lie, wide.x, spec.wheel_turns) } else { (slid, page_turn(mut v, slid, count, .Some(at), lie, wide.x, onward(v, spec.wheel_turns), spec.wheel_turns).turned) }
         let before = if at > 0 { at - 1 } else { 0u64 }
         let after = if at + 1 < count { at + 1 } else { at }
         let targets: [u64; 4] = [before, after, turned ?? at, at]
         let msgs: Vec<Msg> = [send(targets[i]) for i in 0..4u64]
         let turned_away = turned is .Some(i) && i != at
-        turn_element(mut v, e, at, count, turned_away, spec.said, mut msgs)
-        v.col("all", b) { mut v => body(mut v, Paging { at: pos, chosen: at, count, wide, width: spec.width, gap: spec.gap, peek: spec.peek, read: e.look.screen_reader }) }
+        turn_element(mut v, e, at, count, turned_away, spec.said, onward(v, spec.wheel_turns) < 0.0, mut msgs)
+        v.col("all", b) { mut v => body(mut v, Paging { at: pos, chosen: at, count, wide, width: spec.width, gap: spec.gap, peek: spec.peek, read: e.look.screen_reader, wheel: spec.wheel_turns }) }
     }
 }
 
@@ -88,7 +92,7 @@ pub fn Paging.pages<Msg>(p: Paging, mut v: ui.View<Msg>, b: ui.Box, body: |mut u
         let view = v.room(ui.Size { w: v.width() - 32.0, h: 0.0 }).w
         v.slide_set(p.wide, view)
         let still: Option<u64> = if p.width == 0.0 && p.peek == 0.0 { .Some(p.chosen) } else { .None }
-        pages_strip(mut v, p.at, p.count, lie, b.h, page_step(p.count, lie, view), view, still, p.read) { mut v, i => body(mut v, i) }
+        pages_strip(mut v, p.at, p.count, lie, b.h, page_step(p.count, lie, view), view, onward(v, p.wheel), still, p.read) { mut v, i => body(mut v, i) }
     }
 }
 
@@ -105,7 +109,17 @@ pub fn Paging.page(p: Paging, i: u64) -> State {
     State { on: i == p.chosen, at: none, press: none, lift: none, index: i, ink: p.at, by_mark: true, chosen: p.chosen, count: p.count }
 }
 
-priv const TURN: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.42, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.42, bounce: 0.0 } }
+priv const TURN: motion.Token = motion.Token { enter: motion.Spring { duration: 0.42, bounce: 0.0 }, exit: motion.Spring { duration: 0.42, bounce: 0.0 } }
+
+/// The side the next page lies on: 1 the right, -1 the left, where the page reads from there. A notch of a wheel says
+/// only a side, so pages that an ordinary one turns stay as they are: down must go on.
+fn onward<Msg>(v: ui.View<Msg>, up_down: bool) -> f32 { if v.rtl() && !up_down { -1.0 } else { 1.0 } }
+
+/// `View.turns_by_wheel` for pages that lie that way.
+priv fn wheel_way<Msg>(mut v: ui.View<Msg>, way: f32, back: bool, on: bool, up_down: bool) {
+    let (left, right) = if way > 0.0 { (back, on) } else { (on, back) }
+    v.turns_by_wheel(left, right, up_down)
+}
 
 /// From one page to the next, in a place `view` wide.
 fn page_step(count: u64, lie: vein.Pages, view: f32) -> f32 {
@@ -113,13 +127,13 @@ fn page_step(count: u64, lie: vein.Pages, view: f32) -> f32 {
     std.num.max<f32>(page + lie.gap, 1.0)
 }
 
-/// `vein.page_pan`, in the container it is called in.
-fn page_turn<Msg>(mut v: ui.View<Msg>, pos: ui.Slide, count: u64, at: Option<u64>, lie: vein.Pages, view: f32, up_down: bool) -> vein.Paged {
+/// `vein.page_pan`, in the container it is called in, for pages that lie `way` of each other (`onward`).
+fn page_turn<Msg>(mut v: ui.View<Msg>, pos: ui.Slide, count: u64, at: Option<u64>, lie: vein.Pages, view: f32, way: f32, up_down: bool) -> vein.Paged {
     let step = page_step(count, lie, view)
     let last = if count > 0 { (count - 1).to_f32() } else { 0.0 }
     // The page it is at, or on its way to.
     let heading = if at is .Some(i) { i.to_f32() } else { std.f32.floor(v.slide_now(pos).to + 0.5) }
-    v.turns_by_wheel(heading > 0.0, heading < last, up_down)
+    wheel_way(mut v, way, heading > 0.0, heading < last, up_down)
     let from = v.slide("from", 0.0)
     let .Some(ev) = v.pan(.Sideways) else {
         if at is .Some(i) && !v.slide_now(pos).held { v.slide_to(pos, i.to_f32(), TURN) }
@@ -127,19 +141,19 @@ fn page_turn<Msg>(mut v: ui.View<Msg>, pos: ui.Slide, count: u64, at: Option<u64
     }
     if ev.notch {
         if !(ev.kind is .End) { return vein.Paged { step, view, turned: .None } }
-        let to = std.num.max<f32>(0.0, std.num.min<f32>(heading + (if ev.vx < 0.0 { 1.0 } else { -1.0 }), last))
+        let to = std.num.max<f32>(0.0, std.num.min<f32>(heading + (if way * ev.vx < 0.0 { 1.0 } else { -1.0 }), last))
         v.slide_to(pos, to, TURN)
         return vein.Paged { step, view, turned: .Some(to.to_u64()) }
     }
     if ev.kind is .Start { v.slide_set(from, std.f32.floor(pos.x + 0.5)) }
     let origin = v.slide_now(from).x
-    let raw = pos.x - ev.mx / step * (if pos.x < 0.0 || pos.x > last { 0.3 } else { 1.0 })
+    let raw = pos.x - way * ev.mx / step * (if pos.x < 0.0 || pos.x > last { 0.3 } else { 1.0 })
     // Where a page fills the window a push turns one: two fingers on a trackpad go far past any finger.
     if lie.width == 0.0 && !(ev.kind is .Start) { raw = std.num.max<f32>(origin - 1.0, std.num.min<f32>(raw, origin + 1.0)) }
-    v.slide_hold(pos, raw, 0.0 - ev.vx / step)
+    v.slide_hold(pos, raw, 0.0 - way * ev.vx / step)
     if !(ev.kind is .End | .Cancel) { return vein.Paged { step, view, turned: .None } }
     // One page at a time when a page fills the window, as many as the flick was worth otherwise.
-    let speed = 0.0 - ev.vx / step
+    let speed = 0.0 - way * ev.vx / step
     let aim = if lie.width > 0.0 { raw + speed * 0.3 } else if speed > 0.8 { std.f32.floor(raw) + 1.0 } else if speed < -0.8 { std.f32.floor(raw) } else { raw }
     let near = if lie.width > 0.0 { aim } else { std.num.max<f32>(std.num.min<f32>(aim, origin + 1.0), origin - 1.0) }
     let to = std.f32.floor(std.num.max<f32>(0.0, std.num.min<f32>(near, last)) + 0.5)
@@ -159,7 +173,8 @@ fn pages_still<Msg>(mut v: ui.View<Msg>, e: vein.Env, count: u64, at: u64, lie: 
 /// A live number that a finger pages along, a page `wide` to each whole one, without `draw` until the finger is up.
 /// Returns it and the page it was left on, in the draw that hears so. It gives at an end that is closed.
 fn turning<Msg>(mut v: ui.View<Msg>, e: vein.Env, name: str, here: f32, back: bool, on: bool, wide: f32, up_down: bool) -> (ui.Slide, Option<f32>) {
-    v.turns_by_wheel(back, on, up_down)
+    let way = onward(v, up_down)
+    wheel_way(mut v, way, back, on, up_down)
     let at = v.live(name, here, e.theme.motion.turn)
     // Far away goes as near.
     if !at.held && std.f32.abs(at.x - here) > 1.001 {
@@ -171,7 +186,7 @@ fn turning<Msg>(mut v: ui.View<Msg>, e: vein.Env, name: str, here: f32, back: bo
     rests.push(here)
     if on { rests.push(here + 1.0) }
     let rest: Option<f32> = .None
-    match v.drag(at, .Sideways, 0.0 - std.num.max<f32>(wide, 1.0), rests, e.theme.motion.turn, 0.25, 0.2, true) {
+    match v.drag(at, .Sideways, 0.0 - way * std.num.max<f32>(wide, 1.0), rests, e.theme.motion.turn, 0.25, 0.2, true) {
         // The pages beside this one are not there yet.
         .Some(.Began) => v.keep_drawing()
         .Some(.LetGo { rest: r }) => rest = .Some(r)
@@ -190,7 +205,8 @@ fn pages_in_sight<Msg>(mut v: ui.View<Msg>, at: ui.Slide, here: f32) -> (i32, i3
     (std.num.min<i32>(low, here.to_i32() - 1), std.num.max<i32>(high, here.to_i32() + 1))
 }
 
-/// Puts page `page` beside the one the live number is at, without `draw`.
+/// Puts page `page` beside the one the live number is at, without `draw`. `wide` is less than 0 where the next one lies
+/// to the left.
 fn side_by_side<Msg>(mut v: ui.View<Msg>, at: ui.Slide, page: f32, wide: f32) {
     v.follow(at, [ui.Stop { at: page - 1.0, x: wide }, ui.Stop { at: page }, ui.Stop { at: page + 1.0, x: 0.0 - wide }])
 }
@@ -198,7 +214,7 @@ fn side_by_side<Msg>(mut v: ui.View<Msg>, at: ui.Slide, page: f32, wide: f32) {
 /// Only the pages in sight and one more on each side are drawn; of `still` pages, only those in sight, and with `read`,
 /// for a screen reader, the ones beside, so that it can go on to them.
 @inline
-fn pages_strip<Msg>(mut v: ui.View<Msg>, pos: ui.Slide, count: u64, lie: vein.Pages, high: ui.Sizing, step: f32, view: f32, still: Option<u64>, read: bool, body: |mut ui.View<Msg>, u64| -> ()) {
+fn pages_strip<Msg>(mut v: ui.View<Msg>, pos: ui.Slide, count: u64, lie: vein.Pages, high: ui.Sizing, step: f32, view: f32, way: f32, still: Option<u64>, read: bool, body: |mut ui.View<Msg>, u64| -> ()) {
     // Pages of a width of their own are not cut at the room's sides: in a wide window they run on to the window's.
     let past = if lie.width > 0.0 { ui.nonneg_f32(v.width() - view) / step } else { 0.0 }
     let first = ui.nonneg_f32(pos.x - 1.0 - past).to_u64()
@@ -209,11 +225,11 @@ fn pages_strip<Msg>(mut v: ui.View<Msg>, pos: ui.Slide, count: u64, lie: vein.Pa
         first = ui.nonneg_f32((low - beside).to_f32()).to_u64()
         end = std.num.min<u64>(count, ui.nonneg_f32((above + beside).to_f32()).to_u64() + 1)
     }
-    // The first page lies at the left edge and the last at the right one; between them both neighbours show.
+    // The first page lies at the edge reading starts from and the last at the other; between them both neighbours show.
     let lead = if lie.peek > 0.0 && lie.width == 0.0 && count > 1 { (lie.peek + lie.gap) * (ui.clamp01(pos.x) + ui.clamp01(pos.x - (count - 2).to_f32())) } else { 0.0 }
     for i in first..end {
         v.col_ix(i, ui.Box { w: .Fixed(step - lie.gap), h: high }) { mut v =>
-            if still is .Some(_) { side_by_side(mut v, pos, i.to_f32(), step) } else { v.shift((i.to_f32() - pos.x) * step + lead, 0.0) }
+            if still is .Some(_) { side_by_side(mut v, pos, i.to_f32(), way * step) } else { v.shift(way * ((i.to_f32() - pos.x) * step + lead), 0.0) }
             body(mut v, i)
         }
     }
@@ -222,7 +238,7 @@ fn pages_strip<Msg>(mut v: ui.View<Msg>, pos: ui.Slide, count: u64, lie: vein.Pa
 /// What goes under the pages, so that what is on them keeps its own taps: the element the arrow keys and a screen
 /// reader turn. It also answers a swipe that turned the page. Takes four of `msgs` from the end: the page before, the
 /// one after, the one turned to and this one.
-fn turn_element<Msg>(mut v: ui.View<Msg>, e: vein.Env, at: u64, count: u64, turned: bool, said: str, mut msgs: Vec<Msg>) {
+fn turn_element<Msg>(mut v: ui.View<Msg>, e: vein.Env, at: u64, count: u64, turned: bool, said: str, mirrored: bool, mut msgs: Vec<Msg>) {
     try {
         let stay = msgs.pop()?
         let to = msgs.pop()?
@@ -232,7 +248,7 @@ fn turn_element<Msg>(mut v: ui.View<Msg>, e: vein.Env, at: u64, count: u64, turn
         if count > 1 {
             let words = if said != "" { said.clone() } else { e.fill("Page {n} of {all}", [("n", "${at + 1}"), ("all", "$count")]) }
             v.button_box("turn", words, .Fill, .Fill, v.style(e.unseen()), move stay)
-            v.adjusts(move less, move more)
+            v.adjusts(move less, move more, false, mirrored)
         }
     } catch { _ => {} }
 }

@@ -7,11 +7,11 @@ test "shaders written from .wgsl files are the committed ones, and a mistake nam
         let _ = tool.run(["mkdir", "-p", at.clone()])
         assert try {
             let from = "${tool.home()?}/scripts/test/door/proof"
-            for name in ["deep", "layer", "mark", "shape", "texel"] { let _ = tool.run(["cp", "$from/$name.wgsl", "$at/$name.wgsl"]) }
+            for name in ["deep", "ground", "layer", "mark", "shape", "texel"] { let _ = tool.run(["cp", "$from/$name.wgsl", "$at/$name.wgsl"]) }
             tool.write("$at/a.blood", std.bytes.of_str("namespace proof\n"))?
             let bnaga = tool.translator()?
             let (count, wrote) = tool.translate(at.clone(), "", bnaga.clone())?
-            assert count == 5 && wrote
+            assert count == 6 && wrote
             // After a change to what is written: vein shaders scripts/test/door/proof
             assert tool.read_text("$at/shaders.gen.blood")? == tool.read_text("$from/shaders.gen.blood")?
             let (_, again) = tool.translate(at.clone(), "", bnaga.clone())?
@@ -33,4 +33,30 @@ test "a struct on one line, a comment that names a type, and packing as the pain
     let taken = try { tool.wgsl_layout("a.wgsl", "struct R { @location(0) a: vec2<f32>, @location(1) b: vec4f, // unorm8\n @location(2) c: u32, // u16\n}\n// struct S { @location(9) no: f32 }\nstruct S { @location(3) @interpolate(flat) n: i32 }\nfn vs(@builtin(vertex_index) i: u32, r: R, shape: S) -> @builtin(position) vec4<f32> {}\n")? } catch { tool.Stop { .. } => tool.Layout { record: tool.Part {}, shape: tool.Part {} } }
     assert taken.record.fields == ["0 float32x2 0", "1 unorm8x4 8", "2 uint16x1 12"] && taken.record.size == 16u64
     assert taken.shape.fields == ["3 sint32x1 0"] && taken.shape.size == 4u64
+}
+
+fn wgsl_refusal(wgsl: str) -> str { try { let _ = tool.wgsl_layout("a.wgsl", wgsl)?; "" } catch { tool.Stop { words } => words.clone() } }
+
+test "fields numbered out of the order they stand in are refused, with what to write" {
+    let swapped = wgsl_refusal("struct R {\n    @location(1) tint: vec4<f32>,\n    @location(0) rect: vec4<f32>,\n}\nfn vs(r: R) -> f32 {}\n")
+    assert swapped.starts_with("a.wgsl:3: `rect` has @location(0) but stands after `tint` with @location(1): the bytes are packed as the fields stand")
+    // Across two structs of one record, too.
+    assert wgsl_refusal("struct A { @location(2) a: f32 }\nstruct B { @location(0) b: f32 }\nstruct S { @location(1) s: f32 }\nfn vs(a: A, b: B, shape: S) -> f32 {}\n").starts_with("a.wgsl:2: `b` has @location(0) but stands after `a`")
+    // Gaps are fine, and the record and the shape count apart.
+    assert wgsl_refusal("struct R { @location(0) a: f32, @location(7) b: f32 }\nstruct S { @location(3) c: f32 }\nfn vs(r: R, shape: S) -> f32 {}\n") == ""
+}
+
+test "a second struct that is not named shape is refused, and the name alone tells the shape" {
+    let two = "struct Mark { @location(0) a: f32 }\nstruct Corner { @location(1) b: f32 }\nfn vs(\n    m: Mark,\n    corner: Corner,\n) -> f32 {}\n"
+    assert wgsl_refusal(two) == "a.wgsl:5: `vs` takes two structs and neither is named `shape`: call `corner` `shape` if it is a vertex of the shape, or else put its fields into Mark."
+    let named = try { tool.wgsl_layout("a.wgsl", two.replace("corner:", "shape:"))? } catch { tool.Stop { .. } => tool.Layout { record: tool.Part {}, shape: tool.Part {} } }
+    assert named.record.fields == ["0 float32x1 0"] && named.shape.fields == ["1 float32x1 0"]
+    // A struct counts as one however it is spelled.
+    assert wgsl_refusal("struct mark { @location(0) a: f32 }\nstruct corner { @location(1) b: f32 }\nfn vs(m: mark, c: corner) -> f32 {}\n").contains("neither is named `shape`")
+}
+
+test "a location of `vs` outside a struct is refused, with the struct to put it in" {
+    let loose = "struct Mark { @location(0) a: f32 }\nfn vs(\n    @builtin(vertex_index) i: u32,\n    @location(1) @interpolate(flat) tint: u32,\n    m: Mark,\n) -> f32 {}\n"
+    assert wgsl_refusal(loose) == "a.wgsl:4: `tint` is an argument of `vs` on its own, and no bytes are read for it: put it, with its @location, into Mark."
+    assert wgsl_refusal("struct S { @location(0) a: f32 }\nfn vs(@location(1) at: vec2<f32>, shape: S) -> f32 {}\n").ends_with("into a struct that `vs` takes.")
 }

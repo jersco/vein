@@ -1,0 +1,255 @@
+// The names of icons an app writes, found by reading its code as text. What takes one is read from how it is declared:
+// whatever is called `symbol`, or ends in `_symbol`, holds an icon's name.
+namespace tool
+
+/// Where a call takes an icon's name: which argument, counted from 0 without the receiver of a method.
+pub struct Taker { at: u64, method: bool }
+
+/// What code names: `meant` stands where an icon goes, `seen` is any text that could be one, since names are often
+/// kept in lists and handed on. `filled` is a tab's icon, which is filled while the tab is chosen. `written` is the
+/// first place a meant name stands, as `file:line`, and `takers` the calls that take one, by their names.
+pub struct Names { seen: Set<str>, meant: Set<str>, filled: Set<str>, written: Map<str, str> = Map.new(), takers: Map<str, Vec<Taker>> = Map.new() }
+
+fn holds_icon(word: str) -> bool { word == "symbol" || word.ends_with("_symbol") }
+
+fn could_be_name(s: str) -> bool {
+    if s.len() == 0 || s.len() > 100 || !std.text.is_ascii_lower(s.byte(0)) { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !std.text.is_ascii_lower(c) && !std.text.is_ascii_digit(c) && c != '.' && c != '_' && c != ':' && c != '-' { return false }
+    }
+    !s.ends_with(".") && !s.ends_with(":")
+}
+
+/// `apple`, `apple|android` or `apple|android|web`, where a part after the first may be empty.
+fn could_be_written(s: str) -> bool {
+    let k: u64 = 0
+    for part in s.split("|") {
+        if k > 2 || ((k == 0 || part.len() > 0) && !could_be_name(part.clone())) { return false }
+        k += 1
+    }
+    k > 0
+}
+
+/// The text between the quotes that open at `i`, and where it ends. Text does not go over a line.
+fn literal(code: str, i: u64) -> Option<(str, u64)> {
+    let j = i + 1
+    while j < code.len() && code.byte(j) != '"' && code.byte(j) != '\n' { if code.byte(j) == '\\' { j += 1 }; j += 1 }
+    if j < code.len() && code.byte(j) == '"' { .Some((code[i + 1..j].clone(), j + 1)) } else { .None }
+}
+
+/// The arguments of the call whose `(` is at `open`, as written. With `types`, the commas of `Map<str, u64>` stay in
+/// their parameter.
+fn arguments(code: str, open: u64, types: bool = false) -> Vec<str> {
+    let out: Vec<str> = []
+    let depth: u64 = 0
+    let from = open + 1
+    let i = open + 1
+    while i < code.len() {
+        let c = code.byte(i)
+        if c == '"' { if literal(code, i) is .Some(l) { i = l.1; continue } }
+        if c == '(' || c == '[' || c == '{' || (types && c == '<') { depth += 1 }
+        if c == ')' || c == ']' || c == '}' { if depth == 0 { break }; depth -= 1 }
+        // Not the `>` of `->`.
+        if types && c == '>' && depth > 0 && code.byte(i - 1) != '-' { depth -= 1 }
+        if c == ',' && depth == 0 { out.push(code[from..i].trim()); from = i + 1 }
+        i += 1
+    }
+    out.push(code[from..i].trim())
+    out
+}
+
+/// What is written from `from` to the next `,`, the line's end, or a bracket that closes what it stands in.
+fn expression(code: str, from: u64) -> str {
+    let depth: u64 = 0
+    let i = from
+    while i < code.len() {
+        let c = code.byte(i)
+        if c == '"' { if literal(code, i) is .Some(l) { i = l.1; continue } }
+        if c == '(' || c == '[' || c == '{' { depth += 1 }
+        if c == ')' || c == ']' || c == '}' { if depth == 0 { break }; depth -= 1 }
+        if depth == 0 && (c == ',' || c == '\n' || c == ';') { break }
+        i += 1
+    }
+    code[from..i].trim().clone()
+}
+
+fn quoted_word(s: str) -> str { if s.len() > 2 && s.starts_with("\"") && s.ends_with("\"") { s[1..s.len() - 1].clone() } else { "" } }
+
+/// The texts an expression in an icon's place can be: one alone, `.Some` of one, or a branch of an `if` or a `match`.
+fn texts_of(expr: str) -> Vec<str> {
+    let e: str = expr.trim()
+    if e.starts_with(".Some(") && e.ends_with(")") { return texts_of(e[6..e.len() - 1].clone()) }
+    let out: Vec<str> = []
+    if quoted_word(e) != "" { out.push(quoted_word(e)); return out }
+    if !e.starts_with("if ") && !e.starts_with("match ") { return out }
+    let i: u64 = 0
+    while i < e.len() {
+        if e.byte(i) != '"' { i += 1; continue }
+        if literal(e, i) is .Some(l) {
+            let before_it: str = e[0..i].trim()
+            let after_it: str = e[l.1..e.len()].trim()
+            if (before_it.ends_with("{") || before_it.ends_with("=>")) && (after_it == "" || after_it.starts_with("}") || after_it.starts_with(",")) { out.push(l.0.clone()) }
+            i = l.1
+        } else { i += 1 }
+    }
+    out
+}
+
+/// `apple: "x"` in the fields of an `Icon`, "" without it.
+fn field_of(fields: Vec<str>, name: str) -> str {
+    for f in fields { if f.starts_with("$name:") { return quoted_word(f[name.len() + 1..].trim()) } }
+    ""
+}
+
+fn word_end(code: str, from: u64) -> u64 {
+    let j = from
+    while j < code.len() && (std.text.is_ascii_alnum(code.byte(j)) || code.byte(j) == '_') { j += 1 }
+    j
+}
+
+fn spaces_end(code: str, from: u64) -> u64 {
+    let k = from
+    while k < code.len() && code.byte(k) == ' ' { k += 1 }
+    k
+}
+
+fn Names.take(mut into: Names, call: str, at: u64, method: bool) {
+    let all = into.takers.lookup(call) ?? []
+    if all.any({ t => t.at == at && t.method == method }) { return }
+    all.push(Taker { at: at, method: method })
+    into.takers.insert(call.clone(), all)
+}
+
+/// The parameters of `fn NAME(` that hold an icon's name. `after` is where the name starts.
+fn learn_function(code: str, after: u64, mut into: Names) {
+    let n = code.len()
+    let from = spaces_end(code, after)
+    let j = word_end(code, from)
+    let owner = ""
+    while j < n && code.byte(j) == '.' { owner = code[from..j].clone(); from = j + 1; j = word_end(code, from) }
+    let name: str = code[from..j].clone()
+    let k = j
+    if k < n && code.byte(k) == '<' {
+        let depth: u64 = 0
+        while k < n {
+            if code.byte(k) == '<' { depth += 1 }
+            if code.byte(k) == '>' && code.byte(k - 1) != '-' { depth -= 1; if depth == 0 { k += 1; break } }
+            k += 1
+        }
+    }
+    if k >= n || code.byte(k) != '(' { return }
+    let params = arguments(code, k, true)
+    let method = false
+    for i in 0..params.len() {
+        // `mut name: Type = default`, word by word.
+        let words = std.text.split_whitespace(params[i].replace(":", " "))
+        let skip: u64 = if words.len() > 1 && (words[0] == "mut" || words[0] == "move") { 1 } else { 0 }
+        let called: str = if skip < words.len() { words[skip].clone() } else { "" }
+        let kind: str = if skip + 1 < words.len() { words[skip + 1].clone() } else { "" }
+        // The receiver is not among the arguments of `x.name(…)`.
+        if i == 0 { method = called == "self" || kind.contains("Self") || (owner != "" && kind.contains(owner)) }
+        if holds_icon(called) && (kind.starts_with("str") || kind.starts_with("&str") || kind.starts_with("Option<str>")) && !(method && i == 0) {
+            into.take(name, if method { i - 1 } else { i }, method)
+        }
+    }
+}
+
+/// Which calls take an icon's name, read from how they are declared, so that no list of them is kept: a function with a
+/// parameter that holds one, and a variant `Symbol(str)`.
+pub fn learn_icons(blood: str, mut into: Names) {
+    let code = uncommented(blood)
+    let i: u64 = 0
+    while i < code.len() {
+        let c = code.byte(i)
+        if c == '\'' && i + 2 < code.len() && code.byte(i + 2) == '\'' { i += 3; continue }
+        if c == '"' { if literal(code, i) is .Some(l) { i = l.1 } else { i += 1 }; continue }
+        if !std.text.is_ascii_alpha(c) && c != '_' { i += 1; continue }
+        let j = word_end(code, i)
+        let word: str = code[i..j].clone()
+        if word == "fn" { learn_function(code, j, mut into) }
+        if word.ends_with("Symbol") && code[j..code.len()].starts_with("(str)") { into.take(word, 0, false) }
+        i = j
+    }
+}
+
+/// A name that stands where an icon goes, and where it was written first.
+fn Names.mean(mut into: Names, name: str, code: str, at: u64, file: str) {
+    if !could_be_written(name) { return }
+    let _ = into.meant.insert(name.clone())
+    if file != "" && into.written.lookup(name) is .None { into.written.insert(name.clone(), "$file:${line_at(code, at)}") }
+}
+
+/// The names one file of code writes. What it declares is learnt first; what other files declare, `learn_icons` has to
+/// have been told.
+pub fn scan_icons(blood: str, mut into: Names, file: str = "") {
+    learn_icons(blood, mut into)
+    let code = uncommented(blood)
+    let n = code.len()
+    let i: u64 = 0
+    while i < n {
+        let c = code.byte(i)
+        if c == '\'' && i + 2 < n && code.byte(i + 2) == '\'' { i += 3; continue }
+        if c == '"' {
+            if literal(code, i) is .Some(l) { if could_be_written(l.0) { let _ = into.seen.insert(l.0.clone()) }; i = l.1 } else { i += 1 }
+            continue
+        }
+        if !std.text.is_ascii_alpha(c) && c != '_' { i += 1; continue }
+        let j = word_end(code, i)
+        let word: str = code[i..j].clone()
+        let k = spaces_end(code, j)
+        if word == "Icon" && k < n && code.byte(k) == '{' {
+            let fields = arguments(code, k)
+            let apple = field_of(fields, "apple")
+            if apple != "" { into.mean("$apple|${field_of(fields, "android")}|${field_of(fields, "web")}", code, i, file) }
+            // The parts are not names of their own.
+            i = code.find_from("}", k) ?? n
+            continue
+        }
+        if word == "Tab" && k < n && code.byte(k) == '{' {
+            let name = field_of(arguments(code, k), "symbol")
+            if could_be_name(name) && !name.ends_with(".fill") { let _ = into.filled.insert("$name.fill") }
+        }
+        // A field or a named argument, and the default a declaration gives one.
+        if holds_icon(word) && k < n && code.byte(k) == ':' {
+            let value = expression(code, spaces_end(code, k + 1))
+            let from: u64 = if value.starts_with("str") && value.contains("=") { before(value, "=").len() + 1 } else { 0 }
+            for name in texts_of(value[from..value.len()].clone()) { into.mean(name, code, i, file) }
+        }
+        if j < n && code.byte(j) == '(' {
+            if into.takers.lookup(word) is .Some(takers) {
+                let called: Vec<Taker> = takers.clone()
+                let args = arguments(code, j)
+                let dotted = i > 0 && code.byte(i - 1) == '.'
+                for t in called {
+                    if (t.method && !dotted) || t.at >= args.len() { continue }
+                    for name in texts_of(args[t.at]) { into.mean(name, code, i, file) }
+                }
+            }
+        }
+        i = j
+    }
+}
+
+/// The names an app's code and app.json write. An Android widget draws its own too; an iPhone's has SF Symbols.
+pub fn Project.icon_names(p: Project, a: App, platform: str) -> Names needs { Mac } fails { Stop } {
+    let names = Names { seen: Set.new(), meant: Set.new(), filled: Set.new() }
+    for s in a.config.words("symbols") { let _ = names.meant.insert(s.clone()); names.written.insert(s.clone(), a.path("app.json")) }
+    let files: Vec<str> = []
+    // The app's own come first, so that a name it writes is said where it wrote it.
+    let used = p.used(a.name)
+    // The share screen is part of the app, and in no package the app lists.
+    if p.share_screen(a) is .Some(s) { for k in p.used(s.name) { if !used.any({ u => u.name == k.name }) { used.push(k.clone()) } } }
+    for k in used {
+        // A package keeps parts in folders of its own, as `vein` does.
+        for f in walk(p.path(k.folder)) { if f.ends_with(".blood") && !f.ends_with("_tests.blood") { files.push(join(k.folder, f)) } }
+    }
+    if platform == "android" && a.config.at("widgets").fields().len() > 0 && p.pack("${a.name}.widget") is .Some(w) {
+        for f in code_in(p.path(w.folder)) { files.push(join(w.folder, f)) }
+    }
+    let texts: Vec<str> = []
+    for f in files { texts.push(read_text(p.path(f))?) }
+    for text in texts { learn_icons(text, mut names) }
+    for i in 0..files.len() { scan_icons(texts[i], mut names, files[i]) }
+    names
+}
