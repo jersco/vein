@@ -63,7 +63,16 @@ export class Doors {
 
     make() {
         const gl = this.renderer.gl
-        this.made ??= { uniforms: gl.createBuffer(), numbers: gl.createBuffer(), copy: gl.createFramebuffer(), formats: formats(gl), door: new Float32Array(28) }
+        if (this.made) return this.made
+        this.made = { uniforms: gl.createBuffer(), numbers: gl.createBuffer(), copy: gl.createFramebuffer(), formats: formats(gl), door: new Float32Array(28), laying: gl.createProgram() }
+        // What lays a layer links along with the first door's shaders.
+        for (const [i, kind] of [gl.VERTEX_SHADER, gl.FRAGMENT_SHADER].entries()) {
+            const stage = gl.createShader(kind)
+            gl.shaderSource(stage, laying[i])
+            gl.compileShader(stage)
+            gl.attachShader(this.made.laying, stage)
+        }
+        gl.linkProgram(this.made.laying)
         return this.made
     }
 
@@ -158,16 +167,45 @@ export class Doors {
             for (const made of old.bound.values()) this.unbind(made)
             gl.deleteProgram(old.program)
         }
-        const errors = []
+        const stages = []
         for (const [kind, source] of [[gl.VERTEX_SHADER, parts.vertex], [gl.FRAGMENT_SHADER, parts.fragment]]) {
             const stage = gl.createShader(kind)
             gl.shaderSource(stage, source)
             gl.compileShader(stage)
             gl.attachShader(program, stage)
-            if (!gl.getShaderParameter(stage, gl.COMPILE_STATUS)) errors.push(gl.getShaderInfoLog(stage))
+            stages.push(stage)
         }
+        // Not asked here whether it linked, which waits until it has: so all that come with a page link side by side.
         gl.linkProgram(program)
-        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) { this.renderer.amiss(`A door's shader: ${errors.join('') || gl.getProgramInfoLog(program)}`); this.programs.set(id, null); return }
+        // `record 32`, `shape 16`, `field 0 float32x4 0`, `shape_field 1 uint16x4 0`.
+        const layout = { program, stages, bound: new Map(), record: 0, shape: 0, fields: [], shapes: [] }
+        for (const line of parts.layout.split('\n')) {
+            const [what, a, b, c] = line.split(' ')
+            if (what === 'record') layout.record = +a
+            else if (what === 'shape') layout.shape = +a
+            else if (what === 'field') layout.fields.push([+a, this.made.formats[b], +c])
+            else if (what === 'shape_field') layout.shapes.push([+a, this.made.formats[b], +c])
+        }
+        this.programs.set(id, layout)
+    }
+
+    /** A program at its first draw: says where it takes things. False while the browser links it, and for one that did
+     *  not link, which is said. */
+    linked(id, layout) {
+        const renderer = this.renderer, gl = renderer.gl, { program, stages } = layout
+        // Where the browser can say whether it is done, the page does not stand still for it: the draw is left out, and a
+        // frame asked for in which it may be there.
+        if (renderer.parallel && !gl.getProgramParameter(program, renderer.parallel.COMPLETION_STATUS_KHR)) {
+            this.asking ||= requestAnimationFrame(() => { this.asking = 0; renderer.again() })
+            return false
+        }
+        layout.stages = null
+        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+            const errors = stages.map((stage) => gl.getShaderInfoLog(stage)).join('')
+            renderer.amiss(`A door's shader: ${errors || gl.getProgramInfoLog(program)}`)
+            this.programs.set(id, null)
+            return false
+        }
         gl.useProgram(program)
         for (const stage of ['vs', 'fs']) {
             for (const [block, at] of [[`door_${stage}`, 0], [`numbers_${stage}`, 1]]) {
@@ -180,16 +218,7 @@ export class Doors {
                 if (at) gl.uniform1i(at, 3 + n)
             }
         }
-        // `record 32`, `shape 16`, `field 0 float32x4 0`, `shape_field 1 uint16x4 0`.
-        const layout = { program, bound: new Map(), record: 0, shape: 0, fields: [], shapes: [] }
-        for (const line of parts.layout.split('\n')) {
-            const [what, a, b, c] = line.split(' ')
-            if (what === 'record') layout.record = +a
-            else if (what === 'shape') layout.shape = +a
-            else if (what === 'field') layout.fields.push([+a, this.made.formats[b], +c])
-            else if (what === 'shape_field') layout.shapes.push([+a, this.made.formats[b], +c])
-        }
-        this.programs.set(id, layout)
+        return true
     }
 
     frame(bytes) {
@@ -381,14 +410,7 @@ export class Doors {
     lay(place, box) {
         const gl = this.renderer.gl
         if (!this.laid) {
-            this.laid = gl.createProgram()
-            for (const [i, kind] of [gl.VERTEX_SHADER, gl.FRAGMENT_SHADER].entries()) {
-                const stage = gl.createShader(kind)
-                gl.shaderSource(stage, laying[i])
-                gl.compileShader(stage)
-                gl.attachShader(this.laid, stage)
-            }
-            gl.linkProgram(this.laid)
+            this.laid = this.make().laying
             gl.useProgram(this.laid)
             gl.uniform1i(gl.getUniformLocation(this.laid, 'layer'), 3)
             this.laid.fine = gl.getUniformLocation(this.laid, 'fine')
@@ -476,6 +498,7 @@ export class Doors {
     one(draw, state, deep) {
         const gl = this.renderer.gl, made = this.made, layout = this.programs.get(draw.shader)
         if (!layout || !draw.instances || !draw.corners) return
+        if (layout.stages && !this.linked(draw.shader, layout)) return
         const records = draw.records ? this.kept.get(draw.records) : null
         const vertices = draw.vertices ? this.kept.get(draw.vertices) : null
         const indices = draw.indices ? this.kept.get(draw.indices) : null

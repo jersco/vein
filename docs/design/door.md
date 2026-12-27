@@ -288,9 +288,10 @@ upward. `vein shaders` refuses fields numbered in another order, two structs wit
 `vein dev` does the same when a `.wgsl` of the app is saved. The line of that save says how long the translation took;
 with a mistake in it, the app shows that and keeps the shaders it had.
 
-A package brings its shaders as Blood strings, not as files in `plugin.json`: nothing changes in the builds, there is no
-asset to load, and `vein dev` swaps them like any other code. The price is that a painter compiles them as it first
-meets them, and that every binary carries the strings of the other painters (a few KB a shader).
+A package brings its shaders as Blood strings, not as files in `plugin.json`: nothing changes in the builds, there is
+no asset to load, and `vein dev` swaps them like any other code. The price is that a painter compiles them as it first
+meets them (a browser that can say when it is done is not waited for: what a shader draws is left out until then), and
+that every binary carries the strings of the other painters (a few KB a shader).
 
 ## What it costs an app without a door
 

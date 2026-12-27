@@ -168,12 +168,43 @@ const said = await page.evaluate(async () => {
     doors.call(0, 1n, new TextEncoder().encode('record 0\n--- vertex\n#version 300 es\nnot a shader\n--- fragment\n#version 300 es\nvoid main() {}\n'))
     doors.call(4, 2n, new TextEncoder().encode('gone.bin'))
     await new Promise((later) => setTimeout(later, 100))
+    // A shader is asked at its first draw.
+    for (const [id, layout] of doors.programs) doors.linked(id, layout)
     return said
 })
 for (const [what, words] of [['a shader that does not compile', "A door's shader: "], ['a file of assets/ that cannot be read', 'A door cannot read assets/gone.bin: ']]) {
     const ok = said.some((x) => x.startsWith(words) && x.length > words.length)
     if (!ok) bad++
     console.log(`${ok ? '✓' : '✗'} ${what} is said${ok ? '' : `: ${JSON.stringify(said)}`}`)
+}
+// Where the browser says whether a link is done, no door is waited for: its draw is left out until it is, and a frame is
+// asked for. Here the browser's answer is the test's.
+const linking = await page.evaluate(async () => {
+    const { Doors } = await import('http://door/door.js')
+    const canvas = Object.assign(document.createElement('canvas'), { width: 200, height: 100 })
+    const gl = canvas.getContext('webgl2'), ask = gl.getProgramParameter.bind(gl), paint = gl.drawArraysInstanced.bind(gl)
+    let done = false, asked = 0, drawn = 0, frames = 0
+    gl.getProgramParameter = (program, what) => {
+        if (what === 0x91B1) return done
+        if (what === gl.LINK_STATUS) asked++
+        return ask(program, what)
+    }
+    gl.drawArraysInstanced = (...all) => { drawn++; paint(...all) }
+    const doors = new Doors({ gl, canvas, scale: 1, width: 200, height: 100, pictures: new Map(), empty: gl.createVertexArray(), parallel: { COMPLETION_STATUS_KHR: 0x91B1 }, again: () => frames++ })
+    doors.call(0, 1n, new TextEncoder().encode('record 0\n--- vertex\n#version 300 es\nvoid main() { gl_Position = vec4(0); }\n--- fragment\n#version 300 es\nprecision mediump float; out vec4 c; void main() { c = vec4(1); }\n'))
+    const draw = () => doors.one({ shader: [...doors.programs.keys()][0], instances: 1, corners: 3, textures: [], numbers: [] }, { blend: true, cull: false, sheer: false }, false)
+    draw()
+    draw()
+    await new Promise(requestAnimationFrame)
+    const before = [asked, drawn, frames]
+    done = true
+    draw()
+    return [...before, asked, drawn]
+})
+{
+    const ok = linking.join() === '0,0,1,1,1'
+    if (!ok) bad++
+    console.log(`${ok ? '✓' : '✗'} a shader still linking is not waited for: its draw is left out, one frame asked for, and painted when it is done${ok ? '' : `: ${linking.join(', ')}`}`)
 }
 await one.close()
 process.exit(bad ? 1 : 0)

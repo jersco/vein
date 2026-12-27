@@ -137,6 +137,8 @@ export class Renderer {
         // while the app starts.
         this.started = started
         this.programs = null
+        // Says whether a door's shader is linked without waiting for it, to a painter that can ask for another frame.
+        this.parallel = this.again === lost ? null : gl.getExtension('KHR_parallel_shader_compile')
         this.batches = {}
         for (const name in layouts) this.batches[name] = new Batch(gl, name)
         this.empty = gl.createVertexArray()

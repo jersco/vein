@@ -71,7 +71,11 @@ async function answer(line) {
     if (what === 'open') await open(+args[0], +args[1], args[2] === '1')
     else if (what === 'goto') await go(args[0])
     else if (what === 'back') { await page.evaluate(() => history.back()); await page.waitForTimeout(300); await stands(page) }
-    else if (what === 'picture') return `png|${(await page.screenshot()).toString('base64')}`
+    else if (what === 'picture') {
+        // A door whose shader is still linking is empty until it is.
+        await page.waitForFunction(() => !globalThis.blood.renderer.doors?.asking, null, { timeout: 20000 })
+        return `png|${(await page.screenshot()).toString('base64')}`
+    }
     else if (what !== 'quit') return no(`A browser cannot "${what}".`)
     return failed.length ? no(`The app's page failed: ${failed[0]}`) : yes('')
 }
