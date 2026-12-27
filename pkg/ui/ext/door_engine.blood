@@ -334,6 +334,15 @@ fn Decl.doors_busy(d: ui.engine.Decl, s: ui.engine.Shown, calm: bool, unheard: b
     false
 }
 
+/// When `door` next asks for a frame by the clock: a slow mover does, and so does a fast one that is painted at half the
+/// frames, a little before the second refresh of sixty, which the frame then waits for.
+@budget(max_heap_allocs: 0)
+fn DoorAt.next_ns(door: ui.engine.DoorAt, now_ns: u64, calm: bool, unheard: bool, halved: bool) -> Option<u64> {
+    let fps = door.moving
+    if fps == 0u32 || !(fps < 50u32 || (halved && door.coarser)) || !door.live(calm, unheard) { return .None }
+    .Some(now_ns + (if fps < 50u32 { 1_000_000_000u64 / fps.to_u64() } else { 29_000_000u64 }))
+}
+
 /// What the window is to be given before it paints a frame whose doors stand in `places`, their textures among
 /// `images`: the shaders and bytes it has not got, those it is to forget, and the frame's doors. See `host/abi.blood`.
 fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: Vec<ui.engine.ImageInst>, mut book: ui.engine.DoorBook,
@@ -431,14 +440,7 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
                 frame.push_u32_le(0u32)
             }
         }
-        // A slow mover asks for its next frame by the clock, and so does a fast one that is painted at half the frames:
-        // a little before the second refresh of sixty, which the frame then waits for.
-        let fps = d.doors[n].moving
-        let halved = d.doors[n].coarser && book.pace.halved()
-        if fps > 0u32 && (fps < 50u32 || halved) && d.doors[n].live(calm, book.unheard) {
-            let at = now_ns + (if fps < 50u32 { 1_000_000_000u64 / fps.to_u64() } else { 29_000_000u64 })
-            if due == 0u64 || at < due { due = at }
-        }
+        if d.doors[n].next_ns(now_ns, calm, book.unheard, book.pace.halved()) is .Some(at) { if due == 0u64 || at < due { due = at } }
     }
     book.due_ns = due
     calls.push(ui.engine.DoorCall { op: OP_FRAME, id: 0u64, data: frame.into_vec() })

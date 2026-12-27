@@ -21,7 +21,8 @@ The pixel test below, on 26 and 27 December 2026:
   buffer. No emulator keeps samples in tiles: the way a phone takes for smooth edges has been run with the same painter
   over ANGLE on a Mac.
 
-The test phone runs no shader: a test reads what a window would be given, and passes while nothing is painted. After
+The test phone runs no shader: a test reads what a window would be given, and passes while nothing is painted. A door's
+`fn frame` runs there as it would on a device, also for a slow one (`moving` under 50) while the test lets time pass. After
 changing a painter or `vein shaders`, run `sh scripts/test/door-test.sh web mac sim android`, or those of them you have.
 It opens a small app on each, whose left half a door paints and whose right half plain boxes paint, and compares the two
 by their pixels: records, a shape, the shader's numbers, pictures under any alpha and in layers, what `fn frame` writes,

@@ -77,6 +77,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
   cooled: its `smooth` first, then pixels down to `least_dots` a point (new, 1.5 unless you say else), then half the
   frames. Before, it only drew fewer pixels and stayed so.
 - A door's depth has 24 bits on the web and Android, where it had 32.
+- On the test phone a door with `moving` under 50 now moves: `fn frame` runs that often while time passes. It ran only
+  when something else had the screen painted.
 - `ui.Draw.blend`: with `blend: false`, a draw of a door with `depth` puts what its shader gives in place of what was
   there. For what is solid everywhere and never discards: a phone then does not paint what it hides.
 - A door with many pictures costs less script a frame: each picture's name is worked out once.
