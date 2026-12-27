@@ -1,0 +1,73 @@
+/// The chat under `disabled`, as `testing.disabled_tests` has it for `vein`: nothing is sent, written or picked.
+namespace chat.disabled_tests
+
+priv enum Msg { Hit(str), Note(str) }
+
+priv struct App { system: vein.System = vein.System {}, which: u64 = 0, off: bool = false, note: str = "", heard: str = "" }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {}).disabled(s.off)
+        v.col("page", ui.Box { justify: .End, h: .Fill, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            let names: Vec<chat.Mention> = [chat.Mention { name: "Ada" }, chat.Mention { name: "Grace" }]
+            match s.which {
+                0u64 => chat.composer(mut v, e, "it", chat.Composer { words: "Hello", send: .Hit("send"), ready: true, plus: .Some(.Hit("plus")), talk: .Some(.Hit("talk")) }, { move _w => .Hit("draft") }) { mut _v => },
+                1u64 => chat.working(mut v, e, "it", "Looking at your week", false, .Some(.Hit("steps"))),
+                2u64 => chat.entry_box(mut v, e, "it", chat.EntryBox { words: "Buy seeds", hint: "Note" }, { move _w => .Hit("write") },
+                    { mut _v => },
+                    { mut _v => },
+                    { mut _v, _wide => },
+                    { mut v => vein.hold_button(mut v, e, "save", "Save", .Some(.Hit("keep")), vein.HoldSpec { sign: "checkmark", loud: true }) }),
+                _ => chat.mention_field(mut v, e, "it", chat.MentionField { words: s.note.clone(), names, hint: "Write a note" }, { move w => .Note(move w) }),
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Hit(by) => s.heard.push("$by ")
+            .Note(w) => { s.note = w.clone(); s.heard.push("note ") }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn presses(f: testing.Found) -> bool { f.role is .Button || f.role is .Action }
+
+test "a disabled chat sends nothing" {
+    for which in 0u64..4u64 {
+        let p = testing.phone<Msg>()
+        let app = App { system: p.system, which, off: true }
+        p.show(mut app)
+        let _ = p.settle(mut app)
+        let found = p.all()
+        for f in found { assert p.check(!presses(f) || f.disabled, "part $which: '${f.words}' is not said as disabled") }
+        for f in found {
+            let (x, y) = (f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
+            if y < 0.0 || y >= 874.0 || x < 0.0 || x >= 402.0 { continue }
+            p.tap_at(mut app, x, y)
+            p.finger_down(mut app, x, y)
+            p.wait(mut app, 0.7)
+            p.lift(mut app)
+        }
+        for key in ["tab", "space", "enter", "tab", "enter"] { let _ = p.key(mut app, key) }
+        assert p.check(app.heard == "", "part $which: it sent ${app.heard}")
+    }
+}
+
+test "names offered at the caret are not picked while disabled" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, which: 3u64 }
+    p.show(mut app)
+    assert p.tap(mut app, "Write a note")
+    p.insert(mut app, "@")
+    assert p.sees("Grace")
+    app.heard = ""
+    app.off = true
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    for f in p.all() {
+        assert p.check(!presses(f) || f.disabled, "'${f.words}' is not said as disabled")
+        if f.words == "Grace" { p.tap_at(mut app, f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0) }
+    }
+    assert p.check(app.heard == "", "it sent ${app.heard}")
+}

@@ -4,7 +4,7 @@ namespace tool
 const EXPORTS: [str; 9] = ["blood_alloc", "blood_free", "blood_ios_open", "blood_ios_close", "blood_ios_adopt", "blood_ios_event", "blood_ios_snapshot", "blood_ios_address", "__blood_last_trap_ptr"]
 
 /// Where the page's own code is in the project.
-pub fn Project.web(p: Project, file: str) -> str { p.path("${p.pkg}/ui/web/$file") }
+pub fn Project.web(p: Project, file: str) -> str { p.path("${p.pkg}/ui/ext/web/$file") }
 
 // The page
 
@@ -220,28 +220,34 @@ pub fn checksums(out: str, names: Vec<str>) -> Data needs { std.sys.Fs } fails {
     kept
 }
 
-/// The app's code for a built site. Optimized as one whole and for size, it is a quarter smaller than optimized for speed
-/// alone, and a frame takes as long. A linker then has to read what the compiler wrote, which one older than the
-/// compiler cannot: such a computer gets the larger code, and is told.
-fn Project.compile_site(p: Project, a: App, wasm: str) needs { Mac } fails { Stop } {
+/// Whether a web build is the one people are given. One into a folder of its own, which tests play or `vein run web`
+/// shows, is not, and compiles in half the time after a change.
+pub fn web_full(into: str, asked: Option<str>) -> bool { into == "" || asked is .Some("1") }
+
+/// The app's code for a built site. A full one, optimized as one whole and for size, is a quarter smaller than one
+/// optimized for speed alone, and a frame takes as long. A linker then has to read what the compiler wrote, which one
+/// older than the compiler cannot: such a computer gets the larger code, and is told.
+fn Project.compile_site(p: Project, a: App, wasm: str, full: bool) needs { Mac } fails { Stop } {
     let plain: Vec<str> = [p.whole_entry(a), "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "-o", wasm.clone()]
     let small = plain.clone()
-    for flag in ["--lto", "full", "--opt", "s"] { small.push(flag.clone()) }
+    if full { for flag in ["--lto", "full", "--opt", "s"] { small.push(flag.clone()) } }
     let r = p.compile(small, p.web_env("bin"), true)?
-    if !r.ok && r.words().contains("native link failed") {
+    if !r.ok && full && r.words().contains("native link failed") {
         say(yellow("The app comes out a quarter larger than it could: the WebAssembly linker is older than the compiler. Put a newer wasm-ld on your PATH, delete ${p.home}/.toolchain/web and build again."))
         r = p.compile(plain, p.web_env("bin"), true)?
     }
     if !r.ok { fail Stop { words: p.short(r.words()) } }
 }
 
-/// `vein build web`
+/// `vein build web`, and with `into` a site for whoever asked, in that folder.
 pub fn Project.build_web(p: Project, a: App, into: str = "") needs { Mac } fails { Stop } {
     web_tools(p.home)?
     say("Building ${a.title()} for the web...")
     let out = if into == "" { p.build("web/${a.name}") } else { into.clone() }
     let wasm = p.path(".vein/${a.name}.wasm")
-    p.compile_site(a, wasm)?
+    // VEIN_WEB_FULL=1 makes every web build the full one. Our release jobs set it (.github/workflows/check.yml), so that
+    // the browsers there play the code people get.
+    p.compile_site(a, wasm, web_full(into, std.sys.Env.var("VEIN_WEB_FULL")))?
     let parts: Vec<(str, Vec<u8>)> = []
     for f in p.scripts(a)? { if f.0 != "ui/dev.js" { parts.push((f.0.clone(), if f.0.starts_with("ui/") { std.bytes.of_str(page_script(read_text(f.1)?)) } else { read(f.1)? })) } }
     parts.push(("app.wasm", read(wasm)?))
@@ -289,10 +295,20 @@ pub fn Project.build_web(p: Project, a: App, into: str = "") needs { Mac } fails
         if a.config.at("github_pages") is .Flag(true) { write("$out/.nojekyll", "")? }
     }
     write("$out/_headers", headers)?
+    if into != "" { return }
     // What a first visit loads: not the extra pages some plugins bring.
     let size: u64 = 0
     for f in files { if f == "index.html" || (f.starts_with("$code/") && !f.contains("/web/")) { size += std.compress.gzip.compress(read("$out/$f")?).len() } }
-    say("${green(p.short(out))}  ${size / 1000} KB to load the first time, compressed. Try it: vein serve ${a.name}")
+    // Every listed font is preloaded, so each is part of what a first visit loads. Which pictures are, the app decides.
+    let fonts: u64 = 0
+    for f in p.web_fonts(a, false)?.first { fonts += std.compress.gzip.compress(read("$out/$f")?).len() }
+    say("${green(p.short(out))}  ${load_words(size, fonts)}. Try it: vein serve ${a.name}")
+}
+
+/// What a first visit loads, from the bytes of the code and of the fonts as compressed. scripts/check/web-size.sh reads it.
+pub fn load_words(code: u64, fonts: u64) -> str {
+    let of_it = if fonts > 0 { ", ${fonts / 1000} KB of it fonts" } else { "" }
+    "${(code + fonts) / 1000} KB to load the first time, compressed$of_it, pictures aside"
 }
 
 // For `vein dev`, which swaps code into an open page

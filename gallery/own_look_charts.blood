@@ -1,0 +1,73 @@
+/// "Your own look", the charts: a week read by a finger. Vein's chart in Vein's look, and in the other two bars of one's
+/// own, whose marker and words stand where `vein.bare.read` says the finger is.
+namespace gallery
+
+priv const OWN_DAYS: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+priv const OWN_SHORT: [str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+priv const OWN_WEEK: [f32; 7] = [6200.0, 8100.0, 4300.0, 9400.0, 7600.0, 11200.0, 5200.0]
+priv const OWN_SIDE: f32 = 20.0
+
+pub fn App.own_look_charts(s: App, mut v: ui.View<Msg>, e: vein.Env, look: u64) {
+    if look == VEIN_LOOK { vein_week(mut v, e) }
+    else if look == LEDGER_LOOK { s.ledger_week(mut v, e) }
+    else { plain_week(mut v, e) }
+}
+
+priv fn vein_week(mut v: ui.View<Msg>, e: vein.Env) {
+    vein.section(mut v, e, "week", "This week", "") { mut v =>
+        chart.plot_with(mut v, e, "steps", chart.Plot { words: "Steps this week", columns: true, names: [d.clone() for d in OWN_SHORT], marks: [.Bars { values: [x for x in OWN_WEEK] }] }) { mut v, move at =>
+            let i = at ?? 6u64
+            vein.reading(mut v, e, "read", e.amount(OWN_WEEK[i].to_f64(), 0u64, ""), vein.ReadingSpec { unit: OWN_SHORT[i].clone() })
+        }
+    }
+}
+
+/// The day a finger, a mouse, the arrows or a screen reader read, in the box this is called first in, and `.None`
+/// with none of them.
+priv fn read_day(mut v: ui.View<Msg>) -> Option<u64> {
+    let (at, keyed) = vein.bare.read(mut v, "Steps this week", 0u64, 7u64, .Sideways) { x, _y, rect =>
+        let slot = (rect.w - OWN_SIDE * 2.0) / 7.0
+        let i = std.num.min<u64>((std.num.max<f32>(x - OWN_SIDE, 0.0) / slot).to_u64(), 6u64)
+        // The finger stays on this day until it leaves its column.
+        .Some(vein.bare.Spot { step: i, still: .Some(ui.Rect { x: OWN_SIDE + i.to_f32() * slot, y: 0.0, w: slot, h: rect.h }) })
+    }
+    if keyed && at is .Some(i) { v.announce("${OWN_DAYS[i]}: ${OWN_WEEK[i].to_u64()}") }
+    at
+}
+
+/// A bar for each day, as tall as its share of the longest, with `inks` for the one read and for the others.
+priv fn bars(mut v: ui.View<Msg>, read: u64, high: f32, wide: ui.Sizing, inks: (ui.Color, ui.Color)) {
+    v.row("bars", ui.Box { w: .Fill, h: .Fixed(high) }) { mut v =>
+        v.decorative()
+        for i in 0u64..7u64 {
+            v.col_ix(i, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v =>
+                vein.shape(mut v, "bar", wide, .Fixed(high * OWN_WEEK[i] / 11200.0), if i == read { inks.0 } else { inks.1 }, .Sharp, 0.0)
+            }
+        }
+    }
+}
+
+priv fn App.ledger_week(s: App, mut v: ui.View<Msg>, around: vein.Env) {
+    let e = s.ledger_env()
+    let c = ledger_colors(around)
+    let page = ground(mut v, c.paper, 2.0)
+    v.col("ledger_week", ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.all(OWN_SIDE), style: page }) { mut v =>
+        let at = read_day(mut v)
+        let day = at ?? 6u64
+        set_in(mut v, e, "day", OWN_DAYS[day], 17.0, ui.FACE_REGULAR, c.green)
+        set_in(mut v, e, "steps", "${OWN_WEEK[day].to_u64()} steps", 32.0, ui.FACE_SEMIBOLD, c.ink)
+        // Thin strokes, as ruled by hand, on a rule.
+        bars(mut v, day, 96.0, .Fixed(3.0), (c.green, c.ink))
+        ledger_rule(mut v, c, "foot")
+    }
+}
+
+priv fn plain_week(mut v: ui.View<Msg>, e: vein.Env) {
+    let Plain { soft, hard, paper: _ } = plain_colors(e)
+    v.col("plain_week", ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.all(OWN_SIDE) }) { mut v =>
+        let at = read_day(mut v)
+        let day = at ?? 6u64
+        vein.span(mut v, e, "words", "${OWN_DAYS[day]}: ${OWN_WEEK[day].to_u64()} steps", .Headline, .Primary)
+        bars(mut v, day, 96.0, .Fixed(28.0), (hard, soft))
+    }
+}

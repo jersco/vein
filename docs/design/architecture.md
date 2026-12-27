@@ -11,7 +11,7 @@ Each layer knows only the ones above it in this list.
 | Layer | Where | What it is | What it never does |
 |---|---|---|---|
 | Engine | `pkg/ui` | layout, text, input, springs, painting, screen readers | know a component, or a color of ours |
-| Hosts | `pkg/ui/ios`, `mac`, `web`, `android` | open the screen, pass on touches and keys, show frames | decide how something looks or behaves |
+| Hosts | `pkg/ui/ext/ios`, `mac`, `ext/web`, `ext/android` | open the screen, pass on touches and keys, show frames | decide how something looks or behaves |
 | App loop | `pkg/app_loop` | what one event does, from start to end | know which host, or which app, it runs for |
 | Tokens | `pkg/vein/tokens`; `foundation/theme.blood` puts them together | colors, type, corners, spacing, shadows, springs. One look, as data | hold a function that draws |
 | Components | `pkg/vein`, in folders; the larger ones become packages ([packages.md](packages.md)) | what a part does and how it looks: what an app uses. A part with phases has one pure `step` beside it | keep hidden state machines of their own |
@@ -27,7 +27,7 @@ The words are in [GLOSSARY.md](../../GLOSSARY.md).
 ## One of each
 
 Where the same knowledge was written several times, it goes into one part with a small interface. The app loop and Touch
-are there, and so is the overlay (`View.present`, `pkg/ui/layer.blood`), which the alert, the dialog, the sheet, the
+are there, and so is the overlay (`View.present`, `pkg/ui/ext/layer.blood`), which the alert, the dialog, the sheet, the
 popover and the cover use; the menu still keeps its own. The others are *planned*, in this order:
 
 | Part | Its interface | What it hides |
@@ -40,7 +40,7 @@ popover and the cover use; the menu still keeps its own. The others are *planned
 
 A host says where a finger or a mouse is and when, every sample the system gives, and does what the answer asks:
 keyboard, haptics, another frame. Only what is the system's own manner stays in a host, such as Android's back gesture and
-native views. `pkg/ui/touch/traces` keeps fingers as a real host saw them, and its tests replay them.
+native views. `pkg/ui/ext/touch/traces` keeps fingers as a real host saw them, and its tests replay them.
 
 Two things vary at each of these seams today: a real host and the test phone, or several overlays. Without a second one there is
 no seam.
@@ -99,11 +99,11 @@ hidden, is not drawn however much arrives, and once when it is back. So:
 
 ## Android draws with Vulkan or OpenGL ES
 
-What is drawn is decided once, in C++ with no graphics chip in it (`pkg/ui/android/host/painter.cpp`, `text.cpp`): the
+What is drawn is decided once, in C++ with no graphics chip in it (`pkg/ui/ext/android/host/painter.cpp`, `text.cpp`): the
 order of bands, the sheets of letters, how a line settles, what is clipped or hidden. Each frame is composed into arrays
 of instances and a list of draws. Below that a `Gpu` uploads and draws the list, and there are two: `gl.cpp` with OpenGL
 ES, and `vulkan_draw.cpp` with Vulkan, whose device and swapchain are `vulkan_android.c`, cut from Blood's. The shaders are
-the web's, made into GLSL and SPIR-V by `node pkg/ui/android/make-shaders.mjs`.
+the web's, made into GLSL and SPIR-V by `node pkg/ui/ext/android/make-shaders.mjs`.
 
 `choose.cpp` picks once per start. OpenGL ES, unless app.json says `"android": { "painter": "auto" }`: then Vulkan,
 where the driver is not on the list in `trust.cpp` and no earlier start of this build died with it. While Vulkan has not
@@ -122,7 +122,7 @@ box and clips in its own, unturned coordinates, and the frame holds a short tabl
 and the upright clip that cuts it from outside). Hit tests take a touch back through the turn. The painters do the same
 without a bigger instance: a quad, word or picture names a clip entry as always, an entry that is marked turned says how,
 the vertex shader turns the corners and the fragment shader turns the pixel back before it computes a shape
-(`pkg/ui/gpu/turned.blood`, `pkg/ui/mac/turn.metal.inc`, `pkg/ui/web/turn.js`). No layer is drawn and turned.
+(`pkg/ui/ext/gpu/turned.blood`, `pkg/ui/ext/mac/turn.metal.inc`, `pkg/ui/ext/web/turn.js`). No layer is drawn and turned.
 What is not turned takes the same path as before. A turn that should run without `draw` is the `turn` of
 `View.follow`'s stops: `commit` sets the angle from the live number while painting.
 

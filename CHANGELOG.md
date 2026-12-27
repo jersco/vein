@@ -2,6 +2,73 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## Unreleased
+
+## 0.4.5
+
+- **A sheet asked for inside a page comes up over the window.** A `sheet` declared in the body of a `form` or a
+  `navigation` page was laid out in the page's own column: in a large window it was a white sliver at the column's foot,
+  and on a phone it hung off the bottom of the screen. It had been so since 0.2.0. Menus, alerts, popovers, covers and
+  the palette were right.
+
+### Large windows
+
+- Under a mouse, a light ground gets darker and dark ink lighter, by `theme.state.hover`: a filled key in ink or in
+  the accent color showed nothing before. A white key in dark mode gets darker.
+- In a large window a `sheet` is as high as what it holds, up to 620 points. One with `detent: .Large`, or with a
+  scroller or a view of its own that fills it, is as high as before. A sheet that filters a `vein.list` gets lower as
+  rows go: give it `detent: .Large`.
+
+### Controls without a look
+
+- `vein.bare.layer` takes `beside`, the key of a box it opens from, and tells its block where that is in `o.from`.
+  `vein.palette` and the menu of `vein.context_menu` are made of it, and look and answer as before.
+- A `vein.bare.field` can take the keyboard when your app asks (`FieldSpec { asked: n }`), empty itself on Escape
+  (`escape_clears`) and on a button of yours (`f.clear`), send what you like as the keyboard leaves it (`f.left`) and
+  hold a code of digits (`f.code`); `vein.bare.field_key` is a key of one field, and `vein.bare.keys_under` the keys of
+  lines under one. `vein.search_field`, `vein.code_field`, `vein.time_field` and `vein.combobox` are made of them.
+- Right to left, the suggestions of a `combobox` are laid right to left too.
+- A disabled `search_field` still says the button you gave its end, as dimmed; it used to vanish for a screen reader.
+- While `disabled`, a row opens no buttons behind it, by finger, key or screen reader, and is not dragged to another
+  place; `board`'s cards are not lifted, resized, taken away or moved, and the names "@" offers are not picked.
+  Scrolling, a chart's reading and a carousel go on as before.
+
+### Your own shaders
+
+- **A door with depth on iPhone, Mac and Android**, as on the web.
+- **Smooth edges.** `ui.Door { depth: true, smooth: true }` smooths the edges of the triangles, with four samples a
+  pixel where the chip has them. It costs a frame more on the web (2.4 ms for a full window at 2x on an Apple M4 Pro),
+  so it is off unless asked for ([door.md](docs/design/door.md#three-dimensions)).
+- On the web, a door with depth whose picture is cut into layers was not painted in the first frame that had the
+  picture.
+- On Google's Android emulator with Android 15, a picture cut into layers (`ui.Texture { across, down }`) was black,
+  as it has been since 0.4.3.
+
+### The tool
+
+- **A test phone has Inter only where app.json lists it.** It had Inter for every app, so a test of an app without it
+  could measure words with a font its phone does not have.
+- `vein run web` and `vein test --on web` compile in the quick way, so a changed word costs about 10 s on a GitHub
+  machine where it cost 19. `build/web` is left as it was: what is in it is always what `vein build web` made.
+- The size `vein build web` says now holds the fonts, which every first visit loads: a new app says about 815 KB, of
+  which 143 KB are Inter, and loads no more than before. The sizes in the notes below leave the fonts out.
+- **A test finds what nobody can see or reach.** `testing.walk` fails on words in the colour of what is behind them,
+  such as white on white. `p.problems` and `p.accessible` find what takes a finger and lies past the side of the box
+  that cuts it off, or of the window, as a page does that sizes itself by the window inside a sheet.
+
+### Charts and panes without a look
+
+- `vein.bare.read` reads a drawing of your own under a finger, a mouse, the arrow keys and a screen reader, as every
+  chart is read, and `vein.bare.resize` is a divider of your own that is dragged: both send your app nothing while a
+  finger only passes within one step. See [A drawing read along](docs/behaviour.md#a-drawing-read-along).
+- A screen reader steps a chart that has `words` up and down, as the arrow keys do. `chart.under_finger` takes `words`
+  for it, and `View.take_keys` and `View.adjusts` (`mirrored`) do the same for a part of your own.
+- `vein.panes` right to left: a drag and the arrow keys went the wrong way. Return now puts the divider back, as two
+  presses do.
+- A finger or a mouse moving over a pie, a radar or the points of a chart runs `draw` only when it comes to another
+  step, as on the other charts. It ran at every move.
+- The Gallery's page "Your own look" shows a week read by a finger.
+
 ## 0.4.4
 
 ### To change in your app

@@ -1,0 +1,120 @@
+/// What opens over the window is declared from wherever it is asked for, which in most apps is inside a page.
+namespace vein.overlays.in_page_tests
+
+pub enum Msg { Got, Gone, Sheet(vein.SheetTap), Alert(u64), Menu(Option<u64>), Palette(vein.PaletteTap<Msg>), Split(vein.SplitTap) }
+
+/// Where the thing over the window is asked for.
+@derive(Copy, Eq)
+pub enum Page { Plain, Form, Navigation, Split, Pushed, Still }
+
+/// What is asked for there.
+@derive(Copy, Eq)
+pub enum Over { Sheet, Cover, Alert, Menu, Popover, Palette }
+
+pub struct Asking {
+    system: vein.System = vein.System {}
+    page: Page = .Plain
+    over: Over = .Sheet
+    split: vein.Split<u64> = vein.Split<u64> {}
+    path: vein.Path<u64> = vein.Path<u64> {}
+    palette: vein.Palette<Msg> = vein.Palette<Msg> {}
+    /// Set by a tap on what is over the window.
+    got: bool = false
+}
+
+fn over(s: Asking, mut v: ui.View<Msg>, e: vein.Env) {
+    let from = ui.Rect.new(100.0, 200.0, 40.0, 40.0)
+    match s.over {
+        .Sheet => vein.sheet(mut v, e, "over", true, vein.SheetBar { title: "Over" }, { t => .Sheet(t) }) { mut v =>
+            vein.button(mut v, e, "go", "Do it", .Got)
+        }
+        .Cover => vein.cover(mut v, e, "over", true, vein.SheetBar { title: "Over" }, { t => .Sheet(t) }) { mut v, move clear =>
+            v.col("page", ui.Box { h: .Fill, pad: clear }) { mut v => vein.button(mut v, e, "go", "Do it", .Got) }
+        }
+        .Alert => vein.alert(mut v, e, "over", true, "Over", "Water them?", [vein.Action { words: "Do it" }], { i => .Alert(i) })
+        .Menu => vein.menu(mut v, e, "over", [vein.Action { words: "Do it" }], .Some(from), { i => .Menu(i) })
+        .Popover => vein.popover(mut v, e, "over", .Some(from), 260.0, 0.0, .Gone) { mut v =>
+            vein.button(mut v, e, "go", "Do it", .Got)
+        }
+        .Palette => vein.palette(mut v, e, "over", s.palette, [vein.Command<Msg> { words: "Do it", send: .Got }], { move t => .Palette(t) })
+    }
+}
+
+/// What the page holds besides: the thing over the window is asked for after it, as an app writes it.
+fn page(s: Asking, mut v: ui.View<Msg>, e: vein.Env) {
+    vein.text(mut v, e, "under", "The page", .Body, .Primary)
+    over(s, mut v, e)
+}
+
+impl ui.App<Msg> for Asking {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        let bar = vein.Bar { title: "Page" }
+        match s.page {
+            .Plain => v.col("plain", ui.Box { h: .Fill }) { mut v => page(s, mut v, e) }
+            .Form => vein.form(mut v, e, "form") { mut v => page(s, mut v, e) }
+            .Navigation => vein.navigation(mut v, e, "page", bar, { _t => .Gone }) { mut v => page(s, mut v, e) }
+            .Split => vein.split_view(mut v, e, "split", s.split, vein.SplitSpec {}, { t => .Split(t) }) { mut v, move e, column =>
+                if column == 0 { vein.text(mut v, e, "list", "The list", .Body, .Primary) } else {
+                    vein.navigation(mut v, e, "letter", bar, { _t => .Gone }) { mut v => page(s, mut v, e) }
+                }
+            }
+            .Pushed => vein.navigation_stack(mut v, e, "stack", s.path, .Gone,
+                { mut v => vein.navigation(mut v, e, "root", bar, { _t => .Gone }) { mut v => vein.text(mut v, e, "first", "The first", .Body, .Primary) } },
+                { mut v, _level => vein.navigation(mut v, e, "next", bar, { _t => .Gone }) { mut v => page(s, mut v, e) } })
+            // A column beside another that does not scroll, such as a map's: narrower than the window.
+            .Still => vein.split_view(mut v, e, "still", s.split, vein.SplitSpec {}, { t => .Split(t) }) { mut v, move e, column =>
+                if column == 0 { vein.text(mut v, e, "list", "The list", .Body, .Primary) } else {
+                    vein.navigation(mut v, e, "map", vein.Bar { title: "Map", scrolls: false }, { _t => .Gone }) { mut v => page(s, mut v, e) }
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Got => { s.got = true }
+            .Alert(_) => { s.got = true }
+            .Menu(i) => { s.got = i is .Some(_) }
+            .Palette(t) => { if t is .Choose(_) { s.got = true } }
+            _ => ()
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// Whether what was asked for is seen and can be tapped, and nothing about it is wrong.
+priv fn faults(page: Page, what: Over, w: i32, h: i32) -> str {
+    let p = testing.phone_of<Msg>(w, h)
+    let app = Asking { system: p.system, page, over: what, palette: vein.Palette<Msg> { open: what == .Palette } }
+    app.split.show(1, 1)
+    app.path.push(1u64)
+    p.show(mut app)
+    p.wait(mut app, 1.5)
+    if !p.sees("Do it") { return "not seen. It says: ${p.words()}" }
+    let found = p.problems(mut app)
+    if found.len() > 0 { return "${[x.words.clone() for x in found]}" }
+    if !p.tap(mut app, "Do it") { return "cannot be tapped" }
+    p.wait(mut app, 0.5)
+    if !app.got { return "a tap on it does nothing" }
+    ""
+}
+
+test "what is asked for inside a page is over the window, whole, on a phone and on a large one" {
+    let pages: [Page] = [.Plain, .Form, .Navigation, .Split, .Pushed, .Still]
+    let overs: [Over] = [.Sheet, .Cover, .Alert, .Menu, .Popover, .Palette]
+    let names = ["plain", "form", "navigation", "split", "pushed", "still"]
+    let things = ["sheet", "cover", "alert", "menu", "popover", "palette"]
+    let wrong: Vec<str> = []
+    for i in 0u64..6u64 {
+        for k in 0u64..6u64 {
+            for large in [false, true] {
+                let w: i32 = if large { 1180 } else { 402 }
+                let h: i32 = if large { 820 } else { 874 }
+                let found = faults(pages[i], overs[k], w, h)
+                if found != "" { wrong.push("${things[k]} in ${names[i]}, $w by $h: $found") }
+            }
+        }
+    }
+    let p = testing.phone_of<Msg>(402, 874)
+    assert p.check(wrong.len() == 0, std.text.join(wrong, "\n"))
+}

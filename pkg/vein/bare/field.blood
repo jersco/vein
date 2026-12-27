@@ -3,8 +3,10 @@ namespace vein.bare
 
 /// What a field holds (the keyboard it gets, and what the phone or browser fills in) and what is wrong with it, as a
 /// plain function of your data says it: "" while nothing is. `part` is the key of the field inside its box, for one that
-/// must keep a key of its own; left out it is the box's.
-pub struct FieldSpec { pub holds: ui.Content = .Text, pub wrong: str = "", pub part: str = "" }
+/// must keep a key of its own; left out it is the box's. `asked` is for a field that your app sends the keyboard to, as
+/// a search that a shortcut opens: each time the number goes up it takes it, and 0 never asks. With `escape_clears`
+/// Escape empties what is written.
+pub struct FieldSpec { pub holds: ui.Content = .Text, pub wrong: str = "", pub part: str = "", pub asked: u64 = 0, pub escape_clears: bool = false }
 
 /// What the block of a `field` is told. It reads as a `State` does: what is so is a `bool`.
 pub struct Field {
@@ -21,6 +23,8 @@ pub struct Field {
     part: str
     holds: ui.Content
     wrong: str
+    asked: bool
+    escape_clears: bool
 }
 
 /// A field drawn by you: what is typed, the keyboard it gets, Return going on to the next field of a form, a button
@@ -49,11 +53,12 @@ pub fn field<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, spec: F
 
 /// Says how the field is.
 priv fn fielding<Msg>(mut v: ui.View<Msg>, e: vein.Env, part: str, spec: FieldSpec) -> Field {
-    let box = v.scope_id()
+    // A new field takes the keyboard, so a new one is how it is asked to.
+    let box = if spec.asked > 0 { v.scope_id().index(spec.asked) } else { v.scope_id() }
     let id = box.child(part)
     let off = e.is_disabled()
     let state = v.field_state(id)
-    Field { focused: !off && e.focused == id, invalid: spec.wrong != "" && state.tells, disabled: off, shown: state.shown, id, box, part: part.clone(), holds: spec.holds, wrong: spec.wrong.clone() }
+    Field { focused: !off && e.focused == id, invalid: spec.wrong != "" && state.tells, disabled: off, shown: state.shown, id, box, part: part.clone(), holds: spec.holds, wrong: spec.wrong.clone(), asked: spec.asked > 0, escape_clears: spec.escape_clears }
 }
 
 /// Fails a test, and says it on the console, when the block of a field never said where its text is.
@@ -84,8 +89,52 @@ pub fn Field.input<Msg>(f: Field, mut v: ui.View<Msg>, e: vein.Env, name: str, h
         v.field(f.part, hint, value, ui.FieldSpec { holds: f.holds, ..look }) { move x => send(move x) }
         v.name_field(name)
         v.wrong_field(f.wrong)
+        if f.asked { v.takes_focus() }
+        if f.escape_clears && value != "" { v.on_key(.Escape, ui.Mods {}, send("")) }
     }
     v.close_as()
+}
+
+/// `input` for a code: digits alone, at most `places` of them, whatever else is typed or pasted. Give the field
+/// `holds: .Code` for the keyboard of figures and the code a phone offers from a message. Draw the boxes yourself from
+/// `vein.bare.digits` and lay this over them.
+///
+/// ```blood
+/// f.code(mut v, e, "Code", s.code, 6, ui.FieldSpec { h: .Fixed(56.0), style: unseen }) { move x => .Code(move x) }
+/// ```
+@inline
+pub fn Field.code<Msg>(f: Field, mut v: ui.View<Msg>, e: vein.Env, name: str, value: str, places: u64, look: ui.FieldSpec, send: |move str| -> Msg) {
+    // Not `input` with a closure of its own: a closure that holds `places` cannot be handed to a function that is not
+    // part of this one.
+    v.open_as(f.box)
+    if f.disabled {
+        let h = match look.h {
+            .Fixed(pt) => pt
+            _ => e.theme.size.field_h
+        }
+        vein.resting(mut v, f.part, name, "", vein.bare.digits(value, places), h, look.style)
+    } else {
+        v.field(f.part, "", vein.bare.digits(value, places), ui.FieldSpec { holds: f.holds, ..look }) { move x => send(vein.bare.digits(x, places)) }
+        v.name_field(name)
+    }
+    v.close_as()
+}
+
+/// The first `most` digits in `words`: what a field for a code holds.
+///
+/// ```blood
+/// let typed = vein.bare.digits(s.code, 6)
+/// ```
+pub fn digits(words: str, most: u64) -> str {
+    let out: str = ""
+    let n: u64 = 0
+    for c in std.bytes.of_str(words) {
+        if c >= 48u8 && c <= 57u8 && n < most {
+            out.push("${c - 48u8}")
+            n += 1
+        }
+    }
+    out
 }
 
 /// Makes the box this is called in the button that shows a password as it is written, and hides it again. Draw what it
@@ -98,6 +147,43 @@ pub fn Field.reveal<Msg>(f: Field, mut v: ui.View<Msg>, e: vein.Env) {
     if f.disabled { return }
     v.keeps_focus()
     v.reveals("reveal", e.say(if f.shown { "Hide password" } else { "Show password" }), f.id, v.style(e.unseen()))
+}
+
+/// Makes the box this is called in the button that empties the field: `msg` is what does it. Draw what it looks like
+/// beside it, and call it only while there is something to empty. A disabled field has none.
+///
+/// ```blood
+/// if s.search != "" { f.clear(mut v, e, .Search("")) }
+/// ```
+pub fn Field.clear<Msg>(f: Field, mut v: ui.View<Msg>, e: vein.Env, move msg: Msg) {
+    if f.disabled { let _ = move msg; return }
+    v.keeps_focus()
+    let look = v.style(e.unseen())
+    vein.bare.press_area(mut v, e, "clear", e.say("Clear text"), .Fill, .Fill, look, move msg)
+}
+
+/// Sends what `then` makes when the keyboard goes from the field that `f.input` has just said: somebody tapped
+/// elsewhere, or went on to something else. Say it right after `f.input`.
+///
+/// ```blood
+/// f.input(mut v, e, "Name", "", s.name, ui.FieldSpec { h: .Fixed(44.0) }) { move x => .Name(move x) }
+/// f.left(mut v, { => .Some(.Done) })
+/// ```
+pub fn Field.left<Msg>(f: Field, mut v: ui.View<Msg>, then: || -> Option<Msg>) {
+    if f.disabled { return }
+    v.on_input({ move ev => if ev.kind is .Blur && then() is .Some(msg) { .Send(msg) } else { .Pass } })
+}
+
+/// A key of a field's own, as the arrows of one that holds a time: it sends `msg` while the field declared since `mark`,
+/// a `v.declared()` asked before it, is typed in. In the block of a `field`, `if f.focused { v.key(..) }` says the same.
+///
+/// ```blood
+/// let mark = v.declared()
+/// vein.field(mut v, e, "n", vein.FieldOptions { holds: .Number }, s.n) { move x => .Typed(move x) }
+/// vein.bare.field_key(mut v, e, mark, .Up, ui.Mods {}, .More)
+/// ```
+pub fn field_key<Msg>(mut v: ui.View<Msg>, e: vein.Env, mark: u64, key: ui.KeyIn, mods: ui.Mods, move msg: Msg) {
+    if !e.is_disabled() && v.has_since(mark, e.focused) { v.key(key, mods, move msg) } else { let _ = move msg }
 }
 
 /// The field, for `View.field_state` and `View.takes_focus`.

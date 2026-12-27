@@ -259,7 +259,8 @@ pub struct Scene<Msg> {
     work_bits: u64 = 0u64
 }
 
-/// A window of `vw` by `vh` with room for `cap` live nodes and as many ghosts; its first frame rebuilds.
+/// A window of `vw` by `vh` with room for `cap` live nodes (and `cap` simultaneous ghosts);
+/// its first frame rebuilds.
 pub fn Scene.open<Msg>(cap: u64, vw: f32, vh: f32) -> ui.Scene<Msg> {
     Scene.open_in<Msg>(1, cap, vw, vh)
 }
@@ -373,10 +374,6 @@ pub fn Scene.wants_frame_now<Msg>(w: ui.Scene<Msg>) -> bool {
     !(w.pending is ui.engine.FrameKind.Idle) || moving(w) || w.frame_moves()
         || (!w.quit && w.eph.input_grip is .None && w.eph.drag is .None && w.input_pending_leave is .Some(_))
 }
-
-/// Asks for one more frame of what is on screen, without drawing it again.
-@budget(max_heap_allocs: 0)
-pub fn Scene.repaint<Msg>(mut w: ui.Scene<Msg>) { w.pending = w.pending.join(.Paint) }
 
 /// Marks app state dirty after an external mutation outside `App.on` (such as draining async I/O),
 /// discarding any staged draft view and scheduling a `.Rebuild`.
@@ -878,7 +875,8 @@ fn finish_drag_draft<Msg>(mut w: Scene<Msg>) -> (Option<Msg>, bool, u64) {
     w.draft.request_consumed = false
     w.draft.request = .None
     w.draft.drag_request = .None
-    if w.draft.felt is .Some(f) { w.felt = .Some(f) }; w.draft.end_probe()
+    if w.draft.felt is .Some(f) { w.felt = .Some(f) }
+    w.draft.end_probe()
     let reply = move w.draft.reply
     w.draft.reply = .None
     w.draft.disarm_simple_fields()
@@ -1053,12 +1051,7 @@ fn step_begin<Msg, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, mut shell: S) -> 
         kind = kind.join(ui.engine.FrameKind.Paint)
         hover_only = false
     }
-    // Once the screen has been drawn and asks for no more of it. A screen drawn at every frame is not waited for long.
-    if w.tab_again is .Some((reverse, then)) && w.drawn != then && !w.staged
-        && (!(kind is ui.engine.FrameKind.Rebuild { cause: _ }) || w.drawn.wrapping_sub(then) > 4u64) {
-        w.tab_again = .None
-        if tab_on(mut w, reverse) { kind = kind.join(ui.engine.FrameKind.Paint); hover_only = false }
-    }
+    if tab_again(mut w, kind) { kind = kind.join(ui.engine.FrameKind.Paint); hover_only = false }
     if w.eph.scroll_clock != w.last_commit_scroll_clock {
         kind = kind.join(ui.engine.FrameKind.Paint)
         hover_only = false
@@ -1348,7 +1341,8 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
     if layout {
         w.slab.laid.moving = w.motion.sizing || w.slab.v.springs.moving
         if !build || w.motion.sizing || !w.slab.v.place_regions_with(text, mut w.slab.laid) {
-            ui.engine.place_frame_with(w.slab.v.decl, w.slab.v.vw, w.slab.v.vh, text, w.motion, w.now_ns, mut w.slab.sizes, mut w.slab.laid)
+            ui.engine.place_frame_with(w.slab.v.decl, w.slab.v.vw, w.slab.v.vh, text,
+                w.motion, w.now_ns, mut w.slab.sizes, mut w.slab.laid)
         }
         w.hold_within()
         if ui.paint_boxes(mut w.slab.v, w.slab.laid, painter) && w.painter_note == 0u8 { w.painter_note = 1u8 }
@@ -1397,18 +1391,9 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
             }
             w.slab.swap_shown()
             w.prev_pose_gen = old_shown_gen
-            let drafted = w.draft.springs.draw > w.slab.v.springs.draw
-            let arrived = if drafted { w.draft.springs.frame_at(w.now_ns) } else { w.slab.v.springs.frame_at(w.now_ns) }
-            if arrived { w.pending = w.pending.join(.Rebuild { cause: .Msg }) }
-            place_painted(mut w, drafted, painter)
+            let drafted = before_commit(mut w, painter)
             ui.engine.commit(w.slab.v.decl, w.slab.laid, w.eph, w.slab.prev, mut w.motion, kind, w.now_ns, mut w.slab.shown)
-            if drafted { ui.engine.place_letters(mut w.slab.v.decl, w.slab.shown, mut w.draft.springs, w.now_ns)
-                ui.engine.place_icons(mut w.slab.v.decl, mut w.draft.springs, w.now_ns, w.slab.shown, w.slab.v.vw, w.slab.v.vh) }
-            else { ui.engine.place_letters(mut w.slab.v.decl, w.slab.shown, mut w.slab.v.springs, w.now_ns)
-                ui.engine.place_icons(mut w.slab.v.decl, mut w.slab.v.springs, w.now_ns, w.slab.shown, w.slab.v.vw, w.slab.v.vh) }
-            w.watch_doors()
-            let live = live_busy(w, w.now_ns)
-            if live { w.slab.shown.moving = true } // VoiceOver reads the places once the movement is over.
+            let live = after_commit(mut w, drafted)
             w.surfaces_dirty = ui.engine.surfaces_differ(w.slab.prev.surfaces.view_of(), w.slab.shown.surfaces.view_of())
             let focus_before = w.eph.focus
             let vis_before = w.slab.shown.focus_visible
@@ -3081,24 +3066,6 @@ fn InputDriver.begin_mods<Msg>(mut w: ui.Scene<Msg>, mods: ui.Mods, time_ns: u64
     (InputDriver {}, .Done)
 }
 
-/// What follows the message of a timer: what it sent, then the next timer that is due.
-fn after_timer<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Msg>) -> Pump<Msg> {
-    if ui.pop_next_send(mut w, d.floor) is .Some(next) { return .On { msg: move next } }
-    let idx = d.tick_idx
-    let rem = d.tick_rem
-    if ui.pop_due_timer(mut w, d.tick_now, mut idx, mut rem) is .Some(msg) {
-        d.tick_idx = idx
-        d.tick_rem = rem
-        return .On { msg: move msg }
-    }
-    d.need = d.need.join(ui.input_tick_need(w))
-    if try_sync_input_focus(mut d, mut w) is .Some(p) { return p }
-    if start_next_leave_probe(mut d, mut w) is .Some(p) { return p }
-    d.phase = .Done
-    ui.input_finish(mut w, d.need)
-    .Done
-}
-
 /// Advances `d` after the caller invoked `draw(app, mut w.draft)` (both for scratch field draws
 /// and for the `refresh_live` draw triggered immediately after `on`).
 fn InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Msg>) -> Pump<Msg> {
@@ -3523,16 +3490,7 @@ fn pump_input_app<A: ui.App<Msg>, Msg: std.Clone>(
                 if w.watching { w.heard.push(msg.clone()) }
                 let sink = dispatch_prepare(mut w)
                 ui.App.on(mut app, msg, mut sink)
-                take_effects(mut w, move sink)
-                // A timer's message comes with a refresh, which draws right after: one view for all that are due.
-                if drv.phase is .AfterTickDraw && !about_the_view(w, drv.floor) {
-                    w.stale()
-                    pump = ui.engine.after_timer(mut drv, mut w)
-                } else {
-                    begin_draft(mut w)
-                    w.draft.clear_simple_field_rollback()
-                    pump = .Draw
-                }
+                pump = after_on(mut drv, mut w, move sink)
             }
         }
     }
@@ -3765,31 +3723,6 @@ priv fn shown_prop_pose(shown: ui.engine.Shown, id: ui.Id, prop: ui.Prop) -> ui.
 @budget(max_heap_allocs: 0)
 fn bound_owned_key_slot<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods) -> Option<(u64, u32)> { owned_key_slot(w, w.eph.focus, key, mods) }
 
-/// What `key` does to the node `focus`, as if it had the keyboard.
-@budget(max_heap_allocs: 0)
-fn owned_key_slot<Msg>(w: Scene<Msg>, focus: ui.Id, key: KeyIn, mods: Mods) -> Option<(u64, u32)> {
-    let .Some(b) = w.routing.displayed.block else { return .None }
-    let top_modal = w.routing.displayed.top_modal
-    let layers = w.routing.displayed.keys
-    let entries = w.bindings[b].keys
-    if layers.len() != entries.len() { return .None }
-    let focus_occluded = !focus.is_none() && w.routing.displayed.is_occluded(focus)
-    let stamp = w.latch.routes().stamp
-    for i in 0..entries.len() {
-        let k = entries[i]
-        if k.binding.key != key || k.binding.mods != mods { continue }
-        // A disabled or later duplicate-id binding never shadows another binding or the default.
-        let .Some(target) = k.target else { continue }
-        let layer = layers[i]
-        let behind = is_behind_modal(top_modal, layer)
-        if k.binding.owner.is_none() { continue }
-        if k.binding.owner != focus || focus_occluded || layer.node == ui.NO_NODE || behind || (w.eph.preedit is .Some(pe) && pe.field == focus) { continue }
-        let p = ui.authority.Pick { stamp, target }
-        if ui.authority.admit(w.authority, p) is .Some(_) { return .Some((b, k.binding.msg)) }
-    }
-    .None
-}
-
 @budget(max_heap_allocs: 0)
 priv fn bound_scope_key_slot<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods) -> Option<(u64, u32)> {
     let .Some(b) = w.routing.displayed.block else { return .None }
@@ -3840,20 +3773,6 @@ priv fn bound_scope_key_slot<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods) -> Opti
     }
     .None
 }
-
-/// Where the layer on top begins among what is shown, 0 without one that can be left.
-priv fn layer_floor<Msg>(w: Scene<Msg>) -> u32 {
-    let out = w.layer_way_out()
-    if out.is_none() { return 0 }
-    let .Some(node) = w.slab.v.decl.find(out) else { return 0 }
-    w.slab.v.decl.parent[node.to_u64()]
-}
-
-/// Whether the way back is a step of the app's own now: see `View.on_back`.
-pub fn Scene.takes_back<Msg>(w: Scene<Msg>) -> bool { bound_scope_key_slot(w, ui.KeyIn.Back, ui.Mods {}) is .Some(_) }
-
-/// Whether a key would do something the app said it does: see `View.key` and `View.on_key`.
-pub fn Scene.has_binding<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods) -> bool { bound_key_slot(w, key, mods) is .Some(_) }
 
 /// Reports whether a displayed node layer sits behind an active full-viewport modal backdrop.
 priv fn is_behind_modal(top_modal: Option<u32>, layer: ui.engine.DisplayedKey) -> bool {
@@ -4362,12 +4281,7 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
                 .None => (paint_if(prep.had), .Done)
             }
         }
-        ui.Input.Fill { id, text } => {
-            match ui.engine.field_fill(mut w, id, text) {
-                .Some(p) => (ui.engine.FrameKind.Idle, .Commit { pending: move p, had: false })
-                .None => (ui.engine.FrameKind.Idle, .Done)
-            }
-        }
+        ui.Input.Fill { id, text } => fill_input(mut w, id, text)
         ui.Input.Focus { id } => {
             if id.is_none() {
                 clear_pending_focus(mut w)
@@ -4381,12 +4295,7 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
             } else { (ui.engine.FrameKind.Idle, .Done) }
         }
         ui.Input.Voice { id } => (paint_if(w.eph.voice_to(id)), .Done)
-        ui.Input.Adjust { id, more } => {
-            let act: InputAction<Msg> = if owned_key_slot(w, id, if more { .Right } else { .Left }, ui.Mods {}) is .Some((b, i)) {
-                .Send { msg: w.bindings[b].msgs[i.to_u64()].clone() }
-            } else { ui.zoom_adjust(mut w, id, more); .Done }
-            (ui.engine.FrameKind.Idle, move act)
-        }
+        ui.Input.Adjust { id, more } => adjust_input(mut w, id, more)
         ui.Input.Resize { width, height } => {
             w.slab.v.vw = ui.nonneg_f32(width)
             w.slab.v.vh = ui.nonneg_f32(height)

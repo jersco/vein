@@ -58,11 +58,6 @@ priv const SRGB_U8_TO_LINEAR: [f32; 256] = [
     0.9386859, 0.9473066, 0.9559735, 0.9646863, 0.9734455, 0.9822506, 0.9911022, 1.0,
 ]
 
-/// A color's channel as a byte.
-@inline(always)
-@budget(max_heap_allocs: 0)
-pub fn channel_u8(v: f32) -> u8 { (clamp01(v) * 255.0 + 0.5).to_u8() }
-
 /// How bright `c` is, from 0 to 1, in light that adds up: what contrast is measured in (BT.709).
 @budget(max_heap_allocs: 0)
 pub fn Color.light(c: ui.Color) -> f32 {
@@ -117,22 +112,6 @@ pub fn Color.scale_alpha(c: ui.Color, factor: f32) -> ui.Color {
     ui.Color { a: c.a * clamp01(factor), ..c }
 }
 
-/// Unpacks a baked premultiplied RGBA8 `0xRRGGBBAA` word (as emitted by
-/// `ui.tokens.ThemeTable` / `ui.tokens.pack_premul_rgba8`).
-/// Returns `Color.clear()` when the alpha byte is `0`, and clamps un-premultiplied RGB to `[0, 1]`.
-@budget(max_heap_allocs: 0)
-pub fn Color.from_packed_premul(word: u32) -> ui.Color {
-    let a_u8: u32 = word & 255u32
-    if a_u8 == 0u32 { return ui.Color.clear() }
-    let inv_a: f32 = 1.0 / a_u8.to_f32()
-    ui.Color {
-        r: clamp01(((word >> 24) & 255u32).to_f32() * inv_a),
-        g: clamp01(((word >> 16) & 255u32).to_f32() * inv_a),
-        b: clamp01(((word >> 8) & 255u32).to_f32() * inv_a),
-        a: a_u8.to_f32() / 255.0,
-    }
-}
-
 namespace ui.engine
 
 /// One instanced quad as `mac/shaders.metal.inc` reads it: 80 bytes, 16-aligned, no padding.
@@ -163,14 +142,9 @@ pub struct QuadInst {
 /// `fill` is the peak linear-premultiplied sRGB color, and `shadow.x` is normalized sigma in radius
 /// units, defaulting to `0.45` when `<= 0.01`).
 pub const QUAD_RECT: u32 = 0u32
-pub const QUAD_HOLE: u32 = 1u32
 pub const QUAD_GLOW: u32 = 4u32
 /// Rounded 2-stop linear gradient quad (`fill` -> `second_ink`, `shadow.x > 0.5` vertical, `shadow.z > 0.5` eased, `border.x` + `shadow.y` optional inner rim).
 pub const QUAD_GRADIENT: u32 = 5u32
-/// A gradient that holds its strong end and may blur what lies behind it (`Gradient.hold`, `Gradient.soften`): as
-/// `QUAD_GRADIENT`, but `shadow.y` is the blur's sigma in points, `shadow.z` the hold and `shadow.w` the opacity. A
-/// painter that does not blur draws the gradient with its hold.
-pub const QUAD_SOFTEN: u32 = 6u32
 /// Base `QuadInst.kind` for user-registered per-material fragment pipelines (`1..=MAX_MATERIALS`).
 pub const QUAD_MATERIAL_BASE: u32 = 64u32
 /// Maximum custom per-material fragment pipeline slots (`1..=8`).
@@ -508,21 +482,7 @@ pub const FACE_BOLD: u8 = 3u8
 pub const FACE_MONO: u8 = 4u8
 pub const FACE_LIGHT: u8 = 5u8
 pub const FACE_TABULAR_MONO: u8 = 6u8
-/// Heavier than bold.
-pub const FACE_HEAVY: u8 = 7u8
 pub const FACE_USER: u8 = 16u8
-/// The wide cut of the system font (SF Pro Expanded on Apple's): four weights from here, regular, medium, bold and heavy.
-/// Where the system font has no wide cut it is stretched a little. It is past the user faces that `vein.Design` counts.
-pub const FACE_WIDE: u8 = 32u8
-/// The wide cut with digits that are all one width, its four weights from here. For numbers that change in place.
-pub const FACE_WIDE_FIGURES: u8 = 36u8
-/// The system font in italics, four weights from here.
-pub const FACE_ITALIC: u8 = 8u8
-/// The families of `"fonts"` in app.json. The family at place `k` has its four weights at `FACE_FAMILY + k * 8`, and the
-/// same in italics four further.
-pub const FACE_FAMILY: u8 = 64u8
-/// How many families an app can have.
-pub const FONT_FAMILIES: u64 = 12u64
 
 namespace ui.engine
 
@@ -831,13 +791,6 @@ pub fn quad(
     }
 }
 
-/// The same quad with a border that fades away over `reach` points from the top.
-@inline
-fn QuadInst.border_fading(q: ui.engine.QuadInst, reach: f32) -> ui.engine.QuadInst {
-    if !(reach > 0.0) { return q }
-    ui.engine.QuadInst { border: half4(q.border.to_array()[0u64].to_f32(), reach, 0.0, 0.0), ..q }
-}
-
 /// Rounded 2-stop linear gradient quad (`QUAD_GRADIENT`): interpolates `from` -> `to` along X
 /// (or Y when `vertical` is true), with optional white inner rim (`border_w`, `rim_alpha`). `eased` is in `shadow.z`.
 /// With `soften` or `hold` above 0 it is a `QUAD_SOFTEN`, which has no rim.
@@ -1005,37 +958,6 @@ pub fn text_run(rect: ui.Rect, clip: ui.Rect, byte_off: u32, byte_len: u32, size
     ui.engine.TextRun { rect: rect4(rect), clip: rect4(clip), byte_off, byte_len, size_milli: size_pt_to_milli(size_pt), face, align, rgba: [r, g, b, a], shift: std.simd.f32x2.from_array([0.0, 0.0]), loose: 0.0, fade: 0u16, lines: 0u16 }
 }
 
-/// `r` with the letter spacing of `word`, a `Font.word`.
-@budget(max_heap_allocs: 0)
-pub fn TextRun.tracked(r: ui.engine.TextRun, word: u16) -> ui.engine.TextRun {
-    ui.engine.TextRun { byte_len: (r.byte_len & 0xFFFFFFu32) | ((word >> 8u16).to_u32() << 24u32), ..r }
-}
-
-/// `r` with an edge `points` high at the top and the bottom of its clip in which it fades.
-@budget(max_heap_allocs: 0)
-pub fn TextRun.faded(r: ui.engine.TextRun, points: f32) -> ui.engine.TextRun { ui.engine.TextRun { fade: sixty_fourths(points, 255.0), ..r } }
-
-/// `r` with its lines set as `f` says.
-@budget(max_heap_allocs: 0)
-pub fn TextRun.lined(r: ui.engine.TextRun, f: ui.Font) -> ui.engine.TextRun {
-    let cut: u16 = if f.max_lines > 0u8 { RUN_CUT } else { 0u16 }
-    ui.engine.TextRun { lines: sixty_fourths(f.leading, 255.0) | cut | (if f.settled { RUN_SETTLED } else { 0u16 }), ..r }
-}
-
-/// The bit of `TextRun.lines` that keeps the last line of two from being one short word (`ui.engine.moves_down`).
-pub const RUN_SETTLED: u16 = 32768u16
-/// The bit of `TextRun.lines` that says where words are more than the box shows, the last line shown ends in "…".
-pub const RUN_CUT: u16 = 16384u16
-
-@budget(max_heap_allocs: 0)
-priv fn sixty_fourths(points: f32, most: f32) -> u16 {
-    if !(points > 0.0) { return 0u16 }
-    std.f32.floor(std.num.min<f32>(points, most) * 64.0 + 0.5).to_u16()
-}
-
-/// The number of bytes of `r`'s text.
-@budget(max_heap_allocs: 0)
-pub fn TextRun.length(r: ui.engine.TextRun) -> u32 { r.byte_len & 0xFFFFFFu32 }
 
 /// The run drawn `dx`, `dy` points from where it rests, for text riding a spring: glyphs travel by
 /// subpixel fractions, softened only between pixels, and land pixel-exact at zero shift.
@@ -1045,25 +967,6 @@ pub fn TextRun.length(r: ui.engine.TextRun) -> u32 { r.byte_len & 0xFFFFFFu32 }
 @budget(max_heap_allocs: 0)
 pub fn TextRun.shifted(r: ui.engine.TextRun, dx: f32, dy: f32, loose: f32) -> ui.engine.TextRun {
     ui.engine.TextRun { shift: std.simd.f32x2.from_array([dx, dy]), loose: ui.clamp01(loose), ..r }
-}
-
-/// `r`, resting where it is, drawn `s` times as large and then moved by `dx`, `dy`: a `loose` of 2 and more is a scale.
-@budget(max_heap_allocs: 0)
-pub fn TextRun.zoomed(r: ui.engine.TextRun, s: f32, dx: f32, dy: f32) -> ui.engine.TextRun {
-    ui.engine.TextRun { shift: std.simd.f32x2.from_array([dx, dy]), loose: 2.0 + s, ..r }
-}
-
-/// `r` pressed flat about the middle of its rect, `share` of its height left, like letters on the turned side of a drum.
-@budget(max_heap_allocs: 0)
-pub fn TextRun.flat(r: ui.engine.TextRun, share: f32) -> ui.engine.TextRun {
-    if share >= 1.0 { r } else { ui.engine.TextRun { loose: 0.0 - std.num.max<f32>(share, 0.01), ..r } }
-}
-
-/// `r` is drawn into its rect with the pixels of an icon that is not zoomed: `s` goes in the high half of `byte_len`,
-/// which never needs it, in steps of 1/2048.
-@budget(max_heap_allocs: 0)
-pub fn IconRun.zoomed(r: ui.engine.IconRun, s: f32) -> ui.engine.IconRun {
-    ui.engine.IconRun { byte_len: r.byte_len | ((std.num.max<f32>(1.0, std.num.min<f32>(s * 2048.0 + 0.5, 65535.0))).to_u32() << 16u32), ..r }
 }
 
 /// One 48-byte native icon run (`ICON_SYMBOL`, `ICON_FILE`, `ICON_EMOJI`, or `ICON_PREWARM`).

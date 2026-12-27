@@ -69,7 +69,7 @@ that is the screenshot itself and the software graphics still working on the fra
 not the compiler's is that frame.** A probe with the same browser and settings on another of GitHub's machines (EPYC
 7763) saw one frame of 0.53–0.58 s after every change, of a word or of code, and none in 3 idle seconds, while Vein had
 said "on screen" after some 30 ms for a word. What the frame costs with a graphics chip was not measured. In the browser
-new code is still drawn three times in one turn (`pkg/ui/web/dev.js`); the frame was hardly longer for it (0.58 s against
+new code is still drawn three times in one turn (`pkg/ui/ext/web/dev.js`); the frame was hardly longer for it (0.58 s against
 0.53), so putting that right would win little.
 
 ## A new app

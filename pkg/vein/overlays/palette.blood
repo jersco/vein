@@ -260,14 +260,24 @@ priv struct Says<Msg> {
     /// What a press on each command's row sends, and the mouse coming to it, in the order of the rows.
     presses: Vec<Msg> = []
     takes: Vec<Msg> = []
-    /// Return, the arrows and Backspace, each only where it does something.
+    /// Return and Backspace, each only where it does something.
     enter: Vec<Msg> = []
-    up: Vec<Msg> = []
-    down: Vec<Msg> = []
     back: Vec<Msg> = []
     /// What a press on the further list's name sends: a finger's way back.
     page: Vec<Msg> = []
     close: Vec<Msg> = []
+}
+
+/// The message for what the list's keys ask, with row `on` chosen: its Up and Down stop at the ends, and the palette's
+/// go round.
+priv fn Says.asked<Msg: std.Clone>(says: Says<Msg>, t: vein.bare.ListTap, on: u64) -> Msg {
+    let count = says.takes.len()
+    match t {
+        .To(i) => says.takes[if i != on { i } else if i == 0 { count - 1 } else { 0 }].clone()
+        .Pick(_) => if says.enter.len() > 0 { says.enter[0].clone() } else { says.takes[on].clone() }
+        // Under a field that is typed in, the list asks for nothing else.
+        _ => says.takes[on].clone()
+    }
 }
 
 /// The command palette. Declare it once in `draw`, anywhere: it lies over everything while `state.open`, and cmd+k
@@ -313,20 +323,14 @@ pub fn palette<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, 
             says.takes.push(send(.At(i)))
         }
         if count > 0 && !off { says.enter.push(says.presses[on].clone()) }
-        if count > 1 {
-            says.up.push(send(.At((on + count - 1) % count)))
-            says.down.push(send(.At((on + 1) % count)))
-        }
         if state.typed == "" && paged { says.back.push(send(.Back)) }
         if paged { says.page.push(send(.Back)) }
     }
     says.close.push(send(.Close))
-    let shut = send(.Close)
-    let left = v.present(key, ui.Layer { open: state.open, motion: e.theme.motion.palette }) { mut v, move at =>
+    vein.bare.layer(mut v, e, key, state.open, .Some(send(.Close)), vein.bare.LayerSpec { motion: e.theme.motion.palette }) { mut v, move o =>
         v.key(k, cmd, send(.Close))
-        opened(mut v, e, state, lines, says, on, move at) { move t => send(t) }
+        opened(mut v, e, state, lines, says, on, o.at) { move t => send(t) }
     }
-    if left is .Some(_) { v.answer(move shut) }
 }
 
 priv fn row_height(e: Env, l: Line, long: bool) -> f32 {
@@ -349,7 +353,7 @@ priv fn long_names<Msg>(mut v: ui.View<Msg>, e: Env, lines: [Line], wide: bool) 
 
 /// What is in the palette: the field, the line under it and the list. A wide window shows a panel near its top; a
 /// phone the whole screen, the field on the keyboard and the list sitting on the field.
-priv fn opened<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, state: Palette<Msg>, lines: [Line], says: Says<Msg>, on: u64, move at: ui.Stands, send: |move PaletteTap<Msg>| -> Msg) {
+priv fn opened<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, state: Palette<Msg>, lines: [Line], says: Says<Msg>, on: u64, shown: ui.Slide, send: |move PaletteTap<Msg>| -> Msg) {
     let s = e.theme.size
     let wide = v.width() >= s.palette_w + 2.0 * e.theme.space.margin
     let count = says.presses.len()
@@ -367,7 +371,7 @@ priv fn opened<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, state
 
     let none_h = if count == 0 { e.pt(s.palette_row) } else { 0.0 }
     if wide {
-        dimmed(mut v, e, at.shown)
+        dimmed(mut v, e, shown)
         // In a low window it stands higher, so that the field and some rows are in it.
         let low = e.over_room(ui.Size { w: v.width(), h: v.height() })
         let field = e.pt(e.theme.size.button_large) + e.theme.pulse.crest + 2.0 * s.menu_air
@@ -378,7 +382,7 @@ priv fn opened<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, state
                 let pane = e.pane(.Panel, e.theme.shape.sheet)
                 let st = v.style(ui.Style { overlay: true, blocks_input: true, clip_children: true, pad: ui.Insets.all(s.menu_air), transition: .Snap, ..pane })
                 v.col("panel", ui.Box { w: .Fixed(s.palette_w), style: st }) { mut v =>
-                    v.follow(at.shown, [ui.Stop { at: 0.0, opacity: 0.0, scale: 0.98 }, ui.Stop { at: 1.0 }])
+                    v.follow(shown, [ui.Stop { at: 0.0, opacity: 0.0, scale: 0.98 }, ui.Stop { at: 1.0 }])
                     v.describe_dialog()
                     painted_panel(mut v, e, 1.0, e.theme.shape.sheet)
                     field_line(mut v, e, state, says) { move t => send(t) }
@@ -393,7 +397,7 @@ priv fn opened<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, state
     } else {
         let st = v.style(e.ringed(ui.Style { overlay: true, blocks_input: true, bg: .Some(e.of(e.theme.colors.background)), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() }))
         v.col("page", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: e.look.safe.top, right: 0.0, bottom: e.look.safe.bottom }, style: st }) { mut v =>
-            v.follow(at.shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+            v.follow(shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
             v.describe_dialog()
             // What stands over and under the list, as it turned out.
             let page = v.scope_id()
@@ -429,7 +433,8 @@ priv fn opened<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, state
     }
 }
 
-/// The one field, with the title of a further list before it, and the keys that move in the list under it.
+/// The one field, with the title of a further list before it, and the keys that are its own: the arrows and Return are
+/// the list's.
 priv fn field_line<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, state: Palette<Msg>, says: Says<Msg>, send: |move PaletteTap<Msg>| -> Msg) {
     let h = e.pt(e.theme.size.button_large)
     let size = e.pt(e.theme.text.title3)
@@ -454,9 +459,6 @@ priv fn field_line<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, s
         v.row_ix(state.asked, ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.field("typed", hint, state.typed, ui.FieldSpec { h: .Fixed(h), style: words }) { move x => send(.Typed(x)) }
             v.takes_focus()
-            if says.enter.len() > 0 { v.key(.Enter, ui.Mods {}, says.enter[0].clone()) }
-            if says.up.len() > 0 { v.key(.Up, ui.Mods {}, says.up[0].clone()) }
-            if says.down.len() > 0 { v.key(.Down, ui.Mods {}, says.down[0].clone()) }
             if says.back.len() > 0 { v.key(.Backspace, ui.Mods {}, says.back[0].clone()) }
             // A page within the palette is a step: the way back leaves it before the palette.
             if says.page.len() > 0 { v.on_back(says.page[0].clone()) }
@@ -491,25 +493,29 @@ priv fn found_rows<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, t
     v.slide_note(from_x, x)
     v.slide_note(from_y, y)
     let over: f32 = -1.0
-    v.scroll("rows", ui.Box { h: .Fixed(high) }) { mut v =>
-        if lines.len() == 0 {
-            v.row("none", ui.Box { h: .Fixed(e.pt(s.palette_row)), align: .Center, justify: .Center }) { mut v => text(mut v, e, "words", e.say("No results"), .Body, .Secondary) }
-        }
-        let n: u64 = 0
-        for i in 0..lines.len() {
-            if lines[i].head {
-                v.col_ix(i, ui.Box { h: .Fixed(row_height(e, lines[i], false)), justify: .End, pad: ui.Insets { left: s.menu_pad, top: 0.0, right: s.menu_pad, bottom: e.space(.Tight) } }) { mut v =>
-                    text(mut v, e, "head", lines[i].words, .Footnote, .Secondary)
+    let count = says.presses.len()
+    let how = vein.bare.ListSpec { keys: .Field, counts: false }
+    vein.bare.list(mut v, e, "found", ui.Box {}, count, .Some(on), { t => says.asked(t, on) }, how) { mut v, move l =>
+        v.scroll("rows", ui.Box { h: .Fixed(high) }) { mut v =>
+            if lines.len() == 0 {
+                v.row("none", ui.Box { h: .Fixed(e.pt(s.palette_row)), align: .Center, justify: .Center }) { mut v => text(mut v, e, "words", e.say("No results"), .Body, .Secondary) }
+            }
+            let n: u64 = 0
+            for i in 0..lines.len() {
+                if lines[i].head {
+                    v.col_ix(i, ui.Box { h: .Fixed(row_height(e, lines[i], false)), justify: .End, pad: ui.Insets { left: s.menu_pad, top: 0.0, right: s.menu_pad, bottom: e.space(.Tight) } }) { mut v =>
+                        text(mut v, e, "head", lines[i].words, .Footnote, .Secondary)
+                    }
+                    continue
                 }
-                continue
+                v.stack_ix(i, ui.Box { h: .Fixed(row_height(e, lines[i], longs[i])) }) { mut v =>
+                    if wide && v.is_hovered(l.stop(n)) { over = n.to_f32() }
+                    // Moves the list only when the choice is out of sight.
+                    if n == on { v.reveal(asked * 4096 + typed.len() * 256 + on, .Nearest) }
+                    found_row(mut v, e, l, n, lines[i], letters, n == on, wide, longs[i], icons, width, says.presses[n].clone())
+                }
+                n += 1
             }
-            v.stack_ix(i, ui.Box { h: .Fixed(row_height(e, lines[i], longs[i])) }) { mut v =>
-                if wide && v.is_hovered(v.scope_id().child("hit")) { over = n.to_f32() }
-                // Moves the list only when the choice is out of sight.
-                if n == on { v.reveal(asked * 4096 + typed.len() * 256 + on, .Nearest) }
-                found_row(mut v, e, lines[i], letters, n == on, wide, longs[i], icons, width, says.presses[n].clone())
-            }
-            n += 1
         }
     }
     if over != was.x {
@@ -519,7 +525,7 @@ priv fn found_rows<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, t
 }
 
 /// A found command. The chosen row has a plate and its keys as keys; the others show the signs alone.
-priv fn found_row<Msg>(mut v: ui.View<Msg>, e: Env, c: Line, letters: [std.text.Char], on: bool, wide: bool, long: bool, icons: bool, width: f32, move msg: Msg) {
+priv fn found_row<Msg>(mut v: ui.View<Msg>, e: Env, l: vein.bare.Lines, n: u64, c: Line, letters: [std.text.Char], on: bool, wide: bool, long: bool, icons: bool, width: f32, move msg: Msg) {
     let s = e.theme.size
     if on {
         let r = inside(e.theme.shape.sheet, s.menu_air)
@@ -546,8 +552,11 @@ priv fn found_row<Msg>(mut v: ui.View<Msg>, e: Env, c: Line, letters: [std.text.
         }
     }
     let label = if c.detail == "" { c.words.clone() } else { "${c.words}, ${c.detail}" }
-    press_box(mut v, "hit", label, .Fill, .Fill, v.style(if dim { ui.Style { font: silent() } } else { e.unseen() }), dim, move msg)
-    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    // A box of its own: the line says where it is when the keys come to it, and the row does so for a new search.
+    v.col("hit", ui.Box { h: .Fill }) { mut v =>
+        let _ = l.line(mut v, e.disabled(dim), n, label, on, move msg)
+        if !on { v.describe(ui.SELECTABLE, "") }
+    }
 }
 
 /// A name on one line, or two where it is `long`, cut where it does not fit, with the letters that were typed standing

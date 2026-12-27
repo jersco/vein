@@ -15,7 +15,7 @@ The app that raised this, written in SwiftUI, does two things:
 
 ## What Vein has today
 
-One app value and one scene, behind one handle (`Session { app, surface }` in `pkg/ui/ios`). Each host has one view: an
+One app value and one scene, behind one handle (`Session { app, surface }` in `pkg/ui/ext/ios`). Each host has one view: an
 iPhone's controller, one Android activity (`singleTask`), one browser tab. One snapshot file holds the state. A plugin
 answers one host, and finds "the" window to show something over. `UIApplicationSupportsMultipleScenes` is false.
 

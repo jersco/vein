@@ -32,7 +32,7 @@ func carried(_ base: String, _ theirs: String, _ mine: String) -> String? {
 }
 
 /// The looks `native.view` gives an editor's words, an edit of the app's that the editor types, and what is selected:
-/// see pkg/ui/styled.blood. Only attributes change: the words are never put in again, so undo, autocorrect, dictation,
+/// see pkg/ui/ext/styled.blood. Only attributes change: the words are never put in again, so undo, autocorrect, dictation,
 /// the input method and the selection stay as they were.
 @MainActor final class EditorLooks {
     struct Run { var from, to: Int; let face: UInt8; let size: Double; let marks: UInt8; let ink: UIColor? }

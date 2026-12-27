@@ -162,7 +162,7 @@ decide whether `"auto"` becomes what an app gets when it says nothing.
     `VEIN_PAINTER=app ./vein run gallery android` gives the choice back to app.json.
 
 With all of it seen, and Vulkan's numbers no worse than OpenGL ES's, `DEFAULT_PAINTER` in
-`pkg/ui/android/host/choose.h` becomes `"auto"`.
+`pkg/ui/ext/android/host/choose.h` becomes `"auto"`.
 
 ## With an app of your own
 

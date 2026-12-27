@@ -27,7 +27,8 @@ impl ui.App<Msg> for App {
             else if s.which < 24 { controls(mut v, e, s.which) }
             else if s.which < 32 { days(mut v, e, s.which) }
             else if s.which < 40 { words(mut v, e, s.which) }
-            else { rows(mut v, e, s.which) }
+            else if s.which < 49 { rows(mut v, e, s.which) }
+            else { moved(mut v, e, s.which) }
         }
     }
 }
@@ -41,7 +42,7 @@ impl vein.TableRows for Two {
 }
 
 /// How many parts there are.
-priv const PARTS: u64 = 49
+priv const PARTS: u64 = 53
 
 priv fn name(which: u64) -> str {
     let names = [
@@ -50,7 +51,8 @@ priv fn name(which: u64) -> str {
         "choices", "rating", "color_picker", "pagination", "breadcrumb", "search_field", "text_field", "wheel",
         "time_picker", "date_wheel", "duration_picker", "date_picker", "date_range", "week_strip", "combobox",
         "linked_text", "markdown", "time_field", "code_field", "callout", "steps", "state_tile", "accordion",
-        "row", "cell", "card_link", "stat_link", "move_buttons", "tree", "menu", "list", "table",
+        "row", "cell", "card_link", "stat_link", "move_buttons", "tree", "menu", "list", "table", "swipe_row",
+        "reorder", "a list that is edited", "carousel",
     ]
     names[which].clone()
 }
@@ -84,7 +86,7 @@ priv fn controls(mut v: ui.View<Msg>, e: vein.Env, which: u64) {
         19 => vein.color_picker(mut v, e, "it", "Color", [0xff0000u32, 0x00ff00u32], ["Red", "Green"], 0u64, { _i => .Hit("color_picker") })
         20 => vein.pagination(mut v, e, "it", 2u64, 9u64, { _i => .Hit("pagination") })
         21 => vein.breadcrumb(mut v, e, "it", ["Library", "Recipes", "Soups"], vein.Breadcrumb {}, { move _t => .Hit("breadcrumb") })
-        22 => vein.search_field(mut v, e, "it", "Search", "soup", { move _x => .Hit("search_field") })
+        22 => vein.search_field(mut v, e, "it", "Search", "soup", { move _x => .Hit("search_field") }, .Some(vein.FieldButton { symbol: "barcode.viewfinder", words: "Scan", msg: .Hit("search_field end") }))
         _ => vein.text_field(mut v, e, "it", "Name", "Ada", { move _x => .Hit("text_field") })
     }
 }
@@ -140,6 +142,16 @@ priv fn rows(mut v: ui.View<Msg>, e: vein.Env, which: u64) {
     }
 }
 
+/// Rows that are pulled aside or carried, and pages that are looked through.
+priv fn moved(mut v: ui.View<Msg>, e: vein.Env, which: u64) {
+    match which {
+        49 => vein.swipe_row(mut v, e, "it", [vein.RowAction { words: "Pin", swipe: .Leading, msg: .Hit("pin") }, vein.RowAction { words: "Delete", role: .Destructive, msg: .Hit("delete") }]) { mut v => vein.text(mut v, e, "t", "Call the printer", .Body, .Primary) }
+        50 => vein.reorder(mut v, e, "it", 3u64, { _from, _to => .Hit("reorder") }) { mut v, i => vein.text(mut v, e, "t", "Step ${i}", .Body, .Primary) }
+        51 => vein.list(mut v, e, "it", vein.ListSpec { count: 3, reorder: .Handle, delete: true }, { i => i }, { x => .Hit(if x is .Move(_) || x is .Action { .. } { "moves" } else { "" }) }) { mut v, r => if r.part is .Row { vein.span(mut v, e, "t", "Bed ${r.row}", .Body, .Primary) } }
+        _ => vein.carousel(mut v, e, "it", 3u64, vein.Pages { height: 120.0 }) { mut v, i => vein.button(mut v, e, "open", "Open ${i}", .Hit("carousel")) }
+    }
+}
+
 priv fn presses(f: testing.Found) -> bool { f.role is .Button || f.role is .Switch || f.role is .Radio || f.role is .Checkbox || f.role is .Action }
 
 /// What is wrong with the part on the screen while it takes nothing, or "".
@@ -158,7 +170,7 @@ priv fn taken(mut p: testing.Phone<Msg>, mut app: App) -> str {
         p.finger_down(mut app, x, y)
         p.wait(mut app, 0.7)
         p.lift(mut app)
-        let ways: [(f32, f32); 2] = [(0.0, -80.0), (90.0, 0.0)]
+        let ways: [(f32, f32); 3] = [(0.0, -80.0), (90.0, 0.0), (-90.0, 0.0)]
         for way in ways {
             p.finger_down(mut app, x, y)
             p.move_to(mut app, x + way.0, y + way.1)
@@ -200,4 +212,16 @@ test "and enabled each of them has something to press" {
     }
     let p = testing.phone<Msg>()
     assert p.check(bad == "", bad)
+}
+
+test "disabled, what is only looked at still moves: a carousel turns" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, which: 52, off: true }
+    p.show(mut app)
+    let at = p.rect("Open 0")
+    p.finger_down(mut app, 340.0, at.y + at.h * 0.5)
+    p.move_to(mut app, 40.0, at.y + at.h * 0.5)
+    p.lift(mut app)
+    assert p.settle(mut app)
+    assert p.check(p.rect("Open 1").x < 200.0, p.words())
 }

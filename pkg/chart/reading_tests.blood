@@ -3,11 +3,11 @@ namespace chart.reading_tests
 
 pub enum Msg { Closed, Other }
 
-priv struct App { system: vein.System = vein.System {}, case: u64 = 0u64, closed: u64 = 0u64 }
+priv struct App { system: vein.System = vein.System {}, case: u64 = 0u64, closed: u64 = 0u64, off: bool = false }
 
 impl ui.App<Msg> for App {
     fn draw(s: Self, mut v: ui.View<Msg>) {
-        let e = s.system.env(vein.Theme {})
+        let e = s.system.env(vein.Theme {}).disabled(s.off)
         v.col("app", ui.Box { pad: ui.Insets.all(16.0), gap: 8.0, h: .Fill }) { mut v =>
             v.key(.Escape, ui.Mods {}, .Closed)
             let read = v.slide("read", -1.0)
@@ -23,7 +23,7 @@ impl ui.App<Msg> for App {
                     v.text("told", "cell ${read.x.to_i32()}", st)
                 },
                 _ => v.col("week", ui.Box { gap: 8.0 }) { mut v =>
-                    let at = chart.under_finger(mut v, [(i.to_f32() + 0.5) * v.width() / 4.0 for i in 0..4u64])
+                    let at = chart.under_finger(mut v, [(i.to_f32() + 0.5) * v.width() / 4.0 for i in 0..4u64], "Week")
                     chart.plot(mut v, e, "c", chart.sparkline([1.0, 3.0, 2.0, 4.0], 300.0, 40.0))
                     v.text("head", if at is .Some(i) { "day $i" } else { "no day" }, st)
                 },
@@ -128,8 +128,30 @@ test "a heat map reads the same by finger, mouse and arrows" { same(3u64, "Early
 
 test "what under_finger reads, a mouse and the arrows read too" { same(4u64, "") }
 
+test "a screen reader steps every chart as the arrows do" {
+    // Two steps up are the second, as Home and then Right: a step down and up again comes back to it.
+    for case in 0u64..5u64 {
+        let words = match case { 0u64 => "Weight", 1u64 => "Disk", 2u64 => "Skills", 3u64 => "Visits", _ => "Week" }
+        let (keys, a) = ready(case, false)
+        assert keys.key(mut a, "tab")
+        let _ = keys.key(mut a, "home")
+        let _ = keys.key(mut a, "right")
+        assert keys.settle(mut a)
+        let second = painted(keys)
+
+        let (p, app) = ready(case, false)
+        for _ in 0..2 { assert p.check(p.more(mut app, words), "case $case: nothing to step called $words") }
+        assert p.settle(mut app)
+        assert p.check(painted(p) == second, "case $case, two steps up: ${painted(p)}\nand the arrows: $second")
+        assert p.less(mut app, words) && p.more(mut app, words)
+        assert p.settle(mut app)
+        assert p.check(painted(p) == second, "case $case, down and up again: ${painted(p)}")
+        assert p.check(app.closed == 0u64, "case $case closed")
+    }
+}
+
 test "a mouse moving on over one step runs no draw" {
-    for case in [0u64, 3u64, 4u64] {
+    for case in 0u64..5u64 {
         let (p, app) = ready(case, true)
         let (x, y) = second(p, case)
         p.hover(mut app, x, y)
@@ -148,4 +170,19 @@ test "a mouse off the round of a pie reads nothing" {
     p.hover(mut app, 30.0, legend.y - 10.0)
     assert p.settle(mut app)
     assert p.check(painted(p) == rest, painted(p))
+}
+
+test "disabled, a chart is still read: it only looks" {
+    for case in 0u64..5u64 {
+        let (p, app) = ready(case, false)
+        app.off = true
+        p.show(mut app)
+        assert p.settle(mut app)
+        let rest = painted(p)
+        let (x, y) = second(p, case)
+        p.finger_down(mut app, x - 24.0, y)
+        p.move_to(mut app, x, y)
+        assert p.settle(mut app)
+        assert p.check(painted(p) != rest, "case $case: a finger reads nothing: $rest")
+    }
 }

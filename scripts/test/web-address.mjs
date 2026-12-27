@@ -1,5 +1,5 @@
 // The Gallery's addresses in a browser without a window: the address bar, Back and Forward, reload, a pasted link, a layer
-// open, a redirect. The fast tests run Blood's rules (`pkg/ui/address_bar.blood`), not the browser's history.
+// open, a redirect. The fast tests run Blood's rules (`pkg/ui/ext/address_bar.blood`), not the browser's history.
 //   ./vein build web gallery && node scripts/test/web-address.mjs build/web/gallery
 import http from 'node:http'
 import { existsSync, readFileSync, statSync } from 'node:fs'

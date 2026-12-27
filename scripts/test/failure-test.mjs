@@ -1,6 +1,6 @@
 // The browser's host sends a failure with the kit's own code, and "" for one that had none.
 import assert from 'node:assert/strict'
-import { Failure, Native, Reader } from '../../pkg/ui/web/native.js'
+import { Failure, Native, Reader } from '../../pkg/ui/ext/web/native.js'
 
 const heard = []
 const hears = (...[, , , , bytes]) => {

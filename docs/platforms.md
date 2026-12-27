@@ -168,9 +168,12 @@ sheets, menus and alerts.
 ## Web
 
 `build/web/notes` is a folder of plain files. Put it on any host that serves https, also in a subfolder. The smallest
-starter's code is about 580 KB to load the first time, compressed, and the Gallery's 2.3 MB; fonts and pictures come on
-top (a new app's font: 150 KB). It needs a current Chrome, Edge, Safari or Firefox with
+starter, `blank`, loads about 720 KB the first time, compressed, and the Gallery 2.6 MB, fonts included (a starter's is
+140 KB of it); pictures come on top. It needs a current Chrome, Edge, Safari or Firefox with
 WebGL 2.
+
+`build/web` always holds the build to give to people. `vein run web` and `vein test --on web` compile theirs the quick
+way, in a folder of their own: it works the same and is a quarter larger.
 
 When your Blood code stops, a phone's [report](device.md#events-errors-and-crashes) names the file and line, and a
 browser's only the kind of stop.

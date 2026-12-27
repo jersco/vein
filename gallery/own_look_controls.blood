@@ -1,7 +1,24 @@
-/// "Your own look", the controls: a button, a switch, a slider, segments and a key that is held.
+/// "Your own look", the controls: a button, a switch, a slider, segments, a key that is held, stars, a wheel and a field.
 namespace gallery
 
 priv const PERIODS: [str; 3] = ["Day", "Week", "Month"]
+
+/// What only this page's stars, wheel and field hold.
+pub struct OwnControls {
+    pub stars: u64 = 3
+    pub hour: u64 = 9
+    pub name: str = ""
+}
+
+pub enum OwnControlsMsg { Stars(u64), Hour(u64), Name(str) }
+
+pub fn OwnControls.on(mut s: OwnControls, m: OwnControlsMsg) {
+    match m {
+        .Stars(n) => s.stars = n
+        .Hour(h) => s.hour = h
+        .Name(x) => s.name = x.clone()
+    }
+}
 
 pub fn App.own_look_controls(s: App, mut v: ui.View<Msg>, e: vein.Env, look: u64) {
     if look == VEIN_LOOK { s.vein_controls(mut v, e) }
@@ -16,6 +33,9 @@ priv fn App.vein_controls(s: App, mut v: ui.View<Msg>, e: vein.Env) {
         vein.picker(mut v, e, "period", PERIODS, s.span) { i => .Span(i) }
         vein.button(mut v, e, "save", "Save changes", .Tapped, vein.ButtonSpec { style: .Prominent })
         vein.hold_button(mut v, e, "talk", "Talk", .None, vein.HoldSpec { sign: "mic", starts: .Some(.Tapped), ends: .Some(.Tapped) })
+        vein.rating(mut v, e, "stars", "Rating", s.own_controls.stars, 5) { n => .OwnControls(.Stars(n)) }
+        vein.wheel(mut v, e, "hour", "Hour", 24, s.own_controls.hour, { h => "$h:00" }, { h => .OwnControls(.Hour(h)) })
+        vein.field(mut v, e, "own-name", vein.FieldOptions { label: "Name", hint: "Your name" }, s.own_controls.name) { move x => .OwnControls(.Name(move x)) }
     }
 }
 
@@ -40,6 +60,10 @@ priv fn App.ledger_controls(s: App, mut v: ui.View<Msg>, around: vein.Env) {
                 set_in(mut v, e, "words", if held.on { "Listening" } else { "Hold to talk" }, 17.0, ui.FACE_MEDIUM, c.green)
             }
         }
+        ledger_rule(mut v, c, "rule3")
+        ledger_stars(mut v, e, c, s.own_controls.stars)
+        ledger_hour(mut v, e, c, s.own_controls.hour)
+        ledger_name(mut v, e, c, s.own_controls.name)
     }
 }
 
@@ -110,6 +134,59 @@ priv fn ledger_tabs(mut v: ui.View<Msg>, e: vein.Env, c: Ledger, chosen: u64) {
     }
 }
 
+/// Five stars in the ledger's inks: a press on one, or a finger that slides over them.
+priv fn ledger_stars(mut v: ui.View<Msg>, e: vein.Env, c: Ledger, stars: u64) {
+    v.row("stars", ui.Box { w: .Fill, h: .Fixed(44.0), align: .Center }) { mut v =>
+        set_in(mut v, e, "label", "Rating", 19.0, ui.FACE_REGULAR, c.ink)
+        vein.spacer(mut v)
+        v.row("five", ui.Box { w: .Hug }) { mut v =>
+            let pick = vein.bare.choice(mut v, e, 5, if stars > 0u64 { stars - 1u64 } else { 5u64 }, { i => .OwnControls(.Stars(i + 1u64)) }, vein.bare.ChooseSpec { thumb: false })
+            pick.sweep(mut v)
+            for i in 0u64..5u64 {
+                v.stack_ix(i, ui.Box.fixed(40.0, 44.0)) { mut v =>
+                    let _ = pick.area(mut v, e, i, "${i + 1u64} of 5 stars", ui.StyleId.none())
+                    v.col("over", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        v.system_symbol("star", if i < stars { "star.fill" } else { "star" }, 28.0, 22.0, ui.FACE_REGULAR, .Color { color: if i < stars { c.green } else { c.ink } })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// An hour on a drum of three lines, with a rule above and under the one that holds.
+priv fn ledger_hour(mut v: ui.View<Msg>, e: vein.Env, c: Ledger, hour: u64) {
+    v.stack("hour", ui.Box { w: .Fill, h: .Fixed(96.0), style: v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() }) }) { mut v =>
+        vein.bare.wheel(mut v, e, "Hour", "$hour:00", 24, hour, vein.bare.WheelSpec { line: 32.0, round: true }, { h => .OwnControls(.Hour(h)) }) { mut v, move s =>
+            let first = std.f32.floor(s.value).to_i64() - 1
+            for k in first..first + 4 {
+                let h = ((k % 24 + 24) % 24).to_u64()
+                v.col_ix((k - first).to_u64(), ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    v.shift(0.0, (k.to_f32() - s.value) * 32.0)
+                    set_in(mut v, e, "h", "$h:00", 22.0, ui.FACE_REGULAR, c.ink)
+                }
+            }
+        }
+        v.col("rules", ui.Box { w: .Fill, h: .Fill, justify: .Center, gap: 30.0 }) { mut v =>
+            v.decorative()
+            v.rect("over", ui.Box { w: .Fill, h: .Fixed(1.0), style: ground(mut v, c.green, 0.0) })
+            v.rect("under", ui.Box { w: .Fill, h: .Fixed(1.0), style: ground(mut v, c.green, 0.0) })
+        }
+    }
+}
+
+/// A name written on a line.
+priv fn ledger_name(mut v: ui.View<Msg>, e: vein.Env, c: Ledger, name: str) {
+    vein.bare.field(mut v, e, "own-name", ui.Box { w: .Fill, gap: 2.0 }) { mut v, move f =>
+        set_in(mut v, e, "label", "Name", 15.0, ui.FACE_MEDIUM, if f.focused { c.green } else { c.ink })
+        let words = v.style(ui.Style { font: e.type_at(e.pt(19.0), ui.FACE_REGULAR, .Left), color: .Some(c.ink), caret_ink: .Some(c.green), bg: .Some(ui.Color.clear()), focus_ink: .Some(ui.Color.clear()), pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 8.0 } })
+        f.input(mut v, e, "Name", "Your name", name, ui.FieldSpec { h: .Fixed(40.0), style: words }) { move x => .OwnControls(.Name(move x)) }
+        v.rect("under", ui.Box { w: .Fill, h: .Fixed(if f.focused { 2.0 } else { 1.0 }), style: ground(mut v, if f.focused { c.green } else { c.ink }, 0.0) })
+    }
+}
+
 /// Boxes and words: the least a look can be.
 priv fn App.plain_controls(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     let Plain { soft, hard, paper } = plain_colors(e)
@@ -161,5 +238,50 @@ priv fn App.plain_controls(s: App, mut v: ui.View<Msg>, e: vein.Env) {
                 vein.span(mut v, e, "words", if held.on { "Listening" } else { "Hold to talk" }, .Body, .Primary)
             }
         }
+        plain_stars(mut v, e, plain_colors(e), s.own_controls.stars)
+        plain_hour(mut v, e, plain_colors(e), s.own_controls.hour)
+        plain_name(mut v, e, plain_colors(e), s.own_controls.name)
+    }
+}
+
+/// Five squares, filled up to the number of stars.
+priv fn plain_stars(mut v: ui.View<Msg>, e: vein.Env, c: Plain, stars: u64) {
+    v.row("stars", ui.Box { w: .Fill, h: .Fixed(44.0), align: .Center }) { mut v =>
+        vein.span(mut v, e, "label", "Rating", .Body, .Primary)
+        vein.spacer(mut v)
+        v.row("five", ui.Box { w: .Hug }) { mut v =>
+            let pick = vein.bare.choice(mut v, e, 5, if stars > 0u64 { stars - 1u64 } else { 5u64 }, { i => .OwnControls(.Stars(i + 1u64)) }, vein.bare.ChooseSpec { thumb: false })
+            pick.sweep(mut v)
+            for i in 0u64..5u64 {
+                v.stack_ix(i, ui.Box.fixed(36.0, 44.0)) { mut v =>
+                    let _ = pick.area(mut v, e, i, "${i + 1u64} of 5 stars", ui.StyleId.none())
+                    v.col("over", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        v.rect("box", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), style: ground(mut v, if i < stars { c.hard } else { c.soft }, 4.0) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// An hour that a finger turns, one line at a time in sight.
+priv fn plain_hour(mut v: ui.View<Msg>, e: vein.Env, c: Plain, hour: u64) {
+    v.stack("hour", ui.Box { w: .Fill, h: .Fixed(44.0), style: ground(mut v, c.soft, 4.0) }) { mut v =>
+        vein.bare.wheel(mut v, e, "Hour", "$hour:00", 24, hour, vein.bare.WheelSpec { line: 32.0, round: true }, { h => .OwnControls(.Hour(h)) }) { mut v, move s =>
+            v.col("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                let near = ((std.f32.floor(s.value + 0.5).to_i64() % 24 + 24) % 24).to_u64()
+                vein.span(mut v, e, "h", "$near:00", .Body, .Primary)
+            }
+        }
+    }
+}
+
+priv fn plain_name(mut v: ui.View<Msg>, e: vein.Env, c: Plain, name: str) {
+    vein.bare.field(mut v, e, "own-name", ui.Box { w: .Fill, gap: 4.0 }) { mut v, move f =>
+        vein.span(mut v, e, "label", "Name", .Body, .Primary)
+        let words = v.style(ui.Style { font: e.font(.Body), color: .Some(e.color(.Primary)), bg: .Some(c.soft), radius: 4.0, corners: .Rounded, pad: ui.Insets.all(12.0) })
+        f.input(mut v, e, "Name", "Your name", name, ui.FieldSpec { h: .Fixed(44.0), style: words }) { move x => .OwnControls(.Name(move x)) }
     }
 }

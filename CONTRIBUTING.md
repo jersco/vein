@@ -26,8 +26,8 @@ Before you send a change:
   server that hangs, fails and changes under it.
 - Change `files`, `sqlite` or `secure`, or how a host keeps things? `sh scripts/test/storage/run.sh web` asks for all of it in
   a real app; `sim`, `android` and `mac` do the same there, and all four have to answer alike.
-- Change a shader? Do it in `pkg/ui/mac/shaders.metal.inc` and in `pkg/ui/web/shaders.js`, then run
-  `sh pkg/ui/mac/build-metallib.sh` and `node pkg/ui/android/make-shaders.mjs`.
+- Change a shader? Do it in `pkg/ui/mac/shaders.metal.inc` and in `pkg/ui/ext/web/shaders.js`, then run
+  `sh pkg/ui/mac/build-metallib.sh` and `node pkg/ui/ext/android/make-shaders.mjs`.
 - Change Kotlin? `./vein build gallery android && sh scripts/check/android-lint.sh`. A call newer than Android 10 that does not
   ask for the version first builds fine and closes the app on an older phone; this fails on one. The checks also use the
   Gallery on an Android 11 emulator, with `scripts/test/android-walk.sh` (which walks a phone of your own too), and fail when it
@@ -37,6 +37,8 @@ Before you send a change:
   `node scripts/check/api.mjs` writes the reference in `docs/api` from the comments.
 - `sh scripts/check/spacing.sh`: a component takes its gaps and paddings from the scale (`e.space(.Near)`), and the files
   that still type numbers only get fewer.
+- `node scripts/check/engine-line.mjs`: what is ours in the engine stands in `pkg/ui/ext/`, and the lines of ours inside
+  Blood's own files only get fewer ([the line](docs/design/engine-layer.md)).
 - `sh scripts/check/file-size.sh`: a file has at most 800 lines, and the ones that were longer only get shorter.
 - `node scripts/check/overlays.mjs`: a part of `vein` that opens a layer over the page is opened at the smallest sizes by
   `pkg/testing/inside_tests.blood`. What opens there stays in the window by `pkg/vein/overlays/room.blood`.

@@ -181,32 +181,34 @@ for (engine of engines) {
         }
 
         // A large state takes too long to copy in the turn of a tap: it is copied right after the frame that shows the
-        // change, so only a page gone within that one frame may lose it. Here again it goes with no word.
+        // change, so only a page gone before that copy is made may lose it. Here again it goes with no word. Firefox stops
+        // a page that is going in the middle of storing that much, about once in a hundred, so only what was copied to the
+        // end counts.
         for (const wait of [true, false]) {
             await clear()
             await seed({ n: 0, filler: 'x'.repeat(1_800_000) })
             page = await open({ before: unheard })
             await page.evaluate(() => {
-                const soon = window.setTimeout, store = window.blood.store, changed = store.changed.bind(store)
+                const soon = window.setTimeout, store = window.blood.store, changed = store.changed.bind(store), hold = store.hold.bind(store)
                 window.setTimeout = (f, ms) => ms ? 0 : soon(f)
                 let made = 0
                 store.changed = (acted) => {
                     changed(acted)
                     if (!acted) return
-                    const mine = ++made
+                    made++
                     window.inTurn = localStorage.getItem(store.word) !== null
-                    requestAnimationFrame(() => soon(() => localStorage.setItem('shown', mine)))
                 }
+                store.hold = () => { const mine = made; hold(); localStorage.setItem('copied', mine) }
             })
             await tap(page, 2)
             if (wait) await page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => setTimeout(ok))))
             const inTurn = wait && await page.evaluate(() => window.inTurn)
             await page.close()
-            const shown = +await beside(() => localStorage.getItem('shown'))
+            const copied = +await beside(() => localStorage.getItem('copied'))
             const n = (await has(page = await open())).n
             await page.close()
-            if (wait) check('1.8 MB of state is copied after the frame, not in the turn of the tap, and kept', n === 2 && shown === 2 && inTurn === false, `n=${n}, shown ${shown}, in the turn ${inTurn}`)
-            else check('and closed at once it has every change that a frame had shown', n >= shown, `n=${n}, shown ${shown}`)
+            if (wait) check('1.8 MB of state is copied after the frame, not in the turn of the tap, and kept', n === 2 && copied === 2 && inTurn === false, `n=${n}, copied ${copied}, in the turn ${inTurn}`)
+            else check('and closed at once it has every change that was copied', n >= copied, `n=${n}, copied ${copied}`)
         }
 
         // Left, but not gone.

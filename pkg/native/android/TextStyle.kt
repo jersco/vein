@@ -37,7 +37,7 @@ fun moved(at: Int, was: CharSequence, now: CharSequence, stays: Boolean = false)
 
 /**
  * The looks `native.view` gives an editor's words, an edit of the app's that the editor types, and what is selected:
- * see pkg/ui/styled.blood. Only spans change, and only the ones put here: the words are never put in again, so undo,
+ * see pkg/ui/ext/styled.blood. Only spans change, and only the ones put here: the words are never put in again, so undo,
  * autocorrect, voice typing, the keyboard's own marks and the selection stay as they were.
  */
 class EditorLooks(private val input: EditText) {

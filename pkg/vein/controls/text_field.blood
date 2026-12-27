@@ -105,7 +105,7 @@ priv fn said_under<Msg>(mut v: ui.View<Msg>, e: Env, words: str, ink: Ink, pad: 
 /// The field itself, and what is sent as the keyboard leaves it.
 priv fn declared<Msg>(mut v: ui.View<Msg>, e: Env, f: bare.Field, o: FieldOptions, name: str, value: str, h: f32, st: ui.StyleId, tells: bool, send: |move str| -> Msg, left: || -> Option<Msg>) {
     f.input(mut v, e, name, o.hint, value, ui.FieldSpec { h: .Fixed(h), style: st }) { move x => send(move x) }
-    if tells && !e.is_disabled() { leaving(mut v, { => left() }) }
+    if tells { f.left(mut v, { => left() }) }
 }
 
 /// The room a button at the end of a field takes: a finger's, and its symbol's where large letters make that wider.
@@ -124,11 +124,6 @@ priv fn eye<Msg>(mut v: ui.View<Msg>, e: Env, field: ui.Id) {
             }
         }
     }
-}
-
-/// Sends what `left` makes when the field declared last loses the keyboard.
-priv fn leaving<Msg>(mut v: ui.View<Msg>, left: || -> Option<Msg>) {
-    v.on_input({ move ev => if ev.kind is .Blur && left() is .Some(msg) { .Send(msg) } else { .Pass } })
 }
 
 /// The field itself in its box, with its symbol and unit.
@@ -267,45 +262,45 @@ fn hint_fit<Msg>(mut v: ui.View<Msg>, e: Env, hint: str, value: str, font: ui.Fo
 pub fn search_field<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, hint: str, value: str, send: |move str| -> Msg, end: Option<FieldButton<Msg>> = .None) {
     let e = around.tuned(.Search)
     let h = e.pt(e.theme.size.search_h)
-    let id = v.scope_id().child(key).child("type").child("field")
-    let base = ui.Style { pad: ui.Insets.zero(), ..e.field_box(e.focused == id, false) }
-    let painter = e.theme.parts.field
     // The symbol starts where a field's words do, and the words after it.
     let (side, glass) = (e.theme.size.field_pad, e.pt(18.0))
     // What one of the buttons at the end takes.
     let slot = end_slot(e)
     let held: f32 = if end is .Some(_) { slot } else { 0.0 }
-    let back = v.style(ui.Style { opacity: e.faint(), ..base })
-    v.stack(key, ui.Box { h: .Fixed(h), style: back }) { mut v =>
-        v.painted(e.told(painter, .Field, base, Doing {}))
-        let ink: Ink = if value.len() == 0 { .Tertiary } else { .Primary }
-        let (lead, trail) = (side + glass + e.theme.space.near, e.theme.space.near)
-        let fit = hint_fit(mut v, e, hint, value, e.font(.Body), v.room(ui.Size { w: v.width(), h }).w - lead - trail - held)
-        let st = v.style(ui.Style { font: e.font(.Body).sized_by(fit), color: .Some(e.color(ink)), caret_ink: .Some(e.color(.Tint)), bg: .Some(ui.Color.clear()), focus_ink: .Some(ui.Color.clear()), pad: ui.Insets { left: lead, right: trail, ..centered(0.0, h, e.pt(e.theme.text.body) * e.theme.text.scale) } })
-        // The field stops short of the clear button, so that VoiceOver can find both.
-        v.row("type", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: held + (if value.len() > 0 { slot } else { 0.0 }), bottom: 0.0 } }) { mut v =>
-            if e.is_disabled() { resting(mut v, "field", hint, hint, value, h, st) }
-            else { v.field("field", hint, value, ui.FieldSpec { h: .Fixed(h), style: st, holds: .Search }) { move x => send(move x) } }
-        }
-        v.row("glass", ui.Box { w: .Fixed(side + glass), h: .Fill, align: .Center, justify: .End }) { mut v =>
-            v.decorative()
-            v.system_symbol("icon", "magnifyingglass", glass, e.pt(17.0), ui.FACE_MEDIUM, .Color { color: e.color(.Secondary) })
-        }
-        v.row("end", ui.Box { h: .Fill, justify: .End }) { mut v =>
-            v.stack("clear", ui.Box { w: .Fixed(slot), h: .Fill }) { mut v =>
-                v.keeps_focus()
-                if value.len() > 0 && !e.is_disabled() { v.button_box("action", e.say("Clear text"), .Fill, .Fill, v.style(e.unseen()), send("")) }
-                v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    pop_symbol(mut v, e, "icon", value.len() > 0 && !e.is_disabled(), "xmark.circle.fill", e.pt(24.0), e.pt(17.0), ui.FACE_REGULAR, e.color(.Secondary))
-                }
+    bare.field(mut v, e, key, ui.Box { h: .Fixed(h) }, bare.FieldSpec { holds: .Search, part: "field" }) { mut v, move f =>
+        let base = ui.Style { pad: ui.Insets.zero(), ..e.field_box(f.focused, false) }
+        let painter = e.theme.parts.field
+        let back = v.style(ui.Style { opacity: e.faint(), ..base })
+        v.stack("box", ui.Box { h: .Fixed(h), style: back }) { mut v =>
+            v.painted(e.told(painter, .Field, base, Doing {}))
+            let ink: Ink = if value.len() == 0 { .Tertiary } else { .Primary }
+            let (lead, trail) = (side + glass + e.theme.space.near, e.theme.space.near)
+            let fit = hint_fit(mut v, e, hint, value, e.font(.Body), v.room(ui.Size { w: v.width(), h }).w - lead - trail - held)
+            let st = v.style(ui.Style { font: e.font(.Body).sized_by(fit), color: .Some(e.color(ink)), caret_ink: .Some(e.color(.Tint)), bg: .Some(ui.Color.clear()), focus_ink: .Some(ui.Color.clear()), pad: ui.Insets { left: lead, right: trail, ..centered(0.0, h, e.pt(e.theme.text.body) * e.theme.text.scale) } })
+            // The field stops short of the clear button, so that VoiceOver can find both.
+            v.row("type", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: held + (if value.len() > 0 { slot } else { 0.0 }), bottom: 0.0 } }) { mut v =>
+                f.input(mut v, e, hint, hint, value, ui.FieldSpec { h: .Fixed(h), style: st }) { move x => send(move x) }
             }
-            if end is .Some(b) {
-                v.stack("own", ui.Box { w: .Fixed(slot), h: .Fill }) { mut v =>
-                    v.keeps_focus()
-                    if !e.is_disabled() { v.button_box("action", b.words, .Fill, .Fill, v.style(e.unseen()), b.msg.clone()) }
+            v.row("glass", ui.Box { w: .Fixed(side + glass), h: .Fill, align: .Center, justify: .End }) { mut v =>
+                v.decorative()
+                v.system_symbol("icon", "magnifyingglass", glass, e.pt(17.0), ui.FACE_MEDIUM, .Color { color: e.color(.Secondary) })
+            }
+            v.row("end", ui.Box { h: .Fill, justify: .End }) { mut v =>
+                v.stack("clear", ui.Box { w: .Fixed(slot), h: .Fill }) { mut v =>
+                    if value.len() > 0 { f.clear(mut v, e, send("")) }
                     v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                        v.decorative()
-                        v.system_symbol("icon", b.symbol, e.pt(24.0), e.pt(18.0), ui.FACE_MEDIUM, .Color { color: e.color(.Secondary) })
+                        pop_symbol(mut v, e, "icon", value.len() > 0 && !e.is_disabled(), "xmark.circle.fill", e.pt(24.0), e.pt(17.0), ui.FACE_REGULAR, e.color(.Secondary))
+                    }
+                }
+                if end is .Some(b) {
+                    v.stack("own", ui.Box { w: .Fixed(slot), h: .Fill }) { mut v =>
+                        v.keeps_focus()
+                        let look = v.style(e.unseen())
+                        bare.press_area(mut v, e, "action", b.words, .Fill, .Fill, look, b.msg.clone())
+                        v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            v.decorative()
+                            v.system_symbol("icon", b.symbol, e.pt(24.0), e.pt(18.0), ui.FACE_MEDIUM, .Color { color: e.color(.Secondary) })
+                        }
                     }
                 }
             }

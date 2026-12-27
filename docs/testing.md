@@ -37,7 +37,8 @@ ships. Only the window, the measuring of text and the phone's own functions are 
 Text in a font app.json lists under `"fonts"` takes in a test the room it takes on a phone, as text does in Inter, the
 font `vein new` gives an app: `vein` reads each .ttf and .otf for how wide its letters are at each weight and how high
 its lines are. A button whose words do not fit in a test does not fit on the screen either, and one whose words fit is
-not cut in a picture. A test says nothing for this. What is not exact:
+not cut in a picture. A test says nothing for this. The test phone has those families and no other, as a phone does:
+Inter too only where app.json lists it. What is not exact:
 
 - Kerning, by which a phone draws some pairs of letters closer: a test counts such a line about 1% wider than it is.
 - The monospaced design is counted as pictures draw it. SF Mono on an iPhone is about 3% wider.
@@ -107,7 +108,8 @@ test "every screen with a lot in it" {
 
 It taps everything that can be tapped, then everything on each new screen it reaches, three taps deep, and scrolls
 every screen to its end. A crash anywhere fails the test, and the last `walk:` line of the output says which taps led
-there. "Empty", "one of each" and "a lot" are three such tests that differ in the state they give the app. With
+there. So do words in the colour of what is behind them, such as a button that is white on white: the walk names them
+and the taps that show them. "Empty", "one of each" and "a lot" are three such tests that differ in the state they give the app. With
 `vein test --pictures` every screen the walk finds is drawn, named after the walk and the taps.
 
 `w.screens` lists the taps that reach each screen, so a test can also say that a screen is reachable:
@@ -241,6 +243,8 @@ test "everyone can use the first screen, on every phone" {
 - words that do not fit: they end in "…", are cut away, or a word or a number is broken in two (not what was typed into
   a field, which scrolls),
 - something painted outside its card or off the side of the screen, and words that lie on other words,
+- something that takes a finger and lies past the side of the box that cuts it off, or of the window, as a page does
+  that sizes itself by the window inside a sheet,
 - what stands over the page, such as a menu or an alert, and is not wholly in the window clear of the system's bars,
   or is cut by a panel that does not scroll,
 - a canvas that leaves shapes out because it is full,

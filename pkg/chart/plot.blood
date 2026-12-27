@@ -124,8 +124,10 @@ fn goal_place(values: [f32], goal: f32) -> (ui.TextAlign, bool) {
 }
 
 /// Which of `places`, points from the left edge, a finger sliding sideways over what this is called in is nearest, or a
-/// mouse over it, or what the arrows have come to once Tab reached it, and `.None` with none of them. Call it in the column that holds a chart and what is said under it, give it to the
-/// chart as its `mark`, and both can show the value.
+/// mouse over it, or what the arrows have come to once Tab reached it, and `.None` with none of them. Call it first in
+/// the column that holds a chart and what is said under it, give it to the chart as its `mark`, and both can show the
+/// value. With `words` a screen reader finds it by them and steps it up and down. It is `vein.bare.read` of a row of
+/// places: for other shapes, and for a marker of your own, call that.
 ///
 /// ```blood
 /// v.col("week", ui.Box {}) { mut v =>
@@ -134,8 +136,8 @@ fn goal_place(values: [f32], goal: f32) -> (ui.TextAlign, bool) {
 ///     if at is .Some(i) { v.text("read", "${days[i]}: ${totals[i]}", style) }
 /// }
 /// ```
-pub fn under_finger<Msg>(mut v: ui.View<Msg>, places: [f32]) -> Option<u64> {
-    let (at, _keys) = scrub(mut v, places, 0.0, .Sideways, [], 0.0)
+pub fn under_finger<Msg>(mut v: ui.View<Msg>, places: [f32], words: str = "") -> Option<u64> {
+    let (at, _keys) = scrub(mut v, words, places, 0.0, .Sideways, [], 0.0)
     at
 }
 
@@ -145,29 +147,32 @@ priv fn nearest(places: [f32], x: f32) -> u64 {
     near
 }
 
-priv fn nearest_point(places: [f32], heights: [f32], x: f32, y: f32) -> u64 {
+/// The point nearest both ways, and how far the place may go either way with it still the nearest.
+priv fn nearest_point(places: [f32], heights: [f32], x: f32, y: f32) -> (u64, f32) {
     let near: u64 = 0
-    let best = 1000000000000.0f32
+    let (best, next) = (1000000000000.0f32, 1000000000000.0f32)
     for i in 0..places.len() {
         let (dx, dy) = (places[i] - x, heights[i] - y)
-        if dx * dx + dy * dy < best { best = dx * dx + dy * dy; near = i }
+        let apart = dx * dx + dy * dy
+        if apart < best { next = best; best = apart; near = i } else if apart < next { next = apart }
     }
-    near
+    // Half the difference is a circle it stays nearest in; this is the square in that.
+    (near, (std.f32.sqrt(next) - std.f32.sqrt(best)) * 0.35)
 }
 
-/// The step being read, or `.None`, and whether the keys read it: see `chart.read_step`. `places` are where the steps
+/// The step being read, or `.None`, and whether the keys read it: see `vein.bare.read`. `places` are where the steps
 /// stand, points from the left of the plot, which is `side` in from the left of what this is called in. `draw` hears of
 /// a finger or a mouse only when it passes to another step. With `heights`, how far down the screen from `top` each
 /// step's point is, it is the point nearest both ways.
-priv fn scrub<Msg>(mut v: ui.View<Msg>, places: [f32], side: f32, how: ui.Pan, heights: [f32], top: f32) -> (Option<u64>, bool) {
+priv fn scrub<Msg>(mut v: ui.View<Msg>, words: str, places: [f32], side: f32, how: ui.Pan, heights: [f32], top: f32) -> (Option<u64>, bool) {
     let count = places.len()
-    read_step(mut v, how, 0, count) { x, y, rect =>
+    vein.bare.read(mut v, words, 0, count, how) { x, y, rect =>
         let flat = heights.len() != count
-        let i = if flat { nearest(places, x - side) } else { nearest_point(places, heights, x - side, y + rect.y - top) }
+        let (i, spare) = if flat { (nearest(places, x - side), 0.0f32) } else { nearest_point(places, heights, x - side, y + rect.y - top) }
         // Where this step's stretch begins and ends: nothing more matters until the pointer is past either.
         let left: f32 = if i == 0 { -100000.0 } else { side + (places[i - 1] + places[i]) * 0.5 }
         let right: f32 = if i + 1 >= count { 100000.0 } else { side + (places[i] + places[i + 1]) * 0.5 }
-        .Some(chart.Under { step: i, still: if flat { .Some(ui.Rect { x: left, y: -100000.0, w: right - left, h: 200000.0 }) } else { .None } })
+        .Some(vein.bare.Spot { step: i, still: .Some(if flat { ui.Rect { x: left, y: -100000.0, w: right - left, h: 200000.0 } } else { ui.Rect { x: x - spare, y: y - spare, w: spare * 2.0, h: spare * 2.0 } }) })
     }
 }
 
@@ -271,15 +276,10 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
 
         let places: Vec<f32> = [across(xs[i], right, total) + now_off for i in 0..n]
         let dragged = false
-        if scrolls && v.pan(.Sideways, .Some(off), .None) is .Some(ev) {
-            if ev.kind is .End | .Cancel {
-                rest[0] = std.num.max<f32>(0.0, std.num.min<f32>(off.x + ev.vx * 0.499, most))
-                v.slide_fling(off, off.x, ev.vx, 0.0, most)
-            } else {
-                dragged = true
-                // Nothing new is drawn until the finger is past what was drawn beside what it shows.
-                v.quiet_within(ui.Rect { x: ev.x - inner * 0.5, y: -100000.0, w: inner, h: 200000.0 })
-            }
+        if scrolls {
+            let (under, rests) = vein.bare.read_back(mut v, off, most, inner)
+            dragged = under
+            if rests is .Some(to) { rest[0] = to }
         }
         // A chart without its scale is a picture: it hears no finger, and `under_finger` around it reads it.
         // Where each step's point stood at the last draw: points are read by how near they are both ways.
@@ -292,7 +292,7 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
             }
         }
         let top_of = if pointed { v.where_is(v.scope_id().child("plot"), ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }).y } else { 0.0 }
-        let (touched, keyed): (Option<u64>, bool) = if c.axes { scrub(mut v, places, side + lead, if scrolls { .Hold } else { .Sideways }, heights, top_of) } else { (.None, false) }
+        let (touched, keyed): (Option<u64>, bool) = if c.axes { scrub(mut v, c.words, places, side + lead, if scrolls { .Hold } else { .Sideways }, heights, top_of) } else { (.None, false) }
         // A step the arrows come to from out of view is scrolled into it, once.
         if scrolls {
             let brought = v.kept("brought", 1)
@@ -419,8 +419,8 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
         let grid = e.of(e.theme.colors.line)
         let rule_ink = e.color(.Secondary)
         v.stack("plot", ui.Box { h: .Fixed(height), pad: ui.Insets { left: lead, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            // What the chart is of, said before its steps.
-            if c.words != "" { vein.aloud(mut v, "name", c.words) }
+            // What the chart is of, said before its steps, where no box that is read is named so.
+            if c.words != "" && (!c.axes || n == 0) { vein.aloud(mut v, "name", c.words) }
             if c.today is .Some(i) && i < n && n > 0 {
                 let slot = inner / n.to_f32()
                 let wide = std.num.min<f32>(slot * 0.84, 44.0)

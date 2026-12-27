@@ -324,9 +324,9 @@ pub fn Project.android_code(p: Project, a: App, k: Kit, out: str, dev: bool, fas
     env.push(("BLOOD_CC", p.android_linker(k, lib)?))
     if dev {
         let state = p.work("android/state.o")
-        let from = p.path("${p.pkg}/ui/ios/BloodState.c")
+        let from = p.path("${p.pkg}/ui/ext/ios/BloodState.c")
         let clang = "${k.clang}/clang"
-        if stale(state, [from.clone(), p.path("${p.pkg}/ui/ios/BloodState.h")])? is .Some(mark) {
+        if stale(state, [from.clone(), p.path("${p.pkg}/ui/ext/ios/BloodState.h")])? is .Some(mark) {
             p.made(state, mark, run([clang, "--target=aarch64-linux-android$OLDEST", "-O1", "-fPIC", "-femulated-tls", "-DBLOOD_RELOAD=1", "-c", from, "-o", state.clone()]))?
         }
         env.push(("VEIN_STATE", state))
@@ -522,16 +522,15 @@ pub fn Project.android(p: Project, a: App, dev: bool, packed: bool) -> str needs
     make_dir(lib)?
     for (words, say_this) in unmet(mods) { if p.written(a, words)? { say(yellow(say_this)) } }
 
-    // The layer that draws: C++ over Vulkan and OpenGL ES.
-    let draws = "${p.pkg}/ui/android/host"
-    let cpp: Vec<str> = []
-    let heads: Vec<str> = [p.path("${p.pkg}/ui/ios/BloodState.h")]
-    let c: Vec<str> = []
-    for f in list(p.path(draws)) {
-        let x = p.path("$draws/${f.name}")
-        if kind_of(f.name) == ".cpp" { cpp.push(x.clone()) }
-        if kind_of(f.name) == ".c" { c.push(f.name.clone()) }
-        heads.push(x)
+    // The layer that draws: our C++ over Vulkan and OpenGL ES, and Blood's C that makes the swapchain, each in its folder.
+    let (cpp, c, heads): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [p.path("${p.pkg}/ui/ext/ios/BloodState.h")])
+    for draws in ["${p.pkg}/ui/android/host", "${p.pkg}/ui/ext/android/host"] {
+        for f in list(p.path(draws)) {
+            let x = p.path("$draws/${f.name}")
+            if kind_of(f.name) == ".cpp" { cpp.push(x.clone()) }
+            if kind_of(f.name) == ".c" { c.push(x.clone()) }
+            heads.push(x)
+        }
     }
     cpp.sort()
     heads.sort()
@@ -540,9 +539,9 @@ pub fn Project.android(p: Project, a: App, dev: bool, packed: bool) -> str needs
             "-Wl,-z,max-page-size=16384", "-Wl,-soname,libveinhost.so", "-Wl,--gc-sections"]
         for f in cpp { args.push(f.clone()) }
         // Vulkan's swapchain is C, as Blood's own file is, and compiled as C.
-        for name in c {
-            let object = "$out/$name.o"
-            p.said(run(["${k.clang}/clang", "--target=aarch64-linux-android$OLDEST", "-std=c23", "-O2", "-fPIC", "-fvisibility=hidden", "-c", p.path("$draws/$name"), "-o", object.clone()]))?
+        for from in c {
+            let object = "$out/${name_of(from)}.o"
+            p.said(run(["${k.clang}/clang", "--target=aarch64-linux-android$OLDEST", "-std=c23", "-O2", "-fPIC", "-fvisibility=hidden", "-c", from.clone(), "-o", object.clone()]))?
             args.push(object)
         }
         for x in ["-lGLESv3", "-lEGL", "-landroid", "-ljnigraphics", "-llog", "-o", "$lib/libveinhost.so"] { args.push(x.clone()) }
@@ -551,7 +550,7 @@ pub fn Project.android(p: Project, a: App, dev: bool, packed: bool) -> str needs
 
     // What talks to the phone: Kotlin. The framework's own is compiled apart from the app's, so that a save in a plugin
     // compiles only the app's.
-    let own = kotlin_in(p, "${p.pkg}/ui/android")
+    let own = kotlin_in(p, "${p.pkg}/ui/ext/android")
     for f in kotlin_in(p, "${p.pkg}/native/android") { own.push(f.clone()) }
     let kt: Vec<str> = []
     for m in mods { for f in m.info.words("kotlin") { kt.push(p.path(join(m.folder, f))) } }
@@ -598,7 +597,7 @@ pub fn Project.android(p: Project, a: App, dev: bool, packed: bool) -> str needs
     // Pictures, texts and the manifest.
     let res = "$out/res"
     remove(res)
-    for f in walk(p.path("${p.pkg}/ui/android/res")) { write("$res/$f", read(p.path("${p.pkg}/ui/android/res/$f"))?)? }
+    for f in walk(p.path("${p.pkg}/ui/ext/android/res")) { write("$res/$f", read(p.path("${p.pkg}/ui/ext/android/res/$f"))?)? }
     p.android_icon(a, res)?
     p.android_languages(a, res)?
     if p.launch(a)? is .Some(l) { p.android_launch(a, l, res)? }

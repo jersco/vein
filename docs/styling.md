@@ -303,8 +303,8 @@ lines or more is still the host's to wrap.
   quicker tap is heard at once and shows it for a moment after. What stands over a page, such as a tab bar, shows it at
   once, and so does a mouse. A component of your own gets all this from `s.system.held`, which `e.held` is.
 - **Hovered**, on a Mac, the web and an iPad with a pointer: what can be pressed, down to a row that lights under a
-  finger, gets `theme.state.hover`, 4% darker (lighter in dark mode). `vein.Theme { state: vein.States { hover: 0.0 } }`
-  shows nothing, as SwiftUI does.
+  finger, takes a step of `theme.state.hover`, 4%: a light ground gets darker, and dark ink, such as a filled key,
+  lighter by as much. `vein.Theme { state: vein.States { hover: 0.0 } }` shows nothing, as SwiftUI does.
 - **Focused**: the keyboard gets a ring. `colors.focus` colors it.
 
 ## Motion

@@ -19,7 +19,7 @@
 #import <CoreVideo/CoreVideo.h>
 #import <IOSurface/IOSurfaceRef.h>
 #import <CoreText/CoreText.h>
-#import "svg_icon.h"
+#import "../ext/mac/svg_icon.h"
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -1159,12 +1159,6 @@ bool ui_metal_register_face(UiMetal *m, uint32_t face, const uint8_t *spec, uint
     return desc != NULL;
 }
 
-// Fills a face slot with a CTFontDescriptor, for fonts that have no public name.
-void ui_metal_set_font(UiMetal *m, uint32_t face, void *descriptor) {
-    if (!m || face < FACE_USER || face >= FACE_SLOTS || !descriptor) return;
-    replace_face(m, (uint8_t)face, (CTFontDescriptorRef)CFRetain(descriptor));
-}
-
 static inline bool is_feature_ws(uint8_t b) {
     return b == ' ' || b == '\t' || b == '\r' || b == '\n';
 }
@@ -1250,27 +1244,7 @@ bool ui_metal_set_face_features(UiMetal *m, uint32_t face, const uint8_t *spec, 
     return true;
 }
 
-// A face word is the face in its low byte and, above it, the letter spacing in tenths of a point,
-// signed. A TextRun keeps the spacing in the top byte of its length.
-static inline uint8_t word_face(uint32_t word) { return (uint8_t)(word & 0xFFu); }
-static inline CGFloat word_tracking(uint32_t word) { return (CGFloat)(int8_t)((word >> 8) & 0xFFu) / 10.0; }
-static inline uint32_t run_bytes(const TextRun *run) { return run->byte_len & 0xFFFFFFu; }
-static inline uint16_t run_word(const TextRun *run) { return (uint16_t)(run->face | ((run->byte_len >> 24) << 8)); }
-
-// Retained attributes of a line in `font`, spaced as `word` says, with `paragraph` if there is one.
-// Tracking, unlike kerning, keeps the font's own kern pairs.
-static CFDictionaryRef copy_text_attrs(CTFontRef font, uint32_t word, CTParagraphStyleRef paragraph) {
-    const void *keys[3] = { kCTFontAttributeName };
-    const void *vals[3] = { font };
-    CFIndex n = 1;
-    CGFloat spacing = word_tracking(word);
-    CFNumberRef tracking = spacing != 0.0 ? CFNumberCreate(NULL, kCFNumberCGFloatType, &spacing) : NULL;
-    if (tracking) { keys[n] = kCTTrackingAttributeName; vals[n] = tracking; n++; }
-    if (paragraph) { keys[n] = kCTParagraphStyleAttributeName; vals[n] = paragraph; n++; }
-    CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, vals, n, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    if (tracking) CFRelease(tracking);
-    return attrs;
-}
+#include "../ext/mac/text_runs.inc"
 
 // Exact size quantization (INTERFACE §1.4): floor(size_pt * 16 + 0.5), clamped to 1..65535,
 // matching ui.engine.size_pt_to_milli in pkg/ui/gpu/abi.blood bit-for-bit for finite sizes. Invalid/non-finite sizes return 0.
@@ -1317,58 +1291,6 @@ static uint64_t txb_frame_hash(const uint8_t *text, uint32_t len, uint16_t size_
     h = (h ^ width_milli) * 1099511628211uLL;
     h = (h ^ height_milli) * 1099511628211uLL;
     return h;
-}
-
-static CTFrameRef copy_text_frame(CFStringRef str, CFDictionaryRef attrs, CGFloat w, CGFloat h) {
-    CFAttributedStringRef astr = CFAttributedStringCreate(NULL, str, attrs);
-    CTFramesetterRef fs = astr ? CTFramesetterCreateWithAttributedString(astr) : NULL;
-    CGPathRef path = fs ? CGPathCreateWithRect(CGRectMake(0, 0, w, h), NULL) : NULL;
-    CTFrameRef frame = path ? CTFramesetterCreateFrame(fs, CFRangeMake(0, 0), path, NULL) : NULL;
-    if (path) CGPathRelease(path);
-    if (fs) CFRelease(fs);
-    if (astr) CFRelease(astr);
-    return frame;
-}
-
-// `str` with a line end where a word comes down to a last word that would be alone, or NULL: `ui.engine.moves_down` in
-// pkg/ui/text/settle.blood.
-static CFStringRef copy_settled(CFStringRef str, CTFrameRef frame, double room) {
-    CFArrayRef lines = CTFrameGetLines(frame);
-    CFIndex n = lines ? CFArrayGetCount(lines) : 0, size = CFStringGetLength(str), from = 0;
-    CFMutableStringRef out = NULL;
-    for (CFIndex i = 0; i < n; i++) {
-        CTLineRef ln = (CTLineRef)CFArrayGetValueAtIndex(lines, i);
-        CFRange r = CTLineGetStringRange(ln);
-        CFIndex end = r.location + r.length;
-        bool stops = end >= size || (r.length > 0 && CFStringGetCharacterAtIndex(str, end - 1) == '\n');
-        if (!stops) continue;
-        CFIndex count = i + 1 - from;
-        from = i + 1;
-        if (count != 2) continue;
-        if (r.length > 0 && CFStringGetCharacterAtIndex(str, end - 1) == '\n') end--;
-        CFIndex letters = 0;
-        bool one = end > r.location;
-        for (CFIndex k = r.location; one && k < end; k++) {
-            UniChar c = CFStringGetCharacterAtIndex(str, k);
-            if (c == ' ') one = false;
-            if (!CFStringIsSurrogateLowCharacter(c)) letters++;
-        }
-        if (!one) continue;
-        CTLineRef over = (CTLineRef)CFArrayGetValueAtIndex(lines, i - 1);
-        CFRange o = CTLineGetStringRange(over);
-        CFIndex stop = o.location + o.length;
-        while (stop > o.location && CFStringGetCharacterAtIndex(str, stop - 1) == ' ') stop--;
-        CFIndex gap = stop - 1;
-        while (gap > o.location && CFStringGetCharacterAtIndex(str, gap) != ' ') gap--;
-        if (gap <= o.location) continue;
-        double first = CTLineGetOffsetForStringIndex(over, gap, NULL), word = CTLineGetOffsetForStringIndex(over, gap + 1, NULL);
-        double space = word - first, last = CTLineGetTypographicBounds(ln, NULL, NULL, NULL) - CTLineGetTrailingWhitespaceWidth(ln);
-        double both = CTLineGetOffsetForStringIndex(over, stop, NULL) - word + space + last;
-        if (letters > 10 || both > room || first + space < last || first + space < both * 0.6) continue;
-        if (!out) out = CFStringCreateMutableCopy(NULL, 0, str);
-        if (out) CFStringReplace(out, CFRangeMake(gap, 1), CFSTR("\u2028"));
-    }
-    return out;
 }
 
 // Returns a retained cached frame for the exact key, or NULL. Four-slot linear probing keeps
@@ -2035,29 +1957,7 @@ static id<MTLTexture> surface_texture(UiMetal *m, IOSurfaceRef surf) {
     return [m->device newTextureWithDescriptor:td iosurface:surf plane:0];
 }
 
-// The same over a pixel buffer, which stays the texture's until the last frame that shows it is done.
-static id<MTLTexture> pixel_buffer_texture(UiMetal *m, CVPixelBufferRef pb) {
-    IOSurfaceRef surf = CVPixelBufferGetIOSurface(pb);
-    id<MTLTexture> tex = surface_texture(m, surf);
-    if (!tex) return nil;
-    UiExternalOwner *owner = [[UiExternalOwner alloc] init];
-    if (!owner) return nil;
-    owner->pixel_buffer = CVPixelBufferRetain(pb);
-    owner->surface = (IOSurfaceRef)CFRetain(surf);
-    IOSurfaceIncrementUseCount(surf);
-    objc_setAssociatedObject(tex, &kExternalOwnerKey, owner, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    return tex;
-}
-
-bool ui_metal_set_frame(UiMetal *m, uint32_t image, CVPixelBufferRef frame) {
-    if (!m || !m->device || image == 0 || image > MAX_IMAGES || !frame) return false;
-    id<MTLTexture> tex = pixel_buffer_texture(m, frame);
-    if (!tex) return false;
-    ui_metal_release_image(m, image);
-    m->images[image - 1u] = tex;
-    m->image_writes[image - 1u]++;
-    return true;
-}
+#include "../ext/mac/camera_frames.inc"
 
 bool ui_metal_set_external(UiMetal *m, uint32_t slot, uint32_t kind, void *object, uint32_t flags) {
     if (!m || !m->device || slot == 0 || slot > UI_MAX_EXTERNAL || !object) return false;
@@ -2221,7 +2121,7 @@ static void draw_glyphs(
 
 // Detaches the armed wake timer and bumps its generation; caller must hold icon_mu
 // and cancel the returned source (if non-nil) after unlocking.
-#include "glyph_memo.inc"
+#include "../ext/mac/glyph_memo.inc"
 
 static dispatch_source_t atlas_wake_take_locked(UiMetal *m) {
     dispatch_source_t t = m->atlas_wake_timer;
@@ -3547,44 +3447,6 @@ static CTLineRef copy_truncated(UiMetal *m, Label *slot, CTLineRef line, CTFontR
     return trunc;
 }
 
-// `words`, of which more follows, cut to `room` points with "…", at a word (`UI_RUN_CUT`): an owned line, or NULL.
-// Where that would leave under half the line, as before a long word, it is cut as a single line is.
-static CTLineRef copy_more(CFStringRef words, CTFontRef font, uint16_t word, double room) {
-    CFDictionaryRef attrs = copy_text_attrs(font, word, NULL);
-    CTLineRef out = NULL;
-    CFIndex n = CFStringGetLength(words);
-    while (attrs) {
-        while (n > 0) {
-            UniChar c = CFStringGetCharacterAtIndex(words, n - 1);
-            if (c != ' ' && c != '\n' && c != 0x2028) break;
-            n--;
-        }
-        CFStringRef head = CFStringCreateWithSubstring(NULL, words, CFRangeMake(0, n));
-        CFMutableStringRef shown = head ? CFStringCreateMutableCopy(NULL, 0, head) : NULL;
-        if (head) CFRelease(head);
-        if (!shown) break;
-        CFStringAppend(shown, CFSTR("\u2026"));
-        CFAttributedStringRef as = CFAttributedStringCreate(NULL, shown, attrs);
-        CFRelease(shown);
-        CTLineRef line = as ? CTLineCreateWithAttributedString(as) : NULL;
-        if (as) CFRelease(as);
-        if (!line) break;
-        if (CTLineGetTypographicBounds(line, NULL, NULL, NULL) <= room) { out = line; break; }
-        CFIndex gap = n - 1;
-        while (gap > 0 && CFStringGetCharacterAtIndex(words, gap) != ' ') gap--;
-        if (gap > 0 && CTLineGetOffsetForStringIndex(line, gap, NULL) >= room * 0.5) { n = gap; CFRelease(line); continue; }
-        CFAttributedStringRef eas = CFAttributedStringCreate(NULL, CFSTR("\u2026"), attrs);
-        CTLineRef token = eas ? CTLineCreateWithAttributedString(eas) : NULL;
-        out = token ? CTLineCreateTruncatedLine(line, room, kCTLineTruncationEnd, token) : NULL;
-        if (token) CFRelease(token);
-        if (eas) CFRelease(eas);
-        CFRelease(line);
-        break;
-    }
-    if (attrs) CFRelease(attrs);
-    return out;
-}
-
 // Banded text runs always set UI_RUN_BANDED | UI_RUN_CLIP_INDEX and encode an unclipped run
 // with UI_NO_CLIP in lane 0 so lane 1 can carry the draw band. Non-banded indexed runs still
 // fail closed when lane 0 is out of range.
@@ -3710,7 +3572,7 @@ static uint32_t resolve_run_clip(
     return slot;
 }
 
-#include "seen_lines.inc"
+#include "../ext/mac/seen_lines.inc"
 
 static bool shape_runs_to_glyphs(
     UiMetal *m,
@@ -5573,7 +5435,7 @@ static id<MTLTexture> image_texture(UiMetal *m, uint32_t img, uint32_t *premul) 
     return (img >= 1 && img <= MAX_IMAGES) ? m->images[img - 1] : nil;
 }
 
-#include "metal_door.inc"
+#include "../ext/mac/metal_door.inc"
 
 static void draw_tris(UiMetal *m, id<MTLRenderPipelineState> tri_pso, id<MTLRenderCommandEncoder> enc, uint32_t ri, uint32_t start, uint32_t count, const FrameUniforms *u) {
     if (count == 0) return;
@@ -5651,61 +5513,9 @@ static void draw_glyphs_range(
     draw_glyphs(m, glyph_pso, color_glyph_pso, enc, ri, start, count);
 }
 
-#include "bands.inc"
+#include "../ext/mac/bands.inc"
 
-typedef struct {
-    uint32_t hides_key; float hides_y;      // 0: nothing hides anything
-} FramePlan;
-#define DRAW_KEY(layer, band) (((layer) << 16) | (band))
-#define ALL_BANDS (UI_MAX_DRAW_BAND + 1u)
-
-static inline uint32_t quad_key(const UiLastFrame *f, const QuadInst *quads, uint32_t i) { return DRAW_KEY(i >= f->ov_q_start ? 1u : 0u, ui_draw_band(quads[i].flags)); }
-static void plan_frame(const UiMetal *m, const UiLastFrame *f, bool hides, FramePlan *plan) {
-    memset(plan, 0, sizeof(*plan));
-    const QuadInst *quads = m->slots[f->ri].quads.items;
-    float w = (float)m->width_pt, h = (float)m->height_pt;
-    if (!quads || LEFT_OUT(64u)) hides = false;
-    for (uint32_t i = 0; hides && i < f->ov_q_start + f->ov_q_count; i++) {
-        const QuadInst *q = &quads[i];
-        if (q->kind != 0u || (float)q->fill[3] < 0.9999f || q->rect[0] > 0.0f || q->rect[0] + q->rect[2] < w || (q->flags & 32u) != 0u) continue;
-        if ((float)q->border[0] > 0.01f && (float)q->second_ink[3] > 0.001f) continue;
-        float top = fmaxf((float)q->radii[0], (float)q->radii[1]), foot = fmaxf((float)q->radii[2], (float)q->radii[3]);
-        float y0 = q->rect[1] + top, y1 = q->rect[1] + q->rect[3] - foot;
-        bool cut_off = (q->clip[2] != 0.0f || q->clip[3] != 0.0f) && (q->clip[0] > 0.0f || q->clip[0] + q->clip[2] < w || q->clip[1] > y0 || q->clip[1] + q->clip[3] < h);
-        uint32_t key = quad_key(f, quads, i);
-        if (cut_off || y1 < h || y0 > h * 0.9f || key == 0u) continue;
-        if (!plan->hides_key || y0 <= plan->hides_y) { plan->hides_key = key; plan->hides_y = fmaxf(y0, 0.0f); }
-    }
-}
-
-void ui_metal_watch_frames(UiMetal *m, void (^took)(double), void (^shown)(double)) {
-    if (!m) return;
-    m->async_state->gpu_took = [took copy];
-    m->async_state->got_shown = [shown copy];
-}
-
-// What is drawn before the page or sheet that hides it shows only above it.
-static void show_part(id<MTLRenderCommandEncoder> enc, id<MTLTexture> target, UiMetal *m, const FramePlan *plan, uint32_t key) {
-    NSUInteger rows = target.height;
-    if (plan->hides_key && key < plan->hides_key) rows = MIN(rows, (NSUInteger)ceilf((plan->hides_y + 1.0f) * (float)rows / (float)MAX(m->height_pt, 1u)));
-    m->shown = (MTLScissorRect){ 0, 0, target.width, MAX(rows, 1u) };
-    [enc setScissorRect:m->shown];
-}
-
-static void draw_shown(UiMetal *m, Pen *pen, id<MTLTexture> target, uint32_t ri, const FrameUniforms *u, const UiMetalPipelines *psos,
-                       const UiMaterialPipelines *mats, LayerCursor *c, uint32_t from, uint32_t to, const FramePlan *plan, uint32_t layer) {
-    uint32_t split = plan->hides_key >> 16 > layer ? ALL_BANDS : plan->hides_key >> 16 == layer ? plan->hides_key & 0xFFFFu : 0u;
-    if (from < split) {
-        uint32_t end = MIN(to, split);
-        show_part(pen->enc, target, m, plan, DRAW_KEY(layer, from));
-        // The items in between are passed over when none of them shows.
-        draw_bands(m, pen, ri, u, psos, mats, c, from, end);
-        from = end;
-    }
-    if (from >= to) return;
-    show_part(pen->enc, target, m, plan, DRAW_KEY(layer, from));
-    draw_bands(m, pen, ri, u, psos, mats, c, from, to);
-}
+#include "../ext/mac/frame_plan.inc"
 
 static void draw_layer(
     UiMetal *m, Pen *pen, id<MTLTexture> target, const UiLastFrame *f,
@@ -5774,6 +5584,7 @@ static bool encode_frame_passes(
 
     FramePlan plan;
     plan_frame(m, f, !split_overlay && !skip_overlay, &plan);
+    ui_door_prepare(m, cb, target_tex);
     MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
     rpd.colorAttachments[0].texture = target_tex;
     rpd.colorAttachments[0].loadAction = MTLLoadActionClear;

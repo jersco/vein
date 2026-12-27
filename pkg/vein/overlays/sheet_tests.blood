@@ -1,0 +1,89 @@
+/// In a large window a sheet is as high as what it holds, unless the app asked for a height or something in it takes
+/// the room there is.
+namespace vein.overlays.sheet_tests
+
+pub enum Msg { Sheet(vein.SheetTap), Listed(vein.ListEvent) }
+
+pub struct Held {
+    system: vein.System = vein.System {}
+    detent: vein.Detent = .Medium
+    /// What is in the sheet: "rows", "nothing yet", "long", "list", "long list", "picture", "covered" or "scroller".
+    body: str = "rows"
+}
+
+impl ui.App<Msg> for Held {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        let bar = vein.SheetBar { title: "Bed", detent: s.detent }
+        vein.sheet(mut v, e, "bed", true, bar, { t => .Sheet(t) }) { mut v =>
+            if s.body == "nothing yet" {
+                v.col("page", ui.Box { h: .Fill, justify: .Center }) { mut v => vein.text(mut v, e, "words", "Nothing yet", .Body, .Primary) }
+                return
+            }
+            if s.body == "long" {
+                for i in 0..40u64 { vein.text(mut v, e, "line$i", "Line $i", .Body, .Primary) }
+                return
+            }
+            if s.body == "list" || s.body == "long list" {
+                let count = if s.body == "list" { 2u64 } else { 40u64 }
+                vein.list(mut v, e, "list", vein.ListSpec { count }, { i => i }, { x => .Listed(x) }) { mut v, r => vein.text(mut v, e, "words", "Item ${r.row}", .Body, .Primary) }
+                return
+            }
+            if s.body == "covered" {
+                v.stack("camera", ui.Box { h: .Fill }) { mut v =>
+                    v.surface("own", 7u32, .Fill, .Fill)
+                    vein.text(mut v, e, "words", "Point at a code", .Body, .Primary)
+                }
+                return
+            }
+            if s.body == "picture" {
+                v.surface("own", 7u32, .Fill, .Fill)
+                return
+            }
+            if s.body == "scroller" {
+                v.scroll("own", ui.Box { h: .Fill }) { mut v => vein.text(mut v, e, "words", "Scrolled", .Body, .Primary) }
+                return
+            }
+            vein.section(mut v, e, "rows", "", "") { mut v =>
+                vein.row(mut v, e, "one", vein.Row { title: "Name" })
+                vein.row(mut v, e, "two", vein.Row { title: "Water" })
+            }
+        }
+    }
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// How far down a window of `w` by `h` the sheet's title stands: a card in the middle that is lower is higher.
+priv fn title_at(body: str, detent: vein.Detent = .Medium, w: i32 = 1440, h: i32 = 900) -> f32 {
+    let p = testing.phone_of<Msg>(w, h)
+    let app = Held { system: p.system, body: body.clone(), detent }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    let y = p.rect("Bed").y
+    y
+}
+
+test "a sheet with two rows is as high as they are, not the most a sheet may be" {
+    assert title_at("rows") > 250.0
+    assert title_at("rows", .Both) > 250.0
+    assert title_at("nothing yet") > 300.0
+    assert title_at("list") > 250.0
+}
+
+test "one asked to be large, or with more than it may hold, is as high as a sheet may be" {
+    assert title_at("rows", .Large) < 80.0
+    assert title_at("long") < 200.0
+    assert title_at("long list") < 200.0
+}
+
+test "one with a scroller or a view that takes the room keeps its height, with words over it too" {
+    assert title_at("scroller") < 200.0
+    assert title_at("picture") < 200.0
+    assert title_at("covered") < 200.0
+}
+
+test "on a phone a medium sheet is half the screen as before" {
+    let y = title_at("rows", .Medium, 390, 844)
+    assert y > 350.0 && y < 450.0
+}

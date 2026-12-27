@@ -24,8 +24,8 @@ echo "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" pac
     echo "<manifest file=\"$d/AndroidManifest.xml\"/>"
     echo "<src file=\"$PWD/scripts/check/android-lint-planted.kt\"/>"
     # Layouts, styles and drawings too: an older Android may stop at one it cannot read.
-    find "$PWD/pkg/ui/android/res" "$PWD/$built/res" -name '*.xml' | while read -r f; do echo "<resource file=\"$f\"/>"; done
-    for f in pkg/ui/android/*.kt pkg/native/android/*.kt pkg/widget/android/*.kt pkg/plugins/*/*.kt templates/plugin/*.kt .vein/made/gallery/*.kt; do
+    find "$PWD/pkg/ui/ext/android/res" "$PWD/$built/res" -name '*.xml' | while read -r f; do echo "<resource file=\"$f\"/>"; done
+    for f in pkg/ui/ext/android/*.kt pkg/native/android/*.kt pkg/widget/android/*.kt pkg/plugins/*/*.kt templates/plugin/*.kt .vein/made/gallery/*.kt; do
         echo "<src file=\"$PWD/$f\"/>"
     done
     while read -r jar || [ -n "$jar" ]; do [ -z "$jar" ] || echo "<classpath jar=\"$jar\"/>"; done < "$built/libs.txt"

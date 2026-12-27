@@ -1,5 +1,5 @@
 // Opening a built web app again, on a network that lets it down, and after a new build was put on the server. The app's
-// service worker (`pkg/ui/web/sw.js`) keeps a copy: a page and everything it names must come from one build.
+// service worker (`pkg/ui/ext/web/sw.js`) keeps a copy: a page and everything it names must come from one build.
 //   node scripts/test/web-open.mjs [chromium|webkit|firefox, or VEIN_BROWSER] [folder to keep the two builds in]
 // Makes a blank app with vein, builds it, changes it and builds it again, and serves the two from a server of its own.
 import http from 'node:http'

@@ -1,0 +1,421 @@
+/// What `View.door` declares, what each frame makes of it, and what the window is given to paint it. An app without a
+/// door pays one look at an empty list a frame.
+namespace ui.engine
+
+/// One `View.door`, and where it is in the frame being painted.
+struct DoorAt {
+    node: u32
+    /// The node's id, which names what an app writes of it.
+    number: u64
+    key: str
+    wide: f32
+    high: f32
+    of: Option<ui.Zoom>
+    moving: u32
+    follow: bool
+    taps: bool
+    /// What `View.door` told the draw that declared it.
+    told: Option<ui.DoorView>
+    draws: Vec<ui.engine.DrawAt>
+    drawn_ns: u64
+    /// `ui.Door.note`.
+    note: Vec<u8> = []
+    /// `ui.Door.depth` and `ui.Door.smooth`.
+    depth: bool
+    smooth: bool
+    rested: bool = false
+    /// The camera in the frame being painted, the clock the shaders are given, and the box's place.
+    scale: f32 = 1.0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    time: f32 = 0.0
+    rect: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+struct DrawAt {
+    shader: u64
+    code: str
+    record: u32
+    shape: u32
+    corners: u32
+    records: ui.Kept
+    vertices: ui.Kept
+    indices: ui.Kept
+    textures: Vec<ui.Texture>
+    numbers: Vec<f32>
+    written: bool
+    cull_back: bool
+    /// What `fn frame` wrote, when it has.
+    now: Vec<u8> = []
+    wrote: bool = false
+}
+
+/// Where a door stands in an encoded frame: what `host/abi.blood` `door` gives a painter for it.
+@derive(Copy)
+struct DoorPlace {
+    door: u32
+    /// The screen's width, height and scale, which the painter puts in; the clock; where the world's 0, 0 is, points of
+    /// the screen to one of it, and the opacity; the box; what cuts it, its width under 0 for nothing; the radii of that;
+    /// the turn (cos, sin, x, y).
+    uniforms: [f32; 24]
+    /// What on screen it may paint.
+    scissor: [f32; 4]
+}
+
+/// One call of `WindowHost.door`.
+struct DoorCall { op: u32, id: u64, data: Vec<u8> }
+
+/// What the window holds of the doors: the shaders and bytes it was sent, how often it has lost them, and whether the
+/// person saves power. `due_ns` is when a door that moves slowly wants its next frame, or 0, and `moving_due_ns` the
+/// same for a painted box that moves by the clock.
+struct DoorBook {
+    shaders: Vec<u64> = []
+    held: Vec<u64> = []
+    losses: u64 = 0
+    saving_power: bool = false
+    unheard: bool = false
+    /// The last frame had a door with depth, for which the painter may hold a layer.
+    deep: bool = false
+    due_ns: u64 = 0
+    moving_due_ns: u64 = 0
+}
+
+/// The `ImageId` with which a node says in `Decl.images` that a door paints it: it names no picture.
+pub const DOOR_NODE: u32 = 0x8000_0000u32
+
+/// What names an image a door draws: its marker, and the textures that follow it in an encoded frame.
+pub const IMAGE_DOOR: u32 = 64u32
+pub const IMAGE_DOOR_TEXTURE: u32 = 128u32
+/// What a shader, kept bytes and a frame's doors are to `WindowHost.door`.
+priv const OP_SHADER: u32 = 0u32
+priv const OP_KEEP: u32 = 1u32
+priv const OP_FRAME: u32 = 2u32
+/// Kept bytes too, but the indices of a shape, which a painter has to know from the start.
+priv const OP_INDICES: u32 = 3u32
+/// Keeps their names apart from those of the same bytes kept for another use.
+priv const INDICES: u64 = 0x4000_0000_0000_0000u64
+/// In what `WindowHost.door` answers: the person asked the system to save power. The rest counts how often the window
+/// has lost all it was sent.
+pub const DOOR_SAVING: u64 = 0x8000_0000_0000_0000u64
+/// Names the bytes an app writes, and no hash.
+priv const WRITTEN: u64 = 0x8000_0000_0000_0000u64
+
+/// Takes what `m` holds: a draw is declared with a door that is not kept.
+fn DrawAt.of(mut m: ui.Draw) -> ui.engine.DrawAt {
+    ui.engine.DrawAt {
+        shader: m.shader.id, code: std.mem.replace(mut m.shader.code, ""), record: m.shader.record, shape: m.shader.shape, corners: m.corners
+        records: std.mem.replace(mut m.records, ui.Kept {}), vertices: std.mem.replace(mut m.vertices, ui.Kept {})
+        indices: std.mem.replace(mut m.indices, ui.Kept {}), textures: std.mem.replace(mut m.textures, [])
+        numbers: std.mem.replace(mut m.numbers, []), written: m.written, cull_back: m.cull_back
+    }
+}
+
+fn DrawAt.copied(d: ui.engine.DrawAt) -> ui.engine.DrawAt {
+    let textures: Vec<ui.Texture> = Vec.with_capacity<ui.Texture>(d.textures.len())
+    for t in d.textures { textures.push(ui.Texture { source: t.source.clone(), wide: t.wide, high: t.high, across: t.across, down: t.down }) }
+    let numbers: Vec<f32> = Vec.with_capacity<f32>(d.numbers.len())
+    numbers.append_copy(d.numbers)
+    let now: Vec<u8> = Vec.with_capacity<u8>(d.now.len())
+    now.append_copy(d.now)
+    ui.engine.DrawAt {
+        shader: d.shader, code: d.code.clone(), record: d.record, shape: d.shape, corners: d.corners
+        records: d.records.copied(), vertices: d.vertices.copied(), indices: d.indices.copied(), textures, numbers, written: d.written, cull_back: d.cull_back, now, wrote: d.wrote
+    }
+}
+
+fn DrawAt.write(mut d: ui.engine.DrawAt, records: [u8]) {
+    d.now.resize_u8(records.len(), 0u8)
+    d.now.copy_from_slice(0u64, records, 0u64, records.len())
+    d.wrote = true
+}
+
+/// A copy of a door, at another node: what a kept subtree shows again.
+fn DoorAt.moved(d: ui.engine.DoorAt, node: u32) -> ui.engine.DoorAt {
+    let draws: Vec<ui.engine.DrawAt> = Vec.with_capacity<ui.engine.DrawAt>(d.draws.len())
+    for i in 0..d.draws.len() { draws.push(d.draws[i].copied()) }
+    let note: Vec<u8> = Vec.with_capacity<u8>(d.note.len())
+    note.append_copy(d.note)
+    ui.engine.DoorAt {
+        node, number: d.number, key: d.key.clone(), wide: d.wide, high: d.high, of: d.of, moving: d.moving, follow: d.follow, taps: d.taps, told: d.told
+        draws, drawn_ns: d.drawn_ns, note, depth: d.depth, smooth: d.smooth, rested: d.rested, scale: d.scale, x: d.x, y: d.y, time: d.time, rect: d.rect
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn DoorAt.zoom(d: ui.engine.DoorAt) -> f32 { if d.of is .Some(_) { d.scale } else { 1.0 } }
+
+/// Where the world's own 0, 0 is on screen when the door's box is `rect`.
+@budget(max_heap_allocs: 0)
+fn DoorAt.origin(d: ui.engine.DoorAt, rect: ui.Rect) -> (f32, f32) {
+    if d.of is .None { return (rect.x, rect.y) }
+    (rect.x + rect.w / 2.0 + d.x - d.wide / 2.0 * d.scale, rect.y + rect.h / 2.0 + d.y - d.high / 2.0 * d.scale)
+}
+
+/// The part of the world that `d.rect` shows.
+@budget(max_heap_allocs: 0)
+fn DoorAt.view(d: ui.engine.DoorAt) -> Option<ui.DoorView> {
+    let k = d.zoom()
+    if !(d.rect.w > 0.0 && d.rect.h > 0.0 && k > 0.0) { return .None }
+    let (ox, oy) = d.origin(d.rect)
+    .Some(ui.DoorView { x: (d.rect.x - ox) / k, y: (d.rect.y - oy) / k, wide: d.rect.w / k, high: d.rect.h / k, zoom: k })
+}
+
+/// Puts the cameras where their numbers are at `t_ns`, and the clock the shaders are given where it is.
+@budget(max_heap_allocs: 0)
+fn place_doors(mut d: ui.engine.Decl, book: ui.engine.SpringBook, t_ns: u64, calm: bool) {
+    // Seconds an `f32` still tells apart by less than a millisecond.
+    let time = if calm { 0.0 } else { (t_ns % 3_600_000_000_000u64).to_f64() / 1.0e9 }
+    for door in mut d.doors {
+        if door.of is .Some(of) {
+            if book.value(of.scale.id, t_ns) is .Some(s) { door.scale = std.num.max<f32>(s, 0.01) }
+            if book.value(of.x.id, t_ns) is .Some(x) { door.x = x }
+            if book.value(of.y.id, t_ns) is .Some(y) { door.y = y }
+        }
+        door.time = time.to_f32()
+    }
+}
+
+/// Puts door `door` into an encoded frame: its place into `places`, and into `out` its marker (a copy of `base`, which
+/// says where it stands among the other pictures) and then one image for each texture, which is loaded as pictures are.
+@budget(max_heap_allocs: 0)
+fn DoorAt.encode(d: ui.engine.DoorAt, number: u64, at: ui.Rect, inside: ui.Rect, radii: [f32; 4], turned: bool, turn: ui.Turn, cut: ui.Rect,
+    alpha: f32, base: ui.engine.ImageInst, mut places: Vec<ui.engine.DoorPlace>, mut out: Vec<ui.engine.ImageInst>) {
+    let k = d.zoom()
+    let (ox, oy) = d.origin(at)
+    let seen = if turned {
+        let around = turn.around(inside)
+        if cut.w > 0.0 && cut.h > 0.0 { ui.engine.clip_to(cut, around) } else { around }
+    } else { inside }
+    if !(k > 0.0 && seen.w > 0.0 && seen.h > 0.0) { return }
+    let uniforms: [f32; 24] = [0.0, 0.0, 0.0, d.time,
+        ox, oy, k, alpha,
+        at.x, at.y, at.w, at.h,
+        inside.x, inside.y, inside.w, inside.h,
+        radii[0u64], radii[1u64], radii[2u64], radii[3u64],
+        if turned { turn.c } else { 1.0 }, if turned { turn.s } else { 0.0 }, if turned { turn.tx } else { 0.0 }, if turned { turn.ty } else { 0.0 }]
+    let place = places.len()
+    places.push(ui.engine.DoorPlace { door: number.to_u32(), uniforms, scissor: [seen.x, seen.y, seen.w, seen.h] })
+    out.push(ui.engine.ImageInst {
+        uv: std.simd.f32x4.from_array([place.to_f32(), 0.0, 0.0, 0.0]), image: 0u32, flags: base.flags | ui.engine.IMAGE_DOOR, ..base
+    })
+    for i in 0..d.draws.len() {
+        for t in 0..d.draws[i].textures.len() {
+            out.push(ui.engine.ImageInst {
+                rect: std.simd.f32x4.from_array([0.0, 0.0, d.draws[i].textures[t].wide.to_f32(), d.draws[i].textures[t].high.to_f32()])
+                image: ui.engine.texture_name(d.draws[i].textures[t].source), flags: base.flags | ui.engine.IMAGE_DOOR_TEXTURE, ..base
+            })
+        }
+    }
+}
+
+/// The `ImageId` of a texture: a picture loaded whole, at the size it has.
+@budget(max_heap_allocs: 0)
+fn texture_name(source: str) -> u32 { ui.PICTURE | (3u32 << 28u32) | (source.hash() & 0xFFFFFFFu64).to_u32() }
+
+/// Whether some door on a `w` by `h` screen has records that the app writes.
+@budget(max_heap_allocs: 0)
+fn Decl.written_seen(d: ui.engine.Decl, s: ui.engine.Shown, w: f32, h: f32) -> bool {
+    for door in d.doors {
+        let written = false
+        for draw in door.draws { if draw.written { written = true } }
+        if written && d.seen(s, door.node.to_u64(), w, h) { return true }
+    }
+    false
+}
+
+/// Whether `door` wants frames of its own: it is on screen, has not rested, and something in it can move.
+@budget(max_heap_allocs: 0)
+priv fn DoorAt.live(door: ui.engine.DoorAt, calm: bool, unheard: bool) -> bool {
+    if door.moving == 0u32 || door.rested { return false }
+    if !calm { return true }
+    // The clock stands still then, but what the app writes may still move.
+    if unheard { return false }
+    for draw in door.draws { if draw.written { return true } }
+    false
+}
+
+/// Whether a door on screen wants every refresh.
+@budget(max_heap_allocs: 0)
+fn Decl.doors_busy(d: ui.engine.Decl, s: ui.engine.Shown, calm: bool, unheard: bool, w: f32, h: f32) -> bool {
+    for door in d.doors {
+        if door.moving >= 50u32 && door.live(calm, unheard) && d.seen(s, door.node.to_u64(), w, h) { return true }
+    }
+    false
+}
+
+/// What the window is to be given before it paints a frame whose doors stand in `places`, their textures among
+/// `images`: the shaders and bytes it has not got, those it is to forget, and the frame's doors. See `host/abi.blood`.
+fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: Vec<ui.engine.ImageInst>, mut book: ui.engine.DoorBook,
+    now_ns: u64, calm: bool) -> Vec<ui.engine.DoorCall> {
+    let calls: Vec<ui.engine.DoorCall> = []
+    // With no door but a moving canvas, the window is still asked whether it saves power: see `DoorBook.heard`. After a
+    // door with depth it is told once more that there is none, so that it lets that door's layer go.
+    if places.len() == 0u64 && book.held.len() == 0u64 && !d.has_movers() && !book.deep { book.due_ns = 0u64; return calls }
+    book.deep = false
+    // Everything a door of this draw names, on screen or not: the rest is forgotten.
+    let named: Vec<u64> = []
+    for door in d.doors {
+        for i in 0..door.draws.len() {
+            if door.draws[i].written { named.push(written_name(door.number, i)) }
+            else if door.draws[i].records.len() > 0u64 { named.push(door.draws[i].records.hash) }
+            if door.draws[i].vertices.len() > 0u64 { named.push(door.draws[i].vertices.hash) }
+            if door.draws[i].indices.len() > 0u64 { named.push(door.draws[i].indices.hash ^ INDICES) }
+        }
+    }
+    let kept: Vec<u64> = []
+    for h in book.held {
+        if holds(named, h) { kept.push(h) }
+        else { calls.push(ui.engine.DoorCall { op: OP_KEEP, id: h, data: [] }) }
+    }
+    book.held = kept
+    let due: u64 = 0
+    let frame = std.bytes.Bytes.with_capacity(4u64 + places.len() * 160u64)
+    frame.push_u32_le(places.len().to_u32())
+    let slots = texture_slots(images, places.len())
+    for p in 0..places.len() {
+        let n = places[p].door.to_u64()
+        for x in places[p].uniforms { frame.push_u32_le(x.to_bits()) }
+        for x in places[p].scissor { frame.push_u32_le(x.to_bits()) }
+        if n >= d.doors.len() { frame.push_u32_le(0u32); frame.push_u32_le(0u32); continue }
+        let draws = d.doors[n].draws.len()
+        // The samples a pixel of the layer a door is painted in ahead of the frame: 0 for a door without depth, which has none.
+        frame.push_u32_le(if !d.doors[n].depth { 0u32 } else if d.doors[n].smooth { 4u32 } else { 1u32 })
+        if d.doors[n].depth { book.deep = true }
+        frame.push_u32_le(draws.to_u32())
+        let texture: u64 = 0
+        for i in 0..draws {
+            let draw = d.doors[n].draws[i]
+            if !holds(book.shaders, draw.shader) {
+                book.shaders.push(draw.shader)
+                calls.push(ui.engine.DoorCall { op: OP_SHADER, id: draw.shader, data: bytes_of(draw.code) })
+            }
+            let records: u64 = 0
+            let size: u64 = 0
+            if draw.written {
+                records = written_name(d.doors[n].number, i)
+                let data: Vec<u8> = []
+                if draw.wrote { data.append_copy(draw.now) } else { data.append_copy(draw.records.bytes) }
+                size = data.len()
+                if !holds(book.held, records) { book.held.push(records) }
+                calls.push(ui.engine.DoorCall { op: OP_KEEP, id: records, data })
+            } else {
+                records = keep(draw.records, OP_KEEP, draw.records.hash, mut book, mut calls)
+                size = draw.records.len()
+            }
+            let vertices = keep(draw.vertices, OP_KEEP, draw.vertices.hash, mut book, mut calls)
+            let indices = keep(draw.indices, OP_INDICES, draw.indices.hash ^ INDICES, mut book, mut calls)
+            frame.push_u64_le(draw.shader)
+            frame.push_u64_le(records)
+            frame.push_u64_le(vertices)
+            frame.push_u64_le(indices)
+            frame.push_u32_le(if draw.record > 0u32 { (size / draw.record.to_u64()).to_u32() } else { 1u32 })
+            let corners = if draw.indices.len() > 0u64 { (draw.indices.len() / 2u64).to_u32() }
+                else if draw.vertices.len() > 0u64 && draw.shape > 0u32 { (draw.vertices.len() / draw.shape.to_u64()).to_u32() }
+                else { draw.corners }
+            frame.push_u32_le(corners)
+            frame.push_u32_le(draw.numbers.len().to_u32())
+            frame.push_u32_le(draw.textures.len().to_u32())
+            frame.push_u32_le(if draw.cull_back { 1u32 } else { 0u32 })
+            for x in draw.numbers { frame.push_u32_le(x.to_bits()) }
+            for t in draw.textures {
+                frame.push_u32_le(if texture < slots[p].len() { slots[p][texture] } else { 0u32 })
+                texture += 1u64
+                frame.push_u32_le(t.across)
+                frame.push_u32_le(t.down)
+                frame.push_u32_le(0u32)
+            }
+        }
+        // A slow mover asks for its next frame by the clock.
+        let fps = d.doors[n].moving
+        if fps > 0u32 && fps < 50u32 && d.doors[n].live(calm, book.unheard) {
+            let at = now_ns + 1_000_000_000u64 / fps.to_u64()
+            if due == 0u64 || at < due { due = at }
+        }
+    }
+    book.due_ns = due
+    calls.push(ui.engine.DoorCall { op: OP_FRAME, id: 0u64, data: frame.into_vec() })
+    calls
+}
+
+/// What the window answered: when it has lost what it was sent, everything is sent again.
+fn DoorBook.heard(mut book: ui.engine.DoorBook, said: u64) -> bool {
+    book.saving_power = (said & ui.engine.DOOR_SAVING) != 0u64
+    let losses = said & (ui.engine.DOOR_SAVING - 1u64)
+    if losses == book.losses { return false }
+    book.losses = losses
+    book.shaders.clear()
+    book.held.clear()
+    true
+}
+
+/// Has the window hold the bytes of `k` under `name`, and answers that name: 0 for none.
+priv fn keep(k: ui.Kept, op: u32, name: u64, mut book: ui.engine.DoorBook, mut calls: Vec<ui.engine.DoorCall>) -> u64 {
+    if k.len() == 0u64 { return 0u64 }
+    // A name without its bytes (`View.held`) is one the screen held when `draw` ran; if it has lost it since, the next
+    // draw brings them.
+    if !holds(book.held, name) && k.bytes.len() > 0u64 {
+        book.held.push(name)
+        let data: Vec<u8> = Vec.with_capacity<u8>(k.bytes.len())
+        data.append_copy(k.bytes)
+        calls.push(ui.engine.DoorCall { op, id: name, data })
+    }
+    name
+}
+
+priv fn holds(list: Vec<u64>, x: u64) -> bool {
+    for h in list { if h == x { return true } }
+    false
+}
+
+priv fn written_name(door: u64, draw: u64) -> u64 { WRITTEN | ((door.wrapping_mul(std.hash.FNV_PRIME) ^ draw) & (WRITTEN - 1u64)) }
+
+priv fn bytes_of(s: str) -> Vec<u8> {
+    let n = s.len()
+    let b: Vec<u8> = Vec.with_capacity<u8>(n)
+    for i in 0..n { b.push(s.byte(i)) }
+    b
+}
+
+/// The slots of the textures that stand after each door's marker in `images`: 0 for one not loaded yet.
+priv fn texture_slots(images: Vec<ui.engine.ImageInst>, places: u64) -> Vec<Vec<u32>> {
+    let slots: Vec<Vec<u32>> = []
+    for _ in 0..places { slots.push([]) }
+    let place: u64 = places
+    for im in images {
+        if (im.flags & ui.engine.IMAGE_DOOR) != 0u32 { place = im.uv.to_array()[0u64].to_u64() }
+        // A test's picture keeps the fit beside the slot; a name no slot was found for is not loaded.
+        else if (im.flags & ui.engine.IMAGE_DOOR_TEXTURE) != 0u32 && place < places {
+            slots[place].push(if (im.image & ui.PICTURE) != 0u32 { 0u32 } else { im.image & 0x0FFF_FFFFu32 })
+        }
+    }
+    slots
+}
+
+/// What a memo copies of the images after `from`, and of the doors they stand for.
+fn append_images(src: ui.engine.Decl, from: u64, first: u64, base: u64, mut dst: ui.engine.Decl) {
+    for i in from..src.images.len() {
+        let s = src.images[i]
+        let node = shifted_index(s.node, first, base)
+        dst.images.push(ui.engine.ImageAt { node, ..s })
+        if s.image.raw != ui.engine.DOOR_NODE { continue }
+        for d in 0..src.doors.len() { if src.doors[d].node == s.node { dst.doors.push(src.doors[d].moved(node)); break } }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn Decl.door_textures(d: ui.engine.Decl) -> u64 {
+    let n: u64 = 0
+    for door in d.doors { for draw in door.draws { n += draw.textures.len() } }
+    n
+}
+
+/// Puts the door that stands at node `of` into the frame: see `DoorAt.encode`.
+fn Decl.encode_door(d: ui.engine.Decl, of: u32, at: ui.Rect, clip: ui.Rect, radii: [f32; 4], turned: bool, turn: ui.Turn, cut: ui.Rect,
+    alpha: f32, base: ui.engine.ImageInst, mut fb: ui.engine.FrameBuffers) {
+    for k in 0..d.doors.len() {
+        if d.doors[k].node != of { continue }
+        // A door's shaders are told what cuts it, and the painter cuts to it too: the box as well.
+        d.doors[k].encode(k, at, ui.engine.clip_to(clip, at), radii, turned, turn, cut, alpha, base, mut fb.doors, mut fb.images)
+        break
+    }
+}

@@ -1,0 +1,413 @@
+// `View.door` with OpenGL ES 3: the shaders an app or a package brings, in the web's GLSL, painted in the place of a
+// picture among the others. `ui.engine.Decl.door_calls` (pkg/ui/ext/door_engine.blood) says what comes; what a shader is
+// given is in pkg/ui/ext/door.wgsl. It does what web/door.js does.
+#include "gl.h"
+#include <EGL/egl.h>
+#include <GLES2/gl2ext.h>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <string_view>
+
+namespace {
+struct Format { const char *name; GLenum type; bool whole, normalized; };
+constexpr Format FORMATS[] = {
+    { "float32", GL_FLOAT, false, false }, { "uint32", GL_UNSIGNED_INT, true, false }, { "sint32", GL_INT, true, false },
+    { "uint16", GL_UNSIGNED_SHORT, true, false }, { "sint16", GL_SHORT, true, false }, { "uint8", GL_UNSIGNED_BYTE, true, false },
+    { "sint8", GL_BYTE, true, false }, { "unorm8", GL_UNSIGNED_BYTE, false, true }, { "snorm8", GL_BYTE, false, true },
+    { "unorm16", GL_UNSIGNED_SHORT, false, true }, { "float16", GL_HALF_FLOAT, false, false } };
+
+GLuint stage(GLenum kind, const std::string &source) {
+    GLuint s = glCreateShader(kind);
+    const char *at = source.c_str();
+    glShaderSource(s, 1, &at, nullptr);
+    glCompileShader(s);
+    GLint ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) { char log[2048] = {}; glGetShaderInfoLog(s, sizeof log, nullptr, log); say(true, "A door's shader: %s", log); }
+    return s;
+}
+/// Reads the calls of a frame, and zeros past their end.
+struct Reader {
+    const uint8_t *data; size_t size, at = 0;
+    template <class T> T take() { T x{}; if (at + sizeof x <= size) memcpy(&x, data + at, sizeof x); at += sizeof x; return x; }
+    uint32_t word() { return take<uint32_t>(); }
+    uint64_t name() { return take<uint64_t>(); }
+    float real() { return take<float>(); }
+    bool more() const { return at < size; }
+};
+/// The pixels of `within` that a door may paint: false for none.
+bool pixels(const float *scissor, float scale, const Box &within, Box &box) {
+    box = { std::max((int)std::floor(scissor[0] * scale), within.x0), std::max((int)std::floor(scissor[1] * scale), within.y0),
+            std::min((int)std::ceil((scissor[0] + scissor[2]) * scale), within.x1), std::min((int)std::ceil((scissor[1] + scissor[3]) * scale), within.y1) };
+    return box.x1 > box.x0 && box.y1 > box.y0;
+}
+bool meet(const Box &a, const Box &b) { return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1; }
+/// What a phone's chip has that keeps the samples of a pixel in its tiles and writes out their mean alone, so that they
+/// take no memory: null where there is none, as on Google's emulator.
+struct Tiles { PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC attach; PFNGLRENDERBUFFERSTORAGEMULTISAMPLEEXTPROC store; };
+const Tiles *tiles() {
+    static const bool has = strstr((const char *)glGetString(GL_EXTENSIONS), "GL_EXT_multisampled_render_to_texture");
+    static const Tiles found = { (PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC)eglGetProcAddress("glFramebufferTexture2DMultisampleEXT"),
+                                 (PFNGLRENDERBUFFERSTORAGEMULTISAMPLEEXTPROC)eglGetProcAddress("glRenderbufferStorageMultisampleEXT") };
+    return has && found.attach && found.store ? &found : nullptr;
+}
+}
+
+/// What scripts/shaders.mjs wrote: the layout lines, then each language after its `--- name` line.
+void Gl::Doors::compile(uint64_t id, std::string_view code) {
+    std::string layout, vertex, fragment, other, *into = &layout;
+    for (size_t at = 0; at < code.size();) {
+        const size_t end = std::min(code.find('\n', at), code.size());
+        const std::string_view line = code.substr(at, end - at);
+        if (line.substr(0, 4) == "--- ") into = line == "--- vertex" ? &vertex : line == "--- fragment" ? &fragment : &other;
+        else into->append(line).push_back('\n');
+        at = end + 1;
+    }
+    Program &p = programs[id];
+    if (p.id) { glDeleteProgram(p.id); glDeleteVertexArrays(1, &p.vao); }
+    p = {};
+    const GLuint made = glCreateProgram();
+    for (GLuint s : { stage(GL_VERTEX_SHADER, vertex), stage(GL_FRAGMENT_SHADER, fragment) }) { glAttachShader(made, s); glDeleteShader(s); }
+    glLinkProgram(made);
+    GLint ok = 0;
+    glGetProgramiv(made, GL_LINK_STATUS, &ok);
+    if (!ok) { char log[2048] = {}; glGetProgramInfoLog(made, sizeof log, nullptr, log); say(true, "A door's shader: %s", log); glDeleteProgram(made); return; }
+    p.id = made;
+    glGenVertexArrays(1, &p.vao);
+    glUseProgram(made);
+    for (const char *of : { "vs", "fs" }) {
+        for (auto [block, at] : { std::pair{ "door_", 0u }, { "numbers_", 1u } }) {
+            const GLuint i = glGetUniformBlockIndex(made, (std::string(block) + of).c_str());
+            if (i != GL_INVALID_INDEX) glUniformBlockBinding(made, i, at);
+        }
+        // Units 0 to 2 are the clips and the pictures of everything else.
+        for (int n = 0; n < 8; n++) {
+            const GLint at = glGetUniformLocation(made, ("picture" + std::to_string(n) + "_" + of).c_str());
+            if (at >= 0) glUniform1i(at, 3 + n);
+        }
+    }
+    // `record 32`, `shape 16`, `field 0 float32x4 0`, `shape_field 1 uint16x4 0`.
+    for (size_t at = 0; at < layout.size();) {
+        const size_t end = layout.find('\n', at);
+        const std::string line = layout.substr(at, end - at);
+        at = end + 1;
+        char what[16] = {}, format[16] = {};
+        unsigned a = 0, offset = 0;
+        if (sscanf(line.c_str(), "record %u", &a) == 1) p.record = (GLsizei)a;
+        else if (sscanf(line.c_str(), "shape %u", &a) == 1) p.shape = (GLsizei)a;
+        else if (sscanf(line.c_str(), "%15s %u %15s %u", what, &a, format, &offset) == 4) {
+            const char *by = strchr(format, 'x');
+            if (!by) continue;
+            const std::string_view kind(format, (size_t)(by - format));
+            for (const Format &f : FORMATS)
+                if (kind == f.name) (strcmp(what, "shape_field") ? p.fields : p.shapes).push_back({ a, atoi(by + 1), f.type, f.whole, f.normalized, offset });
+        }
+    }
+}
+
+void Gl::Doors::keep(uint64_t id, const uint8_t *data, size_t size) {
+    // An element buffer's binding is a part of the vertex array that is bound.
+    glBindVertexArray(0);
+    auto old = kept.find(id);
+    if (!size) {
+        if (old != kept.end()) { glDeleteBuffers(1, &old->second); kept.erase(old); }
+        return;
+    }
+    GLuint buffer = old != kept.end() ? old->second : 0;
+    if (!buffer) { glGenBuffers(1, &buffer); kept[id] = buffer; }
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    // The top bit of a name says the bytes are written anew each frame.
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)size, data, id >> 63 ? GL_STREAM_DRAW : GL_STATIC_DRAW);
+}
+
+void Gl::Doors::frame(const uint8_t *data, size_t size) {
+    Reader in{ data, size };
+    places.clear();
+    for (uint32_t p = in.word(); p > 0 && in.more(); p--) {
+        Place place{};
+        for (float &x : place.uniforms) x = in.real();
+        for (float &x : place.scissor) x = in.real();
+        place.samples = in.word();
+        for (uint32_t n = in.word(); n > 0 && in.more(); n--) {
+            Call call;
+            call.shader = in.name(); call.records = in.name(); call.vertices = in.name(); call.indices = in.name();
+            call.instances = in.word(); call.corners = in.word();
+            const uint32_t numbers = in.word(), textures = in.word();
+            call.cull = in.word() == 1;
+            for (uint32_t i = 0; i < numbers && in.more(); i++) call.numbers.push_back(in.real());
+            // A uniform block ends at a whole row of four.
+            call.numbers.resize((call.numbers.size() + 3) / 4 * 4, 0.f);
+            for (uint32_t i = 0; i < textures && in.more(); i++) {
+                call.textures.push_back({ in.word(), in.word(), in.word() });
+                in.word();
+            }
+            place.calls.push_back(std::move(call));
+        }
+        places.push_back(std::move(place));
+    }
+}
+
+void Gl::Doors::forget(uint32_t slot) {
+    for (auto i = layers.begin(); i != layers.end();)
+        if (i->first.slot == slot) { glDeleteTextures(1, &i->second); i = layers.erase(i); }
+        else ++i;
+}
+
+/// The squares of a picture as layers that repeat, with smaller copies, made once.
+GLuint Gl::Doors::cut(const Cut &of, GLuint picture, int wide, int high) {
+    if (auto i = layers.find(of); i != layers.end()) return i->second;
+    const int down = (int)std::max(of.down, 1u), across = (int)of.across;
+    const int w = std::max(wide / across, 1), h = std::max(high / down, 1);
+    int levels = 1;
+    while (std::max(w, h) >> levels) levels++;
+    GLuint array = 0, from = 0, by = 0;
+    GLint read = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+    glActiveTexture(GL_TEXTURE6);
+    glGenTextures(1, &array);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, array);
+    glTexStorage3D(GL_TEXTURE_2D_ARRAY, levels, GL_RGBA8, w, h, across * down);
+    glGenFramebuffers(1, &from);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, from);
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, picture, 0);
+    // Each square goes through a buffer of the chip's: Google's emulator takes glCopyTexSubImage3D into a layer, says
+    // nothing and writes nothing, and every layer stays black.
+    glGenBuffers(1, &by);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, by);
+    glBufferData(GL_PIXEL_PACK_BUFFER, (GLsizeiptr)w * h * 4, nullptr, GL_STREAM_COPY);
+    for (int i = 0; i < across * down; i++) {
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, by);
+        glReadPixels(i % across * w, i / across * h, w, h, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, by);
+        glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, i, w, h, 1, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    }
+    glDeleteBuffers(1, &by);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
+    glDeleteFramebuffers(1, &from);
+    glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    layers[of] = array;
+    return array;
+}
+
+void Gl::Doors::lost() { *this = {}; }
+
+void Gl::Doors::hold(size_t count, int w, int h, bool plain, bool four) {
+    const auto wanted = count ? std::tuple{ w, h, plain, four } : std::tuple<int, int, bool, bool>{};
+    while (surfaces.size() > (wanted == holds ? count : 0)) {
+        glDeleteTextures(1, &surfaces.back().color);
+        glDeleteFramebuffers(1, &surfaces.back().frame);
+        surfaces.pop_back();
+    }
+    if (wanted != holds) {
+        for (GLuint *buffer : { &deep, &fine, &colors }) { glDeleteRenderbuffers(1, buffer); *buffer = 0; }
+        glDeleteFramebuffers(1, &smooth);
+        smooth = 0;
+        holds = wanted;
+    }
+    if (!count) return;
+    const auto buffer = [&](GLenum format, GLsizei samples) {
+        GLuint made = 0;
+        glGenRenderbuffers(1, &made);
+        glBindRenderbuffer(GL_RENDERBUFFER, made);
+        if (samples && tiles()) tiles()->store(GL_RENDERBUFFER, samples, format, w, h);
+        else glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, format, w, h);
+        return made;
+    };
+    if (plain && !deep) deep = buffer(GL_DEPTH_COMPONENT32F, 0);
+    if (four && !fine) {
+        fine = buffer(GL_DEPTH_COMPONENT32F, 4);
+        if (!tiles()) {
+            colors = buffer(GL_RGBA8, 4);
+            glGenFramebuffers(1, &smooth);
+            glBindFramebuffer(GL_FRAMEBUFFER, smooth);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, colors);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, fine);
+        }
+    }
+    while (surfaces.size() < count) {
+        Surface s{};
+        glGenTextures(1, &s.color);
+        glActiveTexture(GL_TEXTURE6);
+        glBindTexture(GL_TEXTURE_2D, s.color);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glGenFramebuffers(1, &s.frame);
+        glBindFramebuffer(GL_FRAMEBUFFER, s.frame);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s.color, 0);
+        surfaces.push_back(s);
+    }
+}
+
+void Gl::Doors::open(size_t n, bool four) {
+    glBindFramebuffer(GL_FRAMEBUFFER, four && smooth ? smooth : surfaces[n].frame);
+    if (four && smooth) return;
+    // A layer's frame takes one sample or, in the tiles, four: whichever this door asks for this time.
+    if (four) tiles()->attach(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, surfaces[n].color, 0, 4);
+    else glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, surfaces[n].color, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, four ? fine : deep);
+}
+
+bool Gl::door(uint32_t op, uint64_t id, const uint8_t *data, size_t size) {
+    if (!ready()) return true;
+    if (op == 0) doors.compile(id, { (const char *)data, size });
+    else if (op == 1 || op == 3) doors.keep(id, data, size);
+    else if (op == 2) doors.frame(data, size);
+    return true;
+}
+
+void Gl::door_one(const Doors::Call &call) {
+    const auto p = doors.programs.find(call.shader);
+    if (p == doors.programs.end() || !p->second.id || !call.instances || !call.corners) return;
+    const Doors::Program &program = p->second;
+    const auto buffer = [&](uint64_t id) { auto i = id ? doors.kept.find(id) : doors.kept.end(); return i == doors.kept.end() ? 0u : i->second; };
+    const GLuint records = buffer(call.records), vertices = buffer(call.vertices), indices = buffer(call.indices);
+    if ((!program.fields.empty() && !records) || (!program.shapes.empty() && !vertices) || (call.indices && !indices)) return;
+    // Painted once its pictures are there.
+    for (const Doors::Cut &t : call.textures) if (!pictures.count(t.slot)) return;
+    glUseProgram(program.id);
+    for (size_t i = 0; i < call.textures.size() && i < 8; i++) {
+        const Doors::Cut &t = call.textures[i];
+        const Target &picture = pictures[t.slot];
+        const GLuint array = t.across ? doors.cut(t, picture.texture, picture.w, picture.h) : 0;
+        glActiveTexture(GL_TEXTURE3 + (GLenum)i);
+        glBindTexture(t.across ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D, t.across ? array : picture.texture);
+    }
+    if (!call.numbers.empty()) {
+        glBindBuffer(GL_UNIFORM_BUFFER, doors.numbers);
+        glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)(call.numbers.size() * 4), call.numbers.data(), GL_STREAM_DRAW);
+        glBindBufferBase(GL_UNIFORM_BUFFER, 1, doors.numbers);
+    }
+    glBindVertexArray(program.vao);
+    const auto attributes = [](const std::vector<Doors::Field> &fields, GLuint from, GLsizei stride, GLuint divisor) {
+        if (fields.empty()) return;
+        glBindBuffer(GL_ARRAY_BUFFER, from);
+        for (const Doors::Field &f : fields) {
+            const auto offset = (const void *)(uintptr_t)f.offset;
+            glEnableVertexAttribArray(f.at);
+            if (f.whole) glVertexAttribIPointer(f.at, f.count, f.type, stride, offset);
+            else glVertexAttribPointer(f.at, f.count, f.type, f.normalized, stride, offset);
+            glVertexAttribDivisor(f.at, divisor);
+        }
+    };
+    attributes(program.fields, records, program.record, 1);
+    attributes(program.shapes, vertices, program.shape, 0);
+    // The front is what goes anticlockwise on screen, as OpenGL has it from the start.
+    if (call.cull) glEnable(GL_CULL_FACE);
+    if (indices) {
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices);
+        glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)call.corners, GL_UNSIGNED_SHORT, nullptr, (GLsizei)call.instances);
+    } else glDrawArraysInstanced(GL_TRIANGLES, 0, (GLsizei)call.corners, (GLsizei)call.instances);
+    if (call.cull) glDisable(GL_CULL_FACE);
+}
+
+/// Runs the draws of one door, inside `box`, into what is bound.
+void Gl::door_paint(const Composed &c, const Doors::Place &place, const Box &box) {
+    glScissor(box.x0, c.h - box.y1, box.x1 - box.x0, box.y1 - box.y0);
+    float uniforms[24];
+    memcpy(uniforms, place.uniforms, sizeof uniforms);
+    uniforms[0] = c.width; uniforms[1] = c.height; uniforms[2] = c.scale;
+    if (!doors.uniforms) { glGenBuffers(1, &doors.uniforms); glGenBuffers(1, &doors.numbers); }
+    glBindBuffer(GL_UNIFORM_BUFFER, doors.uniforms);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof uniforms, uniforms, GL_STREAM_DRAW);
+    glBindBufferBase(GL_UNIFORM_BUFFER, 0, doors.uniforms);
+    for (const Doors::Call &call : place.calls) door_one(call);
+}
+
+/// Doors with depth that do not meet and have as many samples share a layer. Without one, nothing is held.
+void Gl::doors_prepare(const Composed &c) {
+    // Every picture is cut before anything is bound to paint into: cutting one copies out of another framebuffer.
+    for (const Doors::Place &place : doors.places)
+        for (const Doors::Call &call : place.calls)
+            for (const Doors::Cut &t : call.textures)
+                if (t.across && pictures.count(t.slot)) doors.cut(t, pictures[t.slot].texture, pictures[t.slot].w, pictures[t.slot].h);
+    // One sample, where a chip has no four.
+    GLint most = 0;
+    glGetIntegerv(GL_MAX_SAMPLES, &most);
+    std::vector<uint32_t> layers;  // the samples of each
+    for (size_t i = 0; i < doors.places.size(); i++) {
+        Doors::Place &place = doors.places[i];
+        place.layer = -1;
+        if (!place.samples || !pixels(place.scissor, c.scale, { 0, 0, c.w, c.h }, place.box)) continue;
+        const uint32_t samples = place.samples > 1 && most >= 4 ? 4 : 1;
+        size_t n = 0;
+        for (bool taken = true; taken && n < layers.size(); n += taken) {
+            taken = layers[n] != samples;
+            for (size_t j = 0; j < i && !taken; j++) taken = doors.places[j].layer == (int)n && meet(doors.places[j].box, place.box);
+        }
+        if (n == layers.size()) layers.push_back(samples);
+        place.layer = (int)n;
+    }
+    const auto any = [&](uint32_t samples) { return std::find(layers.begin(), layers.end(), samples) != layers.end(); };
+    doors.hold(layers.size(), c.w, c.h, any(1), any(4));
+    if (layers.empty()) return;
+    glViewport(0, 0, c.w, c.h);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthFunc(GL_LEQUAL);
+    for (size_t n = 0; n < layers.size(); n++) {
+        const bool four = layers[n] == 4;
+        doors.open(n, four);
+        glDisable(GL_SCISSOR_TEST);
+        glClearColor(0, 0, 0, 0);
+        glClearDepthf(1);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_SCISSOR_TEST);
+        glEnable(GL_DEPTH_TEST);
+        for (const Doors::Place &place : doors.places) if (place.layer == (int)n) door_paint(c, place, place.box);
+        glDisable(GL_DEPTH_TEST);
+        // Nothing reads them again: a chip that works in tiles need not write them out.
+        const GLenum gone[] = { GL_DEPTH_ATTACHMENT, GL_COLOR_ATTACHMENT0 };
+        if (!four || !doors.smooth) { glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, gone); continue; }
+        // The samples of each pixel of a door become the layer's one.
+        glDisable(GL_SCISSOR_TEST);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, doors.surfaces[n].frame);
+        for (const Doors::Place &place : doors.places) {
+            const Box &b = place.box;
+            if (place.layer == (int)n) glBlitFramebuffer(b.x0, c.h - b.y1, b.x1, c.h - b.y0, b.x0, c.h - b.y1, b.x1, c.h - b.y0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        }
+        glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 2, gone);
+    }
+    glDisable(GL_SCISSOR_TEST);
+}
+
+/// Lays what layer `n` holds of one door into the frame.
+void Gl::door_lay(const Composed &c, int n, const Box &box) {
+    if (!doors.laid) {
+        doors.laid = glCreateProgram();
+        for (GLuint s : { stage(GL_VERTEX_SHADER, "#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }"),
+                          stage(GL_FRAGMENT_SHADER, "#version 300 es\nprecision highp float;\nuniform highp sampler2D layer;\nout vec4 color;\nvoid main() { color = texelFetch(layer, ivec2(gl_FragCoord.xy), 0); }") }) {
+            glAttachShader(doors.laid, s);
+            glDeleteShader(s);
+        }
+        glLinkProgram(doors.laid);
+        glUseProgram(doors.laid);
+        glUniform1i(glGetUniformLocation(doors.laid, "layer"), 3);
+    }
+    glScissor(box.x0, c.h - box.y1, box.x1 - box.x0, box.y1 - box.y0);
+    glUseProgram(doors.laid);
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D, doors.surfaces[(size_t)n].color);
+    glBindVertexArray(empty);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    // Not bound while the next frame paints into it.
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+/// Door number `at` of the frame, inside `only`.
+void Gl::door_at(const Composed &c, uint32_t at, const Box &only) {
+    if (at >= doors.places.size()) return;
+    const Doors::Place &place = doors.places[at];
+    Box box;
+    if (!pixels(place.scissor, c.scale, only, box)) return;
+    if (!place.samples) door_paint(c, place, box);
+    else if (place.layer >= 0 && (size_t)place.layer < doors.surfaces.size()) door_lay(c, place.layer, box);
+}

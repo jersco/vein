@@ -1,0 +1,96 @@
+/// A drawing that is read along, with nothing of Vein's look on it: what `chart.under_finger` and every chart read by.
+namespace vein.bare
+
+/// What is at a place of a drawing that is read: the step there, and in `still` the area it stays that step in, from the
+/// box's left and top, so that `draw` runs again only past it. With `on` false a mouse reads nothing there, as off the
+/// round of a pie: a finger still does.
+pub struct Spot { pub step: u64, pub still: Option<ui.Rect> = .None, pub on: bool = true }
+
+/// Who reads: kept beside the step, so that each lets go of its own reading alone.
+const BY_FINGER: f32 = 1.0
+const BY_MOUSE: f32 = 2.0
+const BY_KEYS: f32 = 3.0
+
+/// Reads a drawing along: the step a finger has slid to, a mouse is over, or the arrows and a screen reader have come
+/// to, and `.None` with none; and whether it is those last that read, for you to `View.announce` it then. Draw the
+/// marker and the words yourself. Nothing of it is sent to your app, and `draw` runs only when the step changes.
+///
+/// Call it first in the box that is read, in every draw. `pick` says what is at a place, from the box's left and top,
+/// with `rect` the box on screen. The steps go from `first` up to `count`. `how` is the finger's slide. Left and Right
+/// go one step, Home and End to the first and the last, and Escape lets go; each new step under a finger is felt. A
+/// screen reader finds the box as `words`, where you say any, and swipes up and down through the steps.
+///
+/// ```blood
+/// v.col("week", ui.Box {}) { mut v =>
+///     let (at, keyed) = vein.bare.read(mut v, "Week", 0u64, 7u64, .Sideways) { x, _y, rect => .Some(vein.bare.Spot { step: (x / rect.w * 7.0).to_u64() }) }
+///     let day = at ?? 6u64
+///     if keyed && at is .Some(_) { v.announce(names[day].clone()) }
+///     vein.text(mut v, e, "day", names[day], .Headline, .Primary)
+/// }
+/// ```
+pub fn read<Msg>(mut v: ui.View<Msg>, words: str, first: u64, count: u64, how: ui.Pan, pick: |f32, f32, ui.Rect| -> Option<vein.bare.Spot>) -> (Option<u64>, bool) {
+    // 0 with nothing read, else the place of its step plus one; who reads; and whether that was the keyboard itself.
+    // Given back below: that asks for the one `draw` that shows what was done, and for none after it.
+    let held = v.kept("on", 3)
+    let (now, by) = (held[0] - 1.0, held[1])
+    if v.pan(how) is .Some(ev) {
+        if ev.kind is .End | .Cancel || count <= first { now = -1.0 } else if pick(ev.x - ev.rect.x, ev.y - ev.rect.y, ev.rect) is .Some(at) {
+            if at.step.to_f32() != now { v.feel(.Tick) }
+            now = at.step.to_f32()
+            by = BY_FINGER
+            if at.still is .Some(r) { v.quiet_within(ui.Rect { x: r.x + ev.rect.x, y: r.y + ev.rect.y, w: r.w, h: r.h }) }
+        }
+    }
+    if v.hover() is .Some(ev) {
+        let at: Option<vein.bare.Spot> = if ev.kind is .Move && count > first { pick(ev.x, ev.y, ev.rect) } else { .None }
+        if at is .Some(found) && found.on {
+            now = found.step.to_f32()
+            by = BY_MOUSE
+            if found.still is .Some(r) { v.quiet_within(r) }
+        } else if by == BY_MOUSE { now = -1.0 }
+    }
+    let typing = false
+    if count > first {
+        if v.take_keys(words) is .Some(key) {
+            let (low, high) = (first.to_f32(), (count - 1).to_f32())
+            match key {
+                .Left => { now = if now < 0.0 { high } else { std.num.max<f32>(now - 1.0, low) } }
+                .Right => { now = if now < 0.0 { low } else { std.num.min<f32>(now + 1.0, high) } }
+                .Home => { now = low }
+                .End => { now = high }
+                .Escape => { now = -1.0 }
+                _ => {}
+            }
+            by = BY_KEYS
+        }
+        if by == BY_KEYS {
+            typing = v.has_keys()
+            // The keyboard that read it has gone on. A screen reader's steps never had it.
+            if !typing && held[2] > 0.0 { now = -1.0 }
+        }
+    }
+    held[0] = now + 1.0
+    held[1] = by
+    held[2] = if typing { 1.0 } else { 0.0 }
+    v.keep("on", move held)
+    (if now < 0.0 || now.to_u64() < first || now.to_u64() >= count { .None } else { .Some(now.to_u64()) }, by == BY_KEYS)
+}
+
+/// The history behind what is read, for a drawing wider than its box: a sideways drag moves `at`, how far back it
+/// stands out of `most`, for `View.follow` to show, a flick glides on, and `draw` runs again only as the finger passes
+/// half of `wide` from where it last ran. Read such a drawing by a held finger (`.Hold`). `.0` says that a finger drags
+/// it now; `.1`, once, where it comes to rest as the finger leaves.
+///
+/// ```blood
+/// let (dragged, rests) = vein.bare.read_back(mut v, off, wide_all - wide, wide)
+/// ```
+pub fn read_back<Msg>(mut v: ui.View<Msg>, at: ui.Slide, most: f32, wide: f32) -> (bool, Option<f32>) {
+    let .Some(ev) = v.pan(.Sideways, .Some(at), .None) else { return (false, .None) }
+    if ev.kind is .End | .Cancel {
+        v.slide_fling(at, at.x, ev.vx, 0.0, most)
+        return (false, .Some(std.num.max<f32>(0.0, std.num.min<f32>(at.x + ev.vx * 0.499, most))))
+    }
+    // Nothing new is drawn until the finger is past what was drawn beside what it shows.
+    v.quiet_within(ui.Rect { x: ev.x - wide * 0.5, y: -100000.0, w: wide, h: 200000.0 })
+    (true, .None)
+}

@@ -50,6 +50,7 @@ A `vein.bare.PressSpec` after the message says what else it does:
 | `give: 0.04` | it loses that much of its size under a finger |
 | `dim: 0.4` | how faint it is while disabled |
 | `on: .Some(s.sweet)` | it is chosen or not, as a filter is, and a screen reader says so |
+| `hint: "Shows the steps"` | said after the words: what the press does, where they do not say it |
 
 `vein.pressable` is this with the theme's give and faintness. Vein's buttons, chips, links and keys are all made with
 the calls here.
@@ -310,8 +311,10 @@ vein.bare.list(mut v, e, "files", ui.Box {}, names.len(), s.list.at, { t => .Fil
 - The keys are the list's while nothing has the keyboard or something in the list has it. A text field in the list keeps
   them, and your own `v.key` in the block wins.
 - Letters are heard once an arrow or Tab has brought the keyboard to the list.
-- `ListSpec { keys: .Field }` is for lines under a text field that keeps the keyboard, as a combobox's: Up, Down and
-  Return only.
+- `ListSpec { keys: .Field }` is for lines under a text field that keeps the keyboard: Up, Down and Return only. For
+  lines that open under one and close again, as a combobox's, `vein.bare.keys_under` has those keys, round at the ends,
+  and Escape, with no box of its own:
+  `if s.open { vein.bare.keys_under(mut v, names.len(), s.at, { t => .Names(t) }, .Close) }`
 - With `.None` for `at` the keyboard itself goes from line to line with the arrows, and a press is all there is.
 - With many lines, make them with `l.lazy(mut v, "lines", 32.0) { mut v, i => .. }` in place of the `for`: only those
   near the screen are made, and the page goes to the line the keys come to, however far it is. A `v.lazy` of your own
@@ -377,7 +380,35 @@ send, and `wrong` says something), `f.disabled` and `f.shown`. While it is wrong
 For a password, `f.reveal(mut v, e)` makes a box the button that shows it, and `f.field()` is the field for
 `View.takes_focus` and `View.field_state`. `v.caret(key)` and `v.claim_keys(key, ..)` find it by the box's key.
 
-`vein.field` and `vein.text_field` are made of it.
+What else a field does, each said where it is wanted:
+
+| | |
+|---|---|
+| `f.clear(mut v, e, msg)` | makes a box the button that empties it; call it while there is something to empty |
+| `FieldSpec { escape_clears: true }` | Escape empties it |
+| `FieldSpec { asked: n }` | it takes the keyboard each time `n` goes up, as a search that a shortcut opens |
+| `f.left(mut v, then)` | right after `f.input`: what `then` makes is sent as the keyboard leaves it |
+| `f.code(mut v, e, name, value, places, look, send)` | `input` for a code: digits alone, at most `places`; `vein.bare.digits(value, places)` is what it holds, for your boxes |
+| `vein.bare.field_key(mut v, e, mark, key, mods, msg)` | a key of a field's own, sent while the field declared since `mark = v.declared()` is typed in |
+
+```blood
+vein.bare.field(mut v, e, "find", ui.Box {}, vein.bare.FieldSpec { asked: s.asked, escape_clears: true }) { mut v, move f =>
+    f.input(mut v, e, "Find", "", s.find, ui.FieldSpec { h: .Fixed(44.0) }) { move x => .Find(move x) }
+    if s.find != "" {
+        v.col("empty", ui.Box.fixed(44.0, 44.0)) { mut v =>
+            f.clear(mut v, e, .Find(""))
+            vein.image(mut v, e, "x", "xmark.circle.fill", 17.0, .Secondary)
+        }
+    }
+}
+```
+
+The system's own editor for many lines (`vein.growing_field`, `vein.text_editor`, `vein.styled_editor`) has no box of
+Vein's around it and no bare form: what you want around it, you draw around it. Suggestions under a field are
+`vein.bare.keys_under` for its keys, `vein.bare.press_area` for each line and `vein.bare.layer` for what floats.
+
+`vein.field`, `vein.text_field`, `vein.search_field`, `vein.code_field`, `vein.time_field` and the box of
+`vein.combobox` are made of it.
 
 ## A row pulled aside
 
@@ -415,6 +446,8 @@ enough or with a flick, goes on out and sends it, and your app takes it away; wh
 and the answer is no, comes back by itself. This is how a toast is dismissed. The
 keyboard then only sets `w.asked`: show a menu of your own if it should do something.
 
+While `e` is disabled the row stays shut, and no finger, key or screen reader does what is behind it.
+
 `vein.swipe_row` and the actions of a `vein.row`, a `vein.cell` and a `vein.list` are made of it.
 
 ## Something that opens
@@ -450,7 +483,7 @@ not read where they are, and make the styles they need inside the block.
 | `holds:` | what cannot be reached behind it: `.All` (a sheet, a question), `.Touch` (a menu), `.Nothing` (a message) |
 | `kept: true` | only the app closes it. Escape and Back still reach a `v.on_back(msg)` said in the block: say something there, or a person is stuck |
 | `motion:`, `fades:` | how `at` moves, and whether it still does with less motion asked for |
-| `here: true` | what the app declares after it lies over it |
+| `here: true` | what the app declares after it lies over it. One that holds the window and is asked for in a page lies over everything |
 | `half:` | for a panel at the foot: how much of it is seen where it rests first |
 
 What the block is told, in a `vein.bare.Layer`:
@@ -462,6 +495,7 @@ What the block is told, in a `vein.bare.Layer`:
 | `o.pulled` | how far a finger has pulled a `.Window` one away: follow it |
 | `o.lifted` | a finger pulls it |
 | `o.left` | they have just asked to leave, for one whose open you keep in the view |
+| `o.from` | where what it stands by is, for a panel you place yourself |
 | `p.from_x`, `p.from_y` | in `panel`'s block, the point it comes out of: grow from there |
 
 **The panel.** `o.panel` puts a box where `stands` says, never past the window, the system's bars or the keyboard, also
@@ -472,6 +506,17 @@ panel, wherever you call it, and at the foot what is last in it can be scrolled 
 **Standing by something.** Keep the rect you opened from, such as `vein.System.pressed`. The panel goes where that
 control goes as the page scrolls or the window changes. When the control is gone, the panel stays where it was, within
 the window; close it then if it was about the control.
+
+Or name the box: `beside` after the spec is the key of a box declared just before the call, in the same box. The panel
+stands by it, with no rect for your app to keep, and `o.from` says where it was last seen. `vein.context_menu` opens
+so.
+
+```blood
+vein.button(mut v, e, "sort", "Sort", .Sorting)
+vein.bare.layer(mut v, e, "sorts", s.sorting, .Some(.Sorted), vein.bare.LayerSpec { holds: .Touch }, "sort") { mut v, move o =>
+    sorts(mut v, e, o)
+}
+```
 
 **One on another.** A menu in a sheet, a question over a sheet: a touch outside, Escape, Back and Dismiss close the one
 on top, and the keyboard goes back one step.
@@ -488,7 +533,7 @@ Opened from a right-to-left place, the panel is laid out right to left. An `x` o
 mirror.
 
 `vein.sheet`, `vein.cover`, `vein.alert`, `vein.prompt`, `vein.confirmation_dialog`, `vein.toast`, `vein.popover` and
-`vein.viewer` are made of it.
+`vein.viewer` are made of it, and so are `vein.palette` and the menu of `vein.context_menu`.
 
 ## Something looked at closely
 
@@ -552,7 +597,7 @@ others make room on springs, and no `draw` runs for the finger until it passes a
 
 A screen reader has "Move up" and "Move down" on every row. With the keyboard in a row, Option+Up and Option+Down move
 it; a row with nothing to press is a stop of the Tab key. The keyboard and the screen reader's cursor go with the row,
-so that the same key again moves the same row. For a part of your own that moves things by key or by name, `v.key` and
+so that the same key again moves the same row. While `e` is disabled no row is picked up or moved. For a part of your own that moves things by key or by name, `v.key` and
 `v.spoken_action` take the id to go to.
 
 `vein.reorder` is made of it.
@@ -572,6 +617,55 @@ vein.bare.strip(mut v, e, "scopes", ui.Box { h: .Fixed(44.0), gap: 8.0 }) { mut 
 arrow), and `s.most` the most it can be. Give several strips one `View.slide` after the box and they move together.
 
 `vein.side_scroll`, `vein.scroll_row` and the sideways columns of `vein.table` are moved as it is.
+
+## A drawing read along
+
+`vein.bare.read` is a chart, or anything else that a finger slides over to read one step after another. Call it first in
+the box that is read; it gives back the step, `.None` with none, and you draw the marker and the words. A function of
+yours says which step is at a place, and in what area it stays that step, so that `draw` runs only when the step
+changes. A mouse over it, the arrow keys once Tab reached it (Home, End and Escape too) and a screen reader's steps up
+and down read it the same way; a new step under a finger is felt. Nothing is sent to your app.
+
+```blood
+v.col("week", ui.Box {}) { mut v =>
+    let (at, keyed) = vein.bare.read(mut v, "Steps", 0u64, 7u64, .Sideways) { x, _y, rect =>
+        let slot = rect.w / 7.0
+        let i = std.num.min<u64>((x / slot).to_u64(), 6u64)
+        .Some(vein.bare.Spot { step: i, still: .Some(ui.Rect { x: i.to_f32() * slot, y: 0.0, w: slot, h: rect.h }) })
+    }
+    if keyed && at is .Some(i) { v.announce("${DAYS[i]}: ${s.steps[i]}") }
+    let day = at ?? 6u64
+    vein.span(mut v, e, "words", "${DAYS[day]}: ${s.steps[day]}", .Headline, .Primary)
+    bars(mut v, e, s.steps, day)
+}
+```
+
+The words ("Steps") are what a screen reader finds it by; say each step it or the arrows come to when `keyed` is true.
+`first` is the first step a key can reach. For a history wider than its box, `vein.bare.read_back` drags it sideways
+with a flick that glides on, and the reading then takes a held finger (`.Hold`).
+
+`chart.under_finger` is it for a row of places, and `chart.plot`, `heat`, `pie` and `radar` are read by it.
+
+## A divider
+
+`vein.bare.resize` is a size a finger or a mouse drags: the divider between two things. `at` is a `View.slide` of yours
+that holds the size and follows the finger, so size what stands beside the divider by it; `send` gets the new size once
+it is let go or a key steps it. Two presses put it back, as do Return and a screen reader's press; the arrow keys step it
+by `ends.step`; right to left it goes the other way.
+
+```blood
+let at = v.slide("width", s.width)
+v.row("split", ui.Box { h: .Fill }) { mut v =>
+    v.col("side", ui.Box { w: .Fixed(v.slide_now(at).x) }) { mut v => files(mut v, e) }
+    vein.bare.resize(mut v, e, "bar", "Divider", ui.Box { w: .Fixed(12.0), h: .Fill }, at, vein.Range { min: 120.0, max: 400.0 }, { x => .Width(x) }) { mut v, move s =>
+        vein.shape(mut v, "line", .Fixed(2.0), .Fill, e.color(if s.lifted { .Tint } else { .Tertiary }), .Sharp, 0.0)
+    }
+}
+```
+
+`vein.bare.ResizeSpec` says the rest: `first` (what two presses send back), `said` (what a screen reader takes the size
+for) and `below` (the line lies flat and is dragged up and down). With no words it is for a finger and a mouse alone, as
+a second place to drag. `vein.panes` is made of it.
 
 ## The header of a page
 
@@ -625,7 +719,7 @@ newspaper's head and a floating capsule this way.
 ## Cards of a grid
 
 `board.bare.grid`, after `vein add board`, is the same for cards in columns and rows: your block draws every part and is
-told how it is in a `board.CardAt`. See [With no look at all](components.md#with-no-look-at-all).
+told how it is in a `board.CardAt`. While `e` is disabled no card is lifted, resized, taken away or moved. See [With no look at all](components.md#with-no-look-at-all).
 
 ## One part of your own
 

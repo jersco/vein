@@ -39,6 +39,7 @@ if [ "${1:-}" = ui-done ]; then
   left=$(markers || true)
   if [ -n "$left" ]; then echo "Still to resolve:" >&2; echo "$left" >&2; exit 1; fi
   mv $base_at.next $base_at
+  mv scripts/check/engine-base.txt.next scripts/check/engine-base.txt
   echo "pkg/ui and pkg/abi are recorded as merged with $(sed -n 's/^\(v[0-9.]*\) .*/\1/p' $base_at)."
   exit 0
 fi
@@ -95,6 +96,8 @@ merge_ui() {
     fi
   done <"$tmp/both"
   { sed -n '/^#/p' $base_at; echo "$new $to"; sed -n '/^ours /p' $base_at; } >$base_at.next
+  # What the new release's files hold, for scripts/check/engine-line.mjs.
+  node scripts/check/engine-line.mjs --record "$src" "$new" scripts/check/engine-base.txt.next
 
   count() { wc -l <"$1" | tr -d ' '; }
   echo "Blood's ui, $base -> $new: $(count "$tmp/clean") files merged, $(count "$tmp/conflicts") with conflicts in $(awk '{ n += $1 } END { print n + 0 }' "$tmp/conflicts") places."
@@ -107,7 +110,7 @@ merge_ui() {
     echo "Ours now, not merged, though theirs changed (read for fixes we want: git diff $base $new -- FILE, in a clone of Blood):"
     while read -r f; do echo "  $f ($(git -C "$src" diff --numstat "$base" "$new" -- "$f" | awk '{ print "+" $1 " -" $2 }'))"; done <"$tmp/kept_ours"
   fi
-  if grep -q 'shaders.metal' "$tmp/clean" "$tmp/conflicts"; then echo "Shaders changed: sh pkg/ui/mac/build-metallib.sh && node pkg/ui/android/make-shaders.mjs"; fi
+  if grep -q 'shaders.metal' "$tmp/clean" "$tmp/conflicts"; then echo "Shaders changed: sh pkg/ui/mac/build-metallib.sh && node pkg/ui/ext/android/make-shaders.mjs"; fi
   echo "$(count "$tmp/dropped") files that changed are ones we do not have."
   echo "Resolve, run the tests, then: scripts/release/update-blood.sh ui-done"
 }

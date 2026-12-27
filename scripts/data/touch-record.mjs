@@ -1,8 +1,8 @@
 // Writes down what a browser's host is told by a finger or a mouse, and what it tells Blood, as traces that
-// `pkg/ui/touch`'s tests replay. The Gallery's page of controls is what gets touched,
+// `pkg/ui/ext/touch`'s tests replay. The Gallery's page of controls is what gets touched,
 // with its list of mail and its list that is put in order.
 //   node scripts/data/touch-record.mjs build/web/gallery new-traces.txt
-// `pkg/ui/touch/traces/web.txt` was taken from the web host as it was before the finger rules moved into Blood (commit
+// `pkg/ui/ext/touch/traces/web.txt` was taken from the web host as it was before the finger rules moved into Blood (commit
 // cad82a9), so its `out` lines are what the old host made of each finger. A host of today tells Blood the raw touches
 // and nothing else, so a new recording is good for its `in`, `wheel` and `frame` lines.
 // One line each, in the order they happened. Times are in microseconds from the start of the trace.

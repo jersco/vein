@@ -1,4 +1,4 @@
-// Hot reload hands the running app's state to new code by the names and sizes pkg/ui/ios/BloodState.c lists. A Blood
+// Hot reload hands the running app's state to new code by the names and sizes pkg/ui/ext/ios/BloodState.c lists. A Blood
 // release that adds, drops or grows a runtime global breaks that, at link time on a good day. This compares the list
 // with a library built by the pinned compiler: this computer's, and on a Mac also Linux arm64's, which is Android's and
 // whose symbols carry exact sizes.
@@ -12,7 +12,7 @@ import { join, resolve } from 'node:path'
 const root = join(import.meta.dirname, '../..')
 const pin = readFileSync(join(root, 'vein'), 'utf8').match(/^version=(.*)$/m)[1]
 const blood = resolve(process.argv[2] ?? join(root, '.toolchain', `blood-${pin}`, 'blood'))
-const state = readFileSync(join(root, 'pkg/ui/ios/BloodState.c'), 'utf8').replace(/\\\n/g, ' ')
+const state = readFileSync(join(root, 'pkg/ui/ext/ios/BloodState.c'), 'utf8').replace(/\\\n/g, ' ')
 
 // What the file lists on Apple's systems or elsewhere: `handed` is swapped, `left` is known and stays behind.
 function listed(apple) {
@@ -74,5 +74,5 @@ try {
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }
-if (wrong) { console.log(`pkg/ui/ios/BloodState.c does not match Blood's runtime in ${wrong} places.`); process.exit(1) }
-console.log('pkg/ui/ios/BloodState.c matches the runtime.')
+if (wrong) { console.log(`pkg/ui/ext/ios/BloodState.c does not match Blood's runtime in ${wrong} places.`); process.exit(1) }
+console.log('pkg/ui/ext/ios/BloodState.c matches the runtime.')

@@ -30,7 +30,9 @@ pub enum SheetTap { Dismiss, Done }
 
 /// Comes up from the bottom, over the whole window, from wherever it is asked for (`View.present`). At half height and
 /// as high as its content (`.Fit`) it is a card that floats; pulled up, it grows to the edges. In a wide window it is a
-/// card in the middle. When `open` turns false it goes by itself.
+/// card in the middle, as high as what it holds up to 620 points (860 for `.Large`, which is that high whatever it
+/// holds, as is one with a scroller or a view of its own that takes the room there is). When `open` turns false it goes by
+/// itself.
 ///
 /// Parts said in the body go where a sheet has room for them. A `foot` is held under what scrolls, which fades out above
 /// it, and above the keyboard when that is up: a button as wide as itself, or a box of your own such as a chat's. It has
@@ -95,7 +97,44 @@ fn SheetRoom.foot(s: SheetRoom) -> [ui.Stop; 3] {
 /// A window wide and high enough for a sheet to be a card in its middle.
 fn sheet_wide(screen: ui.Size) -> bool { screen.w > 700.0 && screen.h > 500.0 }
 
-fn sheet_room(e: Env, bar: SheetBar, screen: ui.Size, fit: f32) -> SheetRoom {
+/// Whether something in the column that is declared from node `from` to before `to` would have no height of its own
+/// without the room a sheet gives it: a scroller or a view of the phone's own that fills, or a box that fills with
+/// nothing in it that is high by itself.
+fn takes_room<Msg>(v: ui.View<Msg>, from: u64, to: u64) -> bool {
+    let i = from
+    while i < to {
+        if holds_view(v, i) { return true }
+        if v.decl.h[i] is .Fill && !(v.decl.kind[i] is .Spacer) && !stands_alone(v, i) { return true }
+        // Down a column its own height is its children's: a box beside or over another is as high as that one.
+        let fixed = v.decl.h[i] is .Fixed(_)
+        if !fixed && v.decl.kind[i] is .Col(_) { if takes_room(v, i + 1, v.decl.end[i].to_u64()) { return true } }
+        i = v.decl.end[i].to_u64()
+    }
+    false
+}
+
+/// Whether node `i` is a scroller, a list or a view that fills, or has one in it, whatever lies over it: a camera
+/// with a button on it is no higher than the button by itself.
+fn holds_view<Msg>(v: ui.View<Msg>, i: u64) -> bool {
+    if v.decl.h[i] is .Fixed(_) { return false }
+    if v.decl.h[i] is .Fill && v.decl.kind[i] is .List(_) | .Scroll | .Surface(_) { return true }
+    let j = i + 1
+    while j < v.decl.end[i].to_u64() {
+        if holds_view(v, j) { return true }
+        j = v.decl.end[j].to_u64()
+    }
+    false
+}
+
+/// Whether node `i` is high by itself: words, a button, a height of its own, or something in it that is.
+fn stands_alone<Msg>(v: ui.View<Msg>, i: u64) -> bool {
+    if v.decl.kind[i] is .Text | .Button || v.decl.min_h[i] > 0.0 { return true }
+    if v.decl.h[i] is .Fixed(pt) { return pt > 0.0 }
+    for j in i + 1..v.decl.end[i].to_u64() { if v.decl.kind[j] is .Text | .Button || v.decl.min_h[j] > 0.0 || (v.decl.h[j] is .Fixed(pt) && pt > 0.0) { return true } }
+    false
+}
+
+fn sheet_room(e: Env, bar: SheetBar, screen: ui.Size, fit: f32, snug: bool) -> SheetRoom {
     let wide = sheet_wide(screen)
     // Half of a phone on its side is too little to use.
     let halves = !(bar.detent is .Large) && screen.h > 420.0
@@ -106,7 +145,7 @@ fn sheet_room(e: Env, bar: SheetBar, screen: ui.Size, fit: f32) -> SheetRoom {
     let half = screen.h * 0.516 - gap
     if wide {
         let most = std.num.min<f32>(screen.h - e.look.safe.top - e.look.safe.bottom - 48.0, if halves { 620.0 } else { 860.0 })
-        let h = if bar.detent is .Fit { std.num.min<f32>(most, fit) } else { most }
+        let h = if snug { std.num.min<f32>(most, fit) } else { most }
         let w = std.num.min<f32>(e.theme.size.sheet_max, screen.w - 48.0)
         let below = (screen.h - h) * 0.5
         return SheetRoom { left: (screen.w - w) * 0.5, top: below, w, h, half: 0.0, full: h + below, gap: 0.0, r, wide: true }
@@ -145,13 +184,17 @@ priv fn sheet_over<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, bar: SheetBar, b
     let top_h = v.room_at(at_top, ui.Size { w: 0.0, h: topped }).h
     let foot_h = v.room_at(v.scope_id().child("place").child("panel").child("bottom").child("foot"), ui.Size { w: 0.0, h: 0.0 }).h
     let scrolls: str = if bar.page == "" { "body" } else { "page ${bar.page}" }
-    let fit_h = if bar.detent is .Fit { v.room_at(v.scope_id().child("place").child("panel").child("main").child(scrolls).child("fit"), ui.Size { w: 0.0, h: screen.h * 0.3 }).h } else { 0.0 }
+    // As high as what it holds: asked for with `.Fit`, and in a large window unless `.Large` was, or something in it
+    // takes what room there is.
+    let filled = v.slide("filled", 0.0)
+    let snug = bar.detent is .Fit || sheet_wide(screen) && !(bar.detent is .Large) && filled.x < 0.5
+    let fit_h = if snug { v.room_at(v.scope_id().child("place").child("panel").child("main").child(scrolls).child("fit"), ui.Size { w: 0.0, h: screen.h * 0.3 }).h } else { 0.0 }
     // A foot keeps clear of the screen's own foot itself, and a card in the middle of the window is nowhere near it.
     let under = if bar.floats > 0.0 { bar.floats } else if foot_h > 0.5 || sheet_wide(screen) { 0.0 } else { e.look.safe.bottom }
-    let room = sheet_room(e, bar, screen, top_h + e.theme.size.sheet_inset + fit_h + 16.0 + std.num.max<f32>(under - e.theme.size.sheet_side, foot_h))
+    let room = sheet_room(e, bar, screen, top_h + e.theme.size.sheet_inset + fit_h + 16.0 + std.num.max<f32>(under - e.theme.size.sheet_side, foot_h), snug)
     let both = room.half > 0.0
     // What the page in it stands in: as wide as the sheet, and as high as it can be, whatever is in it.
-    let most = sheet_room(e, bar, screen, 100000.0)
+    let most = sheet_room(e, bar, screen, 100000.0, snug)
     let page = ui.Size { w: room.w, h: std.num.min<f32>(most.h, most.full) }
     // Where a sheet with two heights was left.
     let tall = both && v.slide("grown", 0.0).x > 0.5
@@ -229,7 +272,7 @@ priv fn sheet_over<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, bar: SheetBar, b
             let inner = v.style(ui.Style { pad })
             // The body is at least as high as what is seen of the sheet for it, so that what fills in it has the room
             // that is left, and it scrolls once it is higher. One as high as its content has none left.
-            let least = if bar.detent is .Fit { 0.0 } else { std.num.max<f32>(view_h - pad.top - pad.bottom - unseen.x, 0.0) }
+            let least = if snug { 0.0 } else { std.num.max<f32>(view_h - pad.top - pad.bottom - unseen.x, 0.0) }
             // What scrolls starts below the head, and goes under it as a page does under its header.
             let was_under = v.under_head
             v.under_head = over_h + bar.hangs
@@ -242,8 +285,10 @@ priv fn sheet_over<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, bar: SheetBar, b
                 v.scroll(scrolls, ui.Box { h: .Fill, gap: e.space(.Item), style: inner }) { mut v =>
                     v.col("fit", ui.Box { gap: e.space(.Item), min_h: least }) { mut v =>
                         let was = v.open_room(page)
+                        let from = v.node_count()
                         body(mut v)
                         v.close_room(was)
+                        if !v.is_probe { v.slide_set(filled, if takes_room(v, from, v.node_count()) { 1.0 } else { 0.0 }) }
                     }
                 }
                 v.col("edge", ui.Box { h: .Fill }) { mut v => sheet_edge(mut v, e, gone, e.of(e.theme.colors.sheet), top_h) }

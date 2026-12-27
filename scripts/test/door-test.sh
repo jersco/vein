@@ -17,5 +17,6 @@ for target in "${@:-web}"; do
     if [ -z "$picture" ]; then cat said.txt; echo "✗ no picture"; bad=1; continue; fi
     [ -z "${OUT:-}" ] || cp "$picture" "$OUT/door-$target.png"
     node look.mjs "$picture" "$target" || bad=1
+    [ "$target" != web ] || node first.mjs || bad=1
 done
 exit $bad

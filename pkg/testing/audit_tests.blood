@@ -200,3 +200,53 @@ test "what scrolls may go under the home bar when its padding clears it, and not
     assert !reaching(34.0).contains("off the window")
     assert reaching(8.0).contains("off the window")
 }
+
+/// Words nobody can see, and buttons past a side or not: one cut off for good, one under its card's outline, one that a
+/// strip slides into sight.
+priv struct Unseen { system: vein.System = vein.System {} }
+
+impl ui.App<Msg> for Unseen {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let white = ui.Color.from_rgb(0xffffffu32, 1.0)
+        let page = v.style(ui.Style { bg: .Some(white), pad: ui.Insets.zero() })
+        let paper = v.style(ui.Style { color: .Some(white) })
+        let none = v.style(ui.Style { color: .Some(white.with_alpha(0.0)) })
+        let ink = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x000000u32, 1.0)) })
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { h: .Fill, gap: 8.0, style: page }) { mut v =>
+            v.text_box("ghost", "White on white", .Hug, .Hug, paper)
+            v.text_box("measure", "There for its width", .Hug, .Hug, none)
+            v.stack("painted", ui.Box { h: .Fixed(30.0) }) { mut v =>
+                v.canvas_static("ground", ui.Size { w: 200.0, h: 30.0 }) { mut g => g.fill(ui.canvas.Path.oval(100.0, 15.0, 200.0, 30.0), ui.Color.from_rgb(0x000000u32, 1.0)) }
+                v.text_box("on", "On a painted ground", .Hug, .Hug, paper)
+            }
+            // Cut off by a box in the middle of the window, as by a sheet narrower than what it holds.
+            v.col("sheet", ui.Box { w: .Fixed(120.0), style: v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() }) }) { mut v =>
+                v.button_box("wide", "Too wide", .Fixed(200.0), .Fixed(44.0), ink, .Tap)
+            }
+            // A row that fills its card lies under the card's outline, which is no fault.
+            v.col("card", ui.Box { style: v.style(ui.Style { clip_children: true, border: .Some(ui.Color.from_rgb(0x000000u32, 1.0)), border_w: 4.0, pad: ui.Insets.zero() }) }) { mut v =>
+                v.button_box("row", "Under the outline", .Fill, .Fixed(44.0), ink, .Tap)
+            }
+            vein.side_scroll(mut v, e, "strip", 900.0, 44.0) { mut v =>
+                v.button_box("far", "Further on", .Fixed(900.0), .Fixed(44.0), ink, .Tap)
+            }
+        }
+    }
+    fn on(mut _s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Tap => () } }
+}
+
+test "words in the colour of their ground are found, and no others" {
+    let p = testing.phone<Msg>()
+    let app = Unseen { system: p.system }
+    p.show(mut app)
+    assert p.unseen_words() == ["White on white"]
+}
+
+test "what takes a finger past a side is found, and what a strip slides is not" {
+    let p = testing.phone<Msg>()
+    let app = Unseen { system: p.system }
+    let found = kinds(p.problems(mut app))
+    let _ = dbg(found.clone())
+    assert found.contains("sticks out: Too wide") && !found.contains("sticks out: Further on") && !found.contains("sticks out: Under the outline")
+}

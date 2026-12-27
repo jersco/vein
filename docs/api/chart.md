@@ -262,8 +262,10 @@ pub fn sparkline(values: [f32], w: f32, h: f32) -> chart.Plot
 ### chart.under_finger
 
 Which of `places`, points from the left edge, a finger sliding sideways over what this is called in is nearest, or a
-mouse over it, or what the arrows have come to once Tab reached it, and `.None` with none of them. Call it in the column that holds a chart and what is said under it, give it to the
-chart as its `mark`, and both can show the value.
+mouse over it, or what the arrows have come to once Tab reached it, and `.None` with none of them. Call it first in
+the column that holds a chart and what is said under it, give it to the chart as its `mark`, and both can show the
+value. With `words` a screen reader finds it by them and steps it up and down. It is `vein.bare.read` of a row of
+places: for other shapes, and for a marker of your own, call that.
 
 ```blood
 v.col("week", ui.Box {}) { mut v =>
@@ -274,7 +276,7 @@ v.col("week", ui.Box {}) { mut v =>
 ```
 
 ```blood
-pub fn under_finger<Msg>(mut v: ui.View<Msg>, places: [f32]) -> Option<u64>
+pub fn under_finger<Msg>(mut v: ui.View<Msg>, places: [f32], words: str = "") -> Option<u64>
 ```
 
 ### chart.plot

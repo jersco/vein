@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { browser } from '../../pkg/testing/browser.mjs'
 
-const ui = resolve('pkg/ui/web')
+const ui = resolve('pkg/ui/ext/web')
 const engine = await browser()
 const page = await engine.newPage({ viewport: { width: 390, height: 844 } })
 const broken = []
@@ -54,7 +54,7 @@ const checks = await page.evaluate(async () => {
         view.setUint16(60, fade, true); view.setUint16(62, cut ? 0x4000 : 0, true)
         if (!turn) f(64, 0, fade ? pad : 0, wide, fade ? high : high + 2 * pad)
         else {
-            // A turned clip: no box of its own, and how it turns (pkg/ui/gpu/turned.blood).
+            // A turned clip: no box of its own, and how it turns (pkg/ui/ext/gpu/turned.blood).
             f(64, 0, 0, 0, 0, -1, 0, 0, 0)
             f(96, ...turn, -1, 0, 0, 0)
         }

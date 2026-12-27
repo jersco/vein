@@ -13,22 +13,12 @@ fn theme_palette(theme: ui.tokens.Theme) -> ui.Theme {
     }
 }
 
-/// Drops the logical `FOCUS` bit when the committed frame suppresses visible focus styling.
+/// Drops the logical `FOCUS` bit when the committed frame suppresses visible focus styling,
+/// so pointer-clicked buttons do not stay painted as pressed/selected after release.
 @inline(always)
 @budget(max_heap_allocs: 0)
 fn paint_state(state: u8, focus_visible: bool) -> u8 {
     if focus_visible { state } else { state & (255u8 ^ ui.engine.FOCUS) }
-}
-
-/// The state a node's colors are picked in. Only a text field is colored as focused: every other control shows the
-/// focus by the ring alone, and keeps its own colors.
-@inline(always)
-@budget(max_heap_allocs: 0)
-fn fill_state(decl: ui.engine.Decl, shown: ui.engine.Shown, i: u64) -> u8 {
-    let state = shown.state[i]
-    if (state & ui.engine.FOCUS) == 0u8 { return state }
-    let field = shown.focus_visible && i < decl.len() && decl.kind[i] is .Button && ui.engine.field_flags(decl, i).1
-    if field { state } else { state & (255u8 ^ ui.engine.FOCUS) }
 }
 
 /// Resolves a state-dependent color override: pressed/focused prefers `pressed`, falling back to
@@ -879,8 +869,7 @@ pub fn surface_reach(st: ui.Style, at: ui.Rect, alpha: f32, body: SurfaceBody) -
 @inline
 @budget(max_heap_allocs: 0)
 priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_btn: bool,
-    keep_clear: bool, rect: ui.Rect, clip: ui.Rect, clip_r: [f32; 4], alpha: f32, mut bands: DrawBands, mut fb: FrameBuffers, state: u8 = 0u8) -> bool {
-    let at = rect
+    keep_clear: bool, at: ui.Rect, clip: ui.Rect, clip_r: [f32; 4], alpha: f32, mut bands: DrawBands, mut fb: FrameBuffers, state: u8 = 0u8) -> bool {
     // Zero-area or NaN bounds paint nothing (prevents 1 px squircle AA hairlines and bogus band bits).
     if !(at.w > 0.0 && at.h > 0.0) { return false }
     if !touches_clip(at, clip, quad_reach(shown.style[i])) { return false }
@@ -976,7 +965,7 @@ priv fn icon_band_for(mut bands: DrawBands, overlay: bool, at: ui.Rect, clip: ui
 }
 
 @budget(max_heap_allocs: 0)
-priv fn emit_icon(spec: ui.IconSpec, at: ui.Rect, clip: ui.Rect, ic_r: [f32; 4], st: ui.Style, state: u8,
+fn emit_icon(spec: ui.IconSpec, at: ui.Rect, clip: ui.Rect, ic_r: [f32; 4], st: ui.Style, state: u8,
     alpha: f32, off: u32, len: u32, theme: ui.tokens.Theme, mut bands: DrawBands, mut fb: FrameBuffers) {
     // Prewarm is a request for a future frame and has no draw rect.
     if !(spec.kind is .Prewarm) && !touches_clip(at, clip, 0.0) { return }
@@ -1030,27 +1019,7 @@ priv fn emit_icons_before(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: u
         if node >= limit_node { break }
         bands.icon_cur += 1u64
         if node < pn && node < n && decl.text_len[node] > 0u32 {
-            let zoom: f32 = if node < shown.zoomed.len() { shown.zoomed[node].s } else { 1.0 }
-            // An icon that moves (`View.symbol`, or one becoming another) has a pose for this frame.
-            let lo: u64 = 0
-            let hi = decl.icon_poses.len()
-            while lo < hi {
-                let mid = (lo + hi) / 2
-                if decl.icon_poses[mid].icon.to_u64() + 1u64 < bands.icon_cur { lo = mid + 1 } else { hi = mid }
-            }
-            let pose = if lo < decl.icon_poses.len() && decl.icon_poses[lo].icon.to_u64() + 1u64 == bands.icon_cur { decl.icon_poses[lo] }
-                else { ui.engine.IconPose { icon: 0, s: 1.0, a: 1.0, old_at: 0, old_len: 0, old_s: 1.0, old_a: 0.0 } }
-            for turn in 0..2u64 {
-                // What it takes the place of goes first, under it.
-                let (s, a, off, len): (f32, f32, u32, u32) = if turn == 0 { (pose.old_s, pose.old_a, pose.old_at, pose.old_len) } else { (pose.s, pose.a, decl.text_at[node], decl.text_len[node]) }
-                if len == 0u32 || !(a > 0.004) { continue }
-                let at = shown.presented[node]
-                let to = if s == 1.0 { at } else { ui.Rect.new(at.x + at.w * (1.0 - s) * 0.5, at.y + at.h * (1.0 - s) * 0.5, at.w * s, at.h * s) }
-                let before = fb.icons.len()
-                emit_icon(ic.spec, to, safe_clip(shown.clip[node]), shown.clip_radii_at(node),
-                    shown.style[node], fill_state(decl, shown, node), shown.alpha[node] * a, off, len, theme, mut bands, mut fb)
-                if zoom * s != 1.0 && fb.icons.len() > before { let last = fb.icons.len() - 1; fb.icons[last] = fb.icons[last].zoomed(zoom * s) }
-            }
+            emit_posed_icon(decl, shown, theme, ic, node, mut bands, mut fb)
         }
     }
     let gi_from = shown.ghost_icons_from.to_u64()
@@ -1193,65 +1162,6 @@ priv fn rotation_boundary(shown: Shown, i: u64, mut bands: DrawBands, mut fb: Fr
     }
 }
 
-/// Runs between successive live groups. With no bindings, this is one
-/// ordinary pass, with no per-node binding lookup or instance snapshots.
-priv struct LetterInk {
-    tr: ui.Rect, clip: ui.Rect, radii: [f32; 4], size_pt: f32, face: u8, align: u8, rgba: [u8; 4], overlay: bool,
-    word: u16, zoom: ui.engine.Zoomed, zooms: bool
-}
-
-/// Draws the letters `View.transition` placed for node `i`, in place of its text. False when it has none now.
-priv fn emit_letters(decl: ui.engine.Decl, i: u64, ink: LetterInk, mut bands: DrawBands, mut fb: FrameBuffers) -> bool {
-    let lo: u64 = 0
-    let hi = decl.letters.len()
-    while lo < hi {
-        let mid = (lo + hi) / 2
-        if decl.letters[mid].node.to_u64() < i { lo = mid + 1 } else { hi = mid }
-    }
-    if !(lo < decl.letters.len() && decl.letters[lo].node.to_u64() == i) { return false }
-    // Rolling letters come and go inside their line, and may reach as far as they need sideways. Letters an app
-    // moves itself go as far as it says.
-    let reach = ink.size_pt * 0.25
-    let left = ink.tr.x
-    let right = ink.tr.x + ink.tr.w
-    let end = lo
-    while end < decl.letters.len() && decl.letters[end].node.to_u64() == i {
-        left = std.num.min<f32>(left, decl.letters[end].x)
-        right = std.num.max<f32>(right, decl.letters[end].x + decl.letters[end].w)
-        if decl.letters[end].h > 0.0 { reach = std.num.max<f32>(reach, std.f32.abs(decl.letters[end].dy)) }
-        if decl.letters[end].zoom > 0.0 { reach = std.num.max<f32>(reach, decl.letters[end].h) }
-        end += 1
-    }
-    let line = ui.Rect.new(left - ink.size_pt, ink.tr.y - reach, right - left + 2.0 * ink.size_pt, ink.tr.h + 2.0 * reach)
-    let (clip, radii) = ui.engine.clip_rounded_to(ink.clip, ink.radii, line, [0.0, 0.0, 0.0, 0.0])
-    // One place in the order for all of them: they overlap each other on purpose.
-    let at = if ink.zooms { ink.zoom.apply(line) } else { line }
-    let band = band_place_rect(mut bands, ink.overlay, RANK_GLYPH, at, clip)
-    for k in lo..end {
-        let l = decl.letters[k]
-        let a = alpha_u8(ink.rgba[3u64].to_f32() / 255.0 * l.a)
-        if a == 0u8 { continue }
-        let high = if l.h > 0.0 { l.h } else { ink.tr.h }
-        // A smaller or larger letter keeps its middle where it is; a size on its way is placed already.
-        let whole = l.zoom > 0.0
-        let spare = if whole { 0.0 } else { 1.0 - l.s }
-        let tr = ui.Rect.new(l.x + l.w * spare * 0.5, ink.tr.y + l.top + (if whole { 0.0 } else { high * spare * 0.5 }), (if whole { l.w } else { l.w * l.s }) + ink.size_pt * l.s, if whole { high } else { high * l.s })
-        let face = if l.face == 255u8 { ink.face } else { l.face }
-        // Each starts at its own left edge.
-        let run = ui.engine.text_run(tr, clip, l.off, l.len, ink.size_pt * l.s, face, ink.align & 252u8, ink.rgba[0u64], ink.rgba[1u64], ink.rgba[2u64], a)
-        if ink.word != 0 { run = run.tracked(ink.word) }
-        if l.dy != 0.0 { run = run.shifted(0.0, l.dy, 0.0) }
-        if whole {
-            // About its anchor first, then as the box itself is zoomed.
-            let z = if ink.zooms { ink.zoom.s } else { 1.0 }
-            let (tx, ty): (f32, f32) = if ink.zooms { (ink.zoom.tx, ink.zoom.ty) } else { (0.0, 0.0) }
-            run = run.zoomed(l.zoom * z, l.ax * (1.0 - l.zoom) * z + tx, l.ay * (1.0 - l.zoom) * z + ty)
-        } else if ink.zooms { run = run.zoomed(ink.zoom.s, ink.zoom.tx, l.dy * ink.zoom.s + ink.zoom.ty) }
-        fb.runs.push(apply_run_clip_and_band(run, clip, radii, band, mut fb))
-    }
-    true
-}
-
 @budget(max_heap_allocs: 0)
 priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.tokens.Theme,
     gctx: GhostTextCtx, first: u64, end: u64, mut slide: u64, mut field_slide: u64, mut bands: DrawBands, mut fb: FrameBuffers) {
@@ -1313,9 +1223,9 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
             }
             let pad = shown.style[i].pad
             // Text is set where it rests, also while it moves. The shell scales what comes of it, and goes by parts of a pixel.
-            let zoom = if i < shown.zoomed.len() { shown.zoomed[i] } else { ui.engine.Zoomed { rest: at } }
-            let zooms = zoom.s != 1.0 || zoom.tx != 0.0 || zoom.ty != 0.0
-            let rest = zoom.rest
+            let pinch = if i < shown.zoomed.len() { shown.zoomed[i] } else { ui.engine.Zoomed { rest: at } }
+            let pinches = pinch.s != 1.0 || pinch.tx != 0.0 || pinch.ty != 0.0
+            let rest = pinch.rest
             let box = if is_btn {
                 if is_ml_field { editor_text_rect_in(rest, pad, shown.cell_medium) }
                 else { button_text_rect_in(rest, pad, shown.cell_medium) }
@@ -1323,7 +1233,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
             // Set smaller, a line stays on the baseline its neighbors have; in a control it stays in the middle.
             let lift = if fit < 1.0 { (1.0 - fit) * decl.font[i].effective_pt() * if is_btn { 0.6 } else { 0.95 } } else { 0.0 }
             let tr = ui.Rect { y: box.y + lift, ..box }
-            let shown_tr = if zooms { zoom.apply(tr) } else { tr }
+            let shown_tr = if pinches { pinch.apply(tr) } else { tr }
             // Cull on the node rect with a glyph-sized pad: a compact padded
             // button can leave a zero-height text rect, and descenders overhang.
             if !touches_clip(if is_btn { at } else { shown_tr }, clip, 16.0 * f.effective_scale()) { continue }
@@ -1348,10 +1258,10 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
                 if wide_field { run_tr = ui.Rect { w: ghost_ft.min_w, ..tr } }
             }
             let was_field = !live && (ghost_ft.flags & FADE_TEXT_FIELD) != 0u8
-            let grow = shown.scale_at(i)
-            let grow_y = shown.scale_y_at(i)
+            let zoom = shown.scale_at(i)
+            let zoom_y = shown.scale_y_at(i)
             if (has_field || was_field) && !is_ml_field {
-                run_tr = single_line_field_text_band(run_tr, size_pt, grow, grow_y)
+                run_tr = single_line_field_text_band(run_tr, size_pt, zoom, zoom_y)
             }
             // A field's text is clipped to its own rounded box, then to its text rect.
             let (run_clip, run_r) = if has_field || is_ml_field || was_field {
@@ -1375,7 +1285,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
             }
             // Letters on their way to new words are drawn one by one in place of the text.
             if live && !has_field && fit >= 1.0 && decl.letters.len() > 0 {
-                let ink = LetterInk { tr: run_tr, clip: run_clip, radii: run_r, size_pt, face, align, rgba, overlay, word: if f.tracking != 0.0 { f.word() } else { 0 }, zoom, zooms }
+                let ink = LetterInk { tr: run_tr, clip: run_clip, radii: run_r, size_pt, face, align, rgba, overlay, word: if f.tracking != 0.0 { f.word() } else { 0 }, pinch, pinches }
                 if emit_letters(decl, i, ink, mut bands, mut fb) { continue }
             }
             let run = ui.engine.text_run(run_tr, run_clip, run_at, run_len, size_pt, face, align, rgba[0u64], rgba[1u64], rgba[2u64], rgba[3u64])
@@ -1403,16 +1313,16 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
                 }
                 if ghost_ft.slide_fade_y != 0.0 { run = run.faded(ghost_ft.slide_fade_y) }
             }
-            if grow != 1.0 || grow_y != 1.0 {
+            if zoom != 1.0 || zoom_y != 1.0 {
                 let slide_by = std.simd.f32x2.to_array(run.shift)
-                run.shift = std.simd.f32x2.from_array([slide_by[0] * grow, slide_by[1] * grow_y])
+                run.shift = std.simd.f32x2.from_array([slide_by[0] * zoom, slide_by[1] * zoom_y])
                 let soft = (run.fade & 0x3FFFu16).to_f32() / 64.0
-                if soft > 0.0 { run = run.faded(soft * grow_y) }
+                if soft > 0.0 { run = run.faded(soft * zoom_y) }
             }
             let sh = std.simd.f32x2.to_array(run.shift)
             let shifted_tr = ui.Rect.new(run_tr.x + sh[0u64], run_tr.y + sh[1u64], run_tr.w, run_tr.h)
-            if grow != 1.0 || grow_y != 1.0 {
-                if live && grow == grow_y {
+            if zoom != 1.0 || zoom_y != 1.0 {
+                if live && zoom == zoom_y {
                     if unscaled_origin(decl, shown, i) is .Some((ux, uy)) {
                         let rest_x = ux + (run_tr.x - at.x)
                         let rest_y = uy + (run_tr.y - at.y)
@@ -1425,16 +1335,16 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
                     run.loose = 1.0
                 }
             }
-            if zooms {
-                run = run.zoomed(zoom.s, sh[0u64] * zoom.s + zoom.tx, sh[1u64] * zoom.s + zoom.ty)
-                shifted_tr = zoom.apply(shifted_tr)
+            if pinches {
+                run = run.zoomed(pinch.s, sh[0u64] * pinch.s + pinch.tx, sh[1u64] * pinch.s + pinch.ty)
+                shifted_tr = pinch.apply(shifted_tr)
             }
             let run_band: u32 = if rgba[3u64] > 0u8 && shifted_tr.w > 0.0 && shifted_tr.h > 0.0 {
                 band_place_rect(mut bands, overlay, RANK_GLYPH, shifted_tr, run_clip)
             } else {
                 band_current(bands, overlay)
             }
-            fb.runs.push(apply_run_clip_and_band(run, run_clip, run_r, run_band, mut fb, grow, 0u32, grow_y))
+            fb.runs.push(apply_run_clip_and_band(run, run_clip, run_r, run_band, mut fb, zoom, 0u32, zoom_y))
         }
     }
 }

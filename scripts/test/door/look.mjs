@@ -1,11 +1,12 @@
 // Compares the two halves of the proof's rows in a picture of its screen: painted by a door, and by plain boxes.
 //   node scripts/test/door/look.mjs PICTURE.png [TARGET]
+// Android's picture is smaller than the screen it was taken of, which smooths every edge in it.
 import { readFileSync } from 'node:fs'
 import { inflateSync } from 'node:zlib'
 
 const names = ['records', 'the shader\'s numbers', 'one over another, and half clear', 'written by fn frame', 'a shape with indices', 'a picture under any alpha', 'a picture in layers', 'cut by round corners', 'faded', 'turned, with a box over it',
     'depth: two triangles that cross', 'depth: a later draw behind, and nothing before 0 or behind 1', 'depth: a hole by discard', 'the same shader without depth',
-    'depth: two doors, one over the other', 'depth: two doors side by side', 'triangles seen from behind left out', 'depth: turned, faded and in round corners']
+    'depth: two doors, one over the other', 'depth: two doors side by side', 'triangles seen from behind left out', 'depth: turned, faded and in round corners', 'depth: a picture in layers', 'depth: a slanted edge is smooth where asked for, and only there']
 const near = 10 // How far apart two channels may be, of 255.
 
 function png(file) {
@@ -51,9 +52,30 @@ const top = inner(0, p.high - 1, (y) => p.at(mid, y)), bottom = inner(p.high - 1
 if (!(right - left > 100 && bottom - top > 100)) { console.log(`no proof in this picture (${left} to ${right}, ${top} to ${bottom} of ${p.wide} by ${p.high})`); process.exit(1) }
 const half = (right - left + 1) / 2, tall = (bottom - top + 1) / names.length
 let bad = 0
+// Nothing plain makes a slanted edge, so the last row is not compared: its lines with a pixel between the two colours
+// are counted, most of them on the left, which asks for smooth edges, and hardly one on the right, which does not.
+const smoothed = (row) => {
+    const tall0 = top + row * tall, ink = p.at(left + half * 0.1, tall0 + tall * 0.2), ground = p.at(left + half * 0.9, tall0 + tall * 0.8)
+    const apart = (a, b) => Math.max(...a.map((c, k) => Math.abs(c - b[k]))) > near
+    return [left, left + half].map((from) => {
+        let lines = 0, between = 0
+        for (let y = 3; y < tall - 3; y++, lines++) {
+            for (let x = 3; x < half - 3; x++) {
+                const c = p.at(from + x, tall0 + y)
+                if (apart(c, ink) && apart(c, ground)) { between++; break }
+            }
+        }
+        return between / lines
+    })
+}
 for (const [row, name] of names.entries()) {
-    // Only the web paints depth so far.
-    if (name.startsWith('depth:') && (process.argv[3] ?? 'web') !== 'web') { console.log(`- ${name}: not painted there yet`); continue }
+    if (row === names.length - 1) {
+        if (process.argv[3] === 'android') { console.log(`– ${name}: not told in a picture made smaller than the screen`); continue }
+        const [with_depth, without] = smoothed(row), ok = with_depth > 0.8 && without < 0.1
+        if (!ok) bad++
+        console.log(`${ok ? '✓' : '✗'} ${name}${ok ? '' : `: ${(100 * with_depth).toFixed(0)} % of the lines on the left have a pixel between, and ${(100 * without).toFixed(0)} % on the right`}`)
+        continue
+    }
     let off = 0, all = 0, worst = 0, where = ''
     for (let y = 2.5; y < tall - 2; y += tall / 24) for (let x = 2.5; x < half - 2; x += half / 96) {
         // Two colours meet at each quarter, inside a pixel, and a painter is free in how it mixes them there.

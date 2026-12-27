@@ -1,0 +1,79 @@
+/// A size that a drag changes, with nothing of Vein's look on it: what the divider of `vein.panes` is made of.
+namespace vein.bare
+
+/// What a `resize` is besides its size. `first` is what two presses, the Return key and a screen reader's press send, such
+/// as the size it starts with, or 0 for you to read so. `said` is what a screen reader takes the size for, such as "40%".
+/// With `below` the line lies flat, and a drag up or down changes a height.
+pub struct ResizeSpec { pub first: f32 = 0.0, pub said: str = "", pub below: bool = false }
+
+/// A divider drawn by you: a finger or the mouse drags it, two presses put the size back, the arrow keys and a screen
+/// reader step it, and right to left it goes the other way. `at` is a `View.slide` of yours that holds the size in
+/// points: it follows the finger, a little past `ends` too, so size what stands beside it by it. `send` gets the new
+/// size once the finger leaves it or a key steps it, `ends.step` points at a time (24 without one); your app keeps it.
+/// `b` is the box the finger works in. With no `words` it is for a finger and a mouse alone, as a second place to drag.
+///
+/// ```blood
+/// let at = v.slide("width", s.width)
+/// v.row("split", ui.Box { h: .Fill }) { mut v =>
+///     v.col("side", ui.Box { w: .Fixed(v.slide_now(at).x) }) { mut v => vein.text(mut v, e, "files", "Files", .Body, .Primary) }
+///     vein.bare.resize(mut v, e, "bar", "Divider", ui.Box { w: .Fixed(12.0), h: .Fill }, at, vein.Range { min: 120.0, max: 400.0 }, { x => .Width(x) }) { mut v, move s =>
+///         vein.shape(mut v, "line", .Fixed(2.0), .Fill, e.color(if s.lifted { .Tint } else { .Tertiary }), .Sharp, 0.0)
+///     }
+/// }
+/// ```
+@inline
+pub fn resize<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, b: ui.Box, at: ui.Slide, ends: vein.Range, send: |f32| -> Msg, spec: ResizeSpec = ResizeSpec {}, body: |mut ui.View<Msg>, move State| -> ()) {
+    v.stack(key, ui.Box { w: b.w, h: b.h }) { mut v =>
+        let s = resizing(mut v, e, words, at, ends, spec, { x => send(x) })
+        v.stack("in", ui.Box { style: ui.StyleId.none(), ..b }) { mut v =>
+            v.read_once()
+            body(mut v, s)
+        }
+    }
+}
+
+/// Follows the finger, hears two taps, declares what the keys and a screen reader step, and says how it all is.
+priv fn resizing<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, at: ui.Slide, ends: vein.Range, spec: ResizeSpec, send: |f32| -> Msg) -> State {
+    let id = v.scope_id().child("action")
+    let off = e.is_disabled()
+    let now = vein.rubber_by(v.slide_now(at).x, ends.min, ends.max, 0.25)
+    let held = std.num.max<f32>(ends.min, std.num.min<f32>(now, ends.max))
+    // Right to left, the first of two sizes stands at the right.
+    let mirrored = !spec.below && v.rtl()
+    if !off {
+        let start = v.slide("drag", 0.0)
+        if v.pan(if spec.below { .Vertical } else { .Sideways }) is .Some(ev) {
+            let (moved, speed) = if spec.below { (ev.my, ev.vy) } else if mirrored { (0.0 - ev.mx, 0.0 - ev.vx) } else { (ev.mx, ev.vx) }
+            let raw = (if start.held { start.x } else { now }) + moved
+            v.slide_hold(start, raw, 0.0)
+            v.slide_hold(at, raw, speed)
+            if ev.kind is .End | .Cancel {
+                let to = std.num.max<f32>(ends.min, std.num.min<f32>(raw, ends.max))
+                v.slide_set(start, 0.0)
+                v.slide_hold(at, vein.rubber_by(raw, ends.min, ends.max, 0.25), speed * 0.25)
+                v.slide_to(at, to, e.theme.motion.settle)
+                if ev.kind is .End { v.answer(send(to)) }
+            }
+        }
+        // The second of two taps within this long after the first.
+        let taps = v.kept("taps", 1)
+        let again = taps[0] > 0.0 && !vein.waited(mut v, "twice.${taps[0].to_u64()}", true, 0.4)
+        if v.tap_over() is .Some(_) {
+            if again { v.answer(send(spec.first)) }
+            taps[0] = if again { 0.0 } else { taps[0] + 1.0 }
+        }
+        v.keep("taps", move taps)
+    }
+    if words != "" {
+        let face = v.style(if off { ui.Style { font: e.unseen().font } } else { e.unseen() })
+        // A finger's and a mouse's taps are heard above: what presses this is the Return key or a screen reader.
+        vein.press_box(mut v, "action", words, .Fill, .Fill, face, off, send(spec.first))
+        if spec.said != "" { v.describe(if off { ui.ADJUSTABLE } else { 0u8 }, spec.said) }
+        if !off {
+            let by = if ends.step > 0.0 { ends.step } else { 24.0 }
+            v.adjusts(send(std.num.max<f32>(held - by, ends.min)), send(std.num.min<f32>(held + by, ends.max)), spec.below, mirrored)
+        }
+    }
+    let up = v.live("up", if at.held { 1.0 } else { 0.0 }, e.theme.motion.press)
+    State { pressed: at.held, lifted: at.held, focused: e.key_focus == id, disabled: off, value: now, at: up, press: up, lift: up, id }
+}

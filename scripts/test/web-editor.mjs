@@ -1,9 +1,9 @@
-// The web's editor with looks (pkg/ui/web/styled.js), used as a person uses it, in a browser without a window:
+// The web's editor with looks (pkg/ui/ext/web/styled.js), used as a person uses it, in a browser without a window:
 // node scripts/test/web-editor.mjs
 import { readFileSync } from 'node:fs'
 import { browser, kind } from '../../pkg/testing/browser.mjs'
 
-const source = readFileSync(new URL('../../pkg/ui/web/styled.js', import.meta.url), 'utf8').replace(/^export /gm, '')
+const source = readFileSync(new URL('../../pkg/ui/ext/web/styled.js', import.meta.url), 'utf8').replace(/^export /gm, '')
 const b = await browser()
 const page = await b.newPage()
 await page.setContent('<style>#host{width:320px;height:200px;font:17px sans-serif}</style><div id=host></div><input id=after aria-label=after>')

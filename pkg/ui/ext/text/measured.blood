@@ -1,0 +1,49 @@
+/// What is ours of `host/text.blood` (docs/design/engine-layer.md).
+namespace ui.engine
+
+/// The fallback width with the letter spacing of `word` after every letter.
+@budget(max_heap_allocs: 0)
+fn host_tracked_fallback(fallback_adv: f32, sc: f32, text: [u8], word: u16) -> f32 {
+    let w = host_fallback_width(fallback_adv, sc, text)
+    let by = ui.tracking_of(word)
+    if by == 0.0 || w == 0.0 { return w }
+    let letters: u64 = 0u64
+    for i in 0u64..text.len() {
+        if ui.utf8_is_lead(text[i]) { letters = letters + 1u64 }
+    }
+    ui.nonneg_f32(w + by * letters.to_f32())
+}
+
+/// How wide a paragraph is when its second line has one short word and the word before comes down to it (`moves_down`),
+/// or `.None` when it stays as `a` and `b` broke it.
+@budget(max_heap_allocs: 0)
+fn host_settled(mc: MeasureCtx, bytes: [u8], a: (u64, u64, f32), b: (u64, u64, f32), space: f32, room: f32, mut cache: SpanCache) -> Option<f32> needs { HostTextProbe } {
+    // Both broken at a space, not inside a word, and one word on the second.
+    if a.1 >= b.0 || bytes[a.1] != ' ' || b.2 > room { return .None }
+    let w0 = b.0
+    while w0 < b.1 && bytes[w0] == ' ' { w0 = w0 + 1u64 }
+    let letters = 0u64
+    for i in w0..b.1 {
+        if bytes[i] == ' ' { return .None }
+        if ui.utf8_is_lead(bytes[i]) { letters = letters + 1u64 }
+    }
+    if letters == 0u64 { return .None }
+    // The first line added up again as the cursor did, keeping its width without the last word.
+    let (cur, before, last, words) = (0.0f32, 0.0f32, 0.0f32, 0u64)
+    let i = a.0
+    while i < a.1 {
+        let from = i
+        while i < a.1 && bytes[i] == ' ' { i = i + 1u64 }
+        let start = i
+        while i < a.1 && bytes[i] != ' ' { i = i + 1u64 }
+        if i == start { break }
+        before = cur
+        last = host_measure_cached(mc, bytes, start, i, mut cache)
+        cur = cur + space * (start - from).to_f32() + last
+        words = words + 1u64
+    }
+    let tail = host_measure_cached(mc, bytes, w0, b.1, mut cache)
+    let both = last + space + tail
+    if words < 2u64 || !moves_down(before, space, tail, both, letters, room) { return .None }
+    .Some(std.num.max<f32>(before, both))
+}

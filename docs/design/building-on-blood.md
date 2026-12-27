@@ -1,7 +1,7 @@
 # Building on Blood's packages
 
 `pkg/ui` began as Blood's `ui`. The aim is to depend on theirs, not to keep a copy. This page says what stands in the
-way. Measured against Blood v0.0.22.
+way. What we add, and where it stands beside theirs, is in [engine-layer.md](engine-layer.md). Measured against Blood v0.0.22.
 
 ## Where our copy differs
 

@@ -1,4 +1,5 @@
-/// What the charts do the same way: reading one, a number, the shades of one ink, and the key under a round one.
+/// What the charts do the same way: a number, the shades of one ink, and the key under a round one. Each is read
+/// under a finger by `vein.bare.read`.
 namespace chart
 
 /// The size of the numbers on a scale, before the user's own text size.
@@ -19,62 +20,21 @@ fn widest_word<Msg>(mut v: ui.View<Msg>, names: [str], font: ui.Font) -> f32 {
     out
 }
 
-/// Which step of a chart is at a place: its number, where the pointer may go with nothing new to show, and whether
-/// the place is on the drawing. A finger that has begun reading goes on wherever it is; a mouse reads only on it.
-struct Under { step: u64, still: Option<ui.Rect> = .None, on: bool = true }
-
-/// Who reads: kept beside the step, so that each lets go of its own reading alone.
-const BY_FINGER: f32 = 1.0
-const BY_MOUSE: f32 = 2.0
-const BY_KEYS: f32 = 3.0
-
-/// The step being read, of `count` from `first`, and whether the keys read it: the one a finger has slid to, a mouse
-/// is over or the arrows have come to, and `.None` with none. Call it first in the box that is read, in every draw.
-/// Every chart reads through this, so that all three say the same and mark the same.
-///
-/// `pick` says what is at a place, from the box's left and top, with `rect` the box on screen. `how` is the finger's
-/// slide. Left and Right go one step, Home and End to the first and the last, and Escape lets go; each new step under
-/// a finger is felt.
-fn read_step<Msg>(mut v: ui.View<Msg>, how: ui.Pan, first: u64, count: u64, pick: |f32, f32, ui.Rect| -> Option<chart.Under>) -> (Option<u64>, bool) {
-    // 0 with nothing read, else the place of its step plus one, and who reads. Given back below: that asks for the one
-    // `draw` that shows what was done, and for none after it.
-    let held = v.kept("on", 2)
-    let (now, by) = (held[0] - 1.0, held[1])
-    if v.pan(how) is .Some(ev) {
-        if ev.kind is .End | .Cancel || count <= first { now = -1.0 } else if pick(ev.x - ev.rect.x, ev.y - ev.rect.y, ev.rect) is .Some(at) {
-            if at.step.to_f32() != now { v.feel(.Tick) }
-            now = at.step.to_f32()
-            by = BY_FINGER
-            if at.still is .Some(r) { v.quiet_within(ui.Rect { x: r.x + ev.rect.x, y: r.y + ev.rect.y, w: r.w, h: r.h }) }
-        }
+/// A square round `x`, `y` in which a place stays in one part of a round chart, so that a finger moving within it draws
+/// nothing: the place is `far` out from the middle at `turn`, a part of a turn from the top, the part's sides are at
+/// `from` and `to`, and `edge` is how far the nearest other border is, such as the rim.
+fn calm(x: f32, y: f32, far: f32, turn: f32, from: f32, to: f32, edge: f32) -> ui.Rect {
+    let near = edge
+    for side in [from, to] {
+        let apart = std.f32.abs(turn - side)
+        apart -= std.f32.floor(apart)
+        apart = std.num.min<f32>(apart, 1.0 - apart)
+        // Past a quarter turn the middle is the nearest place of that side.
+        near = std.num.min<f32>(near, if apart < 0.25 { far * std.f32.sin(apart * ui.motion.TAU) } else { far })
     }
-    if v.hover() is .Some(ev) {
-        let at: Option<chart.Under> = if ev.kind is .Move && count > first { pick(ev.x, ev.y, ev.rect) } else { .None }
-        if at is .Some(found) && found.on {
-            now = found.step.to_f32()
-            by = BY_MOUSE
-            if found.still is .Some(r) { v.quiet_within(r) }
-        } else if by == BY_MOUSE { now = -1.0 }
-    }
-    if count > first {
-        if v.take_keys() is .Some(key) {
-            let (low, high) = (first.to_f32(), (count - 1).to_f32())
-            match key {
-                .Left => { now = if now < 0.0 { high } else { std.num.max<f32>(now - 1.0, low) } }
-                .Right => { now = if now < 0.0 { low } else { std.num.min<f32>(now + 1.0, high) } }
-                .Home => { now = low }
-                .End => { now = high }
-                .Escape => { now = -1.0 }
-                _ => {}
-            }
-            by = BY_KEYS
-        }
-        if by == BY_KEYS && !v.has_keys() { now = -1.0 }
-    }
-    held[0] = now + 1.0
-    held[1] = by
-    v.keep("on", move held)
-    (if now < 0.0 || now.to_u64() < first || now.to_u64() >= count { .None } else { .Some(now.to_u64()) }, by == BY_KEYS)
+    // The square that fits in the circle of that radius.
+    let half = std.num.max<f32>(near, 0.0) * 0.7
+    ui.Rect { x: x - half, y: y - half, w: half * 2.0, h: half * 2.0 }
 }
 
 /// A number of a chart, with a decimal where it has one.

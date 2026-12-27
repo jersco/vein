@@ -45,10 +45,6 @@ pub const SELECTED: u8 = 4u8
 pub const DISABLED: u8 = 8u8
 pub const SELECTABLE: u8 = 16u8
 pub const READ_ONLY: u8 = 32u8
-/// Its value goes up and down (`View.adjusts`).
-pub const ADJUSTABLE: u8 = 64u8
-/// The node was read ahead of where it was declared (`View.reads_first`): a touch finds it before what is under it.
-pub const ON_TOP: u8 = 128u8
 
 namespace ui.engine
 
@@ -885,7 +881,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
         let is_named = false
         let is_draggable = false
         let is_input_handler = false
-        let zooms = false
+        let (zooms, by_value) = (false, false)
         let field_label = Option<(u32, u32)>.None
         let place = Option<(u32, u32)>.None
         let flags: u8 = 0u8
@@ -910,7 +906,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                 if mk.reads_first { early.push(A11yEarly { from: a.curr.nodes.len(), to: 0u64, until: decl.end[i].to_u64() }) }
                 is_draggable = is_draggable || mk.draggable
                 is_input_handler = is_input_handler || (mk.input_handler && !mk.keys_only)
-                zooms = zooms || mk.zooms
+                zooms = zooms || mk.zooms; by_value = by_value || mk.value_names
                 if mk.field_label is .Some(_) { field_label = mk.field_label }
                 if mk.place is .Some(_) { place = mk.place }
                 flags = flags | mk.flags
@@ -1023,7 +1019,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
         if origins.sp > 0u64 { origins.pop_to(i) }
         let role: Option<ui.engine.Role> = match role_of(k, seat, clickable) {
             .Some(v) => .Some(v),
-            .None => if !(k is ui.engine.Kind.Scroll) && decl.has_routes && is_input_handler && (k is ui.engine.Kind.Spacer | ui.engine.Kind.Icon) { .Some(ui.engine.Role.Group) } else { .None }
+            .None => if !(k is ui.engine.Kind.Scroll) && decl.has_routes && (is_input_handler && (k is ui.engine.Kind.Spacer | ui.engine.Kind.Icon) || (flags & ui.ADJUSTABLE) != 0) { .Some(ui.engine.Role.Group) } else { .None }
         }
         if is_named { named_until = decl.end[i].to_u64(); role = .None }
         let is_action = i < named_until && k is ui.engine.Kind.Button
@@ -1051,14 +1047,14 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                 a11y_emitted_ancestor_overflow(decl, shown, a.curr.ids, p, origins)
             }
             let raw_llen = if k is ui.engine.Kind.Text || k is ui.engine.Kind.Button { decl.text_len[i] } else { 0u32 }
-            let (label_at, label_len) = field_label ?? (decl.text_at[i], raw_llen)
+            let (label_at, label_len) = field_label ?? (if by_value { (vat, vlen) } else { (decl.text_at[i], raw_llen) })
             let (lat, llen) = if label_len != 0u32 { put_text(mut a.curr, decl.bytes, label_at, label_len) } else { (0u32, 0u32) }
             if zoom { let said = decl.words.say("Zoom"); lat = a.curr.bytes.len().to_u32(); llen = said.len().to_u32(); std.buf.push_str(mut a.curr.bytes.items, said) }
             let final_role = if field_label is .Some(_) { ui.engine.Role.TextField } else if is_switch { ui.engine.Role.Switch } else if choice == 1u8 { ui.engine.Role.Radio } else if choice == 2u8 { ui.engine.Role.Checkbox } else if is_dialog { ui.engine.Role.Dialog } else if is_heading { ui.engine.Role.Heading } else if is_button { ui.engine.Role.Button } else if is_action { ui.engine.Role.Action } else { value }
             if final_role is .Button | .Radio | .Checkbox { button_words = (lat, llen); button_id = decl.id[i]; button_at = r }
             // What is declared in a box that stands on a button (`View.read_once`) is done with that button.
             if final_role is .Action && i < on_button_until { sem_parent = button_id; o = button_at }
-            let (vstart, vcopied) = if vlen == 0u32 { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, vat, vlen) }
+            let (vstart, vcopied) = if vlen == 0u32 || by_value { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, vat, vlen) }
             let (pos, of): (u64, u64) = if seat is ui.engine.Seat.Row { pos, of } { (pos, of) } else if place is .Some((at, n)) { (at.to_u64(), n.to_u64()) } else { (0, 0) }
             // Its size in words, and as a range the ends it goes between, where a list's row has its place.
             if zoom { for z in a.zooms { if z.node.to_u64() == i { let (start, n) = ui.engine.put_percent(mut a.curr, z.at); vstart = start; vcopied = n; pos = z.least.to_u64(); of = z.most.to_u64() } } }

@@ -41,6 +41,10 @@ vein.section(mut v, e, "wifi", "Network", "") { mut v =>
   about 8 ms, which is all a 120 Hz phone has for a frame, and a phone is slower. From a few hundred rows on, use `list`
   or `lazy_section`, which draw only what is near the screen.
 - A `sheet` opens half high with `Detent.Medium`, fills the screen with `.Large`, and is as high as what is in it with `.Fit`.
+  In a large window it is a card in the middle, as high as what it holds up to 620 points. `.Large` is up to 860 high
+  whatever it holds, and a body with a scroller or a view of its own that fills it, such as a map, keeps the card at its
+  most. A `vein.list` is as high as its rows, so a sheet that filters one gets lower as they go: `.Large` holds it
+  still.
 - A `cover` takes the whole window, under the bar of a sheet, until it is left there. Its body fills the window and is
   told what to keep clear of: `v.col("page", ui.Box { h: .Fill, pad: clear })`. `kept` leaves only your own buttons.
 - Draw sheets, alerts and menus last, in a full-screen `stack`. A menu opens over `s.system.pressed`,
@@ -89,8 +93,8 @@ vein.section(mut v, e, "wifi", "Network", "") { mut v =>
   a foot one under the other: for two side by side, put `vein.buttons` in it.
 - **A body that fills a sheet**: with little in it, a sheet's body is as high as what is seen of the sheet at the
   height it is at, so `v.col("page", ui.Box { h: .Fill, justify: .End })` stands its contents just over the foot, and
-  `.Center`, or a spacer of `.Fill` on each side, puts them in the middle. It scrolls once there is more. Not in a
-  `.Fit` sheet, which is as high as what is in it.
+  `.Center`, or a spacer of `.Fill` on each side, puts them in the middle. It scrolls once there is more. A `.Fit`
+  sheet, and a large window's unless it is `.Large`, is as high as what is in it, so there is no room left to fill.
 - **A chat in a sheet**: a `chat.composer` in `vein.foot`. What scrolls fades out above the box, however far it grows,
   and `vein.sheet_foot_h(mut v, key, guess)` says how tall the foot turned out where the page has to know. A key back to
   the newest message lies over the foot: a box of no height before the composer, shifted up with `v.shift`.
@@ -571,8 +575,9 @@ vein.panes(mut v, e, "editor", vein.PanesSpec { start: 240.0 }, s.editor, { t =>
 // in `on`:  .Editor(t) => s.editor.follow(t)
 ```
 
-`panes` puts two things side by side with a divider a person drags. The arrow keys move it too, and a double click
-puts it back where it started. `s.editor.size` is how wide the first one was left: save it to bring it back. Where
+`panes` puts two things side by side with a divider a person drags. The arrow keys move it too, and a double click or
+Return puts it back where it started. Right to left the first one stands at the right. For a divider of your own, see
+[A divider](behaviour.md#a-divider). `s.editor.size` is how wide the first one was left: save it to bring it back. Where
 there is no room for `min` and `other` side by side, one lies over the other. `PanesSpec.below` puts the second one under the first instead, and
 `start`, `min` and `other` are then heights.
 
@@ -1581,8 +1586,10 @@ from what was drawn.
 
 Every chart that is read, pies, radars and heat maps too and what `chart.under_finger` is around, is read the same
 way by a mouse over it, and by the keys: Tab reaches it, Left and Right go a step, Home and End to the first and the
-last, and Escape lets go. A screen reader says each step the arrows come to; around `under_finger`, where the words are
-yours, say them with `v.announce`.
+last, and Escape lets go. A screen reader finds a chart with `words` as a value and swipes up and down through its
+steps, and says each one it or the arrows come to; around `under_finger`, where the words are yours, give it `words`
+and say each step with `v.announce`. For a drawing of your own that is read so, see
+[A drawing read along](behaviour.md#a-drawing-read-along).
 
 A line with `shape: .Steps` is level across each step and goes straight to the next: a price, a plan.
 
@@ -1919,12 +1926,12 @@ v.stack("photo", ui.Box {}) { mut v =>
 
 In a test, `p.act(mut app, "A photo", "Like")` does what a screen reader does there.
 
-`pkg/ui/gesture.blood` explains the rest, and `pkg/vein/lists/swipe.blood` is built with it.
+`pkg/ui/ext/gesture.blood` explains the rest, and `pkg/vein/lists/swipe.blood` is built with it.
 
 A mouse or a pen over a box, and the keys while it has the keyboard, are read the same way, with no message of your
 app's: `v.hover()` returns where the pointer is (a finger never hovers), `v.take_keys()` makes the box a stop of the Tab
 key and returns Left, Right, Home, End and Escape, and `v.has_keys()` says whether it has the keyboard. `v.hover` takes
-`View.follow` slides or `v.quiet_within` where `draw` should not run at every move. `pkg/ui/hover.blood` has the rest.
+`View.follow` slides or `v.quiet_within` where `draw` should not run at every move. `pkg/ui/ext/hover.blood` has the rest.
 
 Two fingers pinch and turn with `pan(.Pinch)`. `scale` is how many times as far apart they are as when it began, `turn`
 how many degrees clockwise they have turned, and `dx`, `dy` how far their middle went:

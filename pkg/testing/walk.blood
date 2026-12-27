@@ -22,11 +22,14 @@ fn kind_of_words(words: str) -> str {
 }
 
 /// Draws the whole of the screen, scrolling down until nothing new shows, and notes what can be tapped and what the
-/// screen is made of.
-fn Phone.look_over<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, mut made: std.Set<str>, mut taps: Vec<Tap>) {
+/// screen is made of, and the words nobody can see.
+fn Phone.look_over<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, mut made: std.Set<str>, mut taps: Vec<Tap>, mut unseen: Vec<str>) {
     let seen: std.Set<str> = Set.new()
     let before = ""
     for _ in 0..8 {
+        // Words that are still fading in are not judged.
+        p.come_to_rest(mut app)
+        for words in p.unseen_words() { if !unseen.contains(words) { unseen.push(words.clone()) } }
         let touch = ui.ios.touchables(p.w, p.wide.to_f32(), p.down().to_f32())
         let all = p.all()
         let same: Vec<str> = []
@@ -66,8 +69,9 @@ fn Phone.follow_path<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone
 
 /// Goes through the app as someone exploring it would. From the screen `start` gives, it taps everything that can be
 /// tapped, and from each new screen again, scrolling to the end of each. A crash anywhere fails the test, and the last
-/// "walk:" line of its output says which taps led there. `vein test --pictures` takes a picture of every screen,
-/// named after `name` and the taps.
+/// "walk:" line of its output says which taps led there. So do words in the colour of what is behind them, such as
+/// white on white, which a walk says at its end. `vein test --pictures` takes a picture of every screen, named after
+/// `name` and the taps.
 ///
 /// ```blood
 /// test "every screen with nothing in it" {
@@ -82,6 +86,8 @@ pub fn walk<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(name: str, start: |ve
     let known: std.Set<str> = Set.new()
     let paths: Vec<Vec<Tap>> = [[]]
     let next: u64 = 0
+    let unseen: Vec<str> = []
+    let hidden = ""
     while next < paths.len() && out.tried < most {
         let path: Vec<Tap> = []
         for t in paths[next] { path.push(Tap { words: t.words.clone(), nth: t.nth }) }
@@ -98,7 +104,9 @@ pub fn walk<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(name: str, start: |ve
         // The picture is of the top of the screen, before it is scrolled over.
         p.load_pictures(mut app)
         let picture = p.frame_line(if said == "" { name.clone() } else { "$name, $said" })
-        p.look_over(mut app, mut made, mut taps)
+        let before = unseen.len()
+        p.look_over(mut app, mut made, mut taps, mut unseen)
+        for i in before..unseen.len() { hidden = "$hidden\n  \"${unseen[i]}\" ${if said == "" { "on the first screen" } else { "after $said" }}" }
         let parts: Vec<str> = []
         for m in made.items_view() { parts.push(m.clone()) }
         parts.sort()
@@ -113,5 +121,7 @@ pub fn walk<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(name: str, start: |ve
             paths.push(longer)
         }
     }
+    let p = phone<Msg>()
+    assert p.check(hidden == "", "walk: $name: nobody sees these words, which have the colour of what is behind them:$hidden")
     out
 }

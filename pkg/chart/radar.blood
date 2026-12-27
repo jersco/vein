@@ -48,7 +48,7 @@ pub fn radar<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, r: chart.Radar) {
         let name_w = std.num.max<f32>(std.num.min<f32>(all * 0.24, 110.0), 40.0)
         let reach = std.num.max<f32>(std.num.min<f32>(r.size * 0.5 - line * 2.0 - 8.0, all * 0.5 - name_w - 8.0), 20.0)
         let high = (reach + line * 2.0 + 8.0) * 2.0
-        let (at, keyed) = axis_at(mut v, n, all, high)
+        let (at, keyed) = axis_at(mut v, r.words, n, all, high)
         let shown: Option<u64> = if at is .Some(_) { at } else { r.mark }
         v.stack("web", ui.Box { w: .Fixed(all), h: .Fixed(high) }) { mut v =>
             web(mut v, e, r, n, top, colors, shown, all, high, reach)
@@ -81,16 +81,20 @@ priv fn radar_amount(e: vein.Env, values: [f32], i: u64) -> str {
 }
 
 /// The axis being read: the one nearest a finger or a mouse over the web, or the one the arrows have come to.
-priv fn axis_at<Msg>(mut v: ui.View<Msg>, n: u64, wide: f32, high: f32) -> (Option<u64>, bool) {
+priv fn axis_at<Msg>(mut v: ui.View<Msg>, words: str, n: u64, wide: f32, high: f32) -> (Option<u64>, bool) {
     // Where the web stood at the last draw.
     let web_is = v.where_is(v.scope_id().child("web"), ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
-    read_step(mut v, .Sideways, 0, n) { x, y, rect =>
+    vein.bare.read(mut v, words, 0, n, .Sideways) { x, y, rect =>
         let drawn = web_is.w > 0.0
         let cx = if drawn { web_is.x + web_is.w * 0.5 - rect.x } else { rect.w * 0.5 }
         let cy = if drawn { web_is.y + web_is.h * 0.5 - rect.y } else { high * 0.5 }
         let turn = std.f32.atan2(x - cx, 0.0 - (y - cy)) / ui.motion.TAU
         let part = if turn < 0.0 { turn + 1.0 } else { turn }
-        .Some(chart.Under { step: std.f32.round(part * n.to_f32()).to_u64() % n, on: std.f32.abs(y - cy) <= high * 0.5 && std.f32.abs(x - cx) <= wide * 0.5 })
+        let nearest = std.f32.round(part * n.to_f32())
+        let (dx, dy) = (std.f32.abs(x - cx), std.f32.abs(y - cy))
+        let edge = std.num.min<f32>(std.f32.abs(wide * 0.5 - dx), std.f32.abs(high * 0.5 - dy))
+        let still = calm(x, y, std.f32.sqrt(dx * dx + dy * dy), part, (nearest - 0.5) / n.to_f32(), (nearest + 0.5) / n.to_f32(), edge)
+        .Some(vein.bare.Spot { step: nearest.to_u64() % n, on: dy <= high * 0.5 && dx <= wide * 0.5, still: .Some(still) })
     }
 }
 

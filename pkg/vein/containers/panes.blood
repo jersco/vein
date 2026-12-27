@@ -7,22 +7,16 @@ namespace vein
 pub struct Panes {
     /// The first pane in points; 0 is as the spec has it.
     pub size: f32 = 0.0
-    /// Presses on the divider, to tell a second one from a first.
-    pressed: u64 = 0
 }
 
 @derive(Copy)
 pub enum PaneTap {
     /// The first pane was made this wide; 0 puts it back.
     Size(f32)
-    Press(u64)
 }
 
 pub fn Panes.follow(mut p: Panes, tap: PaneTap) {
-    match tap {
-        .Size(points) => p.size = points
-        .Press(n) => p.pressed = n
-    }
+    match tap { .Size(points) => p.size = points }
 }
 
 pub struct PanesSpec {
@@ -38,7 +32,8 @@ pub struct PanesSpec {
 }
 
 /// `first` and `second` in the room there is, as tall as what holds them. A drag of the divider resizes them, the
-/// arrow keys do with the keyboard on it, and a double click puts it back. Where the room is narrower than
+/// arrow keys do with the keyboard on it, and a double click or Return puts it back: the divider is `vein.bare.resize`,
+/// which draws one of your own. Right to left the first pane stands at the right. Where the room is narrower than
 /// `min + other` they stand one over the other, each half as high, and so they do where `below` has too little height.
 ///
 /// ```blood
@@ -73,45 +68,46 @@ pub fn panes<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: st
             else { v.spacer("between", if down { .Fill } else { .Fixed(gap) }, if down { .Fixed(gap) } else { .Fill }) }
             v.col("second", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v => second(mut v, e) }
             v.end(line)
-            if !narrow { pane_grips(mut v, e, spec, state, at, room, wide, most, { t => send(t) }) }
+            if !narrow { pane_grips(mut v, e, spec, at, room, wide, most, { t => send(t) }) }
         }
     }
 }
 
-/// The divider between two panes: what drags it and what a screen reader and the keys move it by.
-priv fn pane_grips<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, spec: PanesSpec, state: Panes, at: ui.Slide, room: f32, wide: f32, most: f32, send: |PaneTap| -> Msg) {
+/// The divider between two panes: an edge a mouse drags anywhere along, and on it the handle, which is for a finger,
+/// the keyboard and a screen reader.
+priv fn pane_grips<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, spec: PanesSpec, at: ui.Slide, room: f32, wide: f32, most: f32, send: |PaneTap| -> Msg) {
     let down = spec.below
     let gap = e.theme.shape.line
-    // A second press on the divider within this long after a first puts it back.
-    let again = state.pressed > 0u64 && !waited(mut v, "twice.${state.pressed}", true, 0.4)
-    // One place calls `send` for each, as the compiler wants of a closure that is passed on.
-    let presses = [send(t) for t in [if again { PaneTap.Size(0.0) } else { PaneTap.Press(state.pressed + 1u64) }, PaneTap.Size(std.num.max<f32>(wide - spec.step, spec.min)), PaneTap.Size(std.num.min<f32>(wide + spec.step, most))]]
-    let (press, back) = (presses[0].clone(), presses[0].clone())
-    let done: Option<(f32, bool)> = .None
     let side = std.num.max<f32>(e.theme.size.touch, 24.0)
     let whole = ui.Box { w: .Fill, h: .Fill }
-    // The edge is for a mouse to drag anywhere along it; the handle is for a finger, the keyboard and a
-    // screen reader.
-    let grip = if down { v.open_col("edge", whole) } else { v.open_row("edge", whole) }
+    let ends = vein.Range { min: spec.min, max: most, step: spec.step }
+    let strip: ui.Box = if down { ui.Box { w: .Fill, h: .Fixed(8.0) } } else { ui.Box { w: .Fixed(8.0), h: .Fill } }
+    let edge = if down { v.open_col("edge", whole) } else { v.open_row("edge", whole) }
     v.spacer("before", if down { .Fill } else { .Fixed(wide + gap * 0.5 - 4.0) }, if down { .Fixed(wide + gap * 0.5 - 4.0) } else { .Fill })
-    if edge_grip(mut v, e, at, wide, spec.min, most, true, .Some(move press), down) is .Some(drag) { done = .Some(drag) }
-    v.end(grip)
-    let held = if down { v.open_col("over", ui.Box { w: .Fill, h: .Fill, align: .Center }) } else { v.open_row("over", ui.Box { w: .Fill, h: .Fill, align: .Center }) }
+    vein.bare.resize(mut v, e, "grip", "", strip, at, ends, { x => send(PaneTap.Size(x)) }, vein.bare.ResizeSpec { below: down }) { mut v, move _s => edge_line(mut v, e, at.held, down) }
+    v.end(edge)
+    let over = if down { v.open_col("over", ui.Box { w: .Fill, h: .Fill, align: .Center }) } else { v.open_row("over", ui.Box { w: .Fill, h: .Fill, align: .Center }) }
     v.spacer("before", .Fixed(if down { 0.0 } else { wide + gap * 0.5 - side * 0.5 }), .Fixed(if down { wide + gap * 0.5 - side * 0.5 } else { gap }))
-        v.stack("handle", ui.Box.fixed(side, side)) { mut v =>
-            let lit = at.held || v.hover_within(v.scope_id())
-            let face = v.style(e.unseen())
-            v.button_box("divider", e.say("Divider"), .Fill, .Fill, face, move back)
-            v.describe(0u8, "${(wide / room * 100.0 + 0.5).to_u64()}%")
-            // Flat, the up key takes the divider up.
-            v.adjusts(presses[1].clone(), presses[2].clone(), down)
-            v.col("shown", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                v.decorative()
-                let knob = v.style(ui.Style { bg: .Some(if lit { e.color(.Tint) } else { e.color(.Tertiary) }), radius: 3.0, pad: ui.Insets.zero() })
-                v.rect("knob", ui.Box { w: .Fixed(if down { 36.0 } else { 6.0 }), h: .Fixed(if down { 6.0 } else { 36.0 }), style: knob })
-            }
-            if grip_drag(mut v, e, at, wide, spec.min, most, down) is .Some(drag) { done = .Some(drag) }
+    let told = vein.bare.ResizeSpec { below: down, said: "${(wide / room * 100.0 + 0.5).to_u64()}%" }
+    vein.bare.resize(mut v, e, "handle", e.say("Divider"), ui.Box.fixed(side, side), at, ends, { x => send(PaneTap.Size(x)) }, told) { mut v, move s =>
+        let lit = s.pressed || v.hover_within(v.scope_id())
+        v.col("shown", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            let knob = v.style(ui.Style { bg: .Some(if lit { e.color(.Tint) } else { e.color(.Tertiary) }), radius: 3.0, pad: ui.Insets.zero() })
+            v.rect("knob", ui.Box { w: .Fixed(if down { 36.0 } else { 6.0 }), h: .Fixed(if down { 6.0 } else { 36.0 }), style: knob })
         }
-    v.end(held)
-    if done is .Some((to, cancelled)) && !cancelled { v.answer(send(.Size(std.num.max<f32>(spec.min, std.num.min<f32>(to, most))))) }
+    }
+    v.end(over)
+}
+
+/// The line along the edge of the first pane, tinted under a mouse and while it is dragged.
+priv fn edge_line<Msg>(mut v: ui.View<Msg>, e: Env, held: bool, down: bool) {
+    let st = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.outline)), corners: .Sharp, pad: ui.Insets.zero() })
+    grip_line(mut v, "rest", e.theme.shape.line, st, down)
+    let over = v.hover_within(v.scope_id())
+    let lit = v.spring("lit", if over || held { 1.0 } else { 0.0 }, e.theme.motion.touch)
+    if lit > 0.01 {
+        let tinted = v.style(ui.Style { bg: .Some(e.color(.Tint).with_alpha(0.55 * ui.clamp01(lit))), corners: .Sharp, transition: .Snap, pad: ui.Insets.zero() })
+        grip_line(mut v, "mark", 2.0, tinted, down)
+    }
 }

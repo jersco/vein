@@ -52,6 +52,9 @@ pub struct Layer {
     pub pulled: ui.Slide
     /// A finger pulls it.
     pub lifted: bool = false
+    /// What it stands by, for a panel you place yourself: the rectangle of `.By`, or where the box it was opened
+    /// `beside` was last seen, and the whole window without either. In `panel`'s block it is where that is now.
+    pub from: ui.Rect
     /// They have just asked to leave: a touch outside, Escape, Back or a screen reader. For one whose open you keep in the
     /// view and not in your app.
     pub left: bool = false
@@ -72,6 +75,8 @@ pub struct Layer {
     share: f32 = 0.0
     /// The panel is held to a height, and no higher than `room`.
     held: bool = false
+    /// It was opened `beside` a box.
+    by_box: bool = false
     room: f32 = 0.0
     /// How much of a panel's foot lies under the home indicator.
     under: f32 = 0.0
@@ -85,6 +90,9 @@ pub struct Layer {
 /// What your block declares lies over the whole window: what is behind the panel as you like, and the panel with
 /// `o.panel`, which puts it where `spec.stands` says, never past the window or under the keyboard.
 ///
+/// `beside` is the key of a box declared just before, in the same box, that it opens from. It then stands by that box,
+/// whatever `spec.stands` says, and `o.from` is where the box was last seen, scrolled, zoomed or turned.
+///
 /// ```blood
 /// vein.bare.layer(mut v, e, "filters", s.open, .Some(.Closed), vein.bare.LayerSpec { stands: .Foot }) { mut v, move o =>
 ///     let ground = v.style(ui.Style { bg: .Some(white), radius: 4.0, corners: .Rounded })
@@ -95,34 +103,44 @@ pub struct Layer {
 /// }
 /// ```
 @inline
-pub fn layer<Msg: std.Clone>(mut v: ui.View<Msg>, e: vein.Env, key: str, open: bool, move closed: Option<Msg>, spec: vein.bare.LayerSpec = vein.bare.LayerSpec {}, body: |mut ui.View<Msg>, move vein.bare.Layer| -> ()) {
-    let how = ui.Layer { open, holds: spec.holds, kept: spec.kept, motion: spec.motion, fades: spec.fades, here: spec.here }
+pub fn layer<Msg: std.Clone>(mut v: ui.View<Msg>, e: vein.Env, key: str, open: bool, move closed: Option<Msg>, spec: vein.bare.LayerSpec = vein.bare.LayerSpec {}, beside: str = "", body: |mut ui.View<Msg>, move vein.bare.Layer| -> ()) {
+    let how = layer_how(open, spec, beside)
     // A layer is a tree of its own: the direction of where it was asked for does not reach it by itself.
     let rtl = v.rtl()
     vein.cover_foot(mut v, key, open && spec.holds is .All && spec.stands is .Foot | .Window)
     let .Some(over) = v.open_layer(key, how) else { let _ = move closed; return }
-    let o = opening(mut v, e, over.stands, over.left is .Some(_), move closed, spec)
+    let o = closes(mut v, e, opening(mut v, over.stands, over.left is .Some(_), how_stands(spec, beside)), move closed)
+    o.by_box = beside != ""
     o.rtl = rtl
     body(mut v, o)
     if v.close_layer(move over) is .Some(left) { layer_left(mut v, o, left) }
 }
 
-/// Keeps the message that closes it, and says how it all is.
-priv fn opening<Msg: std.Clone>(mut v: ui.View<Msg>, e: vein.Env, stands: ui.Stands, left: bool, move closed: Option<Msg>, spec: vein.bare.LayerSpec) -> vein.bare.Layer {
+/// `layer` for one of Vein's that keeps itself open and sends nothing as it is left: its block asks `o.left`. It copies
+/// no message, so it serves those whose messages cannot be copied, such as a list's row.
+@inline
+fn layer_own<Msg>(mut v: ui.View<Msg>, key: str, spec: vein.bare.LayerSpec, beside: str, body: |mut ui.View<Msg>, move vein.bare.Layer| -> ()) {
+    let .Some(over) = v.open_layer(key, layer_how(true, spec, beside)) else { return }
+    let o = opening(mut v, over.stands, over.left is .Some(_), how_stands(spec, beside))
+    o.by_box = beside != ""
+    body(mut v, o)
+    let _ = v.close_layer(move over)
+}
+
+priv fn layer_how(open: bool, spec: vein.bare.LayerSpec, beside: str) -> ui.Layer {
+    let near: ui.Near = if beside != "" { .Key(beside.clone()) } else if spec.stands is .By(at) { .Rect(at) } else { .Window }
+    ui.Layer { open, near, holds: spec.holds, kept: spec.kept, motion: spec.motion, fades: spec.fades, here: spec.here }
+}
+
+/// One opened `beside` a box stands by it.
+priv fn how_stands(spec: vein.bare.LayerSpec, beside: str) -> vein.bare.LayerSpec {
+    if beside == "" { spec } else { vein.bare.LayerSpec { stands: .By(ui.Rect.zero()), ..spec } }
+}
+
+/// How it all is.
+priv fn opening<Msg>(mut v: ui.View<Msg>, stands: ui.Stands, left: bool, spec: vein.bare.LayerSpec) -> vein.bare.Layer {
     let still = ui.Slide { id: ui.Id.none(), x: 0.0, v: 0.0, to: 0.0, held: false }
-    let o = vein.bare.Layer { at: stands.shown, came: stands.came, pulled: still, left, id: v.scope_id(), spec, window: ui.Size { w: v.width(), h: v.height() } }
-    match move closed {
-        .Some(msg) => {
-            o.closed = .Some(v.hold_msg(msg.clone()))
-            // The way out ends over a panel that stands by something: a touch on the rest of the window closes too.
-            if spec.stands is .By(_) && !spec.kept && !(spec.holds is .Nothing) {
-                v.rect("beside", ui.Box { h: .Fill, style: v.style(e.unseen()) })
-                v.on_click(move msg)
-                v.decorative()
-            }
-        }
-        .None => {}
-    }
+    let o = vein.bare.Layer { at: stands.shown, came: stands.came, pulled: still, left, from: stands.from, id: v.scope_id(), spec, window: ui.Size { w: v.width(), h: v.height() } }
     if spec.stands is .Foot {
         let rest = v.slide("rest", 1.0)
         // One that is open as the app starts does not come up: it is there.
@@ -135,6 +153,24 @@ priv fn opening<Msg: std.Clone>(mut v: ui.View<Msg>, e: vein.Env, stands: ui.Sta
     }
     o.lifted = o.at.held || o.pulled.held
     o
+}
+
+/// Keeps the message that closes it.
+priv fn closes<Msg: std.Clone>(mut v: ui.View<Msg>, e: vein.Env, o: vein.bare.Layer, move closed: Option<Msg>) -> vein.bare.Layer {
+    let out = o
+    match move closed {
+        .Some(msg) => {
+            out.closed = .Some(v.hold_msg(msg.clone()))
+            // The way out ends over a panel that stands by something: a touch on the rest of the window closes too.
+            if o.spec.stands is .By(_) && !o.spec.kept && !(o.spec.holds is .Nothing) {
+                v.rect("beside", ui.Box { h: .Fill, style: v.style(e.unseen()) })
+                v.on_click(move msg)
+                v.decorative()
+            }
+        }
+        .None => {}
+    }
+    out
 }
 
 /// Sends what closes it.
@@ -300,8 +336,10 @@ priv fn placing<Msg>(mut v: ui.View<Msg>, e: vein.Env, o: vein.bare.Layer, b: ui
             place = ui.Box { h: .Fill, justify: .Center, pad: ui.Insets { left: room.x, top: room.y, right: screen.w - room.x - room.w, bottom: screen.h - room.y - room.h } }
         }
         .By(from) => {
+            // The box it is beside is followed by itself.
             v.open_as(o.id)
-            let near = v.anchored("from", from)
+            let near = if o.by_box { o.from } else { v.anchored("from", from) }
+            s.from = near
             v.close_as()
             let safe = e.look.safe
             let room = e.over_room(screen)

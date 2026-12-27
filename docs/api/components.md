@@ -8,7 +8,7 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Address](#address): `addresses`, `Link`, `Link.text`, `link`, `Link.on`, `Link.query`, `At`, `At.read`, `At.is`, `At.under`, `At.word`, `At.number`, `At.query`, `At.link`, `At.from_url`
 - [Alert](#alert): `Action`, `alert`, `prompt`, `confirmation_dialog`
 - [Arrive](#arrive): `Arrival`, `arrive`
-- [Behaviour alone](#behaviour-alone): `ChooseSpec`, `Choice`, `choose`, `choice`, `Choice.place`, `Choice.lifted`, `Choice.lit`, `Choice.option`, `Choice.area`, `Choice.thumb`, `Choice.swipe`, `Choice.sweep`, `FieldSpec`, `Field`, `field`, `Field.input`, `Field.reveal`, `Field.field`, `HeaderSpec`, `Header`, `header`, `Header.scroll`, `Header.arrives`, `Header.leaves`, `Header.grows`, `Header.holds`, `Header.crosses`, `Header.back_key`, `Header.leading`, `Header.trailing`, `Header.has_foot`, `Header.foot`, `Place`, `LayerSpec`, `Layer`, `layer`, `Layer.rises`, `Layer.covers`, `Layer.pull`, `Layer.panel`, `Layer.inside`, `Layer.focus`, `Layer.tells`, `Held`, `held`, `ListTap`, `ListKeys`, `ListSpec`, `List`, `List.follow`, `Lines`, `list`, `lines`, `Lines.lazy`, `Lines.stop`, `Lines.line`, `Swept`, `sweep`, `PressSpec`, `press`, `AreaSpec`, `press_area`, `also_says`, `press_state`, `hold`, `takes_drops`, `shows_copied`, `RangeSpec`, `range`, `Steps`, `stepper`, `Steps.less`, `Steps.more`, `reorder`, `State`, `Part`, `State.of`, `State.stop`, `State.hovered`, `Strip`, `strip`, `Swipe`, `swipe`, `Swipe.shows`, `Swipe.button`, `Swipe.row`, `TabsSpec`, `tabs`, `State.mark`, `State.still`, `State.places`, `State.reached`, `State.unreached`, `State.place_wide`, `State.boxes`, `Says`, `ToggleSpec`, `toggle`, `State.swipe`, `State.thumb`, `State.fill`, `WheelSpec`, `wheel`, `ZoomSpec`, `Zoom`, `zoom`, `Zoom.content`
+- [Behaviour alone](#behaviour-alone): `ChooseSpec`, `Choice`, `choose`, `choice`, `Choice.place`, `Choice.lifted`, `Choice.lit`, `Choice.option`, `Choice.area`, `Choice.thumb`, `Choice.swipe`, `Choice.sweep`, `FieldSpec`, `Field`, `field`, `Field.input`, `Field.code`, `digits`, `Field.reveal`, `Field.clear`, `Field.left`, `field_key`, `Field.field`, `HeaderSpec`, `Header`, `header`, `Header.scroll`, `Header.arrives`, `Header.leaves`, `Header.grows`, `Header.holds`, `Header.crosses`, `Header.back_key`, `Header.leading`, `Header.trailing`, `Header.has_foot`, `Header.foot`, `Place`, `LayerSpec`, `Layer`, `layer`, `Layer.rises`, `Layer.covers`, `Layer.pull`, `Layer.panel`, `Layer.inside`, `Layer.focus`, `Layer.tells`, `Held`, `held`, `ListTap`, `ListKeys`, `ListSpec`, `List`, `List.follow`, `Lines`, `list`, `keys_under`, `lines`, `Lines.lazy`, `Lines.stop`, `Lines.line`, `Swept`, `sweep`, `PressSpec`, `press`, `AreaSpec`, `press_area`, `also_says`, `press_state`, `hold`, `takes_drops`, `shows_copied`, `RangeSpec`, `range`, `Steps`, `stepper`, `Steps.less`, `Steps.more`, `Spot`, `read`, `read_back`, `reorder`, `ResizeSpec`, `resize`, `State`, `Part`, `State.of`, `State.stop`, `State.hovered`, `Strip`, `strip`, `Swipe`, `swipe`, `Swipe.shows`, `Swipe.button`, `Swipe.row`, `TabsSpec`, `tabs`, `State.mark`, `State.still`, `State.places`, `State.reached`, `State.unreached`, `State.place_wide`, `State.boxes`, `Says`, `ToggleSpec`, `toggle`, `State.swipe`, `State.thumb`, `State.fill`, `WheelSpec`, `wheel`, `ZoomSpec`, `Zoom`, `zoom`, `Zoom.content`
 - [Bottom accessory](#bottom-accessory): `bottom_accessory`
 - [Button](#button): `ButtonStyle`, `ControlSize`, `Role`, `ButtonSpec`, `button`, `buttons`, `button_row`, `pressable`, `IconSpec`, `icon_button`, `bar_group`, `bar_item`, `bar_chip`, `ActionSpec`, `action_button`
 - [Callout](#callout): `CalloutKind`, `CalloutSpec`, `callout`
@@ -566,10 +566,12 @@ pub fn Choice.sweep<Msg>(c: Choice, mut v: ui.View<Msg>)
 
 What a field holds (the keyboard it gets, and what the phone or browser fills in) and what is wrong with it, as a
 plain function of your data says it: "" while nothing is. `part` is the key of the field inside its box, for one that
-must keep a key of its own; left out it is the box's.
+must keep a key of its own; left out it is the box's. `asked` is for a field that your app sends the keyboard to, as
+a search that a shortcut opens: each time the number goes up it takes it, and 0 never asks. With `escape_clears`
+Escape empties what is written.
 
 ```blood
-pub struct FieldSpec { pub holds: ui.Content = .Text, pub wrong: str = "", pub part: str = "" }
+pub struct FieldSpec { pub holds: ui.Content = .Text, pub wrong: str = "", pub part: str = "", pub asked: u64 = 0, pub escape_clears: bool = false }
 ```
 
 ### Field
@@ -591,6 +593,8 @@ pub struct Field {
     part: str
     holds: ui.Content
     wrong: str
+    asked: bool
+    escape_clears: bool
 }
 ```
 
@@ -628,6 +632,32 @@ f.input(mut v, e, "Email", "you@example.org", s.email, ui.FieldSpec { h: .Fixed(
 pub fn Field.input<Msg>(f: Field, mut v: ui.View<Msg>, e: vein.Env, name: str, hint: str, value: str, look: ui.FieldSpec, send: |move str| -> Msg)
 ```
 
+### vein.bare.Field.code
+
+`input` for a code: digits alone, at most `places` of them, whatever else is typed or pasted. Give the field
+`holds: .Code` for the keyboard of figures and the code a phone offers from a message. Draw the boxes yourself from
+`vein.bare.digits` and lay this over them.
+
+```blood
+f.code(mut v, e, "Code", s.code, 6, ui.FieldSpec { h: .Fixed(56.0), style: unseen }) { move x => .Code(move x) }
+```
+
+```blood
+pub fn Field.code<Msg>(f: Field, mut v: ui.View<Msg>, e: vein.Env, name: str, value: str, places: u64, look: ui.FieldSpec, send: |move str| -> Msg)
+```
+
+### vein.bare.digits
+
+The first `most` digits in `words`: what a field for a code holds.
+
+```blood
+let typed = vein.bare.digits(s.code, 6)
+```
+
+```blood
+pub fn digits(words: str, most: u64) -> str
+```
+
 ### vein.bare.Field.reveal
 
 Makes the box this is called in the button that shows a password as it is written, and hides it again. Draw what it
@@ -639,6 +669,48 @@ f.reveal(mut v, e)
 
 ```blood
 pub fn Field.reveal<Msg>(f: Field, mut v: ui.View<Msg>, e: vein.Env)
+```
+
+### vein.bare.Field.clear
+
+Makes the box this is called in the button that empties the field: `msg` is what does it. Draw what it looks like
+beside it, and call it only while there is something to empty. A disabled field has none.
+
+```blood
+if s.search != "" { f.clear(mut v, e, .Search("")) }
+```
+
+```blood
+pub fn Field.clear<Msg>(f: Field, mut v: ui.View<Msg>, e: vein.Env, move msg: Msg)
+```
+
+### vein.bare.Field.left
+
+Sends what `then` makes when the keyboard goes from the field that `f.input` has just said: somebody tapped
+elsewhere, or went on to something else. Say it right after `f.input`.
+
+```blood
+f.input(mut v, e, "Name", "", s.name, ui.FieldSpec { h: .Fixed(44.0) }) { move x => .Name(move x) }
+f.left(mut v, { => .Some(.Done) })
+```
+
+```blood
+pub fn Field.left<Msg>(f: Field, mut v: ui.View<Msg>, then: || -> Option<Msg>)
+```
+
+### vein.bare.field_key
+
+A key of a field's own, as the arrows of one that holds a time: it sends `msg` while the field declared since `mark`,
+a `v.declared()` asked before it, is typed in. In the block of a `field`, `if f.focused { v.key(..) }` says the same.
+
+```blood
+let mark = v.declared()
+vein.field(mut v, e, "n", vein.FieldOptions { holds: .Number }, s.n) { move x => .Typed(move x) }
+vein.bare.field_key(mut v, e, mark, .Up, ui.Mods {}, .More)
+```
+
+```blood
+pub fn field_key<Msg>(mut v: ui.View<Msg>, e: vein.Env, mark: u64, key: ui.KeyIn, mods: ui.Mods, move msg: Msg)
 ```
 
 ### vein.bare.Field.field
@@ -942,6 +1014,9 @@ pub struct Layer {
     pub pulled: ui.Slide
     /// A finger pulls it.
     pub lifted: bool = false
+    /// What it stands by, for a panel you place yourself: the rectangle of `.By`, or where the box it was opened
+    /// `beside` was last seen, and the whole window without either. In `panel`'s block it is where that is now.
+    pub from: ui.Rect
     /// They have just asked to leave: a touch outside, Escape, Back or a screen reader. For one whose open you keep in the
     /// view and not in your app.
     pub left: bool = false
@@ -962,6 +1037,8 @@ pub struct Layer {
     share: f32 = 0.0
     /// The panel is held to a height, and no higher than `room`.
     held: bool = false
+    /// It was opened `beside` a box.
+    by_box: bool = false
     room: f32 = 0.0
     /// How much of a panel's foot lies under the home indicator.
     under: f32 = 0.0
@@ -978,6 +1055,9 @@ is false, what was drawn last goes with `at`.
 What your block declares lies over the whole window: what is behind the panel as you like, and the panel with
 `o.panel`, which puts it where `spec.stands` says, never past the window or under the keyboard.
 
+`beside` is the key of a box declared just before, in the same box, that it opens from. It then stands by that box,
+whatever `spec.stands` says, and `o.from` is where the box was last seen, scrolled, zoomed or turned.
+
 ```blood
 vein.bare.layer(mut v, e, "filters", s.open, .Some(.Closed), vein.bare.LayerSpec { stands: .Foot }) { mut v, move o =>
     let ground = v.style(ui.Style { bg: .Some(white), radius: 4.0, corners: .Rounded })
@@ -989,7 +1069,7 @@ vein.bare.layer(mut v, e, "filters", s.open, .Some(.Closed), vein.bare.LayerSpec
 ```
 
 ```blood
-pub fn layer<Msg: std.Clone>(mut v: ui.View<Msg>, e: vein.Env, key: str, open: bool, move closed: Option<Msg>, spec: vein.bare.LayerSpec = vein.bare.LayerSpec {}, body: |mut ui.View<Msg>, move vein.bare.Layer| -> ())
+pub fn layer<Msg: std.Clone>(mut v: ui.View<Msg>, e: vein.Env, key: str, open: bool, move closed: Option<Msg>, spec: vein.bare.LayerSpec = vein.bare.LayerSpec {}, beside: str = "", body: |mut ui.View<Msg>, move vein.bare.Layer| -> ())
 ```
 
 ### vein.bare.Layer.rises
@@ -1241,6 +1321,20 @@ vein.bare.list(mut v, e, "files", ui.Box {}, names.len(), s.list.at, { t => .Fil
 pub fn list<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, count: u64, at: Option<u64>, send: |ListTap| -> Msg, spec: ListSpec = ListSpec {}, body: |mut ui.View<Msg>, move Lines| -> ())
 ```
 
+### vein.bare.keys_under
+
+The keys of lines that open under a text field, which keeps the keyboard, as a combobox's suggestions do: Up and Down
+go through `count` of them, round at the ends, Return picks line `at` and Escape sends `away`. Call it while they are
+open. A `list` with `keys: .Field` does the same for lines that stay, without going round.
+
+```blood
+if s.open { vein.bare.keys_under(mut v, names.len(), s.at, { t => .Names(t) }, .Close) }
+```
+
+```blood
+pub fn keys_under<Msg>(mut v: ui.View<Msg>, count: u64, at: u64, send: |ListTap| -> Msg, move away: Msg)
+```
+
 ### vein.bare.lines
 
 `count` lines that the arrow keys move the keyboard through, as a menu's: your app keeps nothing of where they are,
@@ -1339,10 +1433,11 @@ pub fn sweep<Msg>(mut v: ui.View<Msg>, area: ui.Rect, ends: [f32]) -> Swept
 
 What a press does besides being pressed. `give` is how much of its size it loses under a finger, `dim` how faint it
 is while disabled. `on` makes it one that is chosen or not, as a filter is, and a screen reader says so. With `lit`
-its ground fills with that color under a finger and fades once it is up.
+its ground fills with that color under a finger and fades once it is up. A screen reader says `hint` after the words:
+what the press does, where the words do not.
 
 ```blood
-pub struct PressSpec { pub give: f32 = 0.0, pub dim: f32 = 1.0, pub on: Option<bool> = .None, pub lit: Option<ui.Color> = .None }
+pub struct PressSpec { pub give: f32 = 0.0, pub dim: f32 = 1.0, pub on: Option<bool> = .None, pub lit: Option<ui.Color> = .None, pub hint: str = "" }
 ```
 
 ### vein.bare.press
@@ -1567,6 +1662,55 @@ st.more(mut v, e, ui.Box.fixed(44.0, 44.0)) { mut v, move s => sign(mut v, e, "+
 pub fn Steps.more<Msg>(st: Steps, mut v: ui.View<Msg>, e: vein.Env, b: ui.Box, body: |mut ui.View<Msg>, move State| -> ())
 ```
 
+### Spot
+
+What is at a place of a drawing that is read: the step there, and in `still` the area it stays that step in, from the
+box's left and top, so that `draw` runs again only past it. With `on` false a mouse reads nothing there, as off the
+round of a pie: a finger still does.
+
+```blood
+pub struct Spot { pub step: u64, pub still: Option<ui.Rect> = .None, pub on: bool = true }
+```
+
+### vein.bare.read
+
+Reads a drawing along: the step a finger has slid to, a mouse is over, or the arrows and a screen reader have come
+to, and `.None` with none; and whether it is those last that read, for you to `View.announce` it then. Draw the
+marker and the words yourself. Nothing of it is sent to your app, and `draw` runs only when the step changes.
+
+Call it first in the box that is read, in every draw. `pick` says what is at a place, from the box's left and top,
+with `rect` the box on screen. The steps go from `first` up to `count`. `how` is the finger's slide. Left and Right
+go one step, Home and End to the first and the last, and Escape lets go; each new step under a finger is felt. A
+screen reader finds the box as `words`, where you say any, and swipes up and down through the steps.
+
+```blood
+v.col("week", ui.Box {}) { mut v =>
+    let (at, keyed) = vein.bare.read(mut v, "Week", 0u64, 7u64, .Sideways) { x, _y, rect => .Some(vein.bare.Spot { step: (x / rect.w * 7.0).to_u64() }) }
+    let day = at ?? 6u64
+    if keyed && at is .Some(_) { v.announce(names[day].clone()) }
+    vein.text(mut v, e, "day", names[day], .Headline, .Primary)
+}
+```
+
+```blood
+pub fn read<Msg>(mut v: ui.View<Msg>, words: str, first: u64, count: u64, how: ui.Pan, pick: |f32, f32, ui.Rect| -> Option<vein.bare.Spot>) -> (Option<u64>, bool)
+```
+
+### vein.bare.read_back
+
+The history behind what is read, for a drawing wider than its box: a sideways drag moves `at`, how far back it
+stands out of `most`, for `View.follow` to show, a flick glides on, and `draw` runs again only as the finger passes
+half of `wide` from where it last ran. Read such a drawing by a held finger (`.Hold`). `.0` says that a finger drags
+it now; `.1`, once, where it comes to rest as the finger leaves.
+
+```blood
+let (dragged, rests) = vein.bare.read_back(mut v, off, wide_all - wide, wide)
+```
+
+```blood
+pub fn read_back<Msg>(mut v: ui.View<Msg>, at: ui.Slide, most: f32, wide: f32) -> (bool, Option<f32>)
+```
+
 ### vein.bare.reorder
 
 Rows that change places, drawn by you. Hold one until it lifts, then drag it; the others make room on springs and
@@ -1588,6 +1732,38 @@ vein.bare.reorder(mut v, e, "steps", s.steps.len(), { from, to => .Move(from, to
 
 ```blood
 pub fn reorder<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, count: u64, send: |u64, u64| -> Msg, body: |mut ui.View<Msg>, u64, move State| -> ())
+```
+
+### ResizeSpec
+
+What a `resize` is besides its size. `first` is what two presses, the Return key and a screen reader's press send, such
+as the size it starts with, or 0 for you to read so. `said` is what a screen reader takes the size for, such as "40%".
+With `below` the line lies flat, and a drag up or down changes a height.
+
+```blood
+pub struct ResizeSpec { pub first: f32 = 0.0, pub said: str = "", pub below: bool = false }
+```
+
+### vein.bare.resize
+
+A divider drawn by you: a finger or the mouse drags it, two presses put the size back, the arrow keys and a screen
+reader step it, and right to left it goes the other way. `at` is a `View.slide` of yours that holds the size in
+points: it follows the finger, a little past `ends` too, so size what stands beside it by it. `send` gets the new
+size once the finger leaves it or a key steps it, `ends.step` points at a time (24 without one); your app keeps it.
+`b` is the box the finger works in. With no `words` it is for a finger and a mouse alone, as a second place to drag.
+
+```blood
+let at = v.slide("width", s.width)
+v.row("split", ui.Box { h: .Fill }) { mut v =>
+    v.col("side", ui.Box { w: .Fixed(v.slide_now(at).x) }) { mut v => vein.text(mut v, e, "files", "Files", .Body, .Primary) }
+    vein.bare.resize(mut v, e, "bar", "Divider", ui.Box { w: .Fixed(12.0), h: .Fill }, at, vein.Range { min: 120.0, max: 400.0 }, { x => .Width(x) }) { mut v, move s =>
+        vein.shape(mut v, "line", .Fixed(2.0), .Fill, e.color(if s.lifted { .Tint } else { .Tertiary }), .Sharp, 0.0)
+    }
+}
+```
+
+```blood
+pub fn resize<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, b: ui.Box, at: ui.Slide, ends: vein.Range, send: |f32| -> Msg, spec: ResizeSpec = ResizeSpec {}, body: |mut ui.View<Msg>, move State| -> ())
 ```
 
 ### State
@@ -6270,8 +6446,6 @@ it sends to `follow`. Save `size` to bring it back another day.
 pub struct Panes {
     /// The first pane in points; 0 is as the spec has it.
     pub size: f32 = 0.0
-    /// Presses on the divider, to tell a second one from a first.
-    pressed: u64 = 0
 }
 ```
 
@@ -6281,7 +6455,6 @@ pub struct Panes {
 pub enum PaneTap {
     /// The first pane was made this wide; 0 puts it back.
     Size(f32)
-    Press(u64)
 }
 ```
 
@@ -6310,7 +6483,8 @@ pub struct PanesSpec {
 ### vein.panes
 
 `first` and `second` in the room there is, as tall as what holds them. A drag of the divider resizes them, the
-arrow keys do with the keyboard on it, and a double click puts it back. Where the room is narrower than
+arrow keys do with the keyboard on it, and a double click or Return puts it back: the divider is `vein.bare.resize`,
+which draws one of your own. Right to left the first pane stands at the right. Where the room is narrower than
 `min + other` they stand one over the other, each half as high, and so they do where `below` has too little height.
 
 ```blood
@@ -6936,7 +7110,9 @@ pub enum SheetTap { Dismiss, Done }
 
 Comes up from the bottom, over the whole window, from wherever it is asked for (`View.present`). At half height and
 as high as its content (`.Fit`) it is a card that floats; pulled up, it grows to the edges. In a wide window it is a
-card in the middle. When `open` turns false it goes by itself.
+card in the middle, as high as what it holds up to 620 points (860 for `.Large`, which is that high whatever it
+holds, as is one with a scroller or a view of its own that takes the room there is). When `open` turns false it goes by
+itself.
 
 Parts said in the body go where a sheet has room for them. A `foot` is held under what scrolls, which fades out above
 it, and above the keyboard when that is up: a button as wide as itself, or a box of your own such as a chat's. It has
@@ -8806,7 +8982,8 @@ How the states of a control look. Every number is a share from 0 to 1.
 pub struct States {
     /// What is left of a disabled control's opacity. A disabled button gets gray words instead.
     pub disabled: f32 = 0.5
-    /// How much darker (lighter in dark mode) a control under the mouse gets. 0 is SwiftUI, which shows nothing.
+    /// The step of lightness a control under the mouse takes: a light ground gets darker by it, dark ink lighter. 0 is
+    /// SwiftUI, which shows nothing.
     pub hover: f32 = 0.04
     /// How much fainter a pressed button gets: one of only words, and one with a ground. A ground can get darker as well.
     pub press_fade: f32 = 0.4

@@ -1,0 +1,97 @@
+/// What is ours of `gpu/encode.blood` (docs/design/engine-layer.md).
+namespace ui.engine
+
+/// The state a node's colors are picked in. Only a text field is colored as focused: every other control shows the
+/// focus by the ring alone, and keeps its own colors.
+@inline(always)
+@budget(max_heap_allocs: 0)
+fn fill_state(decl: ui.engine.Decl, shown: ui.engine.Shown, i: u64) -> u8 {
+    let state = shown.state[i]
+    if (state & ui.engine.FOCUS) == 0u8 { return state }
+    let field = shown.focus_visible && i < decl.len() && decl.kind[i] is .Button && ui.engine.field_flags(decl, i).1
+    if field { state } else { state & (255u8 ^ ui.engine.FOCUS) }
+}
+
+/// Runs between successive live groups. With no bindings, this is one
+/// ordinary pass, with no per-node binding lookup or instance snapshots.
+struct LetterInk {
+    tr: ui.Rect, clip: ui.Rect, radii: [f32; 4], size_pt: f32, face: u8, align: u8, rgba: [u8; 4], overlay: bool,
+    word: u16, pinch: ui.engine.Zoomed, pinches: bool
+}
+
+/// Draws the letters `View.transition` placed for node `i`, in place of its text. False when it has none now.
+fn emit_letters(decl: ui.engine.Decl, i: u64, ink: LetterInk, mut bands: DrawBands, mut fb: FrameBuffers) -> bool {
+    let lo: u64 = 0
+    let hi = decl.letters.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if decl.letters[mid].node.to_u64() < i { lo = mid + 1 } else { hi = mid }
+    }
+    if !(lo < decl.letters.len() && decl.letters[lo].node.to_u64() == i) { return false }
+    // Rolling letters come and go inside their line, and may reach as far as they need sideways. Letters an app
+    // moves itself go as far as it says.
+    let reach = ink.size_pt * 0.25
+    let left = ink.tr.x
+    let right = ink.tr.x + ink.tr.w
+    let end = lo
+    while end < decl.letters.len() && decl.letters[end].node.to_u64() == i {
+        left = std.num.min<f32>(left, decl.letters[end].x)
+        right = std.num.max<f32>(right, decl.letters[end].x + decl.letters[end].w)
+        if decl.letters[end].h > 0.0 { reach = std.num.max<f32>(reach, std.f32.abs(decl.letters[end].dy)) }
+        if decl.letters[end].zoom > 0.0 { reach = std.num.max<f32>(reach, decl.letters[end].h) }
+        end += 1
+    }
+    let line = ui.Rect.new(left - ink.size_pt, ink.tr.y - reach, right - left + 2.0 * ink.size_pt, ink.tr.h + 2.0 * reach)
+    let (clip, radii) = ui.engine.clip_rounded_to(ink.clip, ink.radii, line, [0.0, 0.0, 0.0, 0.0])
+    // One place in the order for all of them: they overlap each other on purpose.
+    let at = if ink.pinches { ink.pinch.apply(line) } else { line }
+    let band = band_place_rect(mut bands, ink.overlay, RANK_GLYPH, at, clip)
+    for k in lo..end {
+        let l = decl.letters[k]
+        let a = alpha_u8(ink.rgba[3u64].to_f32() / 255.0 * l.a)
+        if a == 0u8 { continue }
+        let high = if l.h > 0.0 { l.h } else { ink.tr.h }
+        // A smaller or larger letter keeps its middle where it is; a size on its way is placed already.
+        let whole = l.zoom > 0.0
+        let spare = if whole { 0.0 } else { 1.0 - l.s }
+        let tr = ui.Rect.new(l.x + l.w * spare * 0.5, ink.tr.y + l.top + (if whole { 0.0 } else { high * spare * 0.5 }), (if whole { l.w } else { l.w * l.s }) + ink.size_pt * l.s, if whole { high } else { high * l.s })
+        let face = if l.face == 255u8 { ink.face } else { l.face }
+        // Each starts at its own left edge.
+        let run = ui.engine.text_run(tr, clip, l.off, l.len, ink.size_pt * l.s, face, ink.align & 252u8, ink.rgba[0u64], ink.rgba[1u64], ink.rgba[2u64], a)
+        if ink.word != 0 { run = run.tracked(ink.word) }
+        if l.dy != 0.0 { run = run.shifted(0.0, l.dy, 0.0) }
+        if whole {
+            // About its anchor first, then as the box itself is zoomed.
+            let z = if ink.pinches { ink.pinch.s } else { 1.0 }
+            let (tx, ty): (f32, f32) = if ink.pinches { (ink.pinch.tx, ink.pinch.ty) } else { (0.0, 0.0) }
+            run = run.zoomed(l.zoom * z, l.ax * (1.0 - l.zoom) * z + tx, l.ay * (1.0 - l.zoom) * z + ty)
+        } else if ink.pinches { run = run.zoomed(ink.pinch.s, ink.pinch.tx, l.dy * ink.pinch.s + ink.pinch.ty) }
+        fb.runs.push(apply_run_clip_and_band(run, clip, radii, band, mut fb))
+    }
+    true
+}
+
+/// The icon of node `node`, as it is posed for this frame, and what it takes the place of.
+fn emit_posed_icon(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.tokens.Theme, ic: ui.engine.IconAt, node: u64, mut bands: DrawBands, mut fb: FrameBuffers) {
+    let pinch: f32 = if node < shown.zoomed.len() { shown.zoomed[node].s } else { 1.0 }
+    // An icon that moves (`View.symbol`, or one becoming another) has a pose for this frame.
+    let lo: u64 = 0
+    let hi = decl.icon_poses.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if decl.icon_poses[mid].icon.to_u64() + 1u64 < bands.icon_cur { lo = mid + 1 } else { hi = mid }
+    }
+    let pose = if lo < decl.icon_poses.len() && decl.icon_poses[lo].icon.to_u64() + 1u64 == bands.icon_cur { decl.icon_poses[lo] }
+        else { ui.engine.IconPose { icon: 0, s: 1.0, a: 1.0, old_at: 0, old_len: 0, old_s: 1.0, old_a: 0.0 } }
+    for turn in 0..2u64 {
+        // What it takes the place of goes first, under it.
+        let (s, a, off, len): (f32, f32, u32, u32) = if turn == 0 { (pose.old_s, pose.old_a, pose.old_at, pose.old_len) } else { (pose.s, pose.a, decl.text_at[node], decl.text_len[node]) }
+        if len == 0u32 || !(a > 0.004) { continue }
+        let at = shown.presented[node]
+        let to = if s == 1.0 { at } else { ui.Rect.new(at.x + at.w * (1.0 - s) * 0.5, at.y + at.h * (1.0 - s) * 0.5, at.w * s, at.h * s) }
+        let before = fb.icons.len()
+        emit_icon(ic.spec, to, safe_clip(shown.clip[node]), shown.clip_radii_at(node),
+            shown.style[node], fill_state(decl, shown, node), shown.alpha[node] * a, off, len, theme, mut bands, mut fb)
+        if pinch * s != 1.0 && fb.icons.len() > before { let last = fb.icons.len() - 1; fb.icons[last] = fb.icons[last].zoomed(pinch * s) }
+    }
+}

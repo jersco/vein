@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Writes pkg/ui/plurals.blood from the Unicode CLDR's plural rules, for whole numbers:
+"""Writes pkg/ui/ext/plurals.blood from the Unicode CLDR's plural rules, for whole numbers:
 
-    python3 -I scripts/data/plurals.py PATH/plurals.json > pkg/ui/plurals.blood
+    python3 -I scripts/data/plurals.py PATH/plurals.json > pkg/ui/ext/plurals.blood
 
 plurals.json is cldr-json/cldr-core/supplemental/plurals.json of https://github.com/unicode-org/cldr-json
 """

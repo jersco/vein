@@ -12,35 +12,44 @@ A frame goes through four phases:
 
 When only springs move, phase 4 alone runs.
 
+## Whose is what
+
+Everything **outside `ext/`** is a file Blood's `ui` has, at the same place, some of them with changes of ours in them.
+Everything **inside `ext/`** is ours alone, in folders of the same names. So a new release of Blood is merged outside
+`ext/`, and nowhere else. A file of ours goes in `ext/`; what has to change in one of theirs is a call of a line or two
+into a file there. [`docs/design/engine-layer.md`](../../docs/design/engine-layer.md) lists what we added, where each
+part hooks into theirs, and what would make it unnecessary. [`BASE`](BASE) names the release we are merged with.
+
 ## Where things are
 
-| | |
-| --- | --- |
-| `ui.blood`, `app.blood` | rectangles, colors, `Id`; what `App.on` can ask for (`Cmds`) |
-| `view.blood` | everything `draw` can say |
-| `step.blood` | one frame from start to end, and one event |
-| `slab/` | the frame's arrays and the phases: `slab`, `layout`, `motion`, `memo` (parts drawn again only when they change) |
-| `routing/`, `authority/` | what is under a finger, who owns a touch, and that a tap reaches what was on the screen when it began |
-| `layer.blood` | what comes over the screen (`View.present`): order, leaving, focus, what a touch outside and Escape do |
-| `touch/` | what a finger or a mouse means: tap or drag, hold, momentum. Every host sends it raw touches |
-| `gesture.blood` | pans, holds and values that a component moves by itself |
-| `list.blood`, `lazy.blood`, `slab/fenwick.blood` | long lists: only the rows near the screen exist |
-| `motion/` | the springs |
-| `field/`, `slab/field.blood`, `text/` | editing text, and how wide it is |
-| `canvas.blood`, `path.blood`, `painted.blood`, `pictures.blood` | drawing of your own, shapes, pictures by name |
-| `a11y.blood` | what a screen reader is told |
-| `a11y_told.blood`, `view_told.blood` | what components mark for it, announcements and places |
-| `gpu/`, `render_plan/` | the arrays the hosts give the GPU, and when a picture's memory is free again |
-| `window/`, `host/` | the frame's room to grow, and the functions a host must have |
-| `handoff/`, `ios/session.blood` | what a hot reload keeps |
+| | Blood's | ours, in `ext/` |
+| --- | --- | --- |
+| rectangles, colors, `Id`; what `App.on` can ask for | `ui.blood`, `app.blood` | |
+| everything `draw` can say | `view.blood` | `view_told`, `said`, `room` |
+| one frame from start to end, and one event | `step.blood` | `work` (what a frame did), `post`, `deadline` |
+| the frame's arrays and the phases | `slab/`: `slab`, `layout`, `motion`, `memo` | `slab/`: `fit`, `row`, `squeeze`, `shrink`, `spread`, `grid`, `roots`, `posed` |
+| what is under a finger, who owns a touch | `routing/`, `authority/` | `marks`, `share`, `routing/turned` |
+| what a finger or a mouse means | | `touch/`, `gesture`, `tap`, `hover`, `drag`, `lift`, `frame` |
+| what comes over the screen: order, leaving, focus, Escape | | `layer`, `layer_aside`, `menu_bar` |
+| the keyboard | | `arrows`, `tabbing`, `held_keys`, `actions`, `follows`, `gpu/ring` |
+| long lists: only the rows near the screen exist | `slab/fenwick` | `list`, `lazy`, `list_anchor`, `wall` |
+| the springs | `motion/` | `follow`, `slide`, `drift`, `moving`, `zoom`, `turn`, `pose`, `slab/follow`, `motion/places` |
+| editing text, and how wide it is | `field/`, `slab/field`, `text/` | `form`, `caret`, `styled`, `input`, `one_key` |
+| how text is set and moves | | `text_motion`, `text_reveal`, `symbol_motion`, `slab/font`, `text/` |
+| drawing of your own, shapes, pictures by name | `canvas.blood` | `painted`, `path`, `pictures`, `door`, `door_engine` |
+| what a screen reader is told | `a11y.blood` | `a11y_told`, `a11y_speak`, `a11y_take`, `a11y_order`, `a11y_role`, `spoken`, `named`, `watch` |
+| the arrays the hosts give the GPU | `gpu/`, `render_plan/` | `gpu/turned` |
+| the frame's room to grow, the functions a host must have | `window/`, `host/` | |
+| what a hot reload keeps | `handoff/` | `ios/session`, `told` (literals changed since the build) |
+| what a platform brings | | `drop`, `native_view`, `address_bar`, `kinds`, `locale`, `plurals`, `words`, `translate` |
 
 The hosts, each the part of an app its platform calls:
 
 | | |
 | --- | --- |
-| `ios/` | iPhone, iPad and Mac: `BloodViewController.m`. `surface.blood` is the engine's side, for every host |
-| `mac/` | the painter for all Apple devices, with Metal, and its shaders |
-| `web/` | `host.js`, and the painter with WebGL 2 |
-| `android/` | `BloodView.kt`, and in `host/` the painters with Vulkan and OpenGL ES, their shaders made from the web's |
+| `ext/ios/` | iPhone, iPad and Mac: `BloodViewController.m`. `surface.blood` is the engine's side, for every host |
+| `mac/` | Blood's painter for Apple devices, with Metal, and its shaders; what we add to it is in `ext/mac/` |
+| `ext/web/` | `host.js`, and the painter with WebGL 2 |
+| `ext/android/` | `BloodView.kt`, and in `host/` the painters with Vulkan and OpenGL ES, their shaders made from the web's. Blood's swapchain is in `android/host/` |
 
-`vein test` has no host: `host/stand_ins.c` only lets it link.
+`vein test` has no host: `ext/host/stand_ins.c` only lets it link.

@@ -9,7 +9,7 @@ def edit(path, pairs):
     open(path, "w").write(s)
 
 
-H = "pkg/ui/android/host/host.cpp"
+H = "pkg/ui/ext/android/host/host.cpp"
 R = "pkg/ui/android/host/render.cpp"
 
 TRACE = """#include <ctime>
@@ -70,18 +70,18 @@ edit(H, [
      "    static int events = 0;\n    const int n_ = events++;\n    if (n_ < 8) { trace(\"event-in\", std::to_string(kind).c_str(), trace_now()); }\n    const auto r_ = (jlong)code.event((uint64_t)handle, (uint32_t)kind, (uint32_t)mods, a, b, (uint64_t)t, reduce, (const uint8_t *)s.data(), s.size());\n    if (n_ < 8) { trace(\"event-out\", std::to_string(kind).c_str(), trace_now()); }\n    return r_;\n"),
 ])
 
-edit("pkg/ui/android/Start.kt", [
+edit("pkg/ui/ext/android/Start.kt", [
     ("        mark(\"frame\")\n", "        mark(\"frame\")\n        Log.i(\"BloodTrace\", \"base process ${Process.getStartUptimeMillis()}\")\n"),
 ])
-edit("pkg/ui/android/BloodActivity.kt", [
+edit("pkg/ui/ext/android/BloodActivity.kt", [
     ("        super.onCreate(saved)\n        Start.mark(\"activity\")\n", "        Start.mark(\"oncreate\")\n        super.onCreate(saved)\n        Start.mark(\"activity\")\n"),
     ("        edges()\n", "        Start.mark(\"config\")\n        edges()\n        Start.mark(\"edges\")\n"),
     ("        view = BloodView(this, config)\n        setContentView(view)\n", "        view = BloodView(this, config)\n        Start.mark(\"view\")\n        setContentView(view)\n        Start.mark(\"content\")\n"),
 ])
-edit("pkg/ui/android/Host.kt", [
+edit("pkg/ui/ext/android/Host.kt", [
     ('    init { System.loadLibrary("veinhost") }', '    init { Start.mark("hostlib-in"); System.loadLibrary("veinhost"); Start.mark("hostlib") }'),
 ])
-edit("pkg/ui/android/BloodView.kt", [
+edit("pkg/ui/ext/android/BloodView.kt", [
     ("        if (again) { native.pictures.reload(); native.views.reload() }\n", "        Start.mark(\"sized\")\n        if (again) { native.pictures.reload(); native.views.reload() }\n        Start.mark(\"reloaded\")\n"),
     ("        redraw()\n        Start.drawn(activity)\n", "        Start.mark(\"traits\")\n        redraw()\n        Start.drawn(activity)\n"),
 ])

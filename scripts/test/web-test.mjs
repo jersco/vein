@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { allCodes, codeReader, lean } from '../../pkg/plugins/zxing/web/codes.js'
-import { Native, Reader } from '../../pkg/ui/web/native.js'
+import { Native, Reader } from '../../pkg/ui/ext/web/native.js'
 
 const file = (path) => readFileSync(new URL(`../../${path}`, import.meta.url))
 
@@ -242,7 +242,7 @@ for (const host of ['web/web.js', 'web/Web.swift', 'web/Web.kt', 'webview/webvie
 }
 
 // Firefox refuses an import map that comes after a module or a preload of one, which {head} has.
-const page = String(file('pkg/ui/web/index.html'))
+const page = String(file('pkg/ui/ext/web/index.html'))
 assert.ok(page.indexOf('type="importmap"') > 0 && page.indexOf('type="importmap"') < page.indexOf('{head}'), 'the import map comes before {head}')
 // Every word in braces is filled in as the app is built, in a comment as well.
 assert.ok(![...page.matchAll(/<!--[^]*?-->/g)].some((m) => /\{[a-z]+\}/.test(m[0])), 'no comment names a place that is filled in')
@@ -303,8 +303,8 @@ class Element {
 globalThis.document = { activeElement: null, createElement: (tag) => new Element(tag) }
 globalThis.OffscreenCanvasRenderingContext2D = class {}
 globalThis.matchMedia = () => ({ matches: false })
-const { BloodView } = await import('../../pkg/ui/web/host.js')
-const { Fields } = await import('../../pkg/ui/web/fields.js')
+const { BloodView } = await import('../../pkg/ui/ext/web/host.js')
+const { Fields } = await import('../../pkg/ui/ext/web/fields.js')
 const node = (id, focused, content = 0) => ({ id, focused, content, returns: 1, label: '', value: '', x: 0, y: 0, w: 10, h: 10 })
 /** A view with a form of two fields, and what it sends. */
 function view(content = 0) {
@@ -357,7 +357,7 @@ function view(content = 0) {
 }
 {
     // A browser that names no language, or one `Intl` cannot read, still starts an app, in English.
-    const { localeLines } = await import('../../pkg/ui/web/locale.js')
+    const { localeLines } = await import('../../pkg/ui/ext/web/locale.js')
     for (const odd of ['undefined', 'en-US@posix', '', undefined]) assert.equal(localeLines([], odd), localeLines([], 'en-US'), `the language ${odd}`)
 }
 {

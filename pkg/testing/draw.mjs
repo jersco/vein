@@ -76,7 +76,7 @@ try {
         }
 
         // A test knows no file's size, so a picture comes with its whole box, and how it fits in the two bits over its
-        // slot (pkg/ui/pictures.blood). Fitted here as `PictureBook.show` does it for a phone.
+        // slot (pkg/ui/ext/pictures.blood). Fitted here as `PictureBook.show` does it for a phone.
         const load = async (renderer, frame, memory, a) => {
             const files = new Map(), view = new DataView(memory)
             for (const [slot, path] of frame.files ?? []) {
@@ -124,7 +124,7 @@ try {
             // Words are not squeezed into their box: what does not fit is cut here as a phone cuts it.
             renderer.resize(frame.wide, frame.high, scale)
             await load(renderer, frame, memory, a)
-            // What `View.door` draws with follows the text, when there is any: see pkg/ui/ios/picture.blood.
+            // What `View.door` draws with follows the text, when there is any: see pkg/ui/ext/ios/picture.blood.
             let after = (at + 3) & ~3
             if (after < bytes.length) {
                 const view = new DataView(memory), calls = view.getUint32(after, true)

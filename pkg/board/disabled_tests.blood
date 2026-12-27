@@ -1,0 +1,73 @@
+/// A board under `disabled`, as `testing.disabled_tests` has it for `vein`: nothing is lifted, moved, resized or taken
+/// away, by a finger, the keyboard or a screen reader. Turning to another column is looking, and stays.
+namespace board.disabled_tests
+
+priv enum Msg { Grid(board.Event), Plan(board.Tap) }
+
+priv struct App { system: vein.System = vein.System {}, columns: bool = false, off: bool = false, heard: u64 = 0 }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {}).disabled(s.off)
+        v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
+            if s.columns {
+                let columns: Vec<board.Column> = [board.Column { id: 1u64, title: "To do", cards: [1u64, 2u64] }, board.Column { id: 2u64, title: "Doing", cards: [3u64] }]
+                board.columns(mut v, e, "plan", columns, board.Board {}, { t => .Plan(t) }, { id => "Card $id" }, { mut v, e, id => vein.text(mut v, e, "words", "Card $id", .Body, .Primary) })
+            } else {
+                let cards: Vec<board.Card> = [board.Card { id, label: "Card $id", resizes: true } for id in 1u64..4u64]
+                board.grid(mut v, e, "home", board.Grid { cards, arranging: true }, { x => .Grid(x) }) { mut v, at => vein.text(mut v, e, "name", "Card ${at.id}", .Headline, .Primary) }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { if !(msg is .Plan(.Show(_))) { s.heard += 1 } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn presses(f: testing.Found) -> bool { f.role is .Button || f.role is .Action }
+
+/// Every gesture and key on all that is on the screen: taps, a card held and carried down and across, a handle pulled.
+priv fn work(mut p: testing.Phone<Msg>, mut app: App) {
+    let found = p.all()
+    for f in found {
+        let (x, y) = (f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0)
+        if y < 0.0 || y >= 874.0 || x < 0.0 || x >= 402.0 { continue }
+        p.tap_at(mut app, x, y)
+        let ways: [(f32, f32); 2] = [(0.0, 140.0), (120.0, 60.0)]
+        for way in ways {
+            p.finger_down(mut app, x, y)
+            p.wait(mut app, 0.7)
+            p.move_to(mut app, x + way.0, y + way.1)
+            p.lift(mut app)
+            let _ = p.settle(mut app)
+        }
+    }
+    for _ in 0..3 {
+        for key in ["tab", "space", "enter", "opt+down", "opt+right"] { let _ = p.key(mut app, key) }
+    }
+}
+
+priv fn started(columns: bool, off: bool) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, columns, off }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+test "a disabled board moves, resizes and takes away nothing" {
+    for columns in [false, true] {
+        let (p, app) = started(columns, true)
+        for f in p.all() { assert p.check(!presses(f) || f.disabled, "columns $columns: '${f.words}' is not said as disabled") }
+        work(mut p, mut app)
+        assert p.check(app.heard == 0u64, "columns $columns: it sent ${app.heard}")
+    }
+}
+
+/// So that the above is not passing on gestures that reach nothing.
+test "and enabled the same hands move its cards" {
+    for columns in [false, true] {
+        let (p, app) = started(columns, false)
+        work(mut p, mut app)
+        assert p.check(app.heard > 0u64, "columns $columns: nothing was sent")
+    }
+}

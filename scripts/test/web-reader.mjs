@@ -1,5 +1,5 @@
 // What a screen reader gets of the Gallery in a browser, which the fast tests never meet: the names, the values and
-// the levels that `pkg/ui/web` puts on the tree and the inputs beside it.
+// the levels that `pkg/ui/ext/web` puts on the tree and the inputs beside it.
 //   ./vein build web gallery && node scripts/test/web-reader.mjs build/web/gallery
 import http from 'node:http'
 import { existsSync, readFileSync, statSync } from 'node:fs'

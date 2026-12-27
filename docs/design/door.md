@@ -9,19 +9,25 @@ there that meets its first door goes on with OpenGL, from then until it closes.
 
 ## Where it has been seen
 
-The pixel test below holds, all ten rows of it, on 26 December 2026:
+The pixel test below, on 26 December 2026:
 
-- **Web:** in Chromium.
-- **iPhone:** on a simulator, not on a phone.
-- **Mac:** in the app, on Apple Silicon.
-- **Android:** on Google's emulator with Android 11, not on a phone. The emulator refuses to copy a picture into layers,
-  so there the painter takes them by way of the memory; a phone takes the copy.
+- **Web:** all rows, in Chromium.
+- **Mac:** all rows, in the app, on Apple Silicon.
+- **iPhone:** on a simulator, not on a phone, and only the ten rows older than depth, culling and smooth edges.
+- **Android:** on Google's emulators, not on a phone: with Android 11 the ten older rows, with Android 15 all of them.
+  The test's picture there is smaller than the screen, so the smooth row was looked at in pictures of the screen itself,
+  also after the app had gone away and back and been turned. The emulator with Android 15 writes nothing
+  into a layer with `glCopyTexSubImage3D` and says no error, so the painter cuts a picture into layers by way of a pixel
+  buffer. No emulator keeps samples in tiles: the way a phone takes for smooth edges has been run with the same painter
+  over ANGLE on a Mac.
 
 The test phone runs no shader: a test reads what a window would be given, and passes while nothing is painted. After
 changing a painter or `shaders.mjs`, run `sh scripts/test/door-test.sh web mac sim android`, or those of them you have.
 It opens a small app on each, whose left half a door paints and whose right half plain boxes paint, and compares the two
 by their pixels: records, a shape, the shader's numbers, pictures under any alpha and in layers, what `fn frame` writes,
-round corners, fading, turning, what lies over what, and depth and culling. `OUT=FOLDER` keeps the pictures.
+round corners, fading, turning, what lies over what, depth, culling, smooth edges and a picture in layers under depth.
+On the web it also looks at the very first frame of a door with depth whose picture is in layers. `OUT=FOLDER` keeps the
+pictures.
 
 ## The calls
 
@@ -44,7 +50,7 @@ let _ = v.door("colours", ui.Box.fill(), ui.Door { draws: [move draw], moving: 3
   many frames a second it is `moving`, whether `draw` is to `follow` what is in view, whether it `taps`.
 - `View.door(key, box, door)` answers what is in view (with `follow`) and the point of the world that was tapped.
 
-`pkg/ui/door.wgsl` stands in front of every shader. It says what a shader is given (the screen, the scale, the time,
+`pkg/ui/ext/door.wgsl` stands in front of every shader. It says what a shader is given (the screen, the scale, the time,
 where the camera has the world, the box, what cuts it, its turn, its opacity), with `door_place(point)` and
 `door_cover(point)`, and how a file declares a record, a shape, its own values and its pictures.
 
@@ -64,10 +70,14 @@ let _ = v.door("harbour", ui.Box.fill(), ui.Door { draws: [move ship], depth: tr
 - A pixel that `fs` leaves with `discard` writes no depth: that is how a cut-out is made.
 - A see-through pixel writes depth like any other. Draw what is solid first, then what is see-through from the farthest
   to the nearest.
-- `ui.Draw.cull_back` leaves out triangles seen from behind: a triangle faces the viewer when its corners go round
-  anticlockwise on screen. It works with and without `depth`.
-- No painter smooths the edges of triangles, with depth or without: a shader that wants a soft edge makes it, as
-  `door_cover` does for round corners.
+- `ui.Draw.cull_back` leaves out triangles seen from behind. A triangle's front is where its corners go round
+  anticlockwise in clip space with y up, as WebGPU has it by default, which is also how it looks on screen; every painter
+  takes the same. It works with and without `depth`.
+- `smooth: true` beside `depth` smooths the edges of triangles, with four samples a pixel where the chip has them. It
+  costs, for a window of 2880 by 1800: on the web about 2.4 ms a frame and four and a half times the memory, on a Mac
+  almost nothing (measured below). `fs` still runs once a pixel, so what it `discard`s keeps a hard edge; a value read
+  off a triangle's edge can be asked for with `@interpolate(perspective, centroid)`. Without `smooth`, and without
+  `depth`, no edge is smoothed: a shader that wants a soft one makes it, as `door_cover` does for round corners.
 - The box is like any other: ordered, clipped, faded, turned and covered. A faded door fades each pixel as it paints it,
   as without depth.
 
@@ -76,8 +86,27 @@ written again before their door gets `depth`.
 
 A door without `depth` is painted as before: no attachment is made and no pass is added. With it, the painter first draws
 the door into a layer as large as the screen, with a depth buffer of that size, and then lays the layer where the door
-stands. Doors with depth that do not meet share a layer. A layer and the depth buffer are 4 bytes a pixel each, and are
-let go with the first frame that shows no door with depth. The web paints depth; Metal and Android do not yet.
+stands. Doors with depth that do not meet, and are alike in `smooth`, share a layer. All of it is let go with the first
+frame that shows no door with depth. The layer is as large as the screen however small the door is, so that
+`@builtin(position)` in `fs` says the same with depth and without.
+
+What a pixel of the screen is held for, in bytes, with one layer:
+
+| Painter | `depth` | `depth` and `smooth` |
+| --- | --- | --- |
+| Web | 8 | 36 |
+| iPhone and Mac | 4 (the depth is kept in the chip's tiles) | 4 (so are the samples) |
+| Android, a phone | 8 | 4, where the chip keeps samples in its tiles |
+| Android, the emulator | 8 | 36 |
+
+What a frame costs, measured on an Apple M4 Pro with one door over a window of 2880 by 1800 pixels:
+
+- **Web** (Chromium with no window, ANGLE on Metal): a door with `depth` costs 0.55 ms more than one without. `smooth`
+  adds 2.4 ms to that, whatever is in the door.
+- **Mac** (GPU time): `smooth` adds nothing measurable for two figures of 25600 triangles, 0.1 ms for one shape over the
+  whole window and 0.6 ms for eight over one another.
+
+Nothing is measured on a phone. That is why `smooth` is a switch and not a part of `depth`.
 
 ## Like any box
 

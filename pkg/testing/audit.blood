@@ -80,6 +80,7 @@ pub fn Phone.least_contrast<Msg>(mut p: Phone<Msg>, ratio: f32) { p.faintest = r
 /// - text that does not fit: it ends in "…" or is cut away, or has a word or a number broken in two (not what was typed
 ///   into a field, which scrolls),
 /// - something painted outside its card or off the side of the screen, and words that lie on other words,
+/// - something that takes a finger and lies past the side of the box that cuts it off, or of the window,
 /// - something over the page, such as a menu or an alert, that does not lie in the window clear of the system's bars,
 /// - a canvas that was asked for more shapes than it holds and leaves some out,
 /// - a button that sends a form and that no field leads to (`vein.ButtonSpec.sends`),
@@ -88,9 +89,7 @@ pub fn Phone.least_contrast<Msg>(mut p: Phone<Msg>, ratio: f32) { p.faintest = r
 /// Only what is on the screen now is looked at, so scroll and look again for the rest. What is still moving gets half a
 /// second to come to rest first.
 pub fn Phone.problems<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) -> Vec<testing.Problem> {
-    p.ready(mut app)
-    // A button that was just tapped is still a little smaller, and lit.
-    for _ in 0..60 { if p.kept.touch.glowing() || p.moving() { p.frame(mut app) } else { break } }
+    p.come_to_rest(mut app)
     let out: Vec<testing.Problem> = []
     let spoken = ui.ios.spoken(p.w)
     let (wide, high) = (p.wide.to_f32(), p.down().to_f32())
@@ -138,6 +137,25 @@ pub fn Phone.problems<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phon
     out
 }
 
+/// Draws until what moves has come to rest, for up to a second.
+fn Phone.come_to_rest<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A) {
+    p.ready(mut app)
+    // A button that was just tapped is still a little smaller, and lit.
+    for _ in 0..60 { if p.kept.touch.glowing() || p.moving() { p.frame(mut app) } else { break } }
+}
+
+/// The words on the screen in the colour of what is behind them: nobody sees them.
+fn Phone.unseen_words<Msg>(p: Phone<Msg>) -> Vec<str> {
+    let out: Vec<str> = []
+    let (wide, high) = (p.wide.to_f32(), p.down().to_f32())
+    for t in ui.ios.letterings(p.w) {
+        let r = t.rect
+        if t.points < 1.0 || t.painted || r.x + r.w < 0.0 || r.y + r.h < 0.0 || r.x > wide || r.y > high { continue }
+        if t.ink is .Some(ink) && t.behind is .Some(behind) && contrast(ink, behind) < 1.1 { out.push(t.words.clone()) }
+    }
+    out
+}
+
 /// Whether the target at `r` is a link in a sentence: nothing but words, a line high, with words that cannot be tapped
 /// beside them in their line, or inside a paragraph that a screen reader is told as one and that says more than they
 /// do. WCAG asks no more of such a link than its words take.
@@ -172,6 +190,10 @@ fn Phone.drawn_wrong<Msg>(p: Phone<Msg>, mut out: Vec<testing.Problem>) {
     }
     let (wide, high) = (p.wide.to_f32(), p.down().to_f32())
     for f in ui.ios.faults(p.w, wide) { out.push(testing.Problem { kind: f.kind.clone(), words: f.words.clone(), why: f.why.clone() }) }
+    // One that is already said to stick out is said once.
+    for f in ui.ios.past_sides(p.w, wide, p.down().to_f32()) {
+        if !out.any({ x => x.kind == f.kind && x.words == f.words }) { out.push(testing.Problem { kind: f.kind.clone(), words: f.words.clone(), why: f.why.clone() }) }
+    }
     // What stands over the page keeps clear of the status bar and the home indicator too: the keyboard covers the latter.
     let (top, bottom) = (p.top.to_f32(), if p.keys_up { 0.0 } else { p.bottom.to_f32() })
     for f in ui.ios.outside(p.w, ui.Rect { x: 0.0, y: top, w: wide, h: high - top - bottom }) { out.push(testing.Problem { kind: f.kind.clone(), words: f.words.clone(), why: f.why.clone() }) }

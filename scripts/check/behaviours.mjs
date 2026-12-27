@@ -13,8 +13,9 @@ const PACKAGES = ['vein', 'board', 'chart', 'chat']
 const TABLE = 'docs/design/bare.md'
 // What a behaviour is for. A heading or a greyed field says only what it is, and asks nothing of a hand.
 // The view's own pressables are `v.button` and its kind: asked for by that name, since `vein.button` is made of press.
+// A field is `v.field`: `bare.field(..)` is the behaviour, and `f.field()` says which field it is.
 // `tap_cell`, the whole row that a plain button is in a section, is made of `vein.bare.press_row`.
-const ITSELF = /\b(press_box)\(|\bv\.(button|action|toggle|toggle_on|item|name_field|text_field|drag)(?:_styled)?\(|\.(on_click|on_drag|on_input|on_drop|on_key|pan|finger|key|adjusts|field|field_styled|takes_focus|present|open_layer|button_box|button_held|button_styled|claim|claim_keys|zoom_by_fingers|describe|describe_switch|describe_choice|describe_open)\(/g
+const ITSELF = /\b(press_box)\(|\bv\.(button|action|toggle|toggle_on|item|name_field|text_field|drag|field)(?:_styled)?\(|\.(on_click|on_drag|on_input|on_drop|on_key|pan|finger|key|adjusts|takes_focus|present|open_layer|button_box|button_held|button_styled|claim|claim_keys|zoom_by_fingers|describe|describe_switch|describe_choice|describe_open)\(/g
 
 const bare = source => source.replace(/\/\/[^\n]*/g, '')
 
@@ -90,7 +91,7 @@ function wrong(files, table) {
 
 // It reads made-up files with every mistake first, so that it cannot pass by reading nothing.
 const made = {
-    'a.blood': 'namespace vein\npub fn good<Msg>(mut v: ui.View<Msg>) { vein.bare.press(mut v) }\npub fn sly<Msg>(mut v: ui.View<Msg>) { helper(mut v) }\npriv fn helper<Msg>(mut v: ui.View<Msg>) { v.on_click(.A) }\npub fn lost<Msg>(mut v: ui.View<Msg>) {}\n/// `v.pan(` is how\npub fn quiet<Msg>(mut v: ui.View<Msg>) {}\n',
+    'a.blood': 'namespace vein\npub fn good<Msg>(mut v: ui.View<Msg>) { vein.bare.press(mut v); bare.field(mut v); f.field() }\npub fn sly<Msg>(mut v: ui.View<Msg>) { helper(mut v) }\npriv fn helper<Msg>(mut v: ui.View<Msg>) { v.on_click(.A) }\npub fn lost<Msg>(mut v: ui.View<Msg>) {}\n/// `v.pan(` is how\npub fn quiet<Msg>(mut v: ui.View<Msg>) {}\n',
     'b.blood': 'namespace vein.bare\npub fn press<Msg>(mut v: ui.View<Msg>) { v.pan(.Any) }\n',
 }
 const list = '## Which component needs which behaviour\n| `vein.good`, `vein.quiet` | a |\n| `vein.sly` | c |\n| `vein.gone` | b |\n### Who builds what\n'

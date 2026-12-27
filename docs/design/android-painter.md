@@ -16,8 +16,8 @@ hands it a backend that records what it is told and needs no graphics chip.
 
 ## One source for the shaders
 
-`pkg/ui/web/shaders.js` stays the source. `#ifdef VULKAN` there covers what differs (push constants, the flip, the turned
-screen). `node pkg/ui/android/make-shaders.mjs` writes `shaders.h` (GLSL) and `shaders_spv.h` (SPIR-V, made with the
+`pkg/ui/ext/web/shaders.js` stays the source. `#ifdef VULKAN` there covers what differs (push constants, the flip, the turned
+screen). `node pkg/ui/ext/android/make-shaders.mjs` writes `shaders.h` (GLSL) and `shaders_spv.h` (SPIR-V, made with the
 `glslc` of the Android NDK). Both are committed, so that nobody building an app needs `glslc`, and CI fails when either is
 older than the source. Instances are read from Blood's memory in the layouts OpenGL uses, so nothing is packed again.
 Both backends blend 8-bit sRGB-encoded values, as the web does.

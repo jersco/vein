@@ -18,6 +18,9 @@ pub struct App {
     refused: u64 = 0
     named: str = ""
     mirrored: bool = false
+    /// A button with a key of its own, and whether a layer is open beside it.
+    sided: bool = false
+    side: bool = false
 }
 
 impl ui.App<Msg> for App {
@@ -29,14 +32,16 @@ impl ui.App<Msg> for App {
                 else if which == 1u64 { s.card = true; s.from = s.system.pressed }
                 else if which == 2u64 { s.ask = true }
                 else if which == 3u64 { s.wall = true }
-                else { s.note = true }
+                else if which == 4u64 { s.note = true }
+                else { s.side = true }
             }
             .Close(which) => {
                 if which == 0u64 { s.sheet = false }
                 else if which == 1u64 { s.card = false }
                 else if which == 2u64 { s.ask = false }
                 else if which == 3u64 { s.wall = false }
-                else { s.note = false }
+                else if which == 4u64 { s.note = false }
+                else { s.side = false }
             }
             .Refused => s.refused += 1u64
             .Peek(at) => { s.card = true; s.from = at }
@@ -62,6 +67,7 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
             vein.text(mut v, e, "words", "Photo", .Body, .Primary)
             if vein.bare.held(mut v) is .Began(at) { v.answer(.Peek(at)) }
         }
+        if s.sided { vein.button(mut v, e, "side", "Side", .Open(5u64)) }
         s.layers(mut v, e)
     }
 }
@@ -134,6 +140,16 @@ pub fn App.layers(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             p.inside(mut v, ui.Box { pad: ui.Insets.all(16.0) }) { mut v =>
                 vein.text(mut v, e, "words", "Kept for later", .Body, .Primary)
                 p.tells(mut v, "Kept for later", "", false)
+            }
+        }
+    }
+    vein.bare.layer(mut v, e, "hint", s.side, .Some(.Close(5u64)), vein.bare.LayerSpec {}, "side") { mut v, move o =>
+        let ground = white(mut v)
+        o.panel(mut v, e, ui.Box { w: .Fixed(200.0), style: ground }) { mut v, move p =>
+            p.inside(mut v, ui.Box { pad: ui.Insets.all(12.0) }) { mut v =>
+                let top = p.from.y.to_i32()
+                vein.text(mut v, e, "words", "Beside", .Body, .Primary)
+                vein.text(mut v, e, "top", "from $top", .Body, .Primary)
             }
         }
     }
@@ -272,6 +288,33 @@ test "what stands by a button follows it as the page and the window change, and 
     assert p.settle(mut app)
     assert p.check(p.sees("First"), "gone with its button")
     assert inside_window(p, "First", 320.0, 480.0)
+}
+
+test "one opened beside a box by its key stands by it, is told where it is, and goes where it goes" {
+    let (p, app) = shown()
+    app.sided = true
+    p.show(mut app)
+    assert p.settle(mut app)
+    // Where it is, before the layer lies over it.
+    let side = p.rect("Side")
+    assert p.tap(mut app, "Side") && p.settle(mut app)
+    let words = p.rect("Beside")
+    assert p.check(words.y > side.y + side.h, "not under its button")
+    let top = side.y.to_i32()
+    assert p.sees("from $top")
+    // The box moves under it: the next draw has its new place.
+    app.down = 20.0
+    p.show(mut app)
+    p.show(mut app)
+    assert p.settle(mut app)
+    let moved = p.rect("Beside")
+    assert p.check(moved.y - words.y > 19.0 && moved.y - words.y < 21.0, "moved ${(moved.y - words.y).to_i32()} of 20")
+    let lower = (side.y + 20.0).to_i32()
+    assert p.sees("from $lower")
+    // A touch outside closes it.
+    p.tap_at(mut app, 8.0, 800.0)
+    assert p.settle(mut app)
+    assert !app.side && p.gone("Beside")
 }
 
 test "a pull begins when what is inside is at its top, without lifting the finger" {

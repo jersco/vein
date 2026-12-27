@@ -114,3 +114,112 @@ test "a field whose block has no text in it is said" {
     p.show(mut app)
     assert p.mistake().contains("vein.bare.field \"lost\" has no text in it")
 }
+
+// A search that the app sends the keyboard to, a code, and a number with arrows of its own.
+
+priv enum More { Find(str), Ask, Code(str), Number(str), Up }
+
+priv struct Extra {
+    system: vein.System = vein.System {}
+    find: str = ""
+    asked: u64 = 0
+    code: str = ""
+    number: i64 = 4
+    off: bool = false
+}
+
+impl ui.App<More> for Extra {
+    fn draw(s: Self, mut v: ui.View<More>) {
+        let e = s.system.env(vein.Theme {}).disabled(s.off)
+        v.col("page", ui.Box { h: .Fill, gap: 16.0 }) { mut v =>
+            vein.bare.field(mut v, e, "find", ui.Box { gap: 4.0 }, vein.bare.FieldSpec { asked: s.asked, escape_clears: true }) { mut v, move f =>
+                v.stack("box", ui.Box { h: .Fixed(44.0) }) { mut v =>
+                    f.input(mut v, e, "Find", "", s.find, ui.FieldSpec { h: .Fixed(44.0) }) { move x => .Find(move x) }
+                }
+                if s.find != "" {
+                    v.col("x", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0) }) { mut v =>
+                        f.clear(mut v, e, .Find(""))
+                        vein.text(mut v, e, "x", "x", .Body, .Primary)
+                    }
+                }
+            }
+            vein.button(mut v, e, "ask", "Search", .Ask)
+            vein.bare.field(mut v, e, "code", ui.Box { gap: 4.0 }, vein.bare.FieldSpec { holds: .Code }) { mut v, move f =>
+                vein.text(mut v, e, "shown", "Digits ${vein.bare.digits(s.code, 4)}", .Body, .Primary)
+                v.stack("box", ui.Box { h: .Fixed(44.0) }) { mut v =>
+                    f.code(mut v, e, "Code", s.code, 4, ui.FieldSpec { h: .Fixed(44.0) }) { move x => .Code(move x) }
+                }
+            }
+            let mark = v.declared()
+            vein.bare.field(mut v, e, "number", ui.Box {}) { mut v, move f =>
+                f.input(mut v, e, "Number", "", "${s.number}", ui.FieldSpec { h: .Fixed(44.0) }) { move x => .Number(move x) }
+            }
+            vein.bare.field_key(mut v, e, mark, .Up, ui.Mods {}, .Up)
+        }
+    }
+    fn on(mut s: Self, msg: More, mut _cmds: ui.Cmds<More>) {
+        match msg {
+            .Find(x) => s.find = x.clone()
+            .Ask => s.asked += 1
+            .Code(x) => s.code = x.clone()
+            .Number(_) => ()
+            .Up => s.number += 1
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<More>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn more() -> (testing.Phone<More>, Extra) {
+    let p = testing.phone<More>()
+    let app = Extra { system: p.system }
+    p.show(mut app)
+    (move p, move app)
+}
+
+test "a field takes the keyboard each time it is asked to, Escape empties it, and a button does too" {
+    let (p, app) = more()
+    assert p.check(!p.typing(), "not by itself")
+    assert p.tap(mut app, "Search")
+    assert p.check(p.typing(), "asked")
+    assert p.type(mut app, "Find", "soup")
+    assert p.key(mut app, "escape")
+    assert p.equals(app.find.clone(), "", "Escape")
+    assert p.type(mut app, "Find", "rye")
+    assert p.tap(mut app, "Clear text")
+    assert p.equals(app.find.clone(), "", "the button")
+    assert p.check(p.typing(), "the keyboard stays")
+    assert p.type(mut app, "Code", "1")
+    assert p.tap(mut app, "Search")
+    assert p.type(mut app, "Find", "oat")
+    assert p.equals(app.asked, 2u64, "asked again")
+    assert p.equals(app.find.clone(), "oat", "typed where it was asked")
+    assert p.type(mut app, "Find", "")
+    app.off = true
+    app.find = "soup"
+    p.show(mut app)
+    assert p.check(p.find("Clear text") is .None, "none while disabled")
+}
+
+test "a code takes digits alone, at most as many as it has places" {
+    let (p, app) = more()
+    assert p.type(mut app, "Code", "a1 2-3")
+    assert p.equals(app.code.clone(), "123", "digits")
+    assert p.type(mut app, "Code", "987654")
+    assert p.equals(app.code.clone(), "9876", "at most four")
+    assert p.sees("Digits 9876")
+    app.off = true
+    p.show(mut app)
+    assert p.disabled("Code")
+}
+
+test "a key of a field's own is sent only while that field is typed in" {
+    let (p, app) = more()
+    assert p.key(mut app, "up")
+    assert p.equals(app.number, 4i64, "nothing is typed in")
+    assert p.type(mut app, "Find", "a")
+    assert p.key(mut app, "up")
+    assert p.equals(app.number, 4i64, "another field is")
+    assert p.type(mut app, "Number", "4")
+    assert p.key(mut app, "up")
+    assert p.equals(app.number, 5i64, "the number is")
+}
