@@ -19,11 +19,13 @@ const spaced = 'letterSpacing' in OffscreenCanvasRenderingContext2D.prototype
     `families` those of app.json. */
 function faceOf(face, own, families) {
     if (face >= 40 && face < 44) return [weights[face - 40], system]
-    // `ui.FACE_FAMILY_FIGURES`: a family's own face, its digits set one width apart by `digits`.
-    if (face >= 160) face -= 96
+    // `ui.FACE_FAMILY_FIGURES`: a family's own face, its digits set one width apart by `digits`. A canvas cannot ask a
+    // font for those digits, so each family has a second face whose style sheet asks (`cli/fonts.blood`).
+    const figures = face >= 160
+    if (figures) face -= 96
     if (face >= 64) {
         const at = face - 64, name = families[at >> 3]
-        return [weights[at & 3], name ? `"${name}", ${system}` : system, '', at & 4 ? 'italic ' : '']
+        return [weights[at & 3], name ? `${figures ? `"${name} tnum", ` : ''}"${name}", ${system}` : system, '', at & 4 ? 'italic ' : '']
     }
     if (face >= 8 && face < 12) return [weights[face - 8], system, '', 'italic ']
     if (face < 4) return [weights[face], system]

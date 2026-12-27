@@ -1,6 +1,6 @@
 // Whatever vein opens over a page stays in the window: pkg/testing/inside_tests.blood opens each such part at the
 // smallest sizes. A part new to it would be left out without a word, so this fails for a file of pkg/vein that opens a
-// layer (`View.present`, `View.open_layer`, `vein.bare.layer`) and is not named there.
+// layer (`View.present`, `View.open_layer`, `vein.bare.layer`, `layer_own`) and is not named there.
 //   node scripts/check/overlays.mjs           check
 //   node scripts/check/overlays.mjs FOLDER    the same for another checkout of BloodApp
 import { readFileSync, readdirSync, statSync } from 'node:fs'
@@ -15,14 +15,14 @@ const APART = {
 }
 const TEST = 'pkg/testing/inside_tests.blood'
 
-const opens = source => /\.(present|open_layer)\(|\bbare\.layer\(/.test(source.replace(/\/\/[^\n]*/g, ''))
+const opens = source => /\.(present|open_layer)\(|\bbare\.layer(_own)?\(/.test(source.replace(/\/\/[^\n]*/g, ''))
 /** The files of `files`, name to source, that open a layer and are neither named in `test` nor apart. */
 function unnamed(files, test) {
     return Object.keys(files).filter(f => opens(files[f]) && !APART[f] && !test.includes(` ${f}"`)).sort()
 }
 
 // It reads made-up files with the mistake first, so that it cannot pass by reading nothing.
-const made = { 'overlays/new.blood': 'v.present("x", layer) { }', 'overlays/old.blood': 'v.open_layer(key, layer)', 'overlays/said.blood': '/// `v.present(` is how\n', 'overlays/made.blood': 'vein.bare.layer(mut v, e)' }
+const made = { 'overlays/new.blood': 'v.present("x", layer) { }', 'overlays/old.blood': 'v.open_layer(key, layer)', 'overlays/said.blood': '/// `v.present(` is how\n', 'overlays/made.blood': 'vein.bare.layer_own(mut v, e)' }
 const found = unnamed(made, 'const PARTS = ["old overlays/old.blood"]')
 if (found.join() !== 'overlays/made.blood,overlays/new.blood') { console.error(`overlays.mjs does not check what it says: it found ${JSON.stringify(found)}`); process.exit(2) }
 

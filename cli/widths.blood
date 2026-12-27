@@ -12,7 +12,7 @@ priv const WEIGHTS_READ: [u64; 4] = [400, 500, 600, 700]
 /// The test phone's places for families: `ui.FONT_FAMILIES`.
 priv const PLACES: u64 = 12
 /// Changed when what is written changes, so that it is made anew.
-priv const WRITTEN: str = "1"
+priv const WRITTEN: str = "2"
 
 /// The key a phone gives a family, as `ui.ios.family_key`.
 pub fn font_key(name: str) -> u32 {
@@ -163,10 +163,49 @@ fn advance_change(b: [u8], hvar: u64, shares: Vec<f64>, g: u64) -> f64 {
     sum
 }
 
+// Digits of one width
+
+/// Where a glyph stands in a list of glyphs that a substitution is for, None when it is not in it.
+fn covered(b: [u8], at: u64, g: u64) -> Option<u64> {
+    for i in 0..u16_at(b, at + 2) {
+        if u16_at(b, at) == 1 { if u16_at(b, at + 4 + i * 2) == g { return .Some(i) }; continue }
+        let range = at + 4 + i * 6
+        if g >= u16_at(b, range) && g <= u16_at(b, range + 2) { return .Some(u16_at(b, range + 4) + g - u16_at(b, range)) }
+    }
+    .None
+}
+
+/// The glyph a font's `tnum` puts in the place of `g`, which a phone draws where digits have one width; `g` without one.
+fn tabular(b: [u8], g: u64) -> u64 {
+    let gsub = table(b, 0x47535542)
+    if gsub == 0 { return g }
+    let (features, lookups) = (gsub + u16_at(b, gsub + 6), gsub + u16_at(b, gsub + 8))
+    for i in 0..u16_at(b, features) {
+        if u32_at(b, features + 2 + i * 6) != 0x746E756D { continue }
+        let feature = features + u16_at(b, features + 6 + i * 6)
+        let out = g
+        for k in 0..u16_at(b, feature + 2) {
+            let lookup = lookups + u16_at(b, lookups + 2 + u16_at(b, feature + 4 + k * 2) * 2)
+            for s in 0..u16_at(b, lookup + 4) {
+                let kind = u16_at(b, lookup)
+                let at = lookup + u16_at(b, lookup + 6 + s * 2)
+                // Kind 7 only says where the substitution really is.
+                if kind == 7 { kind = u16_at(b, at + 2); at += u32_at(b, at + 4) }
+                if kind != 1 { continue }
+                let found = covered(b, at + u16_at(b, at + 2), out) ?? continue
+                out = if u16_at(b, at) == 1 { (out + u16_at(b, at + 4)) % 65536 } else { u16_at(b, at + 6 + found * 2) }
+                break
+            }
+        }
+        return out
+    }
+    g
+}
+
 // One file
 
-/// A file's letters and their advances at each weight, in its own units.
-struct Measured { codes: Vec<u32>, widths: Vec<Vec<u16>>, upm: u64, up: u64, down: u64, gap: u64, cap: u64 }
+/// A file's letters and their advances at each weight, in its own units, and at each the advance of a digit of one width.
+struct Measured { codes: Vec<u32>, widths: Vec<Vec<u16>>, digits: Vec<u16>, upm: u64, up: u64, down: u64, gap: u64, cap: u64 }
 
 fn measured(b: [u8]) -> Option<Measured> {
     let (head, hhea, hmtx, os2) = (table(b, 0x68656164), table(b, 0x68686561), table(b, 0x686d7478), table(b, 0x4f532f32))
@@ -184,7 +223,10 @@ fn measured(b: [u8]) -> Option<Measured> {
         }
     }
     let hvar = table(b, 0x48564152)
+    // Last, so that it is measured with the others: the 0 that `tnum` draws.
+    glyphs.push(tabular(b, glyph(b, cmap, 0x30u64)))
     let widths: Vec<Vec<u16>> = []
+    let digits: Vec<u16> = []
     for w in 0..4u64 {
         let at = coordinates(b, WEIGHTS_READ[w])
         let shares = if hvar != 0 && at.len() > 0 { regions(b, hvar + u32_at(b, hvar + 4), at) } else { Vec<f64>.new() }
@@ -194,10 +236,12 @@ fn measured(b: [u8]) -> Option<Measured> {
             let change = if shares.len() > 0 { advance_change(b, hvar, shares, g) } else { 0.0 }
             row.push(std.num.min<f64>(std.num.max<f64>(base + change + 0.5, 0.0), 65535.0).to_u64().to_u16())
         }
+        digits.push(row[codes.len()])
+        row.truncate(codes.len())
         widths.push(row)
     }
     let cap = if os2 != 0 && u16_at(b, os2) >= 2 { u16_at(b, os2 + 88) } else { upm * 7 / 10 }
-    .Some(Measured { codes, widths, upm, up: u16_at(b, hhea + 4), down: std.num.max<f64>(0.0 - s16_at(b, hhea + 6), 0.0).to_u64(), gap: std.num.max<f64>(s16_at(b, hhea + 8), 0.0).to_u64(), cap })
+    .Some(Measured { codes, widths, digits, upm, up: u16_at(b, hhea + 4), down: std.num.max<f64>(0.0 - s16_at(b, hhea + 6), 0.0).to_u64(), gap: std.num.max<f64>(s16_at(b, hhea + 8), 0.0).to_u64(), cap })
 }
 
 // What the test phone gets
@@ -283,7 +327,7 @@ fn made_fonts(families: Vec<Listed>, custom: str, loaded: Loaded) -> str {
         for face in 0..8u64 {
             let file = families[i].files[face].clone()
             if !has(read_files, file) {
-                let m = measured(loaded.bytes[position(loaded.files, file)].view_of()) ?? Measured { codes: [], widths: [[], [], [], []], upm: 1000, up: 968, down: 210, gap: 0, cap: 705 }
+                let m = measured(loaded.bytes[position(loaded.files, file)].view_of()) ?? Measured { codes: [], widths: [[], [], [], []], digits: [600u16, 600u16, 600u16, 600u16], upm: 1000, up: 968, down: 210, gap: 0, cap: 705 }
                 froms.push(codes.len())
                 for c in m.codes { codes.push("${c}u32") }
                 read_files.push(file.clone())
@@ -295,7 +339,7 @@ fn made_fonts(families: Vec<Listed>, custom: str, loaded: Loaded) -> str {
                 rows.insert(key.clone(), widths.len())
                 for w in found[at].widths[face % 4] { widths.push("${w}u16") }
             }
-            for n in [froms[at], found[at].codes.len(), rows.lookup(key) ?? 0, found[at].upm, found[at].up, found[at].down, found[at].gap, found[at].cap] { faces.push("${n}u32") }
+            for n in [froms[at], found[at].codes.len(), rows.lookup(key) ?? 0, found[at].upm, found[at].up, found[at].down, found[at].gap, found[at].cap, found[at].digits[face % 4].to_u64()] { faces.push("${n}u32") }
         }
     }
     let head = """
@@ -307,9 +351,9 @@ fn made_fonts(families: Vec<Listed>, custom: str, loaded: Loaded) -> str {
         pub const CUSTOM: u32 = ${at_custom}u32
         pub fn name(i: u32) -> str { match i { ${names}_ => "" } }
 
-        /// Eight faces to a family, four weights upright and then in italics, and eight numbers to a face: where its letters
-        /// start in CODES, how many they are, where their widths start in WIDTHS, the units to the size, and the font's
-        /// ascent, descent, line gap and cap height in them.
+        /// Eight faces to a family, four weights upright and then in italics, and nine numbers to a face: where its letters
+        /// start in CODES, how many they are, where their widths start in WIDTHS, the units to the size, the font's ascent,
+        /// descent, line gap and cap height in them, and how wide a digit of one width is.
 
         """
     "$head${array_of("KEYS", "u32", keys)}${array_of("FACES", "u32", faces)}${array_of("CODES", "u32", codes)}${array_of("WIDTHS", "u16", widths)}"

@@ -4,6 +4,16 @@ The newest first. Until 1.0, a middle number that goes up may ask for changes in
 
 ## Unreleased
 
+## 0.4.12
+
+- **Digits of one width in a family of your own are the ones the font has for that.** A browser drew the plain digits
+  set apart, which with Inter are 3% narrower than what a phone draws, and a test counted those. Now a browser draws
+  the phone's, and a test counts them (`ui.Font.tabular`).
+
+### The bar over the tabs
+
+- Right to left, what stands on a `bottom_accessory`'s bar is laid right to left too. It stayed left to right.
+
 ## 0.4.11
 
 ### Controls without a look

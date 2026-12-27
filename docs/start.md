@@ -10,30 +10,37 @@ Blood keeps what it has built for a platform in the project's `.vein/db`, a fold
 app. What `vein check` and `vein test` have worked out is there too, so that the next run takes seconds: 90 to 200 MB
 each for a new app, and up to 800 MB for the tests of a large one. `vein dev` keeps its own for each app in
 `.vein/live`. What `check`, `test` and `vein dev` keep is held under 2 GB in each project, what was used longest ago going
-first. A folder nothing was asked of for two weeks goes by itself, and `vein doctor` says how large they are. The rest it keeps in your cache folder (`~/Library/Caches/blood` on a Mac, `~/.cache/blood` on Linux), shared by all
+first. A folder nothing was asked of for two weeks goes by itself, and `vein doctor` says how large they are. The rest it keeps in your cache folder (`~/.cache/blood`, on a Mac too), shared by all
 your projects and held to 10 GB (`BLOOD_CACHE_MAX_GB`). Deleting either only makes the next builds slower. A project
 made with an older Blood also has a `.blood` folder, which nothing reads now: `vein doctor --fix` removes it.
 
 ```sh
 curl -fsSL https://github.com/jersco/vein/releases/latest/download/install.sh | sh
+```
+
+This puts `vein` into `~/.vein` and that on your `PATH`, so open a new terminal once; to stay in the terminal you have,
+run the `export PATH=...` line it prints. It needs no password. Installing downloads the Blood compiler (about 120 MB)
+and checks it; after that a new app takes about two seconds. `vein upgrade` gets the newest version, and
+`vein upgrade 0.1.0` a certain one. To remove it, delete `~/.vein` and the line that ends in `# vein` from your shell's
+settings.
+
+```sh
+mkdir -p ~/Code
 cd ~/Code
 vein new notes "My Notes"
 cd notes
 vein dev
 ```
 
-This puts `vein` into `~/.vein` and that on your `PATH`, so open a new terminal once. It needs no password. `vein upgrade`
-gets the newest version, and `vein upgrade 0.1.0` a certain one. To remove it, delete `~/.vein` and the line that ends in
-`# vein` from your shell's settings.
-
-The first time, `vein` downloads the Blood compiler (about 120 MB) and checks it. After that a new app takes a tenth of a
-second. `vein dev` opens it on your iPhone if one is connected and unlocked, else in a simulator, else in your browser,
-and says which before it builds. `vein dev web` runs it for your browser, at the address it prints.
+`vein new` starts from the `tasks` starter unless you name another with `--template`: `blank` is the small app in
+[How an app works](#how-an-app-works) and the test under [Tests](#tests), and `tabs` is the one in [Next](#next).
+`vein dev` opens it on your iPhone if one is connected and unlocked, else in a simulator, else in your browser, and says
+which before it builds. `vein dev web` runs it for your browser, at the address it prints.
 
 Open `app.blood`, change a text and save. The running app changes at once and keeps its state; other changes take the
 compiler about a second.
-While it runs, `i`, `a`, `w` and `m` open it in more places too, and every save goes to all of them. `t` runs the tests,
-`l` shows what the app has said, and `?` lists the keys.
+While it runs, `i`, `a`, `w`, `m` and `p` open it in more places too, and every save goes to all of them. `t` runs the
+tests, `l` shows what the app has said, and `?` lists the keys.
 
 `vein run phone` and `vein dev phone` say before they build when your iPhone is locked or away. They build anyway, then
 wait for it and put the app on by themselves; Ctrl+C ends the wait. `vein run phone --again` puts the last build on
@@ -69,11 +76,16 @@ builds the app as it is released.
 | `launch.png` | Add it yourself: the picture shown while the app opens. See [the launch screen](platforms.md#the-launch-screen) |
 | `assets/` | Add it yourself: pictures, fonts and sounds that go into the app |
 | `package.blood` | The packages it uses. `vein add` and `vein remove` edit it |
+| `workspace.blood` | What `vein` reads here: this app and the framework's parts |
+| `README.md`, `AGENTS.md` | How to run and change it, and the same for an agent |
+| `MyNotes.xcodeproj` | The Xcode project `vein xcode` opens; `vein` writes it, so do not edit it |
 | `.vein/` | The framework, the Xcode project's parts and other things `vein` makes. Not yours to edit, not for git |
 
 There is no native project to look after. `vein` writes it from `app.json` and `package.blood` each time.
 
 ## How an app works
+
+This is the `blank` starter (`vein new notes "My Notes" --template blank`), a little shorter than the file it writes.
 
 ```blood
 namespace notes
@@ -115,7 +127,8 @@ loses drags and sends taps to the wrong one. A test fails on it, and `vein dev` 
 
 ## Keeping data
 
-Give `App` a field `dirty: bool = false`, and write two functions. `vein` sees them and calls them.
+Give `App` two more fields, `kept: Kept = Kept {}` and `dirty: bool = false`, and write two functions. `vein` sees them
+and calls them.
 
 ```blood
 @derive(std.Json)
@@ -167,6 +180,8 @@ A call goes out from `update`, and its answer comes back as a message through `A
 
 ## Tests
 
+A test for the `blank` starter, in `app_tests.blood`:
+
 ```blood
 namespace notes.app_tests
 
@@ -177,8 +192,9 @@ test "the button counts" {
 }
 ```
 
-`vein test` runs them in milliseconds, without a simulator. Things are found by the words VoiceOver says, and a test
-can swipe, drag, hold, wait and fake the answers of the phone. See [testing.md](testing.md).
+`vein test` runs them without a simulator: the first run of an app compiles it and takes about half a minute, and a run
+after that a few seconds. Things are found by the words VoiceOver says, and a test can swipe, drag, hold, wait and fake
+the answers of the phone. See [testing.md](testing.md).
 
 `vein check` and `vein test` both take an app or a package by its name or folder, as `vein check notes/share`, and a
 folder of packages for all of them.
@@ -195,7 +211,8 @@ First choose a bundle identifier of your own in `app.json`. More in [platforms.m
 
 ## Next
 
-- [Components](components.md), themes and gestures. `gallery/` in the framework's folder shows all of them: `vein dev gallery`
+- [Components](components.md), themes and gestures. `gallery/` in a clone of the framework's source folder shows all of them:
+  run `vein dev gallery` from there (the install puts no Gallery in `~/.vein`)
 - `vein new shop --template tabs` starts with tabs, search, a sheet and settings
 - [Styling and animation](styling.md): the look and how to change it
 - [Other languages](translations.md): `e.say("Save")` and one file for each

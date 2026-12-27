@@ -1,7 +1,8 @@
 # Testing
 
-A test uses your app the way a person does. It runs without a screen or a simulator, in milliseconds, and time passes
-only when the test says so. `vein test` runs every `*_tests.blood` file of the app. A file that ends in
+A test uses your app the way a person does. It runs without a screen or a simulator, and time passes only when the test
+says so. A run takes milliseconds once compiled; the first `vein test` of an app compiles it and takes about half a
+minute, and a run after that a few seconds. `vein test` runs every `*_tests.blood` file of the app. A file that ends in
 `_slow_tests.blood`, such as a benchmark that a busy computer fails, runs only with `vein test --slow`.
 
 ```blood

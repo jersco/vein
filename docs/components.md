@@ -258,6 +258,40 @@ Declare it anywhere in the pushed page or in what the layer shows. The topmost o
 or a dialog has a say while it is up. Without it the way back closes the layer or leaves the page as ever, and a pushed
 page follows Android's predictive back only then. `webview.Browser` and the command palette declare their own.
 
+Two pages, the second pushed over the first:
+
+```blood
+pub enum Msg { Open, Back }
+
+pub struct App {
+    path: vein.Path<u64> = vein.Path<u64> {}
+    /// Dark mode, text size, the time and more, kept up to date for you.
+    system: vein.System = vein.System {}
+}
+
+// in screen, after `let e = s.system.env(look())`
+vein.navigation_stack(mut v, e, "home", s.path, .Back, { mut v =>
+    vein.navigation(mut v, e, "home", vein.Bar { title: "Home" }, { _t => .Open }) { mut v =>
+        vein.button(mut v, e, "open", "Second page", .Open)
+    }
+}) { mut v, _level =>
+    vein.navigation(mut v, e, "second", vein.Bar { title: "Second", back: true }, { _t => .Back }) { mut v =>
+        vein.section(mut v, e, "next", "Second page", "") { mut v =>
+            vein.text(mut v, e, "hello", "Hello from the second page.", .Body, .Secondary)
+        }
+    }
+}
+
+// in update
+.Open => s.path.push(1)
+.Back => { let _ = s.path.pop() }
+```
+
+`s.path` holds the pages over the first, newest last: `push` adds one and `pop` takes it off, and `path.at(level)` is the
+one at a level above the first. The first closure draws the first page; the second draws the page at each level, each
+with a `navigation` (or `screen`) of its own. The bar's back button and a swipe from the left edge send `back`: here
+`.Back`.
+
 ## Addresses
 
 One line in `draw` gives an app's pages addresses, so that on the web the address bar, Back, Forward, reload and a

@@ -24,7 +24,7 @@ fn place_of(face: u8) -> u32 {
     ((own - ui.FACE_FAMILY) / 8u8).to_u32()
 }
 
-/// Where the eight numbers of a face's font start in `fonts_made.FACES`; None for a face with no file of the app's.
+/// Where the nine numbers of a face's font start in `fonts_made.FACES`; None for a face with no file of the app's.
 @budget(max_heap_allocs: 0)
 fn Letters.file(t: Letters, face: u8) -> Option<u64> {
     let key: u32 = 0u32
@@ -33,20 +33,23 @@ fn Letters.file(t: Letters, face: u8) -> Option<u64> {
     if face >= ui.FACE_FAMILY { key = t.families.keys[place_of(face).to_u64()]; style = ((face - ui.FACE_FAMILY) % 8u8).to_u32() }
     else if face >= 28u8 && face < 32u8 && fonts_made.CUSTOM < fonts_made.FAMILIES { key = fonts_made.KEYS[fonts_made.CUSTOM]; style = (face - 28u8).to_u32() }
     else { return .None }
-    for i in 0u32..fonts_made.FAMILIES { if fonts_made.KEYS[i] == key { return .Some(((i * 8u32 + style) * 8u32).to_u64()) } }
+    for i in 0u32..fonts_made.FAMILIES { if fonts_made.KEYS[i] == key { return .Some(((i * 8u32 + style) * 9u32).to_u64()) } }
     .None
 }
 
 /// The room of a letter in the font at `at`, in thousandths of the size; less than 0 where the font does not have it.
+/// With `even`, a digit is the one the font has for digits of one width.
 @budget(max_heap_allocs: 0)
-fn room_in(at: u64, c: u32) -> f32 {
+fn room_in(at: u64, c: u32, even: bool) -> f32 {
+    let upm = fonts_made.FACES[at + 3u64].to_f32()
+    if even && c >= 48u32 && c <= 57u32 { return fonts_made.FACES[at + 8u64].to_f32() * 1000.0 / upm }
     let from = fonts_made.FACES[at].to_u64()
     let count = fonts_made.FACES[at + 1u64].to_u64()
     let lo: u64 = 0u64
     let hi = count
     while lo < hi { let mid = (lo + hi) / 2u64; if fonts_made.CODES[from + mid] < c { lo = mid + 1u64 } else { hi = mid } }
     if lo >= count || fonts_made.CODES[from + lo] != c { return 0.0 - 1.0 }
-    fonts_made.WIDTHS[fonts_made.FACES[at + 2u64].to_u64() + lo].to_f32() * 1000.0 / fonts_made.FACES[at + 3u64].to_f32()
+    fonts_made.WIDTHS[fonts_made.FACES[at + 2u64].to_u64() + lo].to_f32() * 1000.0 / upm
 }
 
 fn size_of(font: ui.Font) -> f32 { font.effective_pt() }
@@ -60,7 +63,8 @@ fn Letters.width(t: Letters, font: ui.Font, bytes: [u8], from: u64, to: u64) -> 
     // Without a file of the app's, a digit is the system's. Inter's own are the engine's.
     let system = !ui.engine.face_is_inter(font.face, inter)
     let face = font.face
-    ui.engine.letters_width_by(bytes[from..to], size, font.word(), inter, { c => if file is .Some(at) { room_in(at, c) } else if system { system_room(face, size, c) } else { 0.0 - 1.0 } })
+    let even = ui.engine.even_digits(face)
+    ui.engine.letters_width_by(bytes[from..to], size, font.word(), inter, { c => if file is .Some(at) { room_in(at, c, even) } else if system { system_room(face, size, c) } else { 0.0 - 1.0 } })
 }
 
 fn Letters.line_box(t: Letters, font: ui.Font, lines: u64, w: f32) -> ui.engine.GlyphMetrics {

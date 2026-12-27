@@ -266,7 +266,7 @@ another drawing.
 | `vein.popover` | a | layer | — |
 | `vein.alert`, `vein.prompt`, `vein.confirmation_dialog`, `vein.sheet`, `vein.cover`, `vein.toast`, `vein.toasts` | a | layer | — |
 | `vein.tooltip` | b | layer — it is drawn where its control is, not over the page | overlays |
-| `vein.bottom_accessory` | b | layer — a bar over the foot of the page | shell |
+| `vein.bottom_accessory` | a | layer — a bar at the foot of its page, which gives it room | shell |
 | `vein.on_hold` | a | layer — its `held` | — |
 | `vein.context_menu` | a | layer, list — a held finger opens it (`bare.held`); its lines are a menu's | — |
 | `vein.palette` | b | layer, list — what is found is a list under its field; the field, its own keys and the chip of a further list are not made of one | overlays |
