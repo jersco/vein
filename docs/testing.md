@@ -224,6 +224,10 @@ Two fingers are `p.pinch(mut app, "Photo", 2.0)`, or `finger_down`, `second_down
 its other buttons, `p.right_click(mut app, "Row")` one of them by name, `p.wheel(mut app, x, y, dy)` slides two
 fingers on its trackpad, or with `1, true` after `dy` turns a notch of its wheel, and `p.holding(ui.Mods { shift: true })` holds keys down until `p.holding()`.
 
+In a field, a test phone has an iPhone's editing keys, which are a Mac's, on whatever computer the test runs:
+`p.key(mut app, "opt+left")` goes back a word and `"cmd+left"` to the start of the line. After `p.pc_keys()` they are a
+PC's or an Android phone's: `"ctrl+left"` goes back a word, and `"ctrl+a"` selects all.
+
 ## Accessibility
 
 ```blood

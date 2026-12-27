@@ -8,5 +8,6 @@ if [ "$what ${VEIN_BROWSER:-} $(uname)" = "web webkit Darwin" ]; then echo "- we
 kept=$(mktemp); cp workspace.blood "$kept"
 trap 'cp "$kept" workspace.blood; rm -rf storing "$kept"' EXIT
 rm -rf storing; cp -R scripts/test/storage/app storing; mv storing/package.blood.in storing/package.blood
-sed -i.bak 's/members: \["gallery"/members: ["storing", "gallery"/' workspace.blood && rm -f workspace.blood.bak
+sed -i.bak 's/members: \["gallery"/members: ["storing", "gallery"/' workspace.blood
+rm -f workspace.blood.bak
 ./vein test storing --on "$what" "$@"

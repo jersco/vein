@@ -75,7 +75,7 @@ jobs:
           path: |
             .toolchain/bin/vein
             .toolchain/bin/vein.of
-          key: tool-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vein', 'cli/**/*.blood', 'pkg/drive/wire/*.blood') }}
+          key: tool-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vein', 'cli/**/*.blood', 'pkg/drive/wire/*.blood', 'pkg/drive/door/*.blood') }}
       - run: ./vein check
       # Nothing of a plugin somebody else wrote is run on this computer, and what it asks of the phone is said first.
       - name: A plugin from outside runs nothing of its own
@@ -148,7 +148,7 @@ jobs:
         include:
           - { name: tapped in a browser, run: "./vein test gallery --on web && sh scripts/test/door-test.sh web" }
           - { name: closed and killed with something to keep, run: "sh scripts/test/saving/run.sh web" }
-          - { name: scrolled with a finger and dropped on, run: "./vein build gallery web && node scripts/test/web-touch.mjs build/web/gallery && node scripts/test/web-drop.mjs build/web/gallery && node scripts/test/web-reader.mjs build/web/gallery && node scripts/test/web-text.mjs && node scripts/test/web-editor.mjs && node scripts/test/web-address.mjs build/web/gallery", keep: true }
+          - { name: scrolled with a finger and dropped on, run: "./vein build gallery web && node scripts/test/web-touch.mjs build/web/gallery && node scripts/test/web-drop.mjs build/web/gallery && node scripts/test/web-keys.mjs build/web/gallery && node scripts/test/web-reader.mjs build/web/gallery && node scripts/test/web-text.mjs && node scripts/test/web-editor.mjs && node scripts/test/web-address.mjs build/web/gallery", keep: true }
           - { name: opened again on a bad network and storing, run: "node scripts/test/web-open.mjs && sh scripts/test/storage/run.sh web && node scripts/test/redirect-test.mjs && sh scripts/test/betterauth/run.sh" }
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -182,7 +182,7 @@ jobs:
         browser: [webkit, firefox]
         name: [tapped and typed, kept and opened again]
         include:
-          - { name: tapped and typed, run: "./vein test gallery --on web && ./vein build gallery web && node scripts/test/web-touch.mjs build/web/gallery && node scripts/test/web-drop.mjs build/web/gallery && node scripts/test/web-text.mjs && node scripts/test/web-editor.mjs && node scripts/test/web-address.mjs build/web/gallery" }
+          - { name: tapped and typed, run: "./vein test gallery --on web && ./vein build gallery web && node scripts/test/web-touch.mjs build/web/gallery && node scripts/test/web-drop.mjs build/web/gallery && node scripts/test/web-keys.mjs build/web/gallery && node scripts/test/web-text.mjs && node scripts/test/web-editor.mjs && node scripts/test/web-address.mjs build/web/gallery" }
           - { name: kept and opened again, run: "sh scripts/test/saving/run.sh web && node scripts/test/web-open.mjs && sh scripts/test/storage/run.sh web && node scripts/test/redirect-test.mjs && sh scripts/test/betterauth/run.sh" }
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -259,8 +259,6 @@ jobs:
       # A call newer than Android 10 that does not ask for the version first closes the app on an older phone.
       - name: Nothing newer than Android 10 goes unasked
         run: sh scripts/check/android-lint.sh
-      - name: The plugin guide, followed word for word
-        run: sh scripts/test/guide-test.sh
       - name: An app that stops on purpose, for the phone below
         run: bash scripts/test/android-crash-test.sh build build/android/Boom.apk
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -269,6 +267,23 @@ jobs:
           path: |
             build/android/Gallery.apk
             build/android/Boom.apk
+
+  # Beside the Android build and not in it: the phones below wait for that one.
+  android-guide:
+    name: The plugin guide, followed word for word
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - *tool
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *android-kept
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *icons-kept
+      - *android-sdk
+      - *android-java
+      - run: sh scripts/test/guide-test.sh
 
   # Building says nothing about an older phone: here the app is used on one, and the job fails when it dies. Android 11 is
   # the oldest whose emulator on such a machine runs arm64 apps, which ours are.
@@ -287,10 +302,13 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: gallery-android }
+      # Only Android 11's image is kept, as `android-touch` uses it too. The three together filled 8.7 of the 10 GB that
+      # GitHub keeps and pushed everything else out, and to fetch one takes 20 to 45 seconds longer than to restore it.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.api == '30'
         with:
-          path: /usr/local/lib/android/sdk/system-images/android-${{ matrix.api }}
-          key: android-phone-${{ matrix.api }}-${{ runner.os }}-${{ hashFiles('scripts/test/android-emulator.sh') }}
+          path: /usr/local/lib/android/sdk/system-images/android-30
+          key: android-phone-30-${{ runner.os }}-${{ hashFiles('scripts/test/android-emulator.sh') }}
       - name: Start the phone, with a picture of a code before its camera
         run: bash scripts/test/android-emulator.sh ${{ matrix.api }} -camera-back "imagefile:$PWD/scripts/test/android-qr.png"
       - name: Tap, scroll, hold, type, turn, leave and come back, and read the code
@@ -361,14 +379,21 @@ jobs:
   apple-tests:
     name: Tests on a Mac
     runs-on: macos-26
-    timeout-minutes: 50
+    timeout-minutes: 30
     # Three slow cores: a test that takes 10 seconds elsewhere needs 40 there.
     env: { BLOOD_TEST_TIMEOUT_MS: "120000" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - *tool
-      - run: ./vein test gallery
+      # Every test of the Gallery and of the tool runs on Linux. These run here again for what only a Mac can find: code
+      # compiled for a Mac's arm64 chip, which an iPhone runs too (the tests named "keyboard: " lay out and walk every
+      # page of the Gallery), and the tool's own ways on a Mac, which some of its tests pass by on Linux.
+      - &mac-tests
+        name: Every page of the Gallery, compiled for a Mac
+        run: './vein test gallery -k "keyboard: "'
+      - name: The tool, on a Mac
+        run: ./vein test cli && ./vein test cli/live
       # The iPhone's half of tests whose other halves run on Linux, and what only it has.
       - name: The queue behind report, the one owner of sound and a PNG's own colours, as an iPhone has them
         run: |
@@ -405,9 +430,11 @@ jobs:
       - name: Web apps without a compiler that can build them
         run: |
           top=$PWD; cd "$(mktemp -d)"
-          "$top/vein" new old && (cd old && "$top/vein" build web)
+          "$top/vein" new old
+          (cd old && "$top/vein" build web)
           export DEVELOPER_DIR=/nonexistent
-          "$top/vein" new bare && (cd bare && "$top/vein" build web)
+          "$top/vein" new bare
+          (cd bare && "$top/vein" build web)
 
   apple:
     name: iPhone and Mac apps
@@ -455,18 +482,23 @@ jobs:
       - *tool
       - *mac
       - *iphone
-      - run: ./vein test gallery
+      - *mac-tests
 
-  # The one answer that a pull request, and a release, wait for.
+  # The one answer that a pull request, and a release, wait for. It passes only when every job did. A job that got no
+  # machine or ran out of time ends as cancelled, which says nothing about Vein, and this says which of the two it was.
   checked:
     name: Checked
-    needs: [files, code, linux, install, web, engines, android, android-old, android-touch, backends, apple-tests, apple]
+    needs: [files, code, linux, install, web, engines, android, android-guide, android-old, android-touch, backends, apple-tests, apple]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Everything passed
-        env: { RESULTS: "${{ join(needs.*.result, ' ') }}" }
+        env: { NEEDS: "${{ toJSON(needs) }}" }
         run: |
-          echo "$RESULTS"
-          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
+          of() { echo "$NEEDS" | jq -r --arg as "$1" '[to_entries[] | select(.value.result == $as) | .key] | join(", ")'; }
+          failed=$(of failure)
+          without=$(of cancelled)
+          if [ -n "$failed" ]; then echo "::error title=Failed::$failed"; fi
+          if [ -n "$without" ]; then echo "::error title=No machine or no time, which is no failure of Vein::$without. Queue them again: gh run rerun $GITHUB_RUN_ID --failed"; fi
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success")' >/dev/null

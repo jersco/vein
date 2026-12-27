@@ -10,7 +10,8 @@ what=${1:-web}; [ $# -eq 0 ] || shift
 kept=$(mktemp); cp workspace.blood "$kept"
 trap 'cp "$kept" workspace.blood; rm -rf savingapp "$kept"' EXIT
 rm -rf savingapp; cp -R $here/app savingapp; mv savingapp/package.blood.in savingapp/package.blood
-sed -i.bak 's/members: \["gallery"/members: ["savingapp", "gallery"/' workspace.blood && rm -f workspace.blood.bak
+sed -i.bak 's/members: \["gallery"/members: ["savingapp", "gallery"/' workspace.blood
+rm -f workspace.blood.bak
 case $what in
 web)     ./vein build savingapp web; node $here/web.mjs build/web/savingapp "$@"; node $here/dev.mjs ;;
 android) export PATH="$PATH:${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools"

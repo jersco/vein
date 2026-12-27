@@ -176,6 +176,38 @@ shadow_dy: 4.0, shadow_alpha: 0.08`.
 
 `pkg/vein/foundation/theme.blood` lists every field, and `pkg/vein/tokens/` holds the values of the look.
 
+## A color, a part, everything
+
+Take the first that does the job. One switch, three times:
+
+```blood
+// A color: Vein's switch, in teal.
+let teal = e.with { t => t.colors.tint = vein.same(0x0f766eu32) }
+vein.toggle(mut v, teal, "wifi", "Wi-Fi", s.wifi) { on => .Wifi(on) }
+
+// A part: your thumb, the rest Vein's.
+vein.toggle_with(mut v, e, "wifi", "Wi-Fi", s.wifi, { on => .Wifi(on) }, [.Thumb]) { mut v, move t =>
+    vein.toggle_look(mut v, e, t)
+    v.col("mark", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        vein.image(mut v, e, "tick", if t.on { "checkmark" } else { "xmark" }, 12.0, .Secondary)
+    }
+}
+
+// Everything: you draw it. The press, drag, keys, right to left and screen reader words stay.
+vein.bare.toggle(mut v, e, "wifi", "Wi-Fi", ui.Box {}, s.wifi, { on => .Wifi(on) }) { mut v, move t =>
+    let edge = v.style(ui.Style { border_w: 2.0, border: .Some(e.of(e.theme.colors.primary)), pad: ui.Insets.zero() })
+    v.col("track", ui.Box { w: .Fixed(52.0), h: .Fixed(32.0), pad: ui.Insets.all(4.0), style: edge }) { mut v =>
+        t.swipe(mut v)
+        let ink = v.style(ui.Style { bg: .Some(e.of(if t.on { e.theme.colors.tint } else { e.theme.colors.primary })), pad: ui.Insets.zero() })
+        v.col("thumb", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style: ink }) { mut v => t.thumb(mut v) }
+    }
+}
+```
+
+`t` says how the control is: `t.on`, `t.pressed`, `t.focused`, `t.disabled`. For other controls, see [What each
+component lets you change](#what-each-component-lets-you-change) for their parts and [behaviour.md](behaviour.md) for the
+behaviour alone.
+
 ## Your own drawing of a part
 
 A theme names a painter by number, one you choose, from 1. Your app draws it in `ui.App.paint`, which is called after

@@ -10,7 +10,8 @@ build() {
     kept=$(mktemp); cp workspace.blood "$kept"
     trap 'cp "$kept" workspace.blood; rm -rf answers "$kept"' EXIT
     rm -rf answers; cp -R $here/app answers; mv answers/package.blood.in answers/package.blood
-    sed -i.bak 's/members: \["gallery"/members: ["answers", "gallery"/' workspace.blood && rm -f workspace.blood.bak
+    sed -i.bak 's/members: \["gallery"/members: ["answers", "gallery"/' workspace.blood
+    rm -f workspace.blood.bak
     ./vein build answers "$1"
     cp "$kept" workspace.blood; rm -rf answers
 }

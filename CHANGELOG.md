@@ -4,6 +4,26 @@ The newest first. Until 1.0, a middle number that goes up may ask for changes in
 
 ## Unreleased
 
+## 0.4.6
+
+### Text fields on the web
+
+- In a one-line field, an editing shortcut let go of at once, such as Ctrl+Left or Ctrl+A (Option+Left or Cmd+A on a
+  Mac), could be undone as the keys came up: the caret or the selection went back to where it had been.
+
+### Tests
+
+- A test phone has an iPhone's editing keys on whatever computer the test runs, where it had those of that computer, so
+  a test of Command or Option and an arrow passed on a Mac and failed on Linux. `p.pc_keys()` gives it the keys of a PC
+  or an Android phone.
+
+### Controls without a look
+
+- In a thumb of your own, `vein.toggle_look` and `vein.slider_look` now draw Vein's knob and needle inside it. They
+  were moved twice, off the switch and off the line.
+- In light mode the suggestion of a `combobox` that the arrow keys are on shows again: it was white on white. Under a
+  mouse its arrow button stays inside the field.
+
 ## 0.4.5
 
 - **A sheet asked for inside a page comes up over the window.** A `sheet` declared in the body of a `form` or a

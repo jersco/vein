@@ -599,6 +599,8 @@ export class BloodView {
     /** A key or a modifier came up: what shows the keys held lets it go. */
     released(e) {
         if (e.isComposing || e.keyCode === 229) return
+        // The browser has moved its caret and may not have said so yet, and what follows writes Blood's back over it.
+        if (document.activeElement === this.input) this.selected()
         if (modifiers.includes(e.key)) this.send(Mods, held(e), 0, 0)
         else if (codeOf(e)) this.send(KeyUp, held(e), codeOf(e), 0)
     }
