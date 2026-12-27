@@ -101,3 +101,12 @@ When a definition is refused and many tests reach it through functions that call
 for minutes (`vein test` once ran 40 minutes on four type errors), and `blood check` lists them in seconds. 200 such
 functions and 200 tests: 19 s against 1 s without the mistake, on 0.0.22 and 0.0.23. `blood test --list` is as slow.
 `cli/testing.blood` runs the check first, and asks for the list after it.
+
+## What a pruned cache took stays gone while the output is there
+
+`~/.cache/blood/objs` is one cache for every project on a computer, and Blood prunes it. A link step of one's own that
+keeps the list of objects, as `vein dev web`'s does, is then left with names of files that are not there: `blood build`
+does not write the list again while the source is as it was and the list is there, so what is gone is not made either,
+after a restart too (0.0.24). Without the list, the next build makes both. `vein dev web` therefore looks at every name
+before it links, and removes the list when one is gone (`Page.link`, `cli/page.blood`). For Blood: an output that names
+files of the cache is not up to date without them, or the prune leaves them.

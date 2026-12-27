@@ -56,6 +56,8 @@ export async function develop(view, about, key) {
         if (view.memory.buffer.byteLength > 1 << 30) return again('restarted from saved data, to free memory')
         const table = old.__indirect_function_table ?? view.table, at = old.blood_alloc(bytes, 65536) >>> 0, first = table.length
         const answer = await fetch(`/blood/link?at=${at}&room=${bytes}&table=${first}`, { headers: own })
+        // It did not link: the server has said why, on this page too, which goes on with the code it has.
+        if (answer.status === 500) return
         if (!answer.ok) return again('restarted from saved data: the new code is much larger')
         const next = JSON.parse(answer.headers.get('x-blood')), module = await WebAssembly.compile(await answer.arrayBuffer())
         table.grow(next.table)

@@ -31,6 +31,10 @@ struct Page {
     /// The languages the page was written with.
     languages: str = ""
     objects: Vec<str> = []
+    /// Whether the last link failed: the pages have its words until one succeeds.
+    unlinked: bool = false
+    /// The newest number whose code has linked.
+    good: Option<u64> = .None
     number: u64 = 0
     /// How much memory the code needs in a page.
     room: u64 = 0
@@ -133,9 +137,23 @@ fn Visit.give(mut v: Visit, body: [u8], kind: str, more: str) {
 
 fn Visit.refuse(mut v: Visit, code: str) { v.answer.push_str("HTTP/1.1 $code\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") }
 
+/// The code did not link: a page that asked for it shows these words.
+fn Visit.broken(mut v: Visit, words: str) {
+    v.answer.push_str("HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${words.len()}\r\nConnection: close\r\n\r\n$words")
+}
+
 fn Visit.tell(mut v: Visit, kind: str, value: Data) { v.answer.push_str("data: ${Data.List([text(kind), value.clone()]).json()}\n\n") }
 
 fn state_of(l: Linked) -> Data { .List(l.state.map { s => Data.List([.Number("${s.0}"), .Number("${s.1}")]) }) }
+
+/// Queues for every open page what `tell` sends at once: whoever answers a request pushes it out after.
+fn Page.tell_later(mut s: Page, kind: str, value: Data) {
+    for fd in s.visits.keys() {
+        let .Some(v) = s.visits.remove(fd) else { continue }
+        if v.stream { v.tell(kind, value) }
+        s.visits.insert(fd, v)
+    }
+}
 
 /// Tells every open page.
 fn Page.tell(mut s: Page, mut w: Watch, kind: str, value: Data) needs { Mac, Wires } {
@@ -236,6 +254,58 @@ fn Page.compiled(mut s: Page, r: Ran) -> Option<str> needs { Mac } fails { Stop 
     if !r.ok { return .Some(s.p.short(r.words())) }
     s.objects = read_text("${s.home}/objects")?.split_whitespace()
     .None
+}
+
+/// Whether every file the compiler's list names is there, a name without a root being one from `from`.
+pub fn all_there(objects: Vec<str>, from: str) -> bool needs { std.sys.Fs } {
+    objects.all { o => exists(if o.starts_with("/") { o.clone() } else { "$from/$o" }) }
+}
+
+/// Has Blood write the list again, which makes what it names anew. It writes one only where there is none.
+fn Page.relist(mut s: Page) needs { Mac } fails { Stop } {
+    remove("${s.home}/objects")
+    if s.compile()? is .Some(words) { fail Stop { words } }
+}
+
+/// Links the newest code into `out`. An object that is gone since the build is made anew first: Blood's cache is every
+/// checkout's, and the builds of another one prune it.
+fn Page.link(mut s: Page, out: str, more: Vec<str>) -> Linked needs { Mac } fails { Stop } {
+    if !all_there(s.objects, s.p.cwd()) { s.relist()? }
+    let l = try { s.p.link(s.objects, out, more)? } catch { Stop { words, code } => {
+        // Taken while the linker was reading.
+        if all_there(s.objects, s.p.cwd()) { fail Stop { words, code } }
+        s.relist()?
+        s.p.link(s.objects, out, more)?
+    } }
+    s.good = .Some(s.number)
+    l
+}
+
+/// The code as a page that opens gets it.
+fn Page.link_app(mut s: Page) -> Linked needs { Mac } fails { Stop } {
+    let l = s.link("${s.home}/app.wasm", ["--stack-first", "--export-memory", "--export-table", "--growable-table"])?
+    s.room = std.num.max(s.room, l.state[1].1)
+    if s.unlinked { s.unlinked = false; s.wrong = ""; s.tell_later("error", text("")) }
+    l
+}
+
+/// Code that does not link is a mistake like one the compiler finds: the terminal and the pages say it, and nothing is
+/// called built. The list goes, so that the next build writes it anew.
+fn Page.broke(mut s: Page, words: str) needs { Mac } {
+    let said = s.p.short(words)
+    if s.wrong != said { say(red(said)) }
+    s.wrong = said.clone()
+    s.unlinked = true
+    s.saved = .None
+    s.telling = .None
+    s.tell_later("error", text(said))
+    remove("${s.home}/objects")
+}
+
+/// Whether the newest code links, asked before a line says it is built where no page does the linking.
+fn Page.links(mut s: Page) -> bool needs { Mac } {
+    if s.good is .Some(n) && n == s.number { return true }
+    try { let _ = s.link_app()?; true } catch { Stop { words } => { s.broke(words); false } }
 }
 
 /// Everything but the code.
@@ -339,8 +409,7 @@ fn Page.answer(mut s: Page, mut v: Visit, head: str, body: [u8]) needs { Mac } f
             return
         }
         if path == "/code/app.wasm" {
-            let l = s.p.link(s.objects, "${s.home}/app.wasm", ["--stack-first", "--export-memory", "--export-table", "--growable-table"])?
-            s.room = std.num.max(s.room, l.state[1].1)
+            let l = try { s.link_app()? } catch { Stop { words } => { s.broke(words); v.broken(s.wrong); return } }
             v.give(l.wasm, "application/wasm", "x-blood: ${make([("state", state_of(l)), ("number", .Number("${s.number}"))]).json()}\r\n")
             return
         }
@@ -348,7 +417,7 @@ fn Page.answer(mut s: Page, mut v: Visit, head: str, body: [u8]) needs { Mac } f
             // The newest code, made for a free place in a page's memory and the end of its function table.
             let at = asked_for(query, "at")
             let table = asked_for(query, "table")
-            let l = s.p.link(s.objects, "${s.home}/next.wasm", ["--import-memory", "--import-table", "--global-base=$at", "--table-base=$table"])?
+            let l = try { s.link("${s.home}/next.wasm", ["--import-memory", "--import-table", "--global-base=$at", "--table-base=$table"])? } catch { Stop { words } => { s.broke(words); v.broken(s.wrong); return } }
             // Its stack comes after its data.
             let need = l.state[1].1 - at + 1_048_576 + 4096
             s.room = std.num.max(s.room, need)
@@ -494,6 +563,8 @@ fn Project.web_place(p: Project, a: App, lan: bool, quiet: bool, mut w: Watch) -
     say("Building ${a.title()} for the web...")
     s.make()?
     if s.compile()? is .Some(words) { fail Stop { words } }
+    // Nothing is running before the code links.
+    try { let _ = s.link_app()? } catch { Stop { words, code } => { remove("${s.home}/objects"); fail Stop { words, code } } }
     let d = door(lan)?
     w.add(d.0, DOOR)
     let address = p.shared_page(s.greet(d.1, lan)?)
@@ -509,7 +580,8 @@ fn Web.turn(mut b: Web, mut w: Watch) needs { Mac, Wires } {
     b.page.lagging()
     if b.page.saved is .Some(x) && overdue(b.page.saved, b.page.chased, ms_since(x.1)) {
         b.page.chased = true
-        say("${green(x.0)}  built. No open page has said that it shows it yet: one in the background does when you look.")
+        let names = x.0.clone()
+        if b.page.links() { say("${green(names)}  built. No open page has said that it shows it yet: one in the background does when you look.") }
     }
     if ms_since(b.beat) > 15_000 {
         // Connections that nobody uses get closed on the way.
@@ -567,6 +639,8 @@ fn Page.prepare(mut s: Page, files: Vec<str>) -> Option<Update> needs { Mac } fa
 fn Page.finish(mut s: Page, mut w: Watch, update: Update, wrong: Option<str>, address: str) needs { Mac, Wires } {
     let names = update.names.clone()
     if update.code {
+        // What this compile says takes the place of what the last link did.
+        s.unlinked = false
         if wrong is .Some(words) {
             // The session says it, once for all places.
             s.wrong = words.clone()
@@ -576,7 +650,11 @@ fn Page.finish(mut s: Page, mut w: Watch, update: Update, wrong: Option<str>, ad
         s.number += 1
         s.wrong = ""
     }
-    if s.open() == 0 { say("${green(names)}  built. No page is open: $address"); return }
+    // Where no page takes the code, nothing else would link it.
+    if s.open() == 0 {
+        if !update.code || s.links() { say("${green(names)}  built. No page is open: $address") }
+        return
+    }
     if update.whole { say("${green(names)}  opening the page again"); s.tell(mut w, "page", .Null); return }
     s.saved = .Some((names, update.start, ms_since(update.start)))
     s.chased = false

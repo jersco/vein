@@ -1,7 +1,8 @@
 // `vein dev web` putting new code into an open page: what the app holds is still there, also when its fields change shape
 // and it starts again from what it saved. From BloodApp, with the app of this folder copied to ./savingapp (run.sh does).
 import { spawn } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { basename } from 'node:path'
 import { browser as start } from '../../../pkg/testing/browser.mjs'
 
 const source = 'savingapp/app.blood'
@@ -84,6 +85,37 @@ try {
     await until(() => /390×700 has not taken the newest code\./.test(said), 'the line about the slow page')
     await until(() => /390×700 has it now\./.test(said), 'the line that it caught up')
     check('a page that lags is named, and so is its catching up', true)
+    await slow.close()
+
+    // Blood's cache is every checkout's, and their builds prune it: the list for the linker then names what is not there.
+    // An object is taken only from a cache that nobody shares, as on the machines that check every change.
+    if (process.env.CI || process.env.BLOOD_CACHE_DIR) {
+        const object = () => readFileSync('.vein/dev/web-savingapp/objects', 'utf8').split(/\s+/).find(Boolean)
+        const runs = () => page.waitForFunction(() => window.blood?.handle && performance.getEntriesByName('blood:frame').length, null, { timeout: 60_000 })
+        let gone = object()
+        rmSync(gone, { force: true })
+        await page.reload()
+        await runs()
+        check('an object that is gone is made again, and the page loads', existsSync(gone))
+        rmSync(object(), { force: true })
+        change('title: "Both",', 'title: "Relinked",')
+        await shows('Relinked')
+        check('and a save after one has gone is on the page', true)
+
+        // Anything else that keeps the code from linking is said where a mistake in it would be.
+        gone = object()
+        rmSync(gone, { force: true })
+        writeFileSync(gone, 'not an object')
+        const before = said.length
+        await page.reload()
+        await page.waitForFunction((name) => document.body.innerText.includes(name), basename(gone), { timeout: 60_000 })
+        const since = said.slice(before)
+        check('code that does not link is said on the page and in the terminal', since.includes(basename(gone)) && !/on screen|built|Running/.test(since), since.slice(-600))
+        rmSync(gone, { force: true })
+        change('title: "Relinked",', 'title: "Mended",')
+        await shows('Mended')
+        check('and the next save that links brings the page back', true)
+    } else console.log('- dev: a gone object is not tried: Blood\'s cache is shared here (BLOOD_CACHE_DIR gives a run its own)')
 
     // A saved .wgsl is translated and built in its place, and the line of the save says so. The first fetches and builds
     // the translator.

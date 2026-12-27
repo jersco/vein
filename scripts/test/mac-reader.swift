@@ -75,6 +75,13 @@ func thing(_ said: String) -> Thing? { tree().first { $0.said == said } }
 
 func fail(_ what: String) -> Never {
     print("✗ mac-reader: \(what)")
+    // Without a window there is nothing to read: whose fault that is.
+    var windows: AnyObject?
+    let asked = AXUIElementCopyAttributeValue(root, "AXWindows" as CFString, &windows)
+    if (windows as? [AXUIElement] ?? []).isEmpty {
+        let shown = (CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []).filter { $0[kCGWindowOwnerPID as String] as? pid_t == pid }
+        print("    It has no window to read: error \(asked.rawValue), \(app.isTerminated ? "the app has stopped" : "the app runs"), started: \(app.isFinishedLaunching), \(shown.count) windows to the system")
+    }
     for t in tree() { print("    \(t.said)" + (t.value.isEmpty ? "" : " = \(t.value.prefix(60))")) }
     app.forceTerminate()
     exit(1)
