@@ -302,8 +302,14 @@ static void ui_door_one(UiMetal *m, UiDoors *d, id<MTLRenderCommandEncoder> enc,
     id<MTLRenderPipelineState> state = samples == 0 ? p.state : samples == 1 ? (solid ? p.deepSolid : p.deep) : (solid ? p.smoothSolid : p.smooth);
     if (!state) {
         p.made.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
-        p.made.rasterSampleCount = samples;
         p.made.colorAttachments[0].blendingEnabled = !solid;
+        // With the one of four samples the one of one is made, which the pace turns to: made then, it was a slow frame.
+        if (samples > 1 && !(solid ? p.deepSolid : p.deep)) {
+            p.made.rasterSampleCount = 1;
+            id<MTLRenderPipelineState> one = [m->device newRenderPipelineStateWithDescriptor:p.made error:nil];
+            if (solid) p.deepSolid = one; else p.deep = one;
+        }
+        p.made.rasterSampleCount = samples;
         state = [m->device newRenderPipelineStateWithDescriptor:p.made error:nil];
         p.made.colorAttachments[0].blendingEnabled = YES;
         if (!state) return;
@@ -440,9 +446,8 @@ static void ui_door_prepare(UiMetal *m, id<MTLCommandBuffer> cb, id<MTLTexture> 
         [d.layers removeAllObjects];
     }
     while (d.layers.count > (NSUInteger)layers) [d.layers removeLastObject];
-    if (!plain) d.depth = nil;
-    if (!smooth) d.samples = d.fine = nil;
-    if (!layers) return;
+    // What one sample or four are painted with stays once made, for the pace to take smoothing off and put it back.
+    if (!layers) { d.depth = d.samples = d.fine = nil; return; }
     MTLStorageMode storage = MTLStorageModePrivate;
 #if !TARGET_OS_SIMULATOR
     // A chip that works in tiles keeps depth and samples in the tile alone: no memory is taken for them.

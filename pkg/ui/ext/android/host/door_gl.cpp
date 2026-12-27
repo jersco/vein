@@ -240,7 +240,7 @@ GLuint Gl::Doors::cut(const Cut &of, GLuint picture, int wide, int high) {
 void Gl::Doors::lost() { *this = {}; }
 
 void Gl::Doors::hold(size_t count, int w, int h, bool plain, bool four) {
-    const auto wanted = count ? std::tuple{ w, h, plain, four } : std::tuple<int, int, bool, bool>{};
+    const auto wanted = count ? std::pair{ w, h } : std::pair<int, int>{};
     while (surfaces.size() > (wanted == holds ? count : 0)) {
         glDeleteTextures(1, &surfaces.back().color);
         glDeleteFramebuffers(1, &surfaces.back().frame);
@@ -261,9 +261,9 @@ void Gl::Doors::hold(size_t count, int w, int h, bool plain, bool four) {
         else glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, format, w, h);
         return made;
     };
-    if (plain && !deep) deep = buffer(GL_DEPTH_COMPONENT32F, 0);
+    if (plain && !deep) deep = buffer(GL_DEPTH_COMPONENT24, 0);
     if (four && !fine) {
-        fine = buffer(GL_DEPTH_COMPONENT32F, 4);
+        fine = buffer(GL_DEPTH_COMPONENT24, 4);
         if (!tiles()) {
             colors = buffer(GL_RGBA8, 4);
             glGenFramebuffers(1, &smooth);

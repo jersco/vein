@@ -59,7 +59,8 @@ export class Doors {
         // buffers of those with four, what all of it was made for and what lays a layer.
         this.surfaces = []
         this.deep = this.smooth = null
-        this.holds = ''
+        this.screen = ''
+        this.wide = this.high = 0
         this.laid = null
         // For the picture a layer holds to serve again: the last frame's words, whether bytes, pictures or shaders came
         // since, and whether a draw is still waiting for one of them.
@@ -384,34 +385,46 @@ export class Doors {
     }
 
     /**
-     * Has `count` layers of `width` by `height` pixels, and what they are painted with: a depth buffer for those of one
-     * sample (`plain`), buffers of four samples for the others (`smooth`). With 0 it lets all of it go.
+     * Has `count` layers of at least `width` by `height` pixels, and what they are painted with: a depth buffer for those
+     * of one sample (`plain`), buffers of four samples for the others (`smooth`). With 0 it lets all of it go. All of it
+     * is as large as a layer has been on this canvas, and stays when the pace (ext/door_pace.blood) paints smaller or
+     * takes smoothing off, so that no step of it, back or forth, makes anything anew.
      */
     hold(count, width, height, plain, smooth) {
-        const gl = this.renderer.gl, holds = count ? `${width} ${height} ${plain} ${smooth}` : ''
-        const keep = holds === this.holds ? count : 0
-        while (this.surfaces.length > keep) {
+        const gl = this.renderer.gl, { canvas } = this.renderer
+        const screen = count ? `${canvas.width} ${canvas.height}` : '', same = screen === this.screen
+        const anew = !same || width > this.wide || height > this.high
+        while (this.surfaces.length > (anew ? 0 : count)) {
             const { color, frame } = this.surfaces.pop()
             gl.deleteTexture(color)
             gl.deleteFramebuffer(frame)
         }
-        if (holds !== this.holds) {
+        if (anew) {
             gl.deleteRenderbuffer(this.deep)
             gl.deleteFramebuffer(this.smooth?.frame ?? null)
             for (const buffer of this.smooth?.buffers ?? []) gl.deleteRenderbuffer(buffer)
             this.deep = this.smooth = null
-            this.holds = holds
+            this.wide = count ? Math.max(width, same ? this.wide : 0) : 0
+            this.high = count ? Math.max(height, same ? this.high : 0) : 0
+            this.screen = screen
         }
         if (!count) return
+        ;[width, height] = [this.wide, this.high]
         const buffer = (format, samples) => {
             const made = gl.createRenderbuffer()
             gl.bindRenderbuffer(gl.RENDERBUFFER, made)
             gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, width, height)
             return made
         }
-        if (plain) this.deep ??= buffer(gl.DEPTH_COMPONENT32F, 0)
+        if (plain && !this.deep) {
+            this.deep = buffer(gl.DEPTH_COMPONENT24, 0)
+            for (const { frame } of this.surfaces) {
+                gl.bindFramebuffer(gl.FRAMEBUFFER, frame)
+                gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.deep)
+            }
+        }
         if (smooth && !this.smooth) {
-            const frame = gl.createFramebuffer(), buffers = [buffer(gl.RGBA8, 4), buffer(gl.DEPTH_COMPONENT32F, 4)]
+            const frame = gl.createFramebuffer(), buffers = [buffer(gl.RGBA8, 4), buffer(gl.DEPTH_COMPONENT24, 4)]
             gl.bindFramebuffer(gl.FRAMEBUFFER, frame)
             gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, buffers[0])
             gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, buffers[1])

@@ -80,7 +80,8 @@ private:
         /// All of it went with the context.
         void lost();
         /// Has `count` layers of `w` by `h` pixels and what they are painted with: a depth buffer for those of one sample
-        /// (`plain`), four samples for the others (`smooth`). With 0 it lets all of it go.
+        /// (`plain`), four samples for the others (`smooth`). With 0 it lets all of it go. What has been made stays while
+        /// the frame keeps its size, so that the pace can take smoothing off and put it back without a slow frame.
         void hold(size_t count, int w, int h, bool plain, bool smooth);
         /// Binds what layer `n` is painted into, with one sample a pixel or four.
         void open(size_t n, bool four);
@@ -95,7 +96,7 @@ private:
         /// `colors` its pixels; both are 0 where the chip keeps samples in its tiles and each layer's frame takes them.
         GLuint deep = 0, fine = 0, smooth = 0, colors = 0, laid = 0;
         /// What all of it was made for.
-        std::tuple<int, int, bool, bool> holds{};
+        std::pair<int, int> holds{};
     };
     /// Before the frame's own drawing: paints each door with depth, or drawn coarser, into a layer, which `door_at`
     /// then lays in its place.
