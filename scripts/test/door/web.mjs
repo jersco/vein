@@ -227,7 +227,7 @@ const kept = await page.evaluate(async () => {
         u32(1)
         f32(0, 0, 0, clock, 0, 0, 1, 1, 0, 0, 8, 8, 0, 0, 8, 8, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 8, 8)
         u32(1)
-        f32(1, 0)
+        f32(0)
         u32(1, 7, 0, 0, 0, 0, 0, 0, 0, 1, 3, 0, 0, 0)
         const before = painted
         doors.call(2, 0n, new Uint8Array(bytes.buffer, 0, at))
