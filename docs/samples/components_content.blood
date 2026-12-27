@@ -1,0 +1,409 @@
+// Examples from docs/components.md: list at the caret, Markdown, color, files, tiles, chat, columns, tables, charts and themes.
+
+namespace samples.components_growing_field
+fn names_at(_note: str, _at: u64) -> Vec<str> { ["Ann", "Bo"] }
+fn name_list(mut v: ui.View<samples.Msg>, e: vein.Env, found: Vec<str>, _rect: ui.Rect) { for name in found { vein.text(mut v, e, "name", name, .Body, .Primary) } }
+pub fn components_growing_field(mut v: ui.View<samples.Msg>, e: vein.Env, s: samples.App) {
+vein.growing_field(mut v, e, "note", "Write a note", s.note, 5, { move words => .Note(move words) })
+if s.picked is .Some(at) { v.place_caret("note", at) }
+if v.caret("note") is .Some(c) {
+    let found = names_at(s.note, c.at)
+    if found.len() > 0 {
+        v.claim_keys("note", { k => .Listed(k) })
+        name_list(mut v, e, found, c.rect)
+    }
+}
+}
+
+namespace samples.components_list_caret
+fn completed(i: u64) -> str { "Note ${i}" }
+fn name_list(mut v: ui.View<samples.Msg>, e: vein.Env, found: Vec<str>, _on: u64) { for name in found { vein.text(mut v, e, "name", name, .Body, .Primary) } }
+pub fn components_list_caret(mut v: ui.View<samples.Msg>, e: vein.Env, s: samples.App) {
+let from = 0u64;
+let found: Vec<str> = ["Ann", "Bo"];
+if v.list_at_caret("note", from, found.len(), { i => .Note(completed(i)) }) is .Some(on) {
+    v.announce(found[on].clone())
+    name_list(mut v, e, found, on)
+}
+}
+
+namespace samples.components_markdown_of
+pub enum Page { Pressed(vein.MarkdownEvent) }
+
+pub fn page(mut v: ui.View<Page>, e: vein.Env, doc: markdown.Document, copied: vein.Copied) {
+    vein.markdown_of(mut v, e, "doc", doc, { move x => .Pressed(move x) }, vein.MarkdownSpec { copied: copied.clone() })
+}
+
+pub fn pressed(event: vein.MarkdownEvent, mut copied: vein.Copied, mut cmds: ui.Cmds<Page>) {
+    match event {
+        .Open(to) => { let _ = web.open(mut cmds, to) }
+        .Copy { words, key } => { clipboard.copy(mut cmds, words); copied.mark(key) }
+        .Tick { .. } | .Selected(_) => {}
+    }
+}
+
+namespace samples.components_markdown
+pub fn read() {
+    let d = markdown.parse("A **bold** [link](https://blood-lang.org)")
+    dbg(markdown.to_html(d))
+    for block in d.blocks { dbg(markdown.words_of(block.spans)) }
+    dbg(markdown.safe_link("javascript:alert(1)", []))
+    let ticked = markdown.tick("- [ ] eat", 3, true)
+    dbg(ticked)
+    // The colors of one line of code, and what carries on to the next.
+    let (words, carried) = markdown.highlight("let x = 1 // one", markdown.language("rust"), .Nothing)
+    for w in words { dbg(w.from) }
+    // What a block at the end of a text still being written will read as.
+    if markdown.healed(d, d.blocks[0]) is .Some(spans) { let _ = dbg(spans.len()) }
+}
+
+namespace samples.components_markdown_editor
+pub enum Page { Note(vein.MarkdownSaid) }
+
+pub fn page(mut v: ui.View<Page>, e: vein.Env, note: vein.MarkdownDraft) {
+    vein.markdown_editor(mut v, e, "note", "Write", note, { move said => .Note(move said) })
+}
+
+pub fn said(move what: vein.MarkdownSaid, mut note: vein.MarkdownDraft) {
+    note.take(move what)
+}
+
+namespace samples.components_styled_editor
+pub enum Field { Said(vein.EditorSaid) }
+
+fn todo(e: vein.Env, words: str, from: u64, to: u64) -> Vec<ui.TextRun> {
+    let at: Option<u64> = try { .Some(words[from..to].find("TODO")?) } catch { std.NotFound { .. } => .None }
+    if at is .Some(i) { [ui.TextRun { from: from + i, to: from + i + 4, face: .Bold, ink: .Some(e.color(.Orange)) }] }
+    else { [] }
+}
+
+pub fn field(mut v: ui.View<Field>, e: vein.Env, words: str) {
+    vein.styled_editor(mut v, e, "code", "Code", words, { text, from, to => todo(e, text, from, to) }, { move said => .Said(move said) })
+}
+
+namespace samples.components_markdown_edit
+pub fn bold(words: str, from: u64, to: u64) -> ui.TextEdit { vein.markdown_edit(words, from, to, .Bold) }
+
+pub fn looks(e: vein.Env, words: str) -> Vec<ui.TextRun> { vein.markdown_styles(e, words, 0, words.len()) }
+
+namespace samples.components_color_panel
+pub fn components_color_panel(mut v: ui.View<samples.Msg>, e: vein.Env, s: samples.App) {
+vein.color_panel(mut v, e, "ink", s.ink, { move t => .Ink(t) }, vein.ColorSpec { opacity: true })
+// in `on`:  .Ink(t) => s.ink.follow(t)
+}
+
+namespace samples.components_drop_area
+pub fn components_drop_area(mut v: ui.View<samples.Msg>, e: vein.Env, s: samples.App) {
+vein.drop_area(mut v, e, "photos", { move t => .Photos(t) }, vein.DropSpec { kinds: ["public.image"], hint: "PNG or JPEG" })
+// in `on`:
+//   .Photos(t) => match move t {
+//       .Press => files.pick(mut cmds, ["public.image"], true)
+//       .Got(d) => s.photos = d.files
+//   }
+}
+
+namespace samples.components_files_dragged
+pub enum Msg { Added(ui.Dropped) }
+pub fn components_files_dragged(mut v: ui.View<Msg>, e: vein.Env) {
+let lit = v.on_drop(["public.item", "public.url"], { move got => .Added(move got) })
+}
+
+namespace samples.components_chat_mention_field
+pub fn components_chat_mention_field(mut v: ui.View<samples.Msg>, e: vein.Env, s: samples.App) {
+chat.mention_field(mut v, e, "note", chat.MentionField { words: s.note.clone(), names: s.names.clone(), hint: "Write a note" }) { move words => .Note(move words) }
+}
+
+namespace samples.components_scroll_row
+pub struct Photo { pub path: str = "", pub state: vein.TileState = .Done }
+
+pub enum Strip { Tile(u64, vein.TileEvent), Look(Option<u64>) }
+
+pub fn strip(mut v: ui.View<Strip>, e: vein.Env, shots: Vec<Photo>, open: Option<u64>) {
+    vein.scroll_row(mut v, e, "tray", 92.0, 8.0) { mut v =>
+        for i in 0..shots.len() {
+            v.col_ix(i, ui.Box {}) { mut v =>
+                let what = vein.StateTile { words: "Photo ${i + 1}", state: shots[i].state, removable: true, from: "photo:${shots[i].path}" }
+                vein.state_tile(mut v, e, "tile", what, { x => .Tile(i, x) }) { mut v, side =>
+                    vein.picture(mut v, e, "p", shots[i].path.clone(), "", side, side, vein.PictureSpec {})
+                }
+            }
+        }
+    }
+    let shapes: Vec<ui.Size> = []
+    let paths: Vec<str> = []
+    let from: Vec<str> = []
+    for p in shots {
+        shapes.push(v.picture_shape(p.path) ?? ui.Size { w: 0.0, h: 0.0 })
+        paths.push(p.path.clone())
+        from.push("photo:${p.path}")
+    }
+    let what = vein.Viewer { open, count: shots.len(), from, shapes }
+    vein.viewer(mut v, e, "look", what, { at => .Look(at) }) { mut v, i, w, h => v.picture("p", ui.Size { w, h }, paths[i].clone(), .Contain) }
+}
+
+namespace samples.components_chat_bubble
+pub enum Talking { Draft(str), Send, Plus, Talk, Done, Cancel, Stop, Steps, Unmention }
+pub fn said(mut v: ui.View<Talking>, e: vein.Env, lines: Vec<str>) {
+    for i in 0..lines.len() {
+        chat.bubble(mut v, e, "m$i", if i % 2 == 0 { "Ann" } else { "You" }, i % 2 == 1) { mut v => vein.text(mut v, e, "words", lines[i].clone(), .Body, .Primary) }
+    }
+}
+
+namespace samples.components_chat_working
+pub enum Talking { Draft(str), Send, Plus, Talk, Done, Cancel, Stop, Steps, Unmention }
+
+pub fn chat_foot(mut v: ui.View<Talking>, e: vein.Env, draft: str, answering: bool, recording: bool, loud: f32) {
+    chat.working(mut v, e, "tools", "Looking at your week", answering, .Some(.Steps))
+    let now: chat.Composing<Talking> = if recording { .Recording { heard: loud, done: .Done, cancel: .Cancel } } else if answering { .Answering { stop: .Stop } } else { .Writing }
+    chat.composer(mut v, e, "box", chat.Composer { words: draft.clone(), hint: "Reply", send: .Send, now, plus: .Some(.Plus), talk: .Some(.Talk) }, { move words => .Draft(move words) }) { mut v =>
+        vein.chip(mut v, e, "about", "About Porridge", true, .Unmention)
+    }
+}
+
+namespace samples.components_chat_entry_box
+pub enum Noting { Note(str), Keep, Listen, Done }
+
+pub fn note_box(mut v: ui.View<Noting>, e: vein.Env, words: str, listening: bool) {
+    let written = words.trim() != ""
+    chat.entry_box(mut v, e, "note", chat.EntryBox { words: words.clone(), hint: "Note" }, { move w => .Note(move w) },
+        { mut _v => },
+        { mut _v => },
+        { mut v, _wide => if listening { vein.text(mut v, e, "listens", "Listening.", .Body, .Secondary) } },
+        { mut v => note_key(mut v, e, written, listening) })
+}
+
+priv fn note_key(mut v: ui.View<Noting>, e: vein.Env, written: bool, listening: bool) {
+    let words = if written { "Keep" } else { "Talk" }
+    let sign = if written { "arrow.up" } else if listening { "checkmark" } else { "mic" }
+    let press: Option<Noting> = if written { .Some(.Keep) } else { .None }
+    let starts: Option<Noting> = if written { .None } else { .Some(.Listen) }
+    vein.hold_button(mut v, e, "go", words, press, vein.HoldSpec { sign: sign, loud: written || listening, starts: starts, ends: .Some(.Done), signs: ["mic", "arrow.up", "checkmark"] })
+}
+
+namespace samples.components_split_view
+fn inbox(mut v: ui.View<samples.Msg>, e: vein.Env, s: samples.App) { vein.text(mut v, e, "inbox", "Inbox", .Body, .Primary) }
+fn letter(mut v: ui.View<samples.Msg>, e: vein.Env, id: Option<u64>) { vein.text(mut v, e, "letter", "Letter", .Body, .Primary) }
+pub fn components_split_view(mut v: ui.View<samples.Msg>, e: vein.Env, s: samples.App) {
+vein.split_view(mut v, e, "mail", s.mail, vein.SplitSpec {}, { t => .Mail(t) }) { mut v, move e, column =>
+    if column == 0 { inbox(mut v, e, s) } else { letter(mut v, e, s.mail.shown(column)) }
+}
+}
+
+namespace samples.components_sidebar_view
+pub enum Msg { Side(vein.SidebarTap), Find(str) }
+pub struct S { pub side: vein.Sidebar = vein.Sidebar {}, pub find: vein.Find = vein.Find {}, pub asked: u64 = 0 }
+fn general(mut v: ui.View<Msg>, e: vein.Env, s: S) { vein.text(mut v, e, "general", "General", .Body, .Primary) }
+
+pub fn components_sidebar_view(mut v: ui.View<Msg>, e: vein.Env) {
+let s = S {};
+let places: Vec<vein.SidebarItem> = [vein.SidebarItem { words: "General", symbol: "gearshape", keys: "cmd+1" }, vein.SidebarItem { words: "Output", symbol: "textformat", keys: "cmd+2" }]
+vein.sidebar_view(mut v, e, "side", places, s.side, vein.SidebarSpec { footer: true }, { t => .Side(t) }) { mut v, move part =>
+    match part {
+        .Top => vein.find_field(mut v, e, "find", "Search settings", s.find.words, s.asked) { move x => .Find(x) }
+        .Foot => vein.text(mut v, e, "version", "Version 1.0", .Caption, .Secondary)
+        .Page(0) => general(mut v, e, s)
+        .Page(_) => vein.text(mut v, e, "none", "Nothing here yet", .Body, .Secondary)
+        _ => {}
+    }
+}
+}
+
+namespace samples.components_section_row_with
+pub enum Msg { Sound(bool), Model, Copy }
+pub struct App { sound: bool = false, copied: vein.Copied = vein.Copied {} }
+fn general(mut v: ui.View<Msg>, e: vein.Env, s: App) {
+    vein.section(mut v, e, "keys", "", "") { mut v =>
+        vein.row_with(mut v, e, "shortcut", vein.Row { title: "Dictation shortcut", picture: .Symbol("keyboard") }) { mut v => vein.key_hint(mut v, e, "caps", "opt") }
+        vein.row_with(mut v, e, "sound", vein.Row { title: "Sound", caption: "A click when it starts", picture: .Symbol("speaker.wave.2") }) { mut v =>
+            vein.toggle(mut v, e, "on", "Sound", s.sound, { on => .Sound(on) }, true)
+        }
+        vein.row(mut v, e, "model", vein.Row { title: "Speech model", picture: .Symbol("waveform"), value: "Small", tap: .Some(.Model), ends: .Arrow })
+        vein.row_with(mut v, e, "latest", vein.Row { title: "Summarize my last meeting", detail: [.Code("quill meetings show latest")] }) { mut v =>
+            vein.tooltip(mut v, e, "tip", "Copy for your agent", vein.TipSpec { side: .Before }) { mut v =>
+                vein.copy_button(mut v, e, "copy", "Copy the command", s.copied.at("latest"), .Copy)
+            }
+        }
+    }
+}
+
+namespace samples.components_palette
+pub enum Msg { Palette(vein.PaletteTap<Msg>), New, PickProject, MoveTo(u64) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    palette: vein.Palette<Msg> = vein.Palette<Msg> {}
+}
+
+fn commands() -> Vec<vein.Command<Msg>> {
+    [
+        vein.Command<Msg> { words: "New note", send: .New, symbol: "square.and.pencil", keys: "cmd+n", group: "Actions" },
+        vein.Command<Msg> { words: "Move to…", send: .PickProject, symbol: "case", keys: "cmd+shift+m", group: "Actions" }
+    ]
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        // Your page, and then, anywhere in `draw`:
+        vein.palette(mut v, e, "palette", s.palette, commands(), { move t => .Palette(t) })
+    }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Palette(t) => s.palette.follow(t, mut cmds)
+            // A further list in the same palette.
+            .PickProject => s.palette.into("Move to", "Which project?", [
+                vein.Command<Msg> { words: "Home", send: .MoveTo(0) }, vein.Command<Msg> { words: "Work", send: .MoveTo(1) }
+            ])
+            .New => {}
+            .MoveTo(_) => {}
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+namespace samples.components_open_row
+/// A row of a section that is one button, with whatever the caller draws in it.
+fn open_row<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    vein.cell(mut v, e, key, vein.Cell {}) { mut v =>
+        vein.pressable(mut v, e, "open", words, ui.Box {}, msg.clone()) { mut v, _down => body(mut v) }
+    }
+}
+// In `draw`:
+
+
+pub enum Msg { Open(u64) }
+pub struct Trip { pub id: u64, pub name: str }
+pub fn use_row(mut v: ui.View<Msg>, e: vein.Env) {
+    let trip = Trip { id: 1, name: "Trip" }
+open_row(mut v, e, "trip", "Open the trip", .Open(trip.id)) { mut v => vein.text(mut v, e, "name", trip.name, .Body, .Primary) }
+}
+
+namespace samples.components_table
+fn spec() -> vein.TableSpec { vein.TableSpec { columns: [vein.Column { head: "Client", rank: 1 }] } }
+pub fn components_table(mut v: ui.View<samples.Msg>, e: vein.Env, s: samples.App) {
+vein.table(mut v, e, "invoices", spec(), s.table, s.invoices) { move t => .Table(move t) }
+}
+
+namespace samples.components_tables
+pub struct Invoice { pub number: u64 = 0, pub client: str = "", pub amount: f64 = 0.0 }
+pub struct Invoices { pub all: Vec<Invoice> = [] }
+impl vein.TableRows for Invoices {
+    fn row_count(rows: Self) -> u64 { rows.all.len() }
+    fn row_key(rows: Self, row: u64) -> u64 { rows.all[row].number }
+    fn row_cell(rows: Self, row: u64, col: u64) -> vein.TableCell {
+        if col == 0 { .Words(rows.all[row].client.clone()) } else { .Number(rows.all[row].amount) }
+    }
+}
+
+fn spec() -> vein.TableSpec {
+    vein.TableSpec {
+        columns: [
+            vein.Column { head: "Client", rank: 1 },
+            vein.Column { head: "Amount", number: true, places: 2, sum: true, rank: 2 }
+        ],
+        select: .Many
+    }
+}
+
+namespace samples.components_table_follow
+pub enum Msg { Table(vein.TableTap) }
+pub struct S { pub table: vein.Table = vein.Table {}, pub invoices: samples.components_tables.Invoices = samples.components_tables.Invoices {} }
+pub fn S.open(s: S, row: u64) {}
+fn spec() -> vein.TableSpec { vein.TableSpec { columns: [vein.Column { head: "Client", rank: 1 }] } }
+pub fn components_table_follow(mut v: ui.View<Msg>, e: vein.Env) {
+let s = S {};
+let msg = Msg.Table(.Open);
+match msg {
+.Table(t) => {
+    if s.table.follow(t, spec(), s.invoices) is .Some(did) {
+        match did {
+            .Open(row) => s.open(row),
+            _ => (),
+        }
+    }
+}
+}
+}
+
+namespace samples.components_chart_plot
+pub fn components_chart_plot(mut v: ui.View<samples.Msg>, e: vein.Env, s: samples.App) {
+chart.plot(mut v, e, "weight", chart.Plot { marks: [.Line { values: s.weights.clone(), fill: true, end: true }] })
+}
+
+namespace samples.components_chart_plot_dots_line
+pub enum Msg { None }
+pub struct CApp { pub weighed: Vec<f32> = [], pub trend: Vec<f32> = [], pub goal: f32 = 0.0, pub days: Vec<f32> = [], pub day_names: Vec<str> = [], pub dates: Vec<(f32, str)> = [] }
+pub fn components_chart_plot_dots_line(mut v: ui.View<Msg>, e: vein.Env, s: CApp) {
+chart.plot(mut v, e, "weight", chart.Plot {
+    words: "Weight",
+    marks: [
+        .Dots { values: s.weighed.clone() },
+        .Line { values: s.trend.clone(), fill: true, end: true },
+        .Rule { value: s.goal, words: "Goal ${s.goal} lb" },
+    ],
+    at: s.days.clone(), names: s.day_names.clone(), dates: s.dates.clone(), window: 90.0,
+})
+}
+
+namespace samples.components_chart_plot_ranges
+pub fn components_chart_plot_ranges(mut v: ui.View<samples.Msg>, e: vein.Env, s: samples.App) {
+chart.plot(mut v, e, "warmth", chart.Plot { names: s.days.clone(), marks: [
+    .Ranges { low: s.coldest.clone(), high: s.warmest.clone(), name: "Range" },
+    .Line { values: s.average.clone(), name: "Average" },
+] })
+}
+
+namespace samples.components_chart_plot_aside
+pub enum Msg { None }
+pub struct CApp { pub days: Vec<str> = [], pub weight: Vec<f32> = [], pub steps: Vec<f32> = [] }
+pub fn components_chart_plot_aside(mut v: ui.View<Msg>, e: vein.Env, s: CApp) {
+chart.plot(mut v, e, "both", chart.Plot { names: s.days.clone(), marks: [
+    .Line { values: s.weight.clone(), name: "Weight" },
+    .Line { values: s.steps.clone(), name: "Steps", aside: true },
+] })
+}
+
+namespace samples.components_chart_pie
+pub fn components_chart_pie(mut v: ui.View<samples.Msg>, e: vein.Env, s: samples.App) {
+chart.pie(mut v, e, "macros", chart.Pie { parts: [chart.Part { words: "Protein", value: 140.0 }, chart.Part { words: "Fat", value: 70.0 }] })
+}
+
+namespace samples.components_chart_heat
+pub fn components_chart_heat(mut v: ui.View<samples.Msg>, e: vein.Env, s: samples.App) {
+chart.heat(mut v, e, "year", chart.Heat { words: "Steps", values: s.steps.clone(), first: .Some(s.first_day) })
+}
+
+namespace samples.components_chart_gauge
+pub fn components_chart_gauge(mut v: ui.View<samples.Msg>, e: vein.Env, s: samples.App) {
+chart.gauge(mut v, e, "water", chart.Gauge { words: "water", shown: "72%", value: 0.72 })
+}
+
+namespace samples.components_meter
+pub fn components_meter(mut v: ui.View<samples.Msg>, e: vein.Env, s: samples.App) {
+vein.meter(mut v, e, "kcal", 1285.0, vein.MeterSpec { goal: 2545.0, words: "1,285 of 2,545 calories" })
+}
+
+namespace samples.components_chart_radar
+pub fn components_chart_radar(mut v: ui.View<samples.Msg>, e: vein.Env, s: samples.App) {
+chart.radar(mut v, e, "phones", chart.Radar { axes: ["Speed", "Camera", "Battery"], top: 10.0, series: [chart.Series { name: "This one", values: [8.0, 9.0, 6.0] }] })
+chart.funnel(mut v, e, "checkout", chart.Funnel { parts: [chart.Part { words: "Saw the offer", value: 4200.0 }, chart.Part { words: "Paid", value: 640.0 }] })
+}
+
+namespace samples.components_pressable
+pub enum Msg { Open }
+pub fn components_pressable(mut v: ui.View<Msg>, e: vein.Env) {
+let card = ui.Box { pad: ui.Insets.all(16.0), style: v.style(ui.Style { bg: .Some(e.of(e.theme.colors.card)), corners: .Squircle, radius: 20.0 }) }
+vein.pressable(mut v, e, "run", "Open the run", card, .Open) { mut v, down =>
+    vein.span(mut v, e, "name", "Morning run", .Headline, .Primary)
+}
+}
+
+namespace samples.components_tone
+pub fn components_tone(mut v: ui.View<samples.Msg>, e: vein.Env, s: samples.App) {
+let theme = vein.Theme {
+    colors: vein.Colors { tint: vein.tone(0x7c3aedu32, 0xa78bfau32) }   // light mode, dark mode
+    text: vein.Type { design: .Rounded }
+    shape: vein.Shape { card: 14.0, control: 10.0, outline: 1.0 }
+    space: vein.Space { density: 0.9 }
+}
+}

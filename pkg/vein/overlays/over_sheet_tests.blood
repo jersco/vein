@@ -1,0 +1,116 @@
+/// A box of an app's own lies over an open sheet when it asks to, with `ui.Style { overlay: true }`.
+namespace vein.overlays.over_sheet_tests
+
+pub enum Msg { Undo, Inside, Stepped, Sheet(vein.SheetTap) }
+
+pub struct Noted {
+    system: vein.System = vein.System {}
+    open: bool = true
+    /// Whether the box says where the way back goes.
+    steps: bool = false
+    undone: bool = false
+    stepped: u32 = 0u32
+    /// How high the box is, its button at its foot: 500 reaches over the sheet's panel.
+    high: f32 = 500.0
+}
+
+priv fn ground() -> ui.Color { ui.Color.from_rgb(0xff0000u32, 1.0) }
+
+impl ui.App<Msg> for Noted {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.stack("root", ui.Box.fill()) { mut v =>
+            vein.text(mut v, e, "page", "The page", .Body, .Primary)
+            vein.sheet(mut v, e, "over", s.open, vein.SheetBar { title: "Over" }, { t => .Sheet(t) }) { mut v =>
+                vein.button(mut v, e, "in", "In the sheet", .Inside)
+            }
+            let over = v.style(ui.Style { overlay: true, bg: .Some(ground()) })
+            v.col("notice", ui.Box { h: .Fixed(s.high), justify: .End, style: over }) { mut v =>
+                vein.button(mut v, e, "undo", "Undo", .Undo)
+                if s.steps { v.on_back(.Stepped) }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Undo => { s.undone = true }
+            .Stepped => { s.stepped += 1u32 }
+            .Sheet(_) => { s.open = false }
+            .Inside => ()
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn shown(w: i32, h: i32, steps: bool = false, high: f32 = 500.0) -> (testing.Phone<Msg>, Noted) {
+    let p = testing.phone_of<Msg>(w, h)
+    let app = Noted { system: p.system, steps, high }
+    p.show(mut app)
+    p.wait(mut app, 1.5)
+    (p, app)
+}
+
+/// When a box is drawn: what lies over the page after what does not, and in each by its band and its turn.
+priv fn turn(q: ui.engine.QuadInst, at: u64) -> u64 {
+    let over: u64 = if (q.flags & ui.engine.QUAD_OVERLAY) != 0u32 { 1u64 } else { 0u64 }
+    (over << 40u64) | (((q.flags & ui.engine.QUAD_DRAW_BAND_MASK).to_u64()) << 20u64) | at
+}
+
+/// Whether all that is drawn of what reaches past the box, the sheet's dim and panel among it, is drawn before it.
+priv fn on_top(p: testing.Phone<Msg>) -> bool {
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(p.w.slab.v.decl, p.w.slab.shown)
+    ui.engine.encode_gpu(p.w.slab.v.decl, p.w.slab.shown, ui.tokens.Theme.Light, mut fb)
+    let like = ui.engine.quad(ui.Rect.zero(), ui.Rect.zero(), ui.engine.QUAD_RECT, 0u32, 0.0, 0.0, ground(), ui.Color.clear(), 0.0, 0.0, 0.0, 1.0)
+    let want = std.simd.f16x4.to_array(like.fill)
+    let mine: Option<u64> = .None
+    let foot: f32 = 0.0
+    for i in 0..fb.quads.len() {
+        let got = std.simd.f16x4.to_array(fb.quads[i].fill)
+        if got[0u64] == want[0u64] && got[1u64] == want[1u64] && got[2u64] == want[2u64] && got[3u64] == want[3u64] {
+            mine = .Some(turn(fb.quads[i], i))
+            let r = std.simd.f32x4.to_array(fb.quads[i].rect)
+            foot = r[1u64] + r[3u64]
+        }
+    }
+    let .Some(box) = mine else { return false }
+    let past: u64 = 0
+    for i in 0..fb.quads.len() {
+        let r = std.simd.f32x4.to_array(fb.quads[i].rect)
+        if r[1u64] + r[3u64] <= foot + 0.5 { continue }
+        past += 1
+        if turn(fb.quads[i], i) > box { return false }
+    }
+    past > 0
+}
+
+test "a box of your own with overlay lies over an open sheet and is tapped there, on a phone and on a large window" {
+    for large in [false, true] {
+        let w: i32 = if large { 1180 } else { 390 }
+        let h: i32 = if large { 820 } else { 844 }
+        let (p, app) = shown(w, h)
+        assert p.check(on_top(p), "$w by $h: the sheet is drawn over the box")
+        assert p.check(p.tap(mut app, "Undo"), "$w by $h: the box cannot be tapped")
+        p.wait(mut app, 0.5)
+        assert p.check(app.undone && app.open, "$w by $h: tapped ${app.undone}, sheet open ${app.open}")
+    }
+}
+
+test "the way back closes the sheet under such a box, and goes to the box where it says so" {
+    // A box that says nothing is a notice at the top here: the sheet's own way out is still to be had beside it.
+    for large in [false, true] {
+        let w: i32 = if large { 1180 } else { 390 }
+        let h: i32 = if large { 820 } else { 844 }
+        for key in [false, true] {
+            let how = if key { "Escape" } else { "Back" }
+            for steps in [false, true] {
+                let (p, app) = shown(w, h, steps, if steps { 500.0 } else { 44.0 })
+                let went = if key { p.key(mut app, "escape") } else { p.back(mut app) }
+                p.wait(mut app, 1.0)
+                assert p.check(went, "$w by $h, $how: not taken")
+                if steps { assert p.check(app.stepped == 1u32 && app.open, "$w by $h, $how: the box's ${app.stepped}, sheet open ${app.open}") }
+                else { assert p.check(!app.open, "$w by $h, $how: the sheet stayed") }
+            }
+        }
+    }
+}

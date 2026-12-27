@@ -17,6 +17,9 @@ struct Phone {
     stale: bool = false
     /// The build it was last sent, what was saved for it and when, until it says that it is on screen.
     sent: Option<(str, str, u64)> = .None
+    /// When that was, and whether a line said that it has not taken it.
+    since: u64 = 0
+    late: bool = false
     gone: bool = false
 }
 
@@ -224,6 +227,7 @@ fn Session.phone_show(mut s: Session, i: u64, move made: Sent, names: str, start
     s.phones[i].build.latest = .Some(made)
     s.phones[i].build.rough = std.sys.Clock.now() + pause() * 1_000_000
     s.phones[i].sent = .Some((number, names.clone(), start))
+    s.phones[i].since = std.sys.Clock.now()
     if s.phones[i].stale { s.welcome(i) } else if !s.phones[i].asked { s.phone_code(i) }
 }
 
@@ -246,8 +250,13 @@ fn Session.phone_said(mut s: Session, i: u64, kind: str, body: str) needs { Mac,
         let lines = body.split("\n")
         let problem = if lines.len() > 1 { drive.door.door_name(lines[1]) } else { "" }
         if problem != "" { say(red("$name: ${printable(body[lines[0].len() + 1..])}")); return }
-        if s.phones[i].sent.take() is .Some(x) {
-            if x.0 == lines[0] { let ms = ms_since(x.2); say("${green(x.1)}  on screen in $ms ms, $name") }
+        if s.phones[i].sent is .Some(x) {
+            if x.0 == lines[0] {
+                let ms = ms_since(x.2)
+                say("${green(x.1)}  on screen in $ms ms, $name")
+                s.phones[i].sent = .None
+                s.phones[i].late = false
+            }
         }
     } else if kind == "log" { for line in body.lines() { say("${dim(name)}  ${printable(line)}") } }
 }
@@ -255,6 +264,10 @@ fn Session.phone_said(mut s: Session, i: u64, kind: str, body: str) needs { Mac,
 /// Hears what one phone says.
 fn Session.phone_turn(mut s: Session, i: u64) needs { Mac, Wires } fails { Stop } {
     let fd = s.phones[i].fd
+    if s.phones[i].sent is .Some(_) && !s.phones[i].late && s.phones[i].build.several && ms_since(s.phones[i].since) >= LATE_MS {
+        s.phones[i].late = true
+        say(yellow("${s.phones[i].build.d.name} has not taken the newest code."))
+    }
     if s.phones[i].gone || !s.watch.has(CALLERS + fd.to_u64()) { return }
     let .Some(bytes) = arrived(fd) else { s.phones[i].gone = true; return }
     for heard in s.phones[i].link.take(bytes.view_of()) {

@@ -47,6 +47,14 @@ vein.section(mut v, e, "wifi", "Network", "") { mut v =>
   for `.Large` there.
 - A `cover` takes the whole window, under the bar of a sheet, until it is left there. Its body fills the window and is
   told what to keep clear of: `v.col("page", ui.Box { h: .Fill, pad: clear })`. `kept` leaves only your own buttons.
+- A box of your own that is to lie over an open sheet, such as a notice or a photo viewer, comes after it with
+  `overlay: true` in its style (without that it lies under the sheet, dimmed), and says `v.on_back(msg)` if Back and
+  Escape are to close it before the sheet.
+
+```blood
+let over = v.style(ui.Style { overlay: true })
+v.col("saved", ui.Box { style: over }) { mut v => vein.button(mut v, e, "got", "Saved", .Closed) }
+```
 - Draw sheets, alerts and menus last, in a full-screen `stack`. A menu opens over `s.system.pressed`,
   the control just tapped, so save that when you open it. `MenuSpec { place: .Beside }` leaves the control in sight, for a menu
   opened with `on_hold`. For what can be done with a row or a picture, `context_menu` keeps its own state: see

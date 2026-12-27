@@ -34,7 +34,9 @@ Before you send a change:
   dies.
 - Write it down. A public function has a `///` comment that says what it does, and a page of `docs/` that shows when to use
   it. `node scripts/check/docs.mjs` finds what is missing, and names in the docs that are no longer in the code.
-  `node scripts/check/api.mjs` writes the reference in `docs/api` from the comments.
+  `node scripts/check/api.mjs` writes the reference in `docs/api` from the comments. When you change a sample in
+  `components.md`, `behaviour.md`, `styling.md`, `lists.md` or `device.md`, change the same lines in `docs/samples/`,
+  where the samples are compiled; `node scripts/check/docs.mjs` names the first line that differs.
 - `sh scripts/check/spacing.sh`: a component takes its gaps and paddings from the scale (`e.space(.Near)`), and the files
   that still type numbers only get fewer.
 - `node scripts/check/engine-line.mjs`: what is ours in the engine stands in `pkg/ui/ext/`, and the lines of ours inside

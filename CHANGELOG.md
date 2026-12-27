@@ -4,6 +4,28 @@ The newest first. Until 1.0, a middle number that goes up may ask for changes in
 
 ## Unreleased
 
+## 0.4.10
+
+- **A box of your own that is to lie over an open sheet asks for it**, with `ui.Style { overlay: true }`. The docs of
+  `here` said that declaring it after the sheet was enough, which it never was.
+
+### `vein dev`
+
+- With more than one page or device open, the line of a save names the one that answered (browser and size, or the
+  phone's name), and one that has not taken the newest code after 5 seconds is named, and again when it has. It said
+  "on screen" for another page while yours ran old code.
+
+### The tool
+
+- The "open LINK" step of `vein measure` opens the app's page, as a tapped link does. It told only the plugins, so the
+  app stayed where it was and nothing said so. A link that changes nothing on the screen now stops the run.
+- A page in the browser that was covered while it called itself visible could stay with old code under `vein dev`, and
+  the terminal said the new code was on screen.
+
+### Your own shaders
+
+- `ui.Kept.of` names bytes eight at a time, so large records that change cost a frame less.
+
 ## 0.4.9
 
 ### Controls without a look

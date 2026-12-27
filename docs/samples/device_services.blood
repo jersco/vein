@@ -1,0 +1,456 @@
+// Examples from docs/device.md: notifications, background work, places, webview, sign-in, contacts, calendar, clipboard and camera.
+
+namespace samples.device_files_clone
+pub enum Msg { Shared(receive.Event) }
+// in `update`
+pub struct App { pub note: str = "", pub files: Vec<str> = [] }
+
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Shared(e) => match e {
+    .Got(x) => {
+        s.note = if x.link != "" { x.link.clone() } else { x.text.clone() }
+        s.files = x.files.clone()
+    }
+    .Failed(e) => if !e.cancelled() { s.note = e.words.clone() }
+}
+// once, at the end of app.blood
+    }
+}
+
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if receive.heard(mut r) is .Some(e) { return .Some(.Shared(e)) }
+    .None
+}
+
+namespace samples.device_attest_new_key
+pub enum Msg { Join, Attest(attest.Event) }
+// in `update`
+pub struct App { pub key: str = "", pub challenge: str = "", pub to_server: str = "" }
+
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Join => { let _ = attest.new_key(mut cmds) }
+.Attest(e) => match e {
+    .Key(id) => { s.key = id.clone(); let _ = attest.prove(mut cmds, id, s.challenge) }
+    .Proof(p) => s.to_server = p.clone()
+    _ => ()
+}
+// once, at the end of app.blood
+    }
+}
+
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if attest.heard(mut r) is .Some(e) { return .Some(.Attest(e)) }
+    .None
+}
+
+namespace samples.device_report_event
+pub struct App {}
+pub enum Msg { CheckOut, Http(http.Event) }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.CheckOut => { let _ = report.event(mut cmds, "checkout", [report.field("items", "3")]) }
+.Http(.Failed(why)) => if !why.cancelled() { let _ = report.error(mut cmds, "load", why) }
+        _ => ()
+    }
+}
+
+namespace samples.device_http_post_json
+// in `update`
+
+pub struct App { pub batch: Vec<report.Entry> = [], pub reporting: u64 = 0 }
+pub enum Msg { Report(report.Event), Reported(http.Event), Http(http.Event) }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Report(e) => if e is .Batch(batch) {
+    s.batch = batch.clone()
+    s.reporting = http.post_json(mut cmds, "https://example.com/reports", std.json.encode(batch))
+}
+.Reported(e) => if e is .Got(res) { if res.ok() { let _ = report.sent(mut cmds, s.batch) } }
+// once, at the end of app.blood
+        _ => ()
+    }
+}
+
+pub fn App.heard(s: App, mut r: native.Reply) -> Option<Msg> {
+    if report.heard(mut r) is .Some(e) { return .Some(.Report(e)) }
+    if http.heard(mut r) is .Some(e) { return .Some(if r.id == s.reporting { .Reported(e) } else { .Http(e) }) }
+    .None
+}
+
+namespace samples.device_notify_ask
+pub struct App { pub open: str = "", pub latest: str = "", pub problem: str = "" }
+pub enum Msg { Allow, Plan, Notify(notify.Event) }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+// in `update`
+.Allow => { let _ = notify.ask(mut cmds) }
+.Plan => {
+    let note = notify.Note { id: "bins", title: "Bins", body: "Put them out tonight.", data: "bins" }
+    let _ = notify.after(mut cmds, note, 600.0)
+    // Or: `notify.at(mut cmds, note, 1798830000.0)`, `notify.daily(mut cmds, note, 19, 0)`
+    let _ = notify.every(mut cmds, notify.Note { id: "rent", title: "Rent" }, .Month { day: 1, hour: 9, minute: 0 })
+}
+.Notify(e) => match e {
+    .Tapped { data, .. } => s.open = data.clone()
+    .Arrived { title, .. } => s.latest = title.clone()
+    .Failed(e) => s.problem = e.words.clone()
+    _ => ()
+}
+    }
+}
+
+namespace samples.device_notify_exact
+pub struct App { pub may_be_late: bool = false }
+pub enum Msg { Planned, AllowOnTime, Notify(notify.Event) }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+// in `update`
+.Planned => { let _ = notify.exact(mut cmds) }
+.AllowOnTime => { let _ = notify.ask_exact(mut cmds) }
+.Notify(e) => if e is .Exact(may) { s.may_be_late = may is .SettingsOnly }
+    }
+}
+
+namespace samples.device_notify_ask_push_register
+pub enum Msg { Register, Push(push.Event), Notify(notify.Event) }
+// in `update`
+pub struct App { pub latest: str = "", pub open: str = "" }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Register => { let _ = notify.ask(mut cmds); let _ = push.register(mut cmds) }
+.Push(e) => match e {
+    .Token { service, token } => { let _ = http.post_json(mut cmds, "https://example.com/devices/$service", std.json.Value.Str { value: token.clone() }.encode()) }
+    .Message { data, job, .. } => { s.latest = data.clone(); if job > 0 { native.done(mut cmds, job) } }
+    _ => ()
+}
+.Notify(e) => if e is .Tapped { data, .. } { s.open = data.clone() }
+    }
+}
+
+namespace samples.device_background_schedule
+pub enum Msg { Start, Left, Back(background.Event) }
+// in `update`
+pub struct App { pub saving: u64 = 0, pub draft: str = "", pub checking: u64 = 0 }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Start => { let _ = background.schedule(mut cmds, background.Schedule { every: 60.0 }) }
+.Left => { s.saving = background.hold(mut cmds); let _ = http.post_json(mut cmds, "https://example.com/save", s.draft.clone()) }
+.Back(e) => match e {
+    .Due { job } => { s.checking = job; let _ = http.get(mut cmds, "https://example.com/news") }
+    .Expiring => { background.finish(mut cmds, s.saving) }
+    _ => ()
+}
+    }
+}
+
+namespace samples.device_transfers_download
+pub enum Msg { Get, Back(transfers.Event) }
+// in `update`
+pub struct App { pub done: Vec<str> = [], pub problem: str = "" }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Get => { let _ = transfers.download(mut cmds, transfers.Transfer { name: "map", url: "https://example.com/map.zip", file: "maps/city.zip" }) }
+.Back(e) => match e {
+    .Transferred { name, job, .. } => { s.done.push(name.clone()); native.done(mut cmds, job) }
+    .TransferFailed { error, job, .. } => { if !error.cancelled() { s.problem = error.words.clone() }; native.done(mut cmds, job) }
+    _ => ()
+}
+    }
+}
+
+namespace samples.device_geofence_ask
+pub enum Msg { Start, Place(geofence.Event) }
+// in `update`
+pub struct App { pub home: bool = false }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Start => { let _ = geofence.ask(mut cmds) }
+.Place(e) => match e {
+    .Access(may) => if may == .Allowed {
+        let _ = geofence.add(mut cmds, geofence.Fence { id: "home", lat: 37.3349, lon: -122.009, radius: 200.0 })
+    }
+    .Crossed { id, inside, job } => { s.home = inside && id == "home"; native.done(mut cmds, job) }
+    _ => ()
+}
+    }
+}
+
+namespace samples.device_trip_ask
+pub enum Msg { Start, Stop, Trip(trip.Event) }
+// in `update`
+pub struct App { pub path: Vec<location.Place> = [] }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Start => { let _ = trip.ask(mut cmds) }
+.Stop => trip.unwatch(mut cmds)
+.Trip(e) => match e {
+    .Access(may) => if may == .Allowed || may == .Partly {
+        let _ = trip.watch(mut cmds, trip.Watch { meters: 50.0, title: "Recording your walk" })
+    }
+    .Moved { place, job } => { s.path.push(place); native.done(mut cmds, job) }
+    _ => ()
+}
+    }
+}
+
+namespace samples.device_webview_browser
+pub struct App { browser: webview.Browser = webview.Browser {} }
+pub enum Msg { Read, Browser(webview.BrowserTap) }
+// in `draw`, once
+pub fn screen(mut v: ui.View<Msg>, e: vein.Env, s: App) {
+webview.browser(mut v, e, s.browser) { move t => .Browser(t) }
+// in `update`
+}
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Read => s.browser.open("https://blood-lang.org")
+.Browser(t) => s.browser.follow(t, mut cmds)
+    }
+}
+
+namespace samples.device_webview_host_of
+pub enum Msg { None }
+pub fn check() {
+let who = webview.host_of("https://bank.com@Evil.com:8080/a")    // "evil.com", never "bank.com"
+let how = webview.scheme_of("HTTPS://example.com")              // "https", "" with no scheme
+let shown = webview.host_name("Bücher.de.")                     // "xn--bcher-kva.de"
+}
+
+namespace samples.device_browser_pages_screen
+pub enum Msg { None }
+pub struct S { pub browser: webview.Browser = webview.Browser {} }
+pub fn device_browser_pages_screen() {
+let s = S {};
+s.browser.rules = webview.Rules { hosts: ["example.com"], private: true }
+}
+
+namespace samples.device_webview_perform
+/// What the app asks. A function of its own, so that a test asks the same.
+fn recipe() -> Vec<webview.Step> { [.Find { css: "script[type='application/ld+json']" }, .Text] }
+// in `update`
+pub struct Recipe { pub title: str = "" }
+fn parsed(_pub: str, _text: str) -> Recipe { Recipe {} }
+pub struct App { pub reading: u64 = 0, pub browser: webview.Browser = webview.Browser {}, pub recipe: Recipe = Recipe {}, pub problem: str = "" }
+pub enum Msg { Read, Shared(str), Show(str), Webview(webview.Event) }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Read => s.reading = webview.perform(mut cmds, s.browser.name(), recipe())
+.Shared(link) => s.reading = webview.read(mut cmds, link, recipe())     // loaded, asked and let go
+.Show(line) => { let _ = webview.perform(mut cmds, s.browser.name(), [.Unmark, .Mark { words: line.clone() }, .Scroll { words: line.clone() }]) }
+.Webview(.Found(page)) => {
+    let published = page.words(0)                   // the JSON, "" for a page that publishes none
+    let text = page.words(1)                        // what a person reads, without menus and footers
+    s.recipe = parsed(published, text)
+}
+.Webview(.Failed(why)) => s.problem = why.words.clone()
+// and in `native`, so that the answers arrive
+        _ => ()
+    }
+}
+pub fn heard_native(mut r: native.Reply) -> Option<Msg> {
+webview.heard(mut r).map { move e => .Webview(e) }
+}
+
+namespace samples.device_webview_read
+const WHEN_THERE: str = "return 1";
+pub struct App { pub reading: u64 = 0 }
+pub enum Msg { Shared(str) }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+// The script is a constant of the app's, and the call's time is longer than its own.
+.Shared(link) => s.reading = webview.read(mut cmds, link, [.Run { script: WHEN_THERE }], webview.Rules {}, 40.0)
+    }
+}
+
+namespace samples.device_webview_fake
+pub enum Msg { Read }
+pub struct App { system: vein.System = vein.System {} }
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.button(mut v, e, "read", "Read", .Read)
+    }
+    fn on(mut _s: Self, _m: Msg, mut _c: ui.Cmds<Msg>) {}
+}
+fn recipe() -> Vec<webview.Step> { [.Find { css: "script[type='application/ld+json']" }] }
+fn press(mut p: testing.Phone<Msg>, mut app: App, _words: str) {}
+pub fn check() {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+// in package.blood: Dep { name: "webview.fake", allow_ffi: true }
+let soup = webview.fake.page("https://example.com/soup", "Soup", [
+    webview.fake.element("script[type='application/ld+json']", "{\"name\": \"Soup\"}"),
+    webview.fake.element("li.ingredient", "2 cups flour"),
+])
+p.fake("webview.perform", soup.found(recipe()))
+press(mut p, mut app, "Read")
+assert p.asked("webview.perform", "ld+json") == 1
+}
+
+namespace samples.device_passkeys_here
+pub enum Msg { Start, Keys(passkeys.Event), Apple(appleid.Event), Options(str), Press, Tapped }
+// in `update`
+pub struct App { pub keys: bool = false, pub apple: bool = false, pub send: str = "", pub problem: str = "" }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Start => { let _ = passkeys.here(mut cmds); let _ = appleid.here(mut cmds) }
+.Keys(e) => match e {
+    .Here(here) => s.keys = here == .Yes
+    // Send these to your server as they are. It answers with a session for this person.
+    .Made(json) => s.send = json.clone()
+    .SignedIn(json) => s.send = json.clone()
+    .Failed(e) => if !e.cancelled() { s.problem = e.words.clone() }
+}
+.Apple(e) => match e {
+    .Here(here) => s.apple = here == .Yes
+    .SignedIn(person) => s.send = person.token.clone()
+    .Failed(e) => if !e.cancelled() { s.problem = e.words.clone() }
+    _ => ()
+}
+// Your server's answer to "sign me in": `PublicKeyCredentialRequestOptionsJSON`.
+.Options(json) => { let _ = passkeys.sign_in(mut cmds, json) }
+.Press => { let _ = appleid.sign_in(mut cmds, appleid.Wanted {}) }
+        _ => ()
+    }
+}
+
+namespace samples.device_secure_seed
+const ISSUER: str = "http://127.0.0.1:5556/dex"
+const CLIENT: str = "my-app"
+
+pub enum Msg { Start, SignIn, Secure(secure.Event), Web(web.Event), Http(http.Event) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    dice: secure.Dice = secure.Dice.unset()
+    /// Where the server sends the person back: `myapp://sign-in`, or on the web the `back.html` of the build.
+    back: str = ""
+    /// Made anew for each sign-in: the answer must carry `state`, and the code is no use without `secret`.
+    secret: str = ""
+    state: str = ""
+    token: str = ""
+    problem: str = ""
+}
+
+@derive(std.Json)
+struct Tokens { id_token: str }
+
+fn escaped(x: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, x, .Component)
+    out
+}
+
+/// What `name` is in the link the server sent the person back to, or "".
+fn given(link: str, name: str) -> str {
+    let parts = std.text.split(link, "?")
+    if parts.len() < 2 { return "" }
+    for pair in std.text.split(parts[1], "&") {
+        if !pair.starts_with("$name=") { continue }
+        let value = ""
+        std.enc.push_percent_decode_form_lossy(mut value, pair[name.len() + 1..])
+        return value
+    }
+    ""
+}
+
+pub fn App.on_msg(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Start => {
+            let _ = secure.seed(mut cmds)
+            let _ = web.return_address(mut cmds, "myapp")
+        }
+        .Web(.ReturnAddress(address)) => s.back = address.clone()
+        .Secure(.Seed(dice)) => s.dice = dice.clone()
+        .SignIn => if s.dice.ready() && s.back != "" {
+            s.secret = s.dice.secret()
+            s.state = s.dice.secret()
+            let url = "$ISSUER/auth?response_type=code&client_id=$CLIENT&redirect_uri=${escaped(s.back)}&scope=openid%20email&state=${s.state}&code_challenge=${secure.challenge(s.secret)}&code_challenge_method=S256"
+            let _ = web.sign_in(mut cmds, url, "myapp")
+        }
+        // An answer to a sign-in that was not begun here is not taken.
+        .Web(.Back(link)) => if s.state != "" && given(link, "state") == s.state {
+            let code = given(link, "code")
+            if code == "" { s.problem = given(link, "error") } else {
+                let form = "grant_type=authorization_code&client_id=$CLIENT&redirect_uri=${escaped(s.back)}&code=${escaped(code)}&code_verifier=${s.secret}"
+                let _ = http.send(mut cmds, http.Request { url: "$ISSUER/token", method: "POST",
+                    headers: [http.Header { name: "Content-Type", value: "application/x-www-form-urlencoded" }], body: std.bytes.of_str(form) })
+            }
+        }
+        .Web(.Failed(e)) => if !e.cancelled() { s.problem = e.words.clone() }
+        .Http(.Got(res)) => {
+            if !res.ok() { s.problem = "The server said no (${res.status})." ; return }
+            // Send this to your own server, which checks it, before you believe what it says.
+            s.token = try { std.json.decode<Tokens>(res.text())?.id_token } catch { _ => "" }
+            s.state = ""
+            let _ = secure.put(mut cmds, "id_token", s.token)
+        }
+        .Http(.Failed(e)) => s.problem = e.words.clone()
+        _ => ()
+    }
+}
+
+/// What the phone says, as messages.
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if native.life(mut r) is .Some(.Started) { return .Some(.Start) }
+    if secure.heard(mut r) is .Some(e) { return .Some(.Secure(e.clone())) }
+    if web.heard(mut r) is .Some(e) { return .Some(.Web(e.clone())) }
+    if http.heard(mut r) is .Some(e) { return .Some(.Http(e.clone())) }
+    .None
+}
+
+namespace samples.device_contacts_pick
+pub enum Msg { None }
+pub fn device_contacts_pick(mut c: ui.Cmds<Msg>) {
+let at = 0.0;
+let id = "id";
+let _ = contacts.pick(mut c)        // one contact, chosen by the person
+let _ = contacts.all(mut c)         // every contact: .All(Vec<contacts.Contact>)
+let _ = calendar.add(mut c, calendar.Appointment { title: "Dentist", from: at, to: at + 3600.0 })
+let _ = calendar.agenda(mut c, at, at + 86400.0)
+let _ = calendar.add(mut c, calendar.Appointment { title: "Holiday", from: at, to: at, all_day: true, alarms: [540] })
+let _ = calendar.remove(mut c, id)  // an id from .Added or from an appointment of .Agenda
+let _ = calendar.remind(mut c, calendar.Reminder { title: "Water the basil", due: at })   // .Added(id)
+let _ = calendar.reminders(mut c)   // those not done
+let _ = calendar.complete(mut c, id)
+}
+
+namespace samples.device_calendar_change
+pub struct App {}
+pub enum Msg { Agenda(Vec<calendar.Appointment>) }
+pub fn update(mut c: ui.Cmds<Msg>, m: Msg) {
+    match m {
+.Agenda(found) => for a in found {
+    if a.title == "Dentist" {
+        let _ = calendar.change(mut c, calendar.Appointment { from: a.from + 3600.0, to: a.to + 3600.0, ..a.clone() })
+    }
+}
+    }
+}
+
+namespace samples.device_clipboard_paste_picture
+pub enum Msg { None }
+pub fn device_clipboard_paste_picture(mut c: ui.Cmds<Msg>) {
+let _ = clipboard.paste_picture(mut c)        // .Picture(path)
+clipboard.copy_picture(mut c, "photos/1.jpg")
+}
+
+namespace samples.device_camera_live
+pub enum Msg { None }
+pub struct S { pub right: bool = false }
+pub fn device_camera_live(mut v: ui.View<Msg>, e: vein.Env, s: S) {
+let round = v.style(ui.Style { corners: .Circle, radius: 80.0, clip_children: true })
+v.stack("me", ui.Box { w: .Fixed(160.0), h: .Fixed(160.0), style: round }) { mut v =>
+    v.shift(v.spring("x", if s.right { 200.0 } else { 0.0 }, ui.motion.SETTLE), 0.0)
+    camera.live(mut v, "camera", ui.Size { w: 160.0, h: 160.0 }, camera.Live { front: true })
+}
+}
+
+namespace samples.device_camera_torch_zoom
+pub enum Msg { None }
+pub struct S { pub lamp: bool = false, pub zoom: f64 = 1.0 }
+pub fn device_camera_torch_zoom(mut v: ui.View<Msg>, e: vein.Env, s: S) {
+camera.live(mut v, "camera", ui.Size { w: 300.0, h: 400.0 }, camera.Live { torch: s.lamp, flash: .Auto, zoom: s.zoom })
+}

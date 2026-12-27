@@ -15,6 +15,14 @@ export function token() {
     return given
 }
 
+/** What a line of `vein dev` calls this page: the browser and the size, such as "Safari iPhone 390×844". */
+function who() {
+    const a = navigator.userAgent
+    const name = /Edg\//.test(a) ? 'Edge' : /Firefox\//.test(a) ? 'Firefox' : /Chrome\/|CriOS\//.test(a) ? 'Chrome' : /Safari\//.test(a) ? 'Safari' : 'a browser'
+    const on = /iPhone/.test(a) ? ' iPhone' : /iPad/.test(a) ? ' iPad' : /Android/.test(a) ? ' Android' : ''
+    return encodeURIComponent(`${name}${on} ${innerWidth}×${innerHeight}`)
+}
+
 /**
  * New code shares the memory and the function table of the old code, so everything the app holds stays where it is. The
  * old code is never freed: text and functions the state points at live in it.
@@ -22,7 +30,8 @@ export function token() {
 export async function develop(view, about, key) {
     // A header no page of another site can send here.
     const own = { 'x-vein': '1' }
-    const say = (words) => fetch('/blood/said', { method: 'POST', headers: own, body: words }).catch(() => {})
+    const page = Math.random().toString(36).slice(2, 10)
+    const say = (words) => fetch(`/blood/said?page=${page}&number=${number}&who=${who()}`, { method: 'POST', headers: own, body: words }).catch(() => {})
     const note = (words) => {
         if (!words) { view.note?.remove(); view.note = null; return }
         if (!view.note) { view.note = document.createElement('pre'); view.note.style.cssText = 'position:absolute;left:8px;right:8px;bottom:8px;z-index:10;max-height:60%;overflow:auto;margin:0;padding:14px 16px;border-radius:14px;background:#2b0d0d;color:#ffd7d3;font:12px/1.45 ui-monospace,Menlo,monospace;white-space:pre-wrap;'; view.box.append(view.note) }
@@ -85,11 +94,12 @@ export async function develop(view, about, key) {
         view.redraw()
         if (kept !== 2) view.bar?.tell(1)
         // What a person sees: the frame with the new code in it. A page in the background draws none until it is looked at.
-        if (!document.hidden) await new Promise((r) => requestAnimationFrame(r))
+        // Nor does one that is covered while it calls itself visible, and the next swap waits for this one: not for long.
+        if (!document.hidden) await new Promise((r) => { requestAnimationFrame(r); setTimeout(r, 250) })
         await say(`${kept === 2 ? 'state kept' : 'data kept, view state reset'}${document.hidden ? ', the page is in the background' : ''}`)
     }
     let busy = Promise.resolve()
-    const events = new EventSource(`/blood/events?t=${encodeURIComponent(key)}`)
+    const events = new EventSource(`/blood/events?t=${encodeURIComponent(key)}&page=${page}&who=${who()}`)
     let run = null
     events.onmessage = ({ data }) => {
         const [kind, words] = JSON.parse(data)

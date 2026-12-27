@@ -7,7 +7,13 @@ const EVENTS: str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache
 /// One browser connection: what it asked so far, and what it still has to get.
 /// `waits` is the number of a `vein do` request whose answer has not come from the page yet. A stream that is `trusted`
 /// came with the run's token, so `vein do` may speak to it.
-struct Visit { asked: std.bytes.Bytes, answer: std.bytes.Bytes, sent: u64 = 0, stream: bool = false, trusted: bool = false, waits: u64 = 0 }
+struct Visit { asked: std.bytes.Bytes, answer: std.bytes.Bytes, sent: u64 = 0, stream: bool = false, trusted: bool = false, waits: u64 = 0,
+    /// Of a stream: the page's own id, what a line calls it, since when it has had code that it has not said it took (0:
+    /// it has none), and whether that was said.
+    page: str = "", who: str = "", owes: u64 = 0, late: bool = false }
+
+/// How long a page or a phone may take over new code before a line says so, where more than one is open.
+pub const LATE_MS: u64 = 5000
 
 struct Page {
     p: Project
@@ -31,6 +37,8 @@ struct Page {
     wrong: str = ""
     /// The last save: its files, when it was, and how long the build took.
     saved: Option<(str, u64, u64)> = .None
+    /// When the pages were last sent code.
+    coded: u64 = 0
     /// Whether its line has been said without the pages (`overdue`).
     chased: bool = false
     /// What `vein do` must know to be heard, "" when it is not: with `--lan`, and `vein serve`.
@@ -100,6 +108,18 @@ fn plain(url: str) -> str {
     std.text.from_utf8_lossy(out)
 }
 
+/// A short word from the address, as a page wrote it.
+fn said_for(query: str, name: str) -> str {
+    for x in query.split("&") {
+        if !x.starts_with("$name=") { continue }
+        let out = ""
+        let n = 0u64
+        for c in printable(plain(x[name.len() + 1..].clone())).chars() { if n < 40 && c != 10 { out.push_scalar(c); n += 1 } }
+        return out
+    }
+    ""
+}
+
 /// A number from the address, as in "?room=12".
 fn asked_for(query: str, name: str) -> u64 {
     for x in query.split("&") { if x.starts_with("$name=") { return std.num.parse_u64(x[name.len() + 1..]) ?? 0 } }
@@ -128,6 +148,45 @@ fn Page.tell(mut s: Page, mut w: Watch, kind: str, value: Data) needs { Mac, Wir
 }
 
 fn Page.open(s: Page) -> u64 { let n: u64 = 0; for v in s.visits.values() { if v.stream { n += 1 } }; n }
+
+/// The open pages have just been sent code.
+fn Page.owed(mut s: Page) needs { std.sys.Clock } {
+    s.coded = std.sys.Clock.now()
+    for fd in s.visits.keys() {
+        let .Some(v) = s.visits.remove(fd) else { continue }
+        if v.stream && v.owes == 0 { v.owes = s.coded }
+        s.visits.insert(fd, v)
+    }
+}
+
+/// A page answered, whom a line calls `who`: whether it had been said to lag and has the newest code now. `number` is that
+/// of the code it runs.
+fn Page.heard(mut s: Page, page: str, who: str, number: u64) -> bool {
+    let caught = false
+    for fd in s.visits.keys() {
+        let .Some(v) = s.visits.remove(fd) else { continue }
+        if v.stream && page != "" && v.page == page {
+            v.who = who.clone()
+            if number >= s.number { caught = caught || v.late; v.owes = 0; v.late = false }
+            else if v.owes != 0 { v.owes = s.coded }
+        }
+        s.visits.insert(fd, v)
+    }
+    caught
+}
+
+/// Says once of each page that has not taken the newest code for a while, where there is more than one to mix it up with.
+fn Page.lagging(mut s: Page) needs { std.sys.Clock, std.sys.Stdio } {
+    if !(s.several || s.open() > 1) { return }
+    for fd in s.visits.keys() {
+        let .Some(v) = s.visits.remove(fd) else { continue }
+        if v.stream && v.owes != 0 && !v.late && v.who != "" && ms_since(v.owes) >= LATE_MS {
+            v.late = true
+            say(yellow("${v.who} has not taken the newest code."))
+        }
+        s.visits.insert(fd, v)
+    }
+}
 
 /// Sends the open pages the literals that differ from their code. Whether there was anything to send, and someone to.
 fn Page.ahead(mut s: Page, mut w: Watch, words: str, names: str, start: u64, seen: u64) -> bool needs { Mac, Wires } {
@@ -243,15 +302,27 @@ fn Page.answer(mut s: Page, mut v: Visit, head: str, body: [u8]) needs { Mac } f
         v.answer.push_str("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
         let words = printable(std.text.from_utf8_lossy(body))
         let here = if s.several { ", the browser" } else { "" }
+        let taken = words == "told" || words.starts_with("state kept") || words.starts_with("data kept") || words.starts_with("restarted from saved data")
+        let who = said_for(query, "who")
+        let caught = false
+        if taken { caught = s.heard(said_for(query, "page"), who, asked_for(query, "number")) }
+        // With more than one page open a line says which of them answered.
+        let several = s.open() > 1 && who != ""
+        let named = if several { ", $who" } else { here }
+        let as_before = s.quiet && words.starts_with("state kept")
         if words == "told" {
-            if s.telling is .Some(x) { let ms = ms_since(x.1); say("${green(x.0)}  on screen in ${x.2 + ms} ms (seen ${x.2}, sent $ms)$here") }
+            if s.telling is .Some(x) { let ms = ms_since(x.1); say("${green(x.0)}  on screen in ${x.2 + ms} ms (seen ${x.2}, sent $ms)$named") }
+            else if caught { say("$who has it now.") }
             s.telling = .None
             return
         }
         if s.saved is .Some(x) {
             let total = ms_since(x.1)
-            if !(s.quiet && words.starts_with("state kept")) { say("${green(x.0)}  on screen in ${s.seen + total} ms (seen ${s.seen}, compiled ${x.2}, sent ${total - std.num.min<u64>(x.2, total)})$here: $words") }
-        } else { say(words) }
+            if !as_before { say("${green(x.0)}  on screen in ${s.seen + total} ms (seen ${s.seen}, compiled ${x.2}, sent ${total - std.num.min<u64>(x.2, total)})$named: $words") }
+            else if caught { say("$who has it now.") }
+        } else if caught { say("$who has it now.") }
+        else if several { if !as_before { say("$who: $words") } }
+        else { say(words) }
         s.saved = .None
         return
     }
@@ -259,6 +330,8 @@ fn Page.answer(mut s: Page, mut v: Visit, head: str, body: [u8]) needs { Mac } f
     if !s.done {
         if path == "/blood/events" {
             v.stream = true
+            v.page = said_for(query, "page")
+            v.who = said_for(query, "who")
             v.trusted = has_token(s.token, lines, query)
             v.answer.push_str(EVENTS)
             v.tell("run", .List([text(s.run), .Number("${s.number}")]))
@@ -433,6 +506,7 @@ fn Project.web_place(p: Project, a: App, lan: bool, quiet: bool, mut w: Watch) -
 /// Hears what the browsers ask, and keeps their connections alive.
 fn Web.turn(mut b: Web, mut w: Watch) needs { Mac, Wires } {
     b.page.hear(mut w, b.listener)
+    b.page.lagging()
     if b.page.saved is .Some(x) && overdue(b.page.saved, b.page.chased, ms_since(x.1)) {
         b.page.chased = true
         say("${green(x.0)}  built. No open page has said that it shows it yet: one in the background does when you look.")
@@ -509,6 +583,7 @@ fn Page.finish(mut s: Page, mut w: Watch, update: Update, wrong: Option<str>, ad
     s.said = ""
     // Its data, a stack and some more, in case the new code has more text than the old.
     s.tell(mut w, "code", .Number("${std.num.max(s.room + s.room / 4, 3_145_728)}"))
+    s.owed()
 }
 
 /// `vein serve`: a finished web build, as a host would serve it: the one in `build/web`, or the one in `site`.

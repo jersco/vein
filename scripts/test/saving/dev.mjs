@@ -53,6 +53,37 @@ try {
     await page.reload()
     await page.waitForFunction(() => window.blood?.handle && performance.getEntriesByName('blood:frame').length, null, { timeout: 120_000 })
     check('and goes on being saved', await count() === 4, `n=${await count()}`)
+
+    // What the page tells the terminal once new code is on screen.
+    let kept = 0
+    page.on('request', (r) => { if (new URL(r.url()).pathname === '/blood/said' && r.postData()?.startsWith('state kept')) kept++ })
+    const until = async (ok, what) => {
+        const began = Date.now()
+        while (!ok()) {
+            if (Date.now() - began > 180_000) throw new Error(`${what} did not come`)
+            await new Promise((r) => setTimeout(r, 200))
+        }
+    }
+    // A covered tab that calls itself visible is given no frames: the next swap must not wait for one.
+    await page.evaluate(() => { window.requestAnimationFrame = () => 0 })
+    change('title: "Counted",', 'title: "Covered",')
+    await until(() => kept === 1, 'the first swap with no frames')
+    change('title: "Covered",', 'title: "Covered twice",')
+    await until(() => kept === 2, 'the second swap with no frames')
+    await shows('Covered twice')
+    check('a page that is given no frames takes one swap after another', true)
+    check('and with one page open no line names it', !/\d+×\d+/.test(said), said.slice(-600))
+
+    // A second page that is slow to take new code: the terminal says which one lags, and when it has caught up.
+    const slow = await browser.newPage({ viewport: { width: 390, height: 700 } })
+    await slow.route('**/blood/link*', async (route) => { await new Promise((r) => setTimeout(r, 9000)); await route.continue() })
+    await slow.goto(address)
+    await slow.waitForFunction(() => window.blood?.handle && performance.getEntriesByName('blood:frame').length, null, { timeout: 120_000 })
+    await page.waitForTimeout(1000)
+    change('title: "Covered twice",', 'title: "Both",')
+    await until(() => /390×700 has not taken the newest code\./.test(said), 'the line about the slow page')
+    await until(() => /390×700 has it now\./.test(said), 'the line that it caught up')
+    check('a page that lags is named, and so is its catching up', true)
 } catch (error) {
     check('ran to the end', false, `${error.message.split('\n')[0]}\n${said.slice(-2000)}`)
 } finally {

@@ -1,0 +1,606 @@
+// Examples from docs/device.md: device access, servers, photos, sensors, files, secrets, camera, video, store and health.
+
+namespace samples.device_health_today
+pub enum Msg { Refresh, Health(health.Event) }
+// in `update`
+pub struct App { pub steps: f64 = 0.0, pub note: str = "" }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Refresh => { let _ = health.today(mut cmds, .Steps) }
+.Health(e) => match e { .Today { value, .. } => s.steps = value, .Failed(why) => if !why.cancelled() { s.note = why.words.clone() }, _ => {} }
+// once, at the end of app.blood
+    }
+}
+
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if health.heard(mut r) is .Some(e) { return .Some(.Health(e)) }
+    .None
+}
+
+namespace samples.device_notify_access
+pub enum Msg { Open, Allow, Settings, Notify(notify.Event) }
+pub struct App { pub may: native.Access = .CanAsk }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Open => { let _ = notify.access(mut cmds) }
+.Allow => { let _ = notify.ask(mut cmds) }
+.Settings => application.open_settings(mut cmds)
+.Notify(.Access(may)) => s.may = may
+// in `draw`
+        _ => ()
+    }
+}
+pub fn screen(mut v: ui.View<Msg>, e: vein.Env, s: App) {
+match s.may {
+    .CanAsk => vein.button(mut v, e, "ask", "Turn on reminders", .Allow)
+    .SettingsOnly => vein.button(mut v, e, "settings", "Open Settings", .Settings)
+    .Allowed | .Partly | .Forbidden => ()
+}
+}
+
+namespace samples.device_http_send
+@derive(std.Json)
+pub struct Item { pub name: str = "" }
+pub struct App { pub token: str = "", pub items: Vec<Item> = [], pub note: str = "" }
+pub enum Msg { Load, Http(http.Event) }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Load => { let _ = http.send(mut cmds, http.Request { url: "https://example.com/items", headers: [http.Header { name: "Authorization", value: "Bearer ${s.token}" }] }) }
+.Http(e) => match e {
+    .Got(res) => if res.ok() { s.items = try { std.json.decode<Vec<Item>>(res.text())? } catch { _ => [] } } else { s.note = "The server said ${res.status}." }
+    .Failed(why) => if !why.cancelled() { s.note = why.words.clone() }
+    _ => {}
+}
+    }
+}
+
+namespace samples.device_http_socket
+pub struct App { pub line: u64 = 0, pub draft: str = "", pub said: Vec<str> = [] }
+pub enum Msg { Join, Say, Http(http.Event) }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Join => { s.line = http.socket(mut cmds, "wss://example.com/room") }
+.Say => http.write(mut cmds, s.line, s.draft)
+.Http(.Message(words)) => s.said.push(words.clone())
+.Http(.Closed) => s.line = 0
+        _ => ()
+    }
+}
+
+namespace samples.device_photos_pick
+pub enum Msg { Add, Photos(photos.Event) }
+// in `update`
+pub struct App { pub copying: bool = false, pub picture: str = "" }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Add => { let _ = photos.pick(mut cmds) }
+.Photos(e) => if e is .Picked(all) && all.len() > 0 { if s.copying { s.picture = all[0].path.clone(); s.copying = false } else { let _ = photos.jpeg(mut cmds, all[0].path.clone(), 1600); s.copying = true } }
+    }
+}
+
+namespace samples.device_photos_edit
+pub enum Msg { Turn(str), Still(str), Keep(str), Photos(photos.Event) }
+// in `update`
+pub struct App { pub picture: str = "", pub note: str = "" }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Turn(path) => { let _ = photos.edit(mut cmds, path, photos.Edit { turn: 90.0, longest: 1600 }) }
+.Still(video) => { let _ = photos.frame(mut cmds, video, 1.0, 600) }
+.Keep(path) => { let _ = photos.save(mut cmds, path) }
+.Photos(e) => match e { .Picked(all) => if all.len() > 0 { s.picture = all[0].path.clone() }, .Saved(_) => s.note = "Saved", .Failed(why) => if !why.cancelled() { s.note = why.words.clone() } }
+    }
+}
+
+namespace samples.device_photos_cropper
+pub struct App { crop: photos.Cropper = photos.Cropper {}, face: str = "" }
+pub enum Msg { Add, Photos(photos.Event), Crop(photos.CropTap) }
+// in the screen
+pub fn screen(mut v: ui.View<Msg>, e: vein.Env, s: App) {
+photos.cropper(mut v, e, s.crop) { move t => .Crop(t) }
+// in `update`
+}
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Add => { let _ = photos.pick(mut cmds) }
+.Photos(e) => {
+    if e is .Failed(_) { s.crop.failed() }
+    if e is .Picked(all) && all.len() > 0 { if s.crop.cut(all) is .Some(photo) { s.face = photo.path.clone() } else { s.crop.open(all[0]) } }
+}
+.Crop(t) => s.crop.follow(t, mut cmds)
+    }
+}
+
+namespace samples.device_library_page
+pub enum Msg { Open, Older, Send(str), Library(library.Event) }
+// in `update`
+pub struct App { pub items: Vec<library.Item> = [], pub more: bool = false, pub file: str = "", pub note: str = "" }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Open => { s.items = []; let _ = library.page(mut cmds, "", 0, 60) }
+.Older => { let _ = library.page(mut cmds, "", s.items.len().to_i64(), 60) }
+.Send(id) => { let _ = library.copy(mut cmds, id) }
+.Library(e) => match e {
+    .Page { items, more, .. } => { for x in items { s.items.push(x.clone()) }; s.more = more }
+    .Copied { path, .. } => s.file = path.clone()
+    .Failed(why) => if !why.cancelled() { s.note = why.words.clone() }
+    _ => ()
+}
+// in the screen, one cell of a lazy grid
+    }
+}
+pub fn cell(mut v: ui.View<Msg>, e: vein.Env, s: App, i: u64) {
+vein.picture(mut v, e, "p", library.picture(s.items[i].id), "A photo", 110.0, 110.0, vein.PictureSpec {})
+}
+
+namespace samples.device_screen_here
+pub enum Msg { Start, Film, ShowCode, Screen(screen.Event) }
+// in `update`
+pub struct App { pub can_turn: bool = false, pub note: str = "" }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Start => { let _ = screen.here(mut cmds) }
+.Film => { let _ = screen.lock(mut cmds, .Landscape); let _ = screen.status_bar(mut cmds, .Auto, true) }
+// A ticket to scan: bright, and kept out of screenshots.
+.ShowCode => { let _ = screen.set_brightness(mut cmds, 1.0); let _ = screen.protect(mut cmds, true) }
+.Screen(e) => match e { .Here(h) => s.can_turn = h.turn == .Yes, .Screenshot => s.note = "You took a screenshot", _ => {} }
+    }
+}
+
+namespace samples.device_compose_mail
+pub enum Msg { Report, Print, Export, Compose(compose.Event), Printing(printing.Event) }
+// in `update`
+pub struct App { pub note: str = "", pub total: f64 = 0.0 }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Report => { let _ = compose.mail(mut cmds, compose.Mail { to: ["help@example.com"], subject: "A problem", body: s.note.clone() }) }
+.Print => { let _ = printing.page(mut cmds, "<h1>Receipt</h1><p>${s.total}</p>") }
+.Export => { let _ = printing.pdf(mut cmds, "<h1>Receipt</h1>", "tmp:receipt.pdf") }
+.Compose(e) => match e { .Done(.Sent) => s.note = "Thank you", _ => {} }
+.Printing(e) => match e { .Made { path, .. } => { let _ = share.file(mut cmds, path) }, .Failed(why) => if !why.cancelled() { s.note = why.words.clone() }, _ => {} }
+    }
+}
+
+namespace samples.device_location_address_of
+pub enum Msg { None }
+pub fn device_location_address_of(mut c: ui.Cmds<samples.Msg>) {
+let _ = location.address_of(mut c, 51.5081, -0.0759)   // .Named(location.Address)
+let _ = location.find(mut c, "10 Downing Street, London")   // .Found(Vec<location.Spot>), empty when nothing is known
+}
+
+namespace samples.device_location_last
+pub enum Msg { None }
+pub fn device_location_last(mut c: ui.Cmds<samples.Msg>) {
+let _ = location.last(mut c)                    // .At(place) the phone already knows, at once
+let _ = location.once(mut c)                    // .At(place), about a hundred meters
+let id = location.watch(mut c, 5.0, .High)      // .At(place) each time it moved about 5 meters
+}
+
+namespace samples.device_location_compass
+pub enum Msg { None }
+pub fn device_location_compass(mut c: ui.Cmds<samples.Msg>) {
+let id = location.compass(mut c)          // .Heading(degrees), clockwise from north, until
+location.unwatch(mut c, id)
+}
+
+namespace samples.device_motion_here
+pub enum Msg { Start, Level(bool), Motion(motion.Event) }
+pub struct App { has_level: bool = false, reading: u64 = 0, x: f64 = 0.0, y: f64 = 0.0 }
+
+pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Start => { let _ = motion.here(mut cmds) }
+        .Level(on) => if on { s.reading = motion.sense(mut cmds, .Accelerometer, 30.0) } else { motion.unwatch(mut cmds, s.reading) }
+        .Motion(e) => match e {
+            .Here(h) => s.has_level = h.accelerometer == .Yes
+            .Reading { x, y, .. } => { s.x = x; s.y = y }
+            _ => ()
+        }
+    }
+}
+
+namespace samples.device_ble_scan
+pub enum Msg { Look, Pick(str), Ble(ble.Event) }
+pub struct App { found: Vec<ble.Device> = [], looking: u64 = 0, beats: i64 = 0, note: str = "" }
+
+pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Look => { s.found = []; s.looking = ble.scan(mut cmds, ["180d"]) }
+        .Pick(id) => { ble.unwatch(mut cmds, s.looking); let _ = ble.connect(mut cmds, id) }
+        .Ble(e) => match e {
+            .Found(device) => s.found.push(device.clone())
+            .Connected { id, .. } => { let _ = ble.watch(mut cmds, id, "180d", "2a37") }
+            .Value { bytes, .. } => if bytes.len() > 1u64 { s.beats = bytes[1].to_i64() }
+            .Failed(why) => if !why.cancelled() { s.note = why.words.clone() }
+            _ => ()
+        }
+    }
+}
+
+namespace samples.device_nfc_read
+pub enum Msg { Tap, Label, Nfc(nfc.Event) }
+pub struct App { words: str = "", note: str = "" }
+
+pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Tap => { let _ = nfc.read(mut cmds) }
+        .Label => { let _ = nfc.write(mut cmds, [nfc.link("https://example.com/box/7"), nfc.text("Box 7")]) }
+        .Nfc(e) => match e {
+            .Read(tag) => for r in tag.records { if r.kind is .Text { s.words = r.text.clone() } }
+            .Written => s.note = "Written"
+            .Failed(why) => if !why.cancelled() { s.note = why.words.clone() }
+            .Here(_) => ()
+        }
+    }
+}
+
+namespace samples.device_sound_speak
+pub enum Msg { Read, Choose, Sound(sound.Event) }
+pub struct App { voice: str = "", names: Vec<str> = [] }
+
+pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Read => { let _ = sound.speak(mut cmds, "Turn left in 200 meters", sound.Voice { id: s.voice.clone(), language: "en-US", rate: 1.2 }) }
+        .Choose => { let _ = sound.voices(mut cmds) }
+        .Sound(e) => match e {
+            .Voices(all) => { s.names = [v.name.clone() for v in all]; if all.len() > 0 { s.voice = all[0].id.clone() } }
+            _ => ()
+        }
+    }
+}
+
+namespace samples.device_recorder_start
+pub enum Msg { Start, Done, Recorder(recorder.Event) }
+pub struct App { seconds: f64 = 0.0, level: f64 = 0.0, note: str = "" }
+
+pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Start => { let _ = recorder.start(mut cmds, "note.m4a") }
+        .Done => recorder.finish(mut cmds)
+        .Recorder(e) => match e {
+            .At { seconds, level } => { s.seconds = seconds; s.level = level }
+            .Recorded(path) => s.note = path.clone()
+            _ => ()
+        }
+    }
+}
+
+namespace samples.device_application_locale
+pub enum Msg { Start, App(application.Event), Device(device.Event) }
+pub struct App { currency: str = "", tablet: bool = false }
+
+pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Start => { let _ = application.locale(mut cmds); let _ = device.about(mut cmds) }
+        .App(e) => if e is .Locale(l) { s.currency = l.currency.clone() }
+        .Device(e) => if e is .About(d) { s.tablet = d.tablet }
+    }
+}
+
+namespace samples.device_files_write_text
+pub enum Msg { None }
+pub struct S { pub draft: str = "" }
+pub fn device_files_write_text(mut s: S, mut c: ui.Cmds<Msg>) {
+let _ = files.write_text(mut c, "notes/today.md", s.draft)   // .Done(path); makes the folders it needs
+let _ = files.read_text(mut c, "notes/today.md")             // .Text { path, text }
+let _ = files.info(mut c, "notes/today.md")                  // .Info: exists, size, mime, modified
+let _ = files.copy(mut c, "asset:start.md", "notes/start.md")
+let _ = files.rename(mut c, "notes/today.md", "notes/done.md")
+let _ = files.pick(mut c, ["application/pdf", "image/*"], true) // .Picked: path, name, size, mime
+}
+
+namespace samples.device_sqlite_run
+pub enum Msg { None }
+pub struct S { pub asked: u64 = 0 }
+pub fn device_sqlite_run(mut s: S, mut c: ui.Cmds<Msg>) {
+s.asked = sqlite.run(mut c, "PRAGMA user_version", [])
+// When the answer's first value is 0:
+let _ = sqlite.batch(mut c, [
+    sqlite.Statement { sql: "CREATE TABLE notes (id INTEGER PRIMARY KEY, words TEXT)" },
+    sqlite.Statement { sql: "PRAGMA user_version = 1" },
+])
+}
+
+namespace samples.device_files_database
+pub enum Msg { None }
+pub struct S { pub notes: Vec<str> = [] }
+pub fn device_files_database(mut s: S, mut c: ui.Cmds<Msg>) {
+let got = sqlite.Rows { columns: ["words"], rows: [[sqlite.Value.Text("hi")]], changed: 0, last_id: 0 };
+let words = got.column("words")
+for i in 0..got.rows.len() { s.notes.push(got.get(i, words).text()) }
+}
+
+namespace samples.device_secure_put
+pub enum Msg { None }
+pub struct S { pub nothing: u8 = 0 }
+pub fn device_secure_put(mut s: S, mut c: ui.Cmds<Msg>) {
+let token = "abc";
+let _ = secure.put(mut c, "token", token)                    // .Kept(key)
+let _ = secure.get(mut c, "token")                           // .Value { key, value }, `.None` when there is nothing
+secure.remove(mut c, "token")
+}
+
+namespace samples.device_secure_put_locked
+pub enum Msg { None }
+pub struct S { pub nothing: u8 = 0 }
+pub fn device_secure_put_locked(mut s: S, mut c: ui.Cmds<Msg>) {
+let key = "k";
+let _ = secure.put_locked(mut c, "vault", key)               // asks nothing
+let _ = secure.get_locked(mut c, "vault", "open your vault") // asks, then .Value
+}
+
+namespace samples.device_biometrics_confirm
+pub enum Msg { None }
+pub struct S { pub nothing: u8 = 0 }
+pub fn device_biometrics_confirm(mut s: S, mut c: ui.Cmds<Msg>) {
+let _ = biometrics.confirm(mut c, "see your codes")
+let _ = biometrics.confirm_with(mut c, biometrics.Prompt { reason: "see your codes", passcode: false, cancel: "Not now" })
+}
+
+namespace samples.device_hashes_random_ids
+/// Twelve bytes of fresh nonce, then what was sealed. `key` is 32 bytes, kept in `secure`.
+pub fn lock(mut dice: secure.Dice, key: [u8], text: str) -> str {
+    let nonce = dice.roll()
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(nonce[0..12])
+    try { std.crypto.aes_gcm_seal(key, nonce[0..12], [], std.bytes.of_str(text).view_of(), mut out)? } catch { _ => return "" }
+    std.enc.base64_str(out.view_of(), .UrlNoPad)
+}
+
+/// `.None` when the key is wrong or the text was changed on the way.
+pub fn unlock(key: [u8], sealed: str) -> Option<str> {
+    let text = std.bytes.of_str(sealed)
+    let all = try { std.enc.base64_decode_vec(text.view_of(), .UrlNoPad)? } catch { _ => return .None }
+    let out = std.bytes.Bytes.new()
+    let bytes = all.view_of()
+    if bytes.len() < 12 { return .None }
+    try { std.crypto.aes_gcm_open(key, bytes[0..12], [], bytes[12..bytes.len()], mut out)? } catch { _ => return .None }
+    .Some(std.text.from_utf8_slice(out.view_of()) ?? "")
+}
+
+pub fn fingerprint(text: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text).view_of())) }
+
+namespace samples.device_scanner_here
+pub enum Msg { Start, Scan, Scanner(scanner.Event), Printing(printing.Event) }
+pub struct App { scans: bool = false, pages: Vec<str> = [], pdf: str = "" }
+
+pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Start => { let _ = scanner.here(mut cmds) }
+        .Scan => { let _ = scanner.scan(mut cmds, 0) }
+        .Scanner(e) => match e {
+            .Here(here) => s.scans = here == .Yes
+            .Pages(all) => {
+                s.pages = all.clone()
+                let _ = printing.pdf_of_pictures(mut cmds, s.pages.clone(), "scan.pdf")
+            }
+            .Failed(_) => ()
+        }
+        .Printing(e) => match e { .Made { path, .. } => s.pdf = path.clone(), _ => () }
+    }
+}
+
+namespace samples.device_ocr_here
+pub enum Msg { Start, Read(str), Ocr(ocr.Event) }
+pub struct App { reads: bool = false, text: str = "" }
+
+pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Start => { let _ = ocr.here(mut cmds) }
+        .Read(path) => { let _ = ocr.read(mut cmds, path) }
+        .Ocr(e) => match e {
+            .Here(here) => s.reads = here == .Yes
+            .Read(page) => s.text = std.text.join(page.lines.map { l => l.text.clone() }, "\n")
+            .Failed(e) => if !e.cancelled() { s.text = e.words.clone() }
+        }
+    }
+}
+
+namespace samples.device_barcodes_heard
+pub enum Msg { Read(str), Codes(barcodes.Event) }
+
+// in `heard`: barcodes.heard(mut r).map { e => .Codes(e) }
+// in `on`:
+
+pub struct App { pub seen: Vec<str> = [], pub problem: str = "" }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Read(path) => { let _ = barcodes.read(mut cmds, path) }
+.Codes(.Codes(found)) => for c in found { s.seen.push(c.text.clone()) }
+.Codes(.Failed(e)) => s.problem = e.words.clone()
+    }
+}
+
+namespace samples.device_livephoto_here
+pub enum Msg { Start, Pick, Live(livephoto.Event) }
+pub struct App { lives: bool = false, still: str = "", video: str = "" }
+
+pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Start => { let _ = livephoto.here(mut cmds) }
+        .Pick => { let _ = livephoto.pick(mut cmds) }
+        .Live(e) => match e {
+            .Here(here) => s.lives = here == .Yes
+            .Picked { still, video } => { s.still = still.clone(); s.video = video.clone() }
+            .Failed(_) => ()
+        }
+    }
+}
+
+// In `view`, once there is one:
+// livephoto.photo(mut v, "moment", s.still, s.video, .Fill, .Fixed(240.0), 12.0)
+
+namespace samples.device_photos_pick_compress_video
+pub enum Msg { Choose, Picked(photos.Event), Small(compress.Event), Stop }
+pub struct App { making: u64 = 0, done: f64 = 0.0, small: str = "", told: str = "" }
+
+pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Choose => { let _ = photos.pick(mut cmds, 1, .Videos) }
+        .Picked(e) => if e is .Picked(all) && all.len() > 0 {
+            s.making = compress.video(mut cmds, all[0].path.clone(), 16_000_000, 180.0)
+        }
+        .Small(e) => match e {
+            .Progress(value) => s.done = value
+            .Made(video) => { s.making = 0; s.small = video.path.clone() }
+            .TooLong => { s.making = 0; s.told = "Too long: trim it first." }
+            .Failed(why) => { s.making = 0; s.told = why.words.clone() }
+            .Here(_) => ()
+        }
+        .Stop => { compress.cancel(mut cmds, s.making); s.making = 0 }
+    }
+}
+
+namespace samples.device_video_seek
+pub enum Msg { Back, Film(video.Event) }
+pub struct App { place: f64 = 0.0 }
+
+pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Back => video.seek(mut cmds, "film", s.place - 10.0)
+        .Film(e) => if e is .Time(at) { s.place = at }
+    }
+}
+
+namespace samples.device_player_pause
+pub enum Msg { Listen, Toggle, Player(player.Event) }
+pub struct App { track: u64 = 0, playing: bool = false, episode: u64 = 0, episodes: Vec<str> = [] }
+
+pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Listen => s.begin(mut cmds)
+        .Toggle => if s.playing { player.pause(mut cmds, s.track) } else { player.resume(mut cmds, s.track) }
+        .Player(e) => match e {
+            .At { playing, .. } => s.playing = playing
+            .Ended => { s.episode += 1; s.begin(mut cmds) }
+            .Next => { s.episode += 1; s.begin(mut cmds) }
+            _ => ()
+        }
+    }
+}
+
+fn App.begin(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.episode >= s.episodes.len() { return }
+    s.track = player.play(mut cmds, player.Track { source: s.episodes[s.episode].clone(), title: "Episode ${s.episode + 1}", skips: true })
+}
+
+namespace samples.device_store_consumables
+pub struct App { pub coins: i64 = 0, pub given: Vec<str> = [] }
+pub enum Msg { Paid(store.Purchase) }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+// at start
+let _ = store.consumables(mut cmds, ["app.coins"])
+// in `update`
+    match m {
+.Paid(p) => {
+    // Give and save the payment together. A payment that is saved already is finished without giving again.
+    if !s.given.contains(p.payment) { s.coins += 100 * p.count; s.given.push(p.payment.clone()) }
+    let _ = store.finish(mut cmds, p.payment.clone())
+}
+    }
+}
+
+namespace samples.device_health_sync
+pub enum Msg { None }
+pub struct Meal { pub id: str = "", pub at: f64 = 0.0, pub name: str = "", pub kcal: f64 = 0.0, pub protein: f64 = 0.0 }
+pub fn device_health_sync(mut cmds: ui.Cmds<Msg>) {
+let meal = Meal { id: "1", at: 0.0, name: "Soup", kcal: 200.0, protein: 10.0 };
+let from = 0.0;
+let until = 1.0;
+let entries: Vec<health.Record> = [health.Record { id: meal.id.clone(), at: meal.at, name: meal.name.clone(), values: [
+    health.Amount { kind: .Calories, value: meal.kcal },
+    health.Amount { kind: .Protein, value: meal.protein },
+] }]
+let _ = health.sync(mut cmds, from, until, [.Calories, .Protein, .Weight], entries)
+}
+
+namespace samples.device_health_daily
+pub struct App { pub job: u64 = 0, pub weights: Vec<health.Value> = [] }
+pub enum Msg { Health(health.Event) }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Health(.News { job, .. }) => { s.job = job; let _ = health.daily(mut cmds, .Weight, 7) }
+.Health(.Daily { days, .. }) => { s.weights = days.clone(); if s.job > 0 { native.done(mut cmds, s.job); s.job = 0 } }
+        _ => ()
+    }
+}
+
+namespace samples.device_quick_actions_siri
+pub enum Msg { Notes, Shortcut(shortcuts.Event) }
+// in `update`
+pub struct App { pub open: str = "" }
+
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Notes => { let _ = shortcuts.set(mut cmds, [shortcuts.Action { id: "add", title: "Add a note", symbol: "plus" }]) }
+.Shortcut(e) => match e { .Chosen(id) => s.open = id.clone(), _ => () }
+// once, at the end of app.blood
+    }
+}
+
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if shortcuts.heard(mut r) is .Some(e) { return .Some(.Shortcut(e)) }
+    .None
+}
+
+namespace samples.device_search_add
+@derive(Eq)
+pub enum Place { Recipe(u64) }
+impl vein.Address for Place {
+    fn address(p: Self) -> vein.Link { match p { .Recipe(n) => vein.link(["recipes", "$n"]) } }
+    fn place(a: vein.At) -> Self { .Recipe(0) }
+}
+pub enum Msg { Saved(u64), Deleted(u64), SignedOut, Search(search.Event) }
+// in `update`
+pub struct App { pub note: str = "" }
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Saved(n) => { let _ = search.add(mut cmds, [search.item(Place.Recipe(n), "Pancakes", "Breakfast")]) }
+.Deleted(n) => { let _ = search.remove(mut cmds, Place.Recipe(n)) }
+.SignedOut => { let _ = search.clear(mut cmds) }
+.Search(e) => if e is .Failed(x) { if !x.cancelled() { s.note = x.words.clone() } }
+// once, at the end of app.blood
+    }
+}
+
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if search.heard(mut r) is .Some(e) { return .Some(.Search(e)) }
+    .None
+}
+
+namespace samples.device_ai_here
+@derive(native.Data, ai.Answer)
+pub struct Recipe {
+    /// Its name, in a few words.
+    pub title: str = ""
+    /// Minutes from start to table.
+    pub minutes: i64 = 0
+    pub steps: Vec<str> = []
+}
+
+pub struct App { there: native.Here = .NoneHere, said: str = "", recipe: Recipe = Recipe {}, asking: u64 = 0 }
+pub enum Msg { Start, Ask(str), Cook(str), Stop, Ai(ai.Event) }
+// in `update`
+pub fn update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+.Start => { let _ = ai.here(mut cmds) }
+.Ask(words) => s.asking = ai.write(mut cmds, words, "Answer in two sentences.")
+.Cook(words) => s.asking = ai.fill<Recipe, Msg>(mut cmds, words)
+.Stop => ai.cancel(mut cmds, s.asking)
+.Ai(e) => match e {
+    .Here(a) => s.there = a
+    .Writing(words) => s.said = words.clone()
+    .Done(words) => s.said = words.clone()
+    .Filled(packed) => s.recipe = ai.read<Recipe>(packed)
+    .Refused(why) => s.said = why.clone()
+    .TooLong => s.said = "Ask with less."
+    .RateLimited => s.said = "Try again in a moment."
+    .Failed(x) => if !x.cancelled() { s.said = x.words.clone() }
+}
+// once, at the end of app.blood
+    }
+}
+
+pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
+    if ai.heard(mut r) is .Some(e) { return .Some(.Ai(e)) }
+    .None
+}

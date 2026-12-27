@@ -39,6 +39,9 @@ While it runs, `i`, `a`, `w` and `m` open it in more places too, and every save 
 wait for it and put the app on by themselves; Ctrl+C ends the wait. `vein run phone --again` puts the last build on
 without building. A script or an agent adds `--no-wait`, and `vein` ends with code 4 where it would wait.
 
+When more than one page or device has the app open, the line of a save names the one that answered, such as
+`Safari iPhone 390×844`, and says when one of them has not taken the newest code, and when it has.
+
 `vein logs` shows the same from another terminal: the app's own lines, `--all` for the system's too, a word to look for,
 `--follow` to go on. `vein ps` says what runs and where (`--all`: in every project), and `vein stop` ends this project's
 `vein dev` from any terminal.

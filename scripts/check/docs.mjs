@@ -4,6 +4,7 @@
 //   3. every link inside the docs leads somewhere,
 //   4. every public function has a comment, which docs/api is made from,
 //   5. a block of code that says where it is compiled, with `<!-- in: PATH -->` before it, is there line for line.
+//   6. every sample of components, behaviour, styling, lists and device stands line for line in docs/samples.
 // What had no docs when this began is in docs-exceptions.txt. That list only gets shorter.
 //
 //   node scripts/check/docs.mjs            check
@@ -112,6 +113,92 @@ for (const page of pages) {
 // Of Coming from Expo every block is such a one, so that none goes stale.
 for (const m of read(join(root, 'docs/coming-from-expo.md')).matchAll(/(^<!-- in: \S+ -->\n)?^```blood\n(.*)/gm)) {
   if (!m[1]) wrong.push(`docs/coming-from-expo.md has code that nothing compiles, starting "${m[2]}": put it in a file and name the file with <!-- in: PATH -->.`)
+}
+
+// Rule 6: every sample of the user guide is in docs/samples, where it is compiled. A sample is matched by its
+// non-empty lines, trimmed, in order; code around it in the sample file does not count.
+const sampleRoot = join(root, 'docs/samples')
+const sampleFiles = existsSync(sampleRoot) ? under(sampleRoot, '.blood') : []
+const samplePages = ['components.md', 'behaviour.md', 'styling.md', 'lists.md', 'device.md'].map(n => join(root, 'docs', n))
+const trimmedLines = t => t.split('\n').map((l, i) => ({ text: l.trim(), line: i + 1 })).filter(l => l.text)
+const chunksOf = file => {
+  const ls = trimmedLines(read(file))
+  const cuts = ls.filter(l => /^namespace\s/.test(l.text))
+  if (cuts.length < 2) return [{ file, lines: ls }]
+  const chunks = []
+  for (let i = 0; i < cuts.length; i++) {
+    const from = cuts[i].line, to = i + 1 < cuts.length ? cuts[i + 1].line : Infinity
+    chunks.push({ file, lines: ls.filter(l => l.line >= from && l.line < to) })
+  }
+  return chunks
+}
+const sampleChunks = sampleFiles.flatMap(chunksOf)
+const holds = (block, lines) => {
+  let i = 0
+  for (const l of lines) if (i < block.length && l.text === block[i].text) i++
+  return i === block.length
+}
+// How many lines of the block appear, in order, in a chunk; and the first block line not matched.
+const alignment = (block, lines) => {
+  const n = block.length, m = lines.length
+  const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1))
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) {
+    dp[i][j] = block[i].text === lines[j].text ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
+  }
+  let i = 0, j = 0
+  while (i < n && j < m) {
+    if (block[i].text === lines[j].text) { i++; j++ }
+    else if (dp[i][j + 1] >= dp[i + 1][j]) j++
+    else break
+  }
+  if (i >= n) return null
+  // Find what the sample has where this line should be: the most similar line before the next line that matches.
+  const next = block[i + 1]?.text
+  let stop = lines.length
+  if (next) for (let k = j; k < lines.length; k++) if (lines[k].text === next) { stop = k; break }
+  let from = 0
+  if (i > 0) for (let k = Math.min(j, lines.length - 1); k >= 0; k--) if (lines[k].text === block[i - 1].text) { from = k + 1; break }
+  const similar = t => {
+    let a = 0, b = 0
+    while (a < t.length && a < block[i].text.length && t[a] === block[i].text[a]) a++
+    while (b < t.length - a && b < block[i].text.length - a && t[t.length - 1 - b] === block[i].text[block[i].text.length - 1 - b]) b++
+    return a + b
+  }
+  let got = null, best = -1
+  const to = Math.min(lines.length, Math.max(stop, j + 1) + 1)
+  for (let k = from; k < to; k++) {
+    const sc = similar(lines[k].text)
+    if (sc > best) { best = sc; got = lines[k] }
+  }
+  if (!got && j < lines.length) got = lines[j]
+  return { at: i, got, score: dp[0][0] }
+}
+for (const page of samplePages) {
+  const text = read(page)
+  const name = relative(root, page)
+  for (const m of text.matchAll(/^(?:<!-- in: (\S+) -->\n)?```blood\n([\s\S]*?)^```/gm)) {
+    const raw = m[2]
+    if (raw.includes('...') || /^\s*Package\s*\{/m.test(raw)) continue
+    const block = trimmedLines(raw)
+    if (!block.length) continue
+    const before = text.slice(0, m.index).split('\n').length
+    const fenceLine = before + (m[1] ? 1 : 0)
+    const rawStart = fenceLine + 1
+    const targets = m[1] ? [join(root, m[1])].filter(existsSync).flatMap(chunksOf) : sampleChunks
+    if (targets.some(c => holds(block, c.lines))) continue
+    let near = null
+    for (const c of targets) {
+      const d = alignment(block, c.lines)
+      if (d && (!near || d.score > near.d.score || (d.score === near.d.score && d.at < near.d.at))) near = { d, c }
+    }
+    let hint = ''
+    if (near && near.d.score > 0) {
+      const b = block[near.d.at], got = near.d.got
+      hint = ` First line that differs: ${name}:${rawStart + b.line - 1} has "${b.text}"` +
+        (got ? `, ${relative(root, near.c.file)}:${got.line} has "${got.text}".` : '.')
+    }
+    wrong.push(`${name}:${fenceLine}: this sample is not in docs/samples/, where samples are compiled. Put it there too, or correct the one that differs.${hint}`)
+  }
 }
 if (wrong.length) { console.error(wrong.join('\n')); process.exit(1) }
 console.log(`ok: ${functions.length - missing.filter(m => !m.includes(' ')).length} of ${functions.length} public functions are in the docs, and every link and name in them is right`)

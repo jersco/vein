@@ -34,6 +34,11 @@ static void bench_event(double took, double waited, uint32_t kind, double chip, 
     benchSlow[least].did = did;
 }
 
+// The app's scene delegate (pkg/native/ios/main.m), where a tapped link arrives.
+@protocol BloodOpens
+- (void)opened:(NSURL *)url;
+@end
+
 @interface BloodBench : NSObject
 @end
 @implementation BloodBench {
@@ -46,6 +51,7 @@ static void bench_event(double took, double waited, uint32_t kind, double chip, 
     NSTimeInterval _began, _lasts, _still, _held;
     NSMutableArray<NSNumber *> *_cpu, *_gpu, *_shown;
     double _waited;
+    NSString *_opening, *_said;         // The link of "open", and what the screen said before it.
 }
 + (void)start:(BloodSurface *)surface {
     static BloodBench *bench;
@@ -102,6 +108,13 @@ static void bench_event(double took, double waited, uint32_t kind, double chip, 
         _lasts = _held = 0;
     }
     if (gone < _lasts) return;
+    if (_opening) {
+        if ([[self said] isEqualToString:_said]) {
+            fprintf(stderr, "BLOOD_BENCH: open %s led nowhere: the screen says what it said before. It is not a link of this app (\"links\" or \"domains\" in app.json), or the app has no page for it, or that page was already there.\n", _opening.UTF8String);
+            exit(2);
+        }
+        _opening = _said = nil;
+    }
     NSArray *part = _plan[_part];
     NSArray<NSString *> *steps = part[1];
     if (_step < steps.count) { [self take:steps[_step++]]; return; }
@@ -123,8 +136,10 @@ static void bench_event(double took, double waited, uint32_t kind, double chip, 
     _lasts = _still = _held = 0;
     if ([verb isEqualToString:@"wait"]) { double ms = 0; [scan scanDouble:&ms]; _lasts = ms / 1000; return; }
     if ([verb isEqualToString:@"open"]) {
-        NSString *link = [[step substringFromIndex:scan.scanLocation] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-        [NSNotificationCenter.defaultCenter postNotificationName:@"BloodOpenURL" object:[NSURL URLWithString:link]];
+        _opening = [[step substringFromIndex:scan.scanLocation] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        _said = [self said];
+        [(id<BloodOpens>)_surface.window.windowScene.delegate opened:[NSURL URLWithString:_opening]];
+        _lasts = 0.5; // The page comes in before anything is looked for on it.
         return;
     }
     if ([verb isEqualToString:@"leave"]) { int bits = 0; [scan scanInt:&bits]; ui_bench_leave = (uint32_t)bits; [_surface again]; return; }
@@ -155,6 +170,13 @@ static void bench_event(double took, double waited, uint32_t kind, double chip, 
     _finger.timestamp = _began;
     benchLifted = 0;
     [_surface touchesBegan:[NSSet setWithObject:(UITouch *)_finger] withEvent:nil];
+}
+
+// Every word and value a screen reader gets of the screen.
+- (NSString *)said {
+    NSMutableString *all = [NSMutableString new];
+    for (UIAccessibilityElement *e in _surface.accessibilityElements) [all appendFormat:@"%@ %@\n", e.accessibilityLabel, e.accessibilityValue];
+    return all;
 }
 
 static NSDictionary *spread(NSArray<NSNumber *> *all) {

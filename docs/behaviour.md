@@ -488,7 +488,7 @@ not read where they are, and make the styles they need inside the block.
 | `holds:` | what cannot be reached behind it: `.All` (a sheet, a question), `.Touch` (a menu), `.Nothing` (a message) |
 | `kept: true` | only the app closes it. Escape and Back still reach a `v.on_back(msg)` said in the block: say something there, or a person is stuck |
 | `motion:`, `fades:` | how `at` moves, and whether it still does with less motion asked for |
-| `here: true` | what the app declares after it lies over it. One that holds the window and is asked for in a page lies over everything |
+| `here: true` | a box the app declares after it with `ui.Style { overlay: true }` lies over it. One that holds the window and is asked for in a page lies over everything |
 | `half:` | for a panel at the foot: how much of it is seen where it rests first |
 
 What the block is told, in a `vein.bare.Layer`:
