@@ -25,8 +25,13 @@ pub const MIDDLE_BUTTON: u32 = 64u32
 pub const KEYS: u32 = 20u32
 
 /// What the pans and taps that follow are made with, for `ui.By`: who (0 a finger, 1 a mouse, 2 a wheel or two fingers
-/// on a trackpad) | the button << 2 (0 left, 1 right, 2 middle) | the keys << 4. Said only when it changes.
+/// on a trackpad) | the button << 2 (0 left, 1 right, 2 middle) | the keys << 4 | `BY_NOTCH` and `BY_UPRIGHT`. Said
+/// only when it changes.
 pub const EV_BY: u32 = 273u32
+/// The pan that follows is one notch of a wheel, asked of what turns by it (`View.turns_by_wheel`); `BY_UPRIGHT` when
+/// the wheel went up or down.
+pub const BY_NOTCH: u32 = 256u32
+pub const BY_UPRIGHT: u32 = 512u32
 /// A mouse's right or middle button went up, and had dragged nothing and opened nothing. `a` and `b` are where.
 pub const EV_CLICK: u32 = 274u32
 /// In `mods` of `EV_UP`: the press never went far enough to be a drag.
@@ -122,6 +127,8 @@ pub struct Seen {
     pub elsewhere: bool = false
     /// After `EV_ROLL`: something zoomed moved with the wheel.
     pub rolled: bool = false
+    /// Something on screen is turned by a wheel's notches (`View.turns_by_wheel`), so a notch is worth asking about.
+    pub notches: bool = false
 }
 
 /// What is remembered of one finger while it is down.
@@ -197,6 +204,10 @@ pub struct Touch {
     pinched_y: f32 = 0.0
     /// What pans now is the wheel, and the last `EV_BY` said.
     wheeling: bool = false
+    /// While a notch is asked about: `BY_NOTCH`, with `BY_UPRIGHT` or not. And whether this push of the wheel has turned
+    /// something: the rest of it moves nothing.
+    notching: u32 = 0
+    spun: bool = false
     told: u32 = 0
     /// When what a quick tap pressed stops showing it, 0 when nothing does.
     glows_ns: u64 = 0
@@ -205,8 +216,8 @@ pub struct Touch {
     seen: ui.touch.Seen = ui.touch.Seen {}
 }
 
-priv fn sixteenths(v: f32) -> i32 { std.f32.floor(v * 16.0 + 0.5).to_i32() }
-priv fn whole(v: f32, most: f32) -> u32 { std.num.min<f32>(std.num.max<f32>(v, 0.0), most).to_u32() }
+fn sixteenths(v: f32) -> i32 { std.f32.floor(v * 16.0 + 0.5).to_i32() }
+fn whole(v: f32, most: f32) -> u32 { std.num.min<f32>(std.num.max<f32>(v, 0.0), most).to_u32() }
 
 /// Whether the next frame has something to do here.
 pub fn Touch.wants_frame(t: ui.touch.Touch) -> bool {
@@ -608,7 +619,7 @@ priv fn Touch.point(mut t: ui.touch.Touch, kind: u32, x: f32, y: f32, say: |u32,
 
 /// Says with what the pans and taps that come next are made, when that has changed.
 priv fn Touch.tell(mut t: ui.touch.Touch, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
-    let now = if t.wheeling { 2u32 } else { (if t.one.mouse { 1u32 } else { 0u32 }) | (t.one.button << 2) | (t.one.keys << 4) }
+    let now = if t.wheeling { 2u32 | t.notching } else { (if t.one.mouse { 1u32 } else { 0u32 }) | (t.one.button << 2) | (t.one.keys << 4) }
     if now == t.told { return }
     t.told = now
     let _ = say(EV_BY, now, 0, 0)
@@ -617,7 +628,7 @@ priv fn Touch.tell(mut t: ui.touch.Touch, say: |u32, u32, i32, i32| -> ui.touch.
 priv fn Touch.light(mut t: ui.touch.Touch, how: u32, say: |u32, u32, i32, i32| -> ui.touch.Seen) { t.seen = say(EV_LIGHT, how, 0, 0) }
 
 /// Tells the engine that the finger may be panning. It says whether something under it wants that.
-priv fn Touch.pan(mut t: ui.touch.Touch, phase: u32, x: f32, y: f32, say: |u32, u32, i32, i32| -> ui.touch.Seen) -> bool {
+fn Touch.pan(mut t: ui.touch.Touch, phase: u32, x: f32, y: f32, say: |u32, u32, i32, i32| -> ui.touch.Seen) -> bool {
     t.tell(say)
     t.seen = say(ui.EV_PAN, (phase << 28) | (whole(t.one.x0, 16383.0) << 14) | whole(t.one.y0, 16383.0), sixteenths(x), sixteenths(y))
     let pans = if phase == ui.PAN_BEGIN || phase == ui.PAN_HOLD || phase == ui.PAN_MENU { t.seen.panning } else { t.one.finger is .Panning }
@@ -695,7 +706,8 @@ priv fn Touch.wheel(mut t: ui.touch.Touch, now: u64, x: f32, y: f32, dx: f32, dy
     if !(t.one.finger is .Up) { return }
     t.wheeling = true
     let phased = (flags & PHASED) != 0
-    let fresh = if phased { (flags & BEGINS) != 0 } else { now > t.wheeled_ns + WHEEL_REST }
+    // The first notch there ever was is a push of its own, however early the clock.
+    let fresh = if phased { (flags & BEGINS) != 0 } else { t.wheeled_ns == 0u64 || now > t.wheeled_ns + WHEEL_REST }
     t.wheeled_ns = now
     if fresh {
         if !(t.swipe is .None) { t.swipe_over(now, say) }
@@ -704,7 +716,11 @@ priv fn Touch.wheel(mut t: ui.touch.Touch, now: u64, x: f32, y: f32, dx: f32, dy
         t.wheeled = 0.0
         t.one.trail.clear()
         t.spare = 0.0
+        t.spun = false
     }
+    let notched = (flags & NOTCHED) != 0
+    if notched && fresh && t.swipe is .None && t.seen.notches { t.spun = t.turn(x, y, dx, dy, say) }
+    if notched && t.spun { return }
     if !(t.swipe is .None) || (fresh && std.f32.abs(dx) > std.f32.abs(dy)) {
         if t.swipe is .None {
             t.coast = 0.0
@@ -712,11 +728,13 @@ priv fn Touch.wheel(mut t: ui.touch.Touch, now: u64, x: f32, y: f32, dx: f32, dy
             t.one.y0 = y
             t.swiped = dx
             let way: f32 = if dx < 0.0 { -1.0 } else { 1.0 }
-            let to = way * std.num.max<f32>(8.0, std.f32.abs(dx))
+            // A trackpad's first step is where the pan begins. A notch may be its only one, and then it is the way gone.
+            let to = way * (if notched { 8.0 } else { std.num.max<f32>(8.0, std.f32.abs(dx)) })
             let taken = t.pan(ui.PAN_BEGIN, t.one.x0 + to, y, say)
             // Going back starts at the screen's edge for a finger, and anywhere for two on a trackpad.
             if !taken && dx > 0.0 { t.one.x0 = 1.0; taken = t.pan(ui.PAN_BEGIN, t.one.x0 + to, y, say) }
             t.swipe = if taken { .Pans } else { .Nothing }
+            if notched && taken { t.swiped = to + dx; let _ = t.pan(ui.PAN_MOVE, t.one.x0 + t.swiped, y, say) }
             t.one.trail.add(now, t.swiped, 0.0)
         } else {
             t.swiped += dx

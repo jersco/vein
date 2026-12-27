@@ -62,6 +62,22 @@ pub fn View.describe_open<Msg>(mut v: ui.View<Msg>, open: bool) {
     v.edit_gen = v.edit_gen.wrapping_add(1u64)
 }
 
+/// Keeps what a clip hides of a box in a screen reader's tree, as rows out of sight in a list are: for
+/// pages side by side of which one shows. The reader can then go on to the next, and is told of as it gets there: see
+/// `ui.reader_came`. Call it in the box, before its first child.
+///
+/// ```blood
+/// v.stack("window", ui.Box { h: .Fixed(200.0), style: clip }) { mut v =>
+///     v.reads_out_of_sight()
+///     pages(mut v)
+/// }
+/// ```
+pub fn View.reads_out_of_sight<Msg>(mut v: ui.View<Msg>) {
+    let .Some(node) = last_scoped_node(v) else { return }
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark { node, past: true, flags: 0u8, value_at: 0u32, value_len: 0u32 })
+    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+}
+
 /// Says that the words declared last are a control that takes no press now: a screen reader still calls it a button,
 /// and says that it is unavailable. It is how a disabled control is drawn: its words with no `msg`, then this, then
 /// `describe_switch`, `describe_choice` or `describe` for what it is and holds.
@@ -112,4 +128,21 @@ pub fn Scene.take_heard<Msg: std.Storable>(mut w: ui.Scene<Msg>) -> Vec<Msg> {
     let out: Vec<Msg> = []
     std.mem.swap(mut out, mut w.heard)
     out
+}
+
+namespace ui.engine
+
+/// Whether node `i` keeps what is out of sight in it for a screen reader. The marks are in the order of the nodes.
+@budget(max_heap_allocs: 0)
+fn reads_past(decl: ui.engine.Decl, i: u64) -> bool {
+    let (low, high) = (0u64, decl.marks.len())
+    while low < high {
+        let mid = (low + high) / 2u64
+        if decl.marks[mid].node.to_u64() < i { low = mid + 1u64 } else { high = mid }
+    }
+    while low < decl.marks.len() && decl.marks[low].node.to_u64() == i {
+        if decl.marks[low].past { return true }
+        low += 1u64
+    }
+    false
 }

@@ -655,11 +655,14 @@ vein.pager(mut v, e, "tips", 4, s.tip, vein.Pages { height: 160.0, peek: 24.0 },
 // in `on`:  .Tip(i) => s.tip = i
 ```
 
-A `pager` shows one page at a time, turned by a finger, the arrow keys or the arrows a mouse gets at its sides; a
-finger going up or down scrolls the page it is on. `peek` lets the next one show at the side, which says there is more.
+A `pager` shows one page at a time, turned by a finger, two fingers on a trackpad, a wheel that goes sideways, the
+arrow keys or the arrows a mouse gets at its sides; a finger or a wheel going up or down scrolls the page it is on. A
+screen reader comes to each page in turn, and the pages follow. `peek` lets the next one show at the side, which says
+there is more.
 `arrows: false` leaves the mouse's arrows out, and `said` is what a screen reader says for the page shown, in place of
 "Page 2 of 4": the week strip is a pager of weeks. Only the pages in sight are drawn, so there may be thousands.
-`carousel` is the same without your app knowing the page, and without the arrows and keys.
+`carousel` is the same without your app knowing the page, and without the arrows and keys. For marks of your own under
+pages of your own, see [One page of several](behaviour.md#one-page-of-several).
 
 ## Cards carried between columns
 
@@ -857,7 +860,8 @@ and two shelves of the app's own with things carried between them.
 
 ## Blocks for carrying things of your own
 
-What `board` is made of, for cards or pages of your own that a person drags. `vein.page_pan` turns pages under a finger:
+What `board` is made of, for cards or pages of your own that a person drags. `vein.page_pan` turns pages under a finger
+or a sideways wheel:
 give it a `slide` for where you are and the page to rest at, and it says how far apart the pages lie, how wide the window
 is and which page a swipe turned to. `vein.page_dots` draws the dots under them. `vein.edge_speed` says how fast to scroll
 for a held thing near the head or the foot of what scrolls. `vein.move_buttons` are the "Move up" and "Move down" that only

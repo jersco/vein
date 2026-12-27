@@ -4,6 +4,26 @@ The newest first. Until 1.0, a middle number that goes up may ask for changes in
 
 ## Unreleased
 
+## 0.4.13
+
+### Controls without a look
+
+- New: `vein.bare.pages`, one page at a time out of several with marks of your own, for a viewer of photos, the first
+  pages of an app or a strip of pictures. `vein.pager`, `vein.carousel`, `vein.page_pan` and the months of
+  `vein.date_picker` are made of it.
+
+### Pages, wheels and screen readers
+
+- A screen reader comes to every page of a `pager` and every card of a `carousel`, and they follow. It found only the
+  first card of a carousel whose cards fill its width.
+- A sideways wheel (tilted, or with Shift) moves a scroll row and a swiped row by its first notch, where one notch alone
+  did nothing, and turns a page. iPad, Mac and Android did not pass it on at all.
+- Two fingers on a trackpad turn one page a push, and the pages no longer run far past it while they glide.
+- A sideways wheel turns the months of `date_picker`; an ordinary one scrolls the page it is on, as before.
+- For parts of your own: `View.turns_by_wheel` (a notch turns a box as a flick would, told as a pan with
+  `PanEvent.notch`) and `View.reads_out_of_sight` (what a clip hides stays in a screen reader's tree).
+- In tests, `p.reader_on(mut app, "Card 3")` is a screen reader coming to a thing, on the screen or not.
+
 ## 0.4.12
 
 - **Digits of one width in a family of your own are the ones the font has for that.** A browser drew the plain digits

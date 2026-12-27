@@ -609,9 +609,9 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             // The mouse left the window. One that is about to press says so too, and the press that follows takes it back.
             MotionEvent.ACTION_HOVER_EXIT -> if (!finger) touched(HoverPhase, 0, At(-1f, -1f), e.nanos)
             MotionEvent.ACTION_SCROLL -> {
-                val p = place(e, 0); val turn = e.getAxisValue(MotionEvent.AXIS_VSCROLL); val notches = Math.round(Math.abs(turn)).coerceAtLeast(1)
+                val p = place(e, 0); val turn = e.getAxisValue(MotionEvent.AXIS_VSCROLL); val side = e.getAxisValue(MotionEvent.AXIS_HSCROLL); val notches = Math.round(Math.max(Math.abs(turn), Math.abs(side))).coerceAtLeast(1)
                 val held = if (e.metaState and (KeyEvent.META_CTRL_ON or KeyEvent.META_META_ON) != 0) Held else 0; val mods = (Notched shl 28) or held or (p.x.toInt().coerceIn(0, 0x1FFF) shl 14) or p.y.toInt().coerceIn(0, 0x3FFF)
-                repeat(notches) { send(Wheel, mods, 0, fixed(turn * 64 / notches), null, e.nanos) } // Several in one event are each said, as on a desktop.
+                repeat(notches) { send(Wheel, mods, fixed(-side * 64 / notches), fixed(turn * 64 / notches), null, e.nanos) } // Several in one event are each said, as on a desktop.
             }
             else -> return super.onGenericMotionEvent(e)
         }

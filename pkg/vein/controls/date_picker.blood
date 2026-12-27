@@ -102,7 +102,8 @@ pub fn date_picker<Msg>(mut v: ui.View<Msg>, around: Env, key: str, chosen: std.
             v.stack("months", ui.Box { h: .Fixed(tall), style: clip }) { mut v =>
                 let wide = v.room(ui.Size { w: v.width() - side * 2.0, h: tall }).w
                 let here = shown.index()
-                let (at, rest) = turning(mut v, e, "month_at", here, back, on, wide)
+                // A sideways wheel turns the months too; an ordinary one goes on scrolling the page.
+                let (at, rest) = vein.bare.turning(mut v, e, "month_at", here, back, on, wide, false)
                 if rest is .Some(r) && r != here { v.answer(send(.Show(month_at(r)))) }
                 let figure = figure_box(mut v, e.type_at(day_size(e), ui.FACE_MEDIUM, .Center))
                 let today = std.time.days_from_civil(e.today())
@@ -110,11 +111,11 @@ pub fn date_picker<Msg>(mut v: ui.View<Msg>, around: Env, key: str, chosen: std.
                 let other = if spec.from is .Some(d) { std.time.days_from_civil(d) } else { picked }
                 let (run, end) = (std.num.min<i64>(picked, other), std.num.max<i64>(picked, other))
                 let raised = spec.marks.len() > 0 && spec.mark != .Ring
-                let (low, above) = pages(mut v, at, here)
+                let (low, above) = vein.bare.pages_in_sight(mut v, at, here)
                 for k in low..=above {
                     let m = month_at(k.to_f32())
                     v.col_ix((k + 100_000).to_u64(), ui.Box { w: .Fixed(wide), h: .Fixed(tall) }) { mut v =>
-                        side_by_side(mut v, at, k.to_f32(), wide)
+                        vein.bare.side_by_side(mut v, at, k.to_f32(), wide)
                         let lead = weekday_after(m.first(), start)
                         let col = wide / 7.0
                         for week in 0..(lead + m.days() + 6) / 7 {
@@ -153,44 +154,6 @@ pub fn date_picker<Msg>(mut v: ui.View<Msg>, around: Env, key: str, chosen: std.
             }
         }
     }
-}
-
-/// A live number that a finger pages along, a page `wide` to each whole one, without `draw` until the finger is up.
-/// Returns it and the page it was left on, in the draw that hears so. It gives at an end that is closed.
-fn turning<Msg>(mut v: ui.View<Msg>, e: Env, name: str, here: f32, back: bool, on: bool, wide: f32) -> (ui.Slide, Option<f32>) {
-    let at = v.live(name, here, e.theme.motion.turn)
-    // Far away goes as near.
-    if !at.held && std.f32.abs(at.x - here) > 1.001 {
-        v.slide_set(at, if at.x > here { here + 1.0 } else { here - 1.0 })
-        at = v.live(name, here, e.theme.motion.turn)
-    }
-    let rests: Vec<f32> = []
-    if back { rests.push(here - 1.0) }
-    rests.push(here)
-    if on { rests.push(here + 1.0) }
-    let rest: Option<f32> = .None
-    match v.drag(at, .Sideways, 0.0 - std.num.max<f32>(wide, 1.0), rests, e.theme.motion.turn, 0.25, 0.2, true) {
-        // The pages beside this one are not there yet.
-        .Some(.Began) => v.keep_drawing()
-        .Some(.LetGo { rest: r }) => rest = .Some(r)
-        _ => {}
-    }
-    (at, rest)
-}
-
-/// The pages that must be there: the one shown, those passed on the way to it, and under a finger the ones beside.
-fn pages<Msg>(mut v: ui.View<Msg>, at: ui.Slide, here: f32) -> (i32, i32) {
-    // Once it has arrived, the ones beside are left out again.
-    if at.held || std.f32.abs(at.x - here) > 0.001 { v.draw_when_there(at) }
-    let low = std.f32.floor(std.num.min<f32>(at.x, here) + 0.001).to_i32()
-    let high = std.f32.ceil(std.num.max<f32>(at.x, here) - 0.001).to_i32()
-    if !at.held { return (low, high) }
-    (std.num.min<i32>(low, here.to_i32() - 1), std.num.max<i32>(high, here.to_i32() + 1))
-}
-
-/// Puts page `page` beside the one the live number is at, without `draw`.
-fn side_by_side<Msg>(mut v: ui.View<Msg>, at: ui.Slide, page: f32, wide: f32) {
-    v.follow(at, [ui.Stop { at: page - 1.0, x: wide }, ui.Stop { at: page }, ui.Stop { at: page + 1.0, x: 0.0 - wide }])
 }
 
 /// What one day shows.

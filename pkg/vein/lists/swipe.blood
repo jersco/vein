@@ -191,9 +191,12 @@ pub struct Pages {
     pub said: str = ""
 }
 
-/// `TabView` in its page style: one page of `count` at a time, `at` the one to show. Swipe to turn. With the keyboard
-/// on it the arrow keys turn, a screen reader swipes it up and down, and a mouse has an arrow at each side.
+/// `TabView` in its page style: one page of `count` at a time, `at` the one to show. Swipe to turn, with a finger or
+/// two on a trackpad. A wheel that goes sideways turns them, with the keyboard on it the arrow keys do, a screen reader
+/// swipes it up and down and comes to each page in turn, and a mouse has an arrow at each side.
 /// Only the pages in sight are drawn, so `count` may be all the weeks of a century.
+///
+/// `vein.bare.pages` is the same behaviour with marks of your own.
 @inline
 pub fn pager<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, at: u64, spec: Pages, send: |u64| -> Msg, body: |mut ui.View<Msg>, u64| -> ()) {
     v.col(key, ui.Box { gap: e.space(.Item) }) { mut v =>
@@ -202,30 +205,40 @@ pub fn pager<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, at: u64, sp
         let slid = v.slide("pos", at.to_f32())
         let clip = v.style(ui.Style { clip_children: spec.width == 0.0, pad: ui.Insets.zero() })
         v.stack("window", ui.Box { h: .Fixed(spec.height), style: clip }) { mut v =>
-            let (pos, Paged { step, view, turned }) = if still { still_pan(mut v, e, count, at, spec) } else { (slid, page_pan(mut v, slid, count, .Some(at), spec)) }
+            v.reads_out_of_sight()
+            let view = v.room(ui.Size { w: v.width() - 32.0, h: spec.height }).w
+            let (pos, Paged { step, view: _, turned }) = if still {
+                let (pos, turned) = vein.bare.pages_still(mut v, e, count, at, spec, view, false)
+                (pos, Paged { step: vein.bare.page_step(count, spec, view), view, turned })
+            } else { (slid, vein.bare.page_turn(mut v, slid, count, .Some(at), spec, view, false)) }
             let before = if at > 0 { at - 1 } else { 0u64 }
             let after = if at + 1 < count { at + 1 } else { at }
-            // Everything the pager can say, made in the one place that calls `send`: the two arrows' last.
-            let targets: [u64; 6] = [before, after, turned ?? at, at, before, after]
+            // Everything the pager can say, made in the one place that calls `send`: the two arrows' first, then the four
+            // that `turn_element` takes from the end.
+            let targets: [u64; 6] = [before, after, before, after, turned ?? at, at]
             let msgs: Vec<Msg> = [send(targets[i]) for i in 0..6u64]
             let turned_away = turned is .Some(i) && i != at
-            pager_keys(mut v, e, at, count, turned_away, spec.said, mut msgs)
-            pages_strip(mut v, pos, count, spec, step, view, if still { .Some(at) } else { .None }) { mut v, i => body(mut v, i) }
+            vein.bare.turn_element(mut v, e, at, count, turned_away, spec.said, mut msgs)
+            let resting: Option<u64> = if still { .Some(at) } else { .None }
+            vein.bare.pages_strip(mut v, pos, count, spec, .Fixed(spec.height), step, view, resting, e.look.screen_reader) { mut v, i => body(mut v, i) }
             if spec.arrows && e.look.mouse && count > 1 { page_arrows(mut v, e, at, count, mut msgs) }
         }
         if spec.dots { page_dots(mut v, e, count, v.slide_now(slid).x) }
     }
 }
 
-/// The same without your app knowing the page: for pictures, tips and other things to look through.
+/// The same without your app knowing the page: for pictures, tips and other things to look through. It sends nothing, so
+/// there is nothing for the arrow keys to turn; a screen reader comes to every page, the pages following.
 @inline
 pub fn carousel<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, spec: Pages, body: |mut ui.View<Msg>, u64| -> ()) {
     v.col(key, ui.Box { gap: e.space(.Item) }) { mut v =>
         let pos = v.slide("pos", 0.0)
         let clip = v.style(ui.Style { clip_children: spec.width == 0.0, pad: ui.Insets.zero() })
         v.stack("window", ui.Box { h: .Fixed(spec.height), style: clip }) { mut v =>
-            let Paged { step, view, turned: _ } = page_pan(mut v, pos, count, .None, spec)
-            pages_strip(mut v, pos, count, spec, step, view, .None) { mut v, i => body(mut v, i) }
+            v.reads_out_of_sight()
+            let view = v.room(ui.Size { w: v.width() - 32.0, h: spec.height }).w
+            let Paged { step, view: _, turned: _ } = vein.bare.page_turn(mut v, pos, count, .None, spec, view, false)
+            vein.bare.pages_strip(mut v, pos, count, spec, .Fixed(spec.height), step, view, .None, false) { mut v, i => body(mut v, i) }
         }
         if spec.dots { page_dots(mut v, e, count, v.slide_now(pos).x) }
     }
@@ -247,73 +260,7 @@ pub struct Paged {
 /// them.
 pub fn page_pan<Msg>(mut v: ui.View<Msg>, pos: ui.Slide, count: u64, at: Option<u64>, spec: Pages) -> Paged {
     let view = v.room(ui.Size { w: v.width() - 32.0, h: spec.height }).w
-    let page = if spec.width > 0.0 { spec.width } else if spec.peek > 0.0 && count > 1 { view - (spec.peek + spec.gap) * 2.0 } else { view }
-    let step = std.num.max<f32>(page + spec.gap, 1.0)
-    let last = if count > 0 { (count - 1).to_f32() } else { 0.0 }
-    let .Some(ev) = v.pan(.Sideways) else {
-        if at is .Some(i) && !v.slide_now(pos).held { v.slide_to(pos, i.to_f32(), TURN) }
-        return Paged { step, view, turned: .None }
-    }
-    let raw = pos.x - ev.mx / step * (if pos.x < 0.0 || pos.x > last { 0.3 } else { 1.0 })
-    v.slide_hold(pos, raw, 0.0 - ev.vx / step)
-    if !(ev.kind is .End | .Cancel) { return Paged { step, view, turned: .None } }
-    // One page at a time when a page fills the window, as many as the flick was worth otherwise.
-    let speed = 0.0 - ev.vx / step
-    let start = pos.x + ev.dx / step
-    let aim = if spec.width > 0.0 { raw + speed * 0.3 } else if speed > 0.8 { std.f32.floor(raw) + 1.0 } else if speed < -0.8 { std.f32.floor(raw) } else { raw }
-    let near = if spec.width > 0.0 { aim } else { std.num.max<f32>(std.num.min<f32>(aim, std.f32.floor(start + 0.5) + 1.0), std.f32.floor(start + 0.5) - 1.0) }
-    let to = std.f32.floor(std.num.max<f32>(0.0, std.num.min<f32>(near, last)) + 0.5)
-    v.slide_to(pos, to, TURN)
-    Paged { step, view, turned: .Some(to.to_u64()) }
-}
-
-/// `page_pan` for pages that need no draw on the way: the finger moves them as the calendar's months.
-priv fn still_pan<Msg>(mut v: ui.View<Msg>, e: Env, count: u64, at: u64, spec: Pages) -> (ui.Slide, Paged) {
-    let view = v.room(ui.Size { w: v.width() - 32.0, h: spec.height }).w
-    let step = std.num.max<f32>(view + spec.gap, 1.0)
-    let (pos, rest) = turning(mut v, e, "page_at", at.to_f32(), at > 0, at + 1 < count, step)
-    let turned: Option<u64> = .None
-    if rest is .Some(r) { turned = .Some(ui.nonneg_f32(r).to_u64()) }
-    (pos, Paged { step, view, turned })
-}
-
-/// Only the pages in sight and one more on each side are drawn; of `still` pages, only those in sight.
-@inline
-priv fn pages_strip<Msg>(mut v: ui.View<Msg>, pos: ui.Slide, count: u64, spec: Pages, step: f32, view: f32, still: Option<u64>, body: |mut ui.View<Msg>, u64| -> ()) {
-    // Pages of a width of their own are not cut at the room's sides: in a wide window they run on to the window's.
-    let past = if spec.width > 0.0 { ui.nonneg_f32(v.width() - view) / step } else { 0.0 }
-    let first = ui.nonneg_f32(pos.x - 1.0 - past).to_u64()
-    let end = std.num.min<u64>(count, ui.nonneg_f32(pos.x + view / step + past).to_u64() + 2)
-    if still is .Some(at) {
-        let (low, high) = pages(mut v, pos, at.to_f32())
-        first = ui.nonneg_f32(low.to_f32()).to_u64()
-        end = std.num.min<u64>(count, ui.nonneg_f32(high.to_f32()).to_u64() + 1)
-    }
-    // The first page lies at the left edge and the last at the right one; between them both neighbours show.
-    let lead = if spec.peek > 0.0 && spec.width == 0.0 && count > 1 { (spec.peek + spec.gap) * (ui.clamp01(pos.x) + ui.clamp01(pos.x - (count - 2).to_f32())) } else { 0.0 }
-    for i in first..end {
-        v.col_ix(i, ui.Box { w: .Fixed(step - spec.gap), h: .Fixed(spec.height) }) { mut v =>
-            if still is .Some(_) { side_by_side(mut v, pos, i.to_f32(), step) } else { v.shift((i.to_f32() - pos.x) * step + lead, 0.0) }
-            body(mut v, i)
-        }
-    }
-}
-
-/// What goes under the pages, so that what is on them keeps its own taps: the element the arrow keys and a screen
-/// reader turn. It also answers a swipe that turned the page. Takes four of `msgs` from the end.
-priv fn pager_keys<Msg>(mut v: ui.View<Msg>, e: Env, at: u64, count: u64, turned: bool, said: str, mut msgs: Vec<Msg>) {
-    try {
-        let more = msgs.pop()?
-        let less = msgs.pop()?
-        let stay = msgs.pop()?
-        let to = msgs.pop()?
-        if turned { v.answer(move to) }
-        if count > 1 {
-            let words = if said != "" { said.clone() } else { e.fill("Page {n} of {all}", [("n", "${at + 1}"), ("all", "$count")]) }
-            v.button_box("turn", words, .Fill, .Fill, v.style(e.unseen()), move stay)
-            v.adjusts(move less, move more)
-        }
-    } catch { _ => {} }
+    vein.bare.page_turn(mut v, pos, count, at, spec, view, false)
 }
 
 /// An arrow at each side of a `pager` that there is a page beyond.

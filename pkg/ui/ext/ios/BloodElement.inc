@@ -46,6 +46,12 @@ static UIAccessibilityTraits a11yTraitsForNode(const UiA11yNode *node, UIAccessi
     BloodSurface *surface = self.accessibilityContainer;
     return [surface send:UI_EV_A11Y_ACTION mods:UI_A11Y_ACT_PRESS a:(int32_t)node b:(int32_t)(node >> 32) text:nil];
 }
+// VoiceOver is on it now (`ui.A11Y_ACT_SEEN`): what is out of sight, such as a further page, comes into it. Also one
+// that takes no press.
+- (void)accessibilityElementDidBecomeFocused {
+    BloodSurface *surface = self.accessibilityContainer;
+    if (surface.elements[@(_node)] == self) [surface send:UI_EV_A11Y_ACTION mods:6 a:(int32_t)_node b:(int32_t)(_node >> 32) text:nil];
+}
 - (void)accessibilityIncrement { [self act:UI_A11Y_ACT_MORE]; }
 - (void)accessibilityDecrement { [self act:UI_A11Y_ACT_LESS]; }
 @end

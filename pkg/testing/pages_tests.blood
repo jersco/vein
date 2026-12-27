@@ -1,0 +1,258 @@
+/// One page of several, `vein.bare.pages` and what is made of it: turned by a finger, two fingers on a trackpad, a
+/// wheel, the arrow keys and a screen reader, which comes to every page.
+namespace testing.pages_tests
+
+pub enum Msg { Page(u64), Day(vein.DateTap) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    /// 0: an app's own pages over a list. 1: a carousel. 2: a month. 3: a strip of chips.
+    what: u64 = 0
+    at: u64 = 0
+    turns: u64 = 0
+    wheel: bool = false
+    width: f32 = 0.0
+    said: bool = false
+    month: vein.Month = vein.Month { year: 2026, month: 3 }
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Page(i) => { s.at = i; s.turns += 1u64 }
+            .Day(tap) => { if tap is .Show(m) { s.month = m; s.turns += 1u64 } }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+        if s.what == 0 {
+            let said = if s.said { "Photo ${s.at + 1} of 4" } else { "" }
+            let spec = vein.bare.PagesSpec { width: s.width, wheel_turns: s.wheel, said }
+            vein.bare.pages(mut v, e, "photos", ui.Box { gap: 8.0 }, 4, s.at, { i => .Page(i) }, spec) { mut v, move p =>
+                p.pages(mut v, ui.Box { h: .Fixed(200.0) }) { mut v, i => vein.text(mut v, e, "words", "Photo $i", .Body, .Primary) }
+                v.row("marks", ui.Box { h: .Fixed(20.0), gap: 4.0 }) { mut v =>
+                    for i in 0..4u64 {
+                        v.stack_ix(i, ui.Box.fixed(20.0, 20.0)) { mut v =>
+                            let m = p.page(i)
+                            m.unreached(mut v) { mut v => vein.text(mut v, e, "off", "o$i", .Caption, .Secondary) }
+                            m.reached(mut v) { mut v => vein.text(mut v, e, "on", "x$i", .Caption, .Primary) }
+                        }
+                    }
+                }
+            }
+        } else if s.what == 1 {
+            vein.carousel(mut v, e, "cards", 8, vein.Pages { width: s.width, height: 100.0 }) { mut v, i => vein.text(mut v, e, "name", "Card $i", .Body, .Primary) }
+        } else if s.what == 2 {
+            vein.date_picker(mut v, e, "due", std.time.Date { year: 2026, month: 3, day: 9 }, s.month, { d => .Day(d) })
+        } else {
+            vein.scroll_row(mut v, e, "chips", 44.0, 8.0) { mut v =>
+                for i in 0..12u64 { v.col_ix(i, ui.Box.fixed(100.0, 44.0)) { mut v => vein.text(mut v, e, "name", "Chip $i", .Body, .Primary) } }
+            }
+        }
+        v.col("below", ui.Box { h: .Fixed(1500.0) }) { mut v => vein.text(mut v, e, "mark", "Mark", .Body, .Primary) }
+    }
+}
+
+priv fn shown(mut p: testing.Phone<Msg>, what: u64, width: f32 = 0.0, wheel: bool = false, said: bool = false) -> App {
+    let app = App { system: p.system, what, width, wheel, said }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    app
+}
+
+/// The middle of the pages.
+priv fn middle(p: testing.Phone<Msg>, app: App) -> (f32, f32) {
+    let r = p.rect("Photo ${app.at}")
+    (200.0, r.y + 60.0)
+}
+
+test "a finger turns an app's own pages, and a mark of its own says which" {
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = shown(mut p, 0)
+    let (x, y) = middle(p, app)
+    p.finger_down(mut app, x + 150.0, y)
+    p.move_to(mut app, x - 100.0, y)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.equals(app.at, 1u64, "one page on")
+    assert app.turns == 1u64
+    assert p.sees("Photo 1")
+}
+
+test "pages that fill their place go under the finger with no draw, marks and all" {
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = shown(mut p, 0)
+    let (x, y) = middle(p, app)
+    p.exactly()
+    p.finger_down(mut app, x + 150.0, y)
+    p.move_to(mut app, x + 100.0, y)
+    p.move_to(mut app, x + 90.0, y)
+    let before = p.work()
+    for k in 1u64..20u64 { p.move_to(mut app, x + 90.0 - k.to_f32() * 8.0, y) }
+    assert p.equals(p.work().since(before).draws(), 0u64, "drawn on the way")
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert app.at == 1u64
+}
+
+test "a screen reader is told what the app says of the page, and turns it" {
+    let p = testing.phone_of<Msg>(402, 874)
+    p.screen_reader()
+    let app = shown(mut p, 0, 0.0, false, true)
+    assert p.more(mut app, testing.button("Photo 1 of 4"))
+    let _ = p.settle(mut app)
+    assert p.equals(app.at, 1u64, "on")
+    assert p.less(mut app, testing.button("Photo 2 of 4"))
+    let _ = p.settle(mut app)
+    assert app.at == 0u64
+}
+
+test "the arrow keys turn the pages the keyboard is on" {
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = shown(mut p, 0)
+    assert p.key(mut app, "tab")
+    assert p.key(mut app, "right")
+    let _ = p.settle(mut app)
+    assert p.equals(app.at, 1u64, "on")
+    assert p.key(mut app, "left")
+    let _ = p.settle(mut app)
+    assert app.at == 0u64
+}
+
+test "a screen reader comes to each page after the other, the pages following" {
+    let p = testing.phone_of<Msg>(402, 874)
+    p.screen_reader()
+    let app = shown(mut p, 0)
+    for i in 1u64..4u64 {
+        assert p.check(p.reader_on(mut app, "Photo $i"), "page $i is not there for a screen reader")
+        let _ = p.settle(mut app)
+        assert p.equals(app.at, i, "the pages follow")
+        let r = p.rect("Photo $i")
+        assert p.check(r.x >= 0.0 && r.x < 402.0, "page $i is not in sight: ${r.x.to_i32()}")
+    }
+    // And back.
+    assert p.reader_on(mut app, "Photo 2")
+    let _ = p.settle(mut app)
+    assert app.at == 2u64
+}
+
+test "a screen reader comes to every card of a carousel, the row following" {
+    for width in [0.0f32, 150.0f32] {
+        let p = testing.phone_of<Msg>(402, 874)
+        p.screen_reader()
+        let app = shown(mut p, 1, width)
+        for i in 1u64..8u64 {
+            assert p.check(p.reader_on(mut app, "Card $i"), "card $i is not there for a screen reader, width ${width.to_i32()}")
+            let _ = p.settle(mut app)
+            let r = p.rect("Card $i")
+            let mid = r.x + r.w * 0.5
+            assert p.check(mid >= 0.0 && mid < 402.0, "card $i is not in sight, width ${width.to_i32()}: ${r.x.to_i32()}")
+        }
+    }
+}
+
+test "two fingers going sideways turn one page a push, however long it glides" {
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = shown(mut p, 0)
+    let (x, y) = middle(p, app)
+    // 1800 points, far past a page.
+    p.wheel(mut app, x, y, 0.0, 60u64, false, 1800.0)
+    let _ = p.settle(mut app)
+    assert p.equals(app.at, 1u64, "one page")
+    assert app.turns == 1u64
+    p.wait(mut app, 0.5)
+    p.wheel(mut app, x, y, 0.0, 6u64, false, 0.0 - 200.0)
+    let _ = p.settle(mut app)
+    assert p.equals(app.at, 0u64, "and back")
+}
+
+test "a sideways wheel turns a page a push, and at the end does nothing" {
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = shown(mut p, 0)
+    let (x, y) = middle(p, app)
+    p.wheel(mut app, x, y, 0.0, 1u64, true, 100.0)
+    let _ = p.settle(mut app)
+    assert p.equals(app.at, 1u64, "one notch, one page")
+    p.wait(mut app, 0.5)
+    // A fast spin is one push.
+    p.wheel(mut app, x, y, 0.0, 5u64, true, 500.0)
+    let _ = p.settle(mut app)
+    assert p.equals(app.at, 2u64, "one push, one page")
+    p.wait(mut app, 0.5)
+    p.wheel(mut app, x, y, 0.0, 1u64, true, 0.0 - 100.0)
+    let _ = p.settle(mut app)
+    assert app.at == 1u64
+    for _ in 0..4 {
+        p.wait(mut app, 0.5)
+        p.wheel(mut app, x, y, 0.0, 1u64, true, 100.0)
+        let _ = p.settle(mut app)
+    }
+    assert p.equals(app.at, 3u64, "the last page")
+}
+
+test "an ordinary wheel scrolls the page, and turns the pages only where asked, up to their ends" {
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = shown(mut p, 0)
+    let (x, y) = middle(p, app)
+    let was = p.rect("Mark").y
+    p.wheel(mut app, x, y, 100.0, 1u64, true)
+    let _ = p.settle(mut app)
+    assert p.equals(app.at, 0u64, "no page is turned")
+    assert p.check(p.rect("Mark").y < was, "the page did not scroll")
+
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = shown(mut p, 0, 0.0, true)
+    let (x, y) = middle(p, app)
+    let was = p.rect("Mark").y
+    for _ in 0..3 {
+        p.wheel(mut app, x, y, 100.0, 1u64, true)
+        let _ = p.settle(mut app)
+        p.wait(mut app, 0.5)
+    }
+    assert p.equals(app.at, 3u64, "a notch a page")
+    assert p.equals(p.rect("Mark").y, was, "the page stood still")
+    p.wheel(mut app, x, y, 100.0, 1u64, true)
+    let _ = p.settle(mut app)
+    assert p.check(p.rect("Mark").y < was, "past the last page the wheel scrolls the page")
+}
+
+test "a sideways wheel turns a month and an ordinary one does not" {
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = shown(mut p, 2)
+    let at = p.rect("March 2026")
+    p.wheel(mut app, 200.0, at.y + 150.0, 100.0, 1u64, true)
+    let _ = p.settle(mut app)
+    assert p.equals(app.month.month, 3u8, "the same month")
+    p.wait(mut app, 0.5)
+    p.wheel(mut app, 200.0, at.y + 150.0, 0.0, 1u64, true, 0.0 - 100.0)
+    let _ = p.settle(mut app)
+    assert p.equals(app.month.month, 2u8, "sideways, back")
+}
+
+test "one notch of a sideways wheel moves a row" {
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = shown(mut p, 3)
+    let was = p.rect("Chip 1")
+    p.wheel(mut app, 200.0, was.y + 10.0, 0.0, 1u64, true, 100.0)
+    let _ = p.settle(mut app)
+    let moved = was.x - p.rect("Chip 1").x
+    assert p.check(moved >= 95.0 && moved <= 110.0, "moved ${moved.to_i32()}")
+}
+
+test "a mouse moving over pages draws nothing" {
+    let p = testing.phone_of<Msg>(402, 874)
+    p.mouse()
+    let app = shown(mut p, 0)
+    let (x, y) = middle(p, app)
+    p.exactly()
+    p.hover(mut app, x, y)
+    let _ = p.settle(mut app)
+    let before = p.work()
+    for k in 1u64..20u64 { p.hover(mut app, x + k.to_f32() * 5.0, y + k.to_f32()) }
+    assert p.equals(p.work().since(before).draws(), 0u64, "drawn for a mouse on its way")
+}

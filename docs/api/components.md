@@ -8,7 +8,7 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Address](#address): `addresses`, `Link`, `Link.text`, `link`, `Link.on`, `Link.query`, `At`, `At.read`, `At.is`, `At.under`, `At.word`, `At.number`, `At.query`, `At.link`, `At.from_url`
 - [Alert](#alert): `Action`, `alert`, `prompt`, `confirmation_dialog`
 - [Arrive](#arrive): `Arrival`, `arrive`
-- [Behaviour alone](#behaviour-alone): `ChooseSpec`, `Choice`, `choose`, `choice`, `Choice.place`, `Choice.lifted`, `Choice.lit`, `Choice.option`, `Choice.area`, `Choice.thumb`, `Choice.swipe`, `Choice.sweep`, `FieldSpec`, `Field`, `field`, `Field.input`, `Field.code`, `digits`, `Field.reveal`, `Field.clear`, `Field.left`, `field_key`, `Field.field`, `HeaderSpec`, `Header`, `header`, `Header.scroll`, `Header.arrives`, `Header.leaves`, `Header.grows`, `Header.holds`, `Header.crosses`, `Header.back_key`, `Header.leading`, `Header.trailing`, `Header.has_foot`, `Header.foot`, `Place`, `LayerSpec`, `Layer`, `layer`, `Layer.rises`, `Layer.covers`, `Layer.pull`, `Layer.panel`, `Layer.inside`, `Layer.focus`, `Layer.tells`, `Held`, `held`, `ListTap`, `ListKeys`, `ListSpec`, `List`, `List.follow`, `Lines`, `list`, `line_keys`, `keys_under`, `lines`, `Lines.lazy`, `Lines.stop`, `Lines.line`, `Swept`, `sweep`, `PressSpec`, `press`, `AreaSpec`, `press_area`, `also_says`, `press_state`, `hold`, `takes_drops`, `shortcut`, `shows_copied`, `RangeSpec`, `range`, `progress`, `Steps`, `stepper`, `Steps.less`, `Steps.more`, `Spot`, `read`, `read_back`, `reorder`, `Carried`, `carry_row`, `ResizeSpec`, `resize`, `State`, `Part`, `State.of`, `State.stop`, `State.hovered`, `Strip`, `strip`, `Swipe`, `swipe`, `Swipe.shows`, `Swipe.button`, `Swipe.row`, `TabsSpec`, `tabs`, `State.mark`, `State.still`, `State.places`, `State.reached`, `State.unreached`, `State.place_wide`, `State.boxes`, `Says`, `ToggleSpec`, `toggle`, `State.swipe`, `State.thumb`, `State.fill`, `WheelSpec`, `wheel`, `ZoomSpec`, `Zoom`, `zoom`, `Zoom.content`
+- [Behaviour alone](#behaviour-alone): `ChooseSpec`, `Choice`, `choose`, `choice`, `Choice.place`, `Choice.lifted`, `Choice.lit`, `Choice.option`, `Choice.area`, `Choice.thumb`, `Choice.swipe`, `Choice.sweep`, `FieldSpec`, `Field`, `field`, `Field.input`, `Field.code`, `digits`, `Field.reveal`, `Field.clear`, `Field.left`, `field_key`, `Field.field`, `HeaderSpec`, `Header`, `header`, `Header.scroll`, `Header.arrives`, `Header.leaves`, `Header.grows`, `Header.holds`, `Header.crosses`, `Header.back_key`, `Header.leading`, `Header.trailing`, `Header.has_foot`, `Header.foot`, `Place`, `LayerSpec`, `Layer`, `layer`, `Layer.rises`, `Layer.covers`, `Layer.pull`, `Layer.panel`, `Layer.inside`, `Layer.focus`, `Layer.tells`, `Held`, `held`, `ListTap`, `ListKeys`, `ListSpec`, `List`, `List.follow`, `Lines`, `list`, `line_keys`, `keys_under`, `lines`, `Lines.lazy`, `Lines.stop`, `Lines.line`, `Swept`, `sweep`, `PagesSpec`, `Paging`, `pages`, `Paging.pages`, `Paging.page`, `PressSpec`, `press`, `AreaSpec`, `press_area`, `also_says`, `press_state`, `hold`, `takes_drops`, `shortcut`, `shows_copied`, `RangeSpec`, `range`, `progress`, `Steps`, `stepper`, `Steps.less`, `Steps.more`, `Spot`, `read`, `read_back`, `reorder`, `Carried`, `carry_row`, `ResizeSpec`, `resize`, `State`, `Part`, `State.of`, `State.stop`, `State.hovered`, `Strip`, `strip`, `Swipe`, `swipe`, `Swipe.shows`, `Swipe.button`, `Swipe.row`, `TabsSpec`, `tabs`, `State.mark`, `State.still`, `State.places`, `State.reached`, `State.unreached`, `State.place_wide`, `State.boxes`, `Says`, `ToggleSpec`, `toggle`, `State.swipe`, `State.thumb`, `State.fill`, `WheelSpec`, `wheel`, `ZoomSpec`, `Zoom`, `zoom`, `Zoom.content`
 - [Bottom accessory](#bottom-accessory): `bottom_accessory`
 - [Button](#button): `ButtonStyle`, `ControlSize`, `Role`, `ButtonSpec`, `button`, `buttons`, `button_row`, `pressable`, `IconSpec`, `icon_button`, `bar_group`, `bar_item`, `bar_chip`, `ActionSpec`, `action_button`
 - [Callout](#callout): `CalloutKind`, `CalloutSpec`, `callout`
@@ -1446,6 +1446,101 @@ if swept.let_go is .Some(i) { v.answer(.Choose(i)) }
 
 ```blood
 pub fn sweep<Msg>(mut v: ui.View<Msg>, area: ui.Rect, ends: [f32]) -> Swept
+```
+
+### PagesSpec
+
+How the pages lie and turn.
+
+```blood
+pub struct PagesSpec {
+    /// The width of a page, or 0 for all there is. Pages of a width of their own lie several in sight, as a strip of
+    /// photos, and a flick goes as far as it is worth.
+    pub width: f32 = 0.0
+    pub gap: f32 = 12.0
+    /// How much of the neighbouring pages shows at the sides, so that a person sees there is more; 0 is none.
+    pub peek: f32 = 0.0
+    /// A mouse's ordinary wheel, up and down, turns them too, and at the last page either way scrolls what they are in
+    /// as ever. Without it only a wheel that goes sideways does (tilted, or with Shift): pages in a page that scrolls
+    /// would otherwise stop it under the mouse.
+    pub wheel_turns: bool = false
+    /// What a screen reader says for the page shown, in place of "Page 2 of 5": "Photo 2 of 5".
+    pub said: str = ""
+}
+```
+
+### Paging
+
+The pages, handed to your block: `p.pages` declares them and `p.page` says how one stands, for marks of your own.
+
+```blood
+pub struct Paging {
+    /// Where the pages stand, counted in pages: 1.5 is half way from the second to the third. Follow it with
+    /// `View.follow`, as for a picture that moves at another pace. Your block is not drawn on the way.
+    pub at: ui.Slide
+    /// The page your app says is shown.
+    pub chosen: u64
+    pub count: u64
+    /// Where `p.pages` says how wide it came out.
+    wide: ui.Slide
+    width: f32
+    gap: f32
+    peek: f32
+    /// A screen reader is on.
+    read: bool
+}
+```
+
+### vein.bare.pages
+
+One page at a time of `count`, `at` the one your app says is shown, drawn by you in a box `b`. A finger turns them,
+and two fingers on a trackpad, a push to a page; so do a wheel (see `PagesSpec.wheel_turns`), the arrow keys with the
+keyboard on them and a screen reader, which is told "Page 2 of 5" and comes to each page in turn, the pages following.
+`send` gets the page that was turned to. What is pressed on a page keeps its own taps.
+
+Where a page fills its place, the finger moves it and what `p.page` draws with no `draw` until it lets go.
+
+```blood
+vein.bare.pages(mut v, e, "photos", ui.Box { gap: 8.0 }, s.photos.len(), s.photo, { i => .Photo(i) }, vein.bare.PagesSpec { peek: 24.0 }) { mut v, move p =>
+    p.pages(mut v, ui.Box { h: .Fixed(260.0) }) { mut v, i => photo(mut v, e, s.photos[i]) }
+    v.row("marks", ui.Box { h: .Fixed(4.0), gap: 4.0, justify: .Center }) { mut v =>
+        for i in 0..s.photos.len() {
+            v.stack_ix(i, ui.Box.fixed(16.0, 4.0)) { mut v =>
+                let m = p.page(i)
+                m.unreached(mut v) { mut v => bar(mut v, faint) }
+                m.reached(mut v) { mut v => bar(mut v, ink) }
+            }
+        }
+    }
+}
+```
+
+```blood
+pub fn pages<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, count: u64, at: u64, send: |u64| -> Msg, spec: PagesSpec = PagesSpec {}, body: |mut ui.View<Msg>, move Paging| -> ())
+```
+
+### vein.bare.Paging.pages
+
+The pages of `vein.bare.pages`, in a box `b` as high as you make it: `body` draws page `i`. Only those in sight and
+one more on each side are drawn, so `count` may be all the weeks of a century.
+
+```blood
+pub fn Paging.pages<Msg>(p: Paging, mut v: ui.View<Msg>, b: ui.Box, body: |mut ui.View<Msg>, u64| -> ())
+```
+
+### vein.bare.Paging.page
+
+How page `i` stands, for a mark of your own: a dot, a bar, a picture of the page. `m.on` is the page shown, and what
+`m.reached` and `m.unreached` declare fades from one mark to the next with the pages, with no `draw`.
+
+```blood
+let m = p.page(i)
+m.unreached(mut v) { mut v => bar(mut v, faint) }
+m.reached(mut v) { mut v => bar(mut v, ink) }
+```
+
+```blood
+pub fn Paging.page(p: Paging, i: u64) -> State
 ```
 
 ### PressSpec
@@ -8291,9 +8386,12 @@ pub struct Pages {
 
 ### vein.pager
 
-`TabView` in its page style: one page of `count` at a time, `at` the one to show. Swipe to turn. With the keyboard
-on it the arrow keys turn, a screen reader swipes it up and down, and a mouse has an arrow at each side.
+`TabView` in its page style: one page of `count` at a time, `at` the one to show. Swipe to turn, with a finger or
+two on a trackpad. A wheel that goes sideways turns them, with the keyboard on it the arrow keys do, a screen reader
+swipes it up and down and comes to each page in turn, and a mouse has an arrow at each side.
 Only the pages in sight are drawn, so `count` may be all the weeks of a century.
+
+`vein.bare.pages` is the same behaviour with marks of your own.
 
 ```blood
 pub fn pager<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, at: u64, spec: Pages, send: |u64| -> Msg, body: |mut ui.View<Msg>, u64| -> ())
@@ -8301,7 +8399,8 @@ pub fn pager<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, at: u64, sp
 
 ### vein.carousel
 
-The same without your app knowing the page: for pictures, tips and other things to look through.
+The same without your app knowing the page: for pictures, tips and other things to look through. It sends nothing, so
+there is nothing for the arrow keys to turn; a screen reader comes to every page, the pages following.
 
 ```blood
 pub fn carousel<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, spec: Pages, body: |mut ui.View<Msg>, u64| -> ())

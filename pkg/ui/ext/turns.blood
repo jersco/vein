@@ -1,0 +1,71 @@
+/// What a wheel's notches and a screen reader turn: a pager, a month, anything that is one of several side by side.
+namespace ui
+
+priv const TURNS_BACK: u32 = 1u32
+priv const TURNS_ON: u32 = 2u32
+priv const TURNS_UPRIGHT: u32 = 4u32
+
+/// Says that one notch of a mouse's wheel over the innermost open container turns what it holds by one, as a flick of
+/// a finger would, and is no scroll. Its `.Sideways` pan or drag hears it, as a pan that starts and ends at once with
+/// `PanEvent.notch`. `back` and `on` say which ways there is more: the other way the notch goes on to the page. A
+/// sideways notch (a tilted wheel, or Shift) always counts; the ordinary up and down one only with `up_down`. Two
+/// fingers on a trackpad need none of this: going sideways they are a finger to a `.Sideways` pan.
+///
+/// ```blood
+/// v.turns_by_wheel(at > 0, at + 1 < count)
+/// if v.pan(.Sideways) is .Some(ev) && ev.kind is .End { v.answer(.Show(if ev.vx > 0.0 { at - 1 } else { at + 1 })) }
+/// ```
+pub fn View.turns_by_wheel<Msg>(mut v: ui.View<Msg>, back: bool, on: bool, up_down: bool = false) {
+    if v.open.len() == 0 { return }
+    hold_memo(mut v)
+    let node = v.open[v.open.len() - 1]
+    let turns = (if back { TURNS_BACK } else { 0u32 }) | (if on { TURNS_ON } else { 0u32 }) | (if up_down { TURNS_UPRIGHT } else { 0u32 })
+    v.pans.push(PanAt { id: v.decl.id[node.to_u64()], node, how: .Sideways, hears: .Notches, turns })
+}
+
+/// Whether anything on screen is turned by a wheel's notches.
+fn Scene.has_notch_turns<Msg>(w: ui.Scene<Msg>) -> bool {
+    for p in w.slab.v.pans { if p.hears is .Notches { return true } }
+    false
+}
+
+/// Whether the box at `node` is turned by a notch that would take its content `dx` sideways.
+priv fn turned_by<Msg>(w: ui.Scene<Msg>, node: u32, dx: f32) -> bool {
+    let need = (if dx > 0.0 { TURNS_BACK } else { TURNS_ON }) | (if w.by_upright_notch() { TURNS_UPRIGHT } else { 0u32 })
+    for p in w.slab.v.pans { if p.node == node && p.hears is .Notches && (p.turns & need) == need { return true } }
+    false
+}
+
+/// In `EV_A11Y_ACTION`: a screen reader has come to the node. See `reader_came`.
+pub const A11Y_ACT_SEEN: u32 = 6u32
+
+/// A screen reader has come to the node `id`. Where that is out of sight in something that turns (`View.turns_by_wheel`),
+/// such as a further page, it turns one that way, as for a notch of a wheel.
+pub fn reader_came<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, id: ui.Id) {
+    let .Some(node) = w.slab.v.decl.find(id) else { return }
+    let at = node.to_u64()
+    // The innermost one around it.
+    let turner: Option<PanAt> = .None
+    for p in w.slab.v.pans {
+        let i = p.node.to_u64()
+        if p.hears is .Notches && i < at && at < w.slab.v.decl.end[i].to_u64() && !(turner is .Some(q) && q.node > p.node) { turner = .Some(p) }
+    }
+    let .Some(t) = turner else { return }
+    let area = w.slab.shown.presented[t.node.to_u64()]
+    let it = w.slab.shown.presented[at]
+    let middle = it.x + it.w * 0.5
+    let dx: f32 = if middle < area.x { 1.0 } else if middle >= area.right() { -1.0 } else { return }
+    if (t.turns & (if dx > 0.0 { TURNS_BACK } else { TURNS_ON })) == 0u32 { return }
+    for p in w.slab.v.pans {
+        if !(p.node == t.node && p.hears is .Finger && p.how is .Sideways) { continue }
+        if p.bind is .Some(b) {
+            let .Some(now) = w.slide_at(b.of) else { return }
+            let e = PanEvent { kind: .End, x: area.x, y: area.y, rect: area }
+            let _ = send_news(mut w, mut app, PanRequest { id: p.id, how: p.how, event: e, news: .Some(.LetGo { rest: b.nearest(now + (if dx * b.per > 0.0 { 1.0 } else { -1.0 })) }) })
+            w.repaint()
+        } else {
+            send_pan(mut w, mut app, PanRequest { id: p.id, how: p.how, event: PanEvent { kind: .End, x: area.x, y: area.y, vx: dx * 100000.0, notch: true, rect: area } })
+        }
+        return
+    }
+}

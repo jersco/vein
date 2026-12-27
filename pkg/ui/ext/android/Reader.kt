@@ -200,7 +200,8 @@ internal class Reader(private val host: BloodView) : View(host.activity) {
             n.offers.getOrNull(offers.indexOf(action))?.let { host.act(it, 1); say(id, AccessibilityEvent.TYPE_VIEW_CLICKED); return true }
             when (action) {
                 AccessibilityNodeInfo.ACTION_CLICK, AccessibilityNodeInfo.ACTION_EXPAND, AccessibilityNodeInfo.ACTION_COLLAPSE -> { host.act(n, if (n.role == 8) 2 else 1); say(id, AccessibilityEvent.TYPE_VIEW_CLICKED) }
-                AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS -> { focused = id; say(id, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED) }
+                // 6 is `ui.A11Y_ACT_SEEN`: a further page comes into sight.
+                AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS -> { focused = id; host.act(n, 6); say(id, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED) }
                 AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS -> { if (focused == id) focused = -1; say(id, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED) }
                 AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> if (n.flags and 64 != 0) {
                     host.act(n, if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) 5 else 4)

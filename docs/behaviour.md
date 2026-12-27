@@ -641,6 +641,44 @@ arrow), and `s.most` the most it can be. Give several strips one `View.slide` af
 
 `vein.side_scroll`, `vein.scroll_row` and the sideways columns of `vein.table` are moved as it is.
 
+## One page of several
+
+`vein.bare.pages` is one page at a time out of several, with marks of your own: a viewer of photos, the first pages a new
+user sees, a strip of pictures. Your app keeps which page is shown.
+
+```blood
+vein.bare.pages(mut v, e, "photos", ui.Box { gap: 8.0 }, s.photos.len(), s.photo, { i => .Photo(i) }, vein.bare.PagesSpec { peek: 24.0 }) { mut v, move p =>
+    p.pages(mut v, ui.Box { h: .Fixed(260.0) }) { mut v, i => photo(mut v, e, s.photos[i]) }
+    v.row("marks", ui.Box { h: .Fixed(4.0), gap: 4.0, justify: .Center }) { mut v =>
+        for i in 0..s.photos.len() {
+            v.stack_ix(i, ui.Box.fixed(16.0, 4.0)) { mut v =>
+                let m = p.page(i)
+                m.unreached(mut v) { mut v => bar(mut v, faint) }
+                m.reached(mut v) { mut v => bar(mut v, ink) }
+            }
+        }
+    }
+}
+// in `on`:  .Photo(i) => s.photo = i
+```
+
+A finger turns them, and two fingers on a trackpad, a push to a page however long it glides; so do a wheel that goes
+sideways (tilted, or with Shift), the arrow keys and a screen reader. It is told "Page 2 of 5", or what `said` says in its
+place, such as "Photo 2 of 5", and comes to each page in turn, the pages following. An ordinary wheel goes on scrolling
+what the pages are in, unless `wheel_turns`: then a notch turns a page for as long as there is one that way.
+
+`p.pages` draws the pages in sight and the ones beside, so there may be thousands. `p.page(i)` says how page `i` stands:
+`m.on`, and what `m.reached` and `m.unreached` declare cross-fades as the pages go by. `p.at` is where they are, counted
+in pages, for `View.follow`: a picture that moves at another pace. Where a page fills its place, none of this draws your
+view while the finger moves.
+
+A page fills the width there is. `peek` lets its neighbours show, and `width` makes pages narrower, several in sight, as a
+strip that a flick takes as far as it is worth. The first pages of an app are the same call at full height with
+`wheel_turns`, and a "Next" button of its own that sends the next page: the pages glide there.
+
+`vein.pager`, `vein.carousel`, `vein.page_pan` and the months of `vein.date_picker` are made of it. For something else
+that a notch of a wheel should turn, `View.turns_by_wheel` gives it to the box's `.Sideways` pan.
+
 ## A drawing read along
 
 `vein.bare.read` is a chart, or anything else that a finger slides over to read one step after another. Call it first in

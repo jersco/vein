@@ -247,7 +247,7 @@ another drawing.
 | `vein.choices` | a | press — one of a set (`many`); a card of your own is a `press_area` with `on` and `many`, so no bare form | — |
 | `vein.picker` | a | choose — its segments; its rows are press, a whole row | — |
 | `vein.rating`, `vein.color_picker` | a | choose (`choice`, sweep) | — |
-| `vein.date_picker` | b | press — its days and arrows. Its months turn by `turning`, which the pager uses too: they move with `pages` | foundation |
+| `vein.date_picker` | a | press, pages — its days and arrows are pressed; its months turn as pages do | foundation |
 | `vein.date_range`, `vein.week_strip`, `vein.pagination`, `vein.breadcrumb` | a | press — a day, a chip, a page or a step is a press that says whether it is chosen: nothing else is shared, so no bare form | — |
 | `vein.wheel`, `vein.time_picker`, `vein.date_wheel`, `vein.duration_picker` | a | wheel — a wheel that snaps: it does not fit choose, whose places are all there | — |
 | `chart.under_finger`, `chart.plot`, `chart.plot_with`, `chart.heat`, `chart.pie`, `chart.radar` | a | read — a finger reads along a chart, and the keys and a screen reader step it; not choose, which keeps your app's value | charts and containers |
@@ -265,7 +265,7 @@ another drawing.
 | `chat.heard_line` | c | none: a picture of what is heard | charts and containers |
 | `vein.popover` | a | layer | — |
 | `vein.alert`, `vein.prompt`, `vein.confirmation_dialog`, `vein.sheet`, `vein.cover`, `vein.toast`, `vein.toasts` | a | layer | — |
-| `vein.tooltip` | b | layer — it is drawn where its control is, not over the page | overlays |
+| `vein.tooltip` | b | layer — it stays on a layer of the engine's own: `bare.layer` would add closing, holding and a panel, all of which it turns off, and ask for a message that can be copied. What it does by itself is wait for a resting mouse or a held finger | overlays |
 | `vein.bottom_accessory` | a | layer — a bar at the foot of its page, which gives it room | shell |
 | `vein.on_hold` | a | layer — its `held` | — |
 | `vein.context_menu` | a | layer, list — a held finger opens it (`bare.held`); its lines are a menu's | — |
@@ -282,8 +282,9 @@ another drawing.
 | `vein.accordion` | a | press — heads that open what is under them | lists |
 | `vein.unfold` | c | none: opens room for what is there |  |
 | `vein.side_scroll`, `vein.scroll_row` | a | strip — a row wider than its place | lists |
-| `vein.pager`, `vein.carousel`, `vein.page_pan`, `vein.page_dots` | b | pages (new) — one page of several, turned by a finger | lists |
-| `vein.tab_view`, `vein.sidebar_view`, `vein.navigation_stack`, `vein.split_view`, `vein.tab_view_look` | b | pages (new) — the sidebar, the stack and the columns; the bar of the tabs is made of `vein.bare.tabs` | shell |
+| `vein.pager`, `vein.carousel`, `vein.page_pan` | a | pages — one page of several, turned by a finger, a wheel, keys or a screen reader | lists |
+| `vein.page_dots` | c | none: dots that are told where the pages are |  |
+| `vein.tab_view`, `vein.sidebar_view`, `vein.navigation_stack`, `vein.split_view`, `vein.tab_view_look` | b | pages — the sidebar, the stack and the columns; the bar of the tabs is made of `vein.bare.tabs` | shell |
 | `vein.navigation`, `vein.hero_navigation`, `vein.screen` | a | header — made of `vein.bare.header` | shell |
 | `board.grid`, `board.bare.grid`, `board.grid_look`, `board.columns` | b | reorder — the grid's behaviour is `board.bare.grid`, its own, in `pkg/board`; `columns` has none yet | board |
 | `board.held` | c | none: says which card is in the hand | board |

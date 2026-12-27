@@ -51,9 +51,9 @@ static uint32_t modsOf(UIKeyModifierFlags held); // in `BloodKeys.inc`
 }
 - (void)wheel:(UIPanGestureRecognizer *)g {
     if (_finger) return;
-    CGFloat by = [g translationInView:self].y;
+    CGPoint by = [g translationInView:self];
     [g setTranslation:CGPointZero inView:self];
-    if (by) [self scrolled:Notched of:g by:CGPointMake(0, by)];
+    if (by.x || by.y) [self scrolled:Notched of:g by:by];
 }
 // The first finger is number 0, one beside it number 1: what two mean is decided in Blood, and more are not told.
 // `ui.touch.KEYS` is 20.

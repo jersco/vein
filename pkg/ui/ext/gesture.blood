@@ -65,12 +65,17 @@ pub struct PanEvent {
     pub rect: ui.Rect
     /// The keys held, where there is a keyboard.
     pub mods: ui.Mods = ui.Mods {}
+    /// One notch of a mouse's wheel and not a finger, told to what asked for it (`View.turns_by_wheel`): `Start` and
+    /// `End` come together, and `vx` says which way, as a flick.
+    pub notch: bool = false
 }
 
 @derive(Copy)
 struct PanAt { id: ui.Id, node: u32, how: Pan, bind: Option<ui.Bound> = .None, zoom: Option<ui.Zoomed> = .None, moves_x: Option<ui.Id> = .None, moves_y: Option<ui.Id> = .None
     /// A drop target and not a pan: the hashes of the kinds it takes, see `drop.blood`.
-    takes: [u64; 6] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64], hears: Hears = .Finger }
+    takes: [u64; 6] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64], hears: Hears = .Finger
+    /// For `.Notches`: `TURNS_BACK`, `TURNS_ON` and `TURNS_UPRIGHT`.
+    turns: u32 = 0 }
 
 /// What an entry of the list of listeners is for. Only `.Finger`'s take a finger.
 @derive(Copy, Eq)
@@ -87,6 +92,8 @@ enum Hears {
     Clicks
     /// A tap that is told over the box's own control, in place of its press.
     Over
+    /// A wheel's notches turn the box: see `View.turns_by_wheel`.
+    Notches
 }
 
 /// The moves of a finger that are not told: those that stay in `rect`, or with `within` false those that stay out of it.
@@ -489,6 +496,8 @@ pub fn pan_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: 
         }
         let target = pan_target(w, ox, oy, x - ox, y - oy, phase != PAN_BEGIN, false, phase == PAN_MENU)
         if phase == PAN_MENU && !released && target is .Some((p, _, _)) && w.waits_to_click(p, ox, oy) { return }
+        // A wheel's notch turns only what asked for it, and moves nothing else by being taken for a finger.
+        if w.by_notch() && !(target is .Some((p, _, _)) && turned_by(w, p.node, x - ox)) { return }
         let scroll: Option<ui.engine.ScrollRange> = if target is .None && phase == PAN_BEGIN && w.by_button() == .Left { sideways_scroll(w, ox, oy, x - ox, y - oy) } else { .None }
         if target is .None && scroll is .None { return }
         // The press under the finger is over.
@@ -615,7 +624,7 @@ pub fn pinch_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app
 }
 
 fn send_pan<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, r: PanRequest) {
-    let event = PanEvent { mods: w.by_mods(), ..r.event }
+    let event = PanEvent { mods: w.by_mods(), notch: r.event.notch || w.by_notch(), ..r.event }
     begin_probe_draw(mut w, ui.Id.none(), false)
     w.draft.springs.changed = false
     w.draft.pan_request = .Some(PanRequest { event, ..r })

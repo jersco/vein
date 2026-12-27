@@ -532,7 +532,8 @@ export class BloodView {
         e.preventDefault()
         const line = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? this.height : 1, p = this.place(e)
         // A notched wheel sends the same large step again and again.
-        const notched = e.deltaMode === 1 || (Math.abs(e.deltaY) >= 60 && Number.isInteger(e.wheelDeltaY / 120))
+        const stepped = (by, wheel) => Math.abs(by) >= 60 && Number.isInteger(wheel / 120)
+        const notched = e.deltaMode === 1 || stepped(e.deltaY, e.wheelDeltaY) || (!e.deltaY && stepped(e.deltaX, e.wheelDeltaX))
         // The bit over the place across is for Ctrl or Command held, which here is a pinch already.
         const at = (v, most = 0x3FFF) => Math.max(0, Math.min(v | 0, most))
         this.send(Wheel, (((notched ? Notched : 0) << 28) | at(p.x, 0x1FFF) << 14 | at(p.y)) >>> 0, fixed(-e.deltaX * line), fixed(-e.deltaY * line), undefined, e.timeStamp)
@@ -691,6 +692,8 @@ export class BloodView {
                 e.setAttribute('tabindex', '-1')
                 const act = (what) => this.send(Action, what, Number(BigInt.asIntN(32, n.id)), Number(BigInt.asIntN(32, n.id >> 32n)))
                 e.addEventListener('click', () => { this.reading = true; act(e.getAttribute('role') === 'textbox' ? 2 : 1) })
+                // 6 is `ui.A11Y_ACT_SEEN`: a screen reader is on it, and a further page comes into sight.
+                e.addEventListener('focus', () => act(6))
                 // A screen reader moves a slider with the arrow keys.
                 e.addEventListener('keydown', (k) => {
                     const what = { ArrowRight: 5, ArrowUp: 5, ArrowLeft: 4, ArrowDown: 4 }[k.key]
