@@ -15,13 +15,13 @@ static double meterTook, meterMost; // Seconds the app took since the meter was 
     NSString *_words;
 }
 - (instancetype)initOver:(UIView *)view of:(UiMetal *)renderer {
-    if (!(self = [super initWithFrame:CGRectMake(8, view.safeAreaInsets.top + 64, 172, 62)])) return nil;
+    if (!(self = [super initWithFrame:CGRectMake(8, view.safeAreaInsets.top + 112, 172, 50)])) return nil;
     self.userInteractionEnabled = NO;
     self.accessibilityElementsHidden = YES;
     self.opaque = NO;
     self.layer.cornerRadius = 6;
     self.layer.masksToBounds = YES;
-    self.backgroundColor = [UIColor colorWithWhite:0 alpha:0.62];
+    self.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45];
     [view addSubview:self];
     __weak BloodMeter *me = self;
     ui_metal_watch_frames(renderer, ^(double seconds) {
@@ -78,7 +78,7 @@ static double meterTook, meterMost; // Seconds the app took since the meter was 
         float gap = _gaps[(_at + i) % 80];
         if (gap <= 0) continue;
         [(gap < 20 ? UIColor.systemGreenColor : gap < 37 ? UIColor.systemYellowColor : UIColor.systemRedColor) setFill];
-        CGFloat high = MIN(gap / 50, 1) * 22 + 1;
+        CGFloat high = MIN(gap / 50, 1) * 12 + 1;
         UIRectFill(CGRectMake(6 + i * 2, foot - high, 1.5, high));
     }
 }
