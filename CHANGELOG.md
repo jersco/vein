@@ -4,6 +4,13 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+## 0.5.18
+
+### Pinned buttons
+
+- Two quick taps on a button that `View.pin` holds over something zoomed, or beside it within its reach, press it
+  twice and no longer zoom what is under it.
+
 ## 0.5.17
 
 The versions from 0.4.18 to 0.5.16 were not released by themselves: this one brings all that stands under them below, with what
