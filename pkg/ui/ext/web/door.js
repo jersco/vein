@@ -72,7 +72,7 @@ export class Doors {
     make() {
         const gl = this.renderer.gl
         if (this.made) return this.made
-        this.made = { uniforms: gl.createBuffer(), numbers: gl.createBuffer(), copy: gl.createFramebuffer(), formats: formats(gl), door: new Float32Array(28), laying: gl.createProgram() }
+        this.made = { uniforms: gl.createBuffer(), blocks: [], copy: gl.createFramebuffer(), formats: formats(gl), door: new Float32Array(28), laying: gl.createProgram() }
         // What lays a layer links along with the first door's shaders.
         for (const [i, kind] of [gl.VERTEX_SHADER, gl.FRAGMENT_SHADER].entries()) {
             const stage = gl.createShader(kind)
@@ -247,12 +247,13 @@ export class Doors {
         while (as_before < whole.length && whole[as_before] === this.last?.[as_before]) as_before++
         this.last = whole
         this.places = []
+        // The blocks of numbers that came with this frame, in their order: a later draw with the same names one.
+        const blocks = [], none = new Float32Array(0)
         for (let p = whole[at++]; p > 0; p--) {
             const uniforms = parts.slice(at, at + 28), scissor = [parts[at + 28], parts[at + 29], parts[at + 30], parts[at + 31]]
             // `samples` of the layer a door with depth is painted in, and 0 without depth.
             const samples = whole[at + 32], dots = parts[at + 33], draws = []
             at += 34
-            let last = null
             for (let d = whole[at++]; d > 0; d--) {
                 const draw = { shader: name(), records: name(), vertices: name(), indices: name(), instances: whole[at], corners: whole[at + 1] }
                 const count = whole[at + 2], textures = whole[at + 3], how = whole[at + 4]
@@ -260,16 +261,15 @@ export class Doors {
                 draw.cull = (how & 1) !== 0
                 draw.sheer = (how & 2) !== 0
                 draw.blend = (how & 4) !== 0
-                // Most draws of a door are given the same numbers as the one before them: those are one array.
-                let same = last !== null && last.count === count
-                for (let i = 0; same && i < count; i++) same = whole[at + i] === last.bits[i]
-                if (!same) {
+                if (how & 8) {
+                    draw.numbers = blocks[count]
+                } else if (count) {
                     const numbers = new Float32Array(Math.ceil(count / 4) * 4)
                     numbers.set(parts.subarray(at, at + count))
-                    last = { count, numbers, bits: new Uint32Array(numbers.buffer) }
-                }
-                draw.numbers = last.numbers
-                at += count
+                    numbers.block = blocks.push(numbers) - 1
+                    draw.numbers = numbers
+                    at += count
+                } else draw.numbers = none
                 draw.textures = []
                 for (let i = 0; i < textures; i++, at += 4) draw.textures.push({ slot: whole[at], across: whole[at + 1], down: whole[at + 2] })
                 draws.push(draw)
@@ -557,11 +557,17 @@ export class Doors {
             gl.activeTexture(gl.TEXTURE3 + i)
             gl.bindTexture(array ? gl.TEXTURE_2D_ARRAY : gl.TEXTURE_2D, array || texture)
         }
-        if (draw.numbers.length && made.has !== draw.numbers) {
-            gl.bindBuffer(gl.UNIFORM_BUFFER, made.numbers)
-            gl.bufferData(gl.UNIFORM_BUFFER, draw.numbers, gl.STREAM_DRAW)
-            gl.bindBufferBase(gl.UNIFORM_BUFFER, 1, made.numbers)
-            made.has = draw.numbers
+        const numbers = draw.numbers
+        if (numbers.length && made.has !== numbers) {
+            // Each block has a buffer of its own, filled once however many draws of the frame come back to it.
+            const buffer = made.blocks[numbers.block] ??= gl.createBuffer()
+            if (numbers.on !== made) {
+                gl.bindBuffer(gl.UNIFORM_BUFFER, buffer)
+                gl.bufferData(gl.UNIFORM_BUFFER, numbers, gl.STREAM_DRAW)
+                numbers.on = made
+            }
+            gl.bindBufferBase(gl.UNIFORM_BUFFER, 1, buffer)
+            made.has = numbers
         }
         this.bind(layout, records, vertices, indices)
         // A solid draw writes its own colour; blended ones blend. Only changes when the draw differs from the last.

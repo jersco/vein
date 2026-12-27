@@ -160,6 +160,8 @@ bool Gl::Doors::counts(const Program &p, Kept *records, Kept *vertices, Kept *in
 void Gl::Doors::frame(const uint8_t *data, size_t size) {
     Reader in{ data, size };
     places.clear();
+    // The blocks of numbers that came with this frame, in their order: a later draw with the same names one.
+    std::vector<std::vector<float>> blocks;
     for (uint32_t p = in.word(); p > 0 && in.more(); p--) {
         Place place{};
         for (float &x : place.uniforms) x = in.real();
@@ -175,9 +177,14 @@ void Gl::Doors::frame(const uint8_t *data, size_t size) {
             call.cull = how & 1;
             call.sheer = how & 2;
             call.blend = how & 4;
-            for (uint32_t i = 0; i < numbers && in.more(); i++) call.numbers.push_back(in.real());
-            // A uniform block ends at a whole row of four.
-            call.numbers.resize((call.numbers.size() + 3) / 4 * 4, 0.f);
+            if (how & 8) {
+                if (numbers < blocks.size()) call.numbers = blocks[numbers];
+            } else if (numbers) {
+                for (uint32_t i = 0; i < numbers && in.more(); i++) call.numbers.push_back(in.real());
+                // A uniform block ends at a whole row of four.
+                call.numbers.resize((call.numbers.size() + 3) / 4 * 4, 0.f);
+                blocks.push_back(call.numbers);
+            }
             for (uint32_t i = 0; i < textures && in.more(); i++) {
                 call.textures.push_back({ in.word(), in.word(), in.word() });
                 in.word();

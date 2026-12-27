@@ -251,6 +251,48 @@ test "a slow door's records are written as often as it asks" {
     assert p.check(app.frames >= frames + 28u64 && app.frames <= frames + 31u64, "${app.frames - frames} frames")
 }
 
+/// A door of four draws whose records `frame` may write: two the same, another, and one with no records.
+pub struct Twins { system: vein.System = vein.System {} }
+
+impl ui.App<Msg> for Twins {
+    fn draw(_s: Self, mut v: ui.View<Msg>) {
+        let draws: Vec<ui.Draw> = []
+        for (first, tint) in [(9u8, 1.0f32), (9u8, 1.0), (8u8, 2.0)] {
+            let bytes = records(first)
+            let numbers: Vec<f32> = [tint, 0.5, 0.25]
+            draws.push(ui.Draw { shader: shader(), records: ui.Kept.of(bytes), written: true, numbers })
+        }
+        let numbers: Vec<f32> = [1.0f32, 0.5, 0.25]
+        draws.push(ui.Draw { shader: shader(), written: true, numbers })
+        let _ = v.door("door", ui.Box.fill(), ui.Door { draws, moving: 60u32 })
+    }
+    fn frame(mut _s: Self, mut _f: ui.Frame) {}
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+test "equal numbers and equal written records go to the painter once, and no records not at all" {
+    let p = testing.phone<Msg>()
+    let app = Twins {}
+    p.show(mut app)
+    let bytes = ui.ios.frame_bytes(p.w, false)
+    let draws = data_of(bytes, 2u32) + 4u64 + 136u64
+    assert word(bytes, draws) == 4u32
+    // A draw is 52 bytes, then its numbers if they come with it.
+    let first = draws + 4u64
+    let second = first + 64u64
+    let third = second + 52u64
+    let fourth = third + 64u64
+    assert p.check(word(bytes, first + 40u64) == 3u32 && word(bytes, first + 48u64) == 4u32, "the first carries its own")
+    assert p.check(word(bytes, second + 40u64) == 0u32 && word(bytes, second + 48u64) == 12u32, "the second names block 0")
+    assert p.check(word(bytes, third + 40u64) == 3u32 && word(bytes, third + 48u64) == 4u32, "the third is another block")
+    assert p.check(word(bytes, fourth + 40u64) == 0u32 && word(bytes, fourth + 48u64) == 12u32, "the fourth names block 0")
+    assert word(bytes, first + 8u64) == word(bytes, second + 8u64) && word(bytes, first + 8u64) != word(bytes, third + 8u64)
+    assert p.check(word(bytes, fourth + 32u64) == 0u32, "no records, nothing drawn")
+    let sent: u64 = 0
+    for c in calls(bytes) { if c.0 == 1u32 && c.1 { sent += 1u64 } }
+    assert p.check(sent == 2u64, "$sent sets of records")
+}
+
 test "a door whose records `frame` writes, in an app without one, says so" {
     let p = testing.phone<Msg>()
     let app = Still {}

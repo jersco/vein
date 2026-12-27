@@ -50,7 +50,7 @@ static void mark_image_used(UiMetal *m, uint32_t img, id<MTLTexture> tex) {
 // A picture cut into layers, the picture it was made of and how often that had been written.
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSArray *> *arrays;
 // The doors of the frame being painted.
-@property(nonatomic, strong) NSMutableData *places, *draws, *numbers, *textures;
+@property(nonatomic, strong) NSMutableData *places, *draws, *numbers, *blocks, *textures;
 @property(nonatomic, strong) id<MTLSamplerState> edge, around;
 // For doors with depth or drawn coarser: the layers they are painted in, as large as the target, the depth buffer of those with one sample
 // a pixel, the samples of those with four and their depth, the test against it and what lays a layer into the frame.
@@ -78,6 +78,7 @@ static UiDoors *ui_doors(UiMetal *m) {
     d.places = [NSMutableData new];
     d.draws = [NSMutableData new];
     d.numbers = [NSMutableData new];
+    d.blocks = [NSMutableData new];
     d.textures = [NSMutableData new];
     d.layers = [NSMutableArray new];
     MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
@@ -159,7 +160,7 @@ static void ui_door_read(UiDoors *d, const uint8_t *data, uint64_t len) {
     __block uint64_t at = 0;
     uint32_t (^word)(void) = ^uint32_t{ uint32_t x = 0; if (at + 4 <= len) memcpy(&x, data + at, 4); at += 4; return x; };
     uint64_t (^name)(void) = ^uint64_t{ uint64_t x = 0; if (at + 8 <= len) memcpy(&x, data + at, 8); at += 8; return x; };
-    d.places.length = d.draws.length = d.numbers.length = d.textures.length = 0;
+    d.places.length = d.draws.length = d.numbers.length = d.blocks.length = d.textures.length = 0;
     for (uint32_t p = word(); p > 0 && at < len; p--) {
         UiDoorPlace place = {0};
         for (int i = 0; i < 28; i++) { uint32_t x = word(); memcpy(&place.uniforms[i], &x, 4); }
@@ -181,15 +182,28 @@ static void ui_door_read(UiDoors *d, const uint8_t *data, uint64_t len) {
             draw.cull = how & 1;
             draw.sheer = how >> 1 & 1;
             draw.blend = how >> 2 & 1;
-            draw.numbers_at = (uint32_t)(d.numbers.length / 4);
             draw.textures_at = (uint32_t)(d.textures.length / sizeof(UiDoorTexture));
-            // Taken whole: some hundred come with each of some hundred draws, and an append each cost 0.1 ms a frame.
-            uint64_t all = (uint64_t)draw.numbers * 4;
-            if (at + all <= len) [d.numbers appendBytes:data + at length:all];
-            else draw.numbers = 0;
-            at += all;
-            // A uniform block ends at a whole row of four.
-            for (uint32_t i = draw.numbers; i % 4 != 0; i++) { uint32_t x = 0; [d.numbers appendBytes:&x length:4]; draw.numbers = i + 1; }
+            if (how >> 3 & 1) {
+                // The numbers of an earlier draw of this frame: the count says which of the blocks that came.
+                const uint32_t which = draw.numbers;
+                draw.numbers = 0;
+                if (which < d.blocks.length / 4) {
+                    const UiDoorDraw *from = (const UiDoorDraw *)d.draws.bytes + ((const uint32_t *)d.blocks.bytes)[which];
+                    draw.numbers = from->numbers;
+                    draw.numbers_at = from->numbers_at;
+                }
+            } else if (draw.numbers) {
+                const uint32_t here = (uint32_t)(d.draws.length / sizeof(UiDoorDraw));
+                [d.blocks appendBytes:&here length:4];
+                draw.numbers_at = (uint32_t)(d.numbers.length / 4);
+                // Taken whole: some hundred come with each of some hundred draws, and an append each cost 0.1 ms a frame.
+                uint64_t all = (uint64_t)draw.numbers * 4;
+                if (at + all <= len) [d.numbers appendBytes:data + at length:all];
+                else draw.numbers = 0;
+                at += all;
+                // A uniform block ends at a whole row of four.
+                for (uint32_t i = draw.numbers; i % 4 != 0; i++) { uint32_t x = 0; [d.numbers appendBytes:&x length:4]; draw.numbers = i + 1; }
+            }
             for (uint32_t i = 0; i < draw.textures && at < len; i++) {
                 UiDoorTexture t;
                 t.slot = word();

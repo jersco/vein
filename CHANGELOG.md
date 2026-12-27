@@ -29,6 +29,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
   ([docs/design/door.md](docs/design/door.md#standing-still-while-something-else-moves)).
 - On the web a door with `depth` or `coarser` whose words, records, numbers and pictures are those of the frame before is
   not painted again, and records written the same as before are not sent to the chip.
+- A frame's doors are smaller to hand over: draws with equal `numbers` share one block, records that `fn frame` writes
+  the same for two draws of a door go once, and a written draw with no records sends none.
 - A door that moves slower than 50 frames a second has as many as it asks for: on a screen of 60, one that asked
   for 30 came about 20 times.
 

@@ -50,6 +50,8 @@ struct DrawAt {
     /// The `texture_name` of each of them: a hash of its source, worked out once.
     names: Vec<u32>
     numbers: Vec<f32>
+    /// Names `numbers`: the same for the same numbers.
+    named: u64
     written: bool
     cull_back: bool
     sheer: bool
@@ -145,17 +147,27 @@ priv const INDICES: u64 = 0x4000_0000_0000_0000u64
 pub const DOOR_SAVING: u64 = 0x8000_0000_0000_0000u64
 pub const DOOR_HOT: u64 = 0x4000_0000_0000_0000u64
 priv const DOOR_SCALE_AT: u64 = 48u64
+/// In a draw's flags: its numbers are those of an earlier draw of this frame and do not come again. In place of how many
+/// there are stands which block it is, counted among those that did come.
+priv const SAME_NUMBERS: u32 = 8u32
 /// Names the bytes an app writes, and no hash.
 priv const WRITTEN: u64 = 0x8000_0000_0000_0000u64
+
+priv fn name_of(numbers: Vec<f32>) -> u64 {
+    let h = std.hash.FNV_BASIS ^ numbers.len()
+    for x in numbers { h = (h ^ x.to_bits().to_u64()).wrapping_mul(std.hash.FNV_PRIME); h = h ^ (h >> 29u32) }
+    h
+}
 
 /// Takes what `m` holds: a draw is declared with a door that is not kept.
 fn DrawAt.of(mut m: ui.Draw) -> ui.engine.DrawAt {
     let names: Vec<u32> = [ui.engine.texture_name(t.source) for t in m.textures]
+    let named = name_of(m.numbers)
     ui.engine.DrawAt {
         shader: m.shader.id, code: std.mem.replace(mut m.shader.code, ""), record: m.shader.record, shape: m.shader.shape, corners: m.corners
         records: std.mem.replace(mut m.records, ui.Kept {}), vertices: std.mem.replace(mut m.vertices, ui.Kept {})
         indices: std.mem.replace(mut m.indices, ui.Kept {}), textures: std.mem.replace(mut m.textures, []), names
-        numbers: std.mem.replace(mut m.numbers, []), written: m.written, cull_back: m.cull_back, sheer: m.sheer, blend: m.blend
+        numbers: std.mem.replace(mut m.numbers, []), named, written: m.written, cull_back: m.cull_back, sheer: m.sheer, blend: m.blend
     }
 }
 
@@ -168,7 +180,7 @@ fn DrawAt.copied(d: ui.engine.DrawAt) -> ui.engine.DrawAt {
     now.append_copy(d.now)
     ui.engine.DrawAt {
         shader: d.shader, code: d.code.clone(), record: d.record, shape: d.shape, corners: d.corners
-        records: d.records.copied(), vertices: d.vertices.copied(), indices: d.indices.copied(), textures, names: d.names.clone(), numbers, written: d.written, cull_back: d.cull_back, sheer: d.sheer, blend: d.blend, now, wrote: d.wrote
+        records: d.records.copied(), vertices: d.vertices.copied(), indices: d.indices.copied(), textures, names: d.names.clone(), numbers, named: d.named, written: d.written, cull_back: d.cull_back, sheer: d.sheer, blend: d.blend, now, wrote: d.wrote
     }
 }
 
@@ -376,6 +388,8 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
     let frame = std.bytes.Bytes.with_capacity(4u64 + places.len() * 176u64)
     frame.push_u32_le(places.len().to_u32())
     let slots = texture_slots(images, places.len())
+    // The names of the blocks of numbers that came with this frame, in their order.
+    let blocks: Vec<u64> = []
     for p in 0..places.len() {
         let n = places[p].door.to_u64()
         for x in places[p].uniforms { frame.push_u32_le(x.to_bits()) }
@@ -397,6 +411,8 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
         frame.push_u32_le(d.doors[n].paced_dots(rung, book.scale).to_bits())
         frame.push_u32_le(draws.to_u32())
         let texture: u64 = 0
+        // The draws of this door whose records were sent for this frame.
+        let sent: Vec<u64> = []
         for i in 0..draws {
             let draw = d.doors[n].draws[i]
             if !holds(book.shaders, draw.shader) {
@@ -406,13 +422,20 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
             let records: u64 = 0
             let size: u64 = 0
             if draw.written {
-                records = written_name(d.doors[n].number, i)
-                let data: Vec<u8> = []
-                if draw.wrote { data.append_copy(draw.now) } else { data.append_copy(draw.records.bytes) }
                 if draw.records.bytes.len() == 0u64 && draw.records.size > 0u64 { book.bring(draw.records.hash) }
-                size = data.len()
-                if !holds(book.held, records) { book.held.push(records) }
-                calls.push(ui.engine.DoorCall { op: OP_KEEP, id: records, data })
+                size = written_bytes(draw).len()
+                records = written_name(d.doors[n].number, i)
+                // Nothing to draw is not sent, and what another draw of this door wrote as well is sent once.
+                let twin: Option<u64> = .None
+                if size > 0u64 { for j in sent { if twin is .None && written_bytes(d.doors[n].draws[j]) == written_bytes(draw) { twin = .Some(j) } } }
+                if twin is .Some(j) { records = written_name(d.doors[n].number, j) }
+                else if size > 0u64 {
+                    sent.push(i)
+                    let data: Vec<u8> = Vec.with_capacity<u8>(size)
+                    if draw.wrote { data.append_copy(draw.now) } else { data.append_copy(draw.records.bytes) }
+                    if !holds(book.held, records) { book.held.push(records) }
+                    calls.push(ui.engine.DoorCall { op: OP_KEEP, id: records, data })
+                }
             } else {
                 records = keep(draw.records, OP_KEEP, draw.records.hash, mut book, mut calls)
             }
@@ -429,10 +452,16 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
                 else if !draw.vertices.nothing() && draw.shape > 0u32 { draw.vertices.count(draw.shape.to_u64()) }
                 else { draw.corners }
             frame.push_u32_le(corners)
-            frame.push_u32_le(draw.numbers.len().to_u32())
+            let block: Option<u64> = .None
+            if draw.numbers.len() > 0u64 {
+                for b in 0..blocks.len() { if blocks[b] == draw.named { block = .Some(b); break } }
+                if block is .None { blocks.push(draw.named) }
+            }
+            frame.push_u32_le(if block is .Some(b) { b.to_u32() } else { draw.numbers.len().to_u32() })
             frame.push_u32_le(draw.textures.len().to_u32())
-            frame.push_u32_le((if draw.cull_back { 1u32 } else { 0u32 }) | (if draw.sheer { 2u32 } else { 0u32 }) | (if draw.blend { 4u32 } else { 0u32 }))
-            for x in draw.numbers { frame.push_u32_le(x.to_bits()) }
+            frame.push_u32_le((if draw.cull_back { 1u32 } else { 0u32 }) | (if draw.sheer { 2u32 } else { 0u32 }) | (if draw.blend { 4u32 } else { 0u32 })
+                | (if block is .Some(_) { SAME_NUMBERS } else { 0u32 }))
+            if block is .None { for x in draw.numbers { frame.push_u32_le(x.to_bits()) } }
             for t in draw.textures {
                 frame.push_u32_le(if texture < slots[p].len() { slots[p][texture] } else { 0u32 })
                 texture += 1u64
@@ -447,6 +476,9 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
     calls.push(ui.engine.DoorCall { op: OP_FRAME, id: 0u64, data: frame.into_vec() })
     calls
 }
+
+/// The records of a draw that is written frame by frame, as they are now.
+priv fn written_bytes(draw: ui.engine.DrawAt) -> [u8] { if draw.wrote { draw.now.view_of() } else { draw.records.bytes.view_of() } }
 
 /// What the window answered: when it has lost what it was sent, everything is sent again.
 fn DoorBook.heard(mut book: ui.engine.DoorBook, said: u64) -> bool {

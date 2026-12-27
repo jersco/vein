@@ -257,5 +257,44 @@ const kept = await page.evaluate(async () => {
     if (!ok) bad++
     console.log(`${ok ? '✓' : '✗'} a layer of doors keeps its picture while nothing of it changes, and not one that lacks a draw${ok ? '' : `: ${kept.join(', ')}`}`)
 }
+// A draw whose numbers came with an earlier draw of the frame names that block, after another block was on.
+const named = await page.evaluate(async () => {
+    const { Doors } = await import('http://door/door.js')
+    const canvas = Object.assign(document.createElement('canvas'), { width: 8, height: 8 })
+    const gl = canvas.getContext('webgl2', { antialias: false, depth: false })
+    const doors = new Doors({ gl, canvas, scale: 1, width: 8, height: 8, pictures: new Map(), empty: gl.createVertexArray(), again() {} })
+    doors.call(0, 7n, new TextEncoder().encode('record 0\n--- vertex\n#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }\n--- fragment\n#version 300 es\nprecision highp float;\nlayout(std140) uniform numbers_fs { vec4 n; };\nout vec4 color;\nvoid main() { color = n; }\n'))
+    // Red, green, and then one of the two again: the screen has the colour of the last.
+    const frame = (again) => {
+        const bytes = new DataView(new ArrayBuffer(512))
+        let at = 0
+        const u32 = (...all) => { for (const x of all) { bytes.setUint32(at, x, true); at += 4 } }
+        const f32 = (...all) => { for (const x of all) { bytes.setFloat32(at, x, true); at += 4 } }
+        const draw = (count, how) => u32(7, 0, 0, 0, 0, 0, 0, 0, 1, 3, count, 0, how)
+        u32(1)
+        f32(0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 8, 8, 0, 0, 8, 8, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 8, 8)
+        u32(0)
+        f32(0)
+        u32(3)
+        draw(4, 0)
+        f32(1, 0, 0, 1)
+        draw(4, 0)
+        f32(0, 1, 0, 1)
+        draw(again, 8)
+        doors.call(2, 0n, new Uint8Array(bytes.buffer, 0, at))
+        doors.prepare()
+        gl.viewport(0, 0, 8, 8)
+        doors.draw(0, [0, 0, 8, 8])
+        const pixel = new Uint8Array(4)
+        gl.readPixels(4, 4, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
+        return pixel.slice(0, 2).join('/')
+    }
+    return [frame(0), frame(1), `error ${gl.getError()}`]
+})
+{
+    const ok = named.join() === '255/0,0/255,error 0'
+    if (!ok) bad++
+    console.log(`${ok ? '✓' : '✗'} a block of numbers that came with an earlier draw is named, not sent again${ok ? '' : `: ${named.join(', ')}`}`)
+}
 await one.close()
 process.exit(bad ? 1 : 0)
