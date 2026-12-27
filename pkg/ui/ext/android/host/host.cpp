@@ -117,6 +117,8 @@ double drawing;   // milliseconds the event under way spent on drawing
 bool presented;
 bool lost;        // Everything the GPU held went while drawing: the pictures have to be loaded again.
 int ground = -1;  // what fills the screen, for the system's bars
+int behind[7] = { -1, -1 };  // what stands behind the system's buttons: a Behind in pixels, its fields in their order
+int buttonSide = 0, buttonDeep = 0;  // where they lie, as Painter::behind says, and how deep in pixels
 
 double now(clockid_t clock = CLOCK_MONOTONIC) { timespec t; clock_gettime(clock, &t); return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6; }
 
@@ -171,6 +173,10 @@ SEEN uint64_t blood_ui_present_frame(uint64_t, const uint8_t *quads, uint64_t nq
             }
         }
     }
+    const Behind back = buttonDeep ? painter.behind(quads, nq, ground, buttonSide, (float)buttonDeep / painter.scale) : Behind{ ground };
+    const auto pixels = [](float points) { return (int)std::lround(points * painter.scale); };
+    const int found[7] = { back.ground, back.card, pixels(back.left), pixels(back.top), pixels(back.right), pixels(back.foot), pixels(back.radius) };
+    memcpy(behind, found, sizeof behind);
     const double used = now(CLOCK_THREAD_CPUTIME_ID);
     if (painter.present({ quads, nq, tris, nt, icons, ni, runs, nr, text, nb, strokes, ns, images, nm, clips, nc })) lost = true;
     const double processor = now(CLOCK_THREAD_CPUTIME_ID) - used, whole = now() - began;
@@ -345,6 +351,8 @@ JAVA(jboolean, presented)(JNIEnv *, jclass) { return presented; }
 JAVA(jboolean, lost)(JNIEnv *, jclass) { return std::exchange(lost, false); }
 JAVA(jdouble, drawing)(JNIEnv *, jclass) { return drawing; }
 JAVA(jint, ground)(JNIEnv *, jclass) { return ground; }
+JAVA(void, behind)(JNIEnv *e, jclass, jintArray into) { e->SetIntArrayRegion(into, 0, 7, behind); }
+JAVA(void, buttons)(JNIEnv *, jclass, jint side, jint deep) { buttonSide = side; buttonDeep = deep; }
 /// A bitmap with straight alpha, or null to empty the slot.
 JAVA(jboolean, picture)(JNIEnv *e, jclass, jint slot, jobject bitmap) {
     if (!painter.ready()) return false;

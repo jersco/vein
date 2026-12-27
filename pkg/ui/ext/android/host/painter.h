@@ -62,6 +62,10 @@ struct Atlas {
 /// Gives the Gpu to paint with: the first one, or, with `failed`, the one to go on with when that could not.
 using Choose = std::function<std::unique_ptr<Gpu>(bool failed)>;
 
+/// The colors behind the system's buttons, as 0xRRGGBB: `ground` along all of their strip, and over it, unless -1, the
+/// `card`, a sheet that stands off the edges: a box in the strip's own points, which reaches past it, with round corners.
+struct Behind { int ground = -1, card = -1; float left = 0, top = 0, right = 0, foot = 0, radius = 0; };
+
 class Painter {
 public:
     Painter(Letters &letters, Choose choose) : letters(letters), choose(std::move(choose)) {}
@@ -86,6 +90,10 @@ public:
     void untexture(uint32_t t) { if (gpu && textures.erase(t)) gpu->untexture(t); }
     void take(uint32_t slot, uint32_t texture, const float matrix[16], int w, int h) { if (gpu && textures.count(texture)) gpu->take(slot, texture, matrix, w, h); }
     void clearText();
+    /// What stands behind the system's buttons, which lie `deep` points along a `side` of the screen (0 the foot, 1 the
+    /// left, 2 the right): `ground`, what fills the screen, until something dims the page, then `ground` dimmed with it,
+    /// or the sheet that stands over that. `quads` are a frame's.
+    Behind behind(const uint8_t *quads, uint64_t count, int ground, int side, float deep) const;
     float width = 0, height = 0, scale = 1;
     /// Whether the plain inside of a large quad gets a program of its own. Off only to compare the two on a phone.
     bool split = true;

@@ -232,3 +232,28 @@ draws in software. Read a row across, not down.
   compressed, so it is unpacked in that frame.
 - `vein build web`'s "KB to load" does not count such a file, as it does not count pictures.
 
+## Words in the first frames on the web
+
+A family of your own is waited for before the first frame (`pkg/ui/ext/web/main.js`), so words are never drawn in
+another font and moved afterwards. Cold starts on a GitHub machine with the link slowed by `tc netem`, files compressed
+with brotli, no cache and no service worker, a window of 390 by 844. The middle of 5 starts, of 3 for the Gallery
+([the lines](raw/first-words.txt)). `app` is what `vein new` makes, with Inter (124 KB compressed); the Gallery has four
+families (245 KB). **No real phone and no real Safari:** headless Chromium and Playwright's WebKit, drawing in software.
+
+| ms from the navigation | App, 10 Mbit/s, 50 ms | App, 1.5 Mbit/s, 150 ms | Gallery, 10 Mbit/s | Gallery, 1.5 Mbit/s |
+|---|---|---|---|---|
+| Chromium: the fonts are here | 446 | 1,734 | 612 | 2,747 |
+| Chromium: the code is here | 995 | 4,711 | 2,433 | 12,814 |
+| Chromium: the first frame, with its words | 1,038 | 4,754 | 2,596 | 13,007 |
+| WebKit: the fonts are here | 518 | 4,415 | 1,133 | 7,652 |
+| WebKit: the code is here | 1,765 | 8,181 | 4,451 | 23,510 |
+| WebKit: the first frame, with its words | 1,878 | 8,287 | 4,698 | 23,680 |
+
+- **The fonts never held the first frame back:** the code comes last. All words are in their family in that frame, and
+  none changed width later.
+- **The second face of a family, for digits of one width, is no second download and next to no parsing:** one request
+  for each file, and one more face of Inter is read in 0.5 ms in Chromium, under 1 ms in WebKit.
+- **It did cost a second drawing.** Nothing asked for it at the start, so it turned up when first drawn, and Chromium
+  then had all the words drawn again: 54 calls of `fillText` where 27 do (a digit of one width is a call of its own). It
+  is asked for with the others now: 27, and the first frame as before (1,035 against 1,038 ms, 4,757 against 4,754).
+

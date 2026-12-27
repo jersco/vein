@@ -33,6 +33,11 @@ await context.addInitScript(() => {
     window.pushed = []
     history.pushState = (state, title, url) => { window.pushed.push({ url: String(url), tapped: navigator.userActivation.isActive }); push(state, title, url) }
 })
+// The faces that turn up after the app's first frame: each has every line of words drawn again.
+await context.addInitScript(() => {
+    window.late = []
+    document.fonts.addEventListener('loadingdone', (e) => { if (performance.getEntriesByName('blood:frame').length) window.late.push(...e.fontfaces.map((f) => f.family)) })
+})
 const page = await context.newPage()
 page.on('pageerror', (e) => broken.push(e.message))
 
@@ -48,6 +53,8 @@ const check = (what, ok, but) => { checks.push([what, ok]); console.log(ok ? `âœ
 
 await open('/')
 check('the first page is "/"', await path() === '/', await path())
+const late = await page.evaluate(() => window.late)
+check('no font turns up after the first frame', late.length === 0, late.join(', '))
 await tap('Lists')
 check('a tab has its address', await path() === '/lists', await path())
 // The page is scrolled, to see that it is found as it was left.

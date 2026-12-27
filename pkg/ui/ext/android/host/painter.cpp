@@ -130,9 +130,75 @@ bool Painter::present(const Frame &a) {
     return true;
 }
 
+namespace {
+/// The key of what has these flags: those with a lower one are painted first.
+uint32_t layered(uint32_t flags) { return (flags & 4 ? LAYER : 0) | (flags >> 8 & 255); }
+}
+
+Behind Painter::behind(const uint8_t *quads, uint64_t count, int ground, int side, float deep) const {
+    if (ground < 0) return { ground };
+    const bool flat = side == 0;
+    // The middle of the strip the buttons lie on.
+    const float mx = flat ? width / 2 : side == 1 ? deep / 2 : width - deep / 2, my = flat ? height - deep / 2 : height / 2;
+    std::vector<std::pair<uint32_t, const uint8_t *>> there;  // the plain quads over it
+    for (uint64_t i = 0; i < count; i++) {
+        const uint8_t *q = quads + i * 80;
+        const uint32_t flags = u32(q, 36);
+        const float x = f32(q, 0), y = f32(q, 4);
+        if ((u32(q, 32) & 255) || (flags & 32) || half(q, 62) <= 0 || x > mx || y > my || x + f32(q, 8) < mx || y + f32(q, 12) < my) continue;
+        float cut[4];
+        memcpy(cut, q + 16, 16);
+        if ((cut[2] != 0 || cut[3] != 0) && (cut[0] > mx || cut[1] > my || cut[0] + cut[2] < mx || cut[1] + cut[3] < my)) continue;
+        there.push_back({ layered(flags), q });
+    }
+    std::stable_sort(there.begin(), there.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    using Color = std::array<float, 3>;
+    Color color = { (float)(ground >> 16 & 255) / 255, (float)(ground >> 8 & 255) / 255, (float)(ground & 255) / 255 }, card{};
+    const uint8_t *stands = nullptr;  // the sheet that stands off an edge
+    bool dimmed = false, fresh = false;  // fresh: a dim was painted, and no sheet over it yet
+    const float length = flat ? width : height;
+    for (const auto &[key, q] : there) {
+        const float x = f32(q, 0), y = f32(q, 4), right = x + f32(q, 8), foot = y + f32(q, 12), alpha = half(q, 62);
+        // A dim lies over all of the screen and is seen through. Only a sheet reaches nearly all the way along the strip.
+        const bool dim = alpha < 0.999f && x <= 0.5f && y <= 0.5f && right >= width - 0.5f && foot >= height - 0.5f;
+        const float from = std::max(flat ? x : y, 0.f), to = std::min(flat ? right : foot, length);
+        if (dim) dimmed = fresh = true;
+        else if (!dimmed || to - from < 0.94f * length) continue;
+        // A fill's color comes multiplied by its alpha.
+        const auto under = [&](Color &c) { for (int k = 0; k < 3; k++) c[(size_t)k] = half(q, 56 + k * 2) + c[(size_t)k] * (1 - alpha); };
+        // What fills the strip from end to end and to the screen's edge colors all of it, a card under it too.
+        const bool edge = flat ? foot >= height - 0.5f : side == 1 ? x <= 0.5f : right >= width - 0.5f;
+        if (dim || (edge && from <= 0.5f && to >= length - 0.5f)) {
+            under(color);
+            if (dim) under(card);
+            else { stands = nullptr; fresh = false; }
+            continue;
+        }
+        if (!stands) card = color;
+        under(card);
+        // The first after a dim is the sheet itself. What comes later lies in it, such as rows scrolled past its foot, and
+        // leaves its shape.
+        if (!stands || fresh) stands = q;
+        fresh = false;
+    }
+    const auto packed = [](const Color &c) {
+        int all = 0;
+        for (float v : c) all = all << 8 | (int)std::lround(255 * std::clamp(v, 0.f, 1.f));
+        return all;
+    };
+    Behind at{ packed(color) };
+    if (!stands) return at;
+    at.card = packed(card);
+    at.left = f32(stands, 0) - (side == 2 ? width - deep : 0);
+    at.top = f32(stands, 4) - (flat ? height - deep : 0);
+    at.right = at.left + f32(stands, 8);
+    at.foot = at.top + f32(stands, 12);
+    at.radius = std::min(std::max({ half(stands, 40), half(stands, 42), half(stands, 44), half(stands, 46), 0.f }), std::min(f32(stands, 8), f32(stands, 12)) / 2);
+    return at;
+}
+
 const Composed &Painter::compose(const Frame &a) {
     const auto clipLimit = (uint32_t)a.clipCount;
-    auto layered = [](uint32_t v) { return (v & 4 ? LAYER : 0) | (v >> 8 & 255); };
     auto byFlags = [&](const uint8_t *p, int stride, int flags) { return [=](uint32_t i) { const uint32_t v = u32(p, (size_t)i * stride + flags); return v & 32 && v >> 16 >= clipLimit ? NONE : layered(v); }; };
     auto byMeta = [&](const uint8_t *p, int lane) { return [=](uint32_t i) { const uint8_t *m = p + (size_t)i * 64 + 48; const uint32_t c = u32(m, 0); return c == NONE || c < clipLimit ? layered(u32(m, lane * 4)) : NONE; }; };
     sorted[QUADS].load(a.quads, (uint32_t)a.quadCount, 80, byFlags(a.quads, 80, 36));

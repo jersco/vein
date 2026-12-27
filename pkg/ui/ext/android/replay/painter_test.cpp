@@ -339,9 +339,48 @@ void a_driver_known_to_be_bad_is_not_used() {
     CHECK(!trusted({ "Mali-G76", 0x13B5, 0, 0, api(1) }, { "kirin980", "android-huawei", "", 31 }));
 }
 
+void what_dims_the_page_dims_what_stands_behind_the_buttons() {
+    Ready r;
+    r.painter.resize(400, 800, 1);
+    const auto fill = [](Built &b, float grey, float alpha) {
+        for (int k = 0; k < 3; k++) Built::put(b.quads, b.quads.size() - 80 + 56 + (size_t)k * 2, Built::half(grey * alpha));
+    };
+    const auto whole = [&](const Built &b, int side = 0) { return r.painter.behind(b.quads.data(), b.quads.size() / 80, 0x808080, side, 48); };
+    const auto at = [&](const Built &b, int side = 0) { return whole(b, side).ground; };
+    const auto dimmed = [&] { Built b; b.quad(0, 0, 400, 800, 1, true, 0, 0.5f); return b; };
+    Built page;
+    page.quad(16, 700, 368, 100, 1);
+    fill(page, 1, 1);
+    CHECK(at(page) == 0x808080);  // a card of the page passes under the buttons
+    CHECK(at(dimmed()) == 0x404040);
+    CHECK(at(dimmed(), 2) == 0x404040);
+    Built sheet;  // down to the foot, from side to side: its color all along
+    sheet.quad(0, 300, 400, 500, 2, true);
+    fill(sheet, 1, 1);
+    sheet.quad(0, 0, 400, 800, 1, true, 0, 0.5f);  // said after it, painted before it
+    CHECK(at(sheet) == 0xffffff && whole(sheet).card == -1);
+    Built card;  // one that stands off the edges keeps the dim beside it, and its own shape
+    card.quad(8, 300, 384, 492, 2, true);
+    fill(card, 1, 1);
+    for (int k = 0; k < 4; k++) Built::put(card.quads, card.quads.size() - 80 + 40 + (size_t)k * 2, Built::half(24));
+    card.quad(0, 0, 400, 800, 1, true, 0, 0.5f);
+    card.quad(8, 752, 384, 100, 3, true);  // a row scrolled past its foot leaves its corners
+    fill(card, 0.5f, 1);
+    const Behind back = whole(card);
+    CHECK(back.ground == 0x404040 && back.card == 0x808080);
+    CHECK(back.left == 8 && back.top == -452 && back.right == 392 && back.foot == 40 && back.radius == 24);
+    card.quad(0, 0, 400, 800, 4, true, 0, 0.5f);  // an alert over it dims both
+    CHECK(whole(card).ground == 0x202020 && whole(card).card == 0x404040);
+    Built inside = dimmed();
+    inside.quad(24, 300, 352, 500, 2, true);  // a section of rows in a sheet, not the sheet
+    fill(inside, 1, 1);
+    CHECK(at(inside) == 0x404040);
+}
+
 }
 
 int main() {
+    what_dims_the_page_dims_what_stands_behind_the_buttons();
     bands_and_layers();
     a_door_stands_among_the_pictures();
     holes_split_their_band();

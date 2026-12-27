@@ -57,6 +57,11 @@ internal object Host {
     @JvmStatic external fun drawing(): Double
     /** The color of what fills the screen, as 0xRRGGBB, or -1. */
     @JvmStatic external fun ground(): Int
+    /** What stands behind the system's buttons, into seven numbers: the color of their strip, the color of a sheet that
+     *  stands off the edges there or -1, then that sheet's left, top, right, bottom and corner radius in the strip's pixels. */
+    @JvmStatic external fun behind(into: IntArray)
+    /** Where those buttons lie: 0 at the foot, 1 at the left, 2 at the right, `deep` pixels of it, 0 for none. */
+    @JvmStatic external fun buttons(side: Int, deep: Int)
     @JvmStatic external fun picture(slot: Int, bitmap: Bitmap?): Boolean
     /** The same for what a Canvas drew. */
     @JvmStatic external fun copy(slot: Int, bitmap: Bitmap): Boolean

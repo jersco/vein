@@ -4,6 +4,30 @@ The newest first. Until 1.0, a middle number that goes up may ask for changes in
 
 ## Unreleased
 
+## 0.4.16
+
+### The web
+
+- A web app with a font family of its own draws its first words once: Chromium drew all of them a second time when
+  the face for its digits of one width turned up, after the first frame.
+
+### Sheets
+
+- A sheet that stands off the foot of the screen, such as a `.Fit` or half-height one, has 16 points less under its
+  last content: a margin stood there on top of the room for the home indicator or Android's bar, and counts towards it
+  now.
+
+### Android
+
+- With three buttons for going back and home, their strip is dimmed with the page while a sheet, an alert or a menu dims
+  it, and a sheet goes on through it in its own color and shape. It kept the app's ground, a light band below a
+  darkened page.
+
+### Tests
+
+- On a test phone lying down, `p.scroll` did nothing and `p.scroll_to` could not reach what was further down: the wheel
+  was turned below the screen.
+
 ## 0.4.15
 
 - **`vein check` says each mistake once, in plainer words**: a method that does not exist comes with the nearest one that

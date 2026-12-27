@@ -55,8 +55,9 @@ async function start() {
     const [module, symbols] = await Promise.all([
         code(),
         icons(),
-        // Text is measured with the app's own fonts from the first frame on.
-        ...(config.families ?? []).flatMap((f) => ['', 'italic '].flatMap((s) => [400, 500, 600, 700].map((w) => document.fonts.load(`${s}${w} 17px "${f}"`).catch(() => unread.add(f))))),
+        // Text is measured with the app's own fonts from the first frame on. Each has a second face of the same file, for
+        // digits of one width (`cli/fonts.blood`): left to turn up when first drawn, it has all the words drawn again.
+        ...(config.families ?? []).flatMap((f) => [f, `${f} tnum`].flatMap((n) => ['', 'italic '].flatMap((s) => [400, 500, 600, 700].map((w) => document.fonts.load(`${s}${w} 17px "${n}"`).catch(() => unread.add(f)))))),
     ])
     // Not over the share screen: it is small, and nothing there says `screen.ready`.
     if (config.launch_hold > 0 && !config.sharing) hold(config.launch_hold)

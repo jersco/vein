@@ -122,6 +122,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     private var covered = 0f
     private var bars = Insets.NONE
     private var ground = -1
+    private val buttonGround = ButtonGround(activity, this)
 
     init {
         // What a note about the phone's Vulkan is true of: this version of the app on this version of its system.
@@ -257,32 +258,6 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     }
     fun hideOver(v: View) = activity.windowManager.removeViewImmediate(v)
 
-    // Android's three buttons get the app's ground behind them, nearly solid, so that nothing under them is read through
-    // them. What Android would paint there itself is not seen: the surface lies over the window it paints on.
-    private var buttonGround: View? = null
-    private var buttonsAt = 0 to 0
-    private fun nearly(color: Int) = color and 0xFFFFFF or (0xE6 shl 24)
-    /** `taps` is what the system takes touches in: the buttons, wherever they are, and nothing under the gesture line. */
-    private fun backButtons(taps: Insets) {
-        val side = if (taps.left > 0) Gravity.LEFT else if (taps.right > 0) Gravity.RIGHT else Gravity.BOTTOM
-        val size = if (side == Gravity.LEFT) taps.left else if (side == Gravity.RIGHT) taps.right else taps.bottom
-        if (buttonsAt == side to size) return
-        dropButtonGround()
-        if (size == 0) return
-        val flat = side == Gravity.BOTTOM
-        val box = android.view.WindowManager.LayoutParams(if (flat) LayoutParams.MATCH_PARENT else size, if (flat) size else LayoutParams.MATCH_PARENT, android.view.WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
-            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT)
-        box.gravity = side
-        box.token = windowToken
-        if (Build.VERSION.SDK_INT >= 30) box.fitInsetsTypes = 0
-        val v = View(activity)
-        v.setBackgroundColor(nearly(ground))
-        v.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        activity.windowManager.addView(v, box)
-        buttonGround = v; buttonsAt = side to size
-    }
-    private fun dropButtonGround() { buttonGround?.let { hideOver(it) }; buttonGround = null; buttonsAt = 0 to 0 }
-
     // MARK: Size and system settings
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -336,7 +311,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     private val readers = activity.getSystemService(AccessibilityManager::class.java)
     private val exploring = AccessibilityManager.TouchExplorationStateChangeListener { if (shown) sendTraits(0); reader.mark() }
     override fun onAttachedToWindow() { super.onAttachedToWindow(); readers.addTouchExplorationStateChangeListener(exploring) }
-    override fun onDetachedFromWindow() { dropButtonGround(); readers.removeTouchExplorationStateChangeListener(exploring); super.onDetachedFromWindow() }
+    override fun onDetachedFromWindow() { buttonGround.drop(); readers.removeTouchExplorationStateChangeListener(exploring); super.onDetachedFromWindow() }
     private var sliding = false
     /** The bars, a camera in the screen, and the keyboard: `keyboard` pixels of it while it slides. */
     @Suppress("DEPRECATION")
@@ -345,13 +320,13 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         if (Build.VERSION.SDK_INT >= 30) {
             bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
             ime = keyboard ?: insets.getInsets(WindowInsets.Type.ime()).bottom
-            backButtons(insets.getInsets(WindowInsets.Type.tappableElement()))
+            buttonGround.follow(insets.getInsets(WindowInsets.Type.tappableElement()))
             if (sliding && keyboard == null) return
         } else {
             val cut = insets.displayCutout
             bars = Insets.of(max(insets.stableInsetLeft, cut?.safeInsetLeft ?: 0), max(insets.stableInsetTop, cut?.safeInsetTop ?: 0), max(insets.stableInsetRight, cut?.safeInsetRight ?: 0), insets.stableInsetBottom)
             ime = if (insets.systemWindowInsetBottom > insets.stableInsetBottom) insets.systemWindowInsetBottom else 0
-            backButtons(insets.tappableElementInsets)
+            buttonGround.follow(insets.tappableElementInsets)
         }
         // A tab bar stays in place until the keyboard is over it.
         var hides = floor(ime / scale)
@@ -438,6 +413,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         if (Host.presented()) {
             val color = Host.ground()
             if (color != ground) { ground = color; barsOver(color) }
+            buttonGround.paint()
             if (Host.lost()) later.post { native.pictures.reload(); native.views.reload(); redraw() }
         }
         native.flush()
@@ -451,7 +427,6 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     private fun barsOver(color: Int) {
         val light = (color shr 16 and 255) * 0.3 + (color shr 8 and 255) * 0.59 + (color and 255) * 0.11 > 140; val window = activity.window
         window.decorView.setBackgroundColor(color or (0xFF shl 24))
-        buttonGround?.setBackgroundColor(nearly(color))
         if (Build.VERSION.SDK_INT >= 30) {
             val both = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
             window.insetsController?.setSystemBarsAppearance(if (light) both else 0, both)

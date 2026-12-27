@@ -134,6 +134,9 @@ fn stands_alone<Msg>(v: ui.View<Msg>, i: u64) -> bool {
     false
 }
 
+/// Whether it is a card at part of the screen, off its foot and its sides.
+fn sheet_card(bar: SheetBar, screen: ui.Size) -> bool { !sheet_wide(screen) && screen.h > 420.0 && bar.detent is .Medium | .Fit }
+
 fn sheet_room(e: Env, bar: SheetBar, screen: ui.Size, fit: f32, snug: bool) -> SheetRoom {
     let wide = sheet_wide(screen)
     // Half of a phone on its side is too little to use.
@@ -150,7 +153,7 @@ fn sheet_room(e: Env, bar: SheetBar, screen: ui.Size, fit: f32, snug: bool) -> S
         let below = (screen.h - h) * 0.5
         return SheetRoom { left: (screen.w - w) * 0.5, top: below, w, h, half: 0.0, full: h + below, gap: 0.0, r, wide: true }
     }
-    if halves && bar.detent is .Medium | .Fit {
+    if sheet_card(bar, screen) {
         let h = if bar.detent is .Fit { std.num.min<f32>(full - gap, fit) } else { half }
         return SheetRoom { left: gap, top: screen.h - h - gap, w: screen.w - 2.0 * gap, h, half: 0.0, full: h + gap, gap, r, wide: false }
     }
@@ -191,7 +194,11 @@ priv fn sheet_over<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, bar: SheetBar, b
     let fit_h = if snug { v.room_at(v.scope_id().child("place").child("panel").child("main").child(scrolls).child("fit"), ui.Size { w: 0.0, h: screen.h * 0.3 }).h } else { 0.0 }
     // A foot keeps clear of the screen's own foot itself, and a card in the middle of the window is nowhere near it.
     let under = if bar.floats > 0.0 { bar.floats } else if foot_h > 0.5 || sheet_wide(screen) { 0.0 } else { e.look.safe.bottom }
-    let room = sheet_room(e, bar, screen, top_h + e.theme.size.sheet_inset + fit_h + 16.0 + std.num.max<f32>(under - e.theme.size.sheet_side, foot_h), snug)
+    // A card that stands off the foot of the screen is that much clear of it already. With nothing held at its own
+    // foot, the margin under the last of it counts towards the rest.
+    let one_room = sheet_card(bar, screen) && foot_h <= 0.5 && !(bar.floats > 0.0)
+    let last = if one_room { std.num.max<f32>(e.theme.space.group, under - e.theme.size.sheet_side) } else { 16.0 + std.num.max<f32>(under - e.theme.size.sheet_side, foot_h) }
+    let room = sheet_room(e, bar, screen, top_h + e.theme.size.sheet_inset + fit_h + last, snug)
     let both = room.half > 0.0
     // What the page in it stands in: as wide as the sheet, and as high as it can be, whatever is in it.
     let most = sheet_room(e, bar, screen, 100000.0, snug)
@@ -268,7 +275,7 @@ priv fn sheet_over<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, bar: SheetBar, b
             // sheet with two heights is laid out as at full, and what stands at its foot is cut by the gap at half.
             let was = v.on_sheet
             v.on_sheet = if room.wide { e.look.safe.bottom } else { lifted }
-            let pad = ui.Insets { left: e.theme.space.margin + aside + e.look.safe.left, top: e.theme.size.sheet_inset + bar.hangs + over_h, right: e.theme.space.margin + aside + e.look.safe.right, bottom: e.theme.space.group + std.num.max<f32>(under - lifted, foot_h) }
+            let pad = ui.Insets { left: e.theme.space.margin + aside + e.look.safe.left, top: e.theme.size.sheet_inset + bar.hangs + over_h, right: e.theme.space.margin + aside + e.look.safe.right, bottom: if one_room { std.num.max<f32>(e.theme.space.group, under - lifted) } else { e.theme.space.group + std.num.max<f32>(under - lifted, foot_h) } }
             let inner = v.style(ui.Style { pad })
             // The body is at least as high as what is seen of the sheet for it, so that what fills in it has the room
             // that is left, and it scrolls once it is higher. One as high as its content has none left.
