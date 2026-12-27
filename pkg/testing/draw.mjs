@@ -120,7 +120,9 @@ try {
             // The families where the test phone has them, which the frame's faces count by.
             const faces = []
             for (const [place, name] of frame.faces) faces[place] = name
-            const renderer = new Renderer(canvas, new Fonts(font ?? families?.[0], faces), icons)
+            const coming = []
+            const asset = (name) => coming[coming.push(fetch(`http://vein.test/assets/${name.split('/').map(encodeURIComponent).join('/')}`).then((r) => (r.ok ? r.arrayBuffer() : undefined))) - 1]
+            const renderer = new Renderer(canvas, new Fonts(font ?? families?.[0], faces), icons, { asset })
             // Words are not squeezed into their box: what does not fit is cut here as a phone cuts it.
             renderer.resize(frame.wide, frame.high, scale)
             await load(renderer, frame, memory, a)
@@ -135,6 +137,8 @@ try {
                     after += 16 + ((length + 3) & ~3)
                 }
                 await renderer.loading
+                // The files a door names.
+                await Promise.all(coming)
             }
             renderer.present(memory, a)
             const flat = document.createElement('canvas')

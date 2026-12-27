@@ -8,7 +8,7 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Address](#address): `addresses`, `Link`, `Link.text`, `link`, `Link.on`, `Link.query`, `At`, `At.read`, `At.is`, `At.under`, `At.word`, `At.number`, `At.query`, `At.link`, `At.from_url`
 - [Alert](#alert): `Action`, `alert`, `prompt`, `confirmation_dialog`
 - [Arrive](#arrive): `Arrival`, `arrive`
-- [Behaviour alone](#behaviour-alone): `ChooseSpec`, `Choice`, `choose`, `choice`, `Choice.place`, `Choice.lifted`, `Choice.lit`, `Choice.option`, `Choice.area`, `Choice.thumb`, `Choice.swipe`, `Choice.sweep`, `FieldSpec`, `Field`, `field`, `Field.input`, `Field.code`, `digits`, `Field.reveal`, `Field.clear`, `Field.left`, `field_key`, `Field.field`, `HeaderSpec`, `Header`, `header`, `Header.scroll`, `Header.arrives`, `Header.leaves`, `Header.grows`, `Header.holds`, `Header.crosses`, `Header.back_key`, `Header.leading`, `Header.trailing`, `Header.has_foot`, `Header.foot`, `Place`, `LayerSpec`, `Layer`, `layer`, `Layer.rises`, `Layer.covers`, `Layer.pull`, `Layer.panel`, `Layer.inside`, `Layer.focus`, `Layer.tells`, `Held`, `held`, `ListTap`, `ListKeys`, `ListSpec`, `List`, `List.follow`, `Lines`, `list`, `keys_under`, `lines`, `Lines.lazy`, `Lines.stop`, `Lines.line`, `Swept`, `sweep`, `PressSpec`, `press`, `AreaSpec`, `press_area`, `also_says`, `press_state`, `hold`, `takes_drops`, `shows_copied`, `RangeSpec`, `range`, `Steps`, `stepper`, `Steps.less`, `Steps.more`, `Spot`, `read`, `read_back`, `reorder`, `ResizeSpec`, `resize`, `State`, `Part`, `State.of`, `State.stop`, `State.hovered`, `Strip`, `strip`, `Swipe`, `swipe`, `Swipe.shows`, `Swipe.button`, `Swipe.row`, `TabsSpec`, `tabs`, `State.mark`, `State.still`, `State.places`, `State.reached`, `State.unreached`, `State.place_wide`, `State.boxes`, `Says`, `ToggleSpec`, `toggle`, `State.swipe`, `State.thumb`, `State.fill`, `WheelSpec`, `wheel`, `ZoomSpec`, `Zoom`, `zoom`, `Zoom.content`
+- [Behaviour alone](#behaviour-alone): `ChooseSpec`, `Choice`, `choose`, `choice`, `Choice.place`, `Choice.lifted`, `Choice.lit`, `Choice.option`, `Choice.area`, `Choice.thumb`, `Choice.swipe`, `Choice.sweep`, `FieldSpec`, `Field`, `field`, `Field.input`, `Field.code`, `digits`, `Field.reveal`, `Field.clear`, `Field.left`, `field_key`, `Field.field`, `HeaderSpec`, `Header`, `header`, `Header.scroll`, `Header.arrives`, `Header.leaves`, `Header.grows`, `Header.holds`, `Header.crosses`, `Header.back_key`, `Header.leading`, `Header.trailing`, `Header.has_foot`, `Header.foot`, `Place`, `LayerSpec`, `Layer`, `layer`, `Layer.rises`, `Layer.covers`, `Layer.pull`, `Layer.panel`, `Layer.inside`, `Layer.focus`, `Layer.tells`, `Held`, `held`, `ListTap`, `ListKeys`, `ListSpec`, `List`, `List.follow`, `Lines`, `list`, `line_keys`, `keys_under`, `lines`, `Lines.lazy`, `Lines.stop`, `Lines.line`, `Swept`, `sweep`, `PressSpec`, `press`, `AreaSpec`, `press_area`, `also_says`, `press_state`, `hold`, `takes_drops`, `shows_copied`, `RangeSpec`, `range`, `Steps`, `stepper`, `Steps.less`, `Steps.more`, `Spot`, `read`, `read_back`, `reorder`, `Carried`, `carry_row`, `ResizeSpec`, `resize`, `State`, `Part`, `State.of`, `State.stop`, `State.hovered`, `Strip`, `strip`, `Swipe`, `swipe`, `Swipe.shows`, `Swipe.button`, `Swipe.row`, `TabsSpec`, `tabs`, `State.mark`, `State.still`, `State.places`, `State.reached`, `State.unreached`, `State.place_wide`, `State.boxes`, `Says`, `ToggleSpec`, `toggle`, `State.swipe`, `State.thumb`, `State.fill`, `WheelSpec`, `wheel`, `ZoomSpec`, `Zoom`, `zoom`, `Zoom.content`
 - [Bottom accessory](#bottom-accessory): `bottom_accessory`
 - [Button](#button): `ButtonStyle`, `ControlSize`, `Role`, `ButtonSpec`, `button`, `buttons`, `button_row`, `pressable`, `IconSpec`, `icon_button`, `bar_group`, `bar_item`, `bar_chip`, `ActionSpec`, `action_button`
 - [Callout](#callout): `CalloutKind`, `CalloutSpec`, `callout`
@@ -1321,6 +1321,23 @@ vein.bare.list(mut v, e, "files", ui.Box {}, names.len(), s.list.at, { t => .Fil
 pub fn list<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, count: u64, at: Option<u64>, send: |ListTap| -> Msg, spec: ListSpec = ListSpec {}, body: |mut ui.View<Msg>, move Lines| -> ())
 ```
 
+### vein.bare.line_keys
+
+The keys of `count` lines, from line `at`: Up, Down, Home, End, Return and Space, and with `many` Shift with an arrow
+and Cmd+A. They are heard while nothing has the keyboard, or something declared since `mark` (a `v.declared()` asked
+before the lines) that takes no words. A `list` has them; call it for lines of your own that are kept otherwise, as
+a tree's. `.None` for `at`: Down goes to the first line and Up to the last. `then` is where the keyboard goes.
+
+```blood
+let mark = v.declared()
+files(mut v, e)
+vein.bare.line_keys(mut v, e, mark, names.len(), s.at, { t => .Files(t) })
+```
+
+```blood
+pub fn line_keys<Msg>(mut v: ui.View<Msg>, e: vein.Env, mark: u64, count: u64, at: Option<u64>, send: |ListTap| -> Msg, many: bool = false, then: ui.Id = ui.Id.none())
+```
+
 ### vein.bare.keys_under
 
 The keys of lines that open under a text field, which keeps the keyboard, as a combobox's suggestions do: Up and Down
@@ -1732,6 +1749,35 @@ vein.bare.reorder(mut v, e, "steps", s.steps.len(), { from, to => .Move(from, to
 
 ```blood
 pub fn reorder<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, count: u64, send: |u64, u64| -> Msg, body: |mut ui.View<Msg>, u64, move State| -> ())
+```
+
+### Carried
+
+What a row carried through a long list did just now.
+
+```blood
+pub enum Carried {
+    Lifted
+    /// It went past another row, which made room.
+    Crossed
+    /// It was let go: `.Some` where it is to move.
+    Dropped(Option<ui.ListMove>)
+}
+```
+
+### vein.bare.carry_row
+
+Picks up and carries the row `key` of a list laid out by `View.list_place`, however long: call it in the row, with the
+list's own id and shape. `how` is `.Lift` for a row that is held first, `.Any` for a grip. The rows make room by
+themselves, the page follows at its edges, and on `.Dropped` your app moves the row. For a short list of your own
+boxes, `reorder` needs none of this.
+
+```blood
+if vein.bare.carry_row(mut v, e, list, shape, key, .Lift) is .Some(c) && c is .Dropped(.Some(m)) { v.answer(.Move(m)) }
+```
+
+```blood
+pub fn carry_row<Msg>(mut v: ui.View<Msg>, e: vein.Env, list: ui.Id, shape: ui.ListShape, key: u64, how: ui.Pan) -> Option<Carried>
 ```
 
 ### ResizeSpec
@@ -9404,7 +9450,9 @@ pub enum TreeTap {
     Down
     Left
     Right
-    /// Return: what is chosen is pressed.
+    /// The keys go to this line: Home and End.
+    To(u64)
+    /// Return and Space: what is chosen is pressed.
     Enter
     Stays
 }

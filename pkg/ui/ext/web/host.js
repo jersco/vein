@@ -89,7 +89,8 @@ export class BloodView {
         // The newest time given to Blood, when the refresh being drawn is seen (0 between refreshes), and when the last one began.
         this.stamp = this.shows = this.refreshed = 0
         this.refresh = 1000 / 60
-        this.renderer = new Renderer(this.canvas, this.fonts, symbols, { again: () => this.redraw() })
+        const asset = (name) => this.native.files.find(`asset:${name}`).then((found) => found?.arrayBuffer())
+        this.renderer = new Renderer(this.canvas, this.fonts, symbols, { again: () => this.redraw(), asset })
         this.canvas.addEventListener('webglcontextlost', (e) => e.preventDefault())
         this.canvas.addEventListener('webglcontextrestored', () => { this.renderer.pictures.clear(); this.renderer.setup(); this.renderer.doors?.lost(); this.renderer.losses++; this.native.reload(); this.redraw() })
         this.imports = { env: this.functions() }

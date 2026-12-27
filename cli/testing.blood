@@ -115,6 +115,8 @@ pub struct Case { name: str, ms: u64, failed: bool, unchanged: bool, detail: str
 pub struct Suite {
     name: str
     folder: str
+    /// The files in the assets/ of the app that is tested, for one that is an app: a door may name no other.
+    assets: Option<Vec<str>> = .None
     cases: Vec<Case> = []
     /// Why nothing ran, such as a mistake in the code.
     problem: str = ""
@@ -123,7 +125,7 @@ pub struct Suite {
 
 /// A line of a test's output as a person wants it: without where it was printed from, and without the pictures.
 pub fn told_line(line: str) -> Option<str> {
-    if line.contains("VEINPIC ") || line.contains("VEINSTEP ") || line.contains("VEINDO ") || line.starts_with("backtrace:") || line.starts_with("  #") { return .None }
+    if line.contains("VEINPIC ") || line.contains("VEINSTEP ") || line.contains("VEINDO ") || line.contains("VEINASSET ") || line.starts_with("backtrace:") || line.starts_with("  #") { return .None }
     for mark in [": step: ", ": ✗ ", ": walk: "] {
         let at = line.find(mark) ?? continue
         return .Some(line[at + 2..].clone())
@@ -252,6 +254,19 @@ pub fn next_run(files: Vec<TestFile>, from: u64, most: u64, units: u64) -> u64 {
 }
 
 /// Adds what Blood reports of some files' tests, or why there is no report.
+/// What is wrong with a line by which a test phone names a file of assets/ that a door reads, when the app has no such
+/// file: a phone would draw nothing there and say so only in its log. `there` are the files the app has, by the letters
+/// they are written with, which a Mac would pass over and a phone not.
+pub fn lacking_asset(line: str, folder: str, there: Vec<str>) -> Option<str> {
+    let .Some(at) = (try line.find("VEINASSET ")).ok() else { return .None }
+    let said = line[at + 10..line.len()].clone()
+    let cut = (try said.find("|")).ok() ?? said.len()
+    let name = said[0..cut].clone()
+    if has(there, name) { return .None }
+    let door = if cut < said.len() { said[cut + 1..said.len()].clone() } else { "" }
+    .Some("There is no file ${join(folder, "assets/$name")}, which the door \"$door\" reads (ui.Kept.asset).")
+}
+
 fn Suite.take_report(mut suite: Suite, r: Ran, how: Wanted, mut frames: Vec<str>) {
     let found = dict()
     try { found = parse(r.out.trim(), "Blood's report")? } catch { Stop { .. } => { suite.problem = no_report(r); return } }
@@ -264,10 +279,15 @@ fn Suite.take_report(mut suite: Suite, r: Ran, how: Wanted, mut frames: Vec<str>
         let seen = t.at("observation")
         let refused = t.word("refusal", "")
         let does: Vec<str> = []
-        for l in seen.word("stderr", "").lines() { if l.contains("VEINPIC ") { frames.push(l.clone()) } else if l.contains("VEINDO ") { does.push(l.clone()) } }
+        let lacking: Vec<str> = []
+        for l in seen.word("stderr", "").lines() {
+            if l.contains("VEINPIC ") { frames.push(l.clone()) } else if l.contains("VEINDO ") { does.push(l.clone()) }
+            else if suite.assets is .Some(there) { if lacking_asset(l, suite.folder, there) is .Some(words) { lacking.push(words) } }
+        }
         let stop = seen.word("stop", "")
-        let failed = refused != "" || stop != "Complete"
+        let failed = refused != "" || stop != "Complete" || lacking.len() > 0
         let detail = if refused != "" { refused } else { seen.word("detail", "") }
+        for words in lacking { detail = "$words\n$detail" }
         if failed && detail == "" { detail = "It did not finish: $stop." }
         ran += 1
         if failed { wrong = true }
@@ -329,6 +349,7 @@ fn test_store(folder: str, how: Wanted) -> str { "test-$folder${if how.only.len(
 pub fn Project.run_suite(p: Project, folder: str, files: Vec<str>, how: Wanted) -> Option<(Suite, str)> needs { Mac } fails { Stop } {
     let named = if folder.starts_with("$BRIDGES/") { "${name_of(folder)}: its controls" } else { folder.clone() }
     let suite = Suite { name: if folder == "" { name_of(p.root) } else { named }, folder: folder.clone() }
+    for a in p.apps { if a.folder == folder { suite.assets = .Some(walk(p.path(a.path("assets")))) } }
     let began = std.sys.Clock.now()
     p.write_words()?
     p.write_fonts()?
@@ -355,7 +376,8 @@ pub fn Project.run_suite(p: Project, folder: str, files: Vec<str>, how: Wanted) 
         args.push("100000")
         for k in how.only { args.push("-k"); args.push(k.clone()) }
         // The frames of pictures are in what a test prints, which is otherwise only kept for a failed one.
-        if how.pictures || how.on != "" { args.push("--show-output") }
+        // So are the files a door names (`lacking_asset`), which an app's tests are held to.
+        if how.pictures || how.on != "" || suite.assets is .Some(_) { args.push("--show-output") }
         // One run finds what the check above worked out. Several ask other things, and are kept from making the check
         // forget it.
         let kept = if whole { store.clone() } else { "$store-runs" }

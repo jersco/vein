@@ -180,11 +180,18 @@ uint64_t blood_ui_present_frame(uint64_t h, const QuadInst *q, uint64_t nq, cons
     return us;
 }
 
+// `op` 4 and 5 of ui_metal_door, with the file read (ext/mac/metal_door.inc): `len` is 0 for one that is not there.
+uint64_t ui_metal_door_file(UiMetal *m, uint32_t op, uint64_t id, const char *name, const uint8_t *data, uint64_t len);
+
 uint64_t blood_ui_door(uint64_t h, uint64_t op, uint64_t id, const uint8_t *data, uint64_t len) {
     BloodSurface *s = surface(h);
     if (!s) return 0;
     uint64_t saving = NSProcessInfo.processInfo.lowPowerModeEnabled ? 1uLL << 63 : 0uLL;
-    return ui_metal_door(s.renderer, (uint32_t)op, id, data, len) | saving;
+    if (op != 4 && op != 5) return ui_metal_door(s.renderer, (uint32_t)op, id, data, len) | saving;
+    // A file of assets/ is read here, in the frame that first names it, and mapped rather than copied where it can be.
+    NSString *name = [[NSString alloc] initWithBytes:data length:len encoding:NSUTF8StringEncoding] ?: @"";
+    NSData *file = [NSData dataWithContentsOfURL:blood_asset_url(name) options:NSDataReadingMappedIfSafe error:nil];
+    return ui_metal_door_file(s.renderer, (uint32_t)op, id, name.UTF8String, file.bytes, file.length) | saving;
 }
 
 static NSString *span(const uint8_t *p, uint64_t n, uint32_t start, uint32_t size) {

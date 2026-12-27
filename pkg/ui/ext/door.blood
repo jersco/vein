@@ -18,8 +18,9 @@ pub struct Shader {
 }
 
 /// Bytes the screen keeps: sent to it once, however often they are declared, and again when it has lost them. A package
-/// that holds on to them declares them with `View.held`, which copies them only when the screen lacks them.
-pub struct Kept { bytes: Vec<u8> = [], hash: u64 = 0, size: u64 = 0 }
+/// that holds on to them declares them with `View.held`, which copies them only when the screen lacks them. They are
+/// made in the app (`Kept.of`), or they are a file of its `assets/` folder, which the screen reads itself (`Kept.asset`).
+pub struct Kept { bytes: Vec<u8> = [], hash: u64 = 0, size: u64 = 0, file: str = "" }
 
 pub fn Kept.of(bytes: [u8]) -> ui.Kept {
     let size = bytes.len()
@@ -32,18 +33,33 @@ pub fn Kept.of(bytes: [u8]) -> ui.Kept {
     ui.Kept { bytes: b, hash: (hash & 0x7FFF_FFFF_FFFF_FFFFu64) | 1u64, size }
 }
 
+/// The file `assets/name`, whole: a shape, its indices or records, little-endian and laid out as the shader takes them,
+/// with nothing before or between. The app never has its bytes, and a test never reads them.
+pub fn Kept.asset(name: str) -> ui.Kept {
+    let hash = std.hash.FNV_BASIS
+    for i in 0..name.len() { hash = (hash ^ name.byte(i).to_u64()).wrapping_mul(std.hash.FNV_PRIME) }
+    // The low bits keep it apart from what `of` names.
+    ui.Kept { file: name.clone(), hash: (hash & 0x7FFF_FFFF_FFFF_FFFCu64) | 2u64 }
+}
+
+/// How many bytes: 0 for a file, whose length only the screen knows.
 pub fn Kept.len(k: ui.Kept) -> u64 { k.size }
+
+fn Kept.nothing(k: ui.Kept) -> bool { k.size == 0u64 && k.file == "" }
+
+/// How many of `stride` bytes each are in it, or for a file that the painter counts (`host/abi.blood` `door`).
+fn Kept.count(k: ui.Kept, stride: u64) -> u32 { if k.file == "" { (k.size / stride).to_u32() } else { 0xFFFF_FFFFu32 } }
 
 fn Kept.copied(k: ui.Kept) -> ui.Kept {
     let bytes: Vec<u8> = Vec.with_capacity<u8>(k.bytes.len())
     bytes.append_copy(k.bytes)
-    ui.Kept { bytes, hash: k.hash, size: k.size }
+    ui.Kept { bytes, hash: k.hash, size: k.size, file: k.file.clone() }
 }
 
 /// `k`, to declare a door with from where a package holds it: a copy of its bytes, or only their name when the screen
 /// has them already.
 pub fn View.held<Msg>(v: ui.View<Msg>, k: ui.Kept) -> ui.Kept {
-    for h in v.door_held { if h == k.hash { return ui.Kept { hash: k.hash, size: k.size } } }
+    for h in v.door_held { if h == k.hash && k.file == "" { return ui.Kept { hash: k.hash, size: k.size } } }
     k.copied()
 }
 
@@ -125,7 +141,12 @@ pub fn View.door<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, move door: ui.Do
     let asked = move door
     let hears = asked.taps && asked.camera is .Some
     let draws: Vec<ui.engine.DrawAt> = Vec.with_capacity<ui.engine.DrawAt>(asked.draws.len())
-    for i in 0..asked.draws.len() { draws.push(ui.engine.DrawAt.of(mut asked.draws[i])) }
+    for i in 0..asked.draws.len() {
+        if asked.draws[i].written && asked.draws[i].records.file != "" {
+            v.mistake("A door's `written` records are what `fn frame` writes, and what `Frame.declared` hands it: they cannot be a file of assets/. Declare them as bytes (ui.Kept.of).")
+        }
+        draws.push(ui.engine.DrawAt.of(mut asked.draws[i]))
+    }
     let told: Option<ui.DoorView> = .None
     if asked.follow {
         let known = false

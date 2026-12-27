@@ -3,6 +3,7 @@
 #pragma once
 #include "gpu.h"
 #include <GLES3/gl3.h>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <map>
@@ -18,6 +19,9 @@ class Gl : public Gpu {
 public:
     /// Before the first frame: 1 to blur whatever the chip is, 0 never to. -1 leaves it to the chip's own version.
     static int blurring;
+    /// Hands `use` the bytes of a file of the app's assets/, for a door (`ui.Kept.asset`): false when there is none, or
+    /// it is empty. The host says how; where none has, there are no files.
+    static bool (*asset)(const std::string &name, const std::function<void(const uint8_t *, size_t)> &use);
     int most() const override;
     void sheet(Sheet, int side) override;
     void upload(Sheet, int x, int y, const Drawn &) override;
@@ -57,9 +61,16 @@ private:
         struct Place { float uniforms[24], scissor[4]; uint32_t samples; std::vector<Call> calls; int layer; Box box; };
         /// A layer that doors with depth are painted in, as large as the frame.
         struct Surface { GLuint color, frame; };
+        /// Bytes it was sent, or with `file` those of a file of assets/: `last` is then the highest corner that indices
+        /// point at, and `said` that it has been said not to fit.
+        struct Kept { GLuint buffer = 0; size_t size = 0; std::string file; uint32_t last = 0; bool said = false; };
 
         void compile(uint64_t id, std::string_view code);
         void keep(uint64_t id, const uint8_t *data, size_t size);
+        void read(uint64_t id, const std::string &name, bool indices);
+        /// How many instances and corners a draw has: what the frame says, or what its files hold. False, said once, for
+        /// a file that does not fit.
+        static bool counts(const Program &, Kept *records, Kept *vertices, Kept *indices, uint32_t &instances, uint32_t &corners);
         void frame(const uint8_t *data, size_t size);
         GLuint cut(const Cut &, GLuint picture, int wide, int high);
         /// The picture in the slot is another one now.
@@ -73,7 +84,7 @@ private:
         void open(size_t n, bool four);
 
         std::unordered_map<uint64_t, Program> programs;
-        std::unordered_map<uint64_t, GLuint> kept;
+        std::unordered_map<uint64_t, Kept> kept;
         std::map<Cut, GLuint> layers;
         std::vector<Place> places;
         GLuint uniforms = 0, numbers = 0;

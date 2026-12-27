@@ -126,7 +126,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
     init {
         // What a note about the phone's Vulkan is true of: this version of the app on this version of its system.
         val app = activity.packageManager.getPackageInfo(activity.packageName, 0)
-        Host.prepare(config.optString("painter"), activity.codeCacheDir.path, "${app.versionName} ${app.longVersionCode} ${Build.FINGERPRINT}")
+        Host.prepare(config.optString("painter"), activity.codeCacheDir.path, "${app.versionName} ${app.longVersionCode} ${Build.FINGERPRINT}", activity.assets)
         setOnDragListener { _, e -> dragged(e) }
         addView(views, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(input, LayoutParams(1, 1))

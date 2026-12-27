@@ -93,12 +93,13 @@ class Batch {
 }
 
 export class Renderer {
-    /** `again` asks for another frame. */
-    constructor(canvas, fonts, symbols, { again = lost } = {}) {
+    /** `again` asks for another frame, and `asset` reads a file of the app's assets/ for a door. */
+    constructor(canvas, fonts, symbols, { again = lost, asset } = {}) {
         this.canvas = canvas
         this.fonts = fonts
         this.symbols = symbols
         this.again = again
+        this.asset = asset
         this.pictures = new Map()
         // Doors: what came before door.js was there, and how often the context has lost what it was given.
         this.asked = []

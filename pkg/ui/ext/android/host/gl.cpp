@@ -64,6 +64,7 @@ void paintOver() { glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); }
 }
 
 int Gl::blurring = -1;
+bool (*Gl::asset)(const std::string &, const std::function<void(const uint8_t *, size_t)> &) = nullptr;
 
 void copy_external(GLuint &copier, GLuint empty, GLuint external, const float matrix[16], int w, int h) {
     if (!copier) copier = finish("copy", start(COPY_VERTEX, COPY_FRAGMENT));

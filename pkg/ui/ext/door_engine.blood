@@ -92,6 +92,11 @@ priv const OP_KEEP: u32 = 1u32
 priv const OP_FRAME: u32 = 2u32
 /// Kept bytes too, but the indices of a shape, which a painter has to know from the start.
 priv const OP_INDICES: u32 = 3u32
+/// The same two of a file of assets/, whose name stands where the bytes would: the painter reads it, and forgets it as it
+/// does bytes. In a frame such a draw's instances or corners are 0xFFFFFFFF: the painter counts them from the file's size,
+/// and says in its log when the size does not fit.
+priv const OP_FILE: u32 = 4u32
+priv const OP_FILE_INDICES: u32 = 5u32
 /// Keeps their names apart from those of the same bytes kept for another use.
 priv const INDICES: u64 = 0x4000_0000_0000_0000u64
 /// In what `WindowHost.door` answers: the person asked the system to save power. The rest counts how often the window
@@ -257,9 +262,9 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
     for door in d.doors {
         for i in 0..door.draws.len() {
             if door.draws[i].written { named.push(written_name(door.number, i)) }
-            else if door.draws[i].records.len() > 0u64 { named.push(door.draws[i].records.hash) }
-            if door.draws[i].vertices.len() > 0u64 { named.push(door.draws[i].vertices.hash) }
-            if door.draws[i].indices.len() > 0u64 { named.push(door.draws[i].indices.hash ^ INDICES) }
+            else if !door.draws[i].records.nothing() { named.push(door.draws[i].records.hash) }
+            if !door.draws[i].vertices.nothing() { named.push(door.draws[i].vertices.hash) }
+            if !door.draws[i].indices.nothing() { named.push(door.draws[i].indices.hash ^ INDICES) }
         }
     }
     let kept: Vec<u64> = []
@@ -300,7 +305,6 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
                 calls.push(ui.engine.DoorCall { op: OP_KEEP, id: records, data })
             } else {
                 records = keep(draw.records, OP_KEEP, draw.records.hash, mut book, mut calls)
-                size = draw.records.len()
             }
             let vertices = keep(draw.vertices, OP_KEEP, draw.vertices.hash, mut book, mut calls)
             let indices = keep(draw.indices, OP_INDICES, draw.indices.hash ^ INDICES, mut book, mut calls)
@@ -308,9 +312,11 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
             frame.push_u64_le(records)
             frame.push_u64_le(vertices)
             frame.push_u64_le(indices)
-            frame.push_u32_le(if draw.record > 0u32 { (size / draw.record.to_u64()).to_u32() } else { 1u32 })
-            let corners = if draw.indices.len() > 0u64 { (draw.indices.len() / 2u64).to_u32() }
-                else if draw.vertices.len() > 0u64 && draw.shape > 0u32 { (draw.vertices.len() / draw.shape.to_u64()).to_u32() }
+            frame.push_u32_le(if draw.record == 0u32 { 1u32 }
+                else if draw.written { (size / draw.record.to_u64()).to_u32() }
+                else { draw.records.count(draw.record.to_u64()) })
+            let corners = if !draw.indices.nothing() { draw.indices.count(2u64) }
+                else if !draw.vertices.nothing() && draw.shape > 0u32 { draw.vertices.count(draw.shape.to_u64()) }
                 else { draw.corners }
             frame.push_u32_le(corners)
             frame.push_u32_le(draw.numbers.len().to_u32())
@@ -350,10 +356,14 @@ fn DoorBook.heard(mut book: ui.engine.DoorBook, said: u64) -> bool {
 
 /// Has the window hold the bytes of `k` under `name`, and answers that name: 0 for none.
 priv fn keep(k: ui.Kept, op: u32, name: u64, mut book: ui.engine.DoorBook, mut calls: Vec<ui.engine.DoorCall>) -> u64 {
-    if k.len() == 0u64 { return 0u64 }
-    // A name without its bytes (`View.held`) is one the screen held when `draw` ran; if it has lost it since, the next
-    // draw brings them.
-    if !holds(book.held, name) && k.bytes.len() > 0u64 {
+    if k.nothing() { return 0u64 }
+    if holds(book.held, name) { return name }
+    if k.file != "" {
+        book.held.push(name)
+        calls.push(ui.engine.DoorCall { op: if op == OP_INDICES { OP_FILE_INDICES } else { OP_FILE }, id: name, data: bytes_of(k.file) })
+    } else if k.bytes.len() > 0u64 {
+        // A name without its bytes (`View.held`) is one the screen held when `draw` ran; if it has lost it since, the
+        // next draw brings them.
         book.held.push(name)
         let data: Vec<u8> = Vec.with_capacity<u8>(k.bytes.len())
         data.append_copy(k.bytes)

@@ -42,6 +42,8 @@ bool pixels(const float *scissor, float scale, const Box &within, Box &box) {
             std::min((int)std::ceil((scissor[0] + scissor[2]) * scale), within.x1), std::min((int)std::ceil((scissor[1] + scissor[3]) * scale), within.y1) };
     return box.x1 > box.x0 && box.y1 > box.y0;
 }
+/// In a frame's bytes, a count of instances or corners that the painter takes from a file's size.
+constexpr uint32_t FROM_FILE = 0xFFFFFFFF;
 bool meet(const Box &a, const Box &b) { return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1; }
 /// What a phone's chip has that keeps the samples of a pixel in its tiles and writes out their mean alone, so that they
 /// take no memory: null where there is none, as on Google's emulator.
@@ -111,14 +113,48 @@ void Gl::Doors::keep(uint64_t id, const uint8_t *data, size_t size) {
     glBindVertexArray(0);
     auto old = kept.find(id);
     if (!size) {
-        if (old != kept.end()) { glDeleteBuffers(1, &old->second); kept.erase(old); }
+        if (old != kept.end()) { glDeleteBuffers(1, &old->second.buffer); kept.erase(old); }
         return;
     }
-    GLuint buffer = old != kept.end() ? old->second : 0;
-    if (!buffer) { glGenBuffers(1, &buffer); kept[id] = buffer; }
-    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    Kept &one = kept[id];
+    if (!one.buffer) glGenBuffers(1, &one.buffer);
+    one.size = size;
+    one.file.clear();
+    one.said = false;
+    glBindBuffer(GL_ARRAY_BUFFER, one.buffer);
     // The top bit of a name says the bytes are written anew each frame.
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)size, data, id >> 63 ? GL_STREAM_DRAW : GL_STATIC_DRAW);
+}
+
+void Gl::Doors::read(uint64_t id, const std::string &name, bool indices) {
+    const bool found = Gl::asset && Gl::asset(name, [&](const uint8_t *data, size_t size) {
+        keep(id, data, size);
+        Kept &one = kept[id];
+        one.file = name;
+        one.last = 0;
+        if (indices) for (size_t i = 0; i + 1 < size; i += 2) one.last = std::max(one.last, (uint32_t)(data[i] | data[i + 1] << 8));
+    });
+    if (!found) say(true, "A door cannot read assets/%s: it is missing or empty.", name.c_str());
+}
+
+bool Gl::Doors::counts(const Program &p, Kept *records, Kept *vertices, Kept *indices, uint32_t &instances, uint32_t &corners) {
+    const auto file = [](const Kept *k) { return k && !k->file.empty(); };
+    const auto wrong = [](Kept *k, const std::string &words) {
+        if (!k->said) say(true, "assets/%s is %zu bytes: %s", k->file.c_str(), k->size, words.c_str());
+        k->said = true;
+        return false;
+    };
+    const size_t record = (size_t)p.record, shape = (size_t)p.shape;
+    if (file(records) && record && records->size % record) return wrong(records, "not a whole number of records of " + std::to_string(record) + ".");
+    if (file(vertices) && shape && vertices->size % shape) return wrong(vertices, "not a whole number of corners of " + std::to_string(shape) + ".");
+    if (file(indices)) {
+        if (indices->size % 2) return wrong(indices, "indices are 2 bytes each.");
+        if (vertices && shape && indices->last >= vertices->size / shape)
+            return wrong(indices, "one of them points at corner " + std::to_string(indices->last) + ", and there are " + std::to_string(vertices->size / shape) + ".");
+    }
+    if (instances == FROM_FILE) instances = records && record ? (uint32_t)(records->size / record) : 0;
+    if (corners == FROM_FILE) corners = indices ? (uint32_t)(indices->size / 2) : vertices && shape ? (uint32_t)(vertices->size / shape) : 0;
+    return true;
 }
 
 void Gl::Doors::frame(const uint8_t *data, size_t size) {
@@ -261,6 +297,7 @@ bool Gl::door(uint32_t op, uint64_t id, const uint8_t *data, size_t size) {
     if (op == 0) doors.compile(id, { (const char *)data, size });
     else if (op == 1 || op == 3) doors.keep(id, data, size);
     else if (op == 2) doors.frame(data, size);
+    else if (op == 4 || op == 5) doors.read(id, { (const char *)data, size }, op == 5);
     return true;
 }
 
@@ -268,9 +305,11 @@ void Gl::door_one(const Doors::Call &call) {
     const auto p = doors.programs.find(call.shader);
     if (p == doors.programs.end() || !p->second.id || !call.instances || !call.corners) return;
     const Doors::Program &program = p->second;
-    const auto buffer = [&](uint64_t id) { auto i = id ? doors.kept.find(id) : doors.kept.end(); return i == doors.kept.end() ? 0u : i->second; };
-    const GLuint records = buffer(call.records), vertices = buffer(call.vertices), indices = buffer(call.indices);
+    const auto buffer = [&](uint64_t id) -> Doors::Kept * { auto i = id ? doors.kept.find(id) : doors.kept.end(); return i == doors.kept.end() ? nullptr : &i->second; };
+    Doors::Kept *records = buffer(call.records), *vertices = buffer(call.vertices), *indices = buffer(call.indices);
     if ((!program.fields.empty() && !records) || (!program.shapes.empty() && !vertices) || (call.indices && !indices)) return;
+    uint32_t instances = call.instances, corners = call.corners;
+    if (!Doors::counts(program, records, vertices, indices, instances, corners) || !instances || !corners) return;
     // Painted once its pictures are there.
     for (const Doors::Cut &t : call.textures) if (!pictures.count(t.slot)) return;
     glUseProgram(program.id);
@@ -298,14 +337,14 @@ void Gl::door_one(const Doors::Call &call) {
             glVertexAttribDivisor(f.at, divisor);
         }
     };
-    attributes(program.fields, records, program.record, 1);
-    attributes(program.shapes, vertices, program.shape, 0);
+    attributes(program.fields, records ? records->buffer : 0, program.record, 1);
+    attributes(program.shapes, vertices ? vertices->buffer : 0, program.shape, 0);
     // The front is what goes anticlockwise on screen, as OpenGL has it from the start.
     if (call.cull) glEnable(GL_CULL_FACE);
     if (indices) {
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices);
-        glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)call.corners, GL_UNSIGNED_SHORT, nullptr, (GLsizei)call.instances);
-    } else glDrawArraysInstanced(GL_TRIANGLES, 0, (GLsizei)call.corners, (GLsizei)call.instances);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices->buffer);
+        glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)corners, GL_UNSIGNED_SHORT, nullptr, (GLsizei)instances);
+    } else glDrawArraysInstanced(GL_TRIANGLES, 0, (GLsizei)corners, (GLsizei)instances);
     if (call.cull) glDisable(GL_CULL_FACE);
 }
 

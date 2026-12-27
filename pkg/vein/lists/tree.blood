@@ -33,7 +33,9 @@ pub enum TreeTap {
     Down
     Left
     Right
-    /// Return: what is chosen is pressed.
+    /// The keys go to this line: Home and End.
+    To(u64)
+    /// Return and Space: what is chosen is pressed.
     Enter
     Stays
 }
@@ -102,7 +104,8 @@ pub fn Tree.follow(mut t: Tree, tap: TreeTap, items: [TreeItem]) -> Option<u64> 
         }
         return .None
     }
-    if tap is .Stays | .Press(_) | .Enter { return .None }
+    if tap is .To(id) { t.chosen = .Some(id); t.turn += 1u64 }
+    if tap is .Stays | .Press(_) | .Enter | .To(_) { return .None }
     let shown = tree_shown(items, t)
     if shown.len() == 0 { return .None }
     let at: Option<u64> = .None
@@ -418,7 +421,7 @@ priv fn tree_of<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key:
     // The keys, or the field over the row being renamed: the field's closure takes `send` with it, so one arm has each.
     if state.renaming is .None {
         v.end(room)
-        if (e.focused.is_none() && state.chosen.is_some()) || v.has_since(mark, e.focused) {
+        if !e.is_disabled() && ((e.focused.is_none() && state.chosen.is_some()) || v.has_since(mark, e.focused)) {
             if state.chosen is .Some(id) {
                 if spec.renames { v.key(.F { n: 2u8 }, ui.Mods {}, send(.Rename(id))) }
                 if spec.moves && tree_place(items, id) is .Some(line) {
@@ -426,11 +429,14 @@ priv fn tree_of<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key:
                     if tree_holder(items, line) is .Some(f) { v.key(.Left, ui.Mods { opt: true }, send(.Move(id, tree_out_of(items, f)))) }
                 }
             }
-            v.key(.Up, ui.Mods {}, send(.Tap(.Up)))
-            v.key(.Down, ui.Mods {}, send(.Tap(.Down)))
+            // Left and Right close and open, and Return presses what is chosen wherever the keyboard was tabbed to; the
+            // rest are a list's.
             v.key(.Left, ui.Mods {}, send(.Tap(.Left)))
             v.key(.Right, ui.Mods {}, send(.Tap(.Right)))
             v.key(.Enter, ui.Mods {}, send(.Tap(.Enter)))
+            let here: Option<u64> = .None
+            for k in 0..shown.len() { if state.chosen == .Some(items[shown[k].to_u64()].id) { here = .Some(k); break } }
+            vein.bare.line_keys(mut v, e, mark, shown.len(), here, { t => send(.Tap(tree_step(t, here, items, shown))) })
         }
     } else {
         // Where the row being renamed stands: the field is laid over it.
@@ -454,6 +460,15 @@ priv fn tree_of<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key:
             v.end(over)
         }
         v.end(room)
+    }
+}
+
+/// What a key of a list asks of a tree whose chosen line is the one shown at `here`.
+priv fn tree_step(t: vein.bare.ListTap, here: Option<u64>, items: [TreeItem], shown: Vec<u32>) -> TreeTap {
+    match t {
+        .To(i) => if here is .Some(h) && i + 1 == h { .Up } else if here is .Some(h) && h + 1 == i { .Down } else { .To(items[shown[i].to_u64()].id) }
+        .Pick(_) | .Toggle(_) => .Enter
+        .Type(_) | .Extend(_) | .All => .Stays
     }
 }
 

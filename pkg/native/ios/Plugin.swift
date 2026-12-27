@@ -495,6 +495,11 @@ public func blood_native_call(_ host: UInt64, _ id: UInt64, _ name: UnsafePointe
 }
 
 /// The first view took over an app that was opened without one.
+@_cdecl("blood_asset_url")
+public func bloodAssetURL(_ name: NSString) -> Unmanaged<NSURL> {
+    Unmanaged.passRetained(MainActor.assumeIsolated { BloodFiles.url("asset:\(name)") as NSURL }).autorelease()
+}
+
 @_cdecl("blood_native_adopt")
 public func blood_native_adopt(_ host: UInt64) {
     DispatchQueue.main.async { BloodNative.shared.adopt(host: host) }

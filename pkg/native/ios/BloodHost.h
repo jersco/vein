@@ -13,6 +13,8 @@ NSURL *_Nonnull BloodStateURL(void);
 
 // The folder of the app's resources, such as its `assets`. A share screen is a program inside the app and reads the app's.
 NSURL *_Nonnull BloodResources(void);
+// Where `asset:name` is. For the painter of doors, which reads an app's files itself (`ui.Kept.asset`).
+NSURL *_Nonnull blood_asset_url(NSString *_Nonnull name);
 
 // What the system tells an app goes to these. A plugin that wants to hear of something adds the method in an extension,
 // so an app without the plugin does not answer to it.

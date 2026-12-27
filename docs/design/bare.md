@@ -259,7 +259,7 @@ another drawing.
 | `vein.combobox` | a | field, list (`keys_under`), layer, press — the box, the keys, what floats and its lines: all of them are yours to draw from those four, so it has no bare form of its own | — |
 | `vein.menu`, `vein.menu_with`, `vein.command_menu`, `vein.split_button`, `vein.commands` | b | list — with layer for the panel | foundation |
 | `chat.composer`, `chat.entry_box`, `chat.working` | a | field, press | charts and containers |
-| `chat.mention_field` | b | field, list — the names offered at the caret wait for list | charts and containers |
+| `chat.mention_field` | a | field, list — the names offered at the caret are `bare.lines` | charts and containers |
 | `chat.heard_line` | c | none: a picture of what is heard | charts and containers |
 | `vein.popover` | a | layer | — |
 | `vein.alert`, `vein.prompt`, `vein.confirmation_dialog`, `vein.sheet`, `vein.cover`, `vein.toast`, `vein.toasts` | a | layer | — |
@@ -270,9 +270,11 @@ another drawing.
 | `vein.palette` | b | layer, list — what is found is a list under its field; the field, its own keys and the chip of a further list are not made of one | overlays |
 | `vein.sheet_bar` | a | press — its keys are Vein's buttons, which are made of press | — |
 | `vein.zoomable`, `vein.viewer` | a | zoom — two fingers, a double tap | — |
-| `vein.list`, `vein.list_rows` | b | list — rows that are pressed, chosen, swiped and moved | lists |
+| `vein.list`, `vein.list_rows` | a | list, press, swipe, reorder — the arrows go from row to row, as in `bare.lines`; a swiped row is `swipe`'s and a carried one `carry_row`'s | lists |
 | `vein.row`, `vein.row_with`, `vein.cell` | a | press — a whole row that is pressed, with its switch, its tick or what it opens | lists |
-| `vein.tree`, `vein.editable_tree`, `vein.table`, `vein.table_with`, `vein.find_field` | b | list, fold, field | lists |
+| `vein.find_field` | a | field | lists |
+| `vein.tree`, `vein.editable_tree` | b | list, fold — made of `vein.list`, with a list's keys (`bare.line_keys`); a line held and carried into a folder is their own | lists |
+| `vein.table`, `vein.table_with` | b | list — a grid of cells: its keys go across the cells too and belong to the row in hand; its heads are held and dragged by its own hand | lists |
 | `vein.swipe_row` | a | swipe | lists |
 | `vein.reorder`, `vein.move_buttons` | a | reorder | lists |
 | `vein.accordion` | a | press — heads that open what is under them | lists |

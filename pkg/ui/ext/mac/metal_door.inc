@@ -24,13 +24,26 @@ static void mark_image_used(UiMetal *m, uint32_t img, id<MTLTexture> tex) {
 @property(nonatomic, strong) id<MTLRenderPipelineState> deep, smooth;
 @property(nonatomic, strong) MTLRenderPipelineDescriptor *made;
 @property(nonatomic) BOOL fields, shapes;
+// The bytes of one record and of one corner of the shape.
+@property(nonatomic) NSUInteger record, shape;
 @end
 @implementation UiDoorProgram
+@end
+
+// A buffer that was read from a file of assets/ (`ui.Kept.asset`): its name, the highest corner it points at when it
+// holds indices, and whether it has been said that it does not fit.
+@interface UiDoorFile : NSObject
+@property(nonatomic, copy) NSString *name;
+@property(nonatomic) NSUInteger last;
+@property(nonatomic) BOOL said;
+@end
+@implementation UiDoorFile
 @end
 
 @interface UiDoors : NSObject
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, UiDoorProgram *> *programs;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, id<MTLBuffer>> *kept;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, UiDoorFile *> *files;
 // A picture cut into layers, the picture it was made of and how often that had been written.
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSArray *> *arrays;
 // The doors of the frame being painted.
@@ -56,6 +69,7 @@ static UiDoors *ui_doors(UiMetal *m) {
     UiDoors *d = [UiDoors new];
     d.programs = [NSMutableDictionary new];
     d.kept = [NSMutableDictionary new];
+    d.files = [NSMutableDictionary new];
     d.arrays = [NSMutableDictionary new];
     d.places = [NSMutableData new];
     d.draws = [NSMutableData new];
@@ -117,6 +131,8 @@ static UiDoorProgram *ui_door_compile(UiMetal *m, const uint8_t *data, uint64_t 
     }
     if (p.fields) { layout.layouts[0].stride = record; layout.layouts[0].stepFunction = MTLVertexStepFunctionPerInstance; }
     if (p.shapes) layout.layouts[1].stride = shape;
+    p.record = record;
+    p.shape = shape;
     NSError *err = nil;
     id<MTLLibrary> library = [m->device newLibraryWithSource:[code substringFromIndex:NSMaxRange(metal)] options:nil error:&err];
     MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
@@ -185,8 +201,50 @@ uint64_t ui_metal_door(UiMetal *m, uint32_t op, uint64_t id, const uint8_t *data
     else if (op == 1 || op == 3) {
         // A new buffer each time: a frame still on the GPU keeps the bytes it had.
         d.kept[key] = len ? [m->device newBufferWithBytes:data length:len options:MTLResourceStorageModeShared] : nil;
+        d.files[key] = nil;
     } else if (op == 2) ui_door_read(d, data, len);
     return d.generation;
+}
+
+uint64_t ui_metal_door_file(UiMetal *m, uint32_t op, uint64_t id, const char *name, const uint8_t *data, uint64_t len) {
+    if (!m || !m->device) return 0;
+    uint64_t generation = ui_metal_door(m, op == 5 ? 3 : 1, id, data, len);
+    UiDoorFile *file = [UiDoorFile new];
+    file.name = @(name);
+    if (!len) NSLog(@"A door cannot read assets/%@: it is missing or empty.", file.name);
+    else if (op == 5) for (uint64_t i = 0; i + 1 < len; i += 2) file.last = MAX(file.last, (NSUInteger)(data[i] | data[i + 1] << 8));
+    ui_doors(m).files[@(id)] = file;
+    return generation;
+}
+
+static bool ui_door_wrong(UiDoorFile *file, id<MTLBuffer> buffer, NSString *words) {
+    if (!file.said) NSLog(@"assets/%@ is %lu bytes: %@", file.name, (unsigned long)buffer.length, words);
+    file.said = YES;
+    return false;
+}
+
+// How many instances and corners `draw` has: what the frame says, or what its files hold. False, said once, for a file
+// that does not fit.
+static bool ui_door_counts(UiDoors *d, const UiDoorProgram *p, const UiDoorDraw *draw, id<MTLBuffer> records, id<MTLBuffer> vertices,
+    id<MTLBuffer> indices, NSUInteger *instances, NSUInteger *corners) {
+    *instances = draw->instances;
+    *corners = draw->corners;
+    if (!d.files.count) return true;
+    UiDoorFile *of_records = d.files[@(draw->records)], *of_vertices = d.files[@(draw->vertices)], *of_indices = d.files[@(draw->indices)];
+    if (of_records && p.record && records.length % p.record)
+        return ui_door_wrong(of_records, records, [NSString stringWithFormat:@"not a whole number of records of %lu.", (unsigned long)p.record]);
+    if (of_vertices && p.shape && vertices.length % p.shape)
+        return ui_door_wrong(of_vertices, vertices, [NSString stringWithFormat:@"not a whole number of corners of %lu.", (unsigned long)p.shape]);
+    if (of_indices) {
+        if (indices.length % 2) return ui_door_wrong(of_indices, indices, @"indices are 2 bytes each.");
+        if (vertices && p.shape && of_indices.last >= vertices.length / p.shape)
+            return ui_door_wrong(of_indices, indices, [NSString stringWithFormat:@"one of them points at corner %lu, and there are %lu.",
+                (unsigned long)of_indices.last, (unsigned long)(vertices.length / p.shape)]);
+    }
+    // 0xFFFFFFFF: from the file.
+    if (draw->instances == UINT32_MAX) *instances = p.record ? records.length / p.record : 0;
+    if (draw->corners == UINT32_MAX) *corners = indices ? indices.length / 2 : p.shape ? vertices.length / p.shape : 0;
+    return true;
 }
 
 // The squares of `texture` as layers that repeat, with smaller copies, made once.
@@ -237,6 +295,8 @@ static void ui_door_one(UiMetal *m, UiDoors *d, id<MTLRenderCommandEncoder> enc,
     id<MTLBuffer> vertices = draw->vertices ? d.kept[@(draw->vertices)] : nil;
     id<MTLBuffer> indices = draw->indices ? d.kept[@(draw->indices)] : nil;
     if ((p.fields && !records) || (p.shapes && !vertices) || (draw->indices && !indices)) return;
+    NSUInteger instances = 0, corners = 0;
+    if (!ui_door_counts(d, p, draw, records, vertices, indices, &instances, &corners) || !instances || !corners) return;
     const UiDoorTexture *textures = (const UiDoorTexture *)d.textures.bytes + draw->textures_at;
     // Painted once its pictures are there.
     for (uint32_t i = 0; i < draw->textures; i++) {
@@ -272,8 +332,8 @@ static void ui_door_one(UiMetal *m, UiDoors *d, id<MTLRenderCommandEncoder> enc,
     if (draw->cull) { [enc setFrontFacingWinding:MTLWindingCounterClockwise]; [enc setCullMode:MTLCullModeBack]; }
     if (records) [enc setVertexBuffer:records offset:0 atIndex:0];
     if (vertices) [enc setVertexBuffer:vertices offset:0 atIndex:1];
-    if (indices) [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:draw->corners indexType:MTLIndexTypeUInt16 indexBuffer:indices indexBufferOffset:0 instanceCount:draw->instances];
-    else [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:draw->corners instanceCount:draw->instances];
+    if (indices) [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:corners indexType:MTLIndexTypeUInt16 indexBuffer:indices indexBufferOffset:0 instanceCount:instances];
+    else [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:corners instanceCount:instances];
     if (draw->cull) [enc setCullMode:MTLCullModeNone];
 }
 

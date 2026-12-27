@@ -46,6 +46,7 @@ let _ = v.door("colours", ui.Box.fill(), ui.Door { draws: [move draw], moving: 3
   What no door of the draw names any more is forgotten. A package that holds on to them in the app's state, such as
   the pieces of a large surface, declares them as `v.held(kept)`: that copies the bytes only while the screen lacks
   them, so a `draw` that changes nothing in them costs their names.
+- `ui.Kept.asset("hull.vertices")` is a file of the app's `assets/` folder in the same places: see below.
 - `ui.Door` is the draws and how the box behaves: a `camera` (`View.zoom_by_fingers`) with the size of its world, how
   many frames a second it is `moving`, whether `draw` is to `follow` what is in view, whether it `taps`.
 - `View.door(key, box, door)` answers what is in view (with `follow`) and the point of the world that was tapped.
@@ -53,6 +54,43 @@ let _ = v.door("colours", ui.Box.fill(), ui.Door { draws: [move draw], moving: 3
 `pkg/ui/ext/door.wgsl` stands in front of every shader. It says what a shader is given (the screen, the scale, the time,
 where the camera has the world, the box, what cuts it, its turn, its opacity), with `door_place(point)` and
 `door_cover(point)`, and how a file declares a record, a shape, its own values and its pictures.
+
+## A shape from a file
+
+A model of some size does not belong in the code. Put its bytes in `assets/` and name them:
+
+```blood
+let hull = ui.Draw { shader: hull_shader(), vertices: ui.Kept.asset("hull.vertices"), indices: ui.Kept.asset("hull.indices") }
+```
+
+The file is the buffer, with nothing before, between or after: a shape is one corner after another, `shader.shape` bytes
+each, every field where the `shape_field` lines of the shader's code put it; records likewise, `shader.record` bytes
+each; indices are three `u16` a triangle. All numbers are little-endian. So 65,536 corners is the most a draw with
+indices can reach, and a larger model is several draws. To write one, for corners of a `vec3f` place and a `unorm8x4`
+colour:
+
+```js
+// node make-hull.mjs
+import { writeFileSync } from 'node:fs'
+
+const corners = [[0, 0, 0, 0xff0000ff], [1, 0, 0, 0xff00ff00], [0, 1, 0, 0xffff0000]]
+const bytes = new DataView(new ArrayBuffer(corners.length * 16))
+corners.forEach(([x, y, z, colour], i) => {
+    [x, y, z].forEach((n, k) => bytes.setFloat32(i * 16 + k * 4, n, true))
+    bytes.setUint32(i * 16 + 12, colour, true)
+})
+writeFileSync('assets/hull.vertices', bytes)
+writeFileSync('assets/hull.indices', new Uint16Array([0, 1, 2]))
+```
+
+- The app never has the bytes: they go from the file to the graphics chip, and how many corners and instances there are
+  is counted from the file's size. So `Kept.len` is 0 for a file, and the records of a `written` draw cannot be one.
+- On iPhone, Mac and Android the file is read in the frame that first names it, so that no frame shows the door without
+  it. On the web it is fetched: for that moment the box shows everything else of the door, then paints again. The app is
+  not told.
+- A name with no file in `assets/` fails `vein test` of the app. A file that does not fit (not a whole number of corners
+  or records, an odd number of index bytes, an index past the last corner) is not drawn, and the log says why once.
+- `vein dev` takes a file you save like a picture you save.
 
 ## Three dimensions
 

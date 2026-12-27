@@ -118,7 +118,11 @@ load fetched, engines from a CDN included.
 | First load, brotli | 643 KB | 2.23 MB | **273 KB** |
 | First load, gzip | 801 KB | 2.95 MB | 339 KB |
 | Clean release build | 30.7 s | **26.0 s** | 30.5 s |
-| After one changed word | 25.0 s | 26.0 s | **2.6 s** |
+| After one changed word | 25.0 s ¹ | 26.0 s | **2.6 s** |
+
+¹ Vein's held a check of the whole app, which the first rebuild after a clean one did then. Without that check the same
+app takes 9.9 s, against 17.0 s with it: measured on another of GitHub's machines (AMD EPYC 9V74), 5 runs each, in turns
+([the lines](raw/web.txt)).
 
 Vein and Flutter draw on a canvas; Expo makes a page of HTML elements. **Vein's download is 2.4 times Expo's.**
 
@@ -131,15 +135,19 @@ Vein's starters, the apps `vein new` makes, measured the same way:
 
 Each of the Vein numbers includes the font Inter as it is, a TTF file: 124 KB brotli, 149 KB gzip.
 
-**A changed word costs `vein build web` nearly a whole build since 0.4.4**, which optimizes the app as one whole at every
-build for a smaller download. `vein dev` does not. The same new app (`tasks`) built by 0.4.4 as it is and without that,
-on one GitHub machine (AMD EPYC 9V45), the middle of 3 runs ([the lines](raw/web-link.txt)):
+**A changed word costs `vein build web` more since 0.4.4**, which optimizes the app as one whole at every build for a
+smaller download. `vein dev` does not. The same new app (`tasks`) built as it is and without that, on one GitHub machine
+(AMD EPYC 9V45), the middle of 3 runs ([the lines](raw/web-link.txt)):
 
-| `vein build web` | without | 0.4.4 |
+| `vein build web` | without | as it is |
 |---|---|---|
-| First build | 18.6 s | 18.6 s |
-| After one changed word | **10.3 s** | 18.8 s |
-| Its "KB to load", compressed, fonts aside | 841 KB | **672 KB** |
+| First build | 13.3 s | 12.8 s |
+| After one changed word | **2.0 s** | 7.7 s |
+| Its "KB to load", compressed | 987 KB | **818 KB** |
+
+The first rebuild after a clean one used to check the whole app again, because the build wrote what the plugins declare
+into the workspace after it had compiled. The times above are without that. Those measured with it in were 18.8 s and
+10.3 s.
 
 ## Start, memory and scrolling
 
@@ -179,3 +187,48 @@ told here. Only the 9 ms are surely Blood's, and they too are translated code.
 
 With Vulkan a frame comes every 106 ms (500 with large rectangles painted whole). **The emulator draws in software, and
 no real phone has been measured:** nothing here says how Vein scrolls on one.
+
+## A shape from a file
+
+The same corners of 8 bytes as a file of `assets/` (`ui.Kept.asset`) and as base64 in a `.blood` file, decoded once at
+the start: 1 MiB is 131,072 corners, 5 MiB 655,360. "None" is the same app with three corners. Random numbers, the worst
+there is for compression. The middle of 5 to 8 cold starts, the first after a build left out on the Mac and the
+simulator ([the lines](raw/door-file.txt)). **No real phone:** an
+iPhone simulator, an Android emulator that draws in software and translates Vein's arm64 code, a headless browser that
+draws in software. Read a row across, not down.
+
+| The door's first frame, ms | none | 1 MB file | 1 MB base64 | 5 MB file | 5 MB base64 |
+|---|---|---|---|---|---|
+| Mac app (Apple M4 Pro) | 278 | 285 | 276 | 284 | 293 |
+| iPhone simulator | 1,886 | 1,838 | 1,905 | 1,830 | 2,009 |
+| Android emulator | 1,096 | 942 | 1,033 | 1,027 | 1,078 |
+| Web, from this machine: the shape | 199 | 208 | 213 | 238 | 265 |
+| Web, 10 Mbit/s and 40 ms: the app shows | 706 | 696 | 1,488 | 696 | 4,642 |
+| Web, 10 Mbit/s and 40 ms: the shape | 706 | 1,452 | 1,489 | 4,300 | 4,644 |
+
+| Reading the file in that frame, ms | | 1 MB | | 5 MB | |
+|---|---|---|---|---|---|
+| Mac | | 0.3 | | 0.8 | |
+| iPhone simulator | | 2.4 | | 1.1 | |
+| Android emulator | | 6.3 | | 31 | |
+
+| What is loaded or given out, MB | none | 1 MB file | 1 MB base64 | 5 MB file | 5 MB base64 |
+|---|---|---|---|---|---|
+| Web, first load, compressed | 0.49 | 1.38 | 1.47 | 4.92 | 5.37 |
+| APK | 1.43 | 2.25 | 2.43 | 5.53 | 6.41 |
+| Mac app, zipped | 1.59 | 2.40 | 2.59 | 5.69 | 6.58 |
+
+| Memory, MB | none | 1 MB file | 1 MB base64 | 5 MB file | 5 MB base64 |
+|---|---|---|---|---|---|
+| Mac | 48 | 49 | 53 | 53 | 73 |
+| iPhone simulator | 27 | 27 | 28 | 32 | 41 |
+| Android emulator (PSS) | 56 | 58 | 63 | 63 | 81 |
+| Web, WebAssembly memory | 7.6 | 7.6 | 11.9 | 7.6 | 29.3 |
+
+- **At these sizes an installed app starts about as fast either way.** At 1 MB the difference is less than one start
+  differs from the next; at 5 MB base64 is later by 10 to 180 ms. What a file saves is download and memory, and on the
+  web the wait: the app shows as soon as one without a model, and the shape follows.
+- On the Android emulator the 5 MB file takes 31 ms to read, where taking the decoded bytes takes 7 ms. The APK holds it
+  compressed, so it is unpacked in that frame.
+- `vein build web`'s "KB to load" does not count such a file, as it does not count pictures.
+

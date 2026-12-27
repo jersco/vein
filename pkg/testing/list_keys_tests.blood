@@ -1,0 +1,90 @@
+/// The keys of `vein.list` and `vein.tree`, and the search field over them.
+namespace testing.list_keys_tests
+
+pub enum Msg { List(vein.ListEvent), Tree(vein.TreeTap), Find(str) }
+
+priv struct App {
+    system: vein.System = vein.System {}
+    case: u64 = 0u64
+    off: bool = false
+    tapped: u64 = 0
+    tree: vein.Tree = vein.Tree {}
+    find: str = ""
+}
+
+priv fn lines() -> Vec<vein.TreeItem> { [vein.TreeItem { id: i + 1, words: "Line ${i + 1}" } for i in 0u64..200u64] }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {}).disabled(s.off)
+        v.col("app", ui.Box { h: .Fill }) { mut v =>
+            match s.case {
+                0u64 => v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+                    vein.list(mut v, e, "rows", vein.ListSpec { count: 1_000, tap: true }, { i => i }, { x => .List(x) }) { mut v, r =>
+                        if r.part is .Row { vein.text(mut v, e, "name", "Row ${r.row}", .Body, .Primary) }
+                    }
+                },
+                1u64 => v.scroll("page", ui.Box { h: .Fill }) { mut v => vein.tree(mut v, e, "files", lines(), s.tree, { t => .Tree(t) }) },
+                _ => vein.find_field(mut v, e, "find", "Find", s.find, 0, { move x => .Find(move x) }, ""),
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .List(x) => if x is .Tap { row, .. } { s.tapped = row }
+            .Tree(t) => { let _ = s.tree.follow(t, lines()) }
+            .Find(w) => s.find = w.clone()
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn start(case: u64) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system, case }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    (p, app)
+}
+
+test "the arrows go from row to row of a list, past what was drawn, and Return presses the one" {
+    let (p, app) = start(0)
+    assert p.key(mut app, "tab")
+    for _ in 0..40 { let _ = p.key(mut app, "down") }
+    let _ = p.settle(mut app)
+    assert p.key(mut app, "enter")
+    assert p.check(app.tapped == 40, "row ${app.tapped}")
+    assert p.key(mut app, "up") && p.key(mut app, "enter")
+    assert p.check(app.tapped == 39, "row ${app.tapped}")
+}
+
+test "Home and End go to a tree's first and last lines, and the arrows on from there" {
+    let (p, app) = start(1)
+    assert p.tap(mut app, "Line 3")
+    assert p.key(mut app, "end")
+    let _ = p.settle(mut app)
+    assert p.check(app.tree.chosen == .Some(200u64), "End")
+    assert p.sees("Line 200")
+    assert p.key(mut app, "home")
+    let _ = p.settle(mut app)
+    assert p.check(app.tree.chosen == .Some(1u64), "Home")
+    assert p.key(mut app, "down")
+    assert p.check(app.tree.chosen == .Some(2u64), "Down")
+}
+
+test "the search field keeps what is typed, is cleared, and takes nothing while disabled" {
+    let (p, app) = start(2)
+    assert p.tap(mut app, "Find")
+    p.insert(mut app, "alp")
+    assert p.equals(app.find.clone(), "alp", "typed")
+    assert p.tap(mut app, "Clear text")
+    assert p.check(app.find == "", "cleared")
+    p.insert(mut app, "x")
+    app.off = true
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    assert p.gone("Clear text")
+    p.insert(mut app, "y")
+    let _ = p.key(mut app, "escape")
+    assert p.check(app.find == "x", "nothing while disabled, not '${app.find}'")
+}

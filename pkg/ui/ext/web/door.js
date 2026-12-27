@@ -28,6 +28,8 @@ const laying = [
     '#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }',
     '#version 300 es\nprecision highp float;\nuniform highp sampler2D layer;\nout vec4 color;\nvoid main() { color = texelFetch(layer, ivec2(gl_FragCoord.xy), 0); }',
 ]
+// In a frame's bytes, a count of instances or corners that the painter takes from a file's size.
+const FROM_FILE = 0xFFFFFFFF
 // Whether two boxes of pixels (x, y, w, h) have a pixel in common.
 const meet = (a, b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
 
@@ -65,26 +67,69 @@ export class Doors {
         // A name comes here as a signed number and in a frame's bytes as an unsigned one.
         id = BigInt.asUintN(64, id)
         if (op === 0) this.compile(id, new TextDecoder().decode(bytes))
-        else if (op === 1) {
-            const old = this.kept.get(id)
-            if (!bytes.length) { if (old) gl.deleteBuffer(old.buffer); this.kept.delete(id); return }
-            const buffer = old?.buffer ?? gl.createBuffer()
-            gl.bindVertexArray(null)
-            // An empty `op` 1 also forgets indices.
-            gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
-            // The top bit of a name says the bytes are written anew each frame.
-            gl.bufferData(gl.ARRAY_BUFFER, bytes, id >> 63n ? gl.STREAM_DRAW : gl.STATIC_DRAW)
-            this.kept.set(id, { buffer, size: bytes.length })
-        } else if (op === 2) this.frame(bytes)
-        else if (op === 3) {
-            // A browser wants to know from the start that a buffer holds indices.
-            const buffer = gl.createBuffer()
-            gl.bindVertexArray(null)
-            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffer)
-            gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, bytes, gl.STATIC_DRAW)
-            const old = this.kept.get(id)
-            if (old) gl.deleteBuffer(old.buffer)
-            this.kept.set(id, { buffer })
+        else if (op === 2) this.frame(bytes)
+        else if (op === 4 || op === 5) this.read(id, new TextDecoder().decode(bytes), op === 5)
+        else if (op === 1 && !bytes.length) {
+            // Forgets indices and files too.
+            this.forget(id)
+        } else if (op === 1 || op === 3) {
+            const kept = this.kept.get(id) ?? {}
+            this.put(kept, bytes, op === 3, id >> 63n)
+            this.kept.set(id, kept)
+        }
+    }
+
+    /** Puts `bytes` into the buffer of `kept`, which it makes first. `anew`: they are written again each frame. */
+    put(kept, bytes, indices, anew) {
+        const gl = this.renderer.gl
+        // A browser wants to know from the start that a buffer holds indices.
+        const target = indices ? gl.ELEMENT_ARRAY_BUFFER : gl.ARRAY_BUFFER
+        kept.buffer ??= gl.createBuffer()
+        kept.size = bytes.length
+        gl.bindVertexArray(null)
+        gl.bindBuffer(target, kept.buffer)
+        gl.bufferData(target, bytes, anew ? gl.STREAM_DRAW : gl.STATIC_DRAW)
+    }
+
+    forget(id) {
+        const old = this.kept.get(id)
+        if (old?.buffer) this.renderer.gl.deleteBuffer(old.buffer)
+        this.kept.delete(id)
+    }
+
+    /** A file of assets/ as a buffer. Its door is painted without that draw until it is here. */
+    read(id, name, indices) {
+        this.forget(id)
+        const kept = { name }
+        this.kept.set(id, kept)
+        this.renderer.asset(name).then((data) => {
+            // Forgotten meanwhile, or the context was lost.
+            if (this.kept.get(id) !== kept) return
+            if (!data) throw new Error('not found')
+            if (indices) kept.last = new Uint16Array(data, 0, data.byteLength >> 1).reduce((a, b) => (a > b ? a : b), 0)
+            this.put(kept, new Uint8Array(data), indices)
+            this.renderer.again()
+        }).catch((e) => console.error(`A door cannot read assets/${name}: ${e.message}`))
+    }
+
+    /** How many instances and corners a draw has: what the frame says, or what its files hold. Null, said once, for a
+     *  file that does not fit. */
+    counts(draw, layout, records, vertices, indices) {
+        const wrong = (file, words) => {
+            if (!file.said) console.error(`assets/${file.name} is ${file.size} bytes: ${words}`)
+            file.said = true
+            return null
+        }
+        if (records?.name && records.size % layout.record) return wrong(records, `not a whole number of records of ${layout.record}.`)
+        if (vertices?.name && vertices.size % layout.shape) return wrong(vertices, `not a whole number of corners of ${layout.shape}.`)
+        if (indices?.name) {
+            if (indices.size % 2) return wrong(indices, 'indices are 2 bytes each.')
+            const there = vertices && layout.shape ? vertices.size / layout.shape : Infinity
+            if (indices.last >= there) return wrong(indices, `one of them points at corner ${indices.last}, and there are ${there}.`)
+        }
+        return {
+            instances: draw.instances === FROM_FILE ? records.size / layout.record : draw.instances,
+            corners: draw.corners === FROM_FILE ? (indices ? indices.size / 2 : vertices.size / layout.shape) : draw.corners,
         }
     }
 
@@ -341,6 +386,10 @@ export class Doors {
         const vertices = draw.vertices ? this.kept.get(draw.vertices) : null
         const indices = draw.indices ? this.kept.get(draw.indices) : null
         if ((layout.fields.length && !records) || (layout.shapes.length && !vertices) || (draw.indices && !indices)) return
+        // A file that is not here yet.
+        if ([records, vertices, indices].some((kept) => kept && !kept.buffer)) return
+        const count = this.counts(draw, layout, records, vertices, indices)
+        if (!count?.instances || !count.corners) return
         // Painted once its pictures are there.
         for (const t of draw.textures) if (!this.renderer.pictures.get(t.slot)) return
         gl.useProgram(layout.program)
@@ -372,8 +421,8 @@ export class Doors {
         if (draw.cull) gl.enable(gl.CULL_FACE)
         if (indices) {
             gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices.buffer)
-            gl.drawElementsInstanced(gl.TRIANGLES, draw.corners, gl.UNSIGNED_SHORT, 0, draw.instances)
-        } else gl.drawArraysInstanced(gl.TRIANGLES, 0, draw.corners, draw.instances)
+            gl.drawElementsInstanced(gl.TRIANGLES, count.corners, gl.UNSIGNED_SHORT, 0, count.instances)
+        } else gl.drawArraysInstanced(gl.TRIANGLES, 0, count.corners, count.instances)
         if (draw.cull) gl.disable(gl.CULL_FACE)
     }
 }

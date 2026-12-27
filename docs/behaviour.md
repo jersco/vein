@@ -319,6 +319,11 @@ vein.bare.list(mut v, e, "files", ui.Box {}, names.len(), s.list.at, { t => .Fil
 - With many lines, make them with `l.lazy(mut v, "lines", 32.0) { mut v, i => .. }` in place of the `for`: only those
   near the screen are made, and the page goes to the line the keys come to, however far it is. A `v.lazy` of your own
   does that with `v.lazy_show`.
+- Lines that are kept some other way, as a tree's or your own, take the same keys with `vein.bare.line_keys`: give it a
+  `v.declared()` asked before the lines, how many there are and which one the keys are on.
+
+`vein.list` goes from row to row with the arrows, and `vein.tree` has a list's keys, Home and End among them, beside
+its own for folders.
 
 ## The lines of a menu
 
@@ -597,7 +602,9 @@ others make room on springs, and no `draw` runs for the finger until it passes a
 
 A screen reader has "Move up" and "Move down" on every row. With the keyboard in a row, Option+Up and Option+Down move
 it; a row with nothing to press is a stop of the Tab key. The keyboard and the screen reader's cursor go with the row,
-so that the same key again moves the same row. While `e` is disabled no row is picked up or moved. For a part of your own that moves things by key or by name, `v.key` and
+so that the same key again moves the same row. While `e` is disabled no row is picked up or moved. For a long list laid
+out by `View.list_place`, of which only the rows near the screen exist, `vein.bare.carry_row` picks a row up, carries it
+and says where it was let go: `vein.list` is made of it. For a part of your own that moves things by key or by name, `v.key` and
 `v.spoken_action` take the id to go to.
 
 `vein.reorder` is made of it.

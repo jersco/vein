@@ -2038,7 +2038,8 @@ if answer.tap is .Some(tap) { v.answer(.Tapped(tap.x, tap.y)) }
 The camera's `at` opens it on a point of the world, and `bounds: .Diamond` keeps the middle of the screen on an
 isometric map's diamond of land. For shapes in three dimensions, such as real meshes, `ui.Door { depth: true }` gives
 the door a depth buffer of its own. A screen reader hears nothing of what a door paints, so say what matters in words
-beside it. [door.md](design/door.md) has the parts. For sprites and textured ground there is a package,
+beside it. A shape too large to make in code can be a file of `assets/` (`ui.Kept.asset`). [door.md](design/door.md) has
+the parts. For sprites and textured ground there is a package,
 [life](https://github.com/jersco/life).
 
 ### Without drawing the screen again

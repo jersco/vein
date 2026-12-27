@@ -4,6 +4,30 @@ The newest first. Until 1.0, a middle number that goes up may ask for changes in
 
 ## Unreleased
 
+## 0.4.9
+
+### Controls without a look
+
+- The arrow keys go from row to row of a `vein.list`, and `vein.tree` has Home and End too (`TreeTap.To`, an arm more
+  for a `match` of your own on `TreeTap`). `vein.bare.line_keys` gives those keys to lines of your own, and
+  `vein.bare.carry_row` carries a row of a long list.
+- A disabled `find_field` could still be typed in and cleared, and a disabled tree took the keys: now neither does.
+- The names `chat.mention_field` offers are `vein.bare.lines`, so a screen reader hears each one's place.
+
+### Your own shaders
+
+- **A shape from a file.** `ui.Kept.asset("hull.vertices")` is a file of your app's `assets/` as a door's shape,
+  indices or records: raw little-endian bytes, read by the screen and never by your app, on iPhone, Mac, Android and the
+  web. `vein test` fails over a name that is not there ([door.md](docs/design/door.md#a-shape-from-a-file)).
+
+### The tool
+
+- The first rebuild of a web app after a clean one (a fresh clone, or `.vein` deleted) checked the whole app again. It
+  does so no longer: after one changed word, a new app's `vein build web` takes 8 s on a GitHub machine and `vein run
+  web` 2 s. The 18.8 s, 10.3 s and 10 s in the notes below had that check in them.
+- `vein dev` sees a saved file under `assets/` whatever it is called, not only pictures, fonts and code.
+- What `vein build web` says a first visit loads leaves out the files of `assets/` that are no fonts, and now says so.
+
 ## 0.4.8
 
 ### Headers, corners and spacing

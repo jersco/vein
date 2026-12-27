@@ -3,6 +3,7 @@
 #include "gl.h"
 #include "painter.h"
 #include "../../ios/BloodState.h"
+#include <android/asset_manager_jni.h>
 #include <android/bitmap.h>
 #include <android/log.h>
 #include <android/native_window_jni.h>
@@ -303,8 +304,22 @@ JAVA(jbyteArray, snapshot)(JNIEnv *e, jclass, jlong handle) {
     return a;
 }
 
+/// The app's own files, for a door (`Gl::asset`). One that is compressed in the APK is inflated while it is read.
+static AAssetManager *files = nullptr;
+static bool read_asset(const std::string &name, const std::function<void(const uint8_t *, size_t)> &use) {
+    AAsset *found = AAssetManager_open(files, ("assets/" + name).c_str(), AASSET_MODE_BUFFER);
+    if (!found) return false;
+    const void *data = AAsset_getBuffer(found);
+    const bool there = data && AAsset_getLength(found) > 0;
+    if (there) use((const uint8_t *)data, (size_t)AAsset_getLength(found));
+    AAsset_close(found);
+    return there;
+}
+
 /// Which backend is wanted and where its notes go. Said before the first surface, so that it is ready by then.
-JAVA(void, prepare)(JNIEnv *e, jclass, jstring asked, jstring folder, jstring build) {
+JAVA(void, prepare)(JNIEnv *e, jclass, jstring asked, jstring folder, jstring build, jobject assets) {
+    // Held for as long as the process lives: the native manager is the Java object's.
+    if (!files) { files = AAssetManager_fromJava(e, e->NewGlobalRef(assets)); Gl::asset = read_asset; }
     const char *a = e->GetStringUTFChars(asked, nullptr), *f = e->GetStringUTFChars(folder, nullptr), *b = e->GetStringUTFChars(build, nullptr);
     ready_backend(a, f, b);
     painter.split = split_wanted();

@@ -1,12 +1,12 @@
 // Compares the two halves of the proof's rows in a picture of its screen: painted by a door, and by plain boxes.
 //   node scripts/test/door/look.mjs PICTURE.png [TARGET]
-// Android's picture is smaller than the screen it was taken of, which smooths every edge in it.
+// Android's and the simulator's picture is smaller than the screen it was taken of, which smooths every edge in it.
 import { readFileSync } from 'node:fs'
 import { inflateSync } from 'node:zlib'
 
 const names = ['records', 'the shader\'s numbers', 'one over another, and half clear', 'written by fn frame', 'a shape with indices', 'a picture under any alpha', 'a picture in layers', 'cut by round corners', 'faded', 'turned, with a box over it',
     'depth: two triangles that cross', 'depth: a later draw behind, and nothing before 0 or behind 1', 'depth: a hole by discard', 'the same shader without depth',
-    'depth: two doors, one over the other', 'depth: two doors side by side', 'triangles seen from behind left out', 'depth: turned, faded and in round corners', 'depth: a picture in layers', 'depth: a slanted edge is smooth where asked for, and only there']
+    'depth: two doors, one over the other', 'depth: two doors side by side', 'triangles seen from behind left out', 'depth: turned, faded and in round corners', 'depth: a picture in layers', 'a shape from files of assets/', 'depth: a slanted edge is smooth where asked for, and only there']
 const near = 10 // How far apart two channels may be, of 255.
 
 function png(file) {
@@ -70,7 +70,7 @@ const smoothed = (row) => {
 }
 for (const [row, name] of names.entries()) {
     if (row === names.length - 1) {
-        if (process.argv[3] === 'android') { console.log(`– ${name}: not told in a picture made smaller than the screen`); continue }
+        if (['android', 'sim'].includes(process.argv[3])) { console.log(`– ${name}: not told in a picture made smaller than the screen`); continue }
         const [with_depth, without] = smoothed(row), ok = with_depth > 0.8 && without < 0.1
         if (!ok) bad++
         console.log(`${ok ? '✓' : '✗'} ${name}${ok ? '' : `: ${(100 * with_depth).toFixed(0)} % of the lines on the left have a pixel between, and ${(100 * without).toFixed(0)} % on the right`}`)

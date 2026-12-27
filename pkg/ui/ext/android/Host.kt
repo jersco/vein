@@ -43,7 +43,7 @@ internal object Host {
     @JvmStatic external fun trap(): String?
     @JvmStatic external fun snapshot(handle: Long): ByteArray?
     /** Gets the backend ready before there is a surface. `painter`: app.json's "android": {"painter"}, or "". */
-    @JvmStatic external fun prepare(painter: String, folder: String, build: String)
+    @JvmStatic external fun prepare(painter: String, folder: String, build: String, assets: android.content.res.AssetManager)
     /** The activity stopped in good order. */
     @JvmStatic external fun left()
     /** The place to draw, or null when it goes. True when the pictures have to be loaded again. */

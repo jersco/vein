@@ -298,6 +298,8 @@ pub fn list_rows<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec:
     let look = spec.look ?? e.theme.rows
     let shape = list_shape(spec)
     v.col(key, ui.Box {}) { mut v =>
+        // The arrows go from row to row, as in `vein.bare.lines`.
+        v.arrow_keys()
         let list = v.scope_id()
         let rows_id = list.child("body").child("rows")
         let frame = list_frame(mut v, e, spec, look, shape, list, rows_id)
@@ -363,8 +365,8 @@ pub fn list_rows<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec:
             if handle {
                 if list_handle(mut v, e, list, shape, k, spec.stages) is .Some(ev) { events.push(ev) }
             }
-            if is_row && spec.reorder == .Hold && !spec.editing && rs.movable && !e.is_disabled() {
-                if list_drag_pan(mut v, list, shape, k, .Lift, spec.stages) is .Some(ev) { events.push(ev) }
+            if is_row && spec.reorder == .Hold && !spec.editing && rs.movable {
+                if list_drag(mut v, e, list, shape, k, .Lift, spec.stages) is .Some(ev) { events.push(ev) }
             }
             let dropped = events.len()
             if swipe.chosen is .Some(t) { events.push(action_event(if t is .Leading(_) { swipe.leading[0].msg } else { swipe.trailing[0].msg }, item.row, k)) }
@@ -454,8 +456,7 @@ pub fn list_rows<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec:
                 let right = if handle { e.pt(48.0) } else { 0.0 }
                 if pick(mut msgs, next) is .Some(msg) {
                     v.col("select", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right, bottom: 0.0 } }) { mut v =>
-                        press_box(mut v, "tap", if rs.label == "" { e.fill("Select row {n}", [("n", "${item.row + 1}")]) } else { e.fill("Select {name}", [("name", rs.label.clone())]) }, .Fill, .Fill, st, e.is_disabled(), move msg)
-                        v.describe(if rs.selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                        vein.bare.press_area(mut v, e, "tap", if rs.label == "" { e.fill("Select row {n}", [("n", "${item.row + 1}")]) } else { e.fill("Select {name}", [("name", rs.label.clone())]) }, .Fill, .Fill, st, move msg, vein.bare.AreaSpec { on: .Some(rs.selected) })
                     }
                 }
             }
@@ -666,7 +667,7 @@ priv fn list_press<Msg>(mut v: ui.View<Msg>, e: Env, look: RowLook, held: Option
         let over = e.hovered(mut v, v.scope_id().child("tap"))
         let bg = if over { e.under_mouse(ui.Color.clear(), true) } else { full.with_alpha(0.0) }
         let st = v.style(e.ringed(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), transition: .Snap, pad: ui.Insets.zero() }))
-        press_box(mut v, "tap", name, .Fill, .Fill, st, e.is_disabled(), move msg)
+        vein.bare.press_area(mut v, e, "tap", name, .Fill, .Fill, st, move msg)
         if held is .Some(h) { v.follow_last(h, [ui.Stop { at: 0.0, fill: .Some(bg) }, ui.Stop { at: 1.0, fill: .Some(full) }]) }
     }
 }
@@ -732,26 +733,11 @@ priv fn step_move(shape: ui.ListShape, key: u64, at: u64, down: bool) -> Option<
     shape.move_to(key, at, to)
 }
 
-/// Listens on the innermost open container for the pan that picks a row up and carries it, and says what to report
-/// when it is let go somewhere else.
-priv fn list_drag_pan<Msg>(mut v: ui.View<Msg>, list: ui.Id, shape: ui.ListShape, key: u64, how: ui.Pan, stages: bool) -> Option<ListEvent> {
-    let .Some(ev) = v.pan(how) else { return .None }
-    if ev.kind is .Start {
-        if v.list_lift(list, key, ev.x, ev.y) {
-            v.feel(.Knock)
-            if stages { v.list_notify(list, stage_code(.Drag, .Started), key) }
-        }
-    } else if ev.kind is .Move {
-        if v.list_drag_to(list, shape, ev.x, ev.y) {
-            v.feel(.Tick)
-            if stages { v.list_notify(list, stage_code(.Drag, .Crossed), key) }
-        }
-    } else {
-        let moved = v.list_drop(list, shape, ev.kind is .Cancel)
-        if stages { v.list_notify(list, stage_code(.Drag, .Released), key) }
-        if moved is .Some(m) { return .Some(.Move(m)) }
-    }
-    .None
+/// Carries a row from the innermost open container, and says what to report when it is let go somewhere else.
+priv fn list_drag<Msg>(mut v: ui.View<Msg>, e: Env, list: ui.Id, shape: ui.ListShape, key: u64, how: ui.Pan, stages: bool) -> Option<ListEvent> {
+    let .Some(did) = vein.bare.carry_row(mut v, e, list, shape, key, how) else { return .None }
+    if stages { v.list_notify(list, stage_code(.Drag, match did { .Lifted => .Started, .Crossed => .Crossed, .Dropped(_) => .Released }), key) }
+    if did is .Dropped(.Some(m)) { .Some(.Move(m)) } else { .None }
 }
 
 /// The system's third ink, which an app's own `tertiary` words may be darker than.
@@ -773,7 +759,7 @@ priv fn list_handle<Msg>(mut v: ui.View<Msg>, e: Env, list: ui.Id, shape: ui.Lis
             }
             // A screen reader moves rows with their actions instead.
             v.decorative()
-            if !e.is_disabled() { out = list_drag_pan(mut v, list, shape, key, .Any, stages) }
+            out = list_drag(mut v, e, list, shape, key, .Any, stages)
         }
     }
     out
