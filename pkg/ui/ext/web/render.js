@@ -93,13 +93,16 @@ class Batch {
 }
 
 export class Renderer {
-    /** `again` asks for another frame, and `asset` reads a file of the app's assets/ for a door. */
-    constructor(canvas, fonts, symbols, { again = lost, asset } = {}) {
+    /** `again` asks for another frame, `asset` reads a file of the app's assets/ for a door, `failed` hears of a file
+     *  that is loaded when first needed and then does not come or does not run, and `amiss` of what a door cannot do. */
+    constructor(canvas, fonts, symbols, { again = lost, asset, failed = (file, error) => { throw error }, amiss = (words) => console.error(words) } = {}) {
         this.canvas = canvas
         this.fonts = fonts
         this.symbols = symbols
         this.again = again
         this.asset = asset
+        this.failed = failed
+        this.amiss = amiss
         this.pictures = new Map()
         // Doors: what came before door.js was there, and how often the context has lost what it was given.
         this.asked = []
@@ -167,7 +170,7 @@ export class Renderer {
             this.doors = new Doors(this)
             for (const call of this.asked.splice(0)) this.doors.call(...call)
             this.again()
-        })
+        }).catch((error) => this.failed('door.js', error))
     }
 
     /** Puts a decoded picture in a slot, or empties it. */
@@ -458,7 +461,7 @@ export class Renderer {
             if (b) this.push(key, x * scale + (w - Math.max(w, h)) * scale / 2, y * scale + (h - Math.max(w, h)) * scale / 2, Math.max(w, h) * scale, Math.max(w, h) * scale, b, rgba, 2, slot, 0)
             return
         }
-        const b = this.bitmaps.symbol(words, weight & 7 | (packed & 0x8000 ? 8 : 0), this.half16(ptr + 40) / 16, pw, ph, scale, this.again)
+        const b = this.bitmaps.symbol(words, weight & 7 | (packed & 0x8000 ? 8 : 0), this.half16(ptr + 40) / 16, pw, ph, scale)
         if (!b) return
         if (zoom === 1) this.push(key, Math.round(x * scale), Math.round(y * scale), pw, ph, b, rgba, 1, slot, 0)
         else this.push(key, x * scale, y * scale, w * scale, h * scale, b, rgba, 1, slot, 0)

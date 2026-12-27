@@ -2,6 +2,9 @@
 import { BloodView } from './host.js'
 import { plugins } from '../plugins.js'
 
+// All that is imported has loaded and run: from here `start` says what goes wrong, not index.html.
+removeEventListener('error', globalThis.early, true)
+
 const config = JSON.parse(document.getElementById('config').textContent), box = document.getElementById('app'), here = new URL('..', import.meta.url)
 // `?vein-share`: the app's share screen, which the service worker opens with what was shared.
 config.sharing = new URLSearchParams(location.search).has('vein-share')
@@ -67,12 +70,8 @@ async function start() {
     const view = new BloodView(box, { config, symbols, plugins, whole: true })
     if (dev) await dev.develop(view, JSON.parse(about), key)
     await view.start(module)
-    if (unread.size) {
-        // The app still runs, in the system's font. A dev session also says so on screen and in the terminal.
-        const words = `Cannot read a font file of ${[...unread].join(', ')}. Its text is drawn in the system's font.`
-        console.error(`Blood: ${words}`)
-        view.tell?.(words)
-    }
+    // The app still runs, in the system's font.
+    if (unread.size) view.amiss(`Cannot read a font file of ${[...unread].join(', ')}. Its text is drawn in the system's font.`)
     globalThis.blood = view
     // Keeps the app for when there is no network, and lets the browser install it.
     if (!config.dev && 'serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch((e) => console.warn('Blood: no offline copy.', e))

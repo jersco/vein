@@ -39,12 +39,16 @@ struct Zooming { of: ui.Zoomed, scale: f32, x: f32, y: f32, turn: f32 }
 
 /// How many seconds' worth of a finger's speed a flick goes on, as a list's does.
 const RUN: f32 = 0.499
+/// And how many ground does, on `ui.motion.GLIDED`.
+const GLIDE: f32 = 0.302
 /// And how many the spring that brings it back over an edge goes on: one over its frequency.
-const BACK: f32 = 0.0667
+const BACK: f32 = 0.0477
 /// A finger that lifts farther than this from where it came down did not tap.
 priv const SLOP: f32 = 10.0
 /// Times as large that a double tap zooms in to.
 priv const CLOSER: f32 = 2.5
+/// And ground, each time.
+priv const STEPS_IN: f32 = 1.9
 
 /// Lets the innermost open container be pinched up to `most` times as large, and turned if `turns`. It stays put:
 /// what is inside follows the numbers. For something larger than the container, such as the map a door draws,
@@ -162,7 +166,7 @@ fn Scene.throw<Msg>(mut w: ui.Scene<Msg>, of: ui.Zoomed, scale: f32, rect: ui.Re
         // only as much as reaches it. Past an edge already, it springs back.
         let (hx, hy) = held(of, scale, rect, x, y)
         let inside = std.f32.abs(hx - x) < 0.5 && std.f32.abs(hy - y) < 0.5
-        let (run, on) = if inside { (RUN, ui.motion.FLING) } else { (BACK, motion.SETTLE) }
+        let (run, on) = if inside { if of.lean > 0.0 { (GLIDE, ui.motion.GLIDED) } else { (RUN, ui.motion.FLING) } } else { (BACK, motion.SETTLE) }
         let (to_x, to_y) = held(of, scale, rect, x + vx * run, y + vy * run)
         (to_x, (to_x - x) / run, on, to_y, (to_y - y) / run, on)
     }
@@ -237,13 +241,13 @@ priv fn Scene.send_slide<Msg>(mut w: ui.Scene<Msg>, of: ui.Id, to: f32, token: m
 
 /// Sends it to `scale` with what is at `px`, `py` from its place's middle staying there, as far as the edges let it. It
 /// goes on as fast as it was going, so that one step after another is one movement.
-fn Scene.zoom_to<Msg>(mut w: ui.Scene<Msg>, now: ui.Zooming, scale: f32, px: f32, py: f32, rect: ui.Rect) {
+fn Scene.zoom_to<Msg>(mut w: ui.Scene<Msg>, now: ui.Zooming, scale: f32, px: f32, py: f32, rect: ui.Rect, on: motion.Token = motion.SETTLE) {
     let k = scale / std.num.max<f32>(now.scale, 0.01)
     let (px, py) = now.of.back(px, py, now.turn)
-    w.free_slide(now.of.scale, scale, motion.SETTLE)
+    w.free_slide(now.of.scale, scale, on)
     let (x, y) = held(now.of, scale, rect, px - (px - now.x) * k, py - (py - now.y) * k)
-    w.free_slide(now.of.x, x, motion.SETTLE)
-    w.free_slide(now.of.y, y, motion.SETTLE)
+    w.free_slide(now.of.x, x, on)
+    w.free_slide(now.of.y, y, on)
     if now.of.lean > 0.0 { return }
     // Out again, it stands as it did.
     let turn = if scale <= 1.0 { std.f32.floor(now.turn / 360.0 + 0.5) * 360.0 } else { now.turn }
@@ -252,6 +256,9 @@ fn Scene.zoom_to<Msg>(mut w: ui.Scene<Msg>, now: ui.Zooming, scale: f32, px: f32
 
 /// Past its smallest and its largest it gives a little.
 fn zoom_give(of: ui.Zoomed, raw: f32) -> f32 { if raw < of.least { of.least - (of.least - raw) * 0.4 } else if raw > of.most { of.most + (raw - of.most) * 0.25 } else { raw } }
+
+/// How large the fingers have it that it gives so much for: `zoom_give` the other way.
+fn zoom_asked(of: ui.Zoomed, scale: f32) -> f32 { if scale < of.least { of.least - (of.least - scale) / 0.4 } else if scale > of.most { of.most + (scale - of.most) / 0.25 } else { scale } }
 
 /// Moves it with the fingers that took it: `from_x`, `from_y` is where their middle came down.
 fn zoom_event<Msg>(mut w: ui.Scene<Msg>, from: ui.Zooming, pinches: bool, from_x: f32, from_y: f32, e: ui.PanEvent, phase: u32, grow: f32 = 0.0, spin: f32 = 0.0) {
@@ -321,7 +328,7 @@ pub fn zoom_tap<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> bool {
             w.eph.touched_y = y
             let (hx, hy) = held(of, now.scale, rect, now.x, now.y)
             // Larger or turned it moves too: all of it stops at once.
-            if of.lean > 0.0 { w.still_ground(now) }
+            if of.lean > 0.0 { w.still_ground(now); w.ground_settles(of, now.scale) }
             w.send_slide(of.x, hx, motion.SETTLE)
             w.send_slide(of.y, hy, motion.SETTLE)
         // A tap that a button over it takes, pinned there or from beside, is no half of a double tap.
@@ -329,7 +336,9 @@ pub fn zoom_tap<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> bool {
             w.eph.tapped_ns = 0u64
         } else if taps_again(w.eph.tapped_ns, ev.t_ns, x - w.eph.tapped_x, y - w.eph.tapped_y) {
             w.eph.tapped_ns = 0u64
-            let to = if now.scale > 1.01 { 1.0 } else { std.num.min<f32>(CLOSER, of.most) }
+            // Ground comes closer step by step, and from as close as it gets goes back.
+            let to = if of.lean > 0.0 { if now.scale > of.most * 0.97 { 1.0 } else { std.num.min<f32>(std.num.max<f32>(now.scale, 0.2) * STEPS_IN, of.most) } }
+                else if now.scale > 1.01 { 1.0 } else { std.num.min<f32>(CLOSER, of.most) }
             w.zoom_to(now, to, x - rect.x - rect.w / 2.0, y - rect.y - rect.h / 2.0, rect)
             w.zoom_moved()
             return true

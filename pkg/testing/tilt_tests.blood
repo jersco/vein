@@ -141,19 +141,28 @@ test "a tap on a pinned button presses it and tells the ground under it nothing"
     assert p.check(app.pressed == 2u64 && app.x == 0.0 && app.y == 0.0, "turned: pressed ${app.pressed}, the ground told ${app.x}, ${app.y}")
 }
 
-test "Shift and an arrow turn it, an arrow alone moves it, 0 takes it home" {
+test "Shift and an arrow turn it for as long as they are held, an arrow alone moves it, 0 takes it home" {
     let app = App {}
     let p = opened(mut app)
-    for _ in 0..4 { assert p.key(mut app, "shift+left") }
+    let left = match drive.key_of("left") { .Ok(k) => k.0, .Err(_) => 0 }
+    // 2 is Shift, as a host says it.
+    p.send(mut app, ui.engine.EV_KEY, 2u32, left, 0)
+    p.rest(mut app, 0.5)
+    p.send(mut app, ui.engine.EV_KEY_UP, 2u32, left, 0)
     p.rest(mut app, 1.0)
-    assert at(p, "East", 150.0, 300.0)
-    assert p.key(mut app, "up")
-    p.rest(mut app, 1.0)
-    // Up the screen is along the ground as it is turned: what was in the middle comes down by 60.
-    assert at(p, "Mid", 150.0, 310.0)
+    let turned = app.turned
+    assert p.check(turned > 40.0 && turned < 80.0, "half a second turned it ${turned} degrees")
+    p.rest(mut app, 0.5)
+    assert app.turned == turned
     assert p.key(mut app, "0")
     p.rest(mut app, 1.0)
     assert at(p, "Mid", 150.0, 250.0) && at(p, "East", 250.0, 250.0)
+    twisted(mut p, mut app, 97.0)
+    assert p.key(mut app, "up")
+    p.rest(mut app, 1.0)
+    // Up the screen is along the ground as it is turned: what was in the middle comes down.
+    let mid = p.rect("Mid")
+    assert p.check(std.f32.abs(mid.x - 140.0) < 1.5 && mid.y > 270.0 && mid.y < 340.0, "Mid at ${mid.x + 10.0}, ${mid.y + 10.0}")
 }
 
 test "a mouse's right button turns it, and its wheel zooms toward the pointer" {
@@ -270,8 +279,8 @@ test "a screen reader is told of what is pinned where the ground has it, and not
     p.screen_reader()
     p.show(mut app)
     assert told_at(p, 250.0, 250.0) == 1u64 && told_at(p, 150.0, 300.0) == 1u64 && told_at(p, 330.0 + 0.0, 250.0) == 0u64
-    assert p.key(mut app, "shift+left")
-    p.rest(mut app, 1.0)
+    // 22.5 degrees: the first 7 of a twist do not turn it.
+    twisted(mut p, mut app, 29.5)
     assert told_at(p, 250.0, 250.0) == 0u64
     assert told_at(p, 150.0 + 100.0 * 0.92388, 250.0 + 50.0 * 0.38268) == 1u64
 }

@@ -1,0 +1,123 @@
+/// What `vein check` says about the code an app is made of, though Blood takes it: shortcuts that cannot work
+/// (`scan_keys`), and fields of a box that its call passes by.
+namespace tool
+
+/// The calls that pass by fields of their `ui.Box`, and which. `justify` also places the rows that wrap or fit.
+const PASSED_BY: [(str, str); 6] = [
+    ("stack", "align justify gap stacks full"), ("scroll", "align justify stacks full"), ("grid", "align justify stacks full"),
+    ("list", "align justify gap stacks full"), ("col", "stacks full"), ("rect", "align justify gap stacks full")
+]
+
+/// What is written where nothing is meant by it.
+const AS_UNSAID: [str; 9] = [".Start", "ui.Align.Start", "ui.Justify.Start", "0", "0.0", "false", ".Give", "ui.RowFull.Give", ""]
+
+/// The call of `PASSED_BY` that `name` is one way of, such as `open_stack_ix`, and which of its arguments is the box.
+fn boxed_call(name: str) -> Option<(str, u64)> {
+    if name == "zstack_box" { return .Some(("stack", 0u64)) }
+    if name == "vstack_box" { return .Some(("col", 0u64)) }
+    let call: str = if name.starts_with("open_") { name[5..].clone() } else { name.clone() }
+    let at: u64 = 1
+    for way in ["_ctx", "_ix", "_at", "_bytes"] {
+        if !call.ends_with(way) { continue }
+        if way == "_at" { at = 2 }
+        call = call[0..call.len() - way.len()].clone()
+    }
+    for (known, _) in PASSED_BY { if known == call { return .Some((call.clone(), at)) } }
+    .None
+}
+
+/// The fields of `passed` that the box written as `b` says something with.
+fn said_in_vain(b: str, passed: str) -> Vec<str> {
+    let said: Vec<(str, str)> = []
+    if b.starts_with("ui.Box {") {
+        for part in arguments(b, 7u64) {
+            let colon = part.find_from(":", 0) ?? part.len()
+            // `gap` alone is the field and the value of that name.
+            said.push((part[0..colon].trim(), if colon < part.len() { part[colon + 1..].trim() } else { part.clone() }))
+        }
+    }
+    for field in passed.split(" ") {
+        let with = ".with_$field("
+        let at = b.find_from(with, 0) ?? b.len()
+        if at < b.len() { said.push((field.clone(), arguments(b, at + with.len() - 1)[0].clone())) }
+    }
+    let out: Vec<str> = []
+    for field in passed.split(" ") {
+        if said.any({ s => s.0 == field && !AS_UNSAID.any({ u => u == s.1 }) }) { out.push(field.clone()) }
+    }
+    out
+}
+
+/// What to say about `fields` on `call`, and what to do instead.
+fn passed_by(call: str, fields: Vec<str>) -> str {
+    let ticked: Vec<str> = []
+    for f in fields { ticked.push("`$f`") }
+    let last = ticked.pop() ?? ""
+    let named: str = if ticked.len() == 0 { last.clone() } else { "${std.text.join(ticked, ", ")} and $last" }
+    let does: str = if fields.len() == 1u64 { "does" } else { "do" }
+    let placing = has(fields, "align") || has(fields, "justify")
+    let instead = if call == "rect" { "A rect has nothing in it." }
+    else if placing && (call == "grid" || call == "list") { "Say it on a col around each child." }
+    else if placing { "What is in it starts at its corner. Say it on a col inside: v.col(\"in\", ui.Box { h: .Fill, align: .Center, justify: .Center })." }
+    else if has(fields, "gap") && call == "stack" { "Its children lie over each other." }
+    else if has(fields, "gap") { "Put the space inside each row." }
+    else { "Only a row stacks its children." }
+    "$named $does nothing on a $call. $instead"
+}
+
+/// The boxes written out in `blood` that say what their call passes by, each with `file` and its line. A box that has a
+/// name of its own is not followed to where it was made.
+pub fn scan_boxes(blood: str, file: str) -> Vec<str> {
+    let code = uncommented(blood)
+    let n = code.len()
+    let out: Vec<str> = []
+    let line: u64 = 1
+    let i: u64 = 0
+    while i < n {
+        let c = code.byte(i)
+        if c == '\'' && i + 2 < n && code.byte(i + 2) == '\'' { i += 3; continue }
+        if c == '"' { if literal(code, i) is .Some(l) { i = l.1 } else { i += 1 }; continue }
+        if c == '\n' { line += 1 }
+        i += 1
+        if c != '.' { continue }
+        let end = i
+        while end < n && (std.text.is_ascii_alnum(code.byte(end)) || code.byte(end) == '_') { end += 1 }
+        if end >= n || code.byte(end) != '(' { continue }
+        let .Some(found) = boxed_call(code[i..end].clone()) else { continue }
+        let args = arguments(code, end)
+        let (call, at) = found
+        if at >= args.len() { continue }
+        let b = args[at].clone()
+        if !b.starts_with("ui.Box") { continue }
+        for (known, passed) in PASSED_BY {
+            if known != call { continue }
+            let fields = said_in_vain(b, passed)
+            if fields.len() > 0u64 { out.push("$file:$line: ${passed_by(call, fields)}") }
+        }
+    }
+    out
+}
+
+/// Both kinds of warning, for every file of the packages the app uses. The app runs all the same.
+pub fn Project.code_warnings(p: Project, a: App) -> Vec<str> needs { Mac } fails { Stop } {
+    let palette = false
+    let files: Vec<str> = []
+    for k in p.used(a.name) {
+        for f in code_in(p.path(k.folder)) {
+            if f.ends_with("_tests.blood") { continue }
+            files.push(join(k.folder, f))
+        }
+    }
+    let texts: Vec<str> = []
+    for f in files {
+        let code = read_text(p.path(f))?
+        if uncommented(code).contains("vein.palette(") { palette = true }
+        texts.push(move code)
+    }
+    let out: Vec<str> = []
+    for i in 0..files.len() {
+        for w in scan_keys(texts[i], files[i], palette) { out.push(w.clone()) }
+        for w in scan_boxes(texts[i], files[i]) { out.push(w.clone()) }
+    }
+    out
+}

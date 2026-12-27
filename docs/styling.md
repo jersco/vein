@@ -128,6 +128,18 @@ vein.form(mut v, e, "page") { mut v =>
 | `vein.middle` | in the middle of what is there |
 | `vein.framed(.., wide_by_high)` | a fixed proportion: a picture, a video |
 
+In a box of your own, `align` and `justify` place what is inside a `v.row` or a `v.col`. A `v.stack` lays its children
+over each other from its corner, and `align`, `justify` and `gap` in its `ui.Box` do nothing; nor do `align` and
+`justify` on a `v.scroll`, a `v.grid` or a `v.list`. To put something in the middle, say it on a column inside:
+
+```blood
+v.stack("badge", ui.Box.fixed(56.0, 56.0)) { mut v =>
+    v.col("in", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("count", "3", ui.StyleId.none()) }
+}
+```
+
+`vein check` names each place where a box says what its call passes by.
+
 The Gallery's Layout page shows each one, with a switch that shades the room they make:
 
 ![The Gallery's Layout page with its spaces shaded](layout.png)

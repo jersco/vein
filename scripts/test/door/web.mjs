@@ -159,5 +159,21 @@ for (const [ok, name, got] of [
     if (!ok) bad++
     console.log(`${ok ? '✓' : '✗'} ${name}${ok ? '' : `: ${got.join(', ')}`}`)
 }
+// What cannot be compiled or read is told to the painter's `amiss`, which puts it on the page under `vein dev`.
+const said = await page.evaluate(async () => {
+    const { Doors } = await import('http://door/door.js')
+    const canvas = Object.assign(document.createElement('canvas'), { width: 200, height: 100 })
+    const gl = canvas.getContext('webgl2'), said = []
+    const doors = new Doors({ gl, canvas, scale: 1, width: 200, height: 100, pictures: new Map(), empty: gl.createVertexArray(), amiss: (words) => said.push(words), asset: async () => null, again() {} })
+    doors.call(0, 1n, new TextEncoder().encode('record 0\n--- vertex\n#version 300 es\nnot a shader\n--- fragment\n#version 300 es\nvoid main() {}\n'))
+    doors.call(4, 2n, new TextEncoder().encode('gone.bin'))
+    await new Promise((later) => setTimeout(later, 100))
+    return said
+})
+for (const [what, words] of [['a shader that does not compile', "A door's shader: "], ['a file of assets/ that cannot be read', 'A door cannot read assets/gone.bin: ']]) {
+    const ok = said.some((x) => x.startsWith(words) && x.length > words.length)
+    if (!ok) bad++
+    console.log(`${ok ? '✓' : '✗'} ${what} is said${ok ? '' : `: ${JSON.stringify(said)}`}`)
+}
 await one.close()
 process.exit(bad ? 1 : 0)

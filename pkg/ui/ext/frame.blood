@@ -1,6 +1,7 @@
 /// `View.pan(.Frame)`: a frame drawn over something, to take what is in it. The mouse's left button draws at once, a
 /// finger holds still and then draws. Near an edge of what `View.zoom_by_fingers` moves, that moves on by itself, and
-/// the first corner stays at its place on it.
+/// the first corner stays at its place on it. With `.ShiftFrame` the mouse drags what is zoomed there, and draws with
+/// Shift held.
 namespace ui
 
 /// A frame being drawn.
@@ -20,9 +21,16 @@ struct Framing {
 priv const EDGE: f32 = 80.0
 priv const EDGE_SPEED: f32 = 900.0
 
-/// Whether node `node` draws a frame.
+/// Whether node `node` draws a frame with what the mouse does now.
 fn Scene.framed<Msg>(w: ui.Scene<Msg>, node: u32) -> bool {
-    for p in w.slab.v.pans { if p.node == node && p.how is .Frame && p.hears is .Finger { return true } }
+    for p in w.slab.v.pans { if p.node == node && p.how is .Frame && p.hears is .Finger { return !w.leaves_to_zoom(p) } }
+    false
+}
+
+/// Whether the mouse's drag is for what is zoomed under the frame of `p`, and not for the frame: see `Pan.ShiftFrame`.
+priv fn Scene.leaves_to_zoom<Msg>(w: ui.Scene<Msg>, p: ui.PanAt) -> bool {
+    if !p.shift || !w.by_mouse() || w.by_mods().shift { return false }
+    for q in w.slab.v.pans { if q.node == p.node && q.zoom is .Some(_) { return true } }
     false
 }
 
@@ -31,12 +39,36 @@ fn Scene.lets<Msg>(w: ui.Scene<Msg>, p: ui.PanAt, x: f32, y: f32, held: bool, me
     let left = w.by_button() == .Left
     // The right and the middle button drag what is zoomed, and nothing else.
     if !left && !held && p.zoom is .None { return false }
+    // With Command (Control on others) the mouse drags what is zoomed, past whatever lies on it. A frame over the bare
+    // ground keeps the drag, with its keys, unless it leaves it to the ground anyway.
+    let command = left && !held && w.by_mouse() && w.by_mods().cmd
+    if command && p.zoom is .None && !(p.how is .Frame && !w.lies_on(p.node, x, y)) && w.zoomed_at(x, y) { return false }
     // Where the mouse draws a frame, it does not drag what is zoomed under it.
-    if !(p.how is .Frame) { return !(left && !held && w.by_mouse() && p.zoom is .Some(_) && w.framed(p.node)) }
+    if !(p.how is .Frame) {
+        return !(left && !held && w.by_mouse() && p.zoom is .Some(_) && w.framed(p.node) && !(command && w.lies_on(p.node, x, y)))
+    }
+    if !held && w.leaves_to_zoom(p) { return false }
     // A mouse draws at once and a finger once it has held still. A press on a control is the control's, and where a
     // hold shows something the finger gets that first: see `ui.lift_under`.
     if !left || menu || w.by_wheel() || w.by_mouse() == held || w.control_in(p.node.to_u64(), x, y) { return false }
     !held || !w.shows_held(p.node)
+}
+
+/// Whether something that takes a press or a drag of its own lies on node `node` at `x`, `y`.
+priv fn Scene.lies_on<Msg>(w: ui.Scene<Msg>, node: u32, x: f32, y: f32) -> bool {
+    let end = w.slab.v.decl.end[node.to_u64()].to_u64()
+    for p in w.slab.v.pans {
+        let i = p.node.to_u64()
+        if p.node > node && i < end && p.takes[0] == 0u64 && p.hears is .Finger && w.slab.shown.holds(i, x, y) { return true }
+    }
+    w.control_in(node.to_u64(), x, y)
+}
+
+priv fn Scene.zoomed_at<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> bool {
+    for p in w.slab.v.pans {
+        if p.zoom is .Some(_) && w.slab.shown.holds(p.node.to_u64(), x, y) && !w.covered(p.node.to_u64(), x, y) { return true }
+    }
+    false
 }
 
 priv fn Scene.shows_held<Msg>(w: ui.Scene<Msg>, node: u32) -> bool {

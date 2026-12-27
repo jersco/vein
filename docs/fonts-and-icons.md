@@ -179,7 +179,7 @@ stroked. Transforms, masks, text and styles in `<style>` do not: the build says 
 
 ## Licences
 
-`assets/licenses/*.txt` goes into the app: on the web into `licenses.txt`, on Android into its licences file, and on
-iPhone and Mac with the assets. `vein icons add` writes it for the sets it fetches. Add the licence of each font there too.
+`assets/licenses/*.txt` goes into the app, and so does that of a package that brings files: on the web into
+`licenses.txt`, on Android into its licences file, and on iPhone and Mac with the assets. `vein icons add` writes it for the sets it fetches. Add the licence of each font there too.
 
 Lucide is ISC, Phosphor MIT, Material Symbols Apache 2.0. Each download is pinned to one version and checked.

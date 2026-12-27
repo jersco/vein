@@ -1,0 +1,87 @@
+/// The files that go into an app: its own assets/, and the assets/ of each package it uses, under the package's name, so
+/// that no two collide: `asset:life/grain.png` is grain.png in the assets/ of the package "life". Every build, `vein dev`
+/// and the tests take their list from here.
+namespace tool
+
+/// One file: what the app calls it after "asset:", and where it is, as a path from the project.
+pub struct Asset { name: str, file: str }
+
+/// The packages that `package` uses and that bring files, as (its name, the folder of the files, from the project).
+/// `app` is the app's own folder: what lies there is the app's, and goes by no package's name.
+pub fn Project.asset_packages(p: Project, package: str, app: Option<str>) -> Vec<(str, str)> needs { std.sys.Fs } fails { Stop } {
+    let found: Vec<(str, str)> = []
+    for k in p.used(package) {
+        if app is .Some(own) && own == k.folder { continue }
+        let folder = join(k.folder, "assets")
+        if !is_dir(p.path(folder)) { continue }
+        // A package comes from somebody else, and a build reads what its links lead to.
+        if link_out(p.path(folder), p.path(k.folder)) is .Some(at) {
+            fail Stop { words: "$at is a link that leads out of the package ${k.name}. Put the file itself there." }
+        }
+        if app is .Some(own) && exists(p.path(join(own, "assets/${k.name}"))) {
+            fail Stop { words: "${join(own, "assets/${k.name}")} and the assets/ of the package ${k.name} would both be asset:${k.name}. Give the app's folder another name." }
+        }
+        found.push((k.name.clone(), folder))
+    }
+    found
+}
+
+/// Every file of the app `a`.
+pub fn Project.assets(p: Project, a: App) -> Vec<Asset> needs { std.sys.Fs } fails { Stop } {
+    let own = a.path("assets")
+    let found: Vec<Asset> = []
+    for f in walk(p.path(own)) { found.push(Asset { name: f.clone(), file: "$own/$f" }) }
+    for (package, folder) in p.asset_packages(a.name, .Some(a.folder.clone()))? {
+        for f in walk(p.path(folder)) { found.push(Asset { name: "$package/$f", file: "$folder/$f" }) }
+    }
+    found
+}
+
+/// Where the file a package brings as `asset:name` is, when it is a file that stays in that package's assets/.
+pub fn Project.package_asset(p: Project, a: App, name: str) -> Option<str> needs { std.sys.Fs } fails { Stop } {
+    for (package, folder) in p.asset_packages(a.name, .Some(a.folder.clone()))? {
+        if name.starts_with("$package/") { return inside(p.path(folder), name[package.len() + 1..]) }
+    }
+    .None
+}
+
+/// Where `file` of app.json, such as "assets/life/Brand.ttf", is, from the project: in the app's folder, else in the
+/// package of that name. The app's folder where it is in neither.
+pub fn Project.asset_place(p: Project, a: App, file: str) -> str needs { std.sys.Fs } fails { Stop } {
+    let own = a.path(file)
+    if exists(p.path(own)) { return own }
+    if !file.starts_with("assets/") { return own }
+    for (package, folder) in p.asset_packages(a.name, .Some(a.folder.clone()))? {
+        if file[7..].starts_with("$package/") {
+            let there = join(folder, file[8 + package.len()..].clone())
+            if exists(p.path(there)) { return there }
+        }
+    }
+    own
+}
+
+/// One folder with all the files of `a` in it, from the project, for what takes a folder and no list: the app's own
+/// assets/ where no package brings files, else a copy of the whole list.
+pub fn Project.asset_folder(p: Project, a: App) -> str needs { Mac } fails { Stop } {
+    if p.asset_packages(a.name, .Some(a.folder.clone()))?.len() == 0 { return a.path("assets") }
+    let made = "$MADE/${a.name}/assets"
+    p.copy_assets(p.assets(a)?, p.path(made))?
+    made
+}
+
+/// Makes `into` hold `files` and nothing else: what a package no longer brings goes. A file that is there already stays
+/// as it is, and a Mac copies without using more room on the disk.
+pub fn Project.copy_assets(p: Project, files: Vec<Asset>, into: str) needs { Mac } fails { Stop } {
+    let names: Set<str> = Set.new()
+    for x in files { let _ = names.insert(x.name.clone()) }
+    // First, so that a file can take the place of a folder that had its name.
+    for f in walk(into) { if !names.contains(f) { remove("$into/$f") } }
+    for x in files {
+        let from = p.path(x.file)
+        let to = "$into/${x.name}"
+        if exists(to) && !is_dir(to) && sha256(read(to)?.view_of()) == sha256(read(from)?.view_of()) { continue }
+        remove(to)
+        make_dir(folder_of(to))?
+        let _ = or_stop(run(["cp", if std.os.target() is .MacOs { "-c" } else { "-f" }, from, to]))?
+    }
+}

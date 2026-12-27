@@ -55,7 +55,7 @@ private:
         struct Program { GLuint id = 0, vao = 0; GLsizei record = 0, shape = 0; std::vector<Field> fields, shapes; };
         /// A picture as a door asks for it: whole, or with `across` cut into layers.
         struct Cut { uint32_t slot, across, down; bool operator<(const Cut &o) const { return std::tie(slot, across, down) < std::tie(o.slot, o.across, o.down); } };
-        struct Call { uint64_t shader, records, vertices, indices; uint32_t instances, corners; bool cull, sheer; std::vector<float> numbers; std::vector<Cut> textures; };
+        struct Call { uint64_t shader, records, vertices, indices; uint32_t instances, corners; bool cull, sheer, blend; std::vector<float> numbers; std::vector<Cut> textures; };
         /// `samples` are those of the layer a door with depth is painted in, and 0 without depth; `share` and `dots` are
         /// as `door_calls` says them, and `fine` what they make of this screen: the share of its pixels across that it
         /// is painted with. `layer` and `box` are where it has been painted ahead of the frame, and `by` and `inner` what stretches it from there: the layer's pixels to one of the screen, and the
@@ -103,7 +103,7 @@ private:
     void door_at(const Composed &, uint32_t at, const Box &only);
     void door_paint(const Composed &, const Doors::Place &, const Box &);
     void door_lay(const Composed &, const Doors::Place &, const Box &);
-    void door_one(const Doors::Call &);
+    void door_one(const Doors::Call &, bool solid);
 
     Doors doors;
     Target target(int w, int h);

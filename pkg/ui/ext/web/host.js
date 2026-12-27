@@ -26,9 +26,12 @@ for (let n = 1; n <= 12; n += 1) keys['F' + n] = 0xF703 + n
 const roles = { 3: 'list', 4: 'listitem', 5: 'heading', 7: 'button', 8: 'textbox', 9: 'switch', 10: 'dialog', 12: 'radio', 13: 'img', 14: 'checkbox', 15: 'button' }
 const modifiers = ['Meta', 'Shift', 'Alt', 'Control']
 const codeOf = (e) => keys[e.key] ?? (e.key.length === 1 ? e.key.toLowerCase().charCodeAt(0) : 0)
+// The letter a US keyboard has where the key is, for keys that go by their place (`drive.blood`): 0 where there is none.
+const placeOf = (e) => /^Key[A-Z]$/.test(e.code) ? e.code.charCodeAt(3) + 32 : 0
 // `HostEvent.mods`: command, shift, option and, on Apple's keyboards, control.
 const held = (e) => ((apple ? e.metaKey : e.ctrlKey) ? 1 : 0) | (e.shiftKey ? 2 : 0) | (e.altKey ? 4 : 0) | (apple && e.ctrlKey ? 8 : 0)
 const Keys = 20 // `ui.touch.KEYS`: where `held` goes in a touch's `mods`
+const Ticks = 1 << 13, TICK = 4.000244140625 // `ui.touch.TICKS`, and the step a browser makes of a Mac's wheel
 const fixed = (x) => Math.round(x * 16)
 const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i])
 const apple = /Mac|iPhone|iPad/.test(navigator.platform)
@@ -90,7 +93,7 @@ export class BloodView {
         this.stamp = this.shows = this.refreshed = 0
         this.refresh = 1000 / 60
         const asset = (name) => this.native.files.find(`asset:${name}`).then((found) => found?.arrayBuffer())
-        this.renderer = new Renderer(this.canvas, this.fonts, symbols, { again: () => this.redraw(), asset })
+        this.renderer = new Renderer(this.canvas, this.fonts, symbols, { again: () => this.redraw(), asset, failed: (file, error) => this.without(file, error), amiss: (words) => this.amiss(words) })
         this.canvas.addEventListener('webglcontextlost', (e) => e.preventDefault())
         this.canvas.addEventListener('webglcontextrestored', () => { this.renderer.pictures.clear(); this.renderer.setup(); this.renderer.doors?.lost(); this.renderer.losses++; this.native.reload(); this.redraw() })
         this.imports = { env: this.functions() }
@@ -291,11 +294,12 @@ export class BloodView {
         else {
             // A folder is no file.
             const files = [...data.items].filter((i) => i.kind === 'file' && !i.webkitGetAsEntry?.()?.isDirectory).map((i) => i.getAsFile()).filter(Boolean)
-            things = await Promise.all(files.map(async (f) => {
+            things = (await Promise.all(files.map(async (f) => {
                 const path = `tmp:dropped/${Math.random().toString(36).slice(2, 10)}/${plain(f.name)}`
-                await this.native.files.write(path, f)
+                // One the browser has no room for is left out.
+                try { await this.native.files.write(path, f) } catch (error) { return this.amiss(`A dropped file could not be kept: ${error.message}`, error) }
                 return ['f', conforms(f.type), path]
-            }))
+            }))).filter(Boolean)
         }
         this.carry(CarryDrop, at, things)
     }
@@ -399,17 +403,19 @@ export class BloodView {
         return true
     }
 
-    /**
-     * What Blood says of where it stopped, or null when it did not. A plugin that listens for `blood-stopped` on the
-     * window is told, such as one that keeps a record. Not under `vein dev`.
-     */
+    /** A plugin that listens for `blood-stopped` on the window is told, such as one that keeps a record. Not under `vein dev`. */
+    record(words) {
+        const { bundle, version, dev } = this.config
+        if (!dev) globalThis.dispatchEvent(new CustomEvent('blood-stopped', { detail: { bundle, version, words } }))
+    }
+
+    /** What Blood says of where it stopped, or null when it did not. */
     stopped() {
         const p = this.code.__blood_last_trap_ptr?.() >>> 0
         if (!p) return null
         const [kind, , at, size] = new Uint32Array(this.memory.buffer, p, 4)
         if (!kind && !size) return null
-        const { bundle, version, dev } = this.config
-        if (!dev) globalThis.dispatchEvent(new CustomEvent('blood-stopped', { detail: { bundle, version, words: `trap: ${kind}` } }))
+        this.record(`trap: ${kind}`)
         return `Blood stopped${size && at + size <= this.memory.buffer.byteLength ? ` in ${this.decoder.decode(new Uint8Array(this.memory.buffer, at, size))}` : ''} (trap ${kind})`
     }
 
@@ -427,6 +433,19 @@ export class BloodView {
         for (const [name, value] of [['role', 'alertdialog'], ['aria-modal', this.whole], ['aria-label', this.config.stopped]]) note.setAttribute(name, value)
         again.onclick = () => location.reload()
         again.focus()
+    }
+
+    /** A part of the page's own code did not come, or does not run: a stop like Blood's, so it is said and not left empty. */
+    without(file, error) {
+        if (this.broken) return
+        this.record(`${file}: ${error.name}`)
+        this.fail(new Error(`${file}: ${error.message}`, { cause: error }))
+    }
+
+    /** Something of the page did not work and the app goes on: said in the console, and on the page under `vein dev`. */
+    amiss(words, error) {
+        console.error(`Blood: ${words}`, error ?? '')
+        this.tell?.(words)
     }
 
     wake() {
@@ -531,6 +550,8 @@ export class BloodView {
         if (this.fingers.size) return
         if (e.target.closest?.('[data-scrolls]')) return
         // The wheel with Ctrl or Command down is a pinch; with Command, where nothing is pinched, it is a wheel.
+        // A mouse's wheel on a Mac sends one small step many times over, and faster ones as many of it.
+        const ticks = e.deltaMode === 0 && e.deltaY !== 0 && Math.abs(e.deltaY / TICK - Math.round(e.deltaY / TICK)) < 1e-6
         if ((e.ctrlKey || e.metaKey) && (this.wheelPinch(e) || e.ctrlKey)) return
         e.preventDefault()
         const line = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? this.height : 1, p = this.place(e)
@@ -538,8 +559,8 @@ export class BloodView {
         const stepped = (by, wheel) => Math.abs(by) >= 60 && Number.isInteger(wheel / 120)
         const notched = e.deltaMode === 1 || stepped(e.deltaY, e.wheelDeltaY) || (!e.deltaY && stepped(e.deltaX, e.wheelDeltaX))
         // The bit over the place across is for Ctrl or Command held, which here is a pinch already.
-        const at = (v, most = 0x3FFF) => Math.max(0, Math.min(v | 0, most))
-        this.send(Wheel, (((notched ? Notched : 0) << 28) | at(p.x, 0x1FFF) << 14 | at(p.y)) >>> 0, fixed(-e.deltaX * line), fixed(-e.deltaY * line), undefined, e.timeStamp)
+        const at = (v) => Math.max(0, Math.min(v | 0, 0x1FFF))
+        this.send(Wheel, (((notched ? Notched : 0) << 28) | at(p.x) << 14 | (ticks ? Ticks : 0) | at(p.y)) >>> 0, fixed(-e.deltaX * line), fixed(-e.deltaY * line), undefined, e.timeStamp)
     }
 
     /** What two fingers on a screen would say (`gesture.blood`): `scale` times as far apart as when they began.
@@ -596,7 +617,7 @@ export class BloodView {
         const mods = held(e) | (e.repeat ? 16 : 0) | (unless ? IfBound : 0) | (e.key === 'ContextMenu' ? 2 : 0)
         // The browser loses a shortcut of its own (find, print, reload) only while the app has that one bound.
         this.took = false
-        this.send(Key, mods, code, 0)
+        this.send(Key, mods, code, placeOf(e))
         // So is its menu, on Shift+F10 and the Menu key, and F5 and its like.
         if (this.took || !command && !unless && !(code >= 0xF704 && code <= 0xF70F)) e.preventDefault()
     }
@@ -607,7 +628,7 @@ export class BloodView {
         // The browser has moved its caret and may not have said so yet, and what follows writes Blood's back over it.
         if (document.activeElement === this.input) this.selected()
         if (modifiers.includes(e.key)) this.send(Mods, held(e), 0, 0)
-        else if (codeOf(e)) this.send(KeyUp, held(e), codeOf(e), 0)
+        else if (codeOf(e)) this.send(KeyUp, held(e), codeOf(e), placeOf(e))
     }
     /** Blood's field is the truth, except for the selection right after the browser made an edit. */
     type(edited) {

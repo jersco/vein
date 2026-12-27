@@ -2053,7 +2053,9 @@ there then hears nothing of it: not `v.tap()`, not `v.tap_over()`, and not the d
 button is no part of. A tap is told
 once; `clicks` is 2 for the second of a double tap. `v.pan(.Frame)` draws a frame to take several things with: the
 mouse's left button draws at once, a finger holds still and then draws, and a finger that moves at once still scrolls or
-moves what is under it. Let go without moving, a finger's hold is a long press: a frame of no size.
+moves what is under it. Let go without moving, a finger's hold is a long press: a frame of no size. Over a map, where
+moving comes first, say `.ShiftFrame` instead: the mouse's plain drag then moves what is zoomed there and draws with
+Shift held, a finger does as before, and your block hears the same.
 
 ```blood
 v.col("board", ui.Box { w: .Fill, h: .Fixed(420.0) }) { mut v =>
@@ -2078,7 +2080,8 @@ v.col("board", ui.Box { w: .Fill, h: .Fixed(420.0) }) { mut v =>
 size of the frame from its first corner, below zero to the left and up, in the same points; a box at that corner
 follows them with `wider` and `taller`, as `gallery/board.blood` does. Near an edge of what `zoom_by_fingers` moves, it
 moves on by itself and the first corner stays at its place on it. A mouse's right and middle button drag what is zoomed,
-and its wheel zooms it. A second finger ends the frame with `.Cancel` and pinches.
+and its wheel zooms it. A drag with Command (Control on others) stays a `.Frame`'s, with `mods.cmd`; it moves what is
+zoomed past what lies on it, and under a `.ShiftFrame`. A second finger ends the frame with `.Cancel` and pinches.
 
 A box whose only control is for the keys and a screen reader, as the track of a slider, asks with `v.tap_over()`:
 it hears a finger or the left button there too, and the control is not pressed by it, from beside either.

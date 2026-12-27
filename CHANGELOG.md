@@ -4,6 +4,55 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+### Ground under the hand
+
+- **Keys held drive tilted ground.** W, A, S and D or the arrows move it, Q and E (or Shift with left or right) turn
+  it, Shift with a letter is twice as fast, and it picks up speed and runs out without running `draw`. The letters are
+  places on the keyboard, so a French one drives with Z, Q, S and D. A key your app binds with `View.key` stays your
+  app's, nothing drives while somebody types, and Up and Down stay a box's with `View.arrow_keys`. Before, Shift and an
+  arrow turned it 22.5 degrees a press. In a test, `p.key(app, "up")` is a tap, which moves it a step.
+- **`v.pan(.ShiftFrame)`**: a frame over a map, where moving comes first. A mouse's plain drag moves what is zoomed and
+  Shift draws the frame. `.Frame` draws on a plain drag, as before.
+- A drag with Command (Control on others) moves what is zoomed, past what lies on it. A `.Frame` over it keeps that
+  drag, with `mods.cmd`, as before.
+- A Mac's mouse zooms with its wheel in a browser, as other wheels do, and a trackpad still moves.
+- Flicked, tilted ground stops sooner, and it gives under two fingers past its edge as under one. A double tap on it
+  comes closer step by step rather than all at once. What is zoomed flat, a photo, flicks and double-taps as before.
+
+### Doors
+
+- `ui.Draw.blend`: with `blend: false`, a draw of a door with `depth` puts what its shader gives in place of what was
+  there. For what is solid everywhere and never discards: a phone then does not paint what it hides.
+- A door with many pictures costs less script a frame: each picture's name is worked out once.
+- On Android phones that draw with OpenGL, a door that asked for `smooth` had hard edges since 0.5.21. It is smooth
+  again.
+
+### The web
+
+- When the file that paints doors did not load or did not run, a page showed an empty box and not a word. It now says
+  it as any stop: "Something went wrong." with "Start again", on the page and in the terminal under `vein dev`, and to
+  a plugin that listens for `blood-stopped`, as `door.js: TypeError` or the like.
+- A file dropped on a page that the browser has no room to keep is left out and said in the console, where the whole
+  drop was lost.
+- A slip in a plugin's `.js` file left the page as it was launched and not a word. The page now says "Something went
+  wrong." with "Start again"; under `vein dev` it names the file and the line, on the page and in the terminal, and
+  loads anew when the file is saved. On a Mac `vein check`, `vein build web` and `vein dev web` find a script that does
+  not parse before any page is opened, without Node.
+- Under `vein dev`, a door's shader that does not compile and a file of `assets/` a door cannot read are now said on
+  the page and in the terminal, not only in the browser's console.
+
+### The tool
+
+- **`vein check` names a box that says what its call passes by.** A `v.stack` starts its children at its corner, so
+  `align`, `justify` and `gap` in its `ui.Box` do nothing, and neither do `align` and `justify` on a `v.scroll`, a
+  `v.grid` or a `v.list`. It says where, and what to write instead. The Gallery's lens had one such.
+
+### Packages
+
+- A package may bring files of its own in an `assets/` folder: they go into every app that uses it, under its name, so
+  `asset:life/grain.png` is `assets/grain.png` of the package `life`. An app's font may be one of them, and the package's
+  licences go into the app's. See [files of its own](docs/plugins.md#files-of-its-own).
+
 ## 0.5.23
 
 ### `vein dev web` and code that does not link

@@ -2,7 +2,7 @@
 // drawing of those pictures. Included by metal_mac.m. `ui.engine.Decl.door_calls` (pkg/ui/ext/door_engine.blood) says what
 // comes; what a shader is given is in pkg/ui/ext/door.wgsl.
 
-typedef struct { uint64_t shader, records, vertices, indices; uint32_t instances, corners, numbers, numbers_at, textures, textures_at, cull, sheer; } UiDoorDraw;
+typedef struct { uint64_t shader, records, vertices, indices; uint32_t instances, corners, numbers, numbers_at, textures, textures_at, cull, sheer, blend; } UiDoorDraw;
 // `samples` are those of the layer a door with depth is painted in, and 0 without depth; `share` and `dots` are as
 // `door_calls` says them, and `fine` what they make of this screen: the share of its pixels across that it is painted
 // with. `layer` and `box` are where it has been painted ahead of the frame, and
@@ -23,8 +23,9 @@ static void mark_image_used(UiMetal *m, uint32_t img, id<MTLTexture> tex) {
 
 @interface UiDoorProgram : NSObject
 @property(nonatomic, strong) id<MTLRenderPipelineState> state;
-// The same for a pass with a depth buffer, of one sample or of four, made from `made` for the first such door that uses it.
-@property(nonatomic, strong) id<MTLRenderPipelineState> deep, smooth;
+// The same for a pass with a depth buffer, of one sample or of four, and each without blending for a draw that asks,
+// made from `made` for the first such draw.
+@property(nonatomic, strong) id<MTLRenderPipelineState> deep, smooth, deepSolid, smoothSolid;
 @property(nonatomic, strong) MTLRenderPipelineDescriptor *made;
 @property(nonatomic) BOOL fields, shapes;
 // The bytes of one record and of one corner of the shape.
@@ -181,6 +182,7 @@ static void ui_door_read(UiDoors *d, const uint8_t *data, uint64_t len) {
             uint32_t how = word();
             draw.cull = how & 1;
             draw.sheer = how >> 1 & 1;
+            draw.blend = how >> 2 & 1;
             draw.numbers_at = (uint32_t)(d.numbers.length / 4);
             draw.textures_at = (uint32_t)(d.textures.length / sizeof(UiDoorTexture));
             // Taken whole: some hundred come with each of some hundred draws, and an append each cost 0.1 ms a frame.
@@ -295,13 +297,19 @@ static id<MTLTexture> ui_door_layers(UiMetal *m, UiDoors *d, id<MTLTexture> text
 static void ui_door_one(UiMetal *m, UiDoors *d, id<MTLRenderCommandEncoder> enc, const UiDoorDraw *draw, uint32_t samples) {
     UiDoorProgram *p = d.programs[@(draw->shader)];
     if (!p.state || !draw->instances || !draw->corners) return;
-    id<MTLRenderPipelineState> state = samples == 0 ? p.state : samples == 1 ? p.deep : p.smooth;
+    // Only in a door with depth: one painted straight into the frame writes what its box's round corners cut away too.
+    const bool solid = !draw->blend && samples;
+    id<MTLRenderPipelineState> state = samples == 0 ? p.state : samples == 1 ? (solid ? p.deepSolid : p.deep) : (solid ? p.smoothSolid : p.smooth);
     if (!state) {
         p.made.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
         p.made.rasterSampleCount = samples;
+        p.made.colorAttachments[0].blendingEnabled = !solid;
         state = [m->device newRenderPipelineStateWithDescriptor:p.made error:nil];
+        p.made.colorAttachments[0].blendingEnabled = YES;
         if (!state) return;
-        if (samples == 1) p.deep = state; else p.smooth = state;
+        if (samples == 1) { if (solid) p.deepSolid = state; else p.deep = state; }
+        else if (solid) p.smoothSolid = state;
+        else p.smooth = state;
     }
     id<MTLBuffer> records = draw->records ? d.kept[@(draw->records)] : nil;
     id<MTLBuffer> vertices = draw->vertices ? d.kept[@(draw->vertices)] : nil;

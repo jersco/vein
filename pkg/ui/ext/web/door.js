@@ -127,14 +127,14 @@ export class Doors {
             if (indices) kept.last = new Uint16Array(data, 0, data.byteLength >> 1).reduce((a, b) => (a > b ? a : b), 0)
             this.put(kept, new Uint8Array(data), indices)
             this.renderer.again()
-        }).catch((e) => console.error(`A door cannot read assets/${name}: ${e.message}`))
+        }).catch((e) => this.renderer.amiss(`A door cannot read assets/${name}: ${e.message}`))
     }
 
     /** How many instances and corners a draw has: what the frame says, or what its files hold. Null, said once, for a
      *  file that does not fit. */
     counts(draw, layout, records, vertices, indices) {
         const wrong = (file, words) => {
-            if (!file.said) console.error(`assets/${file.name} is ${file.size} bytes: ${words}`)
+            if (!file.said) this.renderer.amiss(`assets/${file.name} is ${file.size} bytes: ${words}`)
             file.said = true
             return null
         }
@@ -158,15 +158,16 @@ export class Doors {
             for (const made of old.bound.values()) this.unbind(made)
             gl.deleteProgram(old.program)
         }
+        const errors = []
         for (const [kind, source] of [[gl.VERTEX_SHADER, parts.vertex], [gl.FRAGMENT_SHADER, parts.fragment]]) {
             const stage = gl.createShader(kind)
             gl.shaderSource(stage, source)
             gl.compileShader(stage)
             gl.attachShader(program, stage)
-            if (!gl.getShaderParameter(stage, gl.COMPILE_STATUS)) console.error(`A door's shader: ${gl.getShaderInfoLog(stage)}`)
+            if (!gl.getShaderParameter(stage, gl.COMPILE_STATUS)) errors.push(gl.getShaderInfoLog(stage))
         }
         gl.linkProgram(program)
-        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) { console.error(`A door's shader: ${gl.getProgramInfoLog(program)}`); this.programs.set(id, null); return }
+        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) { this.renderer.amiss(`A door's shader: ${errors.join('') || gl.getProgramInfoLog(program)}`); this.programs.set(id, null); return }
         gl.useProgram(program)
         for (const stage of ['vs', 'fs']) {
             for (const [block, at] of [[`door_${stage}`, 0], [`numbers_${stage}`, 1]]) {
@@ -210,6 +211,7 @@ export class Doors {
                 at += 5
                 draw.cull = (how & 1) !== 0
                 draw.sheer = (how & 2) !== 0
+                draw.blend = (how & 4) !== 0
                 // Most draws of a door are given the same numbers as the one before them: those are one array.
                 let same = last !== null && last.count === count
                 for (let i = 0; same && i < count; i++) same = whole[at + i] === last.bits[i]
@@ -431,7 +433,15 @@ export class Doors {
         gl.bufferData(gl.UNIFORM_BUFFER, door, gl.STREAM_DRAW)
         gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, made.uniforms)
         made.has = null
-        for (const draw of place.draws) this.one(draw)
+        // What the chip has on now, so that a draw that wants what is already on says nothing.
+        const state = { blend: true, cull: false, sheer: false }
+        gl.enable(gl.BLEND)
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+        for (const draw of place.draws) this.one(draw, state, place.samples > 0)
+        // Everything after a door expects what was on before it.
+        if (!state.blend) { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA) }
+        if (state.cull) gl.disable(gl.CULL_FACE)
+        if (state.sheer) gl.depthMask(true)
         gl.bindVertexArray(null)
     }
 
@@ -463,7 +473,7 @@ export class Doors {
         for (const kept of made.of) if (kept) (kept.bound ??= new Set()).add(made)
     }
 
-    one(draw) {
+    one(draw, state, deep) {
         const gl = this.renderer.gl, made = this.made, layout = this.programs.get(draw.shader)
         if (!layout || !draw.instances || !draw.corners) return
         const records = draw.records ? this.kept.get(draw.records) : null
@@ -490,13 +500,21 @@ export class Doors {
             made.has = draw.numbers
         }
         this.bind(layout, records, vertices, indices)
+        // A solid draw writes its own colour; blended ones blend. Only changes when the draw differs from the last.
+        // Only in a door with depth: one painted straight into the frame writes what its box's round corners cut away too.
+        const blend = draw.blend || !deep
+        if (blend !== state.blend) {
+            state.blend = blend
+            if (state.blend) { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA) } else gl.disable(gl.BLEND)
+        }
         // The front is what goes anticlockwise on screen, as GL has it from the start.
-        if (draw.cull) gl.enable(gl.CULL_FACE)
-        if (draw.sheer) gl.depthMask(false)
+        if (draw.cull !== state.cull) {
+            state.cull = draw.cull
+            if (state.cull) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE)
+        }
+        if (draw.sheer !== state.sheer) { state.sheer = draw.sheer; gl.depthMask(!state.sheer) }
         if (indices) {
             gl.drawElementsInstanced(gl.TRIANGLES, count.corners, gl.UNSIGNED_SHORT, 0, count.instances)
         } else gl.drawArraysInstanced(gl.TRIANGLES, 0, count.corners, count.instances)
-        if (draw.cull) gl.disable(gl.CULL_FACE)
-        if (draw.sheer) gl.depthMask(true)
     }
 }

@@ -10,6 +10,7 @@ pub enum Msg {
     /// The frame's first corner and the pointer on the map, and the size the slides draw.
     Framed { kind: ui.DragKind, a: (f32, f32), b: (f32, f32), size: (f32, f32), mods: ui.Mods }
     Tapped { tap: ui.Tap, at: (f32, f32) }
+    Dragged
 }
 
 /// Where the cards stand on a map of 1000 by 1000, each 60 by 40. The last is off the screen to the right.
@@ -25,6 +26,11 @@ pub struct App {
     menued: bool = false
     mirrored: bool = false
     least: f32 = 1.0
+    /// The map moves first: `.ShiftFrame`.
+    shifted: bool = false
+    /// A mark on the map that is dragged about by itself and is no control.
+    marked: bool = false
+    drags: u64 = 0
     starts: u64 = 0
     ends: u64 = 0
     cancels: u64 = 0
@@ -81,6 +87,7 @@ impl ui.App<Msg> for App {
                 s.mods = mods
             }
             .Tapped { tap, at } => { s.clicks.push(tap); s.at = at }
+            .Dragged => s.drags += 1
         }
     }
 }
@@ -92,7 +99,7 @@ priv fn App.map(s: App, mut v: ui.View<Msg>) {
         let across = v.live("across", 0.0, motion.SETTLE)
         let down = v.live("down", 0.0, motion.SETTLE)
         if s.menued && v.pan(.Menu) is .Some(e) && e.kind is .Start { v.answer(.Menu) }
-        if v.pan(.Frame, .Some(across), .Some(down)) is .Some(e) {
+        if v.pan(if s.shifted { .ShiftFrame } else { .Frame }, .Some(across), .Some(down)) is .Some(e) {
             v.quiet_within(ui.Rect { x: -10000.0, y: -10000.0, w: 20000.0, h: 20000.0 })
             let a = z.point(e.rect, e.x - e.dx, e.y - e.dy)
             let b = z.point(e.rect, e.x, e.y)
@@ -107,6 +114,13 @@ priv fn App.map(s: App, mut v: ui.View<Msg>) {
                     v.follow(z.scale, [ui.Stop { at: 1.0 }, ui.Stop { at: 2.0, scale: 2.0 }])
                     v.stack("world", ui.Box { w: .Fixed(1000.0), h: .Fixed(1000.0), align: .Start, justify: .Start }) { mut v =>
                         v.place(-300.0, -250.0)
+                        if s.marked {
+                            v.col("mark", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0) }) { mut v =>
+                                v.place(500.0, 420.0)
+                                if v.pan(.Any) is .Some(e) && e.kind is .End { v.answer(.Dragged) }
+                                v.text("t", "Mark", ui.StyleId.none())
+                            }
+                        }
                         for i in 0..CARDS.len() {
                             v.col(NAMES[i], ui.Box { w: .Fixed(60.0), h: .Fixed(40.0) }) { mut v =>
                                 v.place(CARDS[i].0, CARDS[i].1)
@@ -188,6 +202,94 @@ test "the mouse's left button draws at once, any way round, with the keys held" 
         assert at_point(app.a, 640.0, 590.0) && at_point(app.b, 380.0, 390.0)
         assert app.picked.len() == 2u64 && app.clicks.len() == 0u64 && same(p.rect("Near"), was)
     }
+}
+
+test "where the map moves first, the mouse's plain drag moves it and Shift draws the frame, and a finger still draws" {
+    let p = testing.phone<Msg>()
+    p.mouse()
+    let app = App { shifted: true }
+    p.show(mut app)
+    let was = p.rect("Near")
+    let (x, y) = (was.x - 120.0, was.y - 170.0)
+    p.finger_down(mut app, x + 80.0, y + 140.0)
+    p.move_to(mut app, x + 140.0, y + 140.0)
+    p.rest(mut app, 0.2)
+    p.lift(mut app)
+    p.rest(mut app, 1.0)
+    assert app.starts == 0u64 && p.rect("Near").x > was.x + 30.0
+    let now = p.rect("Near")
+    let (x, y) = (now.x - 120.0, now.y - 170.0)
+    p.holding(ui.Mods { shift: true })
+    p.finger_down(mut app, x + 80.0, y + 140.0)
+    // Short of the edge, where the map would move on by itself.
+    p.move_to(mut app, x + 160.0, y + 340.0)
+    p.lift(mut app)
+    assert app.starts == 1u64 && app.ends == 1u64 && app.mods.shift && same(p.rect("Near"), now)
+    p.holding()
+
+    let touch = testing.phone<Msg>()
+    let held = App { shifted: true }
+    touch.show(mut held)
+    let near = touch.rect("Near")
+    touch.finger_down(mut held, near.x - 40.0, near.y - 30.0)
+    touch.rest(mut held, 0.6)
+    touch.move_to(mut held, near.x + 70.0, near.y + 50.0)
+    touch.lift(mut held)
+    assert held.starts == 1u64 && held.ends == 1u64 && held.picked.len() == 1u64 && same(touch.rect("Near"), near)
+}
+
+test "Command and a drag moves the map past what lies on it, but a plain frame over bare ground keeps it" {
+    let p = testing.phone<Msg>()
+    p.mouse()
+    let app = App {}
+    p.show(mut app)
+    let was = p.rect("Near")
+    p.holding(ui.Mods { cmd: true })
+    // From a card, which keeps its press from a frame.
+    p.finger_down(mut app, was.x + 30.0, was.y + 20.0)
+    p.move_to(mut app, was.x + 90.0, was.y + 20.0)
+    p.rest(mut app, 0.2)
+    p.lift(mut app)
+    p.rest(mut app, 1.0)
+    assert app.starts == 0u64 && app.cards.len() == 0u64 && p.rect("Near").x > was.x + 30.0
+    // And from what has a drag of its own, which is no control.
+    app.marked = true
+    p.show(mut app)
+    let near = p.rect("Near")
+    p.finger_down(mut app, near.x + 90.0, near.y + 10.0)
+    p.move_to(mut app, near.x + 30.0, near.y + 10.0)
+    p.rest(mut app, 0.2)
+    p.lift(mut app)
+    p.rest(mut app, 1.0)
+    assert app.starts == 0u64 && app.drags == 0u64 && p.rect("Near").x < near.x - 30.0
+    let now = p.rect("Near")
+    let (x, y) = (now.x - 120.0, now.y - 170.0)
+    // Over the bare ground the frame has it, and hears Command.
+    p.finger_down(mut app, x + 80.0, y + 140.0)
+    p.move_to(mut app, x + 160.0, y + 340.0)
+    p.lift(mut app)
+    assert app.starts == 1u64 && app.ends == 1u64 && app.mods.cmd && same(p.rect("Near"), now)
+    p.holding(ui.Mods { ctrl: true })
+    p.finger_down(mut app, x + 80.0, y + 140.0)
+    p.move_to(mut app, x + 160.0, y + 340.0)
+    p.lift(mut app)
+    assert app.starts == 2u64 && app.ends == 2u64 && !app.mods.cmd && same(p.rect("Near"), now)
+    p.holding()
+
+    // Where the map moves first, Command and a drag over the bare ground moves it.
+    let q = testing.phone<Msg>()
+    q.mouse()
+    let first = App { shifted: true }
+    q.show(mut first)
+    let near = q.rect("Near")
+    q.holding(ui.Mods { cmd: true })
+    q.finger_down(mut first, near.x - 40.0, near.y - 30.0)
+    q.move_to(mut first, near.x + 20.0, near.y - 30.0)
+    q.rest(mut first, 0.2)
+    q.lift(mut first)
+    q.rest(mut first, 1.0)
+    assert first.starts == 0u64 && q.rect("Near").x > near.x + 30.0
+    q.holding()
 }
 
 test "the right and the middle button drag the map, and so does the wheel, both ways" {

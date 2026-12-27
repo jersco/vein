@@ -18,7 +18,7 @@ static uint32_t modsOf(UIKeyModifierFlags held); // in `BloodKeys.inc`
 }
 - (void)scrolled:(uint32_t)flags of:(UIGestureRecognizer *)g by:(CGPoint)by {
     CGPoint at = [g locationInView:self];
-    uint32_t x = (uint32_t)MAX(0, MIN(at.x, 0x1FFF)), y = (uint32_t)MAX(0, MIN(at.y, 0x3FFF));
+    uint32_t x = (uint32_t)MAX(0, MIN(at.x, 0x1FFF)), y = (uint32_t)MAX(0, MIN(at.y, 0x1FFF));
     uint32_t held = g.modifierFlags & (UIKeyModifierCommand | UIKeyModifierControl) ? Held : 0;
     _own = (uint64_t)(CACurrentMediaTime() * 1e9);
     [self send:Wheel mods:flags << 28 | held | x << 14 | y a:fixed(by.x) b:fixed(by.y) text:nil];

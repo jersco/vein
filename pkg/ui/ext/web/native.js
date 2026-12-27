@@ -223,7 +223,7 @@ export class Native {
     /** Blood asks for something. It is still in the middle of a frame, so the call runs right after. */
     asked(id, name, args) {
         this.queue.push([BigInt.asUintN(64, id), name, args])
-        if (this.queue.length === 1) queueMicrotask(() => { const all = this.queue; this.queue = []; for (const [id, name, args] of all) this.run(id, name, args) })
+        if (this.queue.length === 1) queueMicrotask(() => { const all = this.queue; this.queue = []; for (const [id, name, args] of all) this.run(id, name, args).catch((error) => this.host.amiss(`${name}: ${error.message}`, error)) })
     }
     async run(id, name, args) {
         if (name === 'picture.load') return this.picture(new Reader(args))
@@ -312,7 +312,7 @@ export class Native {
     }
     /** The graphics card forgot everything. */
     reload() { const all = [...this.pictures.values()]; for (const p of all) this.load(p.slot, p.source, p.w, p.h) }
-    picture(r) { this.load(r.int(), r.text(), r.num(), r.num()) }
+    picture(r) { return this.load(r.int(), r.text(), r.num(), r.num()) }
     async load(slot, source, w, h) {
         const { host } = this
         this.pictures.get(slot)?.stop.abort()

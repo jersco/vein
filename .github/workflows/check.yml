@@ -3,15 +3,14 @@ name: check
 # Everything runs on GitHub's free machines for public repositories: Linux for what needs no Mac, and a Mac for iPhone and
 # Mac apps. Many small jobs at the same time, since the whole takes as long as its longest. A pull request from anyone gets the same checks. No job has a secret or may write to the repository.
 #
-# Two halves. "Ready to release" is what a release waits for: everything compiles, every test on Linux, the web build tapped in
-# a browser, an Android build, and the tool packed for each system and installed on Linux. What takes long or needs a rare machine (phones,
-# other browsers, everything on a Mac) starts after it, so that it takes no machine from the first half, and ends in
-# "Checked". What it finds is mended in the next release, so look at it.
+# Two halves. Every push to main gets the first: everything compiles, every test on Linux, the web build tapped in a
+# browser, an Android build, and the tool packed for each system and installed on Linux. It ends in "Ready to release". What
+# takes long or needs a rare machine (phones, other browsers, everything on a Mac) runs for a pull request, and when it is
+# asked for: `gh workflow run check.yml`. Do that before a release, and look at what "Checked" says.
 on:
   pull_request:
   push:
-    # A commit is checked here first and then becomes main as it is, with its checks, so main needs no run of its own.
-    branches: ["ci/**"]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -22,7 +21,8 @@ env:
 
 concurrency:
   group: check-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # On main a run that began finishes, and of those that wait only the newest is kept.
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   files:
@@ -38,6 +38,8 @@ jobs:
         run: sh scripts/check/spacing.sh
       - name: Vein names no package of game graphics
         run: sh scripts/check/no-life.sh
+      - name: Every script a browser loads parses
+        run: sh scripts/check/web-syntax.sh
       - name: Lines of ours in Blood's engine only get fewer
         run: node scripts/check/engine-line.mjs
       - name: No host and no tool names a package
@@ -157,6 +159,7 @@ jobs:
   install-old:
     name: Installs on a Linux of 2020, and plugins from outside run nothing
     needs: ready
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -205,6 +208,7 @@ jobs:
   web-more:
     name: Web, ${{ matrix.name }}
     needs: ready
+    if: github.event_name != 'push'
     # Play the build people get: without this, `vein test --on web` compiles the quick way.
     env: { VEIN_WEB_FULL: "1" }
     strategy:
@@ -212,7 +216,7 @@ jobs:
       matrix:
         include:
           - { name: closed and killed with something to keep, run: "sh scripts/test/saving/run.sh web" }
-          - { name: scrolled with a finger and dropped on, run: "./vein build gallery web && node scripts/test/web-touch.mjs build/web/gallery && node scripts/test/web-drop.mjs build/web/gallery && node scripts/test/web-keys.mjs build/web/gallery && node scripts/test/web-reader.mjs build/web/gallery && node scripts/test/web-text.mjs && node scripts/test/web-editor.mjs && node scripts/test/web-address.mjs build/web/gallery", keep: true }
+          - { name: scrolled with a finger and dropped on, run: "./vein build gallery web && node scripts/test/web-touch.mjs build/web/gallery && node scripts/test/web-drop.mjs build/web/gallery && node scripts/test/web-lazy.mjs build/web/gallery && node scripts/test/web-keys.mjs build/web/gallery && node scripts/test/web-reader.mjs build/web/gallery && node scripts/test/web-text.mjs && node scripts/test/web-editor.mjs && node scripts/test/web-address.mjs build/web/gallery", keep: true }
           - { name: opened again on a bad network and storing, run: "node scripts/test/web-open.mjs && sh scripts/test/storage/run.sh web && node scripts/test/redirect-test.mjs && sh scripts/test/betterauth/run.sh" }
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -237,13 +241,14 @@ jobs:
   engines:
     name: Web in ${{ matrix.browser }}, ${{ matrix.name }}
     needs: ready
+    if: github.event_name != 'push'
     strategy:
       fail-fast: false
       matrix:
         browser: [webkit, firefox]
         name: [tapped and typed, kept and opened again]
         include:
-          - { name: tapped and typed, run: "./vein test gallery --on web && ./vein build gallery web && node scripts/test/web-touch.mjs build/web/gallery && node scripts/test/web-drop.mjs build/web/gallery && node scripts/test/web-keys.mjs build/web/gallery && node scripts/test/web-text.mjs && node scripts/test/web-editor.mjs && node scripts/test/web-address.mjs build/web/gallery" }
+          - { name: tapped and typed, run: "./vein test gallery --on web && ./vein build gallery web && node scripts/test/web-touch.mjs build/web/gallery && node scripts/test/web-drop.mjs build/web/gallery && node scripts/test/web-lazy.mjs build/web/gallery && node scripts/test/web-keys.mjs build/web/gallery && node scripts/test/web-text.mjs && node scripts/test/web-editor.mjs && node scripts/test/web-address.mjs build/web/gallery" }
           - { name: kept and opened again, run: "sh scripts/test/saving/run.sh web && node scripts/test/web-open.mjs && sh scripts/test/storage/run.sh web && node scripts/test/redirect-test.mjs && sh scripts/test/betterauth/run.sh" }
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -305,6 +310,7 @@ jobs:
   android-more:
     name: Android, what is checked without a phone
     needs: ready
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -354,6 +360,7 @@ jobs:
   android-guide:
     name: The plugin guide, followed word for word
     needs: ready
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -378,6 +385,7 @@ jobs:
       fail-fast: false
       matrix: { include: [{ api: "30", android: 11 }, { api: "34", android: 14 }, { api: "37.2", android: 17 }] }
     needs: [android, android-more, ready]
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -412,6 +420,7 @@ jobs:
   android-touch:
     name: Touch on Android, and plugins from outside
     needs: ready
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -446,6 +455,7 @@ jobs:
   backends:
     name: Android's two backends draw alike
     needs: ready
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -464,6 +474,7 @@ jobs:
   apple-tests:
     name: Tests on a Mac
     needs: ready
+    if: github.event_name != 'push'
     runs-on: macos-26
     timeout-minutes: 30
     # Three slow cores: a test that takes 10 seconds elsewhere needs 40 there.
@@ -529,6 +540,7 @@ jobs:
   apple-pack:
     name: Installs on a Mac
     needs: ready
+    if: github.event_name != 'push'
     runs-on: macos-26
     timeout-minutes: 20
     env: { DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer }
@@ -544,6 +556,7 @@ jobs:
   apple:
     name: iPhone and Mac apps
     needs: ready
+    if: github.event_name != 'push'
     runs-on: macos-26
     timeout-minutes: 30
     env: { DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer }
@@ -598,14 +611,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: echo "What a release waits for has passed. The long checks start now."
+      - run: echo "What a release waits for has passed."
 
   # The one answer that a pull request waits for. It passes only when every job did. A job that got no
   # machine or ran out of time ends as cancelled, which says nothing about Vein, and this says which of the two it was.
   checked:
     name: Checked
     needs: [ready, files, code, linux, install, install-old, web, web-more, engines, android, android-more, android-guide, android-old, android-touch, backends, apple-tests, apple, apple-pack]
-    if: always()
+    if: always() && github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

@@ -6,7 +6,7 @@ import { inflateSync } from 'node:zlib'
 
 const names = ['records', 'the shader\'s numbers', 'one over another, and half clear', 'written by fn frame', 'a shape with indices', 'a picture under any alpha', 'a picture in layers', 'cut by round corners', 'faded', 'turned, with a box over it',
     'depth: two triangles that cross', 'depth: a later draw behind, and nothing before 0 or behind 1', 'depth: a hole by discard', 'the same shader without depth',
-    'depth: two doors, one over the other', 'depth: two doors side by side', 'triangles seen from behind left out', 'depth: turned, faded and in round corners', 'depth: a picture in layers', 'a shape from files of assets/', 'depth: a sheer draw is hidden by what is nearer, and hides nothing', 'ground tilted and turned: tiles on it and above it', 'depth: a slanted edge is smooth where asked for, and only there', 'a slow door that may be coarser is, on a screen with pixels to spare, and the words over it are not', 'dots: at most so many pixels to a point, alone and coarser']
+    'depth: two doors, one over the other', 'depth: two doors side by side', 'triangles seen from behind left out', 'depth: turned, faded and in round corners', 'depth: a picture in layers', 'a shape from files of assets/', 'depth: a sheer draw is hidden by what is nearer, and hides nothing', 'ground tilted and turned: tiles on it and above it', 'depth: a slanted edge is smooth where asked for, and only there', 'a slow door that may be coarser is, on a screen with pixels to spare, and the words over it are not', 'dots: at most so many pixels to a point, alone and coarser', 'depth: a draw that does not blend takes the place of what was there']
 const near = 10 // How far apart two channels may be, of 255.
 
 function png(file) {
@@ -52,20 +52,28 @@ const top = inner(0, p.high - 1, (y) => p.at(mid, y)), bottom = inner(p.high - 1
 if (!(right - left > 100 && bottom - top > 100)) { console.log(`no proof in this picture (${left} to ${right}, ${top} to ${bottom} of ${p.wide} by ${p.high})`); process.exit(1) }
 const half = (right - left + 1) / 2, tall = (bottom - top + 1) / names.length
 let bad = 0
-// Nothing plain makes a slanted edge, so that row is not compared: its lines with a pixel between the two colours are
-// counted, most of them on the left, which asks for smooth edges, and hardly one on the right.
-const smoothed = (row) => {
-    const tall0 = top + row * tall, ink = p.at(left + half * 0.1, tall0 + tall * 0.2), ground = p.at(left + half * 0.9, tall0 + tall * 0.8)
-    const apart = (a, b) => Math.max(...a.map((c, k) => Math.abs(c - b[k]))) > near
+// Nothing plain makes a slanted edge, so that row is not compared. Its door is painted four points to a pixel, since a
+// picture of one pixel to a point smooths every finer edge by itself. Read in their middles, some of those large pixels
+// are a shade between the two colours on the left, which asks for smooth edges, and none on the right.
+const light = (c) => c.map((v) => ((v / 255 + 0.055) / 1.055) ** 2.4)
+const shades = (row) => {
+    // The picture's pixels in one of the door's, both ways: the door's is a whole number of them across the frame.
+    // The screen's pixels a point, said by a gray and so to be rounded.
+    const dot = 4 * (small ? 1 : Math.round(painted(row + 1)[1] * 8) / 8)
+    const wx = p.wide / Math.round(p.wide / dot), wy = p.high / Math.round(p.high / dot)
+    const tall0 = top + row * tall, ink = light(p.at(left + half * 0.1, tall0 + tall * 0.2)), ground = light(p.at(left + half * 0.9, tall0 + tall * 0.8))
+    const way = ground.map((v, k) => v - ink[k]), long = way.reduce((sum, v) => sum + v * v, 0)
     return [left, left + half].map((from) => {
-        let lines = 0, between = 0
-        for (let y = 3; y < tall - 3; y++, lines++) {
-            for (let x = 3; x < half - 3; x++) {
-                const c = p.at(from + x, tall0 + y)
-                if (apart(c, ink) && apart(c, ground)) { between++; break }
+        let between = 0
+        // Not those at the box's own edge, which every door smooths.
+        for (let j = Math.ceil(tall0 / wy) + 1; (j + 2) * wy <= tall0 + tall; j++) {
+            for (let i = Math.ceil(from / wx) + 1; (i + 2) * wx <= from + half; i++) {
+                const c = light(p.at(i * wx + wx / 2 - 0.5, j * wy + wy / 2 - 0.5))
+                const along = c.reduce((sum, v, k) => sum + (v - ink[k]) * way[k], 0) / long
+                if (along > 0.15 && along < 0.85) between++
             }
         }
-        return between / lines
+        return between
     })
 }
 // A gray of the last two rows is a quarter of the pixels in a point that its door was painted with. The right one is painted as
@@ -80,10 +88,9 @@ const inked = (row) => [left, left + half].map((from) => {
 })
 for (const [row, name] of names.entries()) {
     if (row === 22) {
-        if (small) { console.log(`– ${name}: not told in a picture made smaller than the screen`); continue }
-        const [with_depth, without] = smoothed(row), ok = with_depth > 0.8 && without < 0.1
+        const [smooth, hard] = shades(row), ok = smooth >= 4 && hard === 0
         if (!ok) bad++
-        console.log(`${ok ? '✓' : '✗'} ${name}${ok ? '' : `: ${(100 * with_depth).toFixed(0)} % of the lines on the left have a pixel between, and ${(100 * without).toFixed(0)} % on the right`}`)
+        console.log(`${ok ? '✓' : '✗'} ${name}: ${smooth} shades between on the left, ${hard} on the right`)
         continue
     }
     // The halves of the row of `dots` are not alike. `screen` is what the screen has: the row before says it on its right.

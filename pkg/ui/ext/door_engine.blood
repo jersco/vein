@@ -45,10 +45,13 @@ struct DrawAt {
     vertices: ui.Kept
     indices: ui.Kept
     textures: Vec<ui.Texture>
+    /// The `texture_name` of each of them: a hash of its source, worked out once.
+    names: Vec<u32>
     numbers: Vec<f32>
     written: bool
     cull_back: bool
     sheer: bool
+    blend: bool
     /// What `fn frame` wrote, when it has.
     now: Vec<u8> = []
     wrote: bool = false
@@ -119,11 +122,12 @@ priv const WRITTEN: u64 = 0x8000_0000_0000_0000u64
 
 /// Takes what `m` holds: a draw is declared with a door that is not kept.
 fn DrawAt.of(mut m: ui.Draw) -> ui.engine.DrawAt {
+    let names: Vec<u32> = [ui.engine.texture_name(t.source) for t in m.textures]
     ui.engine.DrawAt {
         shader: m.shader.id, code: std.mem.replace(mut m.shader.code, ""), record: m.shader.record, shape: m.shader.shape, corners: m.corners
         records: std.mem.replace(mut m.records, ui.Kept {}), vertices: std.mem.replace(mut m.vertices, ui.Kept {})
-        indices: std.mem.replace(mut m.indices, ui.Kept {}), textures: std.mem.replace(mut m.textures, [])
-        numbers: std.mem.replace(mut m.numbers, []), written: m.written, cull_back: m.cull_back, sheer: m.sheer
+        indices: std.mem.replace(mut m.indices, ui.Kept {}), textures: std.mem.replace(mut m.textures, []), names
+        numbers: std.mem.replace(mut m.numbers, []), written: m.written, cull_back: m.cull_back, sheer: m.sheer, blend: m.blend
     }
 }
 
@@ -136,7 +140,7 @@ fn DrawAt.copied(d: ui.engine.DrawAt) -> ui.engine.DrawAt {
     now.append_copy(d.now)
     ui.engine.DrawAt {
         shader: d.shader, code: d.code.clone(), record: d.record, shape: d.shape, corners: d.corners
-        records: d.records.copied(), vertices: d.vertices.copied(), indices: d.indices.copied(), textures, numbers, written: d.written, cull_back: d.cull_back, sheer: d.sheer, now, wrote: d.wrote
+        records: d.records.copied(), vertices: d.vertices.copied(), indices: d.indices.copied(), textures, names: d.names.clone(), numbers, written: d.written, cull_back: d.cull_back, sheer: d.sheer, blend: d.blend, now, wrote: d.wrote
     }
 }
 
@@ -259,7 +263,7 @@ fn DoorAt.encode(d: ui.engine.DoorAt, number: u64, at: ui.Rect, inside: ui.Rect,
         for t in 0..d.draws[i].textures.len() {
             out.push(ui.engine.ImageInst {
                 rect: std.simd.f32x4.from_array([0.0, 0.0, d.draws[i].textures[t].wide.to_f32(), d.draws[i].textures[t].high.to_f32()])
-                image: ui.engine.texture_name(d.draws[i].textures[t].source), flags: base.flags | ui.engine.IMAGE_DOOR_TEXTURE, ..base
+                image: d.draws[i].names[t], flags: base.flags | ui.engine.IMAGE_DOOR_TEXTURE, ..base
             })
         }
     }
@@ -387,7 +391,7 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
             frame.push_u32_le(corners)
             frame.push_u32_le(draw.numbers.len().to_u32())
             frame.push_u32_le(draw.textures.len().to_u32())
-            frame.push_u32_le((if draw.cull_back { 1u32 } else { 0u32 }) | (if draw.sheer { 2u32 } else { 0u32 }))
+            frame.push_u32_le((if draw.cull_back { 1u32 } else { 0u32 }) | (if draw.sheer { 2u32 } else { 0u32 }) | (if draw.blend { 4u32 } else { 0u32 }))
             for x in draw.numbers { frame.push_u32_le(x.to_bits()) }
             for t in draw.textures {
                 frame.push_u32_le(if texture < slots[p].len() { slots[p][texture] } else { 0u32 })

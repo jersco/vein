@@ -619,7 +619,8 @@ pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
 ## Files and the database
 
 `vein add files` and `vein add sqlite`. A path is relative to the app's own documents; `tmp:` paths may be cleared by
-the system, and `asset:` paths read what is in the app's `assets` folder.
+the system, and `asset:` paths read what is in the app's `assets` folder, and under a package's name
+what that package brings.
 
 ```blood
 let _ = files.write_text(mut c, "notes/today.md", s.draft)   // .Done(path); makes the folders it needs
@@ -1575,7 +1576,8 @@ stops: an index past the end, an overflow, a division by zero, a false `assert`.
 wrong." with a button "Start again", which starts it from what it saved last. Its process lives on, so no store sees the
 stop. Adding the package is enough, no call is needed. The entry is a `.Crash`, named by what stopped, such as
 `bounds_check`, with what Blood said in `words` and, on a phone, `file` and `line`. A browser is told the kind alone:
-Blood puts no lines into a web build. It is handed to your app once it has started again. A stop in `App.load` or
+Blood puts no lines into a web build. There a part of the page that is loaded when first needed, and does not come or
+does not run, is a stop as well, named by its file. It is handed to your app once it has started again. A stop in `App.load` or
 `App.save` is kept like any other, and what an app that stops at every start has kept is sent by the next version that
 runs. A build made for development keeps no crash, and says on screen where it stopped: `vein dev`, `vein build sim` and
 a Debug run from Xcode, in a browser by its kind alone. Nor does `vein test` keep one.

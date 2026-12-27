@@ -185,7 +185,8 @@ pub fn PictureBook.show(mut b: ui.engine.PictureBook, decl: ui.engine.Decl, mut 
     let short = false
     // A test's picture of the screen is a still, so it asks for all of them.
     let flying = !b.unfitted && within_moment(b.flew, now_ns)
-    let sheet: (u32, f32, f32) = (0u32, 0.0, 0.0)
+    // The doors' textures met so far in this frame, and how large each is.
+    let sheets: Vec<(u32, f32, f32)> = []
     for im in mut images {
         if (im.image & ui.IMAGE_EXTERNAL) != 0u32 || im.image == 0u32 { continue }
         if (im.image & ui.PICTURE) == 0u32 {
@@ -201,12 +202,16 @@ pub fn PictureBook.show(mut b: ui.engine.PictureBook, decl: ui.engine.Decl, mut 
         let name = asked & 0xFFFFFFFu32
         let at: Option<u64> = .None
         for i in 0..b.items.len() { if b.items[i].name == name { at = .Some(i) } }
-        if cut && !(sheet.0 == asked) {
-            for door in decl.doors { for draw in door.draws { for t in draw.textures {
-                if ui.engine.texture_name(t.source) == asked { sheet = (asked, t.wide.to_f32(), t.high.to_f32()) }
-            } } }
+        let (wide_pt, high_pt): (f32, f32) = (r[2], r[3])
+        if cut {
+            let met: Option<(f32, f32)> = .None
+            for (n, w, h) in sheets { if n == asked { met = .Some((w, h)) } }
+            if met is .None {
+                met = .Some(sheet_size(decl, asked))
+                if met is .Some((w, h)) { sheets.push((asked, w, h)) }
+            }
+            if met is .Some((w, h)) { wide_pt = w; high_pt = h }
         }
-        let (wide_pt, high_pt) = if cut { (sheet.1, sheet.2) } else { (r[2], r[3]) }
         let size = std.num.max<f32>(wide_pt, high_pt)
         if at is .None {
             let .Some(source) = source_of(decl, asked) else { continue }
@@ -309,10 +314,16 @@ priv fn within_moment(then: Option<u64>, now: u64) -> bool {
     match then { .Some(t) => now.saturating_sub(t) < MOMENT_NS, .None => false }
 }
 
-priv fn source_of(decl: ui.engine.Decl, image: u32) -> Option<str> {
-    for door in decl.doors { for draw in door.draws { for t in draw.textures {
-        if ui.engine.texture_name(t.source) == image { return .Some(t.source.clone()) }
+/// How large the texture of a door is that `asked` names: 0 by 0 without one.
+priv fn sheet_size(decl: ui.engine.Decl, asked: u32) -> (f32, f32) {
+    for door in decl.doors { for draw in door.draws { for i in 0..draw.names.len() {
+        if draw.names[i] == asked { return (draw.textures[i].wide.to_f32(), draw.textures[i].high.to_f32()) }
     } } }
+    (0.0, 0.0)
+}
+
+priv fn source_of(decl: ui.engine.Decl, image: u32) -> Option<str> {
+    for door in decl.doors { for draw in door.draws { for i in 0..draw.names.len() { if draw.names[i] == image { return .Some(draw.textures[i].source.clone()) } } } }
     for im in decl.images {
         if im.image.raw != image { continue }
         let i = im.node.to_u64()

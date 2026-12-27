@@ -37,11 +37,16 @@ static uint32_t modOf(UIKey *key) {
         default: return 0;
     }
 }
+// The letter a US keyboard has where the key is, for keys that go by their place (`drive.blood`): 0 where there is none.
+static int32_t placeOf(UIKey *key) {
+    NSInteger i = key.keyCode - UIKeyboardHIDUsageKeyboardA;
+    return i >= 0 && i < 26 ? 'a' + (int32_t)i : 0;
+}
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
     UIKey *key = presses.anyObject.key;
     int code = key ? [self code:key] : 0;
     if (key && modOf(key) && PressesTellModifiers) [self send:Mods mods:modsOf(key.modifierFlags) | modOf(key) a:0 b:0 text:nil];
-    if (code) [self send:Key mods:modsOf(key.modifierFlags) a:code b:0 text:nil];
+    if (code) [self send:Key mods:modsOf(key.modifierFlags) a:code b:placeOf(key) text:nil];
     else [super pressesBegan:presses withEvent:event];
 }
 - (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
@@ -57,7 +62,7 @@ static uint32_t modOf(UIKey *key) {
         UIKey *key = press.key;
         if (!key) continue;
         if (modOf(key) && PressesTellModifiers) [self send:Mods mods:modsOf(key.modifierFlags) & ~modOf(key) a:0 b:0 text:nil];
-        else if ([self code:key]) [self send:KeyUp mods:modsOf(key.modifierFlags) a:[self code:key] b:0 text:nil];
+        else if ([self code:key]) [self send:KeyUp mods:modsOf(key.modifierFlags) a:[self code:key] b:placeOf(key) text:nil];
     }
 }
 // A module put the keyboard away (`application.drag_hides_keyboard`). Blood's field keeps its focus, so without this

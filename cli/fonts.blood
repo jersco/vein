@@ -2,6 +2,7 @@
 ///
 ///     "fonts": ["assets/fonts/Inter.ttf", { "file": "assets/fonts/Brand.woff2", "family": "Brand", "weight": 700 }]
 ///
+/// One that a package brings is named "assets/<package>/...".
 /// The tool reads each file's family, weight and slant, and tells every platform which file to use for which face.
 /// A mistake here stops the build: text in the wrong font is easy to miss.
 namespace tool
@@ -9,8 +10,9 @@ namespace tool
 /// How many families code can name. The same as `ui.gpu.FONT_FAMILIES`.
 const MOST_FAMILIES: u64 = 12
 
-/// One font file. `low` and `high` differ for a variable font.
-pub struct FontFile { file: str, family: str, low: u64, high: u64, italic: bool, woff2: bool }
+/// One font file: `file` as app.json names it, `at` where it is, from the project. `low` and `high` differ for a variable
+/// font.
+pub struct FontFile { file: str, at: str, family: str, low: u64, high: u64, italic: bool, woff2: bool }
 
 /// The app's families in the order code finds them, their files, and the family of `.Custom`, "" without one.
 pub struct FontSet { families: Vec<str>, files: Vec<FontFile>, custom: str }
@@ -72,11 +74,12 @@ fn Project.font_file(p: Project, a: App, entry: Data) -> FontFile needs { Mac } 
     let file = if entry is .Dict(_) { entry.word("file", "") } else { entry.str_or("") }
     if file == "" { fail Stop { words: "Each of \"fonts\" in ${a.path("app.json")} needs a \"file\", such as \"assets/fonts/Inter.ttf\"." } }
     if !file.starts_with("assets/") || !drive.wire.safe_path(file) { fail Stop { words: "Put the font \"$file\" in ${a.path("assets")}, and name it as \"assets/...\" in app.json." } }
-    let path = p.path(a.path(file))
+    let at = p.asset_place(a, file)?
+    let path = p.path(at)
     if !exists(path) { fail Stop { words: "app.json lists the font \"$file\", but there is no such file in ${a.path("")}." } }
     let kind = std.text.lower(kind_of(file))
     let woff2 = kind == ".woff2"
-    let out = FontFile { file: file.clone(), family: entry.word("family", ""), low: 400, high: 400, italic: entry.flag("italic"), woff2 }
+    let out = FontFile { file: file.clone(), at: at.clone(), family: entry.word("family", ""), low: 400, high: 400, italic: entry.flag("italic"), woff2 }
     if woff2 {
         // Its tables are compressed, so app.json has to say what it is.
         if out.family == "" { fail Stop { words: "Give \"$file\" a \"family\" in app.json: a .woff2 file is packed, and its name cannot be read." } }
@@ -224,7 +227,7 @@ pub fn Project.web_fonts(p: Project, a: App, stamped: bool) -> WebFonts needs { 
         let sources: Vec<str> = []
         let first = ""
         for s in same {
-            let query = if stamped { stamp(p.path(a.path(s)))? } else { "" }
+            let query = if stamped { stamp(p.path(p.asset_place(a, s)?))? } else { "" }
             if sources.len() == 0 { first = "${escaped(s).replace("\"", "&quot;")}$query" }
             sources.push("url(\"${s.replace("\"", "%22")}$query\")")
         }

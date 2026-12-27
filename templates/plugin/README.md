@@ -35,3 +35,5 @@ vein check
 
 Fill in LICENSE, push this folder to `github.com/YOU/vein-myplugin`, give the repository the topic `vein-plugin` so that
 people find it, and tag a version: `git tag v0.1.0 && git push --tags`.
+
+Files in an `assets/` folder here go into every app that uses this, used or not: say here how much they are.

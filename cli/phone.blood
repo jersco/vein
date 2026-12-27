@@ -60,17 +60,22 @@ fn Project.go_needs(p: Project, a: App) -> Vec<(str, bool)> needs { Mac } fails 
 
 /// Every file a project needs besides its code, as the path the phone keeps it under. A project's code can read what it
 /// is sent, so only what stays in `assets` goes: a link in a cloned project could name any file of this computer.
-fn Project.go_files(p: Project, a: App) -> Vec<(str, Vec<u8>)> needs { std.sys.Fs, std.sys.Stdio } {
+fn Project.go_files(p: Project, a: App) -> Vec<(str, Vec<u8>)> needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
     let folder = p.path(a.path("assets"))
     let out: Vec<(str, Vec<u8>)> = []
-    if leads_out(folder, p.path(".")) {
-        say(yellow("$folder is a link that leads out of the project: none of it is sent."))
-        return out
-    }
+    if leads_out(folder, p.path(".")) { say(yellow("$folder is a link that leads out of the project: none of it is sent.")) }
+    else { send_from(folder, "assets", mut out) }
+    // What packages bring, under their names.
+    for (package, theirs) in p.asset_packages(a.name, .Some(a.folder.clone()))? { send_from(p.path(theirs), "assets/$package", mut out) }
+    out
+}
+
+/// The files of `folder` that stay in it, by the path the phone keeps each under, below `under`.
+fn send_from(folder: str, under: str, mut out: Vec<(str, Vec<u8>)>) needs { std.sys.Fs, std.sys.Stdio } {
     let names = walk(folder)
     names.sort()
     for f in names {
-        let path = "assets/$f"
+        let path = "$under/$f"
         if !drive.wire.safe_path(path) { continue }
         let .Some(file) = inside(folder, f) else {
             if leads_out("$folder/$f", folder) { say(yellow("$path is a link that leads out of assets: it is not sent.")) }
@@ -79,7 +84,6 @@ fn Project.go_files(p: Project, a: App) -> Vec<(str, Vec<u8>)> needs { std.sys.F
         let bytes = std.sys.Fs.read(file) ?? []
         if bytes.len() < drive.door.DOOR_CODE { out.push((path, bytes)) }
     }
-    out
 }
 
 fn one_line(words: str) -> str { printable(words).replace("\n", " ") }
@@ -165,7 +169,7 @@ fn Session.join(mut s: Session, move c: Caller, said: drive.door.Hello) needs { 
 
 /// Says what is about to run and which files it needs.
 fn Session.welcome(mut s: Session, i: u64) needs { Mac, Wires } {
-    let files = s.p.go_files(s.a)
+    let files = try { s.p.go_files(s.a)? } catch { Stop { words, .. } => { say(yellow(words)); Vec<(str, Vec<u8>)>.new() } }
     let listed: Vec<drive.door.Listed> = []
     for f in files {
         let hex = ""

@@ -235,7 +235,7 @@ class Atlas {
 export class Bitmaps {
     constructor(gl, fonts, symbols) {
         this.fonts = fonts
-        this.symbols = symbols  // find(name, weight) -> { view, fill, line, width, rule }, null, or a promise of it
+        this.symbols = symbols  // find(name, weight) -> { view, fill, line, width, rule } or null
         const side = this.side = Math.min(4096, gl.getParameter(gl.MAX_TEXTURE_SIZE))
         this.masks = new Atlas(gl, side, false)
         // Color takes four times the memory, so it starts at half the side and grows if a screen needs it.
@@ -286,12 +286,11 @@ export class Bitmaps {
 
     /** A symbol for a box of `w` by `h` pixels, drawn as large as SF Symbols draws one at `size` points. With 8 in
      *  `weight` it is drawn mirrored. */
-    symbol(name, weight, size, w, h, scale, ready) {
+    symbol(name, weight, size, w, h, scale) {
         const key = `${name}|${weight}|${size}|${w}|${h}`
         const known = this.masks.found.get(key)
         if (known !== undefined) return known
         const found = this.symbols.find(name, weight & 7)
-        if (found?.then) { found.then(ready); return null }
         this.room(w, h)
         const pen = this.pen
         // A symbol is a little wider than its font is high.

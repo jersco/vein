@@ -261,6 +261,8 @@ private class CannonView(plugin: Plugin) : ConfettiCannonView(plugin) {
 ```
 
 `confetti.js`: the web, without a library. An event with one value is `{ burst: 60 }`, one with none is `'settled'`.
+On a Mac `vein check`, `vein build web` and `vein dev web` say the line where it does not parse. A slip they cannot see,
+such as a name it imports that is not there, stops the page before it starts, and `vein dev` says where.
 
 <!-- file: confetti.js -->
 ```js
@@ -861,7 +863,8 @@ runs, because it can stop while the app opens:
 - iPhone and Mac: observe `Notification.Name("BloodStopped")`, whose `object` is the words, from a plugin with
   `"launch": true`.
 - Web: `addEventListener('blood-stopped', ({ detail }) => ...)` at the top of the plugin's `.js` file. `detail` has
-  `bundle`, `version` and `words`, which name the kind of stop alone.
+  `bundle`, `version` and `words`, which name the kind of stop alone: `trap: 4`, or `door.js: TypeError` when a file of
+  the page did not load.
 
 The person can start the app again, in the same process except in a browser, where the page loads anew. On an iPhone
 and a Mac your plugin lives on through it: observe `Notification.Name("BloodStarted")`, said each time a run of the app
@@ -927,6 +930,18 @@ over it, `end` when a call takes the microphone. After `stop`, when another app 
 headphones are pulled, stay silent until the person says play, and call `again()` on the hold then. A second holder of
 the microphone is refused. A view, which answers no call, makes an `AudioHold` of its own (on Android
 `BloodAudio.hold(context, need)`), keeps it and says `release`.
+
+## Files of its own
+
+A package may bring pictures, sounds, models and fonts in an `assets/` folder beside its `package.blood`. In an app that
+uses it they go by the package's name, so that no two collide: `assets/grain.png` of the package `confetti` is
+`asset:confetti/grain.png`, and `ui.Kept.asset("confetti/grain.png")` for a door. Nothing has to be listed, and the
+package's own tests and example name them the same way.
+
+All of it goes into every app that uses the package, used or not, so keep it small and say in your README how much it
+is. A licence that has to travel with a file goes into `assets/licenses/*.txt`: it is added to the app's licences. A font
+is named by the app, in its `app.json`, as `"assets/confetti/Brand.ttf"`. Icons stay the app's own: what a package has in
+`assets/symbols` or `assets/icons` is not drawn as an icon.
 
 ## One package using another
 

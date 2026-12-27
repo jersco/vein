@@ -30,6 +30,10 @@ pub enum Pan {
     /// and `End` with no size: a long press. It begins on no control, which keeps its press. Where the same container
     /// has a `.Menu`, a finger's hold opens it and a finger that goes on draws; with a `.Hold`, a finger's is that.
     Frame
+    /// A `Frame` over a map, where moving the ground comes first: a mouse's plain drag moves what `View.zoom_by_fingers`
+    /// zooms on the same container, and with Shift held draws the frame. A finger does as with `Frame`, and so does the
+    /// mouse where nothing is zoomed. What it tells is what `Frame` tells.
+    ShiftFrame
     /// A hold that opens a menu. Over something that lifts (`.Lift`), a finger that goes on takes that instead, and this
     /// is told `.Cancel`: close the menu.
     Menu
@@ -76,6 +80,8 @@ pub struct PanEvent {
 struct PanAt { id: ui.Id, node: u32, how: Pan, bind: Option<ui.Bound> = .None, zoom: Option<ui.Zoomed> = .None, moves_x: Option<ui.Id> = .None, moves_y: Option<ui.Id> = .None
     /// A drop target and not a pan: the hashes of the kinds it takes, see `drop.blood`.
     takes: [u64; 6] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64], hears: Hears = .Finger
+    /// A `.ShiftFrame`, listed as the `.Frame` it is otherwise.
+    shift: bool = false
     /// For `.Notches`: `TURNS_BACK`, `TURNS_ON` and `TURNS_UPRIGHT`.
     turns: u32 = 0 }
 
@@ -190,9 +196,11 @@ pub fn View.pan<Msg>(mut v: ui.View<Msg>, how: Pan, moves_x: Option<ui.Slide> = 
     let id = v.decl.id[node.to_u64()]
     let across: Option<ui.Id> = if moves_x is .Some(m) { .Some(m.id) } else { .None }
     let down: Option<ui.Id> = if moves_y is .Some(m) { .Some(m.id) } else { .None }
-    v.pans.push(PanAt { id, node, how, moves_x: across, moves_y: down })
+    let shift = how is .ShiftFrame
+    let kind: Pan = if shift { .Frame } else { how }
+    v.pans.push(PanAt { id, node, how: kind, shift, moves_x: across, moves_y: down })
     let .Some(r) = v.pan_request else { return .None }
-    if r.id != id || r.how != how || r.tap is .Some(_) { return .None }
+    if r.id != id || r.how != kind || r.tap is .Some(_) { return .None }
     v.pan_request = .None
     v.request_consumed = true
     .Some(r.event)
@@ -388,7 +396,7 @@ priv fn pan_target<Msg>(w: ui.Scene<Msg>, at_x: f32, y: f32, way_x: f32, dy: f32
                 // A right click is a held finger to what only listens, not to what a hold lifts or a button that repeats.
                 .Hold => held && (!menu || (p.moves_x is .None && p.moves_y is .None && p.bind is .None))
                 // Who may have it is `Scene.lets`.
-                .Frame => true
+                .Frame | .ShiftFrame => true
                 .Menu => held
                 .Lift => held && !menu
                 .Repeat => held && !menu

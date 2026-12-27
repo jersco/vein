@@ -606,8 +606,9 @@ vein.bare.zoom(mut v, e, "map", ui.Box { h: .Fixed(300.0) }) { mut v, move z =>
 
 Ground seen at a tilt (`v.zoom_by_fingers` with a `tilt`) that may turn is turned by two fingers all the way round
 about the place between them, once they have turned 7 degrees, and stays where it is left. A flick of two fingers goes
-on a little, unless motion is reduced or power saved. [door.md](design/door.md#ground-seen-at-a-tilt) has how it is
-drawn.
+on a little, unless motion is reduced or power saved, and a flick of one stops sooner than a list does. A double tap
+brings the ground closer step by step, and from as close as it gets takes it back.
+[door.md](design/door.md#ground-seen-at-a-tilt) has how it is drawn.
 
 The block is told in a `vein.bare.Zoom`: `z.at` is how many times as large it is, 1 at rest, and moves with the fingers
 without `draw`. `vein.bare.ZoomSpec { most: 4.0, turns: false }` says how far it goes, and whether two fingers turn it too.
@@ -620,7 +621,12 @@ What `vein.zoomable`, `vein.bare.zoom` and `v.zoom_by_fingers` zoom is worked wi
 you to add:
 
 - A mouse's wheel zooms it toward the pointer, a quarter larger or smaller a notch, and notches that follow each other
-  add up. Its right and middle button drag it. Over tilted ground that turns, the right button turns it instead.
+  add up to one movement. A Mac's mouse, whose wheel sends many small steps, zooms with them too. Its right and middle
+  button drag it. Over tilted ground that turns, the right button turns it instead.
+- Command (Control on others) and a drag moves it, past what lies on it: a pin, or what a drag of its own moves. A
+  frame drawn over it with `v.pan(.Frame)` takes the mouse's plain drag, and one with Command too, with its `mods`, as
+  for adding to a selection. Where moving comes first, as on a map, say `v.pan(.ShiftFrame)`: a plain drag and one with
+  Command move it, and Shift draws the frame.
 - Two fingers on a trackpad move it, and it glides on as the system says. A pinch zooms it, and so does Ctrl or Command
   with the wheel or with the two fingers, on the web, iPad, Mac and Android alike. That wheel is a pinch for anything
   that is pinched, `v.pan(.Pinch)` too.
@@ -628,10 +634,15 @@ you to add:
   shows all of itself, in a page that scrolls, the wheel scrolls the page whichever way it turns: a double click, a
   pinch or the keys zoom it first. A turn that began by moving or zooming it stays with it until the wheel rests, so no
   page runs on under it.
-- It is one stop of the Tab key, with the focus ring. There the arrows move it, and go on while held; Shift with the
-  left or right arrow turns tilted ground by 22.5 degrees; = or + and - zoom it about its middle; 0 takes it back to how it was at first. When nothing has the keyboard and it is the only
-  one on the screen, those keys are for it. An arrow that cannot move it scrolls the page as ever. A key your app binds
-  with `View.key` is your app's.
+- It is one stop of the Tab key, with the focus ring. There the arrows move it, and go on while held; = or + and - zoom
+  it about its middle; 0 takes it back to how it was at first. When nothing has the keyboard and it is the only one on
+  the screen, those keys are for it. An arrow that cannot move it scrolls the page as ever. A key your app binds with
+  `View.key` is your app's.
+- Keys held drive tilted ground: W, A, S and D or the arrows move it, Q and E (or Shift with left or right) turn it,
+  where it turns, and Shift with a letter is twice as fast. It picks up speed and runs out, or starts and stops at once
+  with reduced motion; a tap of a key moves it a step. The letters are places on the keyboard, so a French one drives
+  with Z, Q, S and D. These keys are for the only tilted ground on the screen, whatever has the keyboard, but not while
+  somebody types, and Up and Down stay a box's with `View.arrow_keys`.
 - A screen reader meets it as "Zoom" with how large it is, such as "150%", which it adjusts: up is closer, down is
   farther.
 

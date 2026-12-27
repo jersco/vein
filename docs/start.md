@@ -74,7 +74,7 @@ builds the app as it is released.
 | `app.json` | Name, bundle identifier, permission texts, widgets |
 | `icon.png` | Add it yourself: the icon, 1024 by 1024 pixels, without see-through parts. `icon-dark.png` and `icon-tinted.png` beside it are what an iPhone shows on a dark or tinted Home Screen |
 | `launch.png` | Add it yourself: the picture shown while the app opens. See [the launch screen](platforms.md#the-launch-screen) |
-| `assets/` | Add it yourself: pictures, fonts and sounds that go into the app |
+| `assets/` | Add it yourself: pictures, fonts and sounds that go into the app. A package may bring [files of its own](plugins.md#files-of-its-own) |
 | `package.blood` | The packages it uses. `vein add` and `vein remove` edit it |
 | `workspace.blood` | What `vein` reads here: this app and the framework's parts |
 | `README.md`, `AGENTS.md` | How to run and change it, and the same for an agent |

@@ -585,7 +585,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             MotionEvent.ACTION_HOVER_EXIT -> if (!finger) touched(HoverPhase, 0, At(-1f, -1f), e.nanos)
             MotionEvent.ACTION_SCROLL -> {
                 val p = place(e, 0); val turn = e.getAxisValue(MotionEvent.AXIS_VSCROLL); val side = e.getAxisValue(MotionEvent.AXIS_HSCROLL); val notches = Math.round(Math.max(Math.abs(turn), Math.abs(side))).coerceAtLeast(1)
-                val held = if (e.metaState and (KeyEvent.META_CTRL_ON or KeyEvent.META_META_ON) != 0) Held else 0; val mods = (Notched shl 28) or held or (p.x.toInt().coerceIn(0, 0x1FFF) shl 14) or p.y.toInt().coerceIn(0, 0x3FFF)
+                val held = if (e.metaState and (KeyEvent.META_CTRL_ON or KeyEvent.META_META_ON) != 0) Held else 0; val mods = (Notched shl 28) or held or (p.x.toInt().coerceIn(0, 0x1FFF) shl 14) or p.y.toInt().coerceIn(0, 0x1FFF)
                 repeat(notches) { send(Wheel, mods, fixed(-side * 64 / notches), fixed(turn * 64 / notches), null, e.nanos) } // Several in one event are each said, as on a desktop.
             }
             else -> return super.onGenericMotionEvent(e)
@@ -636,6 +636,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
 
     // MARK: Keys and typing
 
+    // The letter a US keyboard has where the key is, by Linux's scan code, 0 where there is none: see `drive.blood`.
+    private fun place(e: KeyEvent) = ("qwertyuiop".getOrNull(e.scanCode - 16) ?: "asdfghjkl".getOrNull(e.scanCode - 30) ?: "zxcvbnm".getOrNull(e.scanCode - 44))?.code ?: 0
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         if (native.views.typing() || broken) return super.dispatchKeyEvent(e)
         val typing = mirrored != 0L
@@ -650,8 +652,8 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         }
         // While typing, letters, arrows and shortcuts belong to the text.
         if (code == 0 || code > 0xFFFF || (typing && code !in intArrayOf(9, Enter, 27, 0xF72C, 0xF72D))) return super.dispatchKeyEvent(e)
-        if (e.action == KeyEvent.ACTION_DOWN) send(Key, (if (e.isCtrlPressed || e.isMetaPressed) 1 else 0) or (if (e.isShiftPressed || e.keyCode == KeyEvent.KEYCODE_MENU) 2 else 0) or (if (e.isAltPressed) 4 else 0) or (if (e.repeatCount > 0) 16 else 0), code, 0)
-        else if (e.action == KeyEvent.ACTION_UP) send(KeyUp, 0, code, 0)
+        if (e.action == KeyEvent.ACTION_DOWN) send(Key, (if (e.isCtrlPressed || e.isMetaPressed) 1 else 0) or (if (e.isShiftPressed || e.keyCode == KeyEvent.KEYCODE_MENU) 2 else 0) or (if (e.isAltPressed) 4 else 0) or (if (e.repeatCount > 0) 16 else 0), code, place(e))
+        else if (e.action == KeyEvent.ACTION_UP) send(KeyUp, 0, code, place(e))
         return true
     }
 

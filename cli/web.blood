@@ -28,11 +28,37 @@ pub fn Project.scripts(p: Project, a: App) -> Vec<(str, str)> needs { Mac } fail
         if js != "" { files.push((served(m, js), p.path(join(m.folder, js)))) }
         for f in web_files(m.info) { files.push((served(m, f), p.path(join(m.folder, f)))) }
     }
+    let slips = p.slips(a)?
+    if !slips.is_empty() { fail Stop { words: std.text.join(slips, "\n") } }
     let t = p.declared(a)?
     p.all_answered(a, t, "js")?
     p.write_typed(a, t)?
     files.push(("declared.js", p.path("$MADE/${a.name}/declared.js")))
     files
+}
+
+/// JavaScriptCore's shell, which every Mac has, so no author needs Node for this.
+pub const JSC: str = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc"
+
+/// The scripts among `files` that do not parse as the modules a page loads them as, each as "file:line: why". Nothing on
+/// a computer without JavaScriptCore: there the page says it.
+pub fn script_slips(files: Vec<str>) -> Vec<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if files.is_empty() || !exists(JSC.clone()) { return [] }
+    let check = "for (const file of arguments) try { checkModuleSyntax(read(file)) } catch (e) { const why = String(e), at = why.lastIndexOf(':'); print(file + ':' + why.slice(at + 1) + ': ' + why.slice(0, at)) }"
+    let args: Vec<str> = [JSC.clone(), "-e", check, "--"]
+    for f in files { args.push(f.clone()) }
+    run(args).out.lines().filter { l => l != "" }.map { l => l.clone() }
+}
+
+/// `script_slips` of what an app's plugins bring to the web.
+pub fn Project.slips(p: Project, a: App) -> Vec<str> needs { Mac } fails { Stop } {
+    let files: Vec<str> = []
+    for m in p.plugins(a.name)? {
+        let names = web_files(m.info)
+        names.push(m.info.word("js", "").clone())
+        for f in names { if kind_of(f) == ".js" { files.push(p.path(join(m.folder, f))) } }
+    }
+    script_slips(files).map { l => p.short(l.clone()) }
 }
 
 /// The list of plugins, as a script.
@@ -161,16 +187,15 @@ pub fn stamp(file: str) -> str needs { std.sys.Fs } fails { Stop } { "?blood=${s
 pub fn Project.page(p: Project, a: App, out: str, code: str, dev: bool) needs { Mac } fails { Stop } {
     p.check_settings(a)?
     make_dir(out)?
-    let assets = p.path(a.path("assets"))
     // Each asset's checksum, for the address the app asks for it by. `vein dev` has none: it keeps no copy.
     let sums = dict()
-    if is_dir(assets) && !dev {
+    if !dev {
         // Icons are in symbols.json already, so their files are not sent along.
-        for f in walk(assets) {
-            if is_drawing(f) { continue }
-            let bytes = read("$assets/$f")?
-            sums.set(f, text(sha256(bytes.view_of())[0..16].clone()))
-            write("$out/assets/$f", bytes)?
+        for x in p.assets(a)? {
+            if is_drawing(x.name) { continue }
+            let bytes = read(p.path(x.file))?
+            sums.set(x.name, text(sha256(bytes.view_of())[0..16].clone()))
+            write("$out/assets/${x.name}", bytes)?
         }
     }
     // Which build the page is of, filled in once that is known.

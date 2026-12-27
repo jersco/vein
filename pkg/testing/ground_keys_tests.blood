@@ -1,0 +1,227 @@
+/// Keys held over tilted ground (`drive.blood`), and the small steps a Mac makes of a mouse's wheel.
+namespace testing.ground_keys_tests
+
+pub enum Msg { Own, Said(u64), Picked(u64) }
+
+/// Ground of 300 by 300 in a place as large, seen 60 degrees from straight down, over a field.
+pub struct App {
+    system: vein.System = vein.System {}
+    tilt: Option<f32> = .Some(60.0)
+    /// The app has `w` and the up arrow for itself.
+    binds: bool = false
+    /// Two buttons the arrows move through, over the map.
+    listed: bool = false
+    own: u64 = 0
+    picked: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            if s.binds {
+                v.key(.Char { ch: 119u32 }, ui.Mods {}, .Own)
+                v.key(.Up, ui.Mods {}, .Own)
+            }
+            if s.listed {
+                v.col("list", ui.Box {}) { mut v =>
+                    v.arrow_keys()
+                    v.button_box("one", "One", .Fixed(80.0), .Fixed(44.0), ui.StyleId.none(), .Picked(1u64))
+                    v.button_box("two", "Two", .Fixed(80.0), .Fixed(44.0), ui.StyleId.none(), .Picked(2u64))
+                }
+            }
+            v.stack("map", ui.Box { w: .Fixed(300.0), h: .Fixed(300.0) }) { mut v =>
+                let camera = v.zoom_by_fingers(4.0, true, 1.0, 1200.0, 1200.0, .None, .Box, true, s.tilt)
+                v.stack("pins", ui.Box.fill()) { mut v =>
+                    v.col("mid", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
+                        v.pin(camera, 600.0, 600.0, 0.0)
+                        v.button_box("b", "Mid", .Fixed(20.0), .Fixed(20.0), ui.StyleId.none(), .Said(0u64))
+                    }
+                }
+            }
+            v.field("name", "Name", "", ui.FieldSpec {}) { move x => .Said(x.len()) }
+        }
+    }
+
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Own => s.own += 1u64
+            .Said(_) => ()
+            .Picked(n) => s.picked = n
+        }
+    }
+}
+
+priv fn opened(mut app: App) -> testing.Phone<Msg> {
+    let p = testing.phone<Msg>()
+    p.show(mut app)
+    // Zoomed in, so that there is ground to every side.
+    assert p.key(mut app, "=")
+    assert p.key(mut app, "=")
+    p.rest(mut app, 1.0)
+    p
+}
+
+priv fn middle(p: testing.Phone<Msg>) -> (f32, f32) {
+    let r = p.rect("Mid")
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+/// How far "Mid" went since it was at `was`.
+priv fn gone(p: testing.Phone<Msg>, was: (f32, f32)) -> (f32, f32) {
+    let now = middle(p)
+    (now.0 - was.0, now.1 - was.1)
+}
+
+priv fn still(by: (f32, f32)) -> bool { std.f32.abs(by.0) < 0.5 && std.f32.abs(by.1) < 0.5 }
+
+/// The key of `code` held for `secs`, with `place` as a host says it.
+priv fn held(mut p: testing.Phone<Msg>, mut app: App, code: i32, place: i32, secs: f32) {
+    p.send(mut app, ui.engine.EV_KEY, 0u32, code, place)
+    p.rest(mut app, secs)
+    p.send(mut app, ui.engine.EV_KEY_UP, 0u32, code, place)
+}
+
+priv fn code(keys: str) -> i32 {
+    match drive.key_of(keys) {
+        .Ok(k) => k.0
+        .Err(_) => 0
+    }
+}
+
+test "a key held moves tilted ground until it comes up, and a tap moves it a step" {
+    for (keys, back) in [("w", "s"), ("up", "down")] {
+        let app = App {}
+        let p = testing.phone<Msg>()
+        p.animations()
+        p.show(mut app)
+        assert p.key(mut app, "=")
+        assert p.key(mut app, "=")
+        p.rest(mut app, 1.0)
+        let was = middle(p)
+        held(mut p, mut app, code(keys), 0, 0.2)
+        p.rest(mut app, 1.0)
+        let (x, y) = gone(p, was)
+        assert p.check(std.f32.abs(x) < 0.5 && y > 60.0, "$keys held: $x, $y")
+        let now = middle(p)
+        p.rest(mut app, 0.5)
+        assert still(gone(p, now))
+        // Down and up with no refresh between, as a tool sends it.
+        assert p.key(mut app, back)
+        p.rest(mut app, 1.0)
+        let (_, step) = gone(p, now)
+        assert p.check(step < -30.0 && step > -100.0, "$back tapped: $step")
+    }
+}
+
+test "where motion is reduced held ground stops the moment the key comes up" {
+    let app = App {}
+    let p = testing.phone<Msg>()
+    p.animations()
+    p.less_motion()
+    p.show(mut app)
+    assert p.key(mut app, "=")
+    assert p.key(mut app, "=")
+    p.rest(mut app, 1.0)
+    held(mut p, mut app, code("w"), 0, 0.15)
+    p.rest(mut app, 0.02)
+    let at = middle(p)
+    p.rest(mut app, 0.5)
+    assert p.check(still(gone(p, at)), "it ran on: ${gone(p, at).1}")
+}
+
+test "a letter drives by its place: Z, Q, S and D of a French keyboard" {
+    let app = App {}
+    let p = opened(mut app)
+    let was = middle(p)
+    // Where a US keyboard has W, a French one types z.
+    held(mut p, mut app, code("z"), 119, 0.2)
+    p.rest(mut app, 1.0)
+    assert p.check(gone(p, was).1 > 40.0, "z at the place of w: ${gone(p, was).1}")
+    let now = middle(p)
+    // And its w is where Z is, which drives nothing.
+    held(mut p, mut app, code("w"), 122, 0.2)
+    p.rest(mut app, 1.0)
+    assert p.check(still(gone(p, now)), "w at the place of z: ${gone(p, now).1}")
+}
+
+test "a key the app binds stays the app's" {
+    for keys in ["w", "up"] {
+        let app = App { binds: true }
+        let p = opened(mut app)
+        let was = middle(p)
+        held(mut p, mut app, code(keys), 0, 0.3)
+        p.rest(mut app, 1.0)
+        assert p.check(app.own == 1u64 && still(gone(p, was)), "$keys: the app heard ${app.own}, the ground went ${gone(p, was).1}")
+    }
+}
+
+test "up and down stay the buttons' where arrows move through them" {
+    let app = App { listed: true }
+    let p = opened(mut app)
+    let was = middle(p)
+    assert p.key(mut app, "tab")
+    held(mut p, mut app, code("down"), 0, 0.2)
+    p.rest(mut app, 1.0)
+    assert p.check(still(gone(p, was)), "the ground went ${gone(p, was).1}")
+    assert p.key(mut app, "enter")
+    assert p.check(app.picked == 2u64, "picked ${app.picked}")
+}
+
+test "nothing drives while somebody types, and a field that takes the keyboard stops it" {
+    let app = App {}
+    let p = opened(mut app)
+    let was = middle(p)
+    assert p.tap(mut app, "Name")
+    assert p.typing()
+    held(mut p, mut app, code("up"), 0, 0.3)
+    held(mut p, mut app, code("w"), 0, 0.3)
+    p.rest(mut app, 1.0)
+    assert p.check(still(gone(p, was)), "typing: ${gone(p, was).1}")
+
+    // As a real phone moves: the headless one would run on until the ground stood.
+    let other = App {}
+    let q = testing.phone<Msg>()
+    q.animations()
+    q.show(mut other)
+    q.send(mut other, ui.engine.EV_KEY, 0u32, code("w"), 0)
+    assert q.tap(mut other, "Name")
+    let at = middle(q)
+    q.rest(mut other, 0.5)
+    assert q.check(still(gone(q, at)), "it drove on under the field: ${gone(q, at).1}")
+}
+
+test "flat ground is not driven" {
+    let app = App { tilt: .None }
+    let p = opened(mut app)
+    let was = middle(p)
+    held(mut p, mut app, code("w"), 0, 0.5)
+    p.rest(mut app, 1.0)
+    assert still(gone(p, was))
+}
+
+/// One step of a wheel at 150, 150, `dy` points down the page, as the web says it of a Mac's mouse with `ticks`.
+priv fn turned(mut p: testing.Phone<Msg>, mut app: App, dy: f32, ticks: bool) {
+    let mods = ((ui.touch.PHASED | ui.touch.BEGINS | ui.touch.ENDS) << 28) | (150u32 << 14) | (if ticks { ui.touch.TICKS } else { 0u32 }) | 150u32
+    p.send(mut app, ui.touch.EV_WHEEL, mods, 0, (0.0 - dy * 16.0).to_i32())
+    p.rest(mut app, 1.0)
+}
+
+priv fn wide(p: testing.Phone<Msg>) -> f32 {
+    let (x, y) = middle(p)
+    std.f32.abs(x - 150.0) + std.f32.abs(y - 150.0)
+}
+
+test "a Mac's small wheel steps zoom, as a trackpad's same points do not" {
+    let app = App {}
+    let p = opened(mut app)
+    // Off the middle, so that zooming shows.
+    held(mut p, mut app, code("a"), 0, 0.15)
+    p.rest(mut app, 1.0)
+    let was = wide(p)
+    turned(mut p, mut app, 4.0, false)
+    assert p.check(std.f32.abs(wide(p) - was) < 6.0, "a trackpad's 4 points moved it ${wide(p) - was}")
+    let now = wide(p)
+    turned(mut p, mut app, -4.0, true)
+    // A fifth of a notch and more, about 1.06 times.
+    assert p.check(wide(p) > now * 1.03 && wide(p) < now * 1.12, "from $now to ${wide(p)}")
+}

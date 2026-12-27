@@ -1,0 +1,152 @@
+/// Keys that move and turn tilted ground for as long as they are held, as a game's do: `View.zoom_by_fingers` with a
+/// `tilt`. W, A, S and D and the arrows move it, Q and E (or Shift with an arrow) turn it, and Shift with a letter goes
+/// faster. It picks up speed and runs out, frame by frame, without `draw`.
+///
+/// The letters are places on the keyboard, so a French one drives with Z, Q, S and D: beside what a letter key typed, a
+/// host says in `b` of `EV_KEY` and `EV_KEY_UP` which letter a US keyboard has where that key is, 0 where it cannot tell.
+namespace ui
+
+priv const LEFT: u32 = 1
+priv const RIGHT: u32 = 2
+priv const UP: u32 = 4
+priv const DOWN: u32 = 8
+priv const ROUND: u32 = 16
+priv const BACK_ROUND: u32 = 32
+
+/// Of the longer side of its place, how much it moves in a second, and in how many points at least and at most.
+priv const PACE: f32 = 0.95
+priv const SLOW: f32 = 560.0
+priv const QUICK: f32 = 1500.0
+/// Times as fast with Shift.
+priv const HURRY: f32 = 2.0
+/// Degrees it turns in a second.
+priv const TURN: f32 = 110.0
+/// Seconds in which most of the speed is there, and is gone.
+priv const PICKS_UP: f32 = 0.07
+priv const RUNS_OUT: f32 = 0.10
+/// A key counts as down at least this long, so that one tapped between two refreshes, as a tool or a test sends it,
+/// still moves a step.
+priv const TAP_NS: u64 = 100000000u64
+
+/// The keys that are down, those of them that have come up and wait for `until`, how fast they have it going (points of
+/// the screen and degrees a second), as of `t_ns`; and the place of the key that was said last.
+@derive(Copy)
+struct Drive { keys: u32 = 0u32, up: u32 = 0u32, until: u64 = 0u64, fast: bool = false, vx: f32 = 0.0, vy: f32 = 0.0, spin: f32 = 0.0, t_ns: u64 = 0u64, place: i32 = 0 }
+
+/// `key` by where it is, when it is a letter and the host said its place.
+priv fn placed(key: ui.KeyIn, place: i32) -> ui.KeyIn {
+    if key is .Char { ch: _ } && place > 0 { ui.KeyIn.Char { ch: place.to_u32() } } else { key }
+}
+
+priv fn driven_by(key: ui.KeyIn, shift: bool) -> u32 {
+    match key {
+        .Left => if shift { ROUND } else { LEFT }
+        .Right => if shift { BACK_ROUND } else { RIGHT }
+        .Up => UP
+        .Down => DOWN
+        .Char { ch } => if ch == 'a' { LEFT } else if ch == 'd' { RIGHT } else if ch == 'w' { UP } else if ch == 's' { DOWN }
+            else if ch == 'e' { ROUND } else if ch == 'q' { BACK_ROUND } else { 0u32 }
+        _ => 0u32
+    }
+}
+
+/// `key` went down over ground that turns. False when it drives nothing.
+fn Scene.drives<Msg>(mut w: ui.Scene<Msg>, of: ui.Zoomed, key: ui.KeyIn, shift: bool) -> bool {
+    let bit = driven_by(placed(key, w.drive.place), shift)
+    if bit == 0u32 || (bit >= ROUND && !of.turns) { return false }
+    // Up and Down move the keyboard through a box with `View.arrow_keys`.
+    if (key is .Up || key is .Down) && !ui.arrow_group(w, w.eph.focus).is_none() { return false }
+    let d = w.drive
+    // What glides on from a finger or a wheel gives way to the keys.
+    if d.t_ns == 0u64 {
+        let z = w.zooming(of)
+        w.still_ground(z)
+        w.ground_settles(of, z.scale)
+        d.t_ns = w.now_ns
+    }
+    d.keys = d.keys | bit
+    d.up = d.up & ~bit
+    d.until = w.now_ns + TAP_NS
+    d.fast = shift && key is .Char { ch: _ }
+    w.drive = d
+    w.zoom_moved()
+    true
+}
+
+/// A key came up, or the keyboard went elsewhere.
+fn Scene.drive_key<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) {
+    let place = if ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_KEY_UP { ev.b } else { 0 }
+    w.drive.place = place
+    if w.drive.keys == 0u32 { return }
+    if ev.kind == ui.engine.EV_BLUR { w.drive.keys = 0u32 }
+    if ev.kind == ui.engine.EV_MODS {
+        let m = ui.engine.mac_mods(ev.mods)
+        w.drive.fast = m.shift
+        // A Mac does not say that a key comes up while Command is down.
+        if m.cmd || m.ctrl || m.opt { w.drive.keys = 0u32 }
+    }
+    if ev.kind == ui.engine.EV_KEY_UP {
+        if ev.a == 0 { w.drive.keys = 0u32; return }
+        let key = placed(ui.engine.mac_key(ev.a), place)
+        // With Shift or without it when it went down, an arrow is up now.
+        w.drive.up = w.drive.up | driven_by(key, false) | driven_by(key, true)
+    }
+}
+
+/// 1 while the key of `one` is down, -1 while that of `other` is, 0 with both or neither.
+priv fn Drive.way(d: ui.Drive, one: u32, other: u32) -> f32 {
+    (if (d.keys & one) != 0u32 { 1.0f32 } else { 0.0f32 }) - (if (d.keys & other) != 0u32 { 1.0f32 } else { 0.0f32 })
+}
+
+/// `x` on its way to `to`, `dt` seconds later.
+priv fn nearing(x: f32, to: f32, dt: f32) -> f32 {
+    let secs = if std.f32.abs(to) > std.f32.abs(x) { PICKS_UP } else { RUNS_OUT }
+    to + (x - to) * std.f32.exp(0.0 - dt / secs)
+}
+
+/// A refresh: what the keys drive goes on.
+fn drive_tick<Msg>(mut w: ui.Scene<Msg>, t_ns: u64) {
+    let d = w.drive
+    if d.t_ns == 0u64 { return }
+    let .Some((of, i)) = w.driven() else { w.drive = ui.Drive {}; return }
+    // Fingers that have it come first.
+    if w.pan is .Some(_) || !(of.lean > 0.0) { w.drive = ui.Drive {}; return }
+    let dt = std.num.min<f32>(t_ns.saturating_sub(d.t_ns).to_f32() / 1.0e9, 0.05)
+    d.t_ns = t_ns
+    let (ax, ay) = (d.way(LEFT, RIGHT), d.way(UP, DOWN))
+    let rect = w.slab.shown.presented[i]
+    let pace = std.num.clamp<f32>(std.num.max<f32>(rect.w, rect.h) * PACE, SLOW, QUICK) * (if d.fast { HURRY } else { 1.0 }) * (if ax != 0.0 && ay != 0.0 { 0.7071 } else { 1.0 })
+    let round = d.way(ROUND, BACK_ROUND) * TURN
+    if w.calm() { d.vx = ax * pace; d.vy = ay * pace; d.spin = round }
+    else {
+        d.vx = nearing(d.vx, ax * pace, dt)
+        d.vy = nearing(d.vy, ay * pace, dt)
+        d.spin = nearing(d.spin, round, dt)
+    }
+    // After this refresh had them, so that a tap is never lost.
+    if t_ns >= d.until { d.keys = d.keys & ~d.up; d.up = 0u32 }
+    if d.keys == 0u32 && std.f32.abs(d.vx) + std.f32.abs(d.vy) < 4.0 && std.f32.abs(d.spin) < 0.5 { w.drive = ui.Drive {}; w.zoom_moved(); return }
+    let z = w.zooming(of)
+    let to = ui.Zooming { scale: w.slide_going(of.scale) ?? z.scale, x: w.slide_going(of.x) ?? z.x, y: w.slide_going(of.y) ?? z.y, ..z }
+    let (dx, dy) = of.back(d.vx * dt, d.vy * dt, z.turn)
+    let (hx, hy) = held(of, to.scale, rect, to.x + dx, to.y + dy)
+    // A wheel may be zooming it meanwhile: where it is and where it is going move alike.
+    w.shift_slide(of.x, hx - to.x)
+    w.shift_slide(of.y, hy - to.y)
+    if d.spin != 0.0 { w.put_slide(of.turn, z.turn + d.spin * dt) }
+    w.drive = d
+    w.zoom_moved()
+}
+
+/// What the keys drive: the only thing zoomed on the screen, whatever has the keyboard, as long as nobody types.
+fn Scene.driven<Msg>(w: ui.Scene<Msg>) -> Option<(ui.Zoomed, u64)> {
+    if w.eph.input_focused is .Some(_) || ui.engine.current_field(w, w.eph.focus) is .Some(_) { return .None }
+    w.zoom_for_keys(true)
+}
+
+/// Moves the live number `of` by `by`, and where it is on its way to as well.
+priv fn Scene.shift_slide<Msg>(mut w: ui.Scene<Msg>, of: ui.Id, by: f32) {
+    if by == 0.0 { return }
+    if w.draft.springs.draw > w.slab.v.springs.draw { w.draft.springs.shift(of, by, w.now_ns) }
+    else { w.slab.v.springs.shift(of, by, w.now_ns) }
+}

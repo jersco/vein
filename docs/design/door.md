@@ -111,6 +111,9 @@ let _ = v.door("harbour", ui.Box.fill(), ui.Door { draws: [move ship], depth: tr
 - A see-through pixel writes depth like any other. Draw what is solid first, then what is see-through from the farthest
   to the nearest. Or give that draw `sheer: true`: what is nearer still hides it, and it writes no depth, so it hides
   nothing and need not be in order: a shadow, smoke, a ring on the floor under a thing.
+- A draw blends into what is there. `blend: false` puts what `fs` gives in its place, alpha and all. It pays only for a
+  draw that is solid everywhere, covers something, and whose `fs` never discards: a phone's chip then does not paint what
+  such a draw hides. Without `depth` it says nothing.
 - `ui.Draw.cull_back` leaves out triangles seen from behind. A triangle's front is where its corners go round
   anticlockwise in clip space with y up, as WebGPU has it by default, which is also how it looks on screen; every painter
   takes the same. It works with and without `depth`.
