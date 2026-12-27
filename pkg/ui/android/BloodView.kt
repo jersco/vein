@@ -54,8 +54,8 @@ internal const val Away = 272 // ui.EV_AWAY
 private const val Address = 267; private const val AtLink = 4 // ui.EV_ADDRESS, ui.AT_LINK
 // Android's back gesture is the system's own, so the host pans with it itself.
 private const val PanBegin = 0; private const val PanMove = 1; private const val PanEnd = 2; private const val PanCancel = 3
-// Raw touches, which `ui.touch` in Blood makes presses, scrolls and pans of: see there for what the numbers mean.
-private const val RawTouch = 264; private const val Wheel = 265; private const val Notched = 1
+// Raw touches, which `ui.touch` in Blood makes presses, scrolls and pans of: see there for what the numbers mean. `Held` is Ctrl or Command with a wheel.
+private const val RawTouch = 264; private const val Wheel = 265; private const val Notched = 1; private const val Held = 1 shl 27
 private const val DownPhase = 0; private const val MovePhase = 1; private const val UpPhase = 2; private const val CancelPhase = 3; private const val HoverPhase = 4
 private const val MouseBit = 8; private const val Taken = 16; private const val OtherButton = 32; private const val MiddleButton = 64
 // `Moved`: the finger did more than tap.
@@ -609,8 +609,9 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             // The mouse left the window. One that is about to press says so too, and the press that follows takes it back.
             MotionEvent.ACTION_HOVER_EXIT -> if (!finger) touched(HoverPhase, 0, At(-1f, -1f), e.nanos)
             MotionEvent.ACTION_SCROLL -> {
-                val p = place(e, 0); val by = e.getAxisValue(MotionEvent.AXIS_VSCROLL) * 64
-                send(Wheel, (Notched shl 28) or (p.x.toInt().coerceIn(0, 0x3FFF) shl 14) or p.y.toInt().coerceIn(0, 0x3FFF), 0, fixed(by), null, e.nanos)
+                val p = place(e, 0); val turn = e.getAxisValue(MotionEvent.AXIS_VSCROLL); val notches = Math.round(Math.abs(turn)).coerceAtLeast(1)
+                val held = if (e.metaState and (KeyEvent.META_CTRL_ON or KeyEvent.META_META_ON) != 0) Held else 0; val mods = (Notched shl 28) or held or (p.x.toInt().coerceIn(0, 0x1FFF) shl 14) or p.y.toInt().coerceIn(0, 0x3FFF)
+                repeat(notches) { send(Wheel, mods, 0, fixed(turn * 64 / notches), null, e.nanos) } // Several in one event are each said, as on a desktop.
             }
             else -> return super.onGenericMotionEvent(e)
         }

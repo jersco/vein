@@ -1,0 +1,90 @@
+/// What can be pressed gets darker under a mouse, down to a row that lights under a finger.
+namespace vein.foundation.hover_tests
+
+pub enum Msg { Press, Picked(u64), Listed(vein.ListEvent) }
+
+pub struct Under {
+    system: vein.System = vein.System {}
+    /// What the test is about: "rows", "list", "cards", "asked", "month" or "pick".
+    shows: str = "rows"
+    hover: f32 = 0.04
+}
+
+impl ui.App<Msg> for Under {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme { state: vein.States { hover: s.hover } })
+        if s.shows == "list" {
+            vein.list(mut v, e, "list", vein.ListSpec { count: 2, tap: true }, { i => i }, { x => .Listed(x) }) { mut v, r =>
+                vein.text(mut v, e, "words", "Item ${r.row}", .Body, .Primary)
+            }
+            return
+        }
+        vein.form(mut v, e, "page") { mut v =>
+            if s.shows == "cards" {
+                vein.choices(mut v, e, "goal", vein.Choices { options: [vein.Choice { title: "Lose weight" }] }, { i => .Picked(i) })
+                return
+            }
+            if s.shows == "month" {
+                vein.date_picker(mut v, e, "due", std.time.civil_from_days(20_810), vein.Month { year: 2026, month: 12u8 }) { _x => .Press }
+                return
+            }
+            if s.shows == "pick" {
+                vein.combobox(mut v, e, "city", vein.ComboSpec { label: "City" }, vein.Combobox { open: true, at: 0 }, ["Oslo", "Bergen"]) { move _x => .Press }
+                return
+            }
+            vein.section(mut v, e, "rows", "", "") { mut v =>
+                vein.row(mut v, e, "one", vein.Row { title: "Opens", tap: .Some(.Press), ends: .Arrow })
+                vein.row(mut v, e, "two", vein.Row { title: "Only says", value: "Value" })
+            }
+        }
+        vein.alert(mut v, e, "asked", s.shows == "asked", "Delete it?", "", [vein.Action { words: "Keep" }, vein.Action { words: "Delete", role: .Destructive }], { i => .Picked(i) })
+    }
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn behind(p: testing.Phone<Msg>, words: str) -> f32 {
+    let out: f32 = -1.0
+    for t in ui.ios.letterings(p.w) {
+        if t.words != words { continue }
+        if t.behind is .Some(c) { out = (c.r + c.g + c.b) * c.a }
+    }
+    out
+}
+
+/// Whether what is behind `words` changes when the mouse comes over them.
+priv fn washes(shows: str, words: str, hover: f32 = 0.04) -> bool {
+    let p = testing.phone_of<Msg>(1180, 820)
+    p.mouse()
+    let app = Under { system: p.system, shows: shows.clone(), hover }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    let before = behind(p, words.clone())
+    let at = p.rect(words.clone())
+    p.hover(mut app, at.x + at.w * 0.5, at.y + at.h * 0.5)
+    let _ = p.settle(mut app)
+    let after = behind(p, words.clone())
+    if std.f32.abs(after - before) > 0.001 { return true }
+    let _ = dbg("$shows $words: $before then $after")
+    false
+}
+
+test "a row that lights under a finger washes under a mouse" {
+    assert washes("rows", "Opens")
+    assert washes("list", "Item 1")
+}
+
+test "a row that takes no press does not" {
+    assert !washes("rows", "Only says")
+}
+
+test "a choice's card, a day, a suggestion and an alert's answer wash too" {
+    assert washes("cards", "Lose weight")
+    assert washes("month", "15")
+    assert washes("pick", "Bergen")
+    assert washes("asked", "Keep")
+}
+
+test "a theme with no hover shows none" {
+    assert !washes("rows", "Opens", 0.0)
+}

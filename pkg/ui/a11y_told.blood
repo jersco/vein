@@ -23,6 +23,8 @@ pub struct Mark {
     input_handler: bool = false
     /// The input handler hears keys and no pointer.
     keys_only: bool = false
+    /// It is zoomed by `View.zoom_by_fingers`, and a screen reader is told so.
+    zooms: bool = false
     reads_first: bool = false
     /// What it marks stands on the button before it: see `View.read_once`.
     on_button: bool = false
@@ -81,6 +83,22 @@ priv fn listen(decl: ui.engine.Decl, mut a: ui.engine.Access) {
     a.asked = move now
 }
 
+/// What zooms at `node`, in hundredths of how large it was at first: how large it is, and the ends it goes between.
+pub struct ZoomSaid { node: u32, at: u32, least: u32, most: u32 }
+
+/// Writes `n` into the tree's words as "150%", as a slider says its own.
+fn put_percent(mut t: ui.engine.SemTree, n: u32) -> (u32, u32) {
+    let from = t.bytes.len()
+    let unit = 1u32
+    while n / unit >= 10u32 { unit = unit * 10u32 }
+    while unit > 0u32 {
+        t.bytes.push((48u32 + n / unit % 10u32).to_u8())
+        unit = unit / 10u32
+    }
+    std.buf.push_str(mut t.bytes.items, "%")
+    (from.to_u32(), (t.bytes.len() - from).to_u32())
+}
+
 /// What a mark says without its words and numbers, each in bits of its own.
 @budget(max_heap_allocs: 0)
 fn mark_bits(mark: Mark) -> u64 {
@@ -100,6 +118,7 @@ fn mark_bits(mark: Mark) -> u64 {
         | (mark.choice.to_u64() << 33u64) | (mark.stop.to_u64() << 41u64)
         | (if mark.keys_only { 1u64 << 50u64 } else { 0u64 })
         | (if mark.named { 1u64 << 52u64 } else { 0u64 })
+        | (if mark.zooms { 1u64 << 53u64 } else { 0u64 })
         | (mark.flags.to_u64() << 9u64)
 }
 
@@ -196,7 +215,7 @@ pub fn View.on_back<Msg>(mut v: ui.View<Msg>, move msg: Msg) { v.key(ui.KeyIn.Ba
 test "no two things a mark says share a bit" {
     let plain = ui.engine.Mark { node: 0u32, flags: 0u8, value_at: 0u32, value_len: 0u32 }
     let marks: Vec<ui.engine.Mark> = []
-    for k in 0..17u64 {
+    for k in 0..18u64 {
         let m = plain
         match k {
             0 => m.is_switch = true
@@ -215,6 +234,7 @@ test "no two things a mark says share a bit" {
             13 => m.choice = 255u8
             14 => m.on_button = true
             15 => m.named = true
+            16 => m.zooms = true
             _ => m.stop = 255u8
         }
         marks.push(m)

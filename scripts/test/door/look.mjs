@@ -1,9 +1,11 @@
 // Compares the two halves of the proof's rows in a picture of its screen: painted by a door, and by plain boxes.
-//   node scripts/test/door/look.mjs PICTURE.png
+//   node scripts/test/door/look.mjs PICTURE.png [TARGET]
 import { readFileSync } from 'node:fs'
 import { inflateSync } from 'node:zlib'
 
-const names = ['records', 'the shader\'s numbers', 'one over another, and half clear', 'written by fn frame', 'a shape with indices', 'a picture under any alpha', 'a picture in layers', 'cut by round corners', 'faded', 'turned, with a box over it']
+const names = ['records', 'the shader\'s numbers', 'one over another, and half clear', 'written by fn frame', 'a shape with indices', 'a picture under any alpha', 'a picture in layers', 'cut by round corners', 'faded', 'turned, with a box over it',
+    'depth: two triangles that cross', 'depth: a later draw behind, and nothing before 0 or behind 1', 'depth: a hole by discard', 'the same shader without depth',
+    'depth: two doors, one over the other', 'depth: two doors side by side', 'triangles seen from behind left out', 'depth: turned, faded and in round corners']
 const near = 10 // How far apart two channels may be, of 255.
 
 function png(file) {
@@ -50,6 +52,8 @@ if (!(right - left > 100 && bottom - top > 100)) { console.log(`no proof in this
 const half = (right - left + 1) / 2, tall = (bottom - top + 1) / names.length
 let bad = 0
 for (const [row, name] of names.entries()) {
+    // Only the web paints depth so far.
+    if (name.startsWith('depth:') && (process.argv[3] ?? 'web') !== 'web') { console.log(`- ${name}: not painted there yet`); continue }
     let off = 0, all = 0, worst = 0, where = ''
     for (let y = 2.5; y < tall - 2; y += tall / 24) for (let x = 2.5; x < half - 2; x += half / 96) {
         // Two colours meet at each quarter, inside a pixel, and a painter is free in how it mixes them there.

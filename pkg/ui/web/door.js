@@ -23,6 +23,14 @@ function sections(code) {
     return found
 }
 
+// What lays a layer of doors with depth into the frame: one triangle over the screen, cut by the scissor to the door.
+const laying = [
+    '#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }',
+    '#version 300 es\nprecision highp float;\nuniform sampler2D layer;\nout vec4 color;\nvoid main() { color = texelFetch(layer, ivec2(gl_FragCoord.xy), 0); }',
+]
+// Whether two boxes of pixels (x, y, w, h) have a pixel in common.
+const meet = (a, b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+
 export class Doors {
     constructor(renderer) {
         this.renderer = renderer
@@ -36,6 +44,11 @@ export class Doors {
         this.arrays = new Map()
         this.places = []
         this.made = null
+        // For doors with depth: the layers they are painted in, the depth buffer they share, their size and what lays one.
+        this.surfaces = []
+        this.deep = null
+        this.across = this.down = 0
+        this.laid = null
     }
 
     make() {
@@ -117,16 +130,17 @@ export class Doors {
         const u64 = () => { at += 8; return view.getBigUint64(at - 8, true) }
         this.places = []
         for (let p = u32(); p > 0; p--) {
-            const uniforms = Float32Array.from({ length: 24 }, f32), scissor = [f32(), f32(), f32(), f32()], draws = []
+            const uniforms = Float32Array.from({ length: 24 }, f32), scissor = [f32(), f32(), f32(), f32()], depth = u32() === 1, draws = []
             for (let d = u32(); d > 0; d--) {
                 const draw = { shader: u64(), records: u64(), vertices: u64(), indices: u64(), instances: u32(), corners: u32() }
                 const numbers = u32(), textures = u32()
+                draw.cull = u32() === 1
                 draw.numbers = new Float32Array(Math.ceil(numbers / 4) * 4)
                 for (let i = 0; i < numbers; i++) draw.numbers[i] = f32()
                 draw.textures = Array.from({ length: textures }, () => { const t = { slot: u32(), across: u32(), down: u32() }; u32(); return t })
                 draws.push(draw)
             }
-            this.places.push({ uniforms, scissor, draws })
+            this.places.push({ uniforms, scissor, depth, draws })
         }
     }
 
@@ -150,17 +164,138 @@ export class Doors {
         return array
     }
 
+    /** The pixels door `place` may paint within `within`: x, y, w, h from the bottom, or null. */
+    box(place, within) {
+        const { scale, canvas: { height } } = this.renderer
+        const [sx, sy, sw, sh] = place.scissor
+        const left = Math.max(Math.floor(sx * scale), within[0]), bottom = Math.max(height - Math.ceil((sy + sh) * scale), within[1])
+        const right = Math.min(Math.ceil((sx + sw) * scale), within[0] + within[2]), top = Math.min(height - Math.floor(sy * scale), within[1] + within[3])
+        return right > left && top > bottom ? [left, bottom, right - left, top - bottom] : null
+    }
+
+    /**
+     * Before the frame's own drawing: paints each door with depth into a layer as large as the canvas, with a depth buffer,
+     * which `draw` then lays where the door stands. Doors that do not meet share a layer. Without one, nothing is held.
+     */
+    prepare() {
+        const gl = this.renderer.gl, { width, height } = this.renderer.canvas, layers = []
+        for (const place of this.places) {
+            place.layer = -1
+            const box = place.depth && this.box(place, [0, 0, width, height])
+            if (!box) continue
+            let n = layers.findIndex((all) => all.every((other) => !meet(other.box, box)))
+            if (n < 0) n = layers.push([]) - 1
+            layers[n].push({ place, box })
+            place.layer = n
+        }
+        this.hold(layers.length, width, height)
+        if (!layers.length) return
+        gl.viewport(0, 0, width, height)
+        gl.enable(gl.BLEND)
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+        gl.depthFunc(gl.LEQUAL)
+        for (const [n, doors] of layers.entries()) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, this.surfaces[n].frame)
+            gl.disable(gl.SCISSOR_TEST)
+            gl.clearColor(0, 0, 0, 0)
+            gl.clearDepth(1)
+            gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+            gl.enable(gl.DEPTH_TEST)
+            for (const { place, box } of doors) this.paint(place, box)
+            gl.disable(gl.DEPTH_TEST)
+            // Nothing reads it again: a chip that works in tiles need not write it out.
+            gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.DEPTH_ATTACHMENT])
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+        gl.disable(gl.SCISSOR_TEST)
+    }
+
+    /** Has `count` layers of `width` by `height` pixels, and their one depth buffer: with 0 it lets them go. */
+    hold(count, width, height) {
+        const gl = this.renderer.gl
+        if (width !== this.across || height !== this.down) this.drop(0)
+        this.drop(count)
+        if (!count) return
+        this.across = width
+        this.down = height
+        if (!this.deep) {
+            this.deep = gl.createRenderbuffer()
+            gl.bindRenderbuffer(gl.RENDERBUFFER, this.deep)
+            gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT32F, width, height)
+        }
+        while (this.surfaces.length < count) {
+            const color = gl.createTexture(), frame = gl.createFramebuffer()
+            gl.activeTexture(gl.TEXTURE6)
+            gl.bindTexture(gl.TEXTURE_2D, color)
+            gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height)
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+            gl.bindTexture(gl.TEXTURE_2D, null)
+            gl.bindFramebuffer(gl.FRAMEBUFFER, frame)
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, color, 0)
+            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.deep)
+            this.surfaces.push({ color, frame })
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    }
+
+    /** Lets the layers after the first `keep` go. */
+    drop(keep) {
+        const gl = this.renderer.gl
+        while (this.surfaces.length > keep) {
+            const { color, frame } = this.surfaces.pop()
+            gl.deleteTexture(color)
+            gl.deleteFramebuffer(frame)
+        }
+        if (!keep && this.deep) {
+            gl.deleteRenderbuffer(this.deep)
+            this.deep = null
+        }
+    }
+
+    /** Lays what layer `n` holds of one door into the frame. */
+    lay(n, box) {
+        const gl = this.renderer.gl
+        if (!this.laid) {
+            this.laid = gl.createProgram()
+            for (const [i, kind] of [gl.VERTEX_SHADER, gl.FRAGMENT_SHADER].entries()) {
+                const stage = gl.createShader(kind)
+                gl.shaderSource(stage, laying[i])
+                gl.compileShader(stage)
+                gl.attachShader(this.laid, stage)
+            }
+            gl.linkProgram(this.laid)
+            gl.useProgram(this.laid)
+            gl.uniform1i(gl.getUniformLocation(this.laid, 'layer'), 3)
+        }
+        gl.enable(gl.SCISSOR_TEST)
+        gl.scissor(...box)
+        gl.useProgram(this.laid)
+        gl.activeTexture(gl.TEXTURE3)
+        gl.bindTexture(gl.TEXTURE_2D, this.surfaces[n].color)
+        gl.bindVertexArray(this.renderer.empty)
+        gl.drawArrays(gl.TRIANGLES, 0, 3)
+        // Not bound while the next frame paints into it.
+        gl.bindTexture(gl.TEXTURE_2D, null)
+        gl.bindVertexArray(null)
+        gl.disable(gl.SCISSOR_TEST)
+    }
+
     /** Draws door number `at` of the frame. `within` is what of the canvas may be painted: x, y, w, h from the bottom. */
     draw(at, within) {
-        const place = this.places[at], renderer = this.renderer, gl = renderer.gl
-        if (!place) return
-        const made = this.make(), scale = renderer.scale, high = renderer.canvas.height
-        const [sx, sy, sw, sh] = place.scissor
-        const left = Math.max(Math.floor(sx * scale), within[0]), bottom = Math.max(high - Math.ceil((sy + sh) * scale), within[1])
-        const right = Math.min(Math.ceil((sx + sw) * scale), within[0] + within[2]), top = Math.min(high - Math.floor(sy * scale), within[1] + within[3])
-        if (right <= left || top <= bottom) return
+        const place = this.places[at]
+        const box = place && this.box(place, within)
+        if (!box) return
+        if (place.depth) { if (place.layer >= 0) this.lay(place.layer, box); return }
+        this.paint(place, box)
+        this.renderer.gl.disable(this.renderer.gl.SCISSOR_TEST)
+    }
+
+    /** Runs the draws of one door, inside `box`, into what is bound. */
+    paint(place, box) {
+        const renderer = this.renderer, gl = renderer.gl, made = this.make(), scale = renderer.scale
         gl.enable(gl.SCISSOR_TEST)
-        gl.scissor(left, bottom, right - left, top - bottom)
+        gl.scissor(...box)
         const door = made.door
         door.set(place.uniforms)
         door[0] = renderer.width
@@ -171,7 +306,6 @@ export class Doors {
         gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, made.uniforms)
         for (const draw of place.draws) this.one(draw)
         gl.bindVertexArray(null)
-        gl.disable(gl.SCISSOR_TEST)
     }
 
     one(draw) {
@@ -213,9 +347,12 @@ export class Doors {
         }
         attributes(layout.fields, records?.buffer, layout.record, 1)
         attributes(layout.shapes, vertices?.buffer, layout.shape, 0)
+        // The front is what goes anticlockwise on screen, as GL has it from the start.
+        if (draw.cull) gl.enable(gl.CULL_FACE)
         if (indices) {
             gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices.buffer)
             gl.drawElementsInstanced(gl.TRIANGLES, draw.corners, gl.UNSIGNED_SHORT, 0, draw.instances)
         } else gl.drawArraysInstanced(gl.TRIANGLES, 0, draw.corners, draw.instances)
+        if (draw.cull) gl.disable(gl.CULL_FACE)
     }
 }

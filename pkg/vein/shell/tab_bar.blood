@@ -1,5 +1,5 @@
 /// The bar an app's places are chosen from. It floats over the foot of the screen, and the chosen place opens in it to
-/// show its name.
+/// show its name. In a large window the places stand down the left instead.
 namespace vein
 
 @derive(Eq)
@@ -20,10 +20,17 @@ priv fn Env.tab_high(e: Env) -> f32 { e.theme.size.tab_h + if e.theme.shape.tab_
 /// The same `Env` with room left at the bottom for a tab bar. Give it to the screens inside a `tab_view`. Room that
 /// is already larger stays, such as what `bottom_accessory` leaves.
 pub fn Env.above_tabs(e: Env) -> Env {
-    // The keyboard covers the tab bar.
-    if e.look.keyboard { return e }
+    // The keyboard covers the tab bar, and beside the page there is none under it.
+    if e.look.keyboard || e.tabs_beside() { return e }
     e.with_foot(std.num.max<f32>(e.look.safe.bottom, e.tab_foot() + e.tab_high()))
 }
+
+/// Whether the places of a `tab_view` stand down the left: `shape.tab_beside`, in a window with the room for it. A
+/// phone on its side is wide too, but low.
+fn Env.tabs_beside(e: Env) -> bool { e.theme.shape.tab_beside && e.window.w >= SIDE_FROM && e.window.h > SIDE_OVER }
+
+priv const SIDE_FROM: f32 = 900.0
+priv const SIDE_OVER: f32 = 500.0
 
 /// The same `Env` for a page that wants the whole screen, such as a chat, though it is pushed inside a tab: the tab
 /// bar and a `bottom_accessory` sink out of its way as it comes in, with the finger too, and rise again on the way back.
@@ -45,7 +52,7 @@ fn Env.with_foot(e: Env, foot: f32) -> Env {
 }
 
 /// Says that the page being declared wants the foot of the screen. What floats there asks `sinks` after it.
-priv fn stand_alone<Msg>(mut v: ui.View<Msg>, e: Env) {
+fn stand_alone<Msg>(mut v: ui.View<Msg>, e: Env) {
     // A sheet lies over the bar anyway.
     if e.alone && v.on_sheet < 0.0 { v.hand_on(ui.Handed { of: ui.Slide { id: ui.Id.none(), x: 0.0, v: 0.0, to: 0.0, held: false }, at: 0.0, low: 1.0, high: 1.0 }) }
 }
@@ -65,6 +72,10 @@ priv fn sink<Msg>(mut v: ui.View<Msg>, by: ui.Handed, far: f32) {
 /// Draws the chosen tab's screen, `body`, under a floating tab bar. Inside it, pass `e.above_tabs()`.
 /// Tap a tab, or slide along the bar and let go on one.
 ///
+/// In a window 900 points wide or more, and more than 500 high, the places stand down the left as a sidebar and the
+/// screen lies beside them; what is said `leading` and `trailing` stands under the places. `shape.tab_beside` keeps the
+/// bar. It takes `s.system.follow`, which says how large the window is.
+///
 /// A `leading` said in the body stands before the bar and a `trailing` after it, and the bar takes the room they leave.
 /// An `action_button` goes with it:
 ///
@@ -80,7 +91,36 @@ pub fn tab_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, tabs: [Tab], ch
     let root = v.style(e.ringed(ui.Style { pad: ui.Insets.zero() }))
     v.stack(key, ui.Box { h: .Fill, style: root }) { mut v =>
         v.host_parts([.Leading, .Trailing], true, e.space(.Tight), 0.0)
-        v.stack("screen", ui.Box { h: .Fill }) { mut v => body(mut v) }
+        // The places stand down the left of a large window, and in a bar otherwise. Either way the screen is `screen` in
+        // the row `main`: with the same boxes round it, a window dragged wider or an iPad turned keeps where it is
+        // scrolled to, what is typed and the keyboard.
+        let beside = around.tabs_beside()
+        // Each place's message, held in this one spot for whichever way the places are drawn: they follow each other.
+        let first: u32 = 0
+        for i in 0..tabs.len() {
+            let at = v.hold_msg(send(i))
+            if i == 0 { first = at }
+        }
+        let spec = SidebarSpec { width: SidebarSpec {}.width * around.side_grows() }
+        let places: Vec<SidebarItem> = []
+        let held: Vec<u32> = []
+        if beside {
+            for t in tabs {
+                held.push(first + places.len().to_u32())
+                places.push(SidebarItem { words: t.words.clone(), symbol: t.symbol.clone(), detail: t.badge.clone() })
+            }
+        }
+        v.row("main", ui.Box { h: .Fill }) { mut v =>
+            if beside { tab_side(mut v, around, places, chosen, spec, held) }
+            v.stack("screen", ui.Box { w: .Fill, h: .Fill }) { mut v => body(mut v) }
+        }
+        // Down the left nothing floats at the foot, so what stands over the window takes its place there.
+        take_foot(mut v, FOOT_TABS, if beside || e.look.keyboard { 0.0 } else { e.tab_foot() + e.tab_high() }, sinks(v))
+        if beside {
+            under_places(mut v, around, spec.width)
+            v.parts_done()
+            return
+        }
         // What was said for a bar that is not shown is dropped.
         if e.look.keyboard { v.parts_done(); return }
         let by = sinks(v) ?? ui.Handed { of: ui.Slide { id: ui.Id.none(), x: 0.0, v: 0.0, to: 0.0, held: false }, at: 0.0, low: 0.0, high: 0.0 }
@@ -90,7 +130,7 @@ pub fn tab_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, tabs: [Tab], ch
         let page = e.of(e.theme.colors.background)
         let bar_h = e.tab_high()
         let far = foot + bar_h + e.edge_fade()
-        let under = EdgeSince { of: v.scroll_past("screen", true, far) }
+        let under = EdgeSince { of: v.scroll_past("main", true, far) }
         v.col("bottom", ui.Box { h: .Fill }) { mut v =>
             sink(mut v, by, far)
             under_edge(mut v, e, "edge", EdgeAt { side: .Bottom, ground: page, solid: foot + bar_h * 0.5, fade: e.edge_fade(), bar: foot + bar_h, since: .Some(under) })
@@ -113,11 +153,24 @@ pub fn tab_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, tabs: [Tab], ch
             v.row("line", ui.Box { w: .Fill, h: .Fixed(e.tab_high()), max_w: longest, gap: if joined { air } else { e.theme.size.tab_gap }, align: .Center, justify: .Center, pad: ui.Insets.all(air), style: st }) { mut v =>
                 if joined { v.painted(e.told(e.theme.parts.tab_bar, .TabBar, base, Doing {})) }
                 v.place_part(.Leading)
-                tab_bar(mut v, e, tabs, chosen, most, joined) { i => send(i) }
+                tab_bar(mut v, e, tabs, chosen, most, joined, first)
                 v.place_part(.Trailing)
             }
         }
         v.parts_done()
+    }
+}
+
+/// What was said for the bar, under the places down the left, which are `wide`.
+priv fn under_places<Msg>(mut v: ui.View<Msg>, around: Env, wide: f32) {
+    if !v.has_part(.Leading) && !v.has_part(.Trailing) { return }
+    let pad = around.theme.space.group * 0.5
+    let safe = around.look.safe
+    v.col("under", ui.Box { w: .Fixed(wide), h: .Fill, justify: .End, pad: ui.Insets { left: pad + safe.left, top: 0.0, right: pad, bottom: std.num.max<f32>(pad, safe.bottom) } }) { mut v =>
+        v.row("parts", ui.Box { gap: pad, align: .Center, justify: .Center }) { mut v =>
+            v.place_part(.Leading)
+            v.place_part(.Trailing)
+        }
     }
 }
 
@@ -158,12 +211,12 @@ priv fn bar_ground_of<Msg>(mut v: ui.View<Msg>, e: Env) -> ui.Style {
 }
 
 /// The bar: the places of `vein.bare.tabs` with Vein's look, or with `ground` none where a joined bar has one already.
-priv fn tab_bar<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab], chosen: u64, most: f32, joined: bool, send: |u64| -> Msg) {
+priv fn tab_bar<Msg>(mut v: ui.View<Msg>, e: Env, tabs: [Tab], chosen: u64, most: f32, joined: bool, first: u32) {
     let high = e.theme.size.tab_h
     v.col("slot", ui.Box { w: .Fill, h: .Fixed(high), max_w: most, align: .Center }) { mut v =>
         let base = if joined { ui.Style { overlay: true, pad: ui.Insets.zero() } } else { bar_ground_of(mut v, e) }
         let ground = v.style(base)
-        vein.bare.tabs(mut v, e, "bar", ui.Box { w: .Fill, h: .Fixed(high), style: ground }, tabs, chosen, { i => send(i) }, vein.bare.TabsSpec { air: e.theme.size.tab_air }) { mut v, move t =>
+        vein.bare.tabs_held(mut v, e, "bar", ui.Box { w: .Fill, h: .Fixed(high), style: ground }, tabs, chosen, first, vein.bare.TabsSpec { air: e.theme.size.tab_air }) { mut v, move t =>
             if !joined { v.painted(e.told(e.theme.parts.tab_bar, .TabBar, base, Doing {})) }
             tab_view_look(mut v, e, tabs, t)
         }

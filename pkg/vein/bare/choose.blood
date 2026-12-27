@@ -2,8 +2,9 @@
 namespace vein.bare
 
 /// `drawn: true` runs `draw` while the thumb moves, for one that `c.place` draws; without it `c.thumb` moves it with
-/// none. `dim` is how faint it all is while disabled.
-pub struct ChooseSpec { pub drawn: bool = false, pub dim: f32 = 1.0 }
+/// none. `dim` is how faint it all is while disabled. `thumb: false` is for places with nothing that moves under the
+/// chosen one, such as stars.
+pub struct ChooseSpec { pub drawn: bool = false, pub dim: f32 = 1.0, pub thumb: bool = true }
 
 /// The several places of a `vein.bare.choose`, handed to your block: place each with `c.option`, what moves under the
 /// chosen one with `c.thumb`, and say with `c.swipe` or `c.sweep` what a finger that slides does.
@@ -62,16 +63,41 @@ pub fn choose<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, count:
     }
 }
 
+/// The choice alone, in the box that is open, where `choose` is a box too many: its places are your own boxes side by
+/// side in that one, each with `c.area`, and `c.sweep` is asked in it.
+///
+/// ```blood
+/// v.row("stars", ui.Box { w: .Hug }) { mut v =>
+///     let c = vein.bare.choice(mut v, e, 5, s.stars - 1, { i => .Stars(i + 1) }, vein.bare.ChooseSpec { thumb: false })
+///     c.sweep(mut v)
+///     for i in 0..5 {
+///         v.stack_ix(i, ui.Box.fixed(44.0, 44.0)) { mut v =>
+///             let star = c.area(mut v, e, i, "${i + 1} stars", ui.StyleId.none())
+///             vein.span(mut v, e, "star", if i < s.stars { "★" } else { "☆" }, .Title, .Primary)
+///             v.decorative()
+///         }
+///     }
+/// }
+/// ```
+pub fn choice<Msg>(mut v: ui.View<Msg>, e: vein.Env, count: u64, chosen: u64, send: |u64| -> Msg, spec: ChooseSpec = ChooseSpec {}) -> Choice {
+    let msgs: Vec<Msg> = [send(i) for i in 0..count]
+    choice_of(mut v, e, chosen, move msgs, spec)
+}
+
 /// Keeps the messages and says where the thumb is, on its way to the chosen place unless a finger has it.
 priv fn choice_of<Msg>(mut v: ui.View<Msg>, e: vein.Env, chosen: u64, move msgs: Vec<Msg>, spec: ChooseSpec) -> Choice {
     let id = v.scope_id()
     let count = msgs.len()
     let first = v.msgs.len().to_u32()
     for m in move msgs { let _ = v.hold_msg(m) }
-    let at = place_slide(mut v, "at", chosen.to_f32(), !spec.drawn)
-    let grip = place_slide(mut v, "grip", 0.0, !spec.drawn)
-    // Asked for in every draw, or it would be forgotten between two moves of the finger.
-    if !v.slide("finger", 0.0).held { v.slide_to(at, chosen.to_f32(), e.theme.motion.slide) }
+    let at = ui.Slide { id: ui.Id.none(), x: chosen.to_f32(), v: 0.0, to: chosen.to_f32(), held: false }
+    let grip = ui.Slide { id: ui.Id.none(), x: 0.0, v: 0.0, to: 0.0, held: false }
+    if spec.thumb {
+        at = place_slide(mut v, "at", chosen.to_f32(), !spec.drawn)
+        grip = place_slide(mut v, "grip", 0.0, !spec.drawn)
+        // Asked for in every draw, or it would be forgotten between two moves of the finger.
+        if !v.slide("finger", 0.0).held { v.slide_to(at, chosen.to_f32(), e.theme.motion.slide) }
+    }
     let pressed = false
     for i in 0..count { if e.held == option_id(id, i) { pressed = true } }
     Choice { count, chosen, pressed, disabled: e.is_disabled(), busy: e.busy, at, grip, id, first, drawn: spec.drawn, slide: e.theme.motion.slide, follow: e.theme.motion.follow }
@@ -168,6 +194,14 @@ priv fn option_press<Msg>(c: Choice, mut v: ui.View<Msg>, e: vein.Env, i: u64, w
     v.close_as()
     State { on: i == lit, pressed: held, focused: e.key_focus == id, disabled: off, busy: e.busy, value: i.to_f32(), at: c.at, press: down, lift: down, id }
 }
+
+/// Place `i` as all of the box that is open, which a screen reader says as `words`, with your drawing before or after
+/// it: what `option` presses. `look` is what the press itself draws, and the focus ring follows it.
+///
+/// ```blood
+/// let s = c.area(mut v, e, 0, "Easy", ui.StyleId.none())
+/// ```
+pub fn Choice.area<Msg>(c: Choice, mut v: ui.View<Msg>, e: vein.Env, i: u64, words: str, look: ui.StyleId) -> State { option_press(c, mut v, e, i, words, look) }
 
 /// The box this is called in is what moves under the chosen place: declared at the first one, `step` points from one
 /// place to the next. It follows the finger and slides to what your app chose.

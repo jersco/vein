@@ -1,0 +1,223 @@
+/// A painted box that moves by the clock and is painted again without `draw`, see `ui.Painted.moving`: a character that
+/// breathes and blinks, a level that dances, a mark that turns into another. A stroke that only slides, fades, swells or
+/// spins needs no painter: that is a `Drift`, and costs less.
+namespace ui
+
+/// `View.painted` for a box that moves. It gets an empty record that says how often it is painted, and what the draw said
+/// is kept by the box's id, so that `View.memo` can show the box again without the draw.
+fn View.painted_moving<Msg>(mut v: ui.View<Msg>, node: u32, p: ui.Painted) {
+    if node.to_u64() >= v.decl.len() { return }
+    let id = v.decl.id[node.to_u64()]
+    // A box has one moving painter: the first that was said.
+    if !v.is_probe && !v.springs.keep_mover(id, p, v.now_ns) { return }
+    // It starts where this draw's strokes end, as `View.memo` expects of a canvas it keeps.
+    let at = v.decl.strokes.len().to_u32()
+    v.decl.canvases.push(ui.canvas.Rec { node, from: at, to: at, live: true, overlay: decl_node_overlay(v.decl, node.to_u64()), pure: true, moves: p.moving })
+}
+
+/// What goes into a frame once it is laid out, before it is committed: the boxes painted by the clock, and then what
+/// follows a number.
+fn place_painted<Msg>(mut w: ui.Scene<Msg>, drafted: bool, paint: |mut ui.canvas.Ctx, ui.Painted| -> bool) {
+    if ui.engine.paint_movers(mut w, drafted, paint) && w.painter_note == 0u8 { w.painter_note = 1u8 }
+    place_numbers(mut w, drafted)
+}
+
+namespace ui.engine
+
+/// What is kept of one moving box from frame to frame, by its id.
+struct Mover {
+    id: ui.Id
+    /// What the last draw said, at the size it was last painted.
+    what: ui.Painted
+    born_ns: u64
+    changed_ns: u64
+    /// The `index` before the one it has, and how long it had that one.
+    was: u64
+    held_ns: u64 = 0
+    seen: u64 = 0
+    painted_ns: u64 = 0
+    /// What was painted no longer holds, however long ago it was.
+    stale: bool = true
+    calm: bool = false
+    /// The painter said `Ctx.rest`.
+    rested: bool = false
+    /// The painter drew for it.
+    drew: bool = false
+    /// What was painted last, once it has been: shown again while it cannot be seen, or does not move. About 30 KB.
+    ctx: Vec<ui.canvas.Ctx> = []
+}
+
+/// Whether the clock has come to the next frame of a box that moves more slowly than the screen.
+@budget(max_heap_allocs: 0)
+fn DoorBook.moving_due(b: ui.engine.DoorBook, now_ns: u64) -> bool { b.moving_due_ns != 0u64 && now_ns >= b.moving_due_ns }
+
+@budget(max_heap_allocs: 0)
+priv fn SpringBook.mover_at(b: ui.engine.SpringBook, id: ui.Id) -> Option<u64> {
+    for i in 0..b.movers.len() { if b.movers[i].id == id { break .Some(i) } } else { .None }
+}
+
+/// What a draw says of the moving box `id`. False if this draw has said it already.
+fn SpringBook.keep_mover(mut b: ui.engine.SpringBook, id: ui.Id, what: ui.Painted, now_ns: u64) -> bool {
+    let .Some(i) = b.mover_at(id) else {
+        b.movers.push(ui.engine.Mover { id, what, born_ns: now_ns, changed_ns: now_ns, was: what.index, seen: b.draw })
+        return true
+    }
+    if b.movers[i].seen == b.draw { return false }
+    b.movers[i].seen = b.draw
+    let before = b.movers[i].what
+    if before.index != what.index {
+        b.movers[i].was = before.index
+        b.movers[i].held_ns = now_ns.saturating_sub(b.movers[i].changed_ns)
+        b.movers[i].changed_ns = now_ns
+    }
+    b.movers[i].what = ui.Painted { w: before.w, h: before.h, ..what }
+    b.movers[i].stale = true
+    true
+}
+
+/// Forgets those the draw just done did not declare.
+fn SpringBook.sweep_movers(mut b: ui.engine.SpringBook) {
+    if b.movers.len() == 0u64 { return }
+    let draw = b.draw
+    b.movers.retain { m => m.seen == draw }
+}
+
+/// A part a memo showed again was not declared again: what is kept for its boxes stays.
+fn SpringBook.saw_movers(mut b: ui.engine.SpringBook, d: ui.engine.Decl) {
+    if b.movers.len() == 0u64 { return }
+    for rec in d.canvases {
+        if rec.moves == 0u32 || rec.node.to_u64() >= d.len() { continue }
+        if b.mover_at(d.id[rec.node.to_u64()]) is .Some(i) { b.movers[i].seen = b.draw }
+    }
+}
+
+/// The clock a draw before the first tick read as 0 starts at `now_ns`.
+@budget(max_heap_allocs: 0)
+fn SpringBook.rebase_movers(mut b: ui.engine.SpringBook, now_ns: u64) {
+    for m in mut b.movers {
+        if m.born_ns == 0u64 { m.born_ns = now_ns }
+        if m.changed_ns == 0u64 { m.changed_ns = now_ns }
+    }
+}
+
+/// Whether the frame holds a moving box.
+@budget(max_heap_allocs: 0)
+fn Decl.has_movers(d: ui.engine.Decl) -> bool {
+    for rec in d.canvases { if rec.moves > 0u32 { break true } } else { false }
+}
+
+priv fn secs(ns: u64) -> f32 { (ns.to_f64() / 1.0e9).to_f32() }
+
+/// Runs the app's painter for it at `w` by `h`.
+priv fn Mover.paint(mut m: ui.engine.Mover, now_ns: u64, calm: bool, w: f32, h: f32, paint: |mut ui.canvas.Ctx, ui.Painted| -> bool) {
+    let bounds = ui.Rect.new(0.0, 0.0, w, h)
+    if m.ctx.len() == 0u64 { m.ctx.push(ui.canvas.Ctx.new(bounds, now_ns)) }
+    else {
+        m.ctx[0].begin()
+        m.ctx[0].bounds = bounds
+        m.ctx[0].t_ns = now_ns
+    }
+    m.what = ui.Painted { w, h, ..m.what }
+    // Under Reduce Motion it stands at its first moment, and what has changed has long arrived.
+    let told = ui.Painted {
+        t: if calm { 0.0 } else { secs(now_ns.saturating_sub(m.born_ns)) }
+        since: if calm { 3600.0 } else { secs(now_ns.saturating_sub(m.changed_ns)) }
+        was: m.was
+        held: secs(m.held_ns)
+        ..m.what
+    }
+    m.drew = paint(mut m.ctx[0], told)
+    m.painted_ns = now_ns
+    m.stale = false
+    m.calm = calm
+    m.rested = m.ctx[0].rested
+}
+
+/// Puts what was painted into record `r`.
+priv fn Mover.put(m: ui.engine.Mover, mut d: ui.engine.Decl, r: u64, busy: bool) {
+    let from = d.strokes.len().to_u32()
+    let node = d.canvases[r].node
+    let (drifts, follows) = if m.ctx.len() == 0u64 { (false, false) } else { d.take_painted(node, m.ctx, .None) }
+    d.canvases[r].from = from
+    d.canvases[r].to = d.strokes.len().to_u32()
+    d.canvases[r].drifts = drifts || busy
+    d.canvases[r].follows = follows
+    if m.ctx.len() > 0u64 { d.canvases[r].dropped = std.num.min<u64>(m.ctx[0].dropped, 4294967295u64).to_u32() }
+}
+
+/// Fills the records of `d`'s moving boxes, after every other stroke and triangle. A painter runs for a box that can be
+/// seen on `shown`, the frame before, and when it is due; the rest show what they had. Returns how many painters ran, and
+/// whether one of them drew nothing.
+priv fn paint_into(
+    mut d: ui.engine.Decl,
+    mut book: ui.engine.SpringBook,
+    mut kept: ui.engine.DoorBook,
+    shown: ui.engine.Shown,
+    laid: ui.engine.Laid,
+    now_ns: u64,
+    calm: bool,
+    wide: f32,
+    high: f32,
+    paint: |mut ui.canvas.Ctx, ui.Painted| -> bool,
+) -> (u64, bool) {
+    match d.moving_from {
+        // What the frame before put after everyone else's goes again.
+        .Some((strokes, tris)) => {
+            d.strokes.truncate(strokes)
+            d.canvas_clip.truncate(strokes)
+            d.drift.truncate(strokes)
+            d.tris.truncate(tris)
+        }
+        .None => { d.moving_from = .Some((d.strokes.len(), d.tris.len())) }
+    }
+    let ran: u64 = 0
+    let declined = false
+    for r in 0..d.canvases.len() {
+        let rec = d.canvases[r]
+        let node = rec.node.to_u64()
+        if rec.moves == 0u32 || node >= d.len() || node >= laid.target.len() { continue }
+        let .Some(i) = book.mover_at(d.id[node]) else { continue }
+        let size = laid.target[node]
+        // Sixty and more is every refresh, which on some screens is more often.
+        let every: u64 = if rec.moves >= 50u32 { 0u64 } else { 1_000_000_000u64 / rec.moves.to_u64() }
+        let visible = d.seen(shown, node, wide, high)
+        let resized = size.w != book.movers[i].what.w || size.h != book.movers[i].what.h
+        let later = visible && !calm && !book.movers[i].rested && now_ns != book.movers[i].painted_ns && now_ns >= book.movers[i].painted_ns.saturating_add(every)
+        if book.movers[i].stale || resized || book.movers[i].calm != calm || later {
+            book.movers[i].paint(now_ns, calm, size.w, size.h, paint)
+            ran += 1u64
+        }
+        // The box loses its own background, as under `View.painted`.
+        let style = d.style[node].to_u64()
+        if !book.movers[i].drew { declined = true }
+        else if !book.movers[i].what.over && style < d.styles.len() {
+            let under = ui.painted_over(d.styles[style])
+            d.style[node] = d.intern_style(ui.engine.NO_SLOT, under)
+        }
+        // One that wants every refresh asks for frames as a drifting stroke does; a slow one asks by the clock.
+        let still = calm || book.movers[i].rested
+        if every != 0u64 && !still && visible {
+            let due = book.movers[i].painted_ns + every
+            if kept.moving_due_ns == 0u64 || due < kept.moving_due_ns { kept.moving_due_ns = due }
+        }
+        book.movers[i].put(mut d, r, every == 0u64 && !still)
+    }
+    (ran, declined)
+}
+
+/// Paints the moving boxes of the frame about to be committed: after layout, before anything reads its strokes.
+/// `drafted`: the book that drew last is the draft's. True if a painter drew nothing for a box.
+fn paint_movers<Msg>(mut w: ui.Scene<Msg>, drafted: bool, paint: |mut ui.canvas.Ctx, ui.Painted| -> bool) -> bool {
+    w.doors.moving_due_ns = 0u64
+    if !w.slab.v.decl.has_movers() { return false }
+    let calm = w.calm()
+    let (wide, high, now_ns) = (w.slab.v.vw, w.slab.v.vh, w.now_ns)
+    let (ran, declined) = if drafted {
+        paint_into(mut w.slab.v.decl, mut w.draft.springs, mut w.doors, w.slab.prev, w.slab.laid, now_ns, calm, wide, high, paint)
+    } else {
+        paint_into(mut w.slab.v.decl, mut w.slab.v.springs, mut w.doors, w.slab.prev, w.slab.laid, now_ns, calm, wide, high, paint)
+    }
+    w.work_done.moving_paints += ran
+    ui.engine.ensure_sidecars(mut w.slab.v.decl, mut w.draft.decl, mut w.slab.shown, mut w.slab.prev, mut w.sidecars)
+    declined
+}

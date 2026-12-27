@@ -33,6 +33,9 @@ for (const line of readFileSync(job.frames, 'utf8').split('\n')) {
 }
 if (!frames.length) process.exit(process.exitCode ?? 0)
 
+// Chromium knows neither `ui-serif` nor `ui-rounded`. A Mac's own files stand under the names the web host asks for
+// next, so that a picture has the phone's letters; on another computer it has the browser's.
+const apple = [['New York', 'NewYork'], ['SF Pro Rounded', 'SFNSRounded']].map(([family, file]) => `@font-face { font-family: "${family}"; src: url("mac/${file}.ttf"); font-weight: 100 900; }`).join('\n')
 const symbols = JSON.parse(readFileSync(job.symbols, 'utf8'))
 const chromium = await browser('chromium')
 try {
@@ -40,8 +43,8 @@ try {
     const kinds = { js: 'text/javascript', css: 'text/css', html: 'text/html' }
     await page.route('http://vein.test/**', (route) => {
         const path = normalize(decodeURIComponent(new URL(route.request().url()).pathname)).slice(1)
-        if (!path) return route.fulfill({ contentType: 'text/html', body: `<!doctype html><meta charset=utf-8><style>${job.css}</style>` })
-        const file = path.startsWith('ui/') ? join(job.ui, path.slice(3)) : path.startsWith('vein/') ? join(job.vein, path.slice(5)) : join(job.assets, path)
+        if (!path) return route.fulfill({ contentType: 'text/html', body: `<!doctype html><meta charset=utf-8><style>${apple}\n${job.css}</style>` })
+        const file = path.startsWith('mac/') ? join('/System/Library/Fonts', path.slice(4)) : path.startsWith('ui/') ? join(job.ui, path.slice(3)) : path.startsWith('vein/') ? join(job.vein, path.slice(5)) : join(job.assets, path)
         if (!existsSync(file)) return route.fulfill({ status: 404 })
         return route.fulfill({ contentType: kinds[path.split('.').pop()] ?? 'application/octet-stream', body: readFileSync(file) })
     })

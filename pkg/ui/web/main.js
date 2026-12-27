@@ -81,5 +81,5 @@ start().catch((e) => {
     console.error(e)
     // What went wrong is shown, so nothing stays over it.
     document.getElementById('hold')?.remove()
-    box.replaceChildren(Object.assign(document.createElement('p'), { textContent: globalThis.WebAssembly && document.createElement('canvas').getContext('webgl2') ? 'The app did not load. Check your connection and try again.' : 'This browser is too old for the app, or does not let it draw. It needs WebAssembly and WebGL 2.' }))
+    box.replaceChildren(Object.assign(document.createElement('p'), { textContent: e.cause ? config.stopped : globalThis.WebAssembly && document.createElement('canvas').getContext('webgl2') ? 'The app did not load. Check your connection and try again.' : 'This browser is too old for the app, or does not let it draw. It needs WebAssembly and WebGL 2.' }))
 })

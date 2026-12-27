@@ -16,10 +16,12 @@ static uint32_t modsOf(UIKeyModifierFlags held); // in `BloodKeys.inc`
     NSTimeInterval now = CACurrentMediaTime();
     [self touch:phase == DownPhase ? DownPhase | Taken : phase at:p time:phase == DownPhase ? now - 1.0 / 60 : now];
 }
-- (void)scrolled:(uint32_t)flags at:(CGPoint)at by:(CGPoint)by {
-    uint32_t x = (uint32_t)MAX(0, MIN(at.x, 0x3FFF)), y = (uint32_t)MAX(0, MIN(at.y, 0x3FFF));
+- (void)scrolled:(uint32_t)flags of:(UIGestureRecognizer *)g by:(CGPoint)by {
+    CGPoint at = [g locationInView:self];
+    uint32_t x = (uint32_t)MAX(0, MIN(at.x, 0x1FFF)), y = (uint32_t)MAX(0, MIN(at.y, 0x3FFF));
+    uint32_t held = g.modifierFlags & (UIKeyModifierCommand | UIKeyModifierControl) ? Held : 0;
     _own = (uint64_t)(CACurrentMediaTime() * 1e9);
-    [self send:Wheel mods:flags << 28 | x << 14 | y a:fixed(by.x) b:fixed(by.y) text:nil];
+    [self send:Wheel mods:flags << 28 | held | x << 14 | y a:fixed(by.x) b:fixed(by.y) text:nil];
     _own = 0;
 }
 - (void)hover:(UIHoverGestureRecognizer *)recognizer {
@@ -35,7 +37,7 @@ static uint32_t modsOf(UIKeyModifierFlags held); // in `BloodKeys.inc`
     CGPoint by = [g translationInView:self];
     [g setTranslation:CGPointZero inView:self];
     uint32_t stage = g.state == UIGestureRecognizerStateBegan ? Begins : g.state == UIGestureRecognizerStateChanged ? 0 : Ends;
-    [self scrolled:Phased | stage at:[g locationInView:self] by:by];
+    [self scrolled:Phased | stage of:g by:by];
 }
 // Two fingers on a trackpad that part, said as two fingers on a screen are (`gesture.blood`).
 - (void)trackpadPinch:(UIPinchGestureRecognizer *)g {
@@ -51,7 +53,7 @@ static uint32_t modsOf(UIKeyModifierFlags held); // in `BloodKeys.inc`
     if (_finger) return;
     CGFloat by = [g translationInView:self].y;
     [g setTranslation:CGPointZero inView:self];
-    if (by) [self scrolled:Notched at:[g locationInView:self] by:CGPointMake(0, by)];
+    if (by) [self scrolled:Notched of:g by:CGPointMake(0, by)];
 }
 // The first finger is number 0, one beside it number 1: what two mean is decided in Blood, and more are not told.
 // `ui.touch.KEYS` is 20.

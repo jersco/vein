@@ -41,6 +41,8 @@ not cut in a picture. A test says nothing for this. What is not exact:
 
 - Kerning, by which a phone draws some pairs of letters closer: a test counts such a line about 1% wider than it is.
 - The monospaced design is counted as pictures draw it. SF Mono on an iPhone is about 3% wider.
+- The serif design is counted as the wider of what a phone and a picture draw, up to 6% more than a phone takes, since
+  pictures draw New York without the spacing Apple gives each size.
 - The system font is counted as Apple's. Roboto, which Android draws, is about 7% narrower.
 - A variable font's axes other than weight, such as optical size.
 - A family with .woff2 files only takes the room of the system font.
@@ -165,7 +167,8 @@ with no words that take no touch and do not move may share one: they share nothi
 drawn in it is compared with what is beside it.
 
 For things made in a loop, number the key by what the thing is: `v.row_at("food", food.id, …)`, or `"food$id"`. A
-`vein dev` build looks too, and says it once on the screen (on the web also in the terminal). A released app never looks.
+`vein dev` build looks too, and says it once on the screen and in the terminal. Vein Go, and an iPhone that `vein dev` has
+no network connection to, say it on the screen alone. A released app never looks.
 
 ## Finding things
 
@@ -216,8 +219,8 @@ To stop halfway, put the finger down yourself: `p.touch(mut app, "Row")`, `p.mov
 
 Two fingers are `p.pinch(mut app, "Photo", 2.0)`, or `finger_down`, `second_down` and `both_to` by hand. After
 `p.mouse()` the finger is a mouse's: `p.tap_at(mut app, x, y, .Right)` and `p.finger_down(mut app, x, y, .Middle)` use
-its other buttons, `p.right_click(mut app, "Row")` one of them by name, `p.wheel(mut app, x, y, dy, dx: dx)` turns its
-wheel, and `p.holding(ui.Mods { shift: true })` holds keys down until `p.holding()`.
+its other buttons, `p.right_click(mut app, "Row")` one of them by name, `p.wheel(mut app, x, y, dy)` slides two
+fingers on its trackpad, or with `1, true` after `dy` turns a notch of its wheel, and `p.holding(ui.Mods { shift: true })` holds keys down until `p.holding()`.
 
 ## Accessibility
 

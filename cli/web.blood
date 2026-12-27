@@ -55,6 +55,32 @@ pub fn plugin_script(used: Vec<Plugin>) -> str {
     out
 }
 
+/// One of our own scripts as a built page gets it: a comment that has its lines to itself leaves them empty, so that each
+/// line keeps the number it has in the source. Not for a plugin's script, which may carry a licence in a comment.
+pub fn page_script(js: str) -> str {
+    let lines: Vec<str> = []
+    let inside = false
+    for line in js.split("\n") {
+        let l = line.trim()
+        let kept = line.clone()
+        if inside {
+            // `l.len()` where the comment goes on.
+            let end = l.find("*/") ?? l.len()
+            inside = end == l.len()
+            kept = if inside { "" } else { l[end + 2..].clone() }
+        } else if l.starts_with("//") {
+            kept = ""
+        } else if l.starts_with("/*") {
+            let end = l[2..].find("*/") ?? l.len()
+            inside = end == l.len()
+            // Code after the comment's end keeps the line.
+            if inside || end + 4 == l.len() { kept = "" }
+        }
+        lines.push(kept)
+    }
+    std.text.join(lines, "\n")
+}
+
 fn html(s: str) -> str { escaped(s).replace("\"", "&quot;").replace("'", "&#x27;") }
 
 /// Puts words in the places a file marks with {name}. Other braces stay as they are.
@@ -194,16 +220,30 @@ pub fn checksums(out: str, names: Vec<str>) -> Data needs { std.sys.Fs } fails {
     kept
 }
 
+/// The app's code for a built site. Optimized as one whole and for size, it is a quarter smaller than optimized for speed
+/// alone, and a frame takes as long. A linker then has to read what the compiler wrote, which one older than the
+/// compiler cannot: such a computer gets the larger code, and is told.
+fn Project.compile_site(p: Project, a: App, wasm: str) needs { Mac } fails { Stop } {
+    let plain: Vec<str> = [p.whole_entry(a), "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "-o", wasm.clone()]
+    let small = plain.clone()
+    for flag in ["--lto", "full", "--opt", "s"] { small.push(flag.clone()) }
+    let r = p.compile(small, p.web_env("bin"), true)?
+    if !r.ok && r.words().contains("native link failed") {
+        say(yellow("The app comes out a quarter larger than it could: the WebAssembly linker is older than the compiler. Put a newer wasm-ld on your PATH, delete ${p.home}/.toolchain/web and build again."))
+        r = p.compile(plain, p.web_env("bin"), true)?
+    }
+    if !r.ok { fail Stop { words: p.short(r.words()) } }
+}
+
 /// `vein build web`
 pub fn Project.build_web(p: Project, a: App, into: str = "") needs { Mac } fails { Stop } {
     web_tools(p.home)?
     say("Building ${a.title()} for the web...")
     let out = if into == "" { p.build("web/${a.name}") } else { into.clone() }
     let wasm = p.path(".vein/${a.name}.wasm")
-    let r = p.compile([p.whole_entry(a), "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "-o", wasm.clone()], p.web_env("bin"), true)?
-    if !r.ok { fail Stop { words: p.short(r.words()) } }
+    p.compile_site(a, wasm)?
     let parts: Vec<(str, Vec<u8>)> = []
-    for f in p.scripts(a)? { if f.0 != "ui/dev.js" { parts.push((f.0.clone(), read(f.1)?)) } }
+    for f in p.scripts(a)? { if f.0 != "ui/dev.js" { parts.push((f.0.clone(), if f.0.starts_with("ui/") { std.bytes.of_str(page_script(read_text(f.1)?)) } else { read(f.1)? })) } }
     parts.push(("app.wasm", read(wasm)?))
     parts.push(("plugins.js", std.bytes.of_str(p.plugin_list(a)?)))
     parts.push(("symbols.json", std.bytes.of_str(p.symbols(a, "web")?)))
@@ -224,7 +264,7 @@ pub fn Project.build_web(p: Project, a: App, into: str = "") needs { Mac } fails
     let later: Vec<str> = []
     for m in p.plugins(a.name)? { for f in m.info.words("web_later") { later.push("$code/${served(m, f)}") } }
     let addressed = p.addressed(a)?
-    let worker = fill(read_text(p.web("sw.js"))?, [("hash", build.clone()), ("files", checksums(out, precached(files, later))?.json()), ("later", texts(later).json()), ("addressed", if addressed { "true" } else { "false" })])
+    let worker = fill(page_script(read_text(p.web("sw.js"))?), [("hash", build.clone()), ("files", checksums(out, precached(files, later))?.json()), ("later", texts(later).json()), ("addressed", if addressed { "true" } else { "false" })])
     // What a plugin does while no page is open, each in a block of its own.
     for m in p.plugins(a.name)? {
         let more = m.info.word("web_worker", "")

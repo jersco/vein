@@ -20,6 +20,8 @@ enum { WantsFrame = 1, WantsKeyboard = 2, Snapshot = 4, Moved = 8, TookKey = 16,
 enum { Pinch = 263, RawTouch = 264, Wheel = 265, SecondFinger = 1 << 8 };
 enum { DownPhase, MovePhase, UpPhase, CancelPhase, HoverPhase, MouseBit = 8, Taken = 16, OtherButton = 32, MiddleButton = 64 };
 enum { Notched = 1, Phased = 2, Begins = 4, Ends = 8 };
+// `ui.touch.HELD`: Ctrl or Command down with a wheel.
+enum { Held = 1 << 27 };
 // `native.EV_WAKE`.
 enum { Woken = 270 };
 // `ui.EV_AWAY`.

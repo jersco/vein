@@ -79,7 +79,7 @@ for (engine of engines) {
         const page = await context.newPage()
         page.errors = []
         page.on('pageerror', (e) => page.errors.push(e.message))
-        if (before) await page.addInitScript(before, OLD)
+        for (const script of [before].flat()) if (script) await page.addInitScript(script, OLD)
         await page.goto(`${site}/`)
         await page.waitForFunction(() => window.blood && performance.getEntriesByName('blood:frame').length, null, { timeout: wait })
         // The app has heard that it started.
@@ -89,7 +89,7 @@ for (engine of engines) {
     const has = (page) => page.evaluate(() => { const s = JSON.parse(new TextDecoder().decode(window.blood.saved())); return { n: s.n, filler: s.filler.length } })
     const reopened = async () => { const page = await open(); const got = await has(page); await page.close(); return got }
     const tap = (page, times = 1) => (async () => { for (let i = 0; i < times; i++) await page.keyboard.press('Enter') })()
-    // How a page goes. A plain close runs no handlers in Chromium and Firefox. WebKit's ran them, and it never says that
+    // How a page goes. A plain close may run no handlers in Chromium and Firefox: on a busy machine it has not. WebKit's ran them, and it never says that
     // a page closed the other way is gone. Newer builds of Playwright's WebKit tell a closing page nothing, so it is asked.
     const silent = engine !== 'webkit'
     const closeTells = async () => {
@@ -158,6 +158,55 @@ for (engine of engines) {
         for (const [how, go] of Object.entries(goes)) {
             await gone(`a tap, and the page ${how} at once`, go, 1)
             await gone(`two taps, and the page ${how} before the second write was due`, go, 2)
+        }
+
+        // A page can go and run nothing, as one that crashed. No timer runs here either, so that only what was done in
+        // the same turn as the change can have kept it.
+        const unheard = () => { for (const name of ['pagehide', 'visibilitychange', 'blur']) addEventListener(name, (e) => e.stopImmediatePropagation(), true) }
+        const without = () => { indexedDB.open = () => { throw new DOMException('refused', 'InvalidStateError') } }
+        const poke = async (page) => {
+            const at = await page.getByRole('button', { name: 'Poke' }).boundingBox()
+            await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2)
+        }
+        for (const [how, before, first, then] of [['a key and then a click', unheard, tap, poke], ['without IndexedDB, a click and then a key', [without, unheard], poke, tap]]) {
+            await clear()
+            page = await open({ before })
+            await page.evaluate(() => { window.setTimeout = () => 0 })
+            await first(page)
+            await then(page)
+            await page.close()
+            const n = (await has(page = await open({ before }))).n
+            await page.close()
+            check(`${how}, and the page goes with no word at all`, n === 2, `n=${n}, ${JSON.stringify(await stored())}`)
+        }
+
+        // A large state takes too long to copy in the turn of a tap: it is copied right after the frame that shows the
+        // change, so only a page gone within that one frame may lose it. Here again it goes with no word.
+        for (const wait of [true, false]) {
+            await clear()
+            await seed({ n: 0, filler: 'x'.repeat(1_800_000) })
+            page = await open({ before: unheard })
+            await page.evaluate(() => {
+                const soon = window.setTimeout, store = window.blood.store, changed = store.changed.bind(store)
+                window.setTimeout = (f, ms) => ms ? 0 : soon(f)
+                let made = 0
+                store.changed = (acted) => {
+                    changed(acted)
+                    if (!acted) return
+                    const mine = ++made
+                    window.inTurn = localStorage.getItem(store.word) !== null
+                    requestAnimationFrame(() => soon(() => localStorage.setItem('shown', mine)))
+                }
+            })
+            await tap(page, 2)
+            if (wait) await page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => setTimeout(ok))))
+            const inTurn = wait && await page.evaluate(() => window.inTurn)
+            await page.close()
+            const shown = +await beside(() => localStorage.getItem('shown'))
+            const n = (await has(page = await open())).n
+            await page.close()
+            if (wait) check('1.8 MB of state is copied after the frame, not in the turn of the tap, and kept', n === 2 && shown === 2 && inTurn === false, `n=${n}, shown ${shown}, in the turn ${inTurn}`)
+            else check('and closed at once it has every change that a frame had shown', n >= shown, `n=${n}, shown ${shown}`)
         }
 
         // Left, but not gone.
@@ -306,7 +355,6 @@ for (engine of engines) {
         await page?.close()
 
         await clear()
-        const without = () => { indexedDB.open = () => { throw new DOMException('refused', 'InvalidStateError') } }
         page = await open({ before: without })
         await tap(page)
         await over(page)

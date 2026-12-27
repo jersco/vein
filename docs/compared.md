@@ -19,8 +19,8 @@ An empty cell was not checked.
 
 One small app (1,000 rows with pictures, a pushed page, a text field, an animation) written in Vein, Flutter, Expo and
 Kotlin with Compose, December 2026. Medians. [bench/](../bench/README.md) has the source and the commands, and
-[bench/results.md](../bench/results.md) the ranges, the versions and the machine behind each number. Vein was 0.2.3, and
-newer for the changes to the screen and the last table. Android builds and tests ran on GitHub's Linux machines; no phone
+[bench/results.md](../bench/results.md) the ranges, the versions and the machine behind each number. Vein was 0.2.3, 0.4.4
+for the web, and newer than 0.2.3 for the changes to the screen and the last table. Android builds and tests ran on GitHub's Linux machines; no phone
 was used. The numbers from a translated emulator (x86_64, running arm64 code) are Vein's changes to the screen on an Android
 emulator and, for Vein and Flutter, the whole last table; no other number here is.
 
@@ -33,10 +33,13 @@ on an Android emulator and a headless browser that draw in software. Vein is the
 | A changed line of logic, emulator ⁶ | 3.1 | **0.72** | 0.92 | |
 | A changed word, browser | 0.26 | **0.13** | 0.27 | |
 | A changed line of logic, browser ⁶ | 3.4 | **0.23** | 0.36 | |
-| A second release build | **3.5** | 20 | 26 | 1.4 ¹ |
+| A second release build, Android | **3.5** | 20 | 26 | 1.4 ¹ |
+| A second release build, web ⁷ | 25 | 26 | **2.6** | |
 
 ⁶ A text at each save that had not been compiled before, in a later run on another of GitHub's machines that is slower
-for all three: compare along the row, not with the other rows.
+for all three: compare along the row, not with the other rows. ⁷ Vein 0.4.4, 5 runs, on another machine again. Since
+0.4.4 `vein build web` optimizes the whole app as one at every build, for a smaller download:
+[what that costs](../bench/results.md#web).
 
 A word or number that is drawn [does not wait for the compiler](design/literal-reload.md). **Anything else does, and
 there Vein is far behind:** about four times Flutter on the emulator and fifteen times in the browser.
@@ -49,9 +52,15 @@ Flutter do as they come; the second is what each starter does.
 |---|---|---|---|---|
 | APK with R8, MB | 2.45 | 16.3 | | **1.30** |
 | APK as the starter is, MB | 2.45 | 16.3 | 34.6 | 8.0 |
-| First web load, brotli | 620 KB | 2.23 MB | **273 KB** | |
-| Clean release build, seconds | 46 | 29 | 395 | **7.2** ¹ |
+| First web load, brotli | 643 KB | 2.23 MB | **273 KB** | |
+| First web load, gzip | 801 KB | 2.95 MB | **339 KB** | |
+| Clean release build, Android, seconds | 46 | 29 | 395 | **7.2** ¹ |
+| Clean release build, web, seconds | 31 | **26** | 31 | |
 | New app to running, nothing cached, seconds | 147 | 194 | **28** ² | 158 |
+
+The web loads are the bench app's. A new app from `vein new` loads 658 KB with brotli and 820 KB with gzip (the
+`tasks` starter, which it makes unless told otherwise), or 589 and 733 KB (`blank`). Each of Vein's numbers includes its
+font, Inter: 124 KB with brotli, 149 with gzip.
 
 **On an x86_64 emulator with graphics in software, where Vein's arm64 code is translated.** These are not a phone's
 numbers; only the relation says something. Flutter is given as arm64, translated like Vein.
@@ -76,10 +85,10 @@ SwiftUI was not measured: it needs a Mac and a test iPhone ([what it would take]
   400), but changing tabs had 6 late frames in 441 and opening a chat 25 in 398. Those were measured before an
   animation could move [without drawing the screen again](components.md#without-drawing-the-screen-again), which an app
   has to ask for.
-- **No blur of what is behind.** Vein cannot blur what lies under a bar, a sheet or a box of yours: bars fade into the
-  page's color and panels are solid. Flutter has `BackdropFilter` and Expo has `expo-blur`. We took it out on purpose: a
-  blur has to copy the screen and blur it again in every frame in which something moves behind it, which costs passes
-  and memory on the GPU, and Vein has one look that does without it.
+- **No frosted panels.** Vein blurs what passes under a bar, and what lies behind a gradient of yours that asks for it,
+  but a sheet, a popover or a box of yours is solid. Flutter has `BackdropFilter` and Expo has `expo-blur`. We left it
+  out on purpose: a blur has to copy the screen and blur it again in every frame in which something moves behind it,
+  which costs passes and memory on the GPU, and Vein has one look that does without it.
 - **Android is young.** Apps are drawn by Blood there too, but were only run in an emulator. `maps` is drawn from
   OpenStreetMap rather than by Google, purchases were not tried with Google Play itself, and TalkBack was not tried.
   See [platforms.md](platforms.md#android).

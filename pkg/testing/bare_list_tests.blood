@@ -1,0 +1,236 @@
+/// `vein.bare.list` drawn with plain words: keys, typed letters, several chosen, a field over it and in it, a screen
+/// reader, and a page that scrolls to the line the keys come to.
+namespace testing.bare_list_tests
+
+pub enum Msg { Keys(vein.bare.ListTap), Open(u64), More(u64), Home, Query(str), Renamed(str) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    list: vein.bare.List = vein.bare.List { at: .Some(0) }
+    /// Lines that are chosen besides the one opened.
+    chosen: Vec<u64> = []
+    opened: u64 = 99
+    picked: u64 = 99
+    toggled: u64 = 99
+    more: u64 = 0
+    home: u64 = 0
+    all: u64 = 0
+    query: str = ""
+    name: str = "new"
+    off: bool = false
+    /// The app keeps no `at`: the keyboard is the line.
+    loose: bool = false
+    field: bool = false
+    renaming: bool = false
+    own_home: bool = false
+    long: bool = false
+    /// Many lines, of which only those near the screen are made.
+    many: bool = false
+}
+
+const NAMES: [str; 6] = ["Ada", "Émile", "Bea", "Ørsted", "Cy", "Dot"]
+
+priv fn name_of(long: bool, i: u64) -> str { if long { let n = i + 1; "Line $n" } else { NAMES[i].clone() } }
+
+fn App.count(s: App) -> u64 { if s.many { 400 } else if s.long { 40 } else { 6 } }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Keys(t) => {
+                let names: Vec<str> = [name_of(s.long || s.many, i) for i in 0..s.count()]
+                s.list.follow(t, names.view_of())
+                match t {
+                    .Pick(i) => s.picked = i
+                    .Toggle(i) => s.toggled = i
+                    .Extend(i) => s.chosen.push(i)
+                    .All => s.all += 1
+                    _ => ()
+                }
+            }
+            .Open(i) => { s.opened = i; s.list.at = .Some(i) }
+            .More(_) => s.more += 1
+            .Home => s.home += 1
+            .Query(q) => s.query = q.clone()
+            .Renamed(n) => s.name = n.clone()
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {}).disabled(s.off)
+    v.col("page", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        if s.field { v.field("q", "Search", s.query, ui.FieldSpec {}, { move q => .Query(q) }) }
+        v.scroll("far", ui.Box { h: .Fill }) { mut v =>
+            let at: Option<u64> = if s.loose { .None } else { s.list.at }
+            let spec = vein.bare.ListSpec { many: true, keys: if s.field { .Field } else { .List } }
+            vein.bare.list(mut v, e, "names", ui.Box {}, s.count(), at, { t => .Keys(t) }, spec) { mut v, move l =>
+                if s.own_home { v.key(.Home, ui.Mods {}, .Home) }
+                if s.renaming { v.field("rename", "Name", s.name, ui.FieldSpec {}, { move n => .Renamed(n) }) }
+                if s.many { l.lazy(mut v, "rows", 44.0) { mut v, i => line(s, mut v, e, l, i) } }
+                else { for i in 0..l.count { line(s, mut v, e, l, i) } }
+            }
+        }
+    }
+}
+
+priv fn line(s: App, mut v: ui.View<Msg>, e: vein.Env, l: vein.bare.Lines, i: u64) {
+    let words = name_of(s.long || s.many, i)
+    let chosen = s.opened == i
+    v.stack_ix(i, ui.Box { h: .Fixed(44.0) }) { mut v =>
+        let state = l.line(mut v, e, i, words, chosen, .Open(i))
+        v.row("words", ui.Box { h: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+            v.read_once()
+            vein.text(mut v, e, "name", words, .Body, .Primary)
+            if state.active { vein.text(mut v, e, "here", "here ${i}", .Caption, .Primary) }
+            if i == 2 { vein.button(mut v, e, "more", "More", .More(i)) }
+        }
+    }
+}
+
+fn ready(set: fn(mut App) -> ()) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    set(mut app)
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+priv fn plain(mut _a: App) {}
+
+priv fn key(mut p: testing.Phone<Msg>, mut app: App, keys: str) {
+    assert p.key(mut app, keys)
+    let _ = p.settle(mut app)
+}
+
+/// A letter as a Mac, a browser and Android give it: the key with what it types.
+priv fn typed(mut p: testing.Phone<Msg>, mut app: App, ch: u32) {
+    p.send(mut app, ui.engine.EV_TEXT, 0u32, 0, ch.to_i32())
+    let _ = p.settle(mut app)
+}
+
+test "the arrows, Home and End move the keys, Return picks and Space toggles" {
+    let (p, app) = ready(plain)
+    assert p.sees("here 0")
+    key(mut p, mut app, "down")
+    key(mut p, mut app, "down")
+    assert app.list.at == .Some(2) && p.sees("here 2")
+    key(mut p, mut app, "up")
+    assert app.list.at == .Some(1)
+    key(mut p, mut app, "end")
+    assert app.list.at == .Some(5)
+    key(mut p, mut app, "down")
+    assert app.list.at == .Some(5)
+    key(mut p, mut app, "home")
+    key(mut p, mut app, "up")
+    assert app.list.at == .Some(0)
+    key(mut p, mut app, "down")
+    key(mut p, mut app, "return")
+    assert app.picked == 1 && app.opened == 99
+    key(mut p, mut app, "space")
+    assert app.toggled == 1 && app.opened == 99
+}
+
+test "a press sends the line's own message, and a screen reader hears its words, that it is chosen and its place" {
+    let (p, app) = ready(plain)
+    assert p.tap(mut app, "Bea") && app.opened == 2 && app.list.at == .Some(2)
+    let _ = p.settle(mut app)
+    assert p.chosen("Bea") && !p.chosen("Ada")
+    assert p.check(p.value("Ada") == "1 of 6", p.value("Ada"))
+    assert p.value("Dot") == "6 of 6"
+    // A button in a line is its own press.
+    assert p.tap(mut app, "More") && app.more == 1 && app.opened == 2
+}
+
+test "a typed letter goes to the next line that begins with it, capital or not" {
+    let (p, app) = ready(plain)
+    // The first arrow gives the list the keyboard.
+    key(mut p, mut app, "down")
+    typed(mut p, mut app, 'c')
+    assert p.check(app.list.at == .Some(4), "c")
+    typed(mut p, mut app, 'é')
+    assert p.check(app.list.at == .Some(1), "é")
+    typed(mut p, mut app, 'ø')
+    assert p.check(app.list.at == .Some(3), "ø")
+    typed(mut p, mut app, 'z')
+    assert app.list.at == .Some(3)
+}
+
+test "with several, shift and an arrow choose also the next and cmd+a all" {
+    let (p, app) = ready(plain)
+    key(mut p, mut app, "shift+down")
+    key(mut p, mut app, "shift+down")
+    assert app.chosen.len() == 2 && app.chosen[1] == 2 && app.list.at == .Some(2)
+    key(mut p, mut app, "cmd+a")
+    assert app.all == 1
+}
+
+test "your own key in the block wins, and a field in the list keeps its keys" {
+    let (p, app) = ready({ a => a.own_home = true })
+    key(mut p, mut app, "down")
+    key(mut p, mut app, "home")
+    assert app.home == 1 && app.list.at == .Some(1)
+    let (p, app) = ready({ a => a.renaming = true })
+    assert p.tap(mut app, "Name")
+    let _ = p.settle(mut app)
+    key(mut p, mut app, "down")
+    key(mut p, mut app, "return")
+    assert p.check(app.list.at == .Some(0) && app.picked == 99, "keys taken from the field")
+}
+
+test "under a field that keeps the keyboard, Up, Down and Return are the list's" {
+    let (p, app) = ready({ a => a.field = true })
+    assert p.type(mut app, "Search", "b")
+    let _ = p.settle(mut app)
+    key(mut p, mut app, "down")
+    key(mut p, mut app, "down")
+    key(mut p, mut app, "up")
+    assert p.check(app.list.at == .Some(1), "moved")
+    key(mut p, mut app, "return")
+    assert app.picked == 1 && app.query == "b"
+}
+
+test "with no line kept the arrows move the keyboard, and Return presses it" {
+    let (p, app) = ready({ a => a.loose = true })
+    key(mut p, mut app, "tab")
+    key(mut p, mut app, "down")
+    key(mut p, mut app, "return")
+    assert p.check(app.opened == 1, "opened") && app.picked == 99
+}
+
+test "the page goes to the line the keys come to" {
+    let (p, app) = ready({ a => a.long = true })
+    assert !p.sees("here 39")
+    key(mut p, mut app, "end")
+    assert p.check(app.list.at == .Some(39), "moved")
+    let at = p.rect("Line 40")
+    assert p.check(at.y > 0.0 && at.y + at.h <= 874.5, "${at.y}")
+}
+
+test "in a lazy list the page goes to a line that is not made yet, and then scrolls freely" {
+    let (p, app) = ready({ a => a.many = true })
+    assert !p.sees("Line 400")
+    key(mut p, mut app, "end")
+    assert p.check(app.list.at == .Some(399), "moved")
+    let last = p.rect("Line 400")
+    assert p.check(last.y > 0.0 && last.y + last.h <= 874.5, "at the end, ${last.y}")
+    key(mut p, mut app, "home")
+    let first = p.rect("Line 1")
+    assert p.check(first.y >= 0.0 && first.y < 100.0, "back at the top, ${first.y}")
+    key(mut p, mut app, "end")
+    // A finger or a wheel takes the page away from the line the keys are on, and it stays where it is taken.
+    p.scroll(mut app, -4000.0)
+    let _ = p.settle(mut app)
+    assert p.check(p.gone("Line 400") && app.list.at == .Some(399), "scrolled away")
+}
+
+test "disabled, neither keys nor presses reach it" {
+    let (p, app) = ready({ a => a.off = true })
+    assert p.disabled("Ada")
+    let _ = p.tap(mut app, "Bea")
+    let _ = p.key(mut app, "down")
+    let _ = p.key(mut app, "return")
+    assert app.opened == 99 && app.picked == 99 && app.list.at == .Some(0)
+}

@@ -1,7 +1,7 @@
 // Writes Android's shaders from the web renderer's, so that a shader is written once:
-//   host/shaders.h      for the OpenGL ES painter, which speaks the same language as WebGL 2
+//   host/shaders.h      for the OpenGL ES painter, which speaks the same language as WebGL 2, with soften.js's passes
 //   host/shaders_spv.h  for the Vulkan painter: the same source compiled to SPIR-V, where the compiler defines VULKAN
-// Run it after a change to pkg/ui/web/shaders.js or turn.js: node pkg/ui/android/make-shaders.mjs
+// Run it after a change to pkg/ui/web/shaders.js, soften.js or turn.js: node pkg/ui/android/make-shaders.mjs
 // The second needs glslc, which is in the Android NDK (`vein setup android`), or named by GLSLC.
 // --check writes nothing and fails when a header was not made from what is there now; it needs no glslc.
 import { execFileSync } from 'node:child_process'
@@ -10,6 +10,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import * as all from '../web/shaders.js'
+import { passes } from '../web/soften.js'
 
 const root = new URL('../../../', import.meta.url).pathname
 const host = new URL('./host/', import.meta.url).pathname
@@ -17,8 +18,10 @@ const parts = Object.entries(all).filter(([, s]) => s.vertex)
 const made = '// Made by make-shaders.mjs from ../web/shaders.js. Do not edit.\n'
 
 let gles = `${made}#pragma once\nstruct ShaderSource { const char *name, *vertex, *fragment; };\nstatic const ShaderSource SHADERS[] = {\n`
-for (const [name, s] of parts) gles += `{ "${name}", R"glsl(${s.vertex})glsl",\nR"glsl(${s.fragment})glsl" },\n`
-gles += '};\n'
+const listed = (all) => all.map(([name, s]) => `{ "${name}", R"glsl(${s.vertex})glsl",\nR"glsl(${s.fragment})glsl" },\n`).join('')
+gles += `${listed(parts)}};\n`
+// What blurs behind a gradient, in the order gl.cpp names them. Vulkan has none: it draws such a box as its gradient.
+gles += `static const ShaderSource SOFTENS[] = {\n${listed(Object.entries(passes))}};\n`
 
 // Vulkan wants to be told where everything is, which ES 3.00 cannot say. So it is said here, by name. The texture units
 // of the OpenGL backend are sets here: 0 the clips, 1 what a kind of instance reads besides.

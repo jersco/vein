@@ -72,6 +72,9 @@ pub struct Draw {
     pub numbers: Vec<f32> = []
     /// The app's `fn frame` writes the records: these are what is shown until it has.
     pub written: bool = false
+    /// Triangles seen from behind are not painted: a triangle faces the viewer when its corners go round anticlockwise
+    /// on screen.
+    pub cull_back: bool = false
 }
 
 /// The part of the world a door's box shows: its corner, its size and how many points of the screen one of its points is.
@@ -105,6 +108,9 @@ pub struct Door {
     /// What `fn frame` is to know of this door, in the package's own bytes: `Frame.note` gives them back. So what a draw
     /// makes up as it goes, such as who walks where, need not be kept in the app's state as well.
     pub note: Vec<u8> = []
+    /// The door has a depth buffer of its own, for shapes in three dimensions: its draws share it, it is clear when the
+    /// door begins, and a pixel is painted where its `z` (0 nearest, 1 farthest) is no farther than what is there.
+    pub depth: bool = false
 }
 
 /// A box that the shaders of `door` paint.
@@ -126,7 +132,7 @@ pub fn View.door<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, move door: ui.Do
     }
     v.decl.doors.push(ui.engine.DoorAt {
         node, number: id.bits, key: key.clone(), wide: asked.wide, high: asked.high, of: asked.camera, moving: asked.moving, follow: asked.follow
-        taps: asked.taps, told, draws, drawn_ns: v.now_ns, note: std.mem.replace(mut asked.note, [])
+        taps: asked.taps, told, draws, drawn_ns: v.now_ns, note: std.mem.replace(mut asked.note, []), depth: asked.depth
     })
     // Marks the node as one that a door paints, for what keeps a subtree from one draw to the next.
     v.decl.images.push(ui.engine.ImageAt { node, image: ui.ImageId { raw: ui.engine.DOOR_NODE } })
@@ -135,6 +141,17 @@ pub fn View.door<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, move door: ui.Do
     if !hears { return seen }
     let .Some(t) = v.tapped(node, .Left) else { return seen }
     ui.DoorSeen { view: told, tap: .Some(ui.DoorTap { x: t.x, y: t.y, time: v.now_ns.to_f64() / 1.0e9 }) }
+}
+
+/// Where a point of the screen is in the world of the door at `node`, in its own points, if there is one.
+fn Scene.in_world<Msg>(w: ui.Scene<Msg>, node: u32, rect: ui.Rect, x: f32, y: f32) -> Option<(f32, f32)> {
+    for at in w.slab.v.decl.doors {
+        if at.node != node { continue }
+        let (ox, oy) = at.origin(rect)
+        let scale = at.zoom()
+        return .Some(((x - ox) / scale, (y - oy) / scale))
+    }
+    .None
 }
 
 /// What an app's `fn frame` is handed: the doors of the frame being painted, and what it may write of them. Most apps

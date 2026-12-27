@@ -40,6 +40,18 @@ pub struct Painted {
     pub outline: ui.Color = ui.Color.clear()
     /// The corner radius the theme has for it.
     pub radius: f32 = 0.0
+    /// Times a second it is painted again without `draw`, for what moves by the clock; 60 and more is every refresh.
+    /// 0, the usual, paints it only when the screen is laid out. See `View.painted`.
+    pub moving: u32 = 0u32
+    /// What a moving one is also told: seconds since its box first appeared, which stays 0 under Reduce Motion and
+    /// while the phone saves power.
+    pub t: f32 = 0.0
+    /// Seconds since `index` became what it is. Very long when `t` stays 0, so that what changed has arrived.
+    pub since: f32 = 0.0
+    /// What `index` was before it last changed, and `index` itself until it has.
+    pub was: u64 = 0u64
+    /// For how many seconds `was` had been `index` when it was replaced.
+    pub held: f32 = 0.0
 }
 
 /// One box waiting for its strokes.
@@ -55,33 +67,50 @@ struct PaintedAt {
 /// Has `App.paint` draw on the box that is open right now, under what is declared inside it, at the size it is laid
 /// out at (`p.w` and `p.h` are filled in from that). Style the box as it should look without a painter: once the
 /// painter answers that it drew, the box's background, border and shadow are taken away (unless `p.over`).
+///
+/// With `moving` it is painted again at paint time, without `draw`, so `App.paint` draws by `p.t` what moves:
+///
+/// ```blood
+/// v.col("dot", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0) }) { mut v =>
+///     v.painted(ui.Painted { painter: DOT, tint: e.color(.Tint), moving: 60 })
+/// }
+/// // In `App.paint`:
+/// g.circle(ui.canvas.Pt.new(8.0, 8.0), 6.0 + std.f32.sin(p.t * 4.0), p.tint)
+/// ```
+///
+/// It is painted only while it can be seen, and no more once the painter says `Ctx.rest`, for something that moves only
+/// for a while after its `index` changed. `View.memo` keeps a part that holds one. A box has one moving painter.
 pub fn View.painted<Msg>(mut v: ui.View<Msg>, p: ui.Painted) {
     let n = v.open.len()
     if n == 0u64 || p.painter == 0u32 { return }
     let node = v.open[n - 1u64]
     if node.to_u64() >= v.decl.len() { return }
+    if p.moving > 0u32 { v.painted_moving(node, p); return }
     let rec = v.decl.canvases.len().to_u32()
     v.decl.canvases.push(ui.canvas.Rec { node, from: 0u32, to: 0u32, live: true, overlay: decl_node_overlay(v.decl, node.to_u64()) })
     v.painted_boxes.push(PaintedAt { node, rec, plain: v.decl.style[node.to_u64()].to_u64().to_u32(), what: p })
 }
 
 /// The style a painted box is left with: everything in `s` but what the painter draws instead.
-priv fn painted_over(s: ui.Style) -> ui.Style {
+fn painted_over(s: ui.Style) -> ui.Style {
     ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), border_w: 0.0, border: .None, shadow_alpha: 0.0, gradient: .None, ..s }
 }
 
-/// Asks `paint` for the strokes of every painted box, at the size `laid` gave it. Painting again, after a new layout,
+/// Asks `paint` for the strokes and triangles of every painted box, at the size `laid` gave it. Painting again, after a new layout,
 /// replaces what was painted before. True if a painter drew nothing for a box, which then has its ordinary look.
 fn paint_boxes<Msg>(mut v: ui.View<Msg>, laid: ui.engine.Laid, paint: |mut ui.canvas.Ctx, ui.Painted| -> bool) -> bool {
     let declined = false
     if v.painted_boxes.len() == 0u64 { return false }
-    if v.painted_from is .Some(from) {
-        v.decl.strokes.truncate(from)
-        v.decl.canvas_clip.truncate(from)
-        v.decl.drift.truncate(from)
+    if v.painted_from is .Some((strokes, tris)) {
+        v.decl.strokes.truncate(strokes)
+        v.decl.canvas_clip.truncate(strokes)
+        v.decl.drift.truncate(strokes)
+        v.decl.tris.truncate(tris)
     } else {
-        v.painted_from = .Some(v.decl.strokes.len())
+        v.painted_from = .Some((v.decl.strokes.len(), v.decl.tris.len()))
     }
+    // What moving canvases put after these went with them: they are painted again before the frame is committed.
+    v.decl.moving_from = .None
     for i in 0..v.painted_boxes.len() {
         let at = v.painted_boxes[i]
         let node = at.node.to_u64()
@@ -99,20 +128,37 @@ fn paint_boxes<Msg>(mut v: ui.View<Msg>, laid: ui.engine.Laid, paint: |mut ui.ca
             v.decl.style[node] = v.decl.intern_style(ui.engine.NO_SLOT, under)
         }
         let from = v.decl.strokes.len().to_u32()
-        let drifts = false
-        let follows = false
-        for k in 0..std.num.min<u64>(v.kept_ctx[0].n, ui.canvas.CTX_STROKES) {
-            v.decl.strokes.push(v.kept_ctx[0].strokes[k])
-            v.decl.canvas_clip.push(v.kept_ctx[0].clips[k])
-            v.decl.drift.push(v.kept_ctx[0].drifts[k])
-            if v.kept_ctx[0].drifts[k].by_time() { drifts = true }
-            if v.kept_ctx[0].drifts[k].by_number() { follows = true }
-        }
+        let (drifts, follows) = v.decl.take_painted(at.node, v.kept_ctx, .None)
         let rec = at.rec.to_u64()
         v.decl.canvases[rec].from = from
         v.decl.canvases[rec].to = v.decl.strokes.len().to_u32()
         v.decl.canvases[rec].drifts = drifts
         v.decl.canvases[rec].follows = follows
+        v.decl.canvases[rec].dropped = std.num.min<u64>(v.kept_ctx[0].dropped, 4294967295u64).to_u32()
     }
     declined
+}
+
+namespace ui.engine
+
+/// Puts what a painter left in `ctx` into the frame, for the box `node`: its triangles, and its strokes with the clip and
+/// drift of each. With `over`, only the strokes that are, or are not, drawn over everything else, and the triangles only
+/// with those that are not. Says whether some stroke moves with time, and whether one follows a number.
+fn Decl.take_painted(mut d: ui.engine.Decl, node: u32, ctx: Vec<ui.canvas.Ctx>, over: Option<bool>) -> (bool, bool) {
+    let (drifts, follows) = (false, false)
+    for i in 0..std.num.min<u64>(ctx[0].n, ui.canvas.CTX_STROKES) {
+        let st = ctx[0].strokes[i]
+        if over is .Some(want) && ui.canvas.stroke_is_overlay(st) != want { continue }
+        d.strokes.push(st)
+        d.canvas_clip.push(ctx[0].clips[i])
+        d.drift.push(ctx[0].drifts[i])
+        if ctx[0].drifts[i].by_time() { drifts = true }
+        if ctx[0].drifts[i].by_number() { follows = true }
+    }
+    if !(over is .Some(true)) {
+        for i in 0..std.num.min<u64>(ctx[0].tri_n, ui.canvas.CTX_TRIS) {
+            d.tris.push(ui.engine.TriAt { node, tri: ctx[0].tris[i], clip: ctx[0].tri_clips[i] })
+        }
+    }
+    (drifts, follows)
 }

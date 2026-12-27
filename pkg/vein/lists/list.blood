@@ -454,7 +454,7 @@ pub fn list_rows<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, spec:
                 let right = if handle { e.pt(48.0) } else { 0.0 }
                 if pick(mut msgs, next) is .Some(msg) {
                     v.col("select", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right, bottom: 0.0 } }) { mut v =>
-                        v.button_box("tap", if rs.label == "" { e.fill("Select row {n}", [("n", "${item.row + 1}")]) } else { e.fill("Select {name}", [("name", rs.label.clone())]) }, .Fill, .Fill, st, move msg)
+                        press_box(mut v, "tap", if rs.label == "" { e.fill("Select row {n}", [("n", "${item.row + 1}")]) } else { e.fill("Select {name}", [("name", rs.label.clone())]) }, .Fill, .Fill, st, e.is_disabled(), move msg)
                         v.describe(if rs.selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
                     }
                 }
@@ -572,6 +572,7 @@ priv fn list_look<Msg>(mut v: ui.View<Msg>, e: Env, spec: ListSpec, look: RowLoo
     let bottom_r = if lifted > 0.0 { radius + (look.lift_corner - radius) * ui.clamp01(lifted) } else if round_bottom { radius } else { 0.0 }
     let card = if look.bg is .Some(own) { e.of(own) } else { e.card(v) }
     let shade = ui.clamp01(lifted)
+    if p.stuck && p.item.kind is .Header && f.above > 0.0 { v.head_pinned = true }
     // A row that goes away without having been told to leaves a ghost that fades.
     let outer = v.style(ui.Style {
         fade_exit: true, transition: .Curve(spec.motion.leave.exit), pad: ui.Insets.xy(if is_row { look.inset } else { 0.0 }, 0.0)
@@ -627,9 +628,7 @@ priv fn list_swipe<Msg>(mut v: ui.View<Msg>, e: Env, spec: ListSpec, list: ui.Id
     for a in if own { rs.trailing } else { spec.trailing } { out.trailing.push(copy_action(a)) }
     if out.leading.len() == 0 && out.trailing.len() == 0 { return out }
     let swiping = v.slide("swiping", 0.0)
-    let ahead: Vec<f32> = [vein.bare.swipe_slot(a.width, spec.swipe) for a in out.leading]
-    let behind: Vec<f32> = [vein.bare.swipe_slot(a.width, spec.swipe) for a in out.trailing]
-    let s = vein.bare.swipe_pan(mut v, room.w, vein.bare.swipe_sum(ahead.view_of()), vein.bare.swipe_sum(behind.view_of()), spec.swipe, spec.motion.swipe, out.way, rs.leaving)
+    let s = vein.bare.swipe_pan(mut v, room.w, width_of(out.leading.view_of(), spec.swipe), width_of(out.trailing.view_of(), spec.swipe), spec.swipe, spec.motion.swipe, out.way, rs.leaving)
     out.x = s.x
     out.chosen = s.chosen
     if spec.stages {
@@ -648,6 +647,9 @@ priv fn list_swipe<Msg>(mut v: ui.View<Msg>, e: Env, spec: ListSpec, list: ui.Id
     out
 }
 
+/// How wide the buttons of one side are together. Every row asks in every draw, so it builds nothing.
+priv fn width_of<A>(all: [RowAction<A>], spec: SwipeSpec) -> f32 { let w: f32 = 0.0; for a in all { w += vein.bare.swipe_slot(a.width, spec) }; w }
+
 /// What the app draws in an item.
 priv enum ListDraw { Content, Art(vein.bare.SwipePart) }
 
@@ -660,10 +662,11 @@ priv fn list_front<Msg>(mut v: ui.View<Msg>, e: Env, face: ListFace, f: ListFram
 /// The highlight of a row that is a button, behind its content.
 priv fn list_press<Msg>(mut v: ui.View<Msg>, e: Env, look: RowLook, held: Option<ui.Slide>, name: str, move msg: Msg) {
     let full = e.of(look.pressed ?? e.theme.colors.pressed)
-    let bg = full.with_alpha(0.0)
-    let st = v.style(e.ringed(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), transition: .Snap, pad: ui.Insets.zero() }))
     v.col("press", ui.Box { h: .Fill }) { mut v =>
-        v.button_box("tap", name, .Fill, .Fill, st, move msg)
+        let over = e.hovered(mut v, v.scope_id().child("tap"))
+        let bg = if over { e.under_mouse(ui.Color.clear(), true) } else { full.with_alpha(0.0) }
+        let st = v.style(e.ringed(ui.Style { font: silent(), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), transition: .Snap, pad: ui.Insets.zero() }))
+        press_box(mut v, "tap", name, .Fill, .Fill, st, e.is_disabled(), move msg)
         if held is .Some(h) { v.follow_last(h, [ui.Stop { at: 0.0, fill: .Some(bg) }, ui.Stop { at: 1.0, fill: .Some(full) }]) }
     }
 }

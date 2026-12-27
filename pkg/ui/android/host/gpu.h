@@ -30,6 +30,7 @@ struct Draw {
     uint32_t picture;  // IMAGES: the slot they show, or with `door` which of the frame's doors
     Box only;          // Nothing is painted outside it.
     bool door = false; // IMAGES: one instance that stands for a door, painted in its place.
+    bool soft = false; // QUADS: one gradient that blurs what lies behind it, where the backend can.
 };
 
 /// A frame ready to be painted. The memory is the Painter's and Blood's, good until the next frame.

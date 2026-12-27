@@ -37,7 +37,7 @@ const watch = () => {
         const view = new DataView(memory.buffer), text = (p, n) => n ? new TextDecoder().decode(new Uint8Array(memory.buffer, bytes + p, n)) : ''
         return Array.from({ length: count }, (_, i) => {
             const p = first + i * 64, u = (o) => view.getUint32(p + o, true), f = (o) => view.getFloat32(p + o, true)
-            return { id: view.getBigUint64(p, true), y: f(20), w: f(24), h: f(28), label: text(u(32), u(36)), value: text(u(40), u(44)) }
+            return { id: view.getBigUint64(p, true), y: f(20), w: f(24), h: f(28), label: text(u(32), u(36)), value: text(u(40), u(44)), flags: view.getUint8(p + 57) }
         })
     }
     // The frame's nodes, as a screen reader is told them: those that kept their size moved by how far they scrolled.
@@ -253,9 +253,24 @@ const checks = []
     for (const name of ['Lists', 'Pictures']) { await page.getByRole('button', { name, exact: true }).dispatchEvent('click'); await page.waitForTimeout(1500) }
     const place = await page.evaluate(() => [...window.now.values()].find((n) => n.label === 'Hills to look into'))
     const clip = { x: 24, y: place.y + 8, width: 340, height: 200 }
+    // A mouse's wheel, without Ctrl: the page's over a picture at rest, and the picture's once it is zoomed.
+    const box = () => page.evaluate(() => [...window.now.values()].find((n) => n.label === 'Zoom' && n.flags & 64))
+    const notches = async (dy) => { await page.mouse.move(200, place.y + 110); await page.mouse.wheel(0, dy); await page.waitForTimeout(1500) }
+    const rest = await box()
+    await notches(240)
+    const scrolled = await box()
+    await notches(-240)
     const before = await page.screenshot({ clip })
     const taken = await pinch(place.y + 110)
     const after = await page.screenshot({ clip, path: process.env.PINCHED })
+    const zoomed = await box()
+    const told = await page.evaluate(() => { const e = document.querySelector('[role=slider][aria-label=Zoom]'); return e && ['valuetext', 'valuemin', 'valuemax', 'valuenow'].map((a) => e.getAttribute(`aria-${a}`)) })
+    await notches(120)
+    const farther = await page.screenshot({ clip })
+    const held = await box()
+    await page.keyboard.press('=')
+    await page.waitForTimeout(1200)
+    const keyed = await page.screenshot({ clip })
     await context.close()
     // On a page of its own: where Vein leaves them to the browser, a Firefox with a screen zooms that page.
     const other = await wheeled()
@@ -263,7 +278,12 @@ const checks = []
     await other.context.close()
     checks.push(
         ['Ctrl and the wheel zoom a picture that can be pinched', taken === true && !before.equals(after)],
-        ['elsewhere they are left to the browser', elsewhere === false])
+        ['elsewhere they are left to the browser', elsewhere === false],
+        ['a screen reader is told the picture can be zoomed', !!rest],
+        [`and how large it is, between its ends: ${told}`, !!told && told[0] === `${told[3]}%` && +told[1] === 100 && +told[3] > 100 && +told[2] > +told[3]],
+        ['a wheel over a picture at rest scrolls the page', !!scrolled && scrolled.y < rest.y - 50],
+        ['and over a zoomed one zooms it, not the page', !!held && held.y === zoomed.y && !after.equals(farther)],
+        ['the = key zooms the one picture on the screen', !farther.equals(keyed)])
 }
 checks.unshift([`the page loads without an error${broken.length ? ': ' + broken[0] : ''}`, broken.length === 0])
 for (const [what, ok] of checks) console.log(`${ok ? '✓' : '✗'} ${what}`)

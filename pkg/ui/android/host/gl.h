@@ -8,6 +8,7 @@
 #include <map>
 #include <tuple>
 #include <unordered_map>
+#include <vector>
 
 /// Draws Android's texture of a camera or a video, turned by `matrix`, over all of the framebuffer that is bound.
 /// `copier` is 0 at first and kept for the next time; `empty` is a vertex array with nothing in it.
@@ -15,6 +16,8 @@ void copy_external(GLuint &copier, GLuint empty, GLuint external, const float ma
 
 class Gl : public Gpu {
 public:
+    /// Before the first frame: 1 to blur whatever the chip is, 0 never to. -1 leaves it to the chip's own version.
+    static int blurring;
     int most() const override;
     void sheet(Sheet, int side) override;
     void upload(Sheet, int x, int y, const Drawn &) override;
@@ -37,6 +40,10 @@ private:
     struct Target { GLuint texture = 0, frame = 0; int w = 0, h = 0; };
     struct Program { GLuint id = 0; std::unordered_map<std::string, GLint> at; GLint of(const char *n) const { auto i = at.find(n); return i == at.end() ? -1 : i->second; } };
     struct Batch { GLuint vao = 0, buffer = 0; int64_t at = -1; };
+    /// The smaller copies of what lies under one box that blurs it, kept while its size is.
+    enum Piece { COPY, ACROSS, HALF, SMALL, ACROSS4, FULL, EIGHTH, SIXTEENTH, ACROSS16, WASH, PIECES };
+    struct Strip { int w = 0, h = 0; Target piece[PIECES]; };
+    enum Pass { COMPOSITE, GAUSS, COPIED, PASSES };  // as shaders.h lists SOFTENS
 
     /// What `View.door` was sent: see door_gl.cpp.
     struct Doors {
@@ -44,8 +51,8 @@ private:
         struct Program { GLuint id = 0, vao = 0; GLsizei record = 0, shape = 0; std::vector<Field> fields, shapes; };
         /// A picture as a door asks for it: whole, or with `across` cut into layers.
         struct Cut { uint32_t slot, across, down; bool operator<(const Cut &o) const { return std::tie(slot, across, down) < std::tie(o.slot, o.across, o.down); } };
-        struct Call { uint64_t shader, records, vertices, indices; uint32_t instances, corners; std::vector<float> numbers; std::vector<Cut> textures; };
-        struct Place { float uniforms[24], scissor[4]; std::vector<Call> calls; };
+        struct Call { uint64_t shader, records, vertices, indices; uint32_t instances, corners; bool cull; std::vector<float> numbers; std::vector<Cut> textures; };
+        struct Place { float uniforms[24], scissor[4]; bool depth; std::vector<Call> calls; };
 
         void compile(uint64_t id, std::string_view code);
         void keep(uint64_t id, const uint8_t *data, size_t size);
@@ -71,8 +78,15 @@ private:
     void use(int program, const Composed &);
     void draw(Kind, uint32_t first, uint32_t count);
     void loadClips(const Composed &);
+    /// Draws the softening quad of `d` over a blurred copy of what `into` has under it. False, with nothing done, where
+    /// this chip does not blur: it is then drawn like any quad.
+    bool soften(const Composed &, const Draw &d, GLuint into);
+    const Strip &strip(int w, int h);
 
     Program programs[KINDS + 1];  // one for each kind, and `inside`, which reads quads
+    Program passes[PASSES];
+    std::vector<Strip> strips;
+    bool softens = false;  // whether this chip blurs
     Batch batches[KINDS];
     GLuint sheets[2] = {}, empty = 0, clips = 0, copier = 0;
     int clipRows = 0;

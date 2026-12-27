@@ -33,37 +33,10 @@ priv fn upon(e: Env, from: ui.Rect, w: f32, h: f32, screen: ui.Size) -> (f32, f3
     (at.x, at.y)
 }
 
-/// Which of the rows in `area` a finger is on that slides over them, and the one it let go on. The finger may belong to
-/// what opened the menu; lifting it where it rested chooses nothing, though the menu opened under it. `ends` is how far
-/// down each row ends.
+/// The line of a menu a finger is on that slides over it, and the one it let go on.
 priv fn slid_down<Msg>(mut v: ui.View<Msg>, area: ui.Rect, ends: [f32]) -> (Option<u64>, Option<u64>) {
-    let hot = v.slide("hot", -1.0)
-    // Asked for in every draw, or it would be forgotten between two moves of the finger.
-    let far = v.slide("far", 0.0)
-    let mine = v.pan(.Vertical)
-    let is_at: Option<u64> = if hot.x < 0.0 { .None } else { .Some(hot.x.to_u64()) }
-    let Option.Some(ev) = (if mine is .Some(_) { mine } else { v.finger() }) else { return (is_at, .None) }
-    let slid = mine is .Some(_) || far.x > 0.5 || ev.dx * ev.dx + ev.dy * ev.dy > 100.0
-    let on: f32 = -1.0
-    if slid && area.contains(ev.x, ev.y) && ends.len() > 0 {
-        on = 0.0
-        for i in 0..ends.len() - 1 { if ev.y - area.y >= ends[i] { on = (i + 1).to_f32() } }
-    }
-    if ev.kind is .End | .Cancel {
-        v.slide_set(hot, -1.0)
-        v.slide_set(far, 0.0)
-        return (.None, if ev.kind is .End && on >= 0.0 { .Some(on.to_u64()) } else { .None })
-    }
-    if slid { v.slide_set(far, 1.0) }
-    // Nothing more to say until the finger is on another line, or, off the menu, until it comes onto it.
-    if on < 0.0 { v.quiet_outside(area) } else {
-        let i = on.to_u64()
-        let above = if i > 0 { ends[i - 1] } else { 0.0 }
-        v.quiet_within(ui.Rect { x: area.x, y: area.y + above, w: area.w, h: ends[i] - above })
-    }
-    if on != hot.x && on >= 0.0 { v.feel(.Tick) }
-    v.slide_set(hot, on)
-    (if on < 0.0 { .None } else { .Some(on.to_u64()) }, .None)
+    let swept = vein.bare.sweep(mut v, area, ends)
+    (swept.on, swept.let_go)
 }
 
 /// A menu at `from`, what opened it, such as the button that was tapped. `.None` for `from` hides it, and while it is
@@ -75,7 +48,23 @@ priv fn slid_down<Msg>(mut v: ui.View<Msg>, area: ui.Rect, ends: [f32]) -> (Opti
 /// vein.menu(mut v, e, "sort", [vein.Action { words: "Name" }, vein.Action { words: "Date" }], s.from, { i => .Sort(i) })
 /// ```
 pub fn menu<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, actions: [Action], from: Option<ui.Rect>, send: |Option<u64>| -> Msg, spec: MenuSpec = MenuSpec {}) {
-    menu_choices(mut v, e, key, from, actions, spec.checked, spec.place, true) { i => send(i) }
+    menu_choices(mut v, e, key, from, actions, spec.checked, spec.place, true, { i => send(i) }, false) { mut _v, move _s => () }
+}
+
+/// `menu` with lines of your own: your block draws what is in each, with `s.value` its place in `actions`, `s.on` a
+/// tick, `s.active` under a finger, the mouse or a press, `s.pressed` and `s.disabled`. The panel and how it grows, the
+/// plate, titles and dividers, keys, the slide and what a screen reader hears stay Vein's; the words in `actions` are
+/// what it hears, and how wide and high the lines are comes from them.
+///
+/// ```blood
+/// vein.menu_with(mut v, e, "tint", actions, s.from, { i => .Tint(i) }) { mut v, move s =>
+///     let i = s.value.to_u64()
+///     swatch(mut v, e, i)
+///     vein.span(mut v, e, "name", actions[i].words, .Body, .Primary)
+/// }
+/// ```
+pub fn menu_with<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, actions: [Action], from: Option<ui.Rect>, send: |Option<u64>| -> Msg, spec: MenuSpec = MenuSpec {}, body: |mut ui.View<Msg>, move vein.bare.State| -> ()) {
+    menu_choices(mut v, e, key, from, actions, spec.checked, spec.place, true, { i => send(i) }, true) { mut v, move s => body(mut v, s) }
 }
 
 /// What a `command_menu` was closed with: the chosen command's own message, if one was chosen.
@@ -102,11 +91,11 @@ pub fn command_menu<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, 
         actions.push(Action { words: c.words.clone(), symbol: c.symbol.clone(), keys: c.keys.clone(), disabled: c.disabled, header: if first { c.group.clone() } else { "" }, divider: first && c.group == "" })
         group = c.group.clone()
     }
-    menu_choices(mut v, e, key, from, actions.view_of(), .None, .At, false) { i =>
+    menu_choices(mut v, e, key, from, actions.view_of(), .None, .At, false, { i =>
         let msgs: Vec<Msg> = []
         if i is .Some(k) { msgs.push(commands[k].send.clone()) }
         send(Picked<Msg> { msgs: move msgs })
-    }
+    }, false) { mut _v, move _s => () }
 }
 
 priv fn menu_key<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, keys: str, move msg: Msg) {
@@ -171,7 +160,7 @@ priv fn lines_of<Msg>(mut v: ui.View<Msg>, e: Env, actions: [Action], checked: b
 
 /// It grows out of the button and goes back into it on one live number, which its lines and the plate under the finger
 /// follow too: `draw` runs when it opens, when the finger comes to another line, and when it is gone.
-priv fn menu_choices<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, from: Option<ui.Rect>, actions: [Action], checked: Option<u64>, place: MenuPlace, at_rest: bool, send: |Option<u64>| -> Msg) {
+priv fn menu_choices<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, from: Option<ui.Rect>, actions: [Action], checked: Option<u64>, place: MenuPlace, at_rest: bool, send: |Option<u64>| -> Msg, own: bool, draw: |mut ui.View<Msg>, move vein.bare.State| -> ()) {
     let e = around.tuned(.Menu)
     let s = e.theme.size
     // A shortcut works whether the menu is up or not. Those of commands are heard by `commands` while it is down.
@@ -188,7 +177,7 @@ priv fn menu_choices<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around:
     v.slide_set(was, if from is .Some(_) { 1.0 } else { 0.0 })
     let Option.Some(r) = from else {
         v.unanchor(key)
-        let _ = v.present(key, ui.Layer { open: false, motion: e.theme.motion.droplet }) { mut _v, move _at => () }
+        vein.bare.layer(mut v, e, key, false, Option<Msg>.None, vein.bare.LayerSpec { motion: e.theme.motion.droplet }) { mut _v, move _o => () }
         return
     }
     let first = kept(mut v, "${key}.first", if was.x > 0.5 { .None } else { .Some(r) })
@@ -203,17 +192,14 @@ priv fn menu_choices<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around:
     let all = if lines.ends.len() > 0 { lines.ends[lines.ends.len() - 1] } else { 0.0 }
     let screen = v.window()
     let h = std.num.min<f32>(all + s.menu_air * 2.0, e.over_room(screen).h)
-    let left = v.present(key, ui.Layer { open: true, near: .Rect(near), motion: e.theme.motion.droplet }) { mut v, move at =>
-        menu_panel(mut v, e, at, actions, checked, place, lines, sends.view_of(), .Some(leave.clone()), w, h)
+    vein.bare.layer(mut v, e, key, true, .Some(leave), vein.bare.LayerSpec { stands: .By(near), motion: e.theme.motion.droplet }) { mut v, move o =>
+        menu_panel(mut v, e, near, o.at, actions, checked, place, lines, sends.view_of(), w, h, own) { mut v, move s => draw(mut v, s) }
     }
-    if left is .Some(_) { v.answer(leave.clone()) }
 }
 
 /// What lies over the window while a menu is up, and grows out of the button.
-priv fn menu_panel<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, at: ui.Stands, actions: [Action], checked: Option<u64>, place: MenuPlace, lines: MenuLines, sends: [Msg], move leave: Option<Msg>, w: f32, h: f32) {
-    let near = at.from
-    let shown = at.shown
-    let screen = ui.Size { w: at.window.w, h: at.window.h }
+priv fn menu_panel<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, near: ui.Rect, shown: ui.Slide, actions: [Action], checked: Option<u64>, place: MenuPlace, lines: MenuLines, sends: [Msg], w: f32, h: f32, own: bool, draw: |mut ui.View<Msg>, move vein.bare.State| -> ()) {
+    let screen = v.window()
     let (left, top) = match place { .At => at_button(e, near, w, h, screen), .On => upon(e, near, w, h, screen), .Beside => over_row(e, near, w, h, screen) }
     let air = e.theme.size.menu_air
     let all = if lines.ends.len() > 0 { lines.ends[lines.ends.len() - 1] } else { 0.0 }
@@ -221,21 +207,17 @@ priv fn menu_panel<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, a
     let scrolls = all + air * 2.0 > h + 0.5
     // A menu leaves a field that is being typed in its keyboard, and so does a tap beside it.
     v.keeps_keyboard()
-    // A screen reader's Dismiss stays above the menu, or it would stand over the choices, and a finger anywhere beside it
-    // closes.
+    // A screen reader's Dismiss stays above the menu, or it would stand over the choices.
     v.way_out_above(top - 4.0)
+    let (hot, picked): (Option<u64>, Option<u64>) = if scrolls { (.None, .None) } else { slid_down(mut v, ui.Rect { x: left, y: top + air, w, h: all }, lines.ends) }
+    if picked is .Some(i) && !actions[i].disabled { v.answer(sends[i].clone()) }
     v.stack("menu", ui.Box { h: .Fill }) { mut v =>
-        v.rect("beside", ui.Box { h: .Fill, style: v.style(e.unseen()) })
-        if leave is .Some(m) { v.on_click(move m) }
-        v.decorative()
         if place is .Beside && near.h > 0.0 {
             v.stack("page", ui.Box { h: .Fill }) { mut v =>
                 all_but(mut v, near, std.num.min<f32>(e.theme.shape.card, near.h * 0.5), e.shade(1.0))
                 v.follow(shown, [ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
             }
         }
-        let (hot, picked): (Option<u64>, Option<u64>) = if scrolls { (.None, .None) } else { slid_down(mut v, ui.Rect { x: left, y: top + air, w, h: all }, lines.ends) }
-        if picked is .Some(i) && !actions[i].disabled { v.answer(sends[i].clone()) }
         v.col("place", ui.Box { h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
             let pane = ui.Style { overlay: true, blocks_input: true, clip_children: true, transition: .Snap, ..e.pane(.Panel, e.theme.shape.menu) }
             v.stack("panel", ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets.all(air), style: v.style(pane) }) { mut v =>
@@ -251,7 +233,7 @@ priv fn menu_panel<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, a
                 let ay: f32 = if place is .On { ui.clamp01((near.y + near.h * 0.5 - top) / h) } else if up { 1.0 } else { 0.0 }
                 opens_from(mut v, shown, ax, ay, up)
                 let once: Vec<Option<Msg>> = [.Some(sends[k].clone()) for k in 0..sends.len()]
-                menu_body(mut v, e, actions, checked, lines, hot, scrolls, up, shown, mut once)
+                menu_drawn(mut v, e, actions, checked, lines, hot, scrolls, up, shown, mut once, own) { mut v, move s => draw(mut v, s) }
             }
         }
     }
@@ -259,21 +241,26 @@ priv fn menu_panel<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, a
 
 /// The lines of a menu or a held menu in its panel, which `scrolls` when the window is too low for all of them.
 priv fn menu_body<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, actions: [Action], checked: Option<u64>, lines: MenuLines, hot: Option<u64>, scrolls: bool, up: bool, shown: ui.Slide, mut sends: Vec<Option<Msg>>) {
-    if scrolls { v.scroll("far", ui.Box { h: .Fill }) { mut v => menu_lines(mut v, e, actions, checked, lines, hot, up, shown, mut sends) } }
-    else { menu_lines(mut v, e, actions, checked, lines, hot, up, shown, mut sends) }
+    menu_drawn(mut v, e, actions, checked, lines, hot, scrolls, up, shown, mut sends, false) { mut _v, move _s => () }
 }
 
-priv fn menu_lines<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, actions: [Action], checked: Option<u64>, lines: MenuLines, hot: Option<u64>, up: bool, shown: ui.Slide, mut sends: Vec<Option<Msg>>) {
+/// `menu_body`, with lines that `draw` draws what is in where they are the app's `own`.
+priv fn menu_drawn<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, actions: [Action], checked: Option<u64>, lines: MenuLines, hot: Option<u64>, scrolls: bool, up: bool, shown: ui.Slide, mut sends: Vec<Option<Msg>>, own: bool, draw: |mut ui.View<Msg>, move vein.bare.State| -> ()) {
+    if scrolls { v.scroll("far", ui.Box { h: .Fill }) { mut v => menu_lines(mut v, e, actions, checked, lines, hot, up, shown, mut sends, own) { mut v, move s => draw(mut v, s) } } }
+    else { menu_lines(mut v, e, actions, checked, lines, hot, up, shown, mut sends, own) { mut v, move s => draw(mut v, s) } }
+}
+
+priv fn menu_lines<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, actions: [Action], checked: Option<u64>, lines: MenuLines, hot: Option<u64>, up: bool, shown: ui.Slide, mut sends: Vec<Option<Msg>>, own: bool, draw: |mut ui.View<Msg>, move vein.bare.State| -> ()) {
     let s = e.theme.size
     let air = s.menu_air
     let mark = e.pt(s.menu_icon)
     let r = inside(e.theme.shape.menu, air)
     let all = if lines.ends.len() > 0 { lines.ends[lines.ends.len() - 1] } else { 0.0 }
-    v.stack("rows", ui.Box { h: .Fixed(all) }) { mut v =>
+    vein.bare.lines(mut v, e, "lines", ui.Box { h: .Fixed(all) }, actions.len(), vein.bare.ListSpec { counts: false }) { mut v, move l => v.stack("rows", ui.Box { h: .Fixed(all) }) { mut v =>
         // One plate goes from line to line, under the finger that slides, the one that presses, or the mouse.
         let on: Option<u64> = if hot is .Some(i) && !actions[i].disabled { hot } else { .None }
         for i in 0..actions.len() {
-            let id = v.scope_id().index(i).child("hit").child("action")
+            let id = l.stop(i)
             if hot is .None && !actions[i].disabled && (e.held == id || e.hovered(mut v, id)) { on = .Some(i) }
         }
         let was = v.slide("was", 0.0)
@@ -303,13 +290,13 @@ priv fn menu_lines<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, actions: [Act
                 let far = (if up { actions.len() - 1 - i } else { i }).to_f32()
                 let way = std.num.min<f32>(3.0 + far * 2.5, 16.0)
                 v.follow(shown, [ui.Stop { at: 0.0, y: if up { way } else { 0.0 - way } }, ui.Stop { at: 1.0 }])
-                if pick(mut sends, i) is .Some(m) { menu_line(mut v, e, actions[i], (checked is .Some(c) && c == i) || (actions[i].tick is .Some(t) && t), on is .Some(n) && n == i, lines, above, high, mark, i > 0, move m) }
+                if pick(mut sends, i) is .Some(m) { menu_line(mut v, e, l, i, actions[i], (checked is .Some(c) && c == i) || (actions[i].tick is .Some(t) && t), on is .Some(n) && n == i, lines, above, high, mark, i > 0, move m, own) { mut v, move s => draw(mut v, s) } }
             }
         }
-    }
+    } }
 }
 
-priv fn menu_line<Msg>(mut v: ui.View<Msg>, e: Env, a: Action, on: bool, lit: bool, lines: MenuLines, above: f32, row_h: f32, mark: f32, later: bool, move msg: Msg) {
+priv fn menu_line<Msg>(mut v: ui.View<Msg>, e: Env, l: vein.bare.Lines, i: u64, a: Action, on: bool, lit: bool, lines: MenuLines, above: f32, row_h: f32, mark: f32, later: bool, move msg: Msg, own: bool, draw: |mut ui.View<Msg>, move vein.bare.State| -> ()) {
     let s = e.theme.size
     let ink = e.color(if a.disabled { .Tertiary } else { action_ink(a.role) })
     if a.divider && later {
@@ -319,6 +306,22 @@ priv fn menu_line<Msg>(mut v: ui.View<Msg>, e: Env, a: Action, on: bool, lit: bo
         v.col("header", ui.Box { h: .Fixed(above), justify: .End, pad: ui.Insets { left: s.menu_pad, top: 0.0, right: s.menu_pad, bottom: e.space(.Tight) } }) { mut v =>
             v.text("words", a.header, v.style(ui.Style { font: e.font(.Footnote), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() }))
         }
+    }
+    if own {
+        // Your content lies over the press, which says how the line is.
+        let told: Option<vein.bare.State> = .None
+        let ticks = lines.ticks
+        menu_hit(mut v, e, l, i, a, on, ticks, above, move msg) { s => told = .Some(s) }
+        v.col("in", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: above, right: 0.0, bottom: 0.0 } }) { mut v => v.row("over", ui.Box { h: .Fixed(row_h), align: .Center, gap: s.menu_pad, pad: ui.Insets.xy(s.menu_pad, 0.0) }) { mut v =>
+            v.decorative()
+            if told is .Some(line) {
+                let t = line
+                t.on = on
+                t.active = lit
+                draw(mut v, t)
+            }
+        } }
+        return
     }
     v.col("in", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: above, right: 0.0, bottom: 0.0 } }) { mut v => v.row("over", ui.Box { h: .Fixed(row_h), align: .Center, gap: s.menu_pad, pad: ui.Insets.xy(s.menu_pad, 0.0) }) { mut v =>
         v.decorative()
@@ -334,9 +337,14 @@ priv fn menu_line<Msg>(mut v: ui.View<Msg>, e: Env, a: Action, on: bool, lit: bo
         }
         if lines.ticks { pop_symbol(mut v, e, "check", on, "checkmark", mark, mark * 0.72, ui.FACE_SEMIBOLD, e.color(.Primary)) }
     } }
+    menu_hit(mut v, e, l, i, a, on, lines.ticks, above, move msg) { _s => () }
+}
+
+/// The press of a menu's line, and what a screen reader hears of it. `told` is told how the line is.
+priv fn menu_hit<Msg>(mut v: ui.View<Msg>, e: Env, l: vein.bare.Lines, i: u64, a: Action, on: bool, ticks: bool, above: f32, move msg: Msg, told: |vein.bare.State| -> ()) {
     if a.role is .Destructive { v.destroys() }
     v.col("hit", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: above, right: 0.0, bottom: 0.0 } }) { mut v =>
-        press_box(mut v, "action", a.words, .Fill, .Fill, v.style(if a.disabled { ui.Style { font: silent() } } else { e.unseen() }), a.disabled, move msg)
-        if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") } else if a.tick is .Some(_) || lines.ticks { v.describe(ui.SELECTABLE, "") }
+        told(l.line(mut v, e.disabled(a.disabled), i, a.words, on, move msg))
+        if !on && (a.tick is .Some(_) || ticks) { v.describe(ui.SELECTABLE, "") }
     }
 }

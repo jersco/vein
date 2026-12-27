@@ -168,19 +168,17 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol
     if !layered {
         let look = v.style(styled)
         if still {
-            let _ = move msg
             // As wide as with its words, so that nothing around it moves.
             v.stack(key, ui.Box { w, h: .Fixed(h), style: v.style(ui.Style { pad: ui.Insets.zero(), ..styled }) }) { mut v =>
                 let words_only = bare(styled)
-                v.text_box("words", words, .Fill, .Fixed(h), v.style(if e.busy { ui.Style { color: .Some(ui.Color.clear()), ..words_only } } else { words_only }))
-                v.describe_disabled()
+                let shown = v.style(if e.busy { ui.Style { color: .Some(ui.Color.clear()), ..words_only } } else { words_only })
+                bare.press_area(mut v, e, "words", words, .Fill, .Fixed(h), shown, move msg, bare.AreaSpec { off: .Some(true), busy: e.busy })
                 if e.busy {
-                    v.describe(0u8, around.say("Loading"))
                     v.row("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => waiting(mut v, "spin", styled.color ?? e.color(.Primary), e.theme.size.activity) }
                 }
             }
         } else {
-            v.button_box(key, words, w, .Fixed(h), look, move msg)
+            bare.press_area(mut v, e, key, words, w, .Fixed(h), look, move msg, bare.AreaSpec { off: .Some(false) })
             v.transition(e.theme.text_motion.words)
             v.zoom_last(1.0 - give)
             if held is .Some(at) {
@@ -214,16 +212,10 @@ priv fn pill<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, symbol
         let words_only = if tall { ui.Style { pad: centered(side, reach, e.pt(size) * e.theme.text.scale), ..plate } } else { plate }
         let over = marked || long
         let front = v.style(if over { ui.Style { font: silent(), ..words_only } } else if e.busy { ui.Style { color: .Some(ui.Color.clear()), ..words_only } } else { words_only })
+        bare.press_area(mut v, e, "face", words, .Fill, .Fixed(reach), front, move msg, bare.AreaSpec { off: .Some(spec.disabled), busy: e.busy })
         if e.busy {
-            let _ = move msg
-            v.text_box("face", words, .Fill, .Fixed(reach), front)
-            v.describe_disabled()
-            v.describe(0u8, around.say("Loading"))
             v.row("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => waiting(mut v, "spin", spin, e.theme.size.activity) }
-        } else {
-            press_box(mut v, "face", words, .Fill, .Fixed(reach), front, spec.disabled, move msg)
-            v.transition(e.theme.text_motion.words)
-        }
+        } else { v.transition(e.theme.text_motion.words) }
         // One whose words stand on their own ground takes its color there.
         if held is .Some(at) && !tall { v.follow_last(at, ground) }
         if over && !e.busy {
@@ -290,7 +282,7 @@ pub fn icon_button<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, 
         let painter = e.theme.parts.icon_button
         let shown = e.ringed(face)
         let st = v.style(ui.Style { opacity: shown.opacity * e.faint(), ..shown })
-        press_box(mut v, "action", words, .Fill, .Fill, st, off, move msg)
+        bare.press_area(mut v, e, "action", words, .Fill, .Fill, st, move msg)
         v.painted_last(e.told(painter, .IconButton, shown, Doing { hovered }))
         let color = own ?? e.color(.Primary)
         let box = std.num.min<f32>(std.num.max<f32>(points * 1.34, side * 0.545_454_5), side)
@@ -346,21 +338,15 @@ priv fn lone_button<Msg>(mut v: ui.View<Msg>, e: Env, key: str, words: str, symb
     }
 }
 
-/// The back button of a column that says nothing itself: it gives the answer its `split_view` holds, at `at`.
-priv fn held_back<Msg>(mut v: ui.View<Msg>, around: Env, words: str, at: u32) {
+/// The way back of a page's bar: the key that `bare.Header.back_key` presses.
+@inline
+fn back_key<Msg>(mut v: ui.View<Msg>, around: Env, h: bare.Header, words: str) {
     let e = around.tuned(.IconButton)
     let side = e.theme.size.icon_button
-    v.stack("back", ui.Box.fixed(side, side)) { mut v =>
-        let id = v.scope_id().child("action")
-        let down = e.pressing(mut v, id, false)
-        bar_ground(mut v, e, .Some(down), e.hovered(mut v, id))
-        v.button_held("action", words, .Fill, .Fill, v.style(ui.Style { corners: e.corners(key_round(e)), radius: key_round(e), ..e.unseen() }), at)
-        v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.decorative()
-            let points = e.theme.size.bar_symbol
-            v.system_symbol("icon", "chevron.backward", points + 8.0, points, ui.FACE_MEDIUM, .Color { color: e.color(.Primary) })
-        }
-        v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.92 }])
+    h.back_key(mut v, e, ui.Box.fixed(side, side), words, key_round(e)) { mut v, move s =>
+        bar_ground(mut v, e, .Some(s.press), e.hovered(mut v, s.stop()))
+        key_symbol(mut v, e, "chevron.backward", .None)
+        v.follow(s.press, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.92 }])
     }
 }
 
@@ -377,7 +363,12 @@ priv fn hover_plate<Msg>(mut v: ui.View<Msg>, e: Env, key: str, over: bool, inse
 /// The button of a bar and its symbol, with nothing under them.
 priv fn bar_face<Msg>(mut v: ui.View<Msg>, e: Env, words: str, symbol: str, own: Option<ui.Color>, move msg: Msg) {
     let st = v.style(ui.Style { corners: e.corners(key_round(e)), radius: key_round(e), ..e.unseen() })
-    press_box(mut v, "action", words, .Fill, .Fill, st, e.is_disabled(), move msg)
+    bare.press_area(mut v, e, "action", words, .Fill, .Fill, st, move msg)
+    key_symbol(mut v, e, symbol, own)
+}
+
+/// The symbol of a key of a bar, or a spinner while it waits.
+priv fn key_symbol<Msg>(mut v: ui.View<Msg>, e: Env, symbol: str, own: Option<ui.Color>) {
     let points = e.theme.size.bar_symbol
     v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.decorative()
@@ -445,9 +436,11 @@ pub fn bar_chip<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, mov
         let id = v.scope_id().child("action")
         let down = e.pressing(mut v, id, false)
         bar_ground(mut v, e, .Some(down), e.hovered(mut v, id))
-        v.button_box("action", words, .Fill, .Fill, v.style(ui.Style { corners: e.corners(key_round(e)), radius: key_round(e), ..e.unseen() }), move msg)
+        let st = v.style(ui.Style { corners: e.corners(key_round(e)), radius: key_round(e), ..e.unseen() })
+        bare.press_area(mut v, e, "action", words, .Fill, .Fill, st, move msg)
         // What is drawn sets the width.
-        v.row("in", ui.Box { w: .Hug, min_w: side, h: .Fill, align: .Center, justify: .Center, gap: e.space(.Tight), pad: ui.Insets.xy(e.theme.space.item, 0.0) }) { mut v => v.decorative(); body(mut v, Env { barred: false, ..e }) }
+        let dim = faded(mut v, e)
+        v.row("in", ui.Box { w: .Hug, min_w: side, h: .Fill, align: .Center, justify: .Center, gap: e.space(.Tight), pad: ui.Insets.xy(e.theme.space.item, 0.0), style: dim }) { mut v => v.decorative(); body(mut v, Env { barred: false, ..e }) }
         v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.95 }])
     }
 }
@@ -508,7 +501,7 @@ priv fn action_disc<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str,
             shadow_blur: under.blur, shadow_dy: under.dy, shadow_alpha: under.alpha, pad: ui.Insets.zero()
         }
         let st = v.style(e.ringed(e.keyed(look, r, high)))
-        press_box(mut v, "action", words, .Fill, .Fill, st, off, move msg)
+        bare.press_area(mut v, e, "action", words, .Fill, .Fill, st, move msg)
         v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: e.space(.Near) }) { mut v =>
             v.decorative()
             v.stack("turning", ui.Box.fixed(points, points)) { mut v =>

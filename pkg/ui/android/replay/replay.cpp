@@ -41,6 +41,49 @@ bool odd_uploads(Gpu &gpu) {
     return gpu.read(nothing, into);
 }
 
+/// Thin black stripes on white under a gradient that blurs: at its strong end no stripe is left, past it they are sharp.
+bool softens(Painter &painter) {
+    constexpr int WIDE = 200, HIGH = 200;  // points
+    std::vector<uint8_t> quads;
+    auto quad = [&](float x, float y, float w, float h, uint32_t kind, uint16_t ink, uint16_t alpha) -> uint8_t * {
+        quads.resize(quads.size() + 80);
+        uint8_t *q = quads.data() + quads.size() - 80;
+        const float rect[4] = { x, y, w, h };
+        memcpy(q, rect, 16);
+        memcpy(q + 32, &kind, 4);
+        const uint16_t fill[4] = { ink, ink, ink, alpha };
+        memcpy(q + 56, fill, 8);
+        return q;
+    };
+    constexpr uint16_t ONE = 0x3C00, HALF_OF = 0x3800;
+    quad(0, 0, WIDE, HIGH, 0, ONE, ONE);
+    for (int x = 0; x < WIDE; x += 4) quad((float)x, 0, 2, HIGH, 0, 0, ONE);
+    // From half white at its top to nothing at its foot, upright, blurring 2.8 points.
+    uint8_t *edge = quad(0, 0, WIDE, 80, 6, HALF_OF, HALF_OF);
+    const uint16_t shadow[4] = { ONE, 0x419A, 0, ONE };
+    memcpy(edge + 72, shadow, 8);
+
+    painter.resize(WIDE * 2, HIGH * 2, 2);
+    Frame frame{};
+    frame.quads = quads.data();
+    frame.quadCount = quads.size() / 80;
+    std::vector<uint8_t> rgba;
+    if (!painter.read(frame, rgba)) return false;
+    // How far apart the lightest and the darkest of a row are, away from the sides.
+    auto contrast = [&](int y) {
+        int low = 255, high = 0;
+        for (int x = 80; x < WIDE * 2 - 80; x++) {
+            const int red = rgba[(size_t)(y * WIDE * 2 + x) * 4];
+            low = std::min(low, red);
+            high = std::max(high, red);
+        }
+        return high - low;
+    };
+    const int under = contrast(6), past = contrast(300);
+    printf("under the edge the stripes differ by %d of 255, past it by %d\n", under, past);
+    return under < 24 && past > 250;
+}
+
 bool painted(Painter &painter, const Saved &s, Picture &out) {
     const Frame frame = s.frame();
     painter.resize(s.wide * 2, s.high * 2, 2);
@@ -59,6 +102,9 @@ int main(int argc, char **argv) {
     // A machine with no screen has no window to give: the backends take one all the same.
     ANativeWindow *const window = reinterpret_cast<ANativeWindow *>(1);
     gles.window(window);
+    if (!softens(gles)) { fprintf(stderr, "OpenGL ES does not blur under a gradient that asks for it\n"); return 1; }
+    // Vulkan does not blur, so the two are compared without.
+    if (mode == "--both") gles.blurs = [] { return false; };
     std::unique_ptr<Painter> vk;
     if (mode == "--both") {
         VulkanOptions options;
@@ -72,6 +118,7 @@ int main(int argc, char **argv) {
         auto held = std::make_shared<std::unique_ptr<Gpu>>(std::move(made));
         vk = std::make_unique<Painter>(letters, [held](bool) { return std::move(*held); });
         vk->window(window);
+        vk->blurs = gles.blurs;
     }
 
     int count = 0, differing = 0, seen = 0, changed = 0, split = 0;

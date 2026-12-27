@@ -1,0 +1,97 @@
+/// A wheel that snaps, with nothing drawn: what `vein.wheel` and the time, date and duration pickers are made of. It is
+/// not a `choose`: only the choices about the middle are there, and where it is goes between them.
+namespace vein.bare
+
+/// `line` is how far a finger goes from one choice to the next, and how high the parts above and below the middle that
+/// turn it by one start. A `round` one begins again after its last. `off` is whether it takes no hand, which without it
+/// is what the `vein.Env` says.
+pub struct WheelSpec { pub line: f32 = 44.0, pub round: bool = false, pub off: Option<bool> = .None }
+
+/// A wheel of `count` choices with `chosen` in the middle, in the box that is open: a finger turns it, flicks it on and
+/// it comes to rest on one, which `send` gets; a press above or below the middle turns it by one; to the keyboard and a
+/// screen reader it is one value, `words`, said as `said`. Your block draws it, and `s.value` is where it is, in
+/// choices: 2.5 is half way from the third to the fourth. `draw` runs as it turns. On a round wheel the number goes on
+/// past both ends.
+///
+/// ```blood
+/// v.stack("hours", ui.Box { h: .Fixed(200.0) }) { mut v =>
+///     vein.bare.wheel(mut v, e, "Hour", "${s.hour}", 24, s.hour, vein.bare.WheelSpec { line: 40.0, round: true }, { h => .Hour(h) }) { mut v, move s =>
+///         let first = std.f32.floor(s.value).to_i64() - 2
+///         for k in first..first + 6 {
+///             let hour = ((k % 24 + 24) % 24).to_u64()
+///             v.col_ix((k - first).to_u64(), ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
+///                 v.decorative()
+///                 v.shift(0.0, (k.to_f32() - s.value) * 40.0)
+///                 vein.span(mut v, e, "hour", "$hour", .Title, .Primary)
+///             }
+///         }
+///     }
+/// }
+/// ```
+@inline
+pub fn wheel<Msg: std.Storable>(mut v: ui.View<Msg>, e: vein.Env, words: str, said: str, count: u64, chosen: u64, spec: WheelSpec, send: |u64| -> Msg, body: |mut ui.View<Msg>, move State| -> ()) {
+    let (s, ends) = wheel_turn(mut v, e, count, chosen, spec)
+    body(mut v, s)
+    wheel_keys(mut v, e, words, said, spec, move ends, { i => send(i) })
+}
+
+/// How the wheel is, after what a finger did to it, and what may be sent: 0 for a press above the middle, 1 for one
+/// below, 2 for where a turn ended, and 3 to 5 for one back, one on and what is chosen already.
+priv fn wheel_turn<Msg>(mut v: ui.View<Msg>, e: vein.Env, count: u64, chosen: u64, spec: WheelSpec) -> (State, Vec<(u64, u64)>) {
+    let at = v.slide("at", chosen.to_f32())
+    let off = spec.off ?? e.is_disabled()
+    let id = v.scope_id().child("choice")
+    let s = State { value: at.x, pos: at.x, lifted: at.held, pressed: at.held, focused: e.key_focus == id, disabled: off, busy: e.busy, at, press: at, lift: at, id }
+    let last = if count > 0 { count - 1 } else { 0 }
+    let (up, down) = (if chosen > 0 { chosen - 1 } else if spec.round { last } else { 0 }, if chosen < last { chosen + 1 } else if spec.round { 0 } else { last })
+    let taps: Vec<(u64, u64)> = [(0, up), (1, down), (3, up), (4, down), (5, chosen)]
+    let line = spec.line
+    if !off && v.pan(.Vertical) is .Some(ev) {
+        let end = last.to_f32()
+        let x = at.x - ev.my / line * (if !spec.round && (at.x < 0.0 || at.x > end) { 0.4 } else { 1.0 })
+        if std.f32.floor(x + 0.5) != std.f32.floor(at.x + 0.5) { v.feel(.Tick) }
+        v.slide_hold(at, x, 0.0 - ev.vy / line)
+        if ev.kind is .End | .Cancel {
+            let thrown = std.f32.floor(x - ev.vy / line * 0.22 + 0.5)
+            let to = if spec.round { thrown } else { std.num.max<f32>(0.0, std.num.min<f32>(thrown, end)) }
+            v.slide_to(at, to, e.theme.motion.spin)
+            let n = count.to_i64()
+            let k = to.to_i64()
+            let i: Option<u64> = if spec.round && n > 0 { .Some((k % n + n).to_u64() % count) } else if k >= 0 && k < n { .Some(k.to_u64()) } else { .None }
+            s.value = x
+            return (s, if i is .Some(i) { [(2, i)] } else { taps })
+        }
+        s.value = x
+        return (s, taps)
+    }
+    // On a wheel that goes round, the nearest of the places the choice is at.
+    let turns = if spec.round && count > 0 { std.f32.floor((at.x - chosen.to_f32()) / count.to_f32() + 0.5) * count.to_f32() } else { 0.0 }
+    // One that stops taking a hand under a finger goes back to what is chosen.
+    if off || !at.held { v.slide_to(at, chosen.to_f32() + turns, e.theme.motion.reflow) }
+    (s, taps)
+}
+
+/// What is pressed over what is drawn, and what a screen reader and the keyboard take the wheel for.
+priv fn wheel_keys<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, said: str, spec: WheelSpec, move ends: Vec<(u64, u64)>, send: |u64| -> Msg) {
+    let off = spec.off ?? e.is_disabled()
+    let taps: Vec<Msg> = []
+    let steps: Vec<Msg> = []
+    for (k, to) in ends {
+        let msg = send(to)
+        if k == 2 { v.answer(move msg) } else if k == 5 {
+            vein.press_box(mut v, "choice", words, .Fill, .Fill, v.style(e.unseen()), off, move msg)
+            v.describe(0u8, said)
+        } else if k < 2 { taps.push(move msg) } else { steps.push(move msg) }
+    }
+    if off { return }
+    if steps.len() == 2 { try { let more = steps.pop()?; v.adjusts(steps.pop()?, move more, true) } catch { _ => {} } }
+    v.col("steps", ui.Box { h: .Fill }) { mut v =>
+        let first = true
+        for msg in move taps {
+            if !first { v.spacer("gap", .Fill, .Fixed(spec.line)) }
+            v.button_box(if first { "less" } else { "more" }, "", .Fill, .Fill, v.style(e.unseen()), move msg)
+            v.decorative()
+            first = false
+        }
+    }
+}

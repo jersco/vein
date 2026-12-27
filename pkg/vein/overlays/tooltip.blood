@@ -42,8 +42,8 @@ pub fn tip_step(phase: TipPhase, event: TipEvent) -> TipPhase {
 }
 
 /// Which side of its control a tooltip comes on. Where the window has no room there it takes the other side, and it
-/// never passes the window's edges. It is drawn where the control is, so a card or a list that clips what is in it clips
-/// the tooltip as well: give it the side that has room.
+/// never passes the window's edges. It is drawn over all that is on the screen, so a card or a list that clips what is in
+/// it does not cut the tooltip.
 @derive(Copy, Eq)
 pub enum TipSide { Below, Above, Before }
 
@@ -93,7 +93,11 @@ priv fn tip_bubble<Msg>(mut v: ui.View<Msg>, e: Env, words: str, spec: TipSpec, 
     if was == TipPhase.Shown && phase != TipPhase.Shown { v.slide_set(warm, now) }
     v.slide_set(kept, match phase { .Hidden => 0.0, .Waiting => 1.0, .Shown => 2.0, .Dismissed => 3.0 })
     let a = ui.clamp01(v.spring("tip.there", if phase == TipPhase.Shown { 1.0 } else { 0.0 }, e.theme.motion.point))
-    if !(a > 0.01) { v.unwhere(id); return }
+    if !(a > 0.01) {
+        let _ = v.present("over", ui.Layer { open: false, motion: e.theme.motion.point }) { mut _v, move _stands => }
+        v.unwhere(id)
+        return
+    }
     let around = v.room(ui.Size { w: 32.0, h: 32.0 })
     let t = e.theme.text
     let font = e.type_at(e.pt(t.caption2), ui.FACE_MEDIUM, .Left)
@@ -127,14 +131,36 @@ priv fn tip_bubble<Msg>(mut v: ui.View<Msg>, e: Env, words: str, spec: TipSpec, 
         y = kept.y - at.y
     }
     let (ground, ink) = e.prominent()
-    // Out of the flow: a box of no size, with the bubble over what comes after it.
+    let bubble = Bubble { words: words.clone(), keys, wide, high, lines, a, side, gap, font }
+    // What a screen reader comes to, after the control it is about: the words, drawn in no colour, where they are seen.
     v.col("tip", ui.Box.fixed(0.0, 0.0)) { mut v =>
-        let st = v.style(ui.Style { overlay: true, bg: .Some(ground), corners: e.corners(e.theme.shape.inner), radius: e.theme.shape.inner, opacity: a, transition: .Snap, pad: ui.Insets.xy(side, 0.0) })
-        v.row("bubble", ui.Box { w: .Fixed(wide), h: .Fixed(high), align: .Center, gap, style: st }) { mut v =>
-            v.shift(x, y)
-            v.zoom(0.96 + 0.04 * a)
-            v.text_box("words", words, if lines > 1.0 { .Fill } else { .Hug }, .Hug, v.style(ui.Style { overlay: true, font, color: .Some(ink), pad: ui.Insets.zero() }))
-            if keys != "" { v.text_box("keys", keys, .Hug, .Hug, v.style(ui.Style { overlay: true, font, color: .Some(ink.with_alpha(0.6)), pad: ui.Insets.zero() })) }
+        bubble_row(mut v, e, bubble, x, y, .None, ui.Color.clear())
+    }
+    // What is seen lies over the window, where nothing around the control cuts it.
+    if !laid { return }
+    let rtl = v.rtl()
+    let .Some(over) = v.open_layer("over", ui.Layer { open: true, holds: .Nothing, kept: true, motion: e.theme.motion.point }) else { return }
+    let pad = ui.Insets { left: ui.nonneg_f32(at.x + x), top: ui.nonneg_f32(at.y + y), right: 0.0, bottom: 0.0 }
+    v.col("at", ui.Box { h: .Fill, style: v.style(ui.Style { direction: .LeftToRight, pad, transition: .Snap }) }) { mut v =>
+        v.col("tip", ui.Box { w: .Fixed(wide), style: v.style(ui.Style { direction: if rtl { .RightToLeft } else { .LeftToRight }, pad: ui.Insets.zero(), transition: .Snap }) }) { mut v =>
+            v.decorative()
+            bubble_row(mut v, e, bubble, 0.0, 0.0, .Some(ground), ink)
         }
+    }
+    let _ = v.close_layer(move over)
+}
+
+/// What a tooltip's bubble says, and how large it is.
+priv struct Bubble { words: str, keys: str, wide: f32, high: f32, lines: f32, a: f32, side: f32, gap: f32, font: ui.Font }
+
+/// With a `ground` it is the one that is seen, on its layer. Neither copy takes a tap: what it lies over does. A box
+/// that did take them would also hide what it covers from a screen reader, such as the one copy the other.
+priv fn bubble_row<Msg>(mut v: ui.View<Msg>, e: Env, b: Bubble, x: f32, y: f32, ground: Option<ui.Color>, ink: ui.Color) {
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: ground, corners: e.corners(e.theme.shape.inner), radius: e.theme.shape.inner, opacity: b.a, transition: .Snap, pad: ui.Insets.xy(b.side, 0.0) })
+    v.row("bubble", ui.Box { w: .Fixed(b.wide), h: .Fixed(b.high), align: .Center, gap: b.gap, style: st }) { mut v =>
+        v.shift(x, y)
+        v.zoom(0.96 + 0.04 * b.a)
+        v.text_box("words", b.words, if b.lines > 1.0 { .Fill } else { .Hug }, .Hug, v.style(ui.Style { overlay: true, font: b.font, color: .Some(ink), pad: ui.Insets.zero() }))
+        if b.keys != "" { v.text_box("keys", b.keys, .Hug, .Hug, v.style(ui.Style { overlay: true, font: b.font, color: .Some(if ground is .Some(_) { ink.with_alpha(0.6) } else { ink }), pad: ui.Insets.zero() })) }
     }
 }

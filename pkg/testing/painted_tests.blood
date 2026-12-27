@@ -1,0 +1,52 @@
+/// What `App.paint` draws is on the screen: the filled shapes as well as the lines.
+namespace testing.painted_tests
+
+pub enum Msg { None }
+
+priv struct App { system: vein.System = vein.System {} }
+
+impl ui.App<Msg> for App {
+    fn paint(_s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
+        // A filled shape, which is triangles, and one line.
+        let ink = ui.Color.from_rgb(0x3b82f6u32, 1.0)
+        g.fill(ui.canvas.Path.at(0.0, 0.0).line(p.w, 0.0).line(p.w * 0.5, p.h), ink)
+        g.line(ui.canvas.Pt.new(0.0, p.h), ui.canvas.Pt.new(p.w, p.h), ui.canvas.StrokeStyle { width: 2.0, ink })
+        true
+    }
+    fn draw(_s: Self, mut v: ui.View<Msg>) {
+        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("part", ui.Box { w: .Fill, h: .Fixed(40.0) }) { mut v => v.painted(ui.Painted { painter: 1 }) }
+        }
+    }
+    fn on(mut _s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .None => {} } }
+}
+
+/// How many triangles and strokes the screen holds, and how far right a triangle reaches.
+priv fn shown(p: testing.Phone<Msg>) -> (u64, u64, f32) {
+    let right: f32 = 0.0
+    for t in p.w.slab.shown.tris {
+        for c in [t.a, t.b, t.c] { right = std.f32.max(right, std.simd.f32x2.to_array(c)[0u64]) }
+    }
+    (p.w.slab.shown.tris.len(), p.w.slab.shown.live.len(), right)
+}
+
+test "a filled path in a painted part shows, and once however often it is painted" {
+    let p = testing.phone<Msg>()
+    // Draws only when a phone would, so that a layout without `draw` can be told apart.
+    p.animations()
+    p.exactly()
+    let app = App { system: p.system }
+    p.show(mut app)
+    let (tris, strokes, right) = shown(p)
+    assert p.check(tris > 0 && strokes == 1, "${tris} triangles and ${strokes} strokes")
+    assert p.check(std.f32.abs(right - 402.0) < 1.0, "it reaches ${right}")
+    // Another width lays the page out and paints the part again, without `draw`. `resize` tells the settings anew, which
+    // draws, so only the size is sent.
+    let before = p.work()
+    p.send(mut app, ui.engine.EV_RESIZE, 0u32, 300 * 16, 874 * 16)
+    let (again, lines, narrow) = shown(p)
+    let spent = p.work().since(before)
+    assert p.check(spent.draws() == 0 && spent.layouts > 0, "drawn ${spent.draws()} times and laid out ${spent.layouts}, so this tried nothing")
+    assert p.check(again == tris && lines == 1, "${again} triangles and ${lines} strokes, after ${tris} and 1")
+    assert p.check(std.f32.abs(narrow - 300.0) < 1.0, "it reaches ${narrow}")
+}

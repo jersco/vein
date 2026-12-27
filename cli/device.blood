@@ -5,7 +5,23 @@ namespace tool
 pub enum Kind { Phone, Simulator, Mac, Android }
 
 /// `id` is what Xcode or adb calls it. `signer` is the certificate its apps are signed with, for an iPhone, and where adb is, for Android.
-pub struct Device { kind: Kind, id: str, name: str, signer: str = "", on: bool = false, unpaired: bool = false }
+/// `away`: a phone this Mac knows and cannot reach now.
+pub struct Device { kind: Kind, id: str, name: str, signer: str = "", on: bool = false, unpaired: bool = false, away: bool = false, wait: Wait = .Unlock }
+
+/// What is done when an iPhone is locked or away: `.Unlock` waits only to open an app it already has, `.Phone` waits for it
+/// (`vein run`, `vein dev`), `.No` ends with `NOT_THERE` (`--no-wait`).
+@derive(Copy, Eq)
+pub enum Wait { Unlock, Phone, No }
+
+/// Where an iPhone stands: an app can be put on one that is ready, and on the others once they are.
+@derive(Copy, Eq)
+pub enum Reach { Ready, Locked, Away }
+
+/// The code `vein` ends with when `--no-wait` found the phone locked or away.
+pub const NOT_THERE: u8 = 4
+
+const LOCKED_PHONE: str = "The iPhone is locked. Unlock it and run this again."
+const AWAY_PHONE: str = "The iPhone cannot be reached. Unlock it, connect it with a cable or bring it onto this Mac's Wi-Fi, and run this again."
 
 /// As Xcode names its folders of built apps.
 pub fn Device.platform(d: Device) -> str { match d.kind { .Phone => "iphoneos", .Simulator => "iphonesimulator", .Mac => "maccatalyst", .Android => "android" } }
@@ -36,15 +52,32 @@ pub fn simulators() -> Vec<Device> needs { Mac } {
 }
 
 /// The iPhones this Mac can reach, over the cable or Wi-Fi.
-pub fn phones() -> Vec<Device> needs { Mac } {
+pub fn phones() -> Vec<Device> needs { Mac } { iphones(listed_phones()).filter { d => !d.away } }
+
+pub fn listed_phones() -> Data needs { Mac } { told(["xcrun", "devicectl", "list", "devices"]) }
+
+/// The iPhones in `devicectl list devices`, those out of reach marked `away`.
+pub fn iphones(listed: Data) -> Vec<Device> {
     let found: Vec<Device> = []
-    for d in told(["xcrun", "devicectl", "list", "devices"]).at("result").at("devices").items() {
+    for d in listed.at("result").at("devices").items() {
         let hw = d.at("hardwareProperties")
-        if hw.word("platform", "") != "iOS" || hw.word("reality", "") != "physical" || d.at("connectionProperties").word("tunnelState", "") == "unavailable" { continue }
+        if hw.word("platform", "") != "iOS" || hw.word("reality", "") != "physical" { continue }
+        let away = d.at("connectionProperties").word("tunnelState", "") == "unavailable"
         let unpaired = d.at("connectionProperties").word("pairingState", "") == "unpaired"
-        found.push(Device { kind: .Phone, id: hw.word("udid", ""), name: d.at("deviceProperties").word("name", "iPhone"), unpaired })
+        // One that was never paired and is not here is somebody else's.
+        if away && unpaired { continue }
+        found.push(Device { kind: .Phone, id: hw.word("udid", ""), name: d.at("deviceProperties").word("name", "iPhone"), unpaired, away })
     }
     found
+}
+
+/// The phone `vein run` and `vein dev` build for, of all this Mac knows: one in reach, else one that is away, which has to
+/// be named where there are several.
+pub fn phone_for(all: Vec<Device>, name: str) -> Option<Device> {
+    if pick(all.filter { d => !d.away }, name.clone()) is .Some(d) { return .Some(d) }
+    let away: Vec<Device> = all.filter { d => d.away }
+    if name == "" && away.len() > 1u64 { return .None }
+    pick(away, name)
 }
 
 /// Xcode's `devicectl` gives its answers in a file.
@@ -123,7 +156,8 @@ pub fn Project.destination(p: Project, a: App, d: Device, register: bool) -> Vec
 /// Signs with a certificate and profile you already have. Nothing is registered with Apple.
 fn signer(d: Device) -> Vec<str> needs { Mac } fails { Stop } {
     let .Some(team) = team() else { fail Stop { words: "No Apple Development certificate found. Add your account in Xcode > Settings > Accounts." } }
-    ["-destination", "id=${d.id}", "DEVELOPMENT_TEAM=$team"]
+    // Xcode builds for no phone it cannot reach. What is built for any iPhone goes onto this one once it is there.
+    ["-destination", if d.away { "generic/platform=iOS" } else { "id=${d.id}" }, "DEVELOPMENT_TEAM=$team"]
 }
 
 /// The same for a copy of the app that `vein` makes for itself, to measure or to test it. It stands beside the app under
@@ -213,19 +247,85 @@ pub fn Device.start(mut d: Device, app: str, bundle: str, args: Vec<str>) needs 
         },
         .Phone => {
             for l in run(["codesign", "-dvv", app.clone()]).err.lines() { if d.signer == "" && l.starts_with("Authority=") { d.signer = l[10..].clone() } }
-            phone_ok(run(["xcrun", "devicectl", "device", "install", "app", "--device", d.id.clone(), app.clone()]))?
-            let told = false
+            // What was last waited for, so that it is said once.
+            let waited = Reach.Ready
+            loop {
+                let r = run(["xcrun", "devicectl", "device", "install", "app", "--device", d.id.clone(), app.clone()])
+                if r.ok { break }
+                d.wait_out(r, false, mut waited)?
+            }
             loop {
                 let open: Vec<str> = ["xcrun", "devicectl", "device", "process", "launch", "--terminate-existing", "--device", d.id.clone(), bundle.clone()]
                 for x in args { open.push(x.clone()) }
                 let r = run(open)
                 if r.ok { break }
-                if !r.err.contains("Locked") { phone_ok(r)? }
-                if !told { say("Unlock your iPhone to open the app..."); told = true }
-                std.sys.Clock.sleep(std.time.seconds(2))
+                d.wait_out(r, true, mut waited)?
             }
         },
     }
+}
+
+/// What stands between vein and the phone where it comes right by itself, going by what Apple's tool said.
+pub fn held_up(said: str) -> Reach {
+    let plain = phone_trouble(said.clone())
+    if said.contains("Locked") || plain == LOCKED_PHONE { .Locked } else if plain == AWAY_PHONE { .Away } else { .Ready }
+}
+
+pub enum Next { Again, Fail, NotThere }
+
+/// What to do when Apple's tool failed to put the app on a phone, or (`opening`) to open it.
+pub fn after_failure(wait: Wait, why: Reach, opening: bool) -> Next {
+    if why == .Ready { return .Fail }
+    match wait {
+        .Phone => .Again,
+        .No => .NotThere,
+        .Unlock => if opening && why == .Locked { .Again } else { .Fail },
+    }
+}
+
+/// Fails, or says once what is waited for and waits a moment.
+fn Device.wait_out(d: Device, r: Ran, opening: bool, mut waited: Reach) needs { Mac } fails { Stop } {
+    let why = held_up(r.words())
+    // Words nobody knows yet, of a phone that does not answer either.
+    if why == .Ready && d.wait != .Unlock && d.reach() == .Away { why = .Away }
+    match after_failure(d.wait, why, opening) {
+        .Fail => phone_ok(r)?,
+        .NotThere => fail Stop { words: if why == .Locked { "${d.name} is locked." } else { "${d.name} cannot be reached." }, code: NOT_THERE },
+        .Again => {
+            if waited != why {
+                say(yellow(if why == .Locked { "Waiting for ${d.name}: unlock it. Ctrl+C ends this." }
+                    else { "Waiting for ${d.name}: connect it with a cable or bring it onto this Mac's Wi-Fi. Ctrl+C ends this." }))
+                waited = why
+            }
+            std.sys.Clock.sleep(std.time.seconds(2))
+        },
+    }
+}
+
+/// From what `devicectl device info lockState` answered, .Null where it gave no answer.
+pub fn reach_of(answer: Data) -> Reach {
+    if answer is .Null { .Away } else if answer.at("result").flag("passcodeRequired") { .Locked } else { .Ready }
+}
+
+pub fn Device.reach(d: Device) -> Reach needs { Mac } {
+    reach_of(told(["xcrun", "devicectl", "device", "info", "lockState", "--timeout", "5", "--device", d.id.clone()]))
+}
+
+/// What is said before a build for a phone that the app could not be put on now, "" for one that is ready.
+pub fn before_build(reach: Reach, name: str) -> str {
+    match reach {
+        .Ready => "",
+        .Locked => "$name is locked. Building all the same: unlock it in the meantime.",
+        .Away => "$name cannot be reached. Building all the same: connect it with a cable or bring it onto this Mac's Wi-Fi in the meantime.",
+    }
+}
+
+/// Asks the phone before anything is built for it, and marks it `away` when it does not answer.
+pub fn Device.ask_first(mut d: Device) needs { Mac } {
+    let reach: Reach = if d.away { .Away } else { d.reach() }
+    if reach == .Away { d.away = true }
+    let words = before_build(reach, d.name.clone())
+    if words != "" { say(yellow(words)) }
 }
 
 /// What stands in the way on an iPhone, said plainly, from what Apple's tools said. "" when it is something else.
@@ -235,9 +335,9 @@ pub fn phone_trouble(said: str) -> str {
     else if has_any(words, ["not been explicitly trusted", "untrusted developer", "invalid code signature, inadequate entitlements"]) {
         "The iPhone does not trust your certificate yet. On it: Settings > General > VPN & Device Management, tap your Apple ID, then Trust. Then run this again."
     } else if has_any(words, ["not paired", "must be paired", "pairing", "trust this computer"]) { "The iPhone has not let this Mac in. Unlock it, tap Trust on the question it shows, and run this again." }
-    else if has_any(words, ["was not, or could not be, unlocked", "device is locked", "unlock your"]) { "The iPhone is locked. Unlock it and run this again." }
+    else if has_any(words, ["was not, or could not be, unlocked", "device is locked", "unlock your"]) { LOCKED_PHONE.clone() }
     else if has_any(words, ["connection to this device could not be established", "network.nwerror", "controlchannelconnectionerror", "the connection was invalidated"]) {
-        "The iPhone cannot be reached. Unlock it, connect it with a cable or bring it onto this Mac's Wi-Fi, and run this again."
+        AWAY_PHONE.clone()
     }
     else if has_any(words, ["requires a development team", "no signing certificate", "no apple development certificate", "no account"]) { "There is no certificate to sign with. Add your Apple account in Xcode > Settings > Accounts." }
     else if has_any(words, ["no profiles for", "provisioning profile"]) { "There is no provisioning profile for Vein Go. `vein go phone --register` has Xcode make one, which registers the app with your Apple team." }

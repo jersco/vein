@@ -33,6 +33,9 @@ pub struct View<Msg> {
     pub on_sheet: f32 = -1.0
     /// How much of the top of what scrolls here is under a sheet's head, where a list pins its headers.
     pub under_head: f32 = 0.0
+    /// A list has a section header pinned under a bar in what was just declared. The bar's edge, declared next, takes
+    /// it: the header is part of the bar's foot, and the edge ends where it begins.
+    pub head_pinned: bool = false
     /// See `View.said`.
     told: Vec<(u64, str)> = []
     lazies: ui.engine.LazyBook = ui.engine.LazyBook {}
@@ -49,7 +52,7 @@ pub struct View<Msg> {
     pans: Vec<ui.PanAt> = []
     /// Boxes that `App.paint` fills after layout, and where their strokes start.
     painted_boxes: Vec<ui.PaintedAt> = []
-    painted_from: Option<u64> = .None
+    painted_from: Option<(u64, u64)> = .None
     pan_request: Option<ui.PanRequest> = .None
     hover_request: Option<ui.HoverRequest> = .None
     /// Who had the keyboard when this draw began, for `View.has_keys`. Not in the spring book: a probe writes that one.
@@ -211,6 +214,7 @@ pub fn View.begin<Msg>(mut v: ui.View<Msg>) {
     v.springs.begin()
     v.on_sheet = -1.0
     v.under_head = 0.0
+    v.head_pinned = false
     v.begin_natives()
     v.menu.clear()
     v.native_request = .None
@@ -2426,6 +2430,7 @@ pub fn View.painted_last<Msg>(mut v: ui.View<Msg>, p: ui.Painted) {
     if p.painter == 0u32 { return }
     let .Some(node) = last_scoped_node(v) else { return }
     if node.to_u64() >= v.decl.len() { return }
+    if p.moving > 0u32 { v.painted_moving(node, p); return }
     let rec = v.decl.canvases.len().to_u32()
     v.decl.canvases.push(ui.canvas.Rec { node, from: 0u32, to: 0u32, live: true, overlay: decl_node_overlay(v.decl, node.to_u64()) })
     v.painted_boxes.push(ui.PaintedAt { node, rec, plain: v.decl.style[node.to_u64()].to_u64().to_u32(), what: p })
@@ -2765,29 +2770,15 @@ pub fn canvas_finish(mut d: ui.engine.Decl, node: u32, from: u32, ctx: Vec<ui.ca
         return
     }
     let stroke_n = std.num.min<u64>(ctx[0].n, ui.canvas.CTX_STROKES)
-    let tri_n = std.num.min<u64>(ctx[0].tri_n, ui.canvas.CTX_TRIS)
     let has_base = false
     let has_ov = false
     for i in 0..stroke_n {
         if ui.canvas.stroke_is_overlay(ctx[0].strokes[i]) { has_ov = true } else { has_base = true }
     }
-    for i in 0..tri_n {
-        d.tris.push(ui.engine.TriAt { node, tri: ctx[0].tris[i], clip: ctx[0].tri_clips[i] })
-    }
     let node_ov = decl_node_overlay(d, node_ix)
     let dropped: u32 = if ctx[0].dropped > 4294967295u64 { 4294967295u32 } else { ctx[0].dropped.to_u32() }
     if !node_ov && from.to_u64() == before && has_base && has_ov {
-        let (base_drifts, base_follows) = (false, false)
-        for i in 0..stroke_n {
-            let st = ctx[0].strokes[i]
-            if !ui.canvas.stroke_is_overlay(st) {
-                d.strokes.push(st)
-                d.canvas_clip.push(ctx[0].clips[i])
-                d.drift.push(ctx[0].drifts[i])
-                if ctx[0].drifts[i].by_time() { base_drifts = true }
-                if ctx[0].drifts[i].by_number() { base_follows = true }
-            }
-        }
+        let (base_drifts, base_follows) = d.take_painted(node, ctx, .Some(false))
         let mid = d.strokes.len().to_u32()
         d.canvases.push(ui.canvas.Rec {
             node
@@ -2799,17 +2790,7 @@ pub fn canvas_finish(mut d: ui.engine.Decl, node: u32, from: u32, ctx: Vec<ui.ca
             overlay: false
             dropped
         })
-        let (ov_drifts, ov_follows) = (false, false)
-        for i in 0..stroke_n {
-            let st = ctx[0].strokes[i]
-            if ui.canvas.stroke_is_overlay(st) {
-                d.strokes.push(st)
-                d.canvas_clip.push(ctx[0].clips[i])
-                d.drift.push(ctx[0].drifts[i])
-                if ctx[0].drifts[i].by_time() { ov_drifts = true }
-                if ctx[0].drifts[i].by_number() { ov_follows = true }
-            }
-        }
+        let (ov_drifts, ov_follows) = d.take_painted(node, ctx, .Some(true))
         d.canvases.push(ui.canvas.Rec {
             node
             from: mid
@@ -2822,16 +2803,7 @@ pub fn canvas_finish(mut d: ui.engine.Decl, node: u32, from: u32, ctx: Vec<ui.ca
         })
         return
     }
-    let drifts = false
-    let follows = false
-    for i in 0..stroke_n {
-        let st = ctx[0].strokes[i]
-        d.strokes.push(st)
-        d.canvas_clip.push(ctx[0].clips[i])
-        d.drift.push(ctx[0].drifts[i])
-        if ctx[0].drifts[i].by_time() { drifts = true }
-        if ctx[0].drifts[i].by_number() { follows = true }
-    }
+    let (drifts, follows) = d.take_painted(node, ctx, .None)
     let overlay = node_ov || has_ov || (stroke_n == 0u64 && ctx[0].overlay)
     d.canvases.push(ui.canvas.Rec {
         node

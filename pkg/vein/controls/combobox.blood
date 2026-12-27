@@ -47,8 +47,10 @@ pub struct ComboSpec {
 pub fn combobox<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, o: ComboSpec, state: Combobox, options: [str], send: |move ComboTap| -> Msg) {
     let e = around.tuned(.Field)
     let most = std.num.max<u64>(o.most, 1)
+    // A box that takes no press shows no suggestions, whatever the app holds.
+    let open = state.open && !e.is_disabled()
     // A closed box looks at no option.
-    let offered = if state.open { offered_for(options, state.text, std.num.max<u64>(std.num.min<u64>(state.at, options.len()) + 1, most)) } else { ComboOffer {} }
+    let offered = if open { offered_for(options, state.text, std.num.max<u64>(std.num.min<u64>(state.at, options.len()) + 1, most)) } else { ComboOffer {} }
     let n = offered.count
     let at = if n == 0 { 0 } else { std.num.min<u64>(state.at, n - 1) }
     let first = if at >= most { at + 1 - most } else { 0 }
@@ -56,13 +58,13 @@ pub fn combobox<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env,
     let picks: Vec<Msg> = [send(.Pick(window[i].clone())) for i in 0..window.len()]
     // What the keys do, all of it here.
     let keys: Vec<Msg> = []
-    if state.open && n > 0 {
+    if open && n > 0 {
         keys.push(send(.To(if at == 0 { n - 1 } else { at - 1 })))
         keys.push(send(.To((at + 1) % n)))
         keys.push(send(.Pick(options[offered.places[at]].clone())))
     }
     let away = send(.Close)
-    let toggle = send(if state.open { .Close } else { .Open })
+    let toggle = send(if open { .Close } else { .Open })
     let high = e.pt(e.theme.size.field_h)
     let side = e.theme.size.touch
     v.col(key, ui.Box { w: .Fill, gap: e.space(.Tight) }) { mut v =>
@@ -81,17 +83,17 @@ pub fn combobox<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env,
                     v.key(.Down, ui.Mods {}, keys[1].clone())
                     v.key(.Enter, ui.Mods {}, keys[2].clone())
                 }
-                if state.open { v.key(.Escape, ui.Mods {}, away.clone()) }
+                if open { v.key(.Escape, ui.Mods {}, away.clone()) }
             }
             v.row("end", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Center }) { mut v =>
                 v.col("open", ui.Box { w: .Fixed(side), h: .Fill, justify: .Center, align: .Center }) { mut v =>
-                    icon_button(mut v, e, "more", if state.open { e.say("Hide suggestions") } else { e.say("Show suggestions") }, if state.open { "chevron.up" } else { "chevron.down" }, toggle.clone())
+                    icon_button(mut v, e, "more", if open { e.say("Hide suggestions") } else { e.say("Show suggestions") }, if open { "chevron.up" } else { "chevron.down" }, toggle.clone())
                 }
             }
         }
         if o.wrong != "" { text(mut v, e, "wrong", o.wrong, .Footnote, .Red) }
         else if o.note != "" { text(mut v, e, "note", o.note, .Footnote, .Secondary) }
-        if !state.open { v.unwhere(entry); return }
+        if !open { v.unwhere(entry); return }
         let field_at = v.where_is(entry, ui.Rect.zero())
         if field_at.w > 0.0 {
             let rest = n - window.len()
@@ -168,9 +170,11 @@ priv fn suggestions<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: 
                         v.row("none", ui.Box { h: .Fixed(tall), align: .Center, pad: ui.Insets.xy(e.space(.Near), 0.0) }) { mut v => text(mut v, e, "words", e.say("No match"), .Subheadline, .Secondary) }
                     }
                     for i in from..from + rows {
+                        let own = if i == on { e.of(e.theme.colors.fill) } else { ui.Color.clear() }
+                        let bg = e.under_mouse(own, e.hovered(mut v, v.scope_id().child("o$i")))
                         let st = v.style(e.ringed(ui.Style {
                             font: e.type_at(e.pt(e.theme.text.body), ui.FACE_REGULAR, .Left), color: .Some(e.color(.Primary)),
-                            bg: .Some(if i == on { e.of(e.theme.colors.fill) } else { ui.Color.clear() }), corners: .Rounded, radius: e.theme.shape.inner,
+                            bg: .Some(bg), hover_bg: .Some(bg), corners: .Rounded, radius: e.theme.shape.inner,
                             pad: centered(e.space(.Near), tall, e.pt(e.theme.text.body))
                         }))
                         v.button_box("o$i", words[i], .Fill, .Fixed(tall), st, picks[i].clone())

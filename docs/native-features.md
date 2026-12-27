@@ -147,7 +147,7 @@ Expo wraps the system's own views for these. Vein draws its own, so they need no
 | `checkbox` | `vein.toggle`, or `vein.check` for a row with a box to tick |
 | `flash-list` | Lazy lists |
 | `linear-gradient`, `mesh-gradient`, `masked-view`, `skia`, `gl-view`, `svg`, `symbols` | Drawn by the framework: gradients, clipping, shapes, paths and icons |
-| `blur-view`, `glass-effect` | Nothing. Vein does not blur what is behind ([compared.md](compared.md)) |
+| `blur-view`, `glass-effect` | No view of that kind. A gradient can blur what lies behind it (`ui.Gradient.soften`), as the edge under a bar does ([compared.md](compared.md)) |
 | `reanimated`, `gesture-handler`, `keyboard-controller` | Built in. Two fingers pinch and turn with `pan(.Pinch)`, and `vein.zoomable` zooms a picture |
 | `router`, `screens`, `ui` | Navigation in `vein`, and `vein.addresses` for the web's address bar. A link does not open a page on a phone yet |
 

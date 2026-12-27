@@ -155,7 +155,7 @@ priv fn open_clip<Msg>(mut v: ui.View<Msg>, f: TableFit) -> ui.Group {
 priv fn open_strip<Msg>(mut v: ui.View<Msg>, f: TableFit, at: ui.Slide) -> ui.Group {
     let strip: ui.Group = v.open_row("strip", ui.Box { w: .Fixed(f.total - f.check - f.fixed), h: .Fill, align: .Center })
     let most = f.total - f.room
-    v.follow(at, [ui.Stop { at: 0.0 }, ui.Stop { at: most, x: 0.0 - most }])
+    v.follow(at, [ui.Stop { at: 0.0 }, ui.Stop { at: most, x: if v.rtl() { most } else { 0.0 - most } }])
     strip
 }
 
@@ -202,7 +202,8 @@ priv fn table_line<Msg>(mut v: ui.View<Msg>, e: Env, key: str) {
 /// The box over all rows, ticked when all are chosen.
 priv fn all_box<Msg>(mut v: ui.View<Msg>, e: Env, w: f32, rows: u64, count: u64, move msg: Msg) {
     v.stack("all", ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
-        v.button_box("hit", e.say("Select all"), .Fill, .Fill, v.style(e.unseen()), move msg)
+        let face = v.style(e.unseen())
+        press_box(mut v, "hit", e.say("Select all"), .Fill, .Fill, face, e.is_disabled(), move msg)
         table_box(mut v, e, w, count == rows && count > 0, count > 0, true)
     }
 }
@@ -247,7 +248,8 @@ priv fn head_cell<Msg>(mut v: ui.View<Msg>, e: Env, c: u64, col: Column, w: f32,
         let sizing = state.sizing == .Some(c)
         // So does the head of a column being sized, which its handle stays beside.
         if sizing || state.editing is .Some((_, at)) && at == c {
-            v.button_box("done", e.say("Done"), .Fill, .Fill, v.style(e.unseen()), send(.Done))
+            let face = v.style(e.unseen())
+            press_box(mut v, "done", e.say("Done"), .Fill, .Fill, face, e.is_disabled(), send(.Done))
             v.row("tick", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: e.space(.Tight), justify: if col.number && !sizing { .End } else { .Start }, pad: ui.Insets { left: pad, top: 0.0, right: pad, bottom: 0.0 } }) { mut v =>
                 v.decorative()
                 v.system_symbol("check", "checkmark", e.pt(13.0), e.pt(13.0), ui.FACE_SEMIBOLD, .Color { color: e.accent() })
@@ -256,8 +258,9 @@ priv fn head_cell<Msg>(mut v: ui.View<Msg>, e: Env, c: u64, col: Column, w: f32,
             if sizing { head_edge(mut v, e, c, w, state, { move t => send(move t) }) }
             return
         }
-        v.button_box("sort", label, .Fill, .Fill, v.style(e.unseen()), send(.Sort(c, e.keys.mods.shift)))
-        if v.pan(.Hold) is .Some(ev) && ev.kind is .Start { v.answer(send(.HeadMenu(c, ev.rect))); v.feel(.Tick) }
+        let face = v.style(e.unseen())
+        press_box(mut v, "sort", label, .Fill, .Fill, face, e.is_disabled(), send(.Sort(c, e.keys.mods.shift)))
+        if !e.is_disabled() && v.pan(.Hold) is .Some(ev) && ev.kind is .Start { v.answer(send(.HeadMenu(c, ev.rect))); v.feel(.Tick) }
         v.row("name", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: e.space(.Tight), justify: if col.number { .End } else { .Start }, pad: ui.Insets { left: pad, top: 0.0, right: pad, bottom: 0.0 } }) { mut v =>
             v.decorative()
             let ink: Ink = if sorted is .Some(_) { .Primary } else { .Secondary }
@@ -277,14 +280,15 @@ priv fn press_of(e: Env) -> TablePress { if e.keys.mods.shift { .Range } else if
 /// The box of a row as something to press: the whole of its column, to the row's left edge.
 priv fn row_tick<Msg: std.Clone, R: vein.TableRows>(mut v: ui.View<Msg>, e: Env, spec: TableSpec, at: u64, row: u64, w: f32, on: bool, send: |move TableTap| -> Msg from {}, data: R) {
     let name = if spec.columns.len() > 0 { table_words(e, spec.columns[0], data.row_cell(row, 0)) } else { "" }
-    v.button_box("tick", e.fill("Select {name}", [("name", name)]), .Fixed(w), .Fill, v.style(e.unseen()), send(.Press(at, if e.keys.mods.shift { .Range } else { .Also })))
+    let face = v.style(e.unseen())
+    press_box(mut v, "tick", e.fill("Select {name}", [("name", name)]), .Fixed(w), .Fill, face, e.is_disabled(), send(.Press(at, if e.keys.mods.shift { .Range } else { .Also })))
     v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
 }
 
 /// What opens a row's menu: holding it, and under a mouse a button at its end, which the keyboard's row has too.
 priv fn row_menu<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, spec: TableSpec, state: Table, at: u64, send: |move TableTap| -> Msg from {}) {
     if spec.actions.len() == 0 { return }
-    if v.pan(.Hold) is .Some(ev) && ev.kind is .Start { v.answer(send(.Held(at, ev.rect))); v.feel(.Tick) }
+    if !e.is_disabled() && v.pan(.Hold) is .Some(ev) && ev.kind is .Start { v.answer(send(.Held(at, ev.rect))); v.feel(.Tick) }
     if !e.look.mouse { return }
     let id = v.scope_id()
     if !(v.hover_within(id) || state.menu == .Some(at) || state.moves > 0 && at == state.cursor) { return }
@@ -292,7 +296,7 @@ priv fn row_menu<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, spe
     v.row("more", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: e.space(.Lines), bottom: 0.0 } }) { mut v =>
         let st = v.style(e.ringed(e.boxed(ui.Style { bg: .Some(e.card(v)), pressed_bg: .Some(e.of(e.theme.colors.pressed)), font: silent(), pad: ui.Insets.zero() }, e.theme.shape.control)))
         v.stack("button", ui.Box.fixed(side, side)) { mut v =>
-            v.button_box("open", e.say("More"), .Fill, .Fill, st, send(.Menu(.Some(at))))
+            press_box(mut v, "open", e.say("More"), .Fill, .Fill, st, e.is_disabled(), send(.Menu(.Some(at))))
             v.col("mark", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.decorative()
                 v.system_symbol("icon", "ellipsis", e.pt(14.0), e.pt(14.0), ui.FACE_SEMIBOLD, .Color { color: e.color(.Secondary) })
@@ -324,7 +328,7 @@ priv fn table_said<R: vein.TableRows>(e: Env, spec: TableSpec, state: Table, row
 priv fn row_hit<Msg: std.Clone, R: vein.TableRows>(mut v: ui.View<Msg>, e: Env, spec: TableSpec, state: Table, at: u64, row: u64, on: bool, send: |move TableTap| -> Msg from {}, data: R) {
     let c = e.theme.colors
     let st = v.style(e.ringed(ui.Style { bg: .Some(if on { e.picked(c.chosen, e.of(c.pressed)) } else { ui.Color.clear() }), pressed_bg: .Some(e.of(c.pressed)), font: silent(), pad: ui.Insets.zero() }))
-    v.button_box("hit", table_said(e, spec, state, row, data), .Fill, .Fill, st, send(.Press(at, press_of(e))))
+    press_box(mut v, "hit", table_said(e, spec, state, row, data), .Fill, .Fill, st, e.is_disabled(), send(.Press(at, press_of(e))))
     if spec.select != .None { v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "") }
     v.describe_place(at + 1, data.row_count())
     // The cell the keyboard picked is said by itself: its row's button would say every column first.
@@ -387,7 +391,8 @@ priv fn edit_cell<Msg: std.Clone + std.Storable, R: vein.TableRows>(mut v: ui.Vi
         // A mouse's first click chooses the row, as anywhere in it, and the next one types.
         let again = !e.look.mouse || at == state.cursor && state.chosen.has(data.row_key(row))
         let tap: TableTap = if again && !e.keys.mods.shift && !e.keys.mods.cmd { .Edit(at, c) } else { .Press(at, press_of(e)) }
-        v.button_box("cell", "${col.head}: $words", .Fill, .Fill, v.style(e.unseen()), send(tap))
+        let face = v.style(e.unseen())
+        press_box(mut v, "cell", "${col.head}: $words", .Fill, .Fill, face, e.is_disabled(), send(tap))
         // A click leaves the keyboard here, so the keys are heard here too.
         if at == state.cursor { table_keys(mut v, { move t => send(move t) }) }
         v.col("words", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -434,7 +439,7 @@ priv fn table_wide<Msg: std.Clone + std.Storable, R: vein.TableRows>(mut v: ui.V
     let at = v.slide("x", 0.0)
     if f.scrolls {
         let most = f.total - f.room
-        if !vein.bare.strip_pan(mut v, at, most, 1.0) && at.x > most { v.slide_set(at, most) }
+        if !vein.bare.strip_pan(mut v, at, most, if v.rtl() { -1.0 } else { 1.0 }) && at.x > most { v.slide_set(at, most) }
     }
     // The edge a finger asked for, or the cell the keyboard went to, is brought into sight, once.
     let asked = v.slide("asked", 0.0)

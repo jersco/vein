@@ -1,0 +1,292 @@
+/// `View.zoom_by_fingers` without fingers: a mouse's wheel and a trackpad on a map and on a photo in a page, the keys,
+/// a screen reader, and the photo viewer.
+namespace testing.zoom_hand_tests
+
+@derive(Copy)
+pub enum Msg {
+    Card
+    Swiped
+}
+
+/// What the app shows: a map by itself, two of them, a photo in a page that scrolls, or the viewer over such a page.
+@derive(Copy, Eq)
+pub enum Screen { Map, Maps, Photo, Viewer }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    screen: testing.zoom_hand_tests.Screen = .Map
+    swipes: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        match s.screen {
+            .Map => map(mut v, "map", "Here", 500.0)
+            .Maps => v.col("both", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                map(mut v, "upper", "Here", 300.0)
+                map(mut v, "lower", "There", 300.0)
+            }
+            .Photo => s.photo(mut v)
+            .Viewer => s.viewer(mut v)
+        }
+    }
+
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Card => ()
+            .Swiped => s.swipes += 1
+        }
+    }
+}
+
+/// A map of 1000 by 1000 in a box 400 wide (by itself it is as high as the screen), with a card of 60 by 40 in its middle, named `card`.
+priv fn map(mut v: ui.View<Msg>, key: str, card: str, high: f32) {
+    let clip = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
+    v.col(key, ui.Box { w: .Fixed(400.0), h: .Fixed(high), align: .Start, justify: .Start, style: clip }) { mut v =>
+        let z = v.zoom_by_fingers(4.0, false, 0.5, 1000.0, 1000.0)
+        v.col("across", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.follow(z.x, [ui.Stop { at: -1.0, x: -1.0 }, ui.Stop { at: 1.0, x: 1.0 }])
+            v.col("down", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.follow(z.y, [ui.Stop { at: -1.0, y: -1.0 }, ui.Stop { at: 1.0, y: 1.0 }])
+                v.col("large", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.follow(z.scale, [ui.Stop { at: 1.0 }, ui.Stop { at: 2.0, scale: 2.0 }])
+                    v.col("card", ui.Box { w: .Fixed(60.0), h: .Fixed(40.0) }) { mut v => v.button_box("b", card, .Fixed(60.0), .Fixed(40.0), ui.StyleId.none(), .Card) }
+                }
+            }
+        }
+    }
+}
+
+priv fn App.photo(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+        v.col("swipe", ui.Box { w: .Fill }) { mut v =>
+            if v.pan(.Sideways) is .Some(ev) && ev.kind is .Start { v.answer(.Swiped) }
+            vein.zoomable(mut v, e, "photo", vein.Zoomable { h: 300.0 }) { mut v =>
+                v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.button_box("b", "Face", .Fixed(100.0), .Fixed(100.0), ui.StyleId.none(), .Card)
+                }
+            }
+        }
+        for i in 0..30u64 { v.button_box("row ${i}", "Row ${i}", .Fill, .Fixed(44.0), ui.StyleId.none(), .Card) }
+    }
+}
+
+/// The viewer declared inside a page that scrolls, as an app that opens it from a row has it.
+priv fn App.viewer(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+        for i in 0..30u64 { v.button_box("row ${i}", "Row ${i}", .Fill, .Fixed(44.0), ui.StyleId.none(), .Card) }
+        vein.viewer(mut v, e, "look", vein.Viewer { open: .Some(0u64), count: 1u64 }, { _at => .Card }) { mut v, _i, w, h =>
+            v.col("middle", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center }) { mut v =>
+                v.button_box("b", "Face", .Fixed(100.0), .Fixed(100.0), ui.StyleId.none(), .Card)
+            }
+        }
+    }
+}
+
+priv fn shown(screen: testing.zoom_hand_tests.Screen) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { screen }
+    p.mouse()
+    p.show(mut app)
+    // A turn of a wheel is a new one once the wheel has rested, which a phone just started has not yet seen.
+    p.rest(mut app, 0.5)
+    (p, app)
+}
+
+priv fn near(a: f32, b: f32, by: f32) -> bool { std.f32.abs(a - b) < by }
+priv fn middle(r: ui.Rect) -> (f32, f32) { (r.x + r.w / 2.0, r.y + r.h / 2.0) }
+
+test "a notched wheel zooms toward the pointer, a step a notch, and a trackpad moves" {
+    let (p, app) = shown(.Map)
+    let was = p.rect("Here")
+    // A point a way off the card: the card moves away from it as it grows.
+    let (mx, my) = middle(was)
+    let (x, y) = (mx + 80.0, my + 40.0)
+    p.wheel(mut app, x, y, -100.0, 1u64, true)
+    p.rest(mut app, 1.0)
+    let one = p.rect("Here")
+    assert near(one.w, 75.0, 1.0)
+    assert near(middle(one).0, x - 100.0, 1.5) && near(middle(one).1, y - 50.0, 1.5)
+    // Two notches at once after one another add up.
+    p.wheel(mut app, x, y, -100.0, 2u64, true)
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Here").w, 117.2, 1.5)
+    p.wheel(mut app, x, y, 200.0, 1u64, true)
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Here").w, 75.0, 1.0)
+    p.wheel(mut app, x, y, 2000.0, 1u64, true)
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Here").w, 30.0, 1.0)
+    // Larger than the box both ways again, so that there is somewhere to slide.
+    p.wheel(mut app, x, y, -400.0, 1u64, true)
+    p.rest(mut app, 1.0)
+    let back = p.rect("Here")
+    p.wheel(mut app, x, y, 40.0, 5u64, false, 30.0)
+    assert near(p.rect("Here").y, back.y - 40.0, 1.0) && near(p.rect("Here").x, back.x - 30.0, 1.0) && near(p.rect("Here").w, back.w, 0.5)
+}
+
+test "a photo at rest in a page leaves the wheel to the page, and zoomed keeps it to the end of the turn" {
+    let (p, app) = shown(.Photo)
+    let face = p.rect("Face")
+    let row = p.rect("Row 0")
+    let (x, y) = middle(face)
+    p.wheel(mut app, x, y, 100.0, 1u64, true)
+    p.rest(mut app, 1.0)
+    assert p.rect("Row 0").y < row.y - 50.0 && near(p.rect("Face").w, 100.0, 0.5)
+    p.wheel(mut app, x, y, -200.0, 1u64, true)
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Row 0").y, row.y, 1.0)
+    // Zoomed in by a double tap, the wheel is the photo's, and stays so though it comes to its smallest.
+    p.tap_at(mut app, x, y)
+    p.wait(mut app, 0.1)
+    p.tap_at(mut app, x, y)
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Face").w, 250.0, 2.0)
+    p.wheel(mut app, x, y, 1000.0, 10u64, true)
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Face").w, 100.0, 1.0) && near(p.rect("Row 0").y, row.y, 1.0)
+    p.wheel(mut app, x, y, 100.0, 1u64, true)
+    p.rest(mut app, 1.0)
+    assert p.rect("Row 0").y < row.y - 50.0
+}
+
+test "a zoomable box is nothing to a finger beside what it zooms: a swipe over it is the page's around it" {
+    let (p, app) = shown(.Photo)
+    let (x, y) = middle(p.rect("Face"))
+    p.finger_down(mut app, x + 80.0, y)
+    p.move_to(mut app, x - 80.0, y)
+    p.lift(mut app)
+    assert app.swipes == 1u64
+}
+
+test "with the keyboard the arrows move it, = and - zoom it and 0 takes it home" {
+    let (p, app) = shown(.Map)
+    let was = p.rect("Here")
+    // Nothing has the keyboard and it is the only one.
+    assert p.key(mut app, "right")
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Here").x, was.x - 60.0, 1.0)
+    assert p.key(mut app, "tab")
+    assert p.key(mut app, "down")
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Here").y, was.y - 60.0, 1.0)
+    // As far as its edges let it: 1000 points in a box as high as the screen's 874.
+    assert p.key(mut app, "down")
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Here").y, was.y - 63.0, 1.0)
+    assert p.key(mut app, "=")
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Here").w, 75.0, 1.0)
+    assert p.key(mut app, "-") && p.key(mut app, "-")
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Here").w, 48.0, 1.0)
+    assert p.key(mut app, "0")
+    p.rest(mut app, 1.0)
+    let home = p.rect("Here")
+    assert near(home.w, 60.0, 0.5) && near(home.x, was.x, 1.0) && near(home.y, was.y, 1.0)
+}
+
+test "of two on the screen the keys are for the one that has the keyboard" {
+    let (p, app) = shown(.Maps)
+    let (here, there) = (p.rect("Here"), p.rect("There"))
+    assert p.key(mut app, "right")
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Here").x, here.x, 0.5) && near(p.rect("There").x, there.x, 0.5)
+    assert p.key(mut app, "tab") && p.key(mut app, "right")
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Here").x, here.x - 60.0, 1.0) && near(p.rect("There").x, there.x, 0.5)
+}
+
+test "a screen reader is told it zooms, and swipes it larger and smaller" {
+    let (p, app) = shown(.Map)
+    // As a host is told, so a browser and a phone have it too.
+    let told: Vec<ui.engine.A11yNode> = []
+    ui.ios.visible(p.w, mut told)
+    let adjusts = 0u64
+    for n in told { if (n.flags & ui.ADJUSTABLE) != 0u8 { adjusts += 1 } }
+    assert adjusts == 1u64
+    // With how large it is, and the ends it goes between.
+    assert p.value("Zoom") == "100%"
+    for n in told { if (n.flags & ui.ADJUSTABLE) != 0u8 { assert n.pos_in_set == 50u32 && n.set_size == 400u32 } }
+    assert p.more(mut app, "Zoom")
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Here").w, 75.0, 1.0) && p.value("Zoom") == "125%"
+    assert p.less(mut app, "Zoom") && p.less(mut app, "Zoom")
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Here").w, 48.0, 1.0) && p.value("Zoom") == "80%"
+    // As the fingers leave it, too.
+    let (x, y) = middle(p.rect("Here"))
+    p.holding(ui.Mods { ctrl: true })
+    p.wheel(mut app, x, y, -40.0, 4u64)
+    p.rest(mut app, 1.0)
+    assert p.value("Zoom") == "119%"
+}
+
+test "an arrow held down goes on moving it" {
+    let (p, app) = shown(.Map)
+    // From left of the middle, so that the card stays on the screen all the way.
+    assert p.key(mut app, "left") && p.key(mut app, "left")
+    p.rest(mut app, 1.0)
+    let was = p.rect("Here")
+    let .Ok(right) = drive.key_of("right") else { assert false
+        return }
+    // As a host says a key that is held: down, then again and again marked as a repeat (16), and up at last.
+    p.send(mut app, ui.engine.EV_KEY, 0u32, right.0, 0)
+    for _ in 0..3u64 { p.send(mut app, ui.engine.EV_KEY, 16u32, right.0, 0); p.rest(mut app, 0.05) }
+    p.send(mut app, ui.engine.EV_KEY_UP, 0u32, right.0, 0)
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Here").x, was.x - 240.0, 1.0)
+}
+
+test "a wheel with Ctrl or Command held pinches, and where nothing is pinched is a wheel" {
+    let (p, app) = shown(.Photo)
+    let face = p.rect("Face")
+    let row = p.rect("Row 0")
+    let (x, y) = middle(face)
+    p.holding(ui.Mods { cmd: true })
+    // Two fingers on a trackpad, which would leave a photo at rest to the page.
+    p.wheel(mut app, x, y, -40.0, 4u64)
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Face").w, 149.2, 2.0) && near(p.rect("Row 0").y, row.y, 1.0)
+    // A notch, of which a pinch takes no more than 50 points.
+    p.wheel(mut app, x, y, 200.0, 1u64, true)
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Face").w, 100.0, 1.0)
+    let (rx, ry) = middle(p.rect("Row 2"))
+    p.wheel(mut app, rx, ry, 40.0, 4u64)
+    p.rest(mut app, 1.0)
+    assert p.rect("Row 0").y < row.y - 30.0
+}
+
+test "the viewer's photo is zoomed by the wheel and the keys, though the page under it scrolls" {
+    let (p, app) = shown(.Viewer)
+    p.rest(mut app, 1.0)
+    let (x, y) = middle(p.rect("Face"))
+    p.wheel(mut app, x, y, -100.0, 1u64, true)
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Face").w, 125.0, 1.0)
+    assert p.key(mut app, "=")
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Face").w, 156.25, 1.5)
+    assert p.key(mut app, "0")
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Face").w, 100.0, 1.0)
+}
+
+test "a finger that comes down ends the pinch a wheel has going" {
+    // An iPad with a trackpad beside its glass: no mouse, whose button could not pinch.
+    let p = testing.phone<Msg>()
+    let app = App { screen: .Photo }
+    p.show(mut app)
+    p.rest(mut app, 0.5)
+    let (x, y) = middle(p.rect("Face"))
+    // A notch with Command held, and two fingers before the wheel has rested: theirs goes on from where it got to.
+    p.holding(ui.Mods { cmd: true })
+    p.wheel(mut app, x, y, -40.0, 1u64, true)
+    p.holding()
+    assert p.pinch(mut app, "Face", 2.0)
+    p.rest(mut app, 1.0)
+    assert near(p.rect("Face").w, 298.4, 8.0)
+}

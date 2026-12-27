@@ -42,6 +42,10 @@ pub struct Layout {
     /// A small card later in the order fills a hole that an earlier, wider one left. Off, no card stands before the one
     /// that comes before it.
     pub fill: bool = true
+    /// Where a row that its cards do not fill stands: at its start, in its middle (`.Center`) or at its end;
+    /// `.Baseline` is `.Start`. A lone card that `stretch` widens fills its row. A row that a card of several rows stands
+    /// in stays where it is.
+    pub short: ui.Align = .Start
 }
 
 /// A card's place in the grid.
@@ -63,6 +67,7 @@ struct Plan {
     /// Lone cards take the rest of their rows.
     stretch: bool
     fill: bool
+    short: ui.Align
     /// Right to left: the first column is the one at the right.
     mirrored: bool
 }
@@ -156,21 +161,40 @@ fn pack(order: Vec<u64>, across: Vec<u64>, down: Vec<u64>, tall: Vec<f32>, plan:
     let tops: Vec<f32> = []
     let y: f32 = 0.0
     for r in 0..high { tops.push(y); y += rows[r] + plan.gap }
+    // The columns each card is drawn over: its own, or the rest of its row if nothing is beside it.
+    let spans: Vec<u64> = [across[i] for i in 0..n]
+    if plan.stretch {
+        for i in order {
+            let (r, c, a) = (rows_of[i], cols_of[i], across[i])
+            if down[i] > 1 || c + a >= cols { continue }
+            let alone = if deep { free_cells(taken, r * cols + c + a, (r + 1) * cols) == cols - c - a } else { used[r] == c + a }
+            if alone { spans[i] = cols - c }
+        }
+    }
+    let shifts = row_shifts(order, down, rows_of, cols_of, spans, high, plan)
     let at: Vec<Spot> = [Spot { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } for _ in 0..n]
     for i in order {
-        let (r, c, a, d) = (rows_of[i], cols_of[i], across[i], down[i])
-        // Nothing beside it to the end of its row.
-        if plan.stretch && d == 1 && c + a < cols {
-            let alone = if deep { free_cells(taken, r * cols + c + a, (r + 1) * cols) == cols - c - a } else { used[r] == c + a }
-            if alone { a = cols - c }
-        }
+        let (r, c, a, d) = (rows_of[i], cols_of[i], spans[i], down[i])
         let h = (d - 1).to_f32() * plan.gap
         for k in r..r + d { h += rows[k] }
         let w = plan.span_w(a)
-        let x = c.to_f32() * (plan.cw + plan.gap)
+        let x = c.to_f32() * (plan.cw + plan.gap) + (if shifts.len() > 0 { shifts[r] } else { 0.0 })
         at[i] = Spot { x: if plan.mirrored { plan.width() - x - w } else { x }, y: tops[r], w, h }
     }
     Laid { at, tall: std.num.max<f32>(y - plan.gap, 0.0) }
+}
+
+/// How far each row goes toward the end, for `Layout.short`. None at all when every row stays at its start.
+priv fn row_shifts(order: Vec<u64>, down: Vec<u64>, rows_of: Vec<u64>, cols_of: Vec<u64>, spans: Vec<u64>, high: u64, plan: Plan) -> Vec<f32> {
+    let part: f32 = match plan.short { .Center => 0.5, .End => 1.0, .Start | .Baseline => 0.0 }
+    if part == 0.0 { return [] }
+    // The columns each row is taken up to; all of them where a card of several rows stands, so that it is left alone.
+    let ends: Vec<u64> = [0u64 for _ in 0..high]
+    for i in order {
+        if down[i] > 1 { for r in rows_of[i]..rows_of[i] + down[i] { ends[r] = plan.cols } }
+        else { ends[rows_of[i]] = std.num.max<u64>(ends[rows_of[i]], cols_of[i] + spans[i]) }
+    }
+    [(plan.cols - end).to_f32() * (plan.cw + plan.gap) * part for end in ends]
 }
 
 priv fn free_cells(taken: Vec<bool>, from: u64, to: u64) -> u64 {

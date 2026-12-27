@@ -1,8 +1,10 @@
 #include "gl.h"
+#include "frame.h"
 #include "layout.h"
 #include "shaders.h"
 #include <GLES2/gl2ext.h>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace {
@@ -61,6 +63,8 @@ GLuint bound() {
 void paintOver() { glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); }
 }
 
+int Gl::blurring = -1;
+
 void copy_external(GLuint &copier, GLuint empty, GLuint external, const float matrix[16], int w, int h) {
     if (!copier) copier = finish("copy", start(COPY_VERTEX, COPY_FRAGMENT));
     glViewport(0, 0, w, h);
@@ -81,16 +85,22 @@ void Gl::setup() {
     // Whatever was there went with the old context.
     pictures.clear();
     doors.lost();
+    strips.clear();
     clips = copier = 0;
     clipRows = 0;
     sheets[0] = sheets[1] = 0;
+    // A chip that stops at OpenGL ES 3.0 is an old one: it gets the gradient alone.
+    GLint major = 0, minor = 0;
+    glGetIntegerv(GL_MAJOR_VERSION, &major);
+    glGetIntegerv(GL_MINOR_VERSION, &minor);
+    softens = blurring < 0 ? major > 3 || minor >= 1 : blurring > 0;
     // All of them first: a phone's driver compiles several at once.
-    GLuint started[KINDS + 1] = {};
+    GLuint started[KINDS + 1] = {}, blurs[PASSES] = {};
     auto source = [](const char *name) { for (const auto &s : SHADERS) if (!strcmp(s.name, name)) return &s; return &SHADERS[0]; };
     auto name = [](int program) { return program < KINDS ? KIND_NAMES[program] : "inside"; };
     for (int i = 0; i <= KINDS; i++) started[i] = start(source(name(i))->vertex, source(name(i))->fragment);
-    for (int i = 0; i <= KINDS; i++) {
-        Program &p = programs[i] = { finish(name(i), started[i]), {} };
+    for (int i = 0; softens && i < PASSES; i++) blurs[i] = start(SOFTENS[i].vertex, SOFTENS[i].fragment);
+    auto learn = [](Program &p) {
         GLint n = 0;
         glGetProgramiv(p.id, GL_ACTIVE_UNIFORMS, &n);
         for (GLint i = 0; i < n; i++) {
@@ -101,9 +111,12 @@ void Gl::setup() {
             p.at[name] = place;
         }
         glUseProgram(p.id);
-        for (auto [unit, at] : { std::pair{ "clips", 0 }, { "picture", 1 }, { "masks", 1 }, { "colors", 2 } })
+        for (auto [unit, at] : { std::pair{ "clips", 0 }, { "picture", 1 }, { "masks", 1 }, { "colors", 2 }, { "from", 1 }, { "half_way", 1 }, { "all_way", 2 }, { "wash", 3 } })
             if (GLint u = p.of(unit); u >= 0) glUniform1i(u, at);
-    }
+    };
+    for (int i = 0; i <= KINDS; i++) learn(programs[i] = { finish(name(i), started[i]), {} });
+    // Waited for here too, so that the first scroll under a bar does not wait for them.
+    for (int i = 0; softens && i < PASSES; i++) learn(passes[i] = { finish(SOFTENS[i].name, blurs[i]), {} });
     for (int k = 0; k < KINDS; k++) {
         Batch &b = batches[k] = {};
         glGenVertexArrays(1, &b.vao);
@@ -212,6 +225,92 @@ void Gl::loadClips(const Composed &c) {
     for (int y = 0; y < rows && c.clipCount; y++) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y, std::min(256, (int)c.clipCount - y * 256) * 2, 1, GL_RGBA, GL_FLOAT, c.clips + y * 2048);
 }
 
+// MARK: What blurs behind a gradient, as pkg/ui/web/soften.js does it
+
+const Gl::Strip &Gl::strip(int w, int h) {
+    for (const Strip &s : strips) if (s.w == w && s.h == h) return s;
+    // Room for the boxes of a screen: a top bar's, a tab bar's, a sheet's head.
+    if (strips.size() >= 4) {
+        for (Target &t : strips.front().piece) drop(t);
+        strips.erase(strips.begin());
+    }
+    constexpr int SMALLER[PIECES] = { 2, 2, 2, 4, 4, 4, 8, 16, 16, 16 };
+    Strip made{ w, h, {} };
+    for (int i = 0; i < PIECES; i++) made.piece[i] = target((w + SMALLER[i] - 1) / SMALLER[i], (h + SMALLER[i] - 1) / SMALLER[i]);
+    strips.push_back(made);
+    return strips.back();
+}
+
+bool Gl::soften(const Composed &c, const Draw &d, GLuint into) {
+    if (!softens) return false;
+    const uint8_t *q = c.of[QUADS].data + (size_t)d.first * STRIDE[QUADS];
+    float rect[4];
+    memcpy(rect, q, 16);
+    const float sigma = half(q, 74);
+    // A little around it, so that its own edges have something to blur.
+    constexpr float around = 24;
+    const int x = std::max(0, (int)std::floor((rect[0] - around) * c.scale)), y = std::max(0, (int)std::floor((rect[1] - around) * c.scale));
+    const int x1 = std::min(c.w, (int)std::ceil((rect[0] + rect[2] + around) * c.scale)), y1 = std::min(c.h, (int)std::ceil((rect[1] + rect[3] + around) * c.scale));
+    const int w = x1 - x, h = y1 - y;
+    if (w < 2 || h < 2) return false;
+    const Strip &s = strip(w, h);
+    // The frame may be cut to what shows above an opaque page; the copies are whole.
+    glDisable(GL_SCISSOR_TEST);
+    // Half size: a blit's linear filter takes the mean of each four pixels.
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, into);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s.piece[COPY].frame);
+    glBlitFramebuffer(x, c.h - y1, x1, c.h - y, 0, 0, s.piece[COPY].w, s.piece[COPY].h, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    glDisable(GL_BLEND);
+    glBindVertexArray(empty);
+    glActiveTexture(GL_TEXTURE1);
+    auto pass = [&](Pass program, Piece from, Piece to) {
+        const Target &t = s.piece[to];
+        glUseProgram(passes[program].id);
+        glBindFramebuffer(GL_FRAMEBUFFER, t.frame);
+        // All of it is painted over: nothing of the time before has to be fetched.
+        const GLenum all = GL_COLOR_ATTACHMENT0;
+        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &all);
+        glViewport(0, 0, t.w, t.h);
+        glBindTexture(GL_TEXTURE_2D, s.piece[from].texture);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+    };
+    auto blur = [&](Piece from, Piece between, Piece to, float texels) {
+        const Program &p = passes[GAUSS];
+        glUseProgram(p.id);
+        glUniform1f(p.of("sigma"), texels);
+        glUniform2f(p.of("step"), 1.f / (float)s.piece[from].w, 0);
+        pass(GAUSS, from, between);
+        glUniform2f(p.of("step"), 0, 1.f / (float)s.piece[between].h);
+        pass(GAUSS, between, to);
+    };
+    // Half of the width asked for at half size, all of it at a quarter: what is asked for is in points.
+    const float px = sigma * c.scale;
+    blur(COPY, ACROSS, HALF, px / 4);
+    pass(COPIED, HALF, SMALL);
+    blur(SMALL, ACROSS4, FULL, px * 0.215f);
+    pass(COPIED, FULL, EIGHTH);
+    pass(COPIED, EIGHTH, SIXTEENTH);
+    blur(SIXTEENTH, ACROSS16, WASH, sigma * 9 * c.scale / 16);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, into);
+    glViewport(0, 0, c.w, c.h);
+    glEnable(GL_BLEND);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(d.only.x0, c.h - d.only.y1, d.only.x1 - d.only.x0, d.only.y1 - d.only.y0);
+    const Program &p = passes[COMPOSITE];
+    glUseProgram(p.id);
+    glUniform2f(p.of("view"), c.width, c.height);
+    glUniform1f(p.of("scale"), c.scale);
+    glUniform1f(p.of("flip"), (float)c.h);
+    glUniform4f(p.of("area"), (float)x, (float)(c.h - y1), (float)w, (float)h);
+    for (auto [unit, piece] : { std::pair{ GL_TEXTURE1, HALF }, { GL_TEXTURE2, FULL }, { GL_TEXTURE3, WASH } }) {
+        glActiveTexture(unit);
+        glBindTexture(GL_TEXTURE_2D, s.piece[piece].texture);
+    }
+    draw(QUADS, d.first, 1);
+    return true;
+}
+
 void Gl::paint(const Composed &c, GLuint into) {
     for (int k = 0; k < KINDS; k++) {
         if (!c.of[k].count) continue;
@@ -231,6 +330,7 @@ void Gl::paint(const Composed &c, GLuint into) {
     for (const Draw &d : c.draws) {
         // A door sets its own program, textures and scissor.
         if (d.door) { door_at(c, d.picture, d.only); program = -1; continue; }
+        if (d.soft && soften(c, d, into)) { program = -1; continue; }
         if (const int want = d.plain ? KINDS : d.kind; want != program) use(program = want, c);
         if (d.kind == IMAGES) {
             auto p = pictures.find(d.picture);

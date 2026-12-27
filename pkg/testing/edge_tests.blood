@@ -12,7 +12,7 @@ priv struct App {
     /// 0 a page with a strip of chips, 1 the same strip in a card, 2 a long page under tabs, 3 a cover with a title,
     /// 4 a strip in a faintly filled box, 5 a strip narrower than the page, beside nothing that shows, 6 a strip that
     /// is given no width, in a padded column, 7 a sheet with a button and lines under it, 8 a sheet with a list in
-    /// sections.
+    /// sections, 9 a page with that list.
     page: u64 = 0u64
 }
 
@@ -39,16 +39,14 @@ impl ui.App<Msg> for App {
                         vein.button(mut v, e, "pick", "Pick one", .Pick)
                         for i in 0..30u64 { vein.text(mut v, e, "t$i", "Line $i", .Body, .Primary) }
                     } else {
-                        let spec = vein.ListSpec { sections: [vein.Section { title: "Week $w", count: 20u64 } for w in 1..5u64] }
-                        vein.list(mut v, e, "lines", spec, { i => i }, { _x => .Leave }) { mut v, r =>
-                            if r.part is .Row { vein.cell(mut v, e, "row", vein.Cell {}) { mut v => vein.span(mut v, e, "words", "Row ${r.row}", .Body, .Primary) } }
-                        }
+                        weeks(mut v, e)
                     }
                 }
             }
             return
         }
         vein.screen(mut v, e, "page", vein.Bar { title: "Food" }) { mut v =>
+            if s.page == 9 { weeks(mut v, e); return }
             if s.page == 0 { chips(mut v, e) }
             else if s.page == 4 {
                 let faint = v.style(ui.Style { bg: .Some(ui.Color.clear().with_alpha(0.05)), radius: 9.0, corners: .Rounded, pad: ui.Insets.zero() })
@@ -66,6 +64,13 @@ impl ui.App<Msg> for App {
     }
     fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { if msg is .Pick { s.picks += 1u64 } else if msg is .Leave { s.leaves += 1u64 } }
     fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn weeks(mut v: ui.View<Msg>, e: vein.Env) {
+    let spec = vein.ListSpec { sections: [vein.Section { title: "Week $w", count: 20u64 } for w in 1..5u64] }
+    vein.list(mut v, e, "lines", spec, { i => i }, { _x => .Leave }) { mut v, r =>
+        if r.part is .Row { vein.cell(mut v, e, "row", vein.Cell {}) { mut v => vein.span(mut v, e, "words", "Row ${r.row}", .Body, .Primary) } }
+    }
 }
 
 priv fn chips(mut v: ui.View<Msg>, e: vein.Env) {
@@ -147,6 +152,24 @@ test "edge: the header's is there once the page is under it, and reaches past th
     p.scroll(mut app, -400.0)
     let _ = p.settle(mut app)
     assert p.check(fades(p).len() == 0, "and back at the top it is gone: ${said(fades(p))}")
+}
+
+test "edge: a pinned section header stays sharp, the edge ending where it begins" {
+    for page in [9u64, 8] {
+        let (p, app) = shows(App { page })
+        p.scroll(mut app, 300.0)
+        let _ = p.settle(mut app)
+        let header = p.rect("Week 1")
+        let seen = 0u64
+        for i in 0..p.w.slab.shown.style.len() {
+            if !(p.w.slab.shown.style[i].gradient is .Some(g) && g.soften > 0.0) { continue }
+            seen += 1u64
+            // As long as it always is, so that above the header nothing looks different, and cut where the header begins.
+            let (all, cut) = (p.w.slab.shown.presented[i], p.w.slab.shown.clip[i])
+            assert p.check(all.y + all.h > header.y && cut.y + cut.h < header.y + 0.5, "the edge runs to ${all.y + all.h} and is cut at ${cut.y + cut.h}; the header's words start at ${header.y}")
+        }
+        assert p.check(seen == 1u64, "one edge over the list: $seen")
+    }
 }
 
 test "edge: the tab bar's goes when the page's end is reached" {

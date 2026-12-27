@@ -89,6 +89,8 @@ priv fn help_of(command: str) -> str {
 
               --device NAME      one phone or simulator, by its name or identifier
               --register         lets Xcode register the app with your Apple team, which Health and widgets need on a phone
+              --no-wait          for scripts and agents: a phone that is locked or away is not waited for, and vein ends
+                                 with code 4
               --lan              other devices on your network: the web app, and Vein Go by the code it shows
               --new-key          forgets every phone that has used this project, and makes a new code
               --exact            compile just what is written: without it a changed word or number is on the screen
@@ -264,10 +266,14 @@ priv fn help_of(command: str) -> str {
             is installed and opened. Nothing is run through a shell.
             """,
         "run" => """
-            vein run [APP] WHERE [--device NAME] [--register]
+            vein run [APP] WHERE [--device NAME] [--register] [--again] [--no-wait]
 
             Builds the app as people get it and opens it: phone, sim, android, mac or web. It does not change as you save;
-            for that there is `vein dev`.
+            for that there is `vein dev`. An iPhone that is locked or away is built for all the same, and then waited for.
+
+              --again            puts the last build on the iPhone, simulator or Mac without building
+              --no-wait          for scripts and agents: a phone that is locked or away is not waited for, and vein ends
+                                 with code 4
             """,
         "config" => """
             vein config [APP] [--json]
@@ -399,12 +405,17 @@ pub fn ask(args: Vec<str>, flags: Vec<str>, values: Vec<str>) -> Asked fails { S
     q
 }
 
-/// The device someone means. `kind` is "phone", "sim", "mac" or "" for the best there is.
-fn device(kind: str, name: str) -> Device needs { Mac } fails { Stop } {
+/// The device someone means. `kind` is "phone", "sim", "mac" or "" for the best there is. `away`: a phone that cannot be
+/// reached now will do, as `vein run` and `vein dev` wait for it.
+fn device(kind: str, name: str, away: bool = false) -> Device needs { Mac } fails { Stop } {
     if kind == "mac" { return this_mac() }
     if kind == "android" { return android(home()?, name)? }
     if kind == "" && name == "" { if taken(phones(), simulators()) is .Some(d) { return d } }
-    if kind != "sim" && !(kind == "" && name == "") { if pick(phones(), name) is .Some(d) { return d.clone() } }
+    if away && (kind == "phone" || kind == "" && name != "") {
+        let known = iphones(listed_phones())
+        if phone_for(known.clone(), name.clone()) is .Some(d) { return d }
+        if name == "" && known.len() > 1u64 { fail Stop { words: "No iPhone can be reached. To build for one that is away, say which with --device: ${std.text.join(known.map { d => d.name.clone() }, ", ")}.", code: 3 } }
+    } else if kind != "sim" && !(kind == "" && name == "") { if pick(phones(), name) is .Some(d) { return d.clone() } }
     if kind == "phone" { fail Stop { words: if name == "" { "No iPhone can be reached. Connect it with a cable and unlock it." } else { "There is no phone \"$name\". See: vein devices" }, code: 3 } }
     pick(simulators(), name) ?? fail Stop { words: if name == "" { "There is no iPhone and no simulator. Get iOS in Xcode > Settings > Components, or try: vein dev mac" } else { "There is no phone or simulator \"$name\". See: vein devices" }, code: 3 }
 }
@@ -516,7 +527,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
         },
         "dev" => {
             // Mistakes in the words are better told before anything starts.
-            let _ = ask(args, ["--register", "--lan", "--quiet", "--exact", "--new-key"], ["--device", "--share"])?
+            let _ = ask(args, ["--register", "--lan", "--quiet", "--exact", "--new-key", "--no-wait"], ["--device", "--share"])?
             return open_project()?.watched("dev-work", args)?
         },
         "go" => return go_command(args)?,
@@ -529,7 +540,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             p.serve_go(a, put_go(place, q.value("--device"), q.flag("--register"))?, q.flag("--new-key"))?
         },
         "dev-work" => {
-            let q = ask(args, ["--register", "--lan", "--quiet", "--exact", "--new-key"], ["--device", "--share"])?
+            let q = ask(args, ["--register", "--lan", "--quiet", "--exact", "--new-key", "--no-wait"], ["--device", "--share"])?
             let places = q.places()
             let p = open_project()?
             p.locked_or_stop()?
@@ -541,7 +552,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
                 if p.share_screen(a) is .None { fail Stop { words: "${a.name} has no share screen, a folder share/ in it: see docs/device.md.", code: 2 } }
                 p.sharing = .Some(shared)
             }
-            p.dev(a, places, q.value("--device"), q.flag("--register"), q.flag("--lan"), q.flag("--quiet"), q.flag("--exact"), q.flag("--new-key"))?
+            p.dev(a, places, q.value("--device"), q.flag("--register"), q.flag("--lan"), q.flag("--quiet"), q.flag("--exact"), q.flag("--new-key"), q.flag("--no-wait"))?
         },
         "build" => {
             let q = ask(args, ["--register", "--bundle"], ["--notarize"])?
@@ -722,12 +733,12 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             open_thing(home()?, q.words[0], q.value("--on"), q.value("--device"))?
         },
         "run" => {
-            let q = ask(args, ["--register"], ["--device"])?
+            let q = ask(args, ["--register", "--again", "--no-wait"], ["--device"])?
             let place = q.one_of(place_words())
             if place == "" { fail Stop { words: "Run it where? For example: vein run sim. It takes phone, sim, android, mac or web.${if q.words.len() == 1 { meant(q.words[0], place_words()) } else { "" }}", code: 2 } }
             let p = open_project()?
             p.locked_or_stop()?
-            p.run_app(p.app(q.app()?)?, place, q.value("--device"), q.flag("--register"))?
+            p.run_app(p.app(q.app()?)?, place, q.value("--device"), q.flag("--register"), q.flag("--again"), q.flag("--no-wait"))?
         },
         "modules" => fail Stop { words: "`vein modules` is `vein plugins` now.", code: 2 },
         _ => fail Stop { words: "There is no command \"$name\".${meant(name, commands())} See: vein help", code: 2 },

@@ -1,0 +1,170 @@
+/// What `View.zoom_by_fingers` zooms, without fingers: a mouse's wheel zooms it toward the pointer and two fingers on a
+/// trackpad move it; with the keyboard on it, the arrows move it, = and - zoom it about its middle and 0 takes it home;
+/// a screen reader swipes it larger and smaller. It does all of this without `draw`, as the fingers do.
+namespace ui
+
+/// Times as large one notch of a wheel, or one press of a key, makes it.
+priv const NOTCH: f32 = 1.25
+/// What a notch of a wheel sends, about: a turn of more is more notches.
+priv const NOTCH_POINTS: f32 = 100.0
+/// Points an arrow moves it.
+priv const STEP: f32 = 60.0
+
+/// What is on its way to be: where the wheel and the keys go on from, so that their steps add up.
+priv fn Scene.zoom_going<Msg>(w: ui.Scene<Msg>, of: ui.Zoomed) -> ui.Zooming {
+    let now = w.zooming(of)
+    ui.Zooming { scale: w.slide_going(of.scale) ?? now.scale, x: w.slide_going(of.x) ?? now.x, y: w.slide_going(of.y) ?? now.y, ..now }
+}
+
+/// Whether node `i` stands in a page that can scroll.
+priv fn Scene.on_a_scrolling_page<Msg>(w: ui.Scene<Msg>, i: u64) -> bool {
+    let j = i
+    while w.slab.v.decl.parent[j] != ui.NO_NODE {
+        j = w.slab.v.decl.parent[j].to_u64()
+        if w.slab.v.decl.kind[j] is ui.engine.Kind.Scroll && ui.engine.laid_scroll_range(w.slab.v.decl, w.slab.laid, j, w.slab.v.decl.id[j]).most > 0.5 { return true }
+    }
+    false
+}
+
+/// Sends it `by` times as large about its middle. False when it is as large, or as small, as it gets.
+priv fn Scene.zoom_step<Msg>(mut w: ui.Scene<Msg>, of: ui.Zoomed, i: u64, by: f32) -> bool {
+    let now = w.zoom_going(of)
+    let to = std.num.max<f32>(of.least, std.num.min<f32>(now.scale * by, of.most))
+    if std.f32.abs(to - now.scale) < 0.001 { return false }
+    w.zoom_to(now, to, 0.0, 0.0, w.slab.shown.presented[i])
+    w.zoom_moved()
+    true
+}
+
+/// Moves what is seen of it by `dx`, `dy`, as far as its edges let it. False when they let it no further.
+priv fn Scene.zoom_look<Msg>(mut w: ui.Scene<Msg>, of: ui.Zoomed, i: u64, dx: f32, dy: f32) -> bool {
+    let now = w.zoom_going(of)
+    let (x, y) = held(of, now.scale, w.slab.shown.presented[i], now.x + dx, now.y + dy)
+    if std.f32.abs(x - now.x) < 0.5 && std.f32.abs(y - now.y) < 0.5 { return false }
+    w.free_slide(of.x, x, ui.motion.SETTLE)
+    w.free_slide(of.y, y, ui.motion.SETTLE)
+    w.zoom_moved()
+    true
+}
+
+/// As large as it was at first, turned as it was, and its `at` in the middle again.
+priv fn Scene.zoom_home<Msg>(mut w: ui.Scene<Msg>, of: ui.Zoomed, i: u64) {
+    let now = w.zoom_going(of)
+    let to = std.num.max<f32>(of.least, 1.0)
+    let (x, y) = held(of, to, w.slab.shown.presented[i], of.home_x, of.home_y)
+    w.free_slide(of.scale, to, ui.motion.SETTLE)
+    w.free_slide(of.x, x, ui.motion.SETTLE)
+    w.free_slide(of.y, y, ui.motion.SETTLE)
+    w.free_slide(of.turn, std.f32.floor(now.turn / 360.0 + 0.5) * 360.0, ui.motion.SETTLE)
+    w.zoom_moved()
+}
+
+/// A wheel over something zoomed: see `ui.touch.EV_ROLL`. `dx` and `dy` are how far the content is to move, `flags` the
+/// wheel's. A notched wheel zooms toward the pointer, a trackpad moves. False when what is under it does not take it,
+/// which with `ui.touch.BEGINS` leaves the whole turn of the wheel to the page.
+pub fn zoom_roll<Msg>(mut w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32, flags: u32) -> bool {
+    let n = w.slab.v.pans.len()
+    for k in 0..n {
+        let p = w.slab.v.pans[n - 1 - k]
+        let .Some(of) = p.zoom else { continue }
+        let i = p.node.to_u64()
+        if i >= w.slab.v.decl.len() || !w.slab.shown.holds(i, x, y) || w.covered(i, x, y) { continue }
+        let end = w.slab.v.decl.end[i].to_u64()
+        for h in w.slab.out.hits { if h.kind is .Scroll && h.node.to_u64() > i && h.node.to_u64() < end && h.at.contains(x, y) { return false } }
+        let rect = w.slab.shown.presented[i]
+        let now = w.zoom_going(of)
+        let fresh = (flags & ui.touch.BEGINS) != 0
+        // As one finger: as large as at first, with no more to see than its place shows, a page has the wheel.
+        if fresh && std.f32.abs(now.scale - 1.0) < 0.01 && !w.has_room(of, i) && w.on_a_scrolling_page(i) { return false }
+        if (flags & ui.touch.NOTCHED) != 0 && dy != 0.0 {
+            let by: f32 = 1.0
+            for _ in 0..std.num.max<u32>(std.f32.floor(std.f32.abs(dy) / NOTCH_POINTS + 0.5).to_u32(), 1u32) { by = by * NOTCH }
+            let to = std.num.max<f32>(of.least, std.num.min<f32>(if dy > 0.0 { now.scale * by } else { now.scale / by }, of.most))
+            if std.f32.abs(to - now.scale) < 0.001 { return false }
+            w.zoom_to(now, to, x - rect.x - rect.w / 2.0, y - rect.y - rect.h / 2.0, rect)
+        } else {
+            let (to_x, to_y) = held(of, now.scale, rect, now.x + dx, now.y + dy)
+            // A trackpad may say that two fingers came down before they have gone anywhere.
+            let still = fresh && dx == 0.0 && dy == 0.0 && w.has_room(of, i)
+            if std.f32.abs(to_x - now.x) < 0.5 && std.f32.abs(to_y - now.y) < 0.5 && !still { return false }
+            w.put_slide(of.x, to_x)
+            w.put_slide(of.y, to_y)
+        }
+        w.zoom_moved()
+        return true
+    }
+    false
+}
+
+/// Gives the screen reader's tree what the frame shows, with how large what zooms is on its way to be.
+fn Scene.sync_reader<Msg>(mut w: ui.Scene<Msg>, forced: bool) {
+    w.a11y.zooms.clear()
+    for p in w.slab.v.pans {
+        let .Some(of) = p.zoom else { continue }
+        // Each is listed twice, for two fingers and for one.
+        if !(p.how is .Pinch) { continue }
+        let at = w.slide_going(of.scale) ?? w.slide_at(of.scale) ?? 1.0
+        w.a11y.zooms.push(ui.engine.ZoomSaid { node: p.node, at: percent(at), least: percent(of.least), most: percent(of.most) })
+    }
+    w.a11y.sync(w.slab.v.decl, w.slab.shown, w.eph, forced)
+}
+
+priv fn percent(k: f32) -> u32 { std.f32.floor(k * 100.0 + 0.5).to_u32() }
+
+/// What the keys are for: what has the keyboard, or when nothing in the app has it, the only one on the screen.
+priv fn Scene.zoom_for_keys<Msg>(w: ui.Scene<Msg>) -> Option<(ui.Zoomed, u64)> {
+    let focus = w.eph.focus
+    let sole: Option<(ui.Zoomed, u64)> = .None
+    let many = false
+    for p in w.slab.v.pans {
+        let .Some(of) = p.zoom else { continue }
+        // Each is listed twice, for two fingers and for one.
+        if !(p.how is .Pinch) { continue }
+        let i = p.node.to_u64()
+        if i >= w.slab.v.decl.len() || i >= w.slab.shown.presented.len() { continue }
+        if w.slab.v.decl.id[i] == focus { return .Some((of, i)) }
+        let r = w.slab.shown.presented[i]
+        let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+        if !(w.slab.shown.alpha[i] > 0.0 && x > 0.0 && y > 0.0 && x < w.slab.v.vw && y < w.slab.v.vh) || w.covered(i, x, y) { continue }
+        if sole is .Some(_) { many = true }
+        sole = .Some((of, i))
+    }
+    if focus.is_none() && !many { sole } else { .None }
+}
+
+/// A key nothing else took. False when it moves or zooms nothing, so that an arrow still scrolls the page.
+pub fn zoom_key<Msg>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if mods.cmd || mods.ctrl || mods.opt { return false }
+    let .Some((of, i)) = w.zoom_for_keys() else { return false }
+    match key {
+        .Left => w.zoom_look(of, i, STEP, 0.0)
+        .Right => w.zoom_look(of, i, 0.0 - STEP, 0.0)
+        .Up => w.zoom_look(of, i, 0.0, STEP)
+        .Down => w.zoom_look(of, i, 0.0, 0.0 - STEP)
+        .Char { ch } => {
+            if ch == '=' || ch == '+' { return w.zoom_step(of, i, NOTCH) }
+            if ch == '-' { return w.zoom_step(of, i, 1.0 / NOTCH) }
+            if ch == '0' { w.zoom_home(of, i); return true }
+            false
+        }
+        _ => false
+    }
+}
+
+/// A screen reader's swipe up or down on the node that says it can be zoomed.
+pub fn zoom_adjust<Msg>(mut w: ui.Scene<Msg>, id: ui.Id, more: bool) {
+    for k in 0..w.slab.v.pans.len() {
+        let p = w.slab.v.pans[k]
+        let .Some(of) = p.zoom else { continue }
+        let i = p.node.to_u64()
+        if i >= w.slab.v.decl.len() || w.slab.v.decl.id[i] != id { continue }
+        let _ = w.zoom_step(of, i, if more { NOTCH } else { 1.0 / NOTCH })
+        return
+    }
+}
+
+/// Makes the box at `node` one stop of the Tab key, and tells a screen reader that it zooms.
+fn View.zoom_stop<Msg>(mut v: ui.View<Msg>, node: u32) {
+    if !ui.engine.mark_input_node(mut v, node, true) { return }
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark { node, zooms: true, flags: 0u8, value_at: 0u32, value_len: 0u32 })
+}

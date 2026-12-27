@@ -8,6 +8,7 @@ pub struct App {
     system: vein.System = vein.System {}
     path: vein.Path<str> = vein.Path<str> {}
     large: bool = true
+    adds: u64 = 0
 }
 
 impl ui.App<Msg> for App {
@@ -16,7 +17,8 @@ impl ui.App<Msg> for App {
         vein.navigation_stack(mut v, e, "stack", s.path, .Back, { mut v =>
             vein.navigation(mut v, e, "root", vein.Bar { title: "Almanac", large: s.large, action: "plus", action_words: "Add" }, { t => if t is .Action { .Add } else { .Back } }) { mut v =>
                 v.button("open", "Open the beds", .Open)
-                for i in 0..40 { v.text_box("w$i", "Line $i", .Hug, .Fixed(40.0), v.style(ui.Style {})) }
+                // Each is as wide as the page and presses something.
+                for i in 0..40 { v.button_box("w$i", "Line $i", .Fill, .Fixed(44.0), v.style(ui.Style {}), .Add) }
             } }) { mut v, _level =>
             vein.navigation(mut v, e, "beds", vein.Bar { title: "Beds", large: false, back: true }, { _t => .Back }) { mut v => v.text_box("here", "In the beds", .Hug, .Hug, v.style(ui.Style {})) }
         }
@@ -25,7 +27,7 @@ impl ui.App<Msg> for App {
         match msg {
             .Open => s.path.push("beds")
             .Back => { let _ = s.path.pop() }
-            .Add => ()
+            .Add => s.adds += 1
         }
     }
     fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
@@ -104,6 +106,27 @@ test "a pushed page's title crosses over where it stands, one gone before the ot
     for x in seen { assert p.check(std.f32.abs(x - rests) < 0.5, "it came in where it stands: $x for $rests") }
 }
 
+test "the large title has gone before the small one comes, so the edge never shows both" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    p.finger_down(mut app, 200.0, 600.0)
+    let y: f32 = 600.0
+    let came: f32 = 0.0
+    for _ in 0..60 {
+        y -= 2.0
+        p.move_to(mut app, 200.0, y)
+        let small = alpha(p, "Almanac")
+        let large = if text_node(p, "Almanac", false) is .Some(i) { p.w.slab.shown.alpha[i] } else { 0.0 }
+        assert p.check(!(small > 0.05 && large > 0.05), "both at once: small $small large $large")
+        assert p.check(p.find("Almanac") is .Some(_), "no title to be found, $y")
+        came = small
+    }
+    assert p.check(came > 0.99, "and the small one came: $came")
+}
+
 test "a pulled page grows its large title a little, and not with Reduce Motion" {
     for calm in [false, true] {
         let p = testing.phone<Msg>()
@@ -134,4 +157,200 @@ test "the keys of a header lie flat, with no shadow under them" {
         if !key.contains(r.x + r.w * 0.5, r.y + r.h * 0.5) || r.w > key.w + 1.0 { continue }
         assert p.check(!(p.w.slab.shown.style[i].shadow_alpha > 0.0), "a shadow under the key")
     }
+}
+
+/// A header of an app's own on `vein.bare.header`: a square that goes back, a title that comes with the scroll, a rule
+/// that leaves with it, the page's own button and a foot.
+pub struct Drawn {
+    system: vein.System = vein.System {}
+    backs: u64 = 0
+    pulls: u64 = 0
+    adds: u64 = 0
+}
+
+impl ui.App<Msg> for Drawn {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        let spec = vein.bare.HeaderSpec { back: true, refresh: .Ready, gone: 60.0, bar: ui.Box { h: .Fixed(100.0) } }
+        vein.bare.header(mut v, e, "page", spec, .Some(.Back), .Some(.Open),
+            { mut v, move h =>
+                h.scroll(mut v, ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 100.0, right: 0.0, bottom: 0.0 } }) }) { mut v =>
+                    v.col("rule", ui.Box {}) { mut v => h.leaves(mut v); v.text_box("r", "Rule", .Hug, .Hug, v.style(ui.Style {})) }
+                    vein.trailing(mut v) { mut v => vein.icon_button(mut v, e, "add", "Add", "plus", .Add) }
+                    vein.foot(mut v) { mut v => v.text_box("f", "Foot", .Hug, .Fixed(40.0), v.style(ui.Style {})) }
+                    for i in 0..40 { v.button_box("w$i", "Line $i", .Fill, .Fixed(44.0), v.style(ui.Style {}), .Add) }
+                }
+                if h.has_foot(v) { h.foot(mut v) }
+            },
+            { _v, move _h => },
+            { mut v, move h =>
+                v.row("keys", ui.Box { h: .Fill, align: .End }) { mut v =>
+                    h.back_key(mut v, e, ui.Box.fixed(44.0, 44.0), "Close", 0.0) { mut v, move _s => v.text_box("x", "X", .Fill, .Fill, v.style(ui.Style {})) }
+                    v.col("title", ui.Box { w: .Fill }) { mut v => h.arrives(mut v); v.text_box("t", "Trails", .Hug, .Hug, v.style(ui.Style {})) }
+                    h.trailing(mut v)
+                }
+            })
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Back => s.backs += 1
+            .Open => s.pulls += 1
+            .Add => s.adds += 1
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn shown(p: testing.Phone<Msg>, words: str) -> f32 { alpha(p, words) }
+
+test "a header of your own: its way back, the page's button and foot, and what comes and goes with the scroll" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = Drawn { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    assert p.check(shown(p, "Trails") < 0.01 && shown(p, "Rule") > 0.99, "at rest the rule shows and the title does not")
+    assert p.tap(mut app, "Close")
+    assert p.back(mut app)
+    assert p.tap(mut app, "Add")
+    assert p.check(app.backs == 2 && app.adds == 1, "back ${app.backs} times, added ${app.adds}")
+    let key = p.rect("Add")
+    assert p.check(key.y + key.h <= 101.0 && p.rect("Foot").y > 700.0, "the button is in the header and the foot at the foot: ${key.y} ${p.rect("Foot").y}")
+    p.finger_down(mut app, 200.0, 700.0)
+    p.move_to(mut app, 200.0, 690.0)
+    let before = p.work()
+    p.move_to(mut app, 200.0, 400.0)
+    assert p.check(shown(p, "Trails") > 0.99 && shown(p, "Rule") < 0.01, "scrolled: ${shown(p, "Trails")} ${shown(p, "Rule")}")
+    assert p.check(p.work().since(before).draws() <= 1, "one draw, to say the title has come: ${p.work().since(before).draws()}")
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+}
+
+test "a header of your own is pulled to refresh" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = Drawn { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    p.finger_down(mut app, 200.0, 300.0)
+    p.move_to(mut app, 200.0, 700.0)
+    p.lift(mut app)
+    p.settle(mut app)
+    assert p.check(app.pulls == 1, "pulled ${app.pulls} times")
+}
+
+test "a tap on the title presses nothing under it, and a finger or a wheel still scrolls from there" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    p.scroll(mut app, 400.0)
+    p.settle(mut app)
+    let title = painted(p, "Almanac", true)
+    let (x, y) = (title.x + title.w * 0.5, title.y + title.h * 0.5)
+    // The rows do press, where the bar is not over them.
+    p.tap_at(mut app, x, 400.0)
+    assert p.check(app.adds == 1, "a row was pressed ${app.adds} times")
+    p.tap_at(mut app, x, y)
+    p.tap_at(mut app, 100.0, y)
+    assert p.check(app.adds == 1 && app.path.len() == 0, "a row under the bar was pressed ${app.adds - 1} times")
+    let under = p.rect("Line 20").y
+    p.finger_down(mut app, x, y)
+    p.move_to(mut app, x, y + 20.0)
+    let before = p.work()
+    p.move_to(mut app, x, y + 150.0)
+    assert p.check(p.work().since(before).draws() == 0, "${p.work().since(before).draws()} draws on the way")
+    assert p.check(p.rect("Line 20").y > under + 80.0, "dragged from the title, the page came: ${p.rect("Line 20").y} from $under")
+    p.rest(mut app, 0.3)
+    p.lift(mut app)
+    p.settle(mut app)
+    assert p.check(app.adds == 1, "and the drag pressed nothing: ${app.adds}")
+    let held = p.rect("Line 20").y
+    p.wheel(mut app, x, y, 100.0)
+    p.settle(mut app)
+    assert p.check(std.f32.abs(p.rect("Line 20").y - held) > 40.0, "a wheel over the title scrolls: ${p.rect("Line 20").y} from $held")
+    // A mouse moving over the bar costs nothing either.
+    p.hover(mut app, x, y)
+    let still = p.work()
+    p.hover(mut app, x + 30.0, y + 5.0)
+    assert p.check(p.work().since(still).draws() == 0, "${p.work().since(still).draws()} draws as the mouse moved over the bar")
+}
+
+test "a header of your own keeps a tap from what lies under it" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = Drawn { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    p.scroll(mut app, 400.0)
+    p.settle(mut app)
+    p.tap_at(mut app, 200.0, 400.0)
+    assert p.check(app.adds == 1, "a row was pressed ${app.adds} times")
+    p.tap_at(mut app, 200.0, 50.0)
+    assert p.check(app.adds == 1 && app.backs == 0, "a row under the header was pressed ${app.adds - 1} times")
+    let under = p.rect("Line 20").y
+    p.finger_down(mut app, 200.0, 50.0)
+    p.move_to(mut app, 200.0, 200.0)
+    assert p.check(p.rect("Line 20").y > under + 80.0, "dragged from the header, the page came: ${p.rect("Line 20").y} from $under")
+    p.rest(mut app, 0.3)
+    p.lift(mut app)
+    p.settle(mut app)
+    assert p.check(app.adds == 1, "and the drag pressed nothing: ${app.adds}")
+    // Its keys are over what covers, and press as they did.
+    assert p.tap(mut app, "Close")
+    assert p.check(app.backs == 1, "the way back was pressed ${app.backs} times")
+}
+
+test "a header of your own with a height of its own covers all of it, and the Tab key passes it by" {
+    let p = testing.phone<Msg>()
+    let app = Drawn { system: p.system }
+    p.show(mut app)
+    // It is nothing to tap for a screen reader or for what walks through a screen. At rest, as a header with no
+    // ground has the scrolled rows showing through it.
+    assert p.accessible(mut app)
+    p.scroll(mut app, 400.0)
+    p.settle(mut app)
+    // Its corners, and the padding a header may have, are covered as its middle is.
+    let corners: [(f32, f32); 4] = [(2.0, 2.0), (398.0, 2.0), (2.0, 98.0), (200.0, 98.0)]
+    for at in corners {
+        p.tap_at(mut app, at.0, at.1)
+        assert p.check(app.adds == 0, "a row was pressed from ${at.0}, ${at.1}")
+    }
+    p.tap_at(mut app, 200.0, 104.0)
+    assert p.check(app.adds == 1, "under the header a row is pressed: ${app.adds}")
+    // Enter presses what has the keyboard: it is never the cover.
+    for _ in 0..6 {
+        assert p.key(mut app, "tab")
+        let before = (app.adds, app.backs)
+        p.enter(mut app)
+        assert p.check(app.adds > before.0 || app.backs > before.1, "the Tab key stopped on something that does nothing")
+    }
+}
+
+/// A page with a field under Vein's header.
+priv struct Writing {
+    system: vein.System = vein.System {}
+    words: str = ""
+}
+
+impl ui.App<Msg> for Writing {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        vein.screen(mut v, e, "page", vein.Bar { title: "Letter", large: false }) { mut v =>
+            vein.text_field(mut v, e, "name", "Name", s.words) { move _x => .Back }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "a tap on the header takes the keyboard from a field, as a tap on the empty page does" {
+    let p = testing.phone<Msg>()
+    let app = Writing { system: p.system }
+    p.show(mut app)
+    assert p.tap(mut app, "Name") && p.typing()
+    let title = painted(p, "Letter", true)
+    p.tap_at(mut app, title.x + title.w * 0.5, title.y + title.h * 0.5)
+    assert p.check(!p.typing(), "the field still had the keyboard")
 }

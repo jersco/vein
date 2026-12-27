@@ -9,13 +9,13 @@ pub enum Msg {
     Accent(u64), Corners(f32), Density(f32), Font(u64), ShowFonts, Lines(u64), Pace(u64), Joined(bool), Wall(u64)
     Act(Act), Heard(Heard), Media(Media), Move(Move), Lens(LensTap), Lists(ListsMsg), Turning(TurningTap), Words(WordsTap), Fit(FitTap), Tint(bool)
     ShowSizes, ShowMenu, ShowPopover, ClosePopover, Cover(bool), PickMenu(Option<u64>), ShowCommands, PickCommand(vein.Picked<Msg>), Confirm, PickConfirm(Option<u64>)
-    ShowSettings, Settings(SettingsMsg), Spot(ui.Tap), MapNight(bool), Board(BoardSaid)
+    ShowSettings, Settings(SettingsMsg), Board(BoardSaid)
     ShowComponents, Components(CatalogMsg)
     Under(bool), OpenUnder
     Clock(ClockTap), Chat(ChatTap), Read(ReadTap), Write(WriteTap), Language(str), Cards(CardsMsg), Grids(GridsMsg), Questions(QuestionsMsg), BarAt(u64)
     Tables(TablesTap)
     Palette(vein.PaletteTap<Msg>), Browser(webview.BrowserTap), Visit(str, webview.Shown), EditAddress(bool), PickProject, MovedTo(str)
-    Form(FormTap), OwnLook(u64)
+    Form(FormTap), OwnLook(u64), OwnRows(OwnRowsMsg)
 }
 
 pub struct App {
@@ -24,9 +24,6 @@ pub struct App {
     tab: u64 = 0
     device: Device = Device {}
     screens: Screens = Screens {}
-    /// The map screen: night, and what was tapped last.
-    map_night: bool = false
-    map_spot: str = ""
     board: Board = Board {}
     moves: Moves = Moves {}
     turning: Turning = Turning {}
@@ -88,6 +85,7 @@ pub struct App {
     palette: vein.Palette<Msg> = vein.Palette<Msg> {}
     /// Which of the looks "Your own look" shows.
     look: u64 = 0
+    own_rows: OwnRows = OwnRows {}
     browser: webview.Browser = webview.Browser {}
 }
 
@@ -248,7 +246,9 @@ priv fn App.lists(s: App, mut v: ui.View<Msg>, e: vein.Env) {
         if title == "Table" { s.table_page(mut v, e); return }
         if s.own_look_screen(mut v, e, title) { return }
         if title == "Tab bars" { s.tab_bar_screen(mut v, e); return }
-        vein.navigation(mut v, e, "detail", vein.Bar { title: title.clone(), large: false, back: true, action: "plus", action_words: "Add" }, { t => if t is .Back { .Back } else { .Tapped } }) { mut v =>
+        if s.header_screen(mut v, e, title) { return }
+        if title == "Edges" { s.edge_screen(mut v, e); return }
+        vein.navigation(mut v, if title == "A wall" { e.wide_page() } else { e }, "detail", vein.Bar { title: title.clone(), large: false, back: true, action: "plus", action_words: "Add" }, { t => if t is .Back { .Back } else { .Tapped } }) { mut v =>
             if title == "Fonts and icons" { s.type_screen(mut v, e); return }
             if title == "Pictures" { s.pictures(mut v, e); return }
             if title == "Live camera" { s.lens_screen(mut v, e); return }
@@ -257,7 +257,6 @@ priv fn App.lists(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             if title == "100,000 rows" { s.long_list(mut v, e); return }
             if title == "A wall" { s.wall_page(mut v, e); return }
             if title == "A shader" { s.shader_page(mut v, e); return }
-            if title == "A map" { s.map_page(mut v, e); return }
             if title == "A board" { s.board_page(mut v, e); return }
             vein.section(mut v, e, "body", "", "") { mut v =>
                 vein.text(mut v, e, "words", "This is the ${title} screen.", .Body, .Primary)
@@ -283,7 +282,6 @@ priv fn App.lists_root(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             vein.row(mut v, e, "long", vein.Row { title: "100,000 rows", picture: .Symbol("list.number"), tap: .Some(.Open("100,000 rows")), ends: .Arrow })
             vein.row(mut v, e, "wall", vein.Row { title: "A wall", picture: .Symbol("rectangle.grid.2x2"), tap: .Some(.Open("A wall")), ends: .Arrow })
             vein.row(mut v, e, "shader", vein.Row { title: "A shader", picture: .Symbol("sparkles"), tap: .Some(.Open("A shader")), ends: .Arrow })
-            vein.row(mut v, e, "map", vein.Row { title: "A map", picture: .Symbol("map"), tap: .Some(.Open("A map")), ends: .Arrow })
             vein.row(mut v, e, "general", vein.Row { title: "General", picture: .Symbol("gear"), tap: .Some(.Open("General")), ends: .Arrow })
             vein.row(mut v, e, "privacy", vein.Row { title: "Privacy", picture: .Symbol("hand.raised"), value: "3", tap: .Some(.Open("Privacy")), ends: .Arrow })
             vein.cell(mut v, e, "inbox", vein.Cell {}) { mut v =>
@@ -300,6 +298,8 @@ priv fn App.lists_root(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             vein.row(mut v, e, "words", vein.Row { title: "Text", picture: .Symbol("square.and.pencil"), tap: .Some(.Open("Text")), ends: .Arrow })
             vein.row(mut v, e, "fit", vein.Row { title: "What fits", picture: .Symbol("rectangle.grid.2x2"), tap: .Some(.Open("What fits")), ends: .Arrow })
             vein.row(mut v, e, "bars", vein.Row { title: "Tab bars", picture: .Symbol("rectangle.on.rectangle"), tap: .Some(.Open("Tab bars")), ends: .Arrow })
+            vein.row(mut v, e, "headers", vein.Row { title: "Headers", picture: .Symbol("rectangle.on.rectangle"), tap: .Some(.Open("Headers")), ends: .Arrow })
+            vein.row(mut v, e, "edges", vein.Row { title: "Edges", picture: .Symbol("rectangle"), tap: .Some(.Open("Edges")), ends: .Arrow })
             vein.row(mut v, e, "cards", vein.Row { title: "Cards", picture: .Symbol("rectangle.grid.2x2"), tap: .Some(.Open("Cards")), ends: .Arrow })
             vein.row(mut v, e, "grids", vein.Row { title: "Grids", picture: .Symbol("square.grid.2x2"), tap: .Some(.Open("Grids")), ends: .Arrow })
             vein.row(mut v, e, "questions", vein.Row { title: "Questions", picture: .Symbol("checkmark.circle"), tap: .Some(.Open("Questions")), ends: .Arrow })
@@ -410,6 +410,7 @@ priv fn App.styles(s: App, mut v: ui.View<Msg>, e: vein.Env) {
 /// faster than one in an `impl`: a save shows up about twice as soon.
 impl ui.App<Msg> for App {
     fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
+    fn paint(_s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool { loader_dots(mut g, p) }
     fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
     fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
     fn reply(s: Self, id: u64, bytes: [u8]) -> Option<Msg> { let r = native.Reply.read(id, bytes); s.heard(mut r) }
@@ -516,6 +517,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Lens(x) => if !s.device.from_camera(x) { s.lens.on(x, mut cmds) }
         .Form(x) => s.forms.on(x)
         .OwnLook(i) => s.look = i
+        .OwnRows(x) => s.own_rows.on(x)
         .Clock(x) => s.clocks.on(x, mut cmds)
         .Chat(x) => s.chat.on(x, mut cmds)
         .Read(x) => s.reading.on(x, mut cmds)
@@ -575,8 +577,6 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ShowPopover => s.popover = .Some(s.system.pressed)
         .ClosePopover => s.popover = .None
         .Cover(x) => s.cover = x
-        .Spot(tap) => s.spot(tap)
-        .MapNight(on) => s.map_night = on
         .Board(said) => s.board.on(said)
         .Under(x) => s.under = x
         .OpenUnder => { s.tab = 0; s.last = "Opened what is under way" }

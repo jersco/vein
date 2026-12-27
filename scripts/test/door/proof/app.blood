@@ -10,7 +10,7 @@ pub struct App {
     on_paper: bool = false
 }
 
-const ROWS: u64 = 10
+const ROWS: u64 = 18
 
 priv fn colors() -> [ui.Color; 4] {
     [ui.Color.srgb(230u8, 60u8, 50u8, 1.0), ui.Color.srgb(60u8, 170u8, 80u8, 1.0), ui.Color.srgb(50u8, 90u8, 220u8, 1.0), ui.Color.srgb(240u8, 190u8, 40u8, 1.0)]
@@ -21,6 +21,8 @@ priv fn pictured() -> [ui.Color; 4] {
 }
 priv fn dark() -> ui.Color { ui.Color.srgb(25u8, 25u8, 25u8, 1.0) }
 priv fn veil() -> ui.Color { ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 0.5 } }
+/// The ground's.
+priv fn paper() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 1.0) }
 
 impl ui.App<Msg> for App {
     fn draw(s: Self, mut v: ui.View<Msg>) {
@@ -79,6 +81,38 @@ priv fn marks(c: [ui.Color; 4]) -> Vec<u8> {
     out
 }
 
+/// One record of deep.wgsl: `how` 1 for holes in the second and fourth quarter, 2 turned away, 4 one triangle.
+priv fn slab(mut out: Vec<u8>, from: f32, wide: f32, left: f32, right: f32, c: ui.Color, how: u32) {
+    for n in [from, wide, left, right] { out.push_u32_le(n.to_bits()) }
+    bytes(mut out, c)
+    out.push_u32_le(how)
+}
+/// Slabs that lie flat: from, wide, depth, colour, how.
+priv fn slabs(all: [(f32, f32, f32, ui.Color, u32)]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for (from, wide, depth, c, how) in all { slab(mut out, from, wide, depth, depth, c, how) }
+    out
+}
+priv fn deep(records: Vec<u8>) -> ui.Draw { ui.Draw { shader: proof.deep_shader(), records: ui.Kept.of(records.view_of()) } }
+priv fn solid(mut v: ui.View<Msg>, key: str, move draws: Vec<ui.Draw>, depth: bool) {
+    let _ = v.door(key, ui.Box.fill(), ui.Door { draws, depth })
+}
+
+/// A later draw behind an earlier one, and slabs before 0 and behind 1, which are not drawn.
+priv fn behind(mut v: ui.View<Msg>, depth: bool) {
+    let c = colors()
+    let near = deep(slabs([(0.0f32, 0.5f32, 0.3f32, c[1], 0u32)]))
+    let far = deep(slabs([(0.25f32, 0.5f32, 0.6f32, c[3], 0u32), (0.75f32, 0.25f32, -0.5f32, dark(), 0u32), (0.75f32, 0.25f32, 1.5f32, dark(), 0u32)]))
+    solid(mut v, "behind", [move near, move far], depth)
+}
+/// Holes in the near slab, through which the far one shows: a pixel left out writes no depth.
+priv fn holed(mut v: ui.View<Msg>) {
+    let c = colors()
+    let near = deep(slabs([(0.0f32, 1.0f32, 0.2f32, c[0], 1u32)]))
+    let far = deep(slabs([(0.0f32, 1.0f32, 0.8f32, c[2], 0u32)]))
+    solid(mut v, "holed", [move near, move far], true)
+}
+
 priv fn door(mut v: ui.View<Msg>, key: str, move draw: ui.Draw, moving: u32) {
     let _ = v.door(key, ui.Box.fill(), ui.Door { draws: [move draw], moving })
 }
@@ -116,8 +150,7 @@ fn half(mut v: ui.View<Msg>, row: u64, by_door: bool) {
         3 => if by_door { marked(mut v, "written", marks([dark(), dark(), dark(), dark()]), true, white()) } else { plain(mut v, "same", c) }
         // A shape with indices, once for each record: not in the third quarter.
         4 => {
-            let paper = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
-            if !by_door { plain(mut v, "same", [c[0], c[0], paper, c[0]]); return }
+            if !by_door { plain(mut v, "same", [c[0], c[0], paper(), c[0]]); return }
             let places: Vec<u8> = []
             for x in [0.0f32, 0.25f32, 0.75f32] { places.push_u32_le(x.to_bits()); places.push_u32_le(0u32) }
             let corners: Vec<u8> = []
@@ -152,11 +185,57 @@ fn half(mut v: ui.View<Msg>, row: u64, by_door: bool) {
             v.stack("faint", ui.Box { style: faint, w: .Fill, h: .Fill }) { mut v => half(mut v, 0u64, by_door) }
         }
         // Turned upside down, with a box over a part of it.
-        _ => {
+        9 => {
             let turned = v.style(ui.Style { rotation: 180.0 })
             v.stack("turned", ui.Box { style: turned, w: .Fill, h: .Fill }) { mut v => half(mut v, 0u64, by_door) }
             let clear = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
             plain(mut v, "over it", [clear, dark(), clear, clear])
+        }
+        // Two triangles of one draw that pass through each other.
+        10 => if by_door {
+            let out: Vec<u8> = []
+            slab(mut out, 0.0, 1.0, 0.25, 0.75, c[0], 4u32)
+            slab(mut out, 0.0, 1.0, 0.75, 0.25, c[2], 4u32)
+            let draw = ui.Draw { shader: proof.deep_shader(), records: ui.Kept.of(out.view_of()), corners: 3u32 }
+            solid(mut v, "crossing", [move draw], true)
+        } else { plain(mut v, "same", [c[0], c[0], c[2], c[2]]) }
+        11 => if by_door { behind(mut v, true) } else { plain(mut v, "same", [c[1], c[1], c[3], paper()]) }
+        12 => if by_door { holed(mut v) } else { plain(mut v, "same", [c[0], c[2], c[0], c[2]]) }
+        // The same without depth: the later draw lies over.
+        13 => if by_door { behind(mut v, false) } else { plain(mut v, "same", [c[1], c[3], c[3], paper()]) }
+        // Two doors with depth, one over the other: what the first holds in depth is nothing to the second.
+        14 => if by_door {
+            v.stack("two", ui.Box.fill()) { mut v =>
+                let under = deep(slabs([(0.0f32, 0.75f32, 0.5f32, c[1], 0u32), (0.0f32, 0.25f32, 0.9f32, dark(), 0u32)]))
+                solid(mut v, "under", [move under], true)
+                let over = deep(slabs([(0.25f32, 0.75f32, 0.9f32, c[3], 0u32)]))
+                solid(mut v, "over", [move over], true)
+            }
+        } else { plain(mut v, "same", [c[1], c[3], c[3], c[3]]) }
+        // And side by side, each with its far slab drawn last.
+        15 => if by_door {
+            v.row("two", ui.Box.fill()) { mut v =>
+                let left = deep(slabs([(0.0f32, 0.5f32, 0.3f32, c[0], 0u32), (0.0f32, 1.0f32, 0.6f32, c[1], 0u32)]))
+                solid(mut v, "left", [move left], true)
+                let right = deep(slabs([(0.5f32, 0.5f32, 0.3f32, c[2], 0u32), (0.0f32, 1.0f32, 0.6f32, c[3], 0u32)]))
+                solid(mut v, "right", [move right], true)
+            }
+        } else { plain(mut v, "same", [c[0], c[1], c[3], c[2]]) }
+        // Triangles seen from behind are left out where a draw asks for it, and only there.
+        16 => if by_door {
+            let culled = ui.Draw { shader: proof.deep_shader(), records: ui.Kept.of(slabs([(0.0f32, 0.25f32, 0.5f32, c[0], 0u32), (0.25f32, 0.25f32, 0.5f32, c[1], 2u32)]).view_of()), cull_back: true }
+            let both = deep(slabs([(0.5f32, 0.25f32, 0.5f32, c[2], 2u32)]))
+            solid(mut v, "culled", [move culled, move both], false)
+        } else { plain(mut v, "same", [c[0], paper(), c[2], paper()]) }
+        // A door with depth is turned, faded and cut by round corners like any box.
+        _ => {
+            let turned = v.style(ui.Style { rotation: 180.0 })
+            let round = v.style(ui.Style { radius: 14.0, clip_children: true, opacity: 0.4 })
+            v.stack("turned", ui.Box { style: turned, w: .Fill, h: .Fill }) { mut v =>
+                v.stack("round", ui.Box { style: round, w: .Fill, h: .Fill }) { mut v =>
+                    if by_door { holed(mut v) } else { plain(mut v, "same", [c[0], c[2], c[0], c[2]]) }
+                }
+            }
         }
     }
 }

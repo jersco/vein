@@ -41,6 +41,8 @@ pub const NOTCHED: u32 = 1u32
 pub const PHASED: u32 = 2u32
 pub const BEGINS: u32 = 4u32
 pub const ENDS: u32 = 8u32
+/// Ctrl or Command was held with a wheel: it pinches, as in a browser. The wheel's place across is under this bit.
+pub const HELD: u32 = 1u32 << 27
 /// `EV_WHEEL` once more, asked first: does something zoomed move with it (`View.zoom_by_fingers`)? `Seen.rolled` says.
 pub const EV_ROLL: u32 = 275u32
 
@@ -188,6 +190,11 @@ pub struct Touch {
     pushed: f32 = 0.0
     /// The wheel moves something zoomed until it rests.
     rolls: bool = false
+    /// How many times as large a wheel with Ctrl or Command has made what it pinches, 0 when it pinches nothing, and
+    /// where its pointer is.
+    pinched_to: f32 = 0.0
+    pinched_x: f32 = 0.0
+    pinched_y: f32 = 0.0
     /// What pans now is the wheel, and the last `EV_BY` said.
     wheeling: bool = false
     told: u32 = 0
@@ -203,7 +210,7 @@ priv fn whole(v: f32, most: f32) -> u32 { std.num.min<f32>(std.num.max<f32>(v, 0
 
 /// Whether the next frame has something to do here.
 pub fn Touch.wants_frame(t: ui.touch.Touch) -> bool {
-    t.one.moved || t.one.ahead || t.glows_ns != 0 || t.two.moved || t.hovering || t.rolled || t.coast != 0.0 || !(t.swipe is .None) || (t.one.finger is .Pressed && !t.one.caught && !t.one.rested)
+    t.one.moved || t.one.ahead || t.glows_ns != 0 || t.pinched_to != 0.0 || t.two.moved || t.hovering || t.rolled || t.coast != 0.0 || !(t.swipe is .None) || (t.one.finger is .Pressed && !t.one.caught && !t.one.rested)
 }
 
 pub fn Touch.down(t: ui.touch.Touch) -> bool { !(t.one.finger is .Up) }
@@ -222,9 +229,9 @@ pub fn Touch.hear(mut t: ui.touch.Touch, ev: ui.engine.HostEvent, seen: ui.touch
     t.seen = seen
     t.knock = false
     if ev.kind == EV_WHEEL {
-        if t.one.finger is .Up && t.roll(ev, say) { return }
+        if t.one.finger is .Up && (t.roll_pinch(ev, say) || t.roll(ev, say)) { return }
         let flags = ev.mods >> 28
-        t.wheel(ev.t_ns, ((ev.mods >> 14) & 0x3FFF).to_f32(), (ev.mods & 0x3FFF).to_f32(), ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, flags, say)
+        t.wheel(ev.t_ns, ((ev.mods >> 14) & 0x1FFF).to_f32(), (ev.mods & 0x3FFF).to_f32(), ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, flags, say)
         return
     }
     let phase = ev.mods & 7u32
@@ -246,6 +253,7 @@ pub fn Touch.hear(mut t: ui.touch.Touch, ev: ui.engine.HostEvent, seen: ui.touch
         }
     }
     if phase == DOWN {
+        t.roll_pinch_over(say)
         if !(t.one.finger is .Up) {
             if id != t.one.id { t.second(ev.t_ns, id, x, y, say); return }
             // The same one coming down again means that its lifting got lost.
@@ -323,6 +331,7 @@ pub fn Touch.frame(mut t: ui.touch.Touch, shown_ns: u64, seen: ui.touch.Seen, sa
         if std.f32.abs(t.coast) < 10.0 { t.coast = 0.0; t.leave(say) }
     }
     if t.glows_ns != 0 && shown_ns >= t.glows_ns { t.glows_ns = 0; t.light(LIGHT_OFF, say) }
+    if t.pinched_to != 0.0 && shown_ns >= t.wheeled_ns + WHEEL_REST { t.roll_pinch_over(say) }
     // The wheel rests: what the pointer is over now lights up.
     if t.rolled && t.one.finger is .Up && t.coast == 0.0 && shown_ns >= t.wheeled_ns + WHEEL_REST {
         t.rolled = false
@@ -560,9 +569,7 @@ priv fn Touch.pinch(mut t: ui.touch.Touch, phase: u32, ax: f32, ay: f32, bx: f32
     t.angle = angle
     t.turned += step
     let scale = std.num.min<f32>(std.f32.sqrt(dx * dx + dy * dy) / t.apart, 60000.0)
-    let middle = (whole((ax + bx) * 8.0, 32767.0) << 16) | whole((ay + by) * 8.0, 32767.0)
-    t.seen = say(ui.EV_PINCH, (phase << 28) | (scale * 4096.0).to_u32(), (t.turned * 4096.0).to_i32(), middle.to_i32())
-    t.seen.pinching
+    t.tell_pinch(phase, scale, t.turned, (ax + bx) / 2.0, (ay + by) / 2.0, say)
 }
 
 priv fn Touch.glide(mut t: ui.touch.Touch, speed: f32, across: bool, now: u64) {
@@ -626,23 +633,60 @@ priv fn Touch.scroll(mut t: ui.touch.Touch, by: f32, across: bool, say: |u32, u3
     t.seen = say(ui.engine.EV_SCROLL, (whole(t.one.x0, 65535.0) << 16) | whole(t.one.y0, 65535.0), if across { n } else { 0 }, if across { 0 } else { n })
 }
 
-/// Whether the wheel moves something zoomed and so nothing else. Asked when it starts and, while it does, at every turn.
+/// Whether the wheel moves or zooms something and so nothing else. The first turn says whose it is, until it rests:
+/// one that began over something zoomed stays with it even when that goes no further, so no page runs on under it.
 priv fn Touch.roll(mut t: ui.touch.Touch, ev: ui.engine.HostEvent, say: |u32, u32, i32, i32| -> ui.touch.Seen) -> bool {
     let flags = ev.mods >> 28
     let fresh = if (flags & PHASED) != 0 { (flags & BEGINS) != 0 } else { ev.t_ns > t.wheeled_ns + WHEEL_REST }
     if !fresh && !t.rolls { return false }
     if fresh && !(t.swipe is .None) { t.swipe_over(ev.t_ns, say) }
-    let seen = say(EV_ROLL, ev.mods, ev.a, ev.b)
-    t.rolls = seen.rolled
+    let seen = say(EV_ROLL, ev.mods | (if fresh { BEGINS << 28 } else { 0u32 }), ev.a, ev.b)
+    if fresh { t.rolls = seen.rolled }
     if !t.rolls { return false }
     t.seen = seen
     t.wheeled_ns = ev.t_ns
     t.coast = 0.0
     // What the pointer is over is looked up again once the wheel rests.
     t.rolled = true
-    t.hover_x = ((ev.mods >> 14) & 0x3FFF).to_f32()
+    t.hover_x = ((ev.mods >> 14) & 0x1FFF).to_f32()
     t.hover_y = (ev.mods & 0x3FFF).to_f32()
     true
+}
+
+/// The wheel with Ctrl or Command held is a pinch about the pointer, as it is in a browser: each turn takes it farther,
+/// and it is over when two fingers lift, the wheel rests or a finger comes down. False where nothing is pinched, and it is a wheel.
+priv fn Touch.roll_pinch(mut t: ui.touch.Touch, ev: ui.engine.HostEvent, say: |u32, u32, i32, i32| -> ui.touch.Seen) -> bool {
+    if (ev.mods & HELD) == 0u32 { t.roll_pinch_over(say); return false }
+    let (x, y) = (((ev.mods >> 14) & 0x1FFF).to_f32(), (ev.mods & 0x3FFF).to_f32())
+    if t.pinched_to == 0.0 {
+        if !t.tell_pinch(ui.PAN_BEGIN, 1.0, 0.0, x, y, say) { return false }
+        t.pinched_to = 1.0
+        t.coast = 0.0
+    }
+    // As much of a turn as the browser makes of one (`web/host.js`).
+    let by = std.num.max<f32>(-50.0, std.num.min<f32>(ev.b.to_f32() / 16.0, 50.0))
+    t.pinched_to = std.num.max<f32>(0.01, std.num.min<f32>(t.pinched_to * std.f32.exp(by / 100.0), 100.0))
+    t.pinched_x = x
+    t.pinched_y = y
+    t.wheeled_ns = ev.t_ns
+    let _ = t.tell_pinch(ui.PAN_MOVE, t.pinched_to, 0.0, x, y, say)
+    if ((ev.mods >> 28) & ENDS) != 0 { t.roll_pinch_over(say) }
+    true
+}
+
+/// The pinch a wheel made is over.
+priv fn Touch.roll_pinch_over(mut t: ui.touch.Touch, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+    if t.pinched_to == 0.0 { return }
+    let _ = t.tell_pinch(ui.PAN_END, t.pinched_to, 0.0, t.pinched_x, t.pinched_y, say)
+    t.pinched_to = 0.0
+}
+
+/// Tells the engine of a pinch: how many times as large as at its start, how far turned, and about where. True while
+/// something takes it.
+priv fn Touch.tell_pinch(mut t: ui.touch.Touch, phase: u32, scale: f32, turned: f32, x: f32, y: f32, say: |u32, u32, i32, i32| -> ui.touch.Seen) -> bool {
+    let middle = (whole(x * 16.0, 32767.0) << 16) | whole(y * 16.0, 32767.0)
+    t.seen = say(ui.EV_PINCH, (phase << 28) | (scale * 4096.0).to_u32(), (turned * 4096.0).to_i32(), middle.to_i32())
+    t.seen.pinching
 }
 
 /// Wheels jump and trackpads glide by themselves. Sideways, two fingers move what one would: a swiped row, the page to

@@ -51,7 +51,70 @@ A `vein.bare.PressSpec` after the message says what else it does:
 | `dim: 0.4` | how faint it is while disabled |
 | `on: .Some(s.sweet)` | it is chosen or not, as a filter is, and a screen reader says so |
 
-`vein.pressable` is this with the theme's give and faintness.
+`vein.pressable` is this with the theme's give and faintness. Vein's buttons, chips, links and keys are all made with
+the calls here.
+
+### Where a block is one box too many
+
+`vein.bare.press_area` is what is pressed, as one box among yours: you draw under it and over it. `press_state`, asked
+before it, says how it is, for a ground that depends on that.
+
+```blood
+v.stack("go", ui.Box.fixed(44.0, 44.0)) { mut v =>
+    let s = vein.bare.press_state(mut v, e, "key")
+    v.col("face", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
+        v.decorative()
+        v.follow(s.press, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 0.92 }])
+    }
+    vein.bare.press_area(mut v, e, "key", "Add a bed", .Fill, .Fill, v.style(e.unseen()), .Add)
+}
+```
+
+Its `vein.bare.AreaSpec` says what else it is: `on:` chosen or not, `switch:` on or off, `hint:` words said after,
+`busy:` waiting, and `off:` whether it takes no press, which without it is what the `vein.Env` says. For a button that
+is already made, `vein.bare.also_says` adds the same to what was declared last:
+
+```blood
+vein.button(mut v, e, "page", "3", .Page(2))
+vein.bare.also_says(mut v, vein.bare.AreaSpec { on: .Some(true), hint: "Page 3" })
+```
+
+### A key that is held
+
+`vein.bare.hold` is a walkie-talkie's key: `starts` as a finger has held it, `ends` when it lets go. Without a message
+for a tap, a tap turns it on and the next turns it off, and a screen reader hears a switch. `s.on` is whether it is
+running, `s.pressed` whether a finger is on it. Disabled while a finger holds it, it lets go and sends `ends`.
+
+```blood
+v.stack("talk", ui.Box.fixed(56.0, 56.0)) { mut v =>
+    let s = vein.bare.hold(mut v, e, "go", "Talk", v.style(e.unseen()), .None, .Some(.Talk), .Some(.Done))
+    v.col("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.decorative()
+        vein.span(mut v, e, "say", if s.on { "Listening" } else { "Talk" }, .Headline, .Primary)
+    }
+}
+```
+
+### Files dragged onto it
+
+`vein.bare.takes_drops`, asked first in a box, makes it take files, words and links. `s.at` is 1 while something it
+takes is held over it and -1 while something it refuses is. Put a `press_area` over your drawing for the picker.
+
+```blood
+v.stack("photos", ui.Box { h: .Fixed(120.0) }) { mut v =>
+    let s = vein.bare.takes_drops(mut v, e, ["public.image"], { move got => .Added(move got.files) })
+    v.col("glow", ui.Box { w: .Fill, h: .Fill, style: glow }) { mut v =>
+        v.decorative()
+        v.follow(s.at, [ui.Stop { at: -1.0, opacity: 0.0 }, ui.Stop { at: 0.0, opacity: 0.0 }, ui.Stop { at: 1.0 }])
+    }
+    vein.bare.press_area(mut v, e, "open", "Choose photos", .Fill, .Fill, v.style(e.unseen()), .Pick)
+}
+```
+
+### A key that copies
+
+`vein.bare.shows_copied(mut v, s.copied.at("command"))` is true for two seconds after a copy, as `vein.copy_button`'s
+check mark shows: draw your own with it and a `press_area` whose `hint` is "Copied".
 
 ## A switch and a tick
 
@@ -167,7 +230,131 @@ vein.bare.choose(mut v, e, "pace", ui.Box { h: .Fixed(40.0) }, 3, s.pace, { i =>
 `vein.bare.ChooseSpec { drawn: true }` is for a thumb you place yourself from `c.place(mut v)`, which then has `draw`
 run while it moves. `c.lit(mut v)` is the place that looks chosen and `c.lifted(mut v)` whether a finger has the thumb.
 
-`vein.picker`'s segments are made of it.
+Where the block is one box too many, `vein.bare.choice` is the same in the box that is open: each place is
+`c.area(mut v, e, i, words, look)` as all of a box of your own in it, with your drawing before or after. Give it
+`vein.bare.ChooseSpec { thumb: false }` where nothing moves under the chosen one.
+
+```blood
+v.row("stars", ui.Box { w: .Hug }) { mut v =>
+    let c = vein.bare.choice(mut v, e, 5, s.stars - 1, { i => .Stars(i + 1) }, vein.bare.ChooseSpec { thumb: false })
+    c.sweep(mut v)
+    for i in 0..5 {
+        v.stack_ix(i, ui.Box.fixed(44.0, 44.0)) { mut v =>
+            let star = c.area(mut v, e, i, "${i + 1} stars", ui.StyleId.none())
+            vein.span(mut v, e, "star", if i < s.stars { "★" } else { "☆" }, .Title, .Primary)
+            v.decorative()
+        }
+    }
+}
+```
+
+`vein.picker`'s segments, `vein.rating` and `vein.color_picker` are made of it. A day of a calendar and a card of
+`vein.choices` share nothing with the others, so they are a `press_area` each, with `on:` and `many:`.
+
+## A wheel
+
+`vein.bare.wheel` is choices on a wheel that snaps: a finger turns and flicks it, a press above or below the middle
+turns it by one, and to the keyboard and a screen reader it is one value. `s.value` is where it is, in choices, and
+your block draws what is there. `vein.wheel` and the time, date and duration pickers are made of it.
+
+```blood
+v.stack("hours", ui.Box { h: .Fixed(200.0) }) { mut v =>
+    vein.bare.wheel(mut v, e, "Hour", "${s.hour}", 24, s.hour, vein.bare.WheelSpec { line: 40.0, round: true }, { h => .Hour(h) }) { mut v, move s =>
+        let first = std.f32.floor(s.value).to_i64() - 2
+        for k in first..first + 6 {
+            let hour = ((k % 24 + 24) % 24).to_u64()
+            v.col_ix((k - first).to_u64(), ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
+                v.decorative()
+                v.shift(0.0, (k.to_f32() - s.value) * 40.0)
+                vein.span(mut v, e, "hour", "$hour", .Title, .Primary)
+            }
+        }
+    }
+}
+```
+
+`vein.bare.WheelSpec` says how far apart the choices are (`line`), whether it goes `round`, and `off`.
+
+## Lines gone through with the keys
+
+`vein.bare.list` is what the arrow keys, Home, End, Return, Space and typed letters do with lines of anything. Your app
+keeps the line they are on, `at`, and what is chosen; your block draws the lines, and may be a `v.lazy`. `l.line(..)`
+makes the `v.stack` it is called in a line: a press of all of it sends your message, a screen reader says its words,
+whether it is chosen and its place ("3 of 40"), and `s.on` and `s.active` say how it is.
+
+```blood
+vein.bare.list(mut v, e, "files", ui.Box {}, names.len(), s.list.at, { t => .Files(t) }) { mut v, move l =>
+    for i in 0..names.len() {
+        v.stack_ix(i, ui.Box { h: .Fixed(32.0) }) { mut v =>
+            let s = l.line(mut v, e, i, names[i], chosen == i, .Choose(i))
+            v.row("words", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                v.read_once()
+                vein.span(mut v, e, "name", names[i], if s.on { .Headline } else { .Body }, .Primary)
+            }
+        }
+    }
+}
+// in `on`:  .Files(t) => {
+//     s.list.follow(t, s.names.view_of())
+//     if t is .Pick(i) { open(i) }
+// }
+```
+
+| `t` | |
+|---|---|
+| `.To(i)` | Up, Down, Home, End |
+| `.Type(ch)` | a letter was typed: `follow` goes to the next line that begins with it, "é" as well as "e" |
+| `.Pick(i)`, `.Toggle(i)` | Return, Space |
+| `.Extend(i)`, `.All` | Shift and an arrow, Cmd+A: with `vein.bare.ListSpec { many: true }` |
+
+- The keys are the list's while nothing has the keyboard or something in the list has it. A text field in the list keeps
+  them, and your own `v.key` in the block wins.
+- Letters are heard once an arrow or Tab has brought the keyboard to the list.
+- `ListSpec { keys: .Field }` is for lines under a text field that keeps the keyboard, as a combobox's: Up, Down and
+  Return only.
+- With `.None` for `at` the keyboard itself goes from line to line with the arrows, and a press is all there is.
+- With many lines, make them with `l.lazy(mut v, "lines", 32.0) { mut v, i => .. }` in place of the `for`: only those
+  near the screen are made, and the page goes to the line the keys come to, however far it is. A `v.lazy` of your own
+  does that with `v.lazy_show`.
+
+## The lines of a menu
+
+A menu of your own is an overlay (`vein.bare.layer`) with lines in it. `vein.bare.lines` is a list that keeps nothing:
+the arrow keys move the keyboard from line to line, and Return presses the one that has it. With
+`ListSpec { counts: false }` a screen reader hears a line's words and no "2 of 6". `vein.bare.sweep` is the finger
+that slides over the lines and lets go on one, also the finger whose holding opened them. `vein.menu` is made of these.
+
+```blood
+vein.bare.layer(mut v, e, "sorts", s.from is .Some(_), .Some(.Closed), vein.bare.LayerSpec { stands: .By(near) }) { mut v, move o =>
+    o.panel(mut v, e, ui.Box { w: .Fixed(200.0), style: ground }) { mut v, move p =>
+        vein.bare.lines(mut v, e, "lines", ui.Box {}, names.len(), vein.bare.ListSpec { counts: false }) { mut v, move l =>
+            let area = v.where_is(v.scope_id(), ui.Rect.zero())
+            let swept = vein.bare.sweep(mut v, area, ends.view_of())
+            if swept.let_go is .Some(i) { v.answer(.Sort(i)) }
+            for i in 0..names.len() {
+                v.stack_ix(i, ui.Box { h: .Fixed(44.0) }) { mut v =>
+                    let row = l.line(mut v, e, i, names[i], s.sort == i, .Sort(i))
+                    words(mut v, e, names[i], row.on, swept.on is .Some(n) && n == i)
+                }
+            }
+        }
+    }
+}
+```
+
+To keep Vein's menu and draw only what is in its lines, use `vein.menu_with`: the panel, how it grows, the plate
+under the finger, titles, dividers, keys, the slide and what a screen reader hears stay as they are.
+
+```blood
+vein.menu_with(mut v, e, "tint", actions, s.from, { i => .Tint(i) }) { mut v, move s =>
+    let i = s.value.to_u64()
+    swatch(mut v, e, i)
+    vein.span(mut v, e, "name", actions[i].words, .Body, .Primary)
+}
+```
+
+`ends` is how far down the lines each one ends. `l.stop(i)` is line `i`'s stop before it is made, for a mark that lies
+under all the lines and asks which one is pressed or has the mouse.
 
 ## A field
 
@@ -324,6 +511,27 @@ without `draw`. `vein.bare.ZoomSpec { most: 4.0, turns: false }` says how far it
 
 `vein.zoomable` is made of it, and `vein.viewer` of that.
 
+### With a mouse, keys or a screen reader
+
+What `vein.zoomable`, `vein.bare.zoom` and `v.zoom_by_fingers` zoom is worked without fingers too, with nothing for
+you to add:
+
+- A mouse's wheel zooms it toward the pointer, a quarter larger or smaller a notch, and notches that follow each other
+  add up. Its right and middle button drag it.
+- Two fingers on a trackpad move it, and it glides on as the system says. A pinch zooms it, and so does Ctrl or Command
+  with the wheel or with the two fingers, on the web, iPad, Mac and Android alike. That wheel is a pinch for anything
+  that is pinched, `v.pan(.Pinch)` too.
+- A turn of the wheel that begins where it can move nothing is the page's. Over one that is as it was at first and
+  shows all of itself, in a page that scrolls, the wheel scrolls the page whichever way it turns: a double click, a
+  pinch or the keys zoom it first. A turn that began by moving or zooming it stays with it until the wheel rests, so no
+  page runs on under it.
+- It is one stop of the Tab key, with the focus ring. There the arrows move it, and go on while held; = or + and -
+  zoom it about its middle; 0 takes it back to how it was at first. When nothing has the keyboard and it is the only
+  one on the screen, those keys are for it. An arrow that cannot move it scrolls the page as ever. A key your app binds
+  with `View.key` is your app's.
+- A screen reader meets it as "Zoom" with how large it is, such as "150%", which it adjusts: up is closer, down is
+  farther.
+
 ## Rows that change places
 
 `vein.bare.reorder` is rows that are held, dragged and dropped. `send` gets the place a row came from and the place it
@@ -364,6 +572,55 @@ vein.bare.strip(mut v, e, "scopes", ui.Box { h: .Fixed(44.0), gap: 8.0 }) { mut 
 arrow), and `s.most` the most it can be. Give several strips one `View.slide` after the box and they move together.
 
 `vein.side_scroll`, `vein.scroll_row` and the sideways columns of `vein.table` are moved as it is.
+
+## The header of a page
+
+`vein.bare.header` is a page with a header over it, and is what `vein.navigation` is made of. Its three blocks draw
+what scrolls, what lies on the page without scrolling, and the header. It takes what the way back sends and what a pull
+that refreshes sends. The whole of the header's box, `HeaderSpec.bar`, takes a tap: nothing that has scrolled under it
+is pressed there, and a finger's drag or the wheel still scrolls the page from there.
+
+```blood
+let spec = vein.bare.HeaderSpec { back: true, gone: 56.0, bar: ui.Box { h: .Fixed(e.look.safe.top + 52.0) } }
+vein.bare.header(mut v, e, "page", spec, .Some(.Back), .None,
+    { mut v, move h =>
+        h.scroll(mut v, page) { mut v =>
+            vein.text(mut v, e, "large", "Trails", .LargeTitle, .Primary)
+            h.grows(mut v, 0.05)
+            vein.trailing(mut v) { mut v => vein.icon_button(mut v, e, "add", "Add", "plus", .Add) }
+            rows(mut v)
+        }
+    },
+    { _v, move _h => },
+    { mut v, move h =>
+        v.row("keys", ui.Box { h: .Fill, align: .End }) { mut v =>
+            h.holds(mut v)
+            h.back_key(mut v, e, ui.Box.fixed(44.0, 44.0), "Back", 8.0) { mut v, move s => chevron(mut v, e, s.pressed) }
+            v.col("title", ui.Box { w: .Fill }) { mut v =>
+                h.crosses(mut v)
+                v.col("words", ui.Box {}) { mut v => h.arrives(mut v); vein.text(mut v, e, "small", "Trails", .Headline, .Primary) }
+            }
+            h.trailing(mut v)
+        }
+    })
+```
+
+`h` says how the header stands (`h.on` once the top of the page is under it, `h.back`, `h.busy`, `h.pull`, and the
+slides `h.scrolled` and `h.pulled` for a `View.follow`), and what you call on it inside a box makes that box move as a
+header's parts do, with no `draw`:
+
+| Call | The box |
+|---|---|
+| `h.arrives(v)` | comes in as the top of the page goes under the header |
+| `h.leaves(v)` | fades as it does, and is gone before the header's own title begins to come |
+| `h.grows(v, share)` | grows when the page is pulled past its top (not with Reduce Motion) |
+| `h.holds(v)` | stays while pages come and go, fading into the other page's |
+| `h.crosses(v)` | is gone before the other page's shows: a title |
+
+`h.back_key` presses the way back, by finger, mouse, keyboard and Android's Back. `h.leading`, `h.trailing` and
+`h.foot` place what the page says of `vein.leading`, `vein.trailing` and `vein.foot`, so your header takes the same
+actions as Vein's. The Gallery's "Headers" page ([header_looks.blood](../gallery/header_looks.blood)) draws a
+newspaper's head and a floating capsule this way.
 
 ## Cards of a grid
 

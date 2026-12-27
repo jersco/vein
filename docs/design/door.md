@@ -21,7 +21,7 @@ The test phone runs no shader: a test reads what a window would be given, and pa
 changing a painter or `shaders.mjs`, run `sh scripts/test/door-test.sh web mac sim android`, or those of them you have.
 It opens a small app on each, whose left half a door paints and whose right half plain boxes paint, and compares the two
 by their pixels: records, a shape, the shader's numbers, pictures under any alpha and in layers, what `fn frame` writes,
-round corners, fading, turning, and what lies over what. `OUT=FOLDER` keeps the pictures.
+round corners, fading, turning, what lies over what, and depth and culling. `OUT=FOLDER` keeps the pictures.
 
 ## The calls
 
@@ -47,6 +47,37 @@ let _ = v.door("colours", ui.Box.fill(), ui.Door { draws: [move draw], moving: 3
 `pkg/ui/door.wgsl` stands in front of every shader. It says what a shader is given (the screen, the scale, the time,
 where the camera has the world, the box, what cuts it, its turn, its opacity), with `door_place(point)` and
 `door_cover(point)`, and how a file declares a record, a shape, its own values and its pictures.
+
+## Three dimensions
+
+```blood
+let ship = ui.Draw { shader: hull_shader(), vertices: ui.Kept.of(corners), indices: ui.Kept.of(triangles), records: ui.Kept.of(places), cull_back: true }
+let _ = v.door("harbour", ui.Box.fill(), ui.Door { draws: [move ship], depth: true })
+```
+
+- A door with `depth` has a depth buffer of its own. All its draws share it. It is clear when the door begins, so no
+  other door and nothing of the page is in it.
+- The shader's own `@builtin(position)` is used as it is: `z / w` is 0 at the nearest and 1 at the farthest, as WGSL and
+  Metal have it, and what lies outside is not drawn. A pixel is painted where it is no farther than what is there.
+  `door_place` gives 0: `var at = door_place(p); at.z = depth;`. For perspective, give the four numbers yourself:
+  `vec4(door_place(p).xy * w, z * w, w)`.
+- A pixel that `fs` leaves with `discard` writes no depth: that is how a cut-out is made.
+- A see-through pixel writes depth like any other. Draw what is solid first, then what is see-through from the farthest
+  to the nearest.
+- `ui.Draw.cull_back` leaves out triangles seen from behind: a triangle faces the viewer when its corners go round
+  anticlockwise on screen. It works with and without `depth`.
+- No painter smooths the edges of triangles, with depth or without: a shader that wants a soft edge makes it, as
+  `door_cover` does for round corners.
+- The box is like any other: ordered, clipped, faded, turned and covered. A faded door fades each pixel as it paints it,
+  as without depth.
+
+The GLSL that `scripts/shaders.mjs` writes puts `z` into OpenGL's range, -1 to 1. Shaders written by an older one must be
+written again before their door gets `depth`.
+
+A door without `depth` is painted as before: no attachment is made and no pass is added. With it, the painter first draws
+the door into a layer as large as the screen, with a depth buffer of that size, and then lays the layer where the door
+stands. Doors with depth that do not meet share a layer. A layer and the depth buffer are 4 bytes a pixel each, and are
+let go with the first frame that shows no door with depth. The web paints depth; Metal and Android do not yet.
 
 ## Like any box
 

@@ -1,0 +1,111 @@
+/// A sheet's body with little in it is as high as what is seen of the sheet, so what fills in it has the room that is
+/// left: centred, or standing just over the foot.
+namespace testing.sheet_body_tests
+
+pub enum Msg { Sheet(vein.SheetTap), Send }
+
+pub struct App {
+    system: vein.System
+    detent: vein.Detent = .Large
+    /// The words at the end of the body, and not in its middle.
+    low: bool = true
+    rows: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Sheet(_) => (), .Send => () } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.stack("app", ui.Box { h: .Fill }) { mut v =>
+        vein.sheet(mut v, e, "ask", true, vein.SheetBar { title: "Ask", detent: s.detent }, { t => .Sheet(t) }) { mut v =>
+            v.col("page", ui.Box { h: .Fill, justify: if s.low { .End } else { .Center }, gap: 8.0 }) { mut v =>
+                for k in 0..s.rows { vein.text(mut v, e, "row ${k}", "Row ${k}", .Body, .Primary) }
+                vein.text(mut v, e, "said", "Hello there", .Body, .Primary)
+            }
+            vein.foot(mut v) { mut v => vein.button(mut v, e, "send", "Send", .Send, vein.ButtonSpec { size: .Large, fill: true }) }
+        }
+    }
+}
+
+priv fn start(wide: i32, high: i32, detent: vein.Detent) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone_of<Msg>(wide, high)
+    let app = App { system: p.system, detent }
+    p.show(mut app)
+    p.settle(mut app)
+    (p, app)
+}
+
+/// The points between the end of the words and the button under them.
+priv fn over_foot(p: testing.Phone<Msg>) -> f32 {
+    let said = p.rect("Hello there")
+    p.rect(testing.button("Send")).y - said.y - said.h
+}
+
+priv fn just_over(p: testing.Phone<Msg>) -> bool {
+    let gap = over_foot(p)
+    p.check(gap >= 0.0 && gap < 48.0, "${gap.to_i32()} points between the words and the button")
+}
+
+test "what ends a body with little in it stands just over the foot, on a phone and on an iPad" {
+    let sizes: Vec<(i32, i32)> = [(402, 874), (820, 1180)]
+    for size in sizes {
+        let (p, _app) = start(size.0, size.1, .Large)
+        assert just_over(p)
+    }
+}
+
+test "what is centred is in the middle of what is left under the bar and over the foot" {
+    let sizes: Vec<(i32, i32)> = [(402, 874), (820, 1180)]
+    for size in sizes {
+        let (p, app) = start(size.0, size.1, .Large)
+        app.low = false
+        p.show(mut app)
+        p.settle(mut app)
+        let said = p.rect("Hello there")
+        let title = p.rect("Ask")
+        let over = said.y - title.y - title.h
+        let under = over_foot(p)
+        assert p.check(std.f32.abs(over - under) < 32.0, "${over.to_i32()} points over the words, ${under.to_i32()} under them")
+    }
+}
+
+test "a sheet with two heights has the room of the one it is at" {
+    let (p, app) = start(402, 874, .Both)
+    assert p.check(p.rect("Ask").y > 874.0 * 0.4, "at half")
+    assert just_over(p)
+    assert p.swipe(mut app, "Ask", .Up, 500.0)
+    assert p.settle(mut app)
+    assert p.check(p.rect("Ask").y < 874.0 * 0.25, "at full")
+    assert just_over(p)
+}
+
+test "it keeps over the foot with a keyboard up" {
+    let (p, app) = start(402, 874, .Large)
+    p.keyboard(mut app, true)
+    assert p.settle(mut app)
+    assert just_over(p)
+    p.keyboard(mut app, false)
+    assert p.settle(mut app)
+    assert just_over(p)
+}
+
+test "a body with more in it than there is room for scrolls to its end" {
+    let (p, app) = start(402, 874, .Large)
+    app.rows = 60
+    p.show(mut app)
+    p.settle(mut app)
+    let button = p.rect(testing.button("Send")).y
+    assert p.check(!p.sees("Hello there") || p.rect("Hello there").y > button - 8.0, "the end of it is past the foot")
+    assert p.scroll_to(mut app, "Hello there")
+    assert just_over(p)
+}
+
+test "one as high as its content is no higher for a body that fills" {
+    let (p, _app) = start(402, 874, .Fit)
+    assert p.check(p.rect("Ask").y > 874.0 * 0.6, "a low sheet: ${p.rect("Ask").y.to_i32()}")
+    assert just_over(p)
+}

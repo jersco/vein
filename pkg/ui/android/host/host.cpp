@@ -1,5 +1,6 @@
 // Between Blood's code, the painter and Kotlin. Everything runs on Android's main thread.
 #include "choose.h"
+#include "gl.h"
 #include "painter.h"
 #include "../../ios/BloodState.h"
 #include <android/bitmap.h>
@@ -118,6 +119,14 @@ int ground = -1;  // what fills the screen, for the system's bars
 
 double now(clockid_t clock = CLOCK_MONOTONIC) { timespec t; clock_gettime(clock, &t); return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6; }
 
+/// Battery saver, asked at most once a second: what drifts then stands still, and nothing is blurred.
+bool saving() {
+    static bool is;
+    static double asked = -1e9;
+    if (now() - asked > 1000) { asked = now(); auto e = env(); is = e->CallStaticBooleanMethod(host, onSaving); }
+    return is;
+}
+
 /// What each frame took since the last report, which `vein measure` reads: of the processor, and from Blood's call until
 /// the frame was handed to the screen, which also has the wait for a graphics chip that is behind. And what the event
 /// that drew it took beside that, which is Blood's own part.
@@ -170,10 +179,7 @@ SEEN uint64_t blood_ui_present_frame(uint64_t, const uint8_t *quads, uint64_t nq
     return 1;
 }
 SEEN uint64_t blood_ui_door(uint64_t, uint64_t op, uint64_t id, const uint8_t *data, uint64_t size) {
-    // Battery saver, asked once a frame: a frame's doors come once a frame.
-    static bool saving = false;
-    if (op == 2) { auto e = env(); saving = e->CallStaticBooleanMethod(host, onSaving); }
-    return painter.door((uint32_t)op, id, data, (size_t)size, lost) | (saving ? 1ull << 63 : 0);
+    return painter.door((uint32_t)op, id, data, (size_t)size, lost) | (saving() ? 1ull << 63 : 0);
 }
 SEEN uint64_t blood_ui_a11y_update(uint64_t, const uint8_t *nodes, uint64_t n, const uint64_t *, uint64_t, const uint8_t *text, uint64_t size, uint64_t, uint64_t) {
     auto e = env();
@@ -302,6 +308,8 @@ JAVA(void, prepare)(JNIEnv *e, jclass, jstring asked, jstring folder, jstring bu
     const char *a = e->GetStringUTFChars(asked, nullptr), *f = e->GetStringUTFChars(folder, nullptr), *b = e->GetStringUTFChars(build, nullptr);
     ready_backend(a, f, b);
     painter.split = split_wanted();
+    painter.blurs = [] { return !saving(); };
+    Gl::blurring = soften_wanted();
     e->ReleaseStringUTFChars(asked, a);
     e->ReleaseStringUTFChars(folder, f);
     e->ReleaseStringUTFChars(build, b);

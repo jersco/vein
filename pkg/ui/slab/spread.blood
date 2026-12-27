@@ -1,0 +1,32 @@
+/// What a box that fills a scroll view grows to when it holds more than the view shows.
+namespace ui.engine
+
+/// The height `j` needs for all it holds to be in it. What scrolls in the height it is given needs none of its own, nor
+/// does a box that is cut off or lies over others.
+@budget(max_heap_allocs: 0)
+fn spread_h(decl: ui.engine.Decl, heights: Vec<ui.Sizing>, j: u64, laid: ui.engine.Laid) -> f32 {
+    let nat = laid.nat[j].h
+    if heights[j] is ui.Sizing.Fixed { pt: _ } { return nat }
+    let fills = heights[j] is ui.Sizing.Fill
+    if fills && (decl.clips_children(j) || decl.styles[decl.style[j].to_u64()].overlay) { return 0.0 }
+    // Parts one under the other add up, and of parts side by side or one over the other the tallest counts.
+    let down = match decl.kind[j] {
+        ui.engine.Kind.Col { align: _ } => true
+        ui.engine.Kind.Stack => false
+        ui.engine.Kind.Row { align: _, full: _ } if stands(decl, decl.w, laid, j) => true
+        ui.engine.Kind.Row { align, full: _ } if align != ui.Align.Baseline && !wraps(decl, laid, j) => false
+        ui.engine.Kind.Scroll | ui.engine.Kind.List { at: _ } => return if fills { clamp_h(decl, j, 0.0) } else { nat }
+        _ => return nat
+    }
+    let end = decl.end[j].to_u64()
+    let total: f32 = 0.0
+    let count: u64 = 0
+    loop (k: u64 = j + 1u64) {
+        if k >= end { break () }
+        let h = spread_h(decl, heights, k, laid)
+        total = if down { total + h } else { more(total, h) }
+        count = count + 1u64
+        continue(decl.end[k].to_u64())
+    }
+    clamp_h(decl, j, total + (if down { gaps(decl, j, count) } else { 0.0 }) + pad_y(pad_of(decl, j)))
+}

@@ -89,6 +89,9 @@ public:
     float width = 0, height = 0, scale = 1;
     /// Whether the plain inside of a large quad gets a program of its own. Off only to compare the two on a phone.
     bool split = true;
+    /// Whether a gradient that asks for it blurs what lies behind it: not while the phone saves power. Asked only for a
+    /// frame that has one.
+    std::function<bool()> blurs = [] { return true; };
 
 private:
     struct Bitmap { bool there = false; Placed at{}; };
@@ -137,8 +140,10 @@ private:
     uint64_t losses = 0;
     bool doored = false, dropped = false;
     int w = 0, h = 0;
-    /// The quads not drawn in one call with their neighbors: holes, and those with a `plain` inside worth a program.
-    struct Apart { uint32_t at; bool hole; Box plain; };
+    /// The quads not drawn in one call with their neighbors: holes, gradients that blur what lies behind them, and those
+    /// with a `plain` inside worth a program.
+    enum class Why : uint8_t { Hole, Blurs, Plain };
+    struct Apart { uint32_t at; Why why; Box plain; };
     std::vector<Apart> apart;
     uint32_t hidesKey = 0; float hidesY = 0;
 };

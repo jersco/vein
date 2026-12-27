@@ -54,6 +54,11 @@ void ready_backend(const std::string &app, const std::string &in, const std::str
 
 bool split_wanted() { return property("debug.vein.inside") != "0"; }
 
+int soften_wanted() {
+    const std::string set = property("debug.vein.soften");
+    return set == "1" ? 1 : set == "0" ? 0 : -1;
+}
+
 void backend_left() {
     // Whoever leaves before the first frame did not crash. The thread first: it may be about to write.
     if (coming.valid()) coming.wait();

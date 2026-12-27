@@ -237,15 +237,20 @@ A theme holds no functions, only numbers: see [blood-bugs.md](design/blood-bugs.
 Where a page goes under the header or the tab bar, it is blurred and thinned out into the page's color along one long,
 eased curve: the soft scroll edge of iOS, measured against it. It runs from the screen's own edge to a little past the
 bar, and the blur grows towards the edge from nothing. The head of a sheet or a cover has the same one. It is not there
-while nothing is under the bar: it comes in as the page scrolls, without `draw` running.
+while nothing is under the bar: it comes in as the page scrolls, without `draw` running. A list's section header
+pinned under the bar is part of the bar's foot and stays sharp: the edge is cut where the header begins.
 
 Where nothing can be blurred, the fade alone keeps the title clear: it holds the page's color as far as the bar's words
-and eases out from there. That is so on Android, in a browser or on an iPhone or Mac where the person asks for less to
-show through, and while an iPhone or Mac saves power.
+and eases out from there. That is so in a browser or on an iPhone or Mac where the person asks for less to show through,
+while a phone or Mac saves power, and on Android with a graphics chip older than OpenGL ES 3.1 or with the Vulkan
+painter.
 
 A sheet's foot and rows that scroll sideways inside a card or a column have a shorter fade with no blur, whole at the cut
 and following the box's corners. A row on a page has none, since it runs to the screen's own edge, and iOS draws nothing
 at the sides either.
+
+The Gallery's Edges page (under Lists) shows it beside two drawn with a gradient of the app's own, which blurs what
+lies behind it with `ui.Gradient.soften`.
 
 `theme.edge` is that look, for all of them at once:
 
@@ -297,7 +302,9 @@ lines or more is still the host's to wrap.
   On a page that scrolls it shows once the finger has rested for 120 ms, so a scroll lights up nothing it begins on; a
   quicker tap is heard at once and shows it for a moment after. What stands over a page, such as a tab bar, shows it at
   once, and so does a mouse. A component of your own gets all this from `s.system.held`, which `e.held` is.
-- **Hovered**, on a Mac and the web: nothing by default, as SwiftUI. `vein.Theme { state: vein.States { hover: 0.06 } }`.
+- **Hovered**, on a Mac, the web and an iPad with a pointer: what can be pressed, down to a row that lights under a
+  finger, gets `theme.state.hover`, 4% darker (lighter in dark mode). `vein.Theme { state: vein.States { hover: 0.0 } }`
+  shows nothing, as SwiftUI does.
 - **Focused**: the keyboard gets a ring. `colors.focus` colors it.
 
 ## Motion

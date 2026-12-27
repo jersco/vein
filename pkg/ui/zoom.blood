@@ -24,7 +24,9 @@ struct Zoomed { scale: ui.Id, x: ui.Id, y: ui.Id, turn: ui.Id, most: f32, turns:
     /// How far the middle starts from where it rests, until the first layout has held it within the edges.
     start: Option<(f32, f32)> = .None
     /// A double tap zooms in and out.
-    taps: bool = true }
+    taps: bool = true
+    /// How far the middle is from where it rests when it is as it was at first: `at`.
+    home_x: f32 = 0.0, home_y: f32 = 0.0 }
 
 /// What the fingers have hold of, and where its numbers were when they took it.
 @derive(Copy)
@@ -40,24 +42,30 @@ priv const SLOP: f32 = 10.0
 priv const CLOSER: f32 = 2.5
 
 /// Lets the innermost open container be pinched up to `most` times as large, and turned if `turns`. It stays put:
-/// what is inside follows the numbers. For something larger than the container, such as the world of `View.sprites`,
+/// what is inside follows the numbers. For something larger than the container, such as the map a door draws,
 /// give its size at scale 1 as `wide` and `high`, and `least` under 1 to see more of it: one finger then moves it at
 /// every scale, as far as `bounds` lets it. With them `at` is a point of it that starts in the middle, or as near to the
-/// middle as the edges allow: a map opened at home, a plan at one room. A wheel over it moves it where one finger
-/// would, and a mouse's right and middle button drag it. A double tap zooms in where it is, or out again; without
-/// `taps` two taps are two taps, as `View.tap` counts them.
+/// middle as the edges allow: a map opened at home, a plan at one room. A double tap zooms in where it is, or out
+/// again; without `taps` two taps are two taps, as `View.tap` counts them.
+///
+/// A mouse's wheel zooms it toward the pointer and two fingers on a trackpad move it; a mouse's right and middle button
+/// drag it. It is one stop of the Tab key, and a screen reader is told it can be zoomed: the arrows move it, = and -
+/// zoom it, 0 takes it back to how it was. See docs/behaviour.md.
 pub fn View.zoom_by_fingers<Msg>(mut v: ui.View<Msg>, most: f32, turns: bool = false, least: f32 = 1.0, wide: f32 = 0.0, high: f32 = 0.0, at: Option<(f32, f32)> = .None, bounds: ui.Bounds = .Box, taps: bool = true) -> ui.Zoom {
     let new = v.springs.slide_near(v.scope_id().child("zoom.x"), v.springs.near) is .None
-    let start: Option<(f32, f32)> = if new && at is .Some((ax, ay)) && wide > 0.0 && high > 0.0 { .Some((wide / 2.0 - ax, high / 2.0 - ay)) } else { .None }
+    let home: Option<(f32, f32)> = if at is .Some((ax, ay)) && wide > 0.0 && high > 0.0 { .Some((wide / 2.0 - ax, high / 2.0 - ay)) } else { .None }
+    let start: Option<(f32, f32)> = if new { home } else { .None }
     let (sx, sy) = start ?? (0.0f32, 0.0f32)
+    let (home_x, home_y) = home ?? (0.0f32, 0.0f32)
     let z = ui.Zoom { scale: v.kept_live("zoom", 1.0), x: v.kept_live("zoom.x", sx), y: v.kept_live("zoom.y", sy), turn: v.kept_live("zoom.turn", 0.0), wide, high }
     if v.open.len() > 0 {
         let node = v.open[v.open.len() - 1]
         let id = v.decl.id[node.to_u64()]
         let of = ui.Zoomed { scale: z.scale.id, x: z.x.id, y: z.y.id, turn: z.turn.id, most: std.num.max<f32>(most, 1.0), turns
-            least: std.num.max<f32>(std.num.min<f32>(least, 1.0), 0.01), wide, high, bounds, start, taps }
+            least: std.num.max<f32>(std.num.min<f32>(least, 1.0), 0.01), wide, high, bounds, start, taps, home_x, home_y }
         v.pans.push(ui.PanAt { id, node, how: .Pinch, zoom: .Some(of) })
         v.pans.push(ui.PanAt { id, node, how: .Any, zoom: .Some(of) })
+        v.zoom_stop(node)
     }
     z
 }
@@ -188,6 +196,15 @@ priv fn Scene.bring_within<Msg>(mut w: ui.Scene<Msg>, of: ui.Zoomed, rect: ui.Re
     if std.f32.abs(hy - y) > 0.5 { w.free_slide(of.y, hy, ui.motion.SETTLE) }
 }
 
+/// What is zoomed goes elsewhere without `draw`: paint it, and tell a screen reader where it stands, as of a scrolled
+/// page. A number that moves with no spring, as every one does where motion is reduced, would leave it with where it
+/// was.
+fn Scene.zoom_moved<Msg>(mut w: ui.Scene<Msg>) {
+    w.eph.scroll_clock = w.eph.scroll_clock.wrapping_add(1u64)
+    w.hover_only_paint = false
+    w.repaint()
+}
+
 /// Puts it there, still.
 fn Scene.put_slide<Msg>(mut w: ui.Scene<Msg>, of: ui.Id, to: f32) {
     w.hold_slide(of, to, 0.0)
@@ -198,16 +215,17 @@ priv fn Scene.send_slide<Msg>(mut w: ui.Scene<Msg>, of: ui.Id, to: f32, token: u
     if w.slide_at(of) is .Some(at) { w.hold_slide(of, at, 0.0); w.free_slide(of, to, token) }
 }
 
-/// Sends it to `scale` with what is at `px`, `py` from its place's middle staying there, as far as the edges let it.
-priv fn Scene.zoom_to<Msg>(mut w: ui.Scene<Msg>, now: ui.Zooming, scale: f32, px: f32, py: f32, rect: ui.Rect) {
+/// Sends it to `scale` with what is at `px`, `py` from its place's middle staying there, as far as the edges let it. It
+/// goes on as fast as it was going, so that one step after another is one movement.
+fn Scene.zoom_to<Msg>(mut w: ui.Scene<Msg>, now: ui.Zooming, scale: f32, px: f32, py: f32, rect: ui.Rect) {
     let k = scale / std.num.max<f32>(now.scale, 0.01)
-    w.send_slide(now.of.scale, scale, ui.motion.SETTLE)
+    w.free_slide(now.of.scale, scale, ui.motion.SETTLE)
     let (x, y) = held(now.of, scale, rect, px - (px - now.x) * k, py - (py - now.y) * k)
-    w.send_slide(now.of.x, x, ui.motion.SETTLE)
-    w.send_slide(now.of.y, y, ui.motion.SETTLE)
+    w.free_slide(now.of.x, x, ui.motion.SETTLE)
+    w.free_slide(now.of.y, y, ui.motion.SETTLE)
     // Out again, it stands as it did.
     let turn = if scale <= 1.0 { std.f32.floor(now.turn / 360.0 + 0.5) * 360.0 } else { now.turn }
-    w.send_slide(now.of.turn, turn, ui.motion.SETTLE)
+    w.free_slide(now.of.turn, turn, ui.motion.SETTLE)
 }
 
 /// Moves it with the fingers that took it: `from_x`, `from_y` is where their middle came down.
@@ -238,8 +256,7 @@ fn zoom_event<Msg>(mut w: ui.Scene<Msg>, from: ui.Zooming, pinches: bool, from_x
     }
     // Fingers that moved it did not tap it.
     w.eph.touched_x = 0.0 - NEAR * 2.0
-    w.hover_only_paint = false
-    w.repaint()
+    w.zoom_moved()
 }
 
 /// Whether something painted over node `i`, and not inside it, has the point: a button, a sheet, a bar.
@@ -276,7 +293,7 @@ pub fn zoom_tap<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> bool {
             w.eph.tapped_ns = 0u64
             let to = if now.scale > 1.01 { 1.0 } else { std.num.min<f32>(CLOSER, of.most) }
             w.zoom_to(now, to, x - rect.x - rect.w / 2.0, y - rect.y - rect.h / 2.0, rect)
-            w.repaint()
+            w.zoom_moved()
             return true
         } else {
             w.eph.tapped_ns = ev.t_ns
@@ -284,41 +301,6 @@ pub fn zoom_tap<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> bool {
             w.eph.tapped_y = y
         }
         return false
-    }
-    false
-}
-
-/// A wheel moves what is zoomed under it, where one finger would: see `ui.touch.EV_ROLL`. `dx` and `dy` are how far the
-/// content is to move. False when nothing zoomed is there with room to move, or a list in it scrolls instead.
-pub fn zoom_roll<Msg>(mut w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32, notched: bool) -> bool {
-    let n = w.slab.v.pans.len()
-    for k in 0..n {
-        let p = w.slab.v.pans[n - 1 - k]
-        let .Some(of) = p.zoom else { continue }
-        let i = p.node.to_u64()
-        if i >= w.slab.v.decl.len() || !w.slab.shown.holds(i, x, y) || w.covered(i, x, y) { continue }
-        let end = w.slab.v.decl.end[i].to_u64()
-        for h in w.slab.out.hits { if h.kind is .Scroll && h.node.to_u64() > i && h.node.to_u64() < end && h.at.contains(x, y) { return false } }
-        if !w.has_room(of, i) { continue }
-        let rect = w.slab.shown.presented[i]
-        let scale = w.slide_at(of.scale) ?? 1.0
-        // A notched wheel adds to where it was on its way to.
-        let from_x = if notched { w.slide_going(of.x) ?? 0.0 } else { w.slide_at(of.x) ?? 0.0 }
-        let from_y = if notched { w.slide_going(of.y) ?? 0.0 } else { w.slide_at(of.y) ?? 0.0 }
-        let (to_x, to_y) = held(of, scale, rect, from_x + dx, from_y + dy)
-        if notched {
-            w.send_slide(of.x, to_x, ui.motion.SETTLE)
-            w.send_slide(of.y, to_y, ui.motion.SETTLE)
-        } else {
-            w.put_slide(of.x, to_x)
-            w.put_slide(of.y, to_y)
-        }
-        // A screen reader is told where it stands now, as of a scrolled page: a number that moves with no spring, as
-        // every one does where motion is reduced, would leave it with where it was.
-        w.eph.scroll_clock = w.eph.scroll_clock.wrapping_add(1u64)
-        w.hover_only_paint = false
-        w.repaint()
-        return true
     }
     false
 }

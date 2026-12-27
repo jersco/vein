@@ -1,0 +1,319 @@
+/// A page under a header, with nothing of Vein's look on it: what `vein.navigation` is made of.
+namespace vein.bare
+
+/// What a header is told of its page.
+pub struct HeaderSpec {
+    /// Ask for a way back. A column of a `split_view` has one by itself.
+    pub back: bool = false
+    /// No way back, also where one would come by itself.
+    pub no_back: bool = false
+    /// `false` for a page that scrolls itself or not at all, such as a map or a chat.
+    pub scrolls: bool = true
+    pub refresh: vein.Refresh = .Off
+    /// How far the page scrolls until what stands at its top is under the header: `Header.on` is true from there.
+    /// 0 where the header's own title is the one to read all along.
+    pub gone: f32 = 48.0
+    /// The last points of that way, over which `Header.arrives` brings a box in.
+    pub arriving: f32 = 16.0
+    /// How close to the page's top a scroll view of its own has to come for `Header.scrolled` to count it.
+    pub near: f32 = 0.0
+    /// The box of the header over the page: give it a height. What scrolls under it cannot be tapped there.
+    pub bar: ui.Box = ui.Box {}
+    /// The page's color. `.None` is the theme's.
+    pub ground: Option<ui.Color> = .None
+    /// Between what the page puts side by side in its header, and between what it puts in its foot.
+    pub gap: f32 = 8.0
+    pub foot_gap: f32 = 8.0
+}
+
+/// How a header and its page stand, told to the blocks that draw them. What moves does so without `draw`: ask for it
+/// with a call on this, inside the box that is to move.
+@derive(Copy)
+pub struct Header {
+    /// What stands at the top of the page has gone under the header, as `Header.leaves` has it: the header's own title,
+    /// which `Header.arrives` begins to bring here, is the one to read.
+    pub on: bool
+    /// Loading what a pull asked for.
+    pub busy: bool
+    /// There is a way back: see `Header.back_key`.
+    pub back: bool
+    /// Points the page is pulled down to refresh it, in a `draw` that runs while it moves.
+    pub pull: f32
+    /// Points the page has scrolled, and points it is pulled past its top, for `View.follow`.
+    pub scrolled: ui.Slide
+    pub pulled: ui.Slide
+    scrolls: bool
+    calm: bool
+    gone: f32
+    arriving: f32
+    /// Of a page on its way in or out: how far the pages move and by which number.
+    wide: f32
+    moving: bool
+    level: f32
+    pages: ui.Slide
+    msg: u32
+}
+
+/// A page with a header over it, drawn by you. `page` draws what lies under the header: `h.scroll` with what stands at
+/// its top and the page's own content in it, and after that what stays at the foot. `over` draws what lies on the page
+/// but does not scroll, such as an edge. `bar` draws the header itself.
+///
+/// The behaviour keeps the way back and tells a screen reader of it, takes the pull that refreshes, holds the header in
+/// place while pages come and go, ties what you ask to the scroll with no `draw`, and reads the header before the page.
+/// The whole box of the header, `HeaderSpec.bar`, takes a tap: nothing scrolled under it is pressed there, and a finger
+/// or a wheel still scrolls the page from there.
+/// `back` is what the way back sends and `refresh` what a pull does; with `.None` there is none. What the page says of
+/// `vein.leading`, `vein.trailing` and `vein.foot` is placed by `h.leading`, `h.trailing` and `h.foot`.
+///
+/// ```blood
+/// vein.bare.header(mut v, e, "page", vein.bare.HeaderSpec { bar: ui.Box { h: .Fixed(56.0) } }, .Some(.Back), .None,
+///     { mut v, move h => h.scroll(mut v, ui.Box { h: .Fill }) { mut v => content(mut v) } },
+///     { _v, move _h => },
+///     { mut v, move h => v.col("title", ui.Box {}) { mut v => h.arrives(mut v); vein.text(mut v, e, "words", "Trails", .Headline, .Primary) } })
+/// ```
+@inline
+pub fn header<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, spec: HeaderSpec, move back: Option<Msg>, move refresh: Option<Msg>,
+    page: |mut ui.View<Msg>, move Header| -> (), over: |mut ui.View<Msg>, move Header| -> (), bar: |mut ui.View<Msg>, move Header| -> ()) {
+    let h = arriving_page(mut v, e, spec, move back)
+    let paper = header_paper(mut v, e, spec)
+    // In a list, so that the block the pull is heard in can take it out.
+    let pulls: Vec<Msg> = []
+    if refresh is .Some(m) { pulls.push(move m) }
+    v.host_parts([.Leading, .Trailing, .Foot], true, spec.gap, spec.foot_gap)
+    v.stack(key, ui.Box { h: .Fill }) { mut v =>
+        v.stack("paper", ui.Box { h: .Fill, style: paper }) { mut v =>
+            let (fired, pull) = pull_down(mut v, e, spec.refresh)
+            if fired && pulls.len() > 0 { try { v.answer(pulls.pop()?) } catch { std.NotFound {} => () } }
+            h.pull = pull
+            v.col("lie", ui.Box { h: .Fill }) { mut v =>
+                // All are asked from outside the page, before it is open.
+                h.on = spec.gone <= 0.0 || (spec.scrolls && v.scrolled("page", left_by(spec.gone, spec.arriving)))
+                h.pulled = v.scroll_pull("page")
+                h.scrolled = v.scroll_past("page", false, spec.near)
+                page(mut v, h)
+            }
+            over(mut v, h)
+        }
+        v.stack("bar", spec.bar) { mut v =>
+            // It hangs over the page, so it is declared after it. The way back and the title are read first.
+            v.reads_first()
+            bar(mut v, h)
+        }
+        // The whole of the header's box, padding and all, keeps a tap and a mouse from what has scrolled under it.
+        v.covers()
+    }
+    v.parts_done()
+}
+
+/// What is known of a header before anything of it is declared.
+priv fn arriving_page<Msg>(mut v: ui.View<Msg>, e: vein.Env, spec: HeaderSpec, move back: Option<Msg>) -> Header {
+    let wanted = !spec.no_back && (spec.back || e.shows_back())
+    if !e.host.back.is_none() { v.slide_set(ui.Slide { id: e.host.back, x: 0.0, v: 0.0, to: 0.0, held: false }, if wanted { 1.0 } else { 0.0 }) }
+    let told = !back.is_none()
+    let msg = if back is .Some(m) { v.hold_msg(move m) } else { e.way_back_at }
+    let none = ui.Slide { id: ui.Id.none(), x: 0.0, v: 0.0, to: 0.0, held: false }
+    let h = Header {
+        on: false, busy: spec.refresh is .Busy, back: wanted && (told || e.shows_back()), pull: 0.0, scrolled: none, pulled: none,
+        scrolls: spec.scrolls, calm: e.look.calm, gone: spec.gone, arriving: spec.arriving, wide: v.width(), moving: false, level: 0.0, pages: none, msg,
+    }
+    if vein.pushed(v) is .Some(p) {
+        h.moving = true
+        h.level = p.level
+        h.pages = p.at
+    }
+    h
+}
+
+/// The page's ground. On its way in or out the page has the corners of the screen, and the header stands over it.
+priv fn header_paper<Msg>(mut v: ui.View<Msg>, e: vein.Env, spec: HeaderSpec) -> ui.StyleId {
+    vein.stand_alone(mut v, e)
+    let upper = if vein.pushed(v) is .Some(p) { p.upper } else { false }
+    let round: f32 = if upper { e.screen_corners() } else { 0.0 }
+    let ground = spec.ground ?? e.of(e.theme.colors.background)
+    v.style(e.ringed(ui.Style { bg: .Some(ground), pad: ui.Insets.zero(), corners: e.corners(round), radius: round, clip_children: round > 0.0, transition: .Snap }))
+}
+
+/// Whether the page was just pulled far enough to refresh, and how far down it is.
+priv fn pull_down<Msg>(mut v: ui.View<Msg>, e: vein.Env, refresh: vein.Refresh) -> (bool, f32) {
+    if refresh is .Off { return (false, 0.0) }
+    let at = v.slide("pull", 0.0)
+    let rest: f32 = if refresh is .Busy { 56.0 } else { 0.0 }
+    let fired = false
+    if v.pan(.Down) is .Some(ev) {
+        // The page gives less the further it goes.
+        let from = if refresh is .Busy { 56.0 } else { 0.0 }
+        let dy = ui.nonneg_f32(ev.dy)
+        let x = from + 260.0 * (1.0 - 1.0 / (dy * 0.55 / 260.0 + 1.0))
+        fired = refresh is .Ready && x > 84.0 && !(at.x > 84.0)
+        if fired { v.feel(.Knock) }
+        v.slide_hold(at, x, ev.vy * 0.4)
+        if ev.kind is .End | .Cancel { v.slide_to(at, rest, e.theme.motion.reflow) }
+    } else if !at.held { v.slide_to(at, rest, e.theme.motion.reflow) }
+    // A screen reader is told that the loading began and that it is over. For a few draws each, so that a draw done
+    // twice says it still.
+    let done = v.slide("done", 0.0)
+    let begun = v.slide("begun", 0.0)
+    if refresh is .Busy {
+        if done.x <= 0.0 { v.slide_set(begun, 3.0) }
+        v.slide_set(done, 3.0)
+        if begun.x > 0.0 || done.x <= 0.0 {
+            v.announce(e.say("Refreshing"))
+            v.slide_set(begun, ui.nonneg_f32((if done.x <= 0.0 { 3.0 } else { begun.x }) - 1.0))
+            v.keep_drawing()
+        }
+    } else if done.x > 0.0 {
+        v.announce(e.say("Refreshed"))
+        v.slide_set(done, done.x - 1.0)
+        v.keep_drawing()
+    }
+    (fired, at.x)
+}
+
+/// What scrolls, or with `HeaderSpec.scrolls` false a plain column. Call it once, in the `page` block: what stands at
+/// the top of the page, such as a large title, goes first in it.
+///
+/// ```blood
+/// h.scroll(mut v, ui.Box { h: .Fill }) { mut v =>
+///     vein.text(mut v, e, "large", "Trails", .LargeTitle, .Primary)
+///     content(mut v)
+/// }
+/// ```
+@inline
+pub fn Header.scroll<Msg>(h: Header, mut v: ui.View<Msg>, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
+    let g = if h.scrolls { v.open_scroll("page", b) } else { v.open_col("page", b) }
+    body(mut v)
+    v.end(move g)
+}
+
+/// The points of scrolling over which `Header.leaves` fades a box.
+priv const LEAVING: f32 = 28.0
+
+/// How far the page has scrolled when what stands at its top has gone and the header's own begins to come.
+priv fn left_by(gone: f32, arriving: f32) -> f32 { std.num.max<f32>(gone - arriving, gone * 0.5) }
+
+/// The open box comes in, rising by `rise` points, over the last of the way on which the top of the page goes under the
+/// header. Until it begins to come a screen reader is not told of it twice. Nothing with `HeaderSpec.gone` 0.
+///
+/// ```blood
+/// v.col("small", ui.Box {}) { mut v => h.arrives(mut v); vein.text(mut v, e, "words", "Trails", .Headline, .Primary) }
+/// ```
+pub fn Header.arrives<Msg>(h: Header, mut v: ui.View<Msg>, rise: f32 = 8.0) {
+    if h.gone <= 0.0 { return }
+    if !h.on { v.decorative() }
+    let y: f32 = if h.calm { 0.0 } else { rise }
+    // The last stop holds it where it has come to, however far the page scrolls on.
+    v.follow(h.scrolled, [ui.Stop { at: h.gone - h.arriving, y, opacity: 0.0 }, ui.Stop { at: h.gone }, ui.Stop { at: h.gone + 100000.0 }])
+}
+
+/// The open box fades as the top of the page goes under the header, and is gone before the header's own title begins to
+/// come (`Header.arrives`): a large title and a small one seen at once would be one blot. Nothing with
+/// `HeaderSpec.gone` 0.
+///
+/// ```blood
+/// v.col("rule", ui.Box {}) { mut v => h.leaves(mut v); rule(mut v) }
+/// ```
+pub fn Header.leaves<Msg>(h: Header, mut v: ui.View<Msg>) {
+    if h.gone <= 0.0 { return }
+    let end = left_by(h.gone, h.arriving)
+    v.follow(h.scrolled, [ui.Stop { at: std.num.max<f32>(end - LEAVING, 0.0) }, ui.Stop { at: end, opacity: 0.0 }, ui.Stop { at: end + 100000.0, opacity: 0.0 }])
+}
+
+/// What was declared last grows by `share` as the page is pulled `whole` points past its top, and no more, from the
+/// edge words begin at. Not with Reduce Motion.
+///
+/// ```blood
+/// vein.text(mut v, e, "large", "Trails", .LargeTitle, .Primary)
+/// h.grows(mut v, 0.05)
+/// ```
+pub fn Header.grows<Msg>(h: Header, mut v: ui.View<Msg>, share: f32, whole: f32 = 96.0) {
+    if h.calm { return }
+    v.follow_last(h.pulled, [ui.Stop { at: 0.0 }, ui.Stop { at: whole, scale: 1.0 + share }, ui.Stop { at: 100000.0, scale: 1.0 + share }], if v.rtl() { 1.0 } else { 0.0 }, 1.0)
+}
+
+/// The open box stays where it is while a page under it comes or goes, and fades into the other page's: a row of keys.
+///
+/// ```blood
+/// v.row("keys", ui.Box { h: .Fill }) { mut v => h.holds(mut v); h.trailing(mut v) }
+/// ```
+pub fn Header.holds<Msg>(h: Header, mut v: ui.View<Msg>) {
+    if !h.moving { return }
+    let l = h.level
+    v.follow(h.pages, [ui.Stop { at: l - 1.0, x: 0.0 - h.wide, opacity: -0.1 }, ui.Stop { at: l, opacity: 1.1 }, ui.Stop { at: l + 1.0, x: h.wide * vein.BEHIND, opacity: -0.1 }])
+}
+
+/// Inside a box that `holds`: two titles in one place would be one blot, so the old one has gone before the new one
+/// shows.
+///
+/// ```blood
+/// v.col("words", ui.Box {}) { mut v => h.crosses(mut v); vein.text(mut v, e, "title", "Trails", .Headline, .Primary) }
+/// ```
+pub fn Header.crosses<Msg>(h: Header, mut v: ui.View<Msg>) {
+    if !h.moving { return }
+    let l = h.level
+    v.follow(h.pages, [ui.Stop { at: l - 1.0, opacity: -0.9 }, ui.Stop { at: l, opacity: 1.1 }, ui.Stop { at: l + 1.0, opacity: -0.9 }])
+}
+
+/// The way back, drawn by you in the box `b`: pressed by touch, mouse and keyboard, said as `words` by a screen reader
+/// and given to Android's Back. Its focus ring has corners of `round`. Nothing where there is no way back (`h.back`).
+///
+/// ```blood
+/// h.back_key(mut v, e, ui.Box.fixed(44.0, 44.0), "Back", 8.0) { mut v, move s =>
+///     v.system_symbol("icon", "chevron.backward", 24.0, 17.0, ui.FACE_MEDIUM, .Color { color: e.color(if s.pressed { .Secondary } else { .Primary }) })
+/// }
+/// ```
+@inline
+pub fn Header.back_key<Msg>(h: Header, mut v: ui.View<Msg>, e: vein.Env, b: ui.Box, words: str, round: f32, body: |mut ui.View<Msg>, move State| -> ()) {
+    if !h.back { return }
+    v.way_out(.Back)
+    v.stack("back", b) { mut v =>
+        let s = back_state(mut v, e)
+        body(mut v, s)
+        back_stop(mut v, e, words, round, h.msg)
+    }
+}
+
+priv fn back_state<Msg>(mut v: ui.View<Msg>, e: vein.Env) -> State {
+    let id = v.scope_id().child("action")
+    let off = e.is_disabled()
+    let down = e.pressing(mut v, id, false)
+    State { pressed: !off && e.held == id, focused: e.key_focus == id, disabled: off, busy: e.busy, at: down, press: down, lift: down, id }
+}
+
+/// What is pressed, unseen over what is drawn. `at` is the message the view holds.
+priv fn back_stop<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, round: f32, at: u32) {
+    let st = v.style(ui.Style { corners: e.corners(round), radius: round, ..e.unseen() })
+    if e.is_disabled() {
+        v.text_box("action", words, .Fill, .Fill, st)
+        v.describe_disabled()
+    } else {
+        v.button_held("action", words, .Fill, .Fill, st, at)
+    }
+}
+
+/// What the page says of `vein.leading`, placed in the open box.
+///
+/// ```blood
+/// h.leading(mut v)
+/// ```
+pub fn Header.leading<Msg>(h: Header, mut v: ui.View<Msg>) { v.place_part(.Leading) }
+
+/// What the page says of `vein.trailing`, placed in the open box: the page's actions.
+///
+/// ```blood
+/// h.trailing(mut v)
+/// ```
+pub fn Header.trailing<Msg>(h: Header, mut v: ui.View<Msg>) { v.place_part(.Trailing) }
+
+/// Whether the page says anything of `vein.foot`.
+///
+/// ```blood
+/// if h.has_foot(v) { v.col("foot", ui.Box {}) { mut v => h.foot(mut v) } }
+/// ```
+pub fn Header.has_foot<Msg>(h: Header, v: ui.View<Msg>) -> bool { v.has_part(.Foot) }
+
+/// What the page says of `vein.foot`, placed in the open box.
+///
+/// ```blood
+/// h.foot(mut v)
+/// ```
+pub fn Header.foot<Msg>(h: Header, mut v: ui.View<Msg>) { v.place_part(.Foot) }

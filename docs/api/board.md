@@ -349,5 +349,9 @@ pub struct Layout {
     /// A small card later in the order fills a hole that an earlier, wider one left. Off, no card stands before the one
     /// that comes before it.
     pub fill: bool = true
+    /// Where a row that its cards do not fill stands: at its start, in its middle (`.Center`) or at its end;
+    /// `.Baseline` is `.Start`. A lone card that `stretch` widens fills its row. A row that a card of several rows stands
+    /// in stays where it is.
+    pub short: ui.Align = .Start
 }
 ```

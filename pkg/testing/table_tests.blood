@@ -20,6 +20,8 @@ priv struct App {
     tab: u64 = 0
     /// The last value typed into a cell, which what the same tap did next does not write over.
     typed: str = ""
+    /// The app reads from the right.
+    mirrored: bool = false
 }
 
 /// What the rows are read from: a field of its own, so that the table may change while its cells are read.
@@ -60,7 +62,8 @@ priv fn table_cell(row: u64, col: u64) -> vein.TableCell {
 impl ui.App<Msg> for App {
     fn draw(s: Self, mut v: ui.View<Msg>) {
         let e = s.system.env(vein.Theme {})
-        v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(8.0, 8.0) }) { mut v =>
+        let way = v.style(ui.Style { direction: if s.mirrored { .RightToLeft } else { .LeftToRight }, pad: ui.Insets.xy(8.0, 8.0) })
+        v.col("page", ui.Box { w: .Fill, h: .Fill, style: way }) { mut v =>
             if s.beside {
                 vein.button(mut v, e, "other", "Elsewhere", .Tab(s.tab))
                 vein.picker(mut v, e, "tabs", ["Invoices", "Notes tab"], s.tab) { i => .Tab(i) }
@@ -221,6 +224,32 @@ test "narrow, the first column stays and a finger moves the others" {
     let _ = p.settle(mut app)
     assert p.check(p.rect("Client").x == name.x, "the first stays")
     assert p.sees("Notes") && p.gone("Due")
+}
+
+test "right to left the columns are a mirror image: the first stays at the right and a finger moves the others the other way" {
+    let p = testing.phone_of<Msg>(360, 700)
+    let app = App { mirrored: true }
+    p.show(mut app)
+    let name = p.rect("Client")
+    assert p.check(name.x > p.rect("Due").x, "Client at ${name.x}, Due at ${p.rect("Due").x}")
+    assert p.sees("Due") && p.gone("Notes")
+    assert p.swipe(mut app, of("Cedar"), .Right, 200.0)
+    let _ = p.settle(mut app)
+    assert p.check(p.rect("Client").x == name.x, "the first stays")
+    assert p.sees("Notes") && p.gone("Due")
+}
+
+test "right to left a column grows as its edge is dragged to the left" {
+    let p = testing.phone_of<Msg>(900, 700)
+    p.mouse()
+    let app = App { mirrored: true }
+    p.show(mut app)
+    let due = p.rect("Due")
+    p.finger_down(mut app, due.x + 3.0, due.y + due.h * 0.5)
+    p.move_by(mut app, -60.0, 0.0)
+    p.lift(mut app)
+    assert p.check(p.rect("Due").w > due.w + 50.0, "${p.rect("Due").w} from ${due.w}")
+    assert app.table.sort.len() == 0
 }
 
 test "with no room to hold the first column beside the rest, the rows are a list" {

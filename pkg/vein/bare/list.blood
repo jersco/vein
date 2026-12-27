@@ -1,0 +1,332 @@
+/// Lines that are gone through with the keys, with nothing drawn: for a list of files, of contacts, of what a field
+/// suggests.
+namespace vein.bare
+
+/// What the keys of a `list` ask for. `List.follow` does the sums for where they are, or do your own.
+@derive(Copy, Eq, Show)
+pub enum ListTap {
+    /// The keys go to line `i`.
+    To(u64)
+    /// A letter was typed: the next line that begins with it.
+    Type(u32)
+    /// Return on line `i`.
+    Pick(u64)
+    /// Space on line `i`.
+    Toggle(u64)
+    /// Shift and an arrow: line `i` is chosen too. Only with `many`.
+    Extend(u64)
+    /// Choose all. Only with `many`.
+    All
+}
+
+/// Who has the keyboard: the list, or a text field over it that keeps it, as a combobox's, where only Up, Down and
+/// Return are the list's.
+@derive(Copy, Eq)
+pub enum ListKeys {
+    List
+    Field
+}
+
+/// `many` is for a list of which several can be chosen. `dim` is how faint it all is while disabled. Without `counts` a
+/// screen reader hears only a line's words, and that a chosen one is: for lines that do something, as a menu's.
+pub struct ListSpec { pub many: bool = false, pub keys: ListKeys = .List, pub dim: f32 = 1.0, pub counts: bool = true }
+
+/// Where the keys are: your app keeps it, and says what else is chosen.
+@derive(Copy)
+pub struct List { pub at: Option<u64> = .None }
+
+/// Takes the keys where `t` says, among the lines that say `words`, one for each.
+///
+/// ```blood
+/// .Files(t) => s.list.follow(t, s.names.view_of())
+/// ```
+pub fn List.follow(mut l: List, t: ListTap, words: [str]) {
+    match t {
+        .To(i) => { l.at = .Some(i) }
+        .Extend(i) => { l.at = .Some(i) }
+        .Type(ch) => {
+            let next = begins_next(l.at, words, ch)
+            if next is .Some(_) { l.at = next }
+        }
+        .Pick(_) => ()
+        .Toggle(_) => ()
+        .All => ()
+    }
+}
+
+/// The next line after `at`, round at the end, whose words begin with `ch`, capital or not.
+priv fn begins_next(at: Option<u64>, words: [str], ch: u32) -> Option<u64> {
+    let count = words.len()
+    let from = if at is .Some(a) { a + 1 } else { 0 }
+    for k in 0..count {
+        let i = (from + k) % count
+        for c in words[i].chars() {
+            let first: u32 = c
+            if small(first) == small(ch) { return .Some(i) }
+            break
+        }
+    }
+    .None
+}
+
+/// A to Z and the letters of western Europe in their small form; any other as it is.
+priv fn small(c: u32) -> u32 {
+    if (c >= 65u32 && c <= 90u32) || (c >= 0xC0u32 && c <= 0xDEu32 && c != 0xD7u32) { c + 32u32 } else { c }
+}
+
+/// The lines of a `list` or of `lines`, handed to your block: make each with `l.line`.
+@derive(Copy)
+pub struct Lines {
+    /// How many there are.
+    pub count: u64
+    /// The line the keys are on, if your app keeps one.
+    pub at: Option<u64>
+    pub disabled: bool
+    /// Whether a screen reader hears each line's place.
+    counts: bool
+    /// The list's own scope, under which each line is told apart, and the stop that has the keys.
+    id: ui.Id
+    keys: ui.Id
+    /// How many times the keys have moved, so that the line they come to is brought into view, and whether they did
+    /// just now.
+    turn: u64
+    moved: bool
+}
+
+/// `count` lines that the arrow keys, Home, End, Return, Space and typed letters go through. `at` is the line they are
+/// on, kept by your app, which gets a `ListTap` from `send`; with `.None` the keyboard's own focus is the line and
+/// only the arrow keys move it, as in a menu. Your block draws all of it, and may be a `v.lazy`.
+///
+/// Your own `v.key` in the block wins over the list's, and while a text field in the list has the keyboard the list
+/// leaves the keys to it.
+///
+/// ```blood
+/// vein.bare.list(mut v, e, "files", ui.Box {}, names.len(), s.list.at, { t => .Files(t) }) { mut v, move l =>
+///     for i in 0..names.len() {
+///         v.stack_ix(i, ui.Box { h: .Fixed(32.0) }) { mut v =>
+///             let s = l.line(mut v, e, i, names[i], chosen == i, .Choose(i))
+///             v.row("words", ui.Box { h: .Fill, align: .Center }) { mut v =>
+///                 v.read_once()
+///                 vein.span(mut v, e, "name", names[i], if s.on { .Headline } else { .Body }, .Primary)
+///             }
+///         }
+///     }
+/// }
+/// ```
+pub fn list<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, count: u64, at: Option<u64>, send: |ListTap| -> Msg, spec: ListSpec = ListSpec {}, body: |mut ui.View<Msg>, move Lines| -> ()) {
+    let fade = v.style(ui.Style { opacity: if e.is_disabled() { spec.dim } else { 1.0 }, pad: ui.Insets.zero() })
+    v.stack("${key}.all", ui.Box { w: b.w, h: b.h, style: fade }) { mut v =>
+        let mark = v.declared()
+        let l = listing(mut v, e, count, at, spec.counts)
+        // One stop for all of it, under the lines: it has the keyboard while the arrows and letters go through them.
+        let stops = at is .Some(_) && spec.keys == .List && !l.disabled && count > 0
+        if stops {
+            let face = v.style(e.ringed(e.unseen()))
+            vein.press_box(mut v, "keys", "", .Fill, .Fill, face, false, send(.To(here(at, count))))
+            v.decorative()
+            // Letters come to what has the keyboard, so only while this has it.
+            v.on_input({ move ev => match typed(ev) {
+                .Some(ch) => .Send(send(.Type(ch)))
+                .None => .Pass
+            } })
+        }
+        v.col(key, b) { mut v =>
+            if at is .None && spec.keys == .List { v.arrow_keys() }
+            body(mut v, l)
+        }
+        if l.disabled || count == 0 { return }
+        if spec.keys == .Field {
+            field_keys(mut v, l, send(.To(below(at, count))), send(.To(above(at, count))))
+            if at is .Some(a) && a < count { v.key(.Enter, ui.Mods {}, send(.Pick(a))) }
+            return
+        }
+        let .Some(a) = at else { return }
+        // The keys are the list's when nothing has the keyboard or something in it has, and it takes no words.
+        if !(e.focused.is_none() || v.has_since(mark, e.focused)) || v.field_since(mark, e.focused) { return }
+        let none = ui.Mods {}
+        v.key(.Up, none, send(.To(above(at, count))), l.keys)
+        v.key(.Down, none, send(.To(below(at, count))), l.keys)
+        v.key(.Home, none, send(.To(0)), l.keys)
+        v.key(.End, none, send(.To(count - 1)), l.keys)
+        if spec.many {
+            v.key(.Up, ui.Mods { shift: true }, send(.Extend(above(at, count))), l.keys)
+            v.key(.Down, ui.Mods { shift: true }, send(.Extend(below(at, count))), l.keys)
+            v.key(.Char { ch: 97u32 }, ui.Mods { cmd: true }, send(.All))
+        }
+        // A button the keyboard was tabbed to is pressed by itself.
+        if a < count && (e.key_focus.is_none() || e.key_focus == l.keys) {
+            v.key(.Enter, none, send(.Pick(a)))
+            v.key(.Space, none, send(.Toggle(a)))
+        }
+    }
+}
+
+/// `count` lines that the arrow keys move the keyboard through, as a menu's: your app keeps nothing of where they are,
+/// and Return and Space press the one that has the keyboard. `spec.many` and `spec.keys` say nothing here.
+///
+/// ```blood
+/// vein.bare.lines(mut v, e, "sorts", ui.Box {}, names.len()) { mut v, move l =>
+///     for i in 0..names.len() {
+///         v.stack_ix(i, ui.Box { h: .Fixed(32.0) }) { mut v =>
+///             let _ = l.line(mut v, e, i, names[i], chosen == i, .Choose(i))
+///             v.row("words", ui.Box { h: .Fill, align: .Center }) { mut v =>
+///                 v.read_once()
+///                 vein.span(mut v, e, "name", names[i], .Body, .Primary)
+///             }
+///         }
+///     }
+/// }
+/// ```
+pub fn lines<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, count: u64, spec: ListSpec = ListSpec {}, body: |mut ui.View<Msg>, move Lines| -> ()) {
+    v.col(key, b) { mut v =>
+        let l = listing(mut v, e, count, .None, spec.counts)
+        v.arrow_keys()
+        body(mut v, l)
+    }
+}
+
+/// Says where the keys are and counts their moves.
+priv fn listing<Msg>(mut v: ui.View<Msg>, e: vein.Env, count: u64, at: Option<u64>, counts: bool) -> Lines {
+    let id = v.scope_id()
+    let now: f32 = if at is .Some(i) { i.to_f32() } else { -1.0 }
+    let seen = v.slide("at", now)
+    let turn = v.slide("turn", 0.0)
+    let moves = if seen.x != now { turn.x + 1.0 } else { turn.x }
+    v.slide_set(seen, now)
+    let moved = moves != turn.x
+    v.slide_set(turn, moves)
+    Lines { count, at, disabled: e.is_disabled(), counts, id, keys: id.child("keys"), turn: moves.to_u64(), moved }
+}
+
+/// The lines as a `View.lazy` list, when there are many: only those near the screen are made, and the page goes to the
+/// line the keys come to, however far that is. `guess` is about how high a line is.
+///
+/// ```blood
+/// vein.bare.list(mut v, e, "files", ui.Box {}, names.len(), s.list.at, { t => .Files(t) }) { mut v, move l =>
+///     l.lazy(mut v, "lines", 32.0) { mut v, i => file_line(mut v, e, l, i) }
+/// }
+/// ```
+@inline
+pub fn Lines.lazy<Msg>(l: Lines, mut v: ui.View<Msg>, key: str, guess: f32, body: |mut ui.View<Msg>, u64| -> ()) {
+    if l.moved && l.at is .Some(i) { v.lazy_show(key, l.count, guess, i) }
+    v.lazy(key, l.count, guess) { mut v, i => body(mut v, i) }
+}
+
+/// Up and Down of a list under a text field, which keeps the keyboard.
+priv fn field_keys<Msg>(mut v: ui.View<Msg>, l: Lines, move down: Msg, move up: Msg) {
+    v.key(.Up, ui.Mods {}, move up)
+    v.key(.Down, ui.Mods {}, move down)
+}
+
+priv fn here(at: Option<u64>, count: u64) -> u64 { if at is .Some(a) { std.num.min<u64>(a, count - 1) } else { 0 } }
+
+priv fn above(at: Option<u64>, count: u64) -> u64 {
+    if at is .Some(a) { if a > 0 { std.num.min<u64>(a - 1, count - 1) } else { 0 } } else { count - 1 }
+}
+
+priv fn below(at: Option<u64>, count: u64) -> u64 { if at is .Some(a) { std.num.min<u64>(a + 1, count - 1) } else { 0 } }
+
+/// The letter or figure an input event types, if it types one.
+priv fn typed(ev: ui.InputEvent) -> Option<u32> {
+    match ev.kind {
+        .Text { text } => {
+            for c in text.chars() {
+                let ch: u32 = c
+                return .Some(ch)
+            }
+            .None
+        }
+        .Key { key, repeat: _ } => match key {
+            .Char { ch } => if ev.mods.cmd || ev.mods.ctrl { .None } else { .Some(ch) }
+            _ => .None
+        }
+        _ => .None
+    }
+}
+
+priv fn line_id(of: ui.Id, i: u64) -> ui.Id { of.index(i).child("line") }
+
+/// The stop of line `i`, for what asks about one before it is made, such as a mark that lies under all the lines.
+///
+/// ```blood
+/// let lit = v.is_hovered(l.stop(i))
+/// ```
+pub fn Lines.stop(l: Lines, i: u64) -> ui.Id { line_id(l.id, i) }
+
+/// Makes the `v.stack` this is called in line `i`: a press of all of it sends `msg`, under what you draw in it after,
+/// which begins with `v.read_once()` where it says `words` again. A screen reader says `words`, whether it is `chosen`
+/// and its place among them. `s.on` is `chosen` and `s.active` says that the keys are on it.
+///
+/// ```blood
+/// let s = l.line(mut v, e, i, names[i], chosen == i, .Choose(i))
+/// ```
+pub fn Lines.line<Msg>(l: Lines, mut v: ui.View<Msg>, e: vein.Env, i: u64, words: str, chosen: bool, move msg: Msg) -> State {
+    let id = line_id(l.id, i)
+    let off = e.is_disabled()
+    let held = !off && e.held == id
+    let active = if l.at is .Some(a) { a == i } else { e.key_focus == id }
+    v.open_as(l.id.index(i))
+    let down = v.live("down", if held { 1.0 } else { 0.0 }, e.theme.motion.touch)
+    let face = v.style(e.ringed(e.unseen()))
+    vein.press_box(mut v, "line", words, .Fill, .Fill, face, off, move msg)
+    if l.counts {
+        let place = i + 1
+        let all = l.count
+        v.describe(if chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, e.fill("{at} of {count}", [("at", "$place"), ("count", "$all")]))
+    } else if chosen { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
+    v.close_as()
+    // The keys came to it: it is brought into view, but not where the list first appears.
+    if active && l.at is .Some(_) && l.turn > 0 { v.reveal(l.turn, .Nearest) }
+    let focused = e.key_focus == id || (active && e.key_focus == l.keys)
+    State { on: chosen, active, pressed: held, focused, disabled: off, busy: e.busy, value: i.to_f32(), at: down, press: down, lift: down, id }
+}
+
+/// What a finger that slides over lines is doing: see `sweep`.
+@derive(Copy)
+pub struct Swept {
+    /// The line it is on.
+    pub on: Option<u64>
+    /// The one it has just let go on.
+    pub let_go: Option<u64>
+}
+
+/// A finger that slides over lines and lets go on one, as in a menu: it may be the finger whose holding opened them, and
+/// lifting it where it rested chooses nothing. `area` is where the lines lie in the window and `ends` how far down it
+/// each ends. Call it in a box that holds them, and in every draw while they are up. It ticks as it comes to another
+/// line. Which of them are disabled is yours to know. Lines that scroll keep the finger: do not sweep those.
+///
+/// ```blood
+/// let area = v.where_is(v.scope_id().child("sorts"), ui.Rect.zero())
+/// let swept = vein.bare.sweep(mut v, area, [32.0, 64.0, 96.0])
+/// if swept.let_go is .Some(i) { v.answer(.Choose(i)) }
+/// ```
+pub fn sweep<Msg>(mut v: ui.View<Msg>, area: ui.Rect, ends: [f32]) -> Swept {
+    let hot = v.slide("hot", -1.0)
+    // Asked for in every draw, or it would be forgotten between two moves of the finger.
+    let far = v.slide("far", 0.0)
+    let mine = v.pan(.Vertical)
+    let is_at: Option<u64> = if hot.x < 0.0 { .None } else { .Some(hot.x.to_u64()) }
+    let Option.Some(ev) = (if mine is .Some(_) { mine } else { v.finger() }) else { return Swept { on: is_at, let_go: .None } }
+    let slid = mine is .Some(_) || far.x > 0.5 || ev.dx * ev.dx + ev.dy * ev.dy > 100.0
+    let on: f32 = -1.0
+    if slid && area.contains(ev.x, ev.y) && ends.len() > 0 {
+        on = 0.0
+        for i in 0..ends.len() - 1 { if ev.y - area.y >= ends[i] { on = (i + 1).to_f32() } }
+    }
+    if ev.kind is .End | .Cancel {
+        v.slide_set(hot, -1.0)
+        v.slide_set(far, 0.0)
+        let let_go: Option<u64> = if ev.kind is .End && on >= 0.0 { .Some(on.to_u64()) } else { .None }
+        return Swept { on: .None, let_go }
+    }
+    if slid { v.slide_set(far, 1.0) }
+    // Nothing more to say until the finger is on another line, or, off them, until it comes onto one.
+    if on < 0.0 { v.quiet_outside(area) } else {
+        let i = on.to_u64()
+        let above = if i > 0 { ends[i - 1] } else { 0.0 }
+        v.quiet_within(ui.Rect { x: area.x, y: area.y + above, w: area.w, h: ends[i] - above })
+    }
+    if on != hot.x && on >= 0.0 { v.feel(.Tick) }
+    v.slide_set(hot, on)
+    Swept { on: if on < 0.0 { .None } else { .Some(on.to_u64()) }, let_go: .None }
+}

@@ -1,0 +1,186 @@
+/// "Your own look", the lists: rows with buttons behind them, rows that change places, a head that opens and a strip
+/// wider than its place. All three looks show the same things.
+namespace gallery
+
+priv const OWN_NOTES: [str; 3] = ["Call the printer", "Water the ferns", "Send the invoice"]
+priv const OWN_STEPS: [str; 3] = ["Measure", "Cut", "Sand"]
+priv const OWN_NEEDS: [str; 2] = ["Oak, two boards", "Wood glue"]
+priv const OWN_FILTERS: [str; 7] = ["All", "Today", "This week", "Pinned", "Shared", "Archived", "Deleted"]
+
+pub struct OwnRows {
+    notes: Vec<u64> = [0u64, 1u64, 2u64]
+    pinned: Option<u64> = .None
+    steps: Vec<u64> = [0u64, 1u64, 2u64]
+    needs: bool = false
+    filter: u64 = 0
+}
+
+pub enum OwnRowsMsg { Pin(u64), Delete(u64), Restore, Step(u64, u64), Needs(bool), Filter(u64) }
+
+pub fn OwnRows.on(mut s: OwnRows, m: OwnRowsMsg) {
+    match m {
+        .Pin(id) => s.pinned = if s.pinned == .Some(id) { .None } else { .Some(id) }
+        .Delete(id) => s.notes.retain { n => n != id }
+        .Restore => s.notes = [0u64, 1u64, 2u64]
+        .Step(from, to) => vein.move_item(mut s.steps, from, to)
+        .Needs(open) => s.needs = open
+        .Filter(i) => s.filter = i
+    }
+}
+
+priv fn OwnRows.words(s: OwnRows, id: u64) -> str { if s.pinned == .Some(id) { "${OWN_NOTES[id]}, pinned" } else { OWN_NOTES[id].clone() } }
+
+/// What a note can do: the same buttons behind the row, and actions for a screen reader, in every look.
+priv fn note_actions(id: u64) -> [vein.RowAction<Msg>; 2] {
+    [
+        vein.RowAction { words: "Pin", symbol: "pin", swipe: .Leading, msg: .OwnRows(.Pin(id)) }
+        vein.RowAction { words: "Delete", symbol: "trash", role: .Destructive, msg: .OwnRows(.Delete(id)) }
+    ]
+}
+
+pub fn App.own_look_lists(s: App, mut v: ui.View<Msg>, e: vein.Env, look: u64) {
+    if look == VEIN_LOOK { s.vein_lists(mut v, e) }
+    else if look == LEDGER_LOOK { s.ledger_lists(mut v, e) }
+    else { s.plain_lists(mut v, e) }
+}
+
+priv fn App.vein_lists(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let rows = s.own_rows
+    vein.scroll_row(mut v, e, "filters", 44.0, 8.0) { mut v =>
+        for i in 0u64..7u64 { vein.chip(mut v, e, OWN_FILTERS[i], OWN_FILTERS[i], i == rows.filter, .OwnRows(.Filter(i))) }
+    }
+    vein.section(mut v, e, "notes", "Notes", "") { mut v =>
+        for id in rows.notes {
+            vein.swipe_row(mut v, e, "note$id", note_actions(id)) { mut v =>
+                vein.cell(mut v, e, "words", vein.Cell {}) { mut v => vein.span(mut v, e, "w", rows.words(id), .Body, .Primary) }
+            }
+        }
+        if rows.notes.len() == 0 { vein.button(mut v, e, "restore", "Bring them back", .OwnRows(.Restore)) }
+    }
+    vein.section(mut v, e, "steps", "Steps", "") { mut v =>
+        vein.reorder(mut v, e, "order", rows.steps.len(), { from, to => .OwnRows(.Step(from, to)) }) { mut v, i =>
+            vein.cell(mut v, e, "words", vein.Cell {}) { mut v => vein.span(mut v, e, "w", OWN_STEPS[rows.steps[i]], .Body, .Primary) }
+        }
+        vein.row(mut v, e, "needs", vein.Row { title: "What this needs", tap: .Some(.OwnRows(.Needs(!rows.needs))), ends: .Open(rows.needs) })
+        vein.unfold(mut v, e, "needs.inside", rows.needs) { mut v =>
+            for i in 0u64..2u64 { vein.cell(mut v, e, OWN_NEEDS[i], vein.Cell {}) { mut v => vein.span(mut v, e, "w", OWN_NEEDS[i], .Body, .Secondary) } }
+        }
+    }
+}
+
+priv fn App.ledger_lists(s: App, mut v: ui.View<Msg>, around: vein.Env) {
+    let e = s.ledger_env()
+    let c = ledger_colors(around)
+    let rows = s.own_rows
+    let page = ground(mut v, c.paper, 2.0)
+    v.col("ledger_lists", ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.all(20.0), style: page }) { mut v =>
+        vein.bare.strip(mut v, e, "filters", ui.Box { h: .Fixed(44.0), gap: 22.0 }) { mut v, move _at =>
+            for i in 0u64..7u64 {
+                let on = i == rows.filter
+                vein.bare.press(mut v, e, OWN_FILTERS[i], OWN_FILTERS[i], ui.Box { w: .Hug, h: .Fixed(44.0), justify: .Center }, .OwnRows(.Filter(i)), vein.bare.PressSpec { on: .Some(on) }) { mut v, move _s =>
+                    set_in(mut v, e, "word", OWN_FILTERS[i], 17.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if on { c.green } else { c.ink })
+                }
+            }
+        }
+        ledger_rule(mut v, c, "rule1")
+        for id in rows.notes { ledger_note(mut v, e, c, id, rows.words(id)) }
+        if rows.notes.len() == 0 {
+            vein.bare.press(mut v, e, "restore", "Bring them back", ui.Box { h: .Fixed(48.0), justify: .Center }, .OwnRows(.Restore)) { mut v, move _s =>
+                set_in(mut v, e, "word", "Bring them back", 17.0, ui.FACE_SEMIBOLD, c.green)
+            }
+        }
+        vein.bare.reorder(mut v, e, "order", rows.steps.len(), { from, to => .OwnRows(.Step(from, to)) }) { mut v, i, move s =>
+            let paper = ground(mut v, if s.lifted { c.rule } else { c.paper }, 0.0)
+            v.col("step", ui.Box { w: .Fill, style: paper }) { mut v =>
+                v.row("line", ui.Box { w: .Fill, h: .Fixed(48.0), gap: 12.0, align: .Center }) { mut v =>
+                    set_in(mut v, e, "number", "${i + 1}.", 17.0, ui.FACE_SEMIBOLD, c.green)
+                    set_in(mut v, e, "word", OWN_STEPS[rows.steps[i]], 19.0, ui.FACE_REGULAR, c.ink)
+                }
+                ledger_rule(mut v, c, "rule")
+            }
+        }
+        vein.bare.toggle(mut v, e, "needs", "What this needs", ui.Box { w: .Fill, h: .Fixed(44.0) }, rows.needs, { on => .OwnRows(.Needs(on)) }, vein.bare.ToggleSpec { says: .Opens }) { mut v, move t =>
+            v.row("line", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                set_in(mut v, e, "label", "What this needs", 19.0, ui.FACE_SEMIBOLD, c.ink)
+                vein.spacer(mut v)
+                set_in(mut v, e, "sign", if t.on { "close" } else { "open" }, 15.0, ui.FACE_REGULAR, c.green)
+            }
+        }
+        vein.unfold(mut v, e, "needs.inside", rows.needs) { mut v =>
+            for i in 0u64..2u64 { set_in(mut v, e, OWN_NEEDS[i], OWN_NEEDS[i], 17.0, ui.FACE_REGULAR, c.ink) }
+        }
+    }
+}
+
+/// A line of the ledger that is pulled aside: a block of green to pin it, one of ink to strike it out.
+priv fn ledger_note(mut v: ui.View<Msg>, e: vein.Env, c: Ledger, id: u64, words: str) {
+    let acts = note_actions(id)
+    vein.bare.swipe(mut v, e, "note$id", ui.Box {}, acts) { mut v, move w =>
+        for i in 0u64..2u64 {
+            w.button(mut v, e, i, ui.Box {}) { mut v, move _s =>
+                let block = ground(mut v, if i == 0u64 { c.green } else { c.ink }, 0.0)
+                v.col("block", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: block }) { mut v =>
+                    set_in(mut v, e, "word", if i == 0u64 { "Pin" } else { "Strike" }, 15.0, ui.FACE_SEMIBOLD, c.paper)
+                }
+            }
+        }
+        let paper = ground(mut v, c.paper, 0.0)
+        v.col("line", ui.Box { w: .Fill, style: paper }) { mut v =>
+            w.row(mut v)
+            v.col("words", ui.Box { w: .Fill, h: .Fixed(48.0), justify: .Center }) { mut v => set_in(mut v, e, "word", words, 19.0, ui.FACE_REGULAR, c.ink) }
+            ledger_rule(mut v, c, "rule")
+        }
+    }
+}
+
+/// Boxes and words again.
+priv fn App.plain_lists(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let Plain { soft, hard, paper } = plain_colors(e)
+    let rows = s.own_rows
+    v.col("plain_lists", ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.all(20.0) }) { mut v =>
+        vein.bare.strip(mut v, e, "filters", ui.Box { h: .Fixed(44.0), gap: 8.0 }) { mut v, move _at =>
+            for i in 0u64..7u64 {
+                let on = i == rows.filter
+                let box = ui.Box { w: .Hug, h: .Fixed(44.0), align: .Center, justify: .Center, pad: ui.Insets.xy(16.0, 0.0), style: ground(mut v, if on { soft } else { paper }, 4.0) }
+                vein.bare.press(mut v, e, OWN_FILTERS[i], OWN_FILTERS[i], box, .OwnRows(.Filter(i)), vein.bare.PressSpec { on: .Some(on) }) { mut v, move _s =>
+                    vein.span(mut v, e, "word", OWN_FILTERS[i], .Body, .Primary)
+                }
+            }
+        }
+        for id in rows.notes {
+            let words = rows.words(id)
+            vein.bare.swipe(mut v, e, "note$id", ui.Box {}, note_actions(id)) { mut v, move w =>
+                for i in 0u64..2u64 {
+                    w.button(mut v, e, i, ui.Box {}) { mut v, move _s =>
+                        v.col("box", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: ground(mut v, soft, 0.0) }) { mut v =>
+                            vein.span(mut v, e, "word", if i == 0u64 { "Pin" } else { "Delete" }, .Body, .Primary)
+                        }
+                    }
+                }
+                v.col("line", ui.Box { w: .Fill, h: .Fixed(48.0), justify: .Center, pad: ui.Insets.xy(12.0, 0.0), style: ground(mut v, paper, 0.0) }) { mut v =>
+                    w.row(mut v)
+                    vein.span(mut v, e, "word", words, .Body, .Primary)
+                }
+            }
+        }
+        if rows.notes.len() == 0 {
+            vein.bare.press(mut v, e, "restore", "Bring them back", ui.Box { w: .Fill, h: .Fixed(48.0), align: .Center, justify: .Center, style: ground(mut v, soft, 4.0) }, .OwnRows(.Restore)) { mut v, move _s =>
+                vein.span(mut v, e, "word", "Bring them back", .Headline, .Primary)
+            }
+        }
+        vein.bare.reorder(mut v, e, "order", rows.steps.len(), { from, to => .OwnRows(.Step(from, to)) }) { mut v, i, move s =>
+            v.col("step", ui.Box { w: .Fill, h: .Fixed(48.0), justify: .Center, pad: ui.Insets.xy(12.0, 0.0), style: ground(mut v, if s.lifted { soft } else { paper }, 4.0) }) { mut v =>
+                vein.span(mut v, e, "word", OWN_STEPS[rows.steps[i]], .Body, .Primary)
+            }
+        }
+        vein.bare.toggle(mut v, e, "needs", "What this needs", ui.Box { w: .Fill, h: .Fixed(44.0) }, rows.needs, { on => .OwnRows(.Needs(on)) }, vein.bare.ToggleSpec { says: .Opens }) { mut v, move t =>
+            v.row("line", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center }) { mut v =>
+                vein.shape(mut v, "box", .Fixed(12.0), .Fixed(12.0), if t.on { hard } else { soft }, .Rounded, 2.0)
+                vein.span(mut v, e, "label", "What this needs", .Headline, .Primary)
+            }
+        }
+        vein.unfold(mut v, e, "needs.inside", rows.needs) { mut v =>
+            for i in 0u64..2u64 { vein.span(mut v, e, OWN_NEEDS[i], OWN_NEEDS[i], .Body, .Secondary) }
+        }
+    }
+}

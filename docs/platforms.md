@@ -109,8 +109,10 @@ Vulkan where the phone has Vulkan 1.1 and its driver is not one known to crash o
 older PowerVR, several Exynos and older MediaTek chips, and Huawei's), and with OpenGL ES otherwise. The picture is the
 same. Should Vulkan crash, the next start draws with OpenGL ES and keeps to it until the app or the phone's system is
 updated; should it only give up, the app goes on with OpenGL ES until its process ends. Vulkan has not yet run on a real
-phone. `VEIN_PAINTER=vulkan vein dev android` forces it on one phone until it restarts (`opengl`, `auto` and `app` are
-the other words: `app` gives the choice back to app.json). The log, `adb logcat -s Blood`, says which one runs and why.
+phone, and it does not blur under bars: they have [the fade alone](styling.md#the-edge). So does a chip older than
+OpenGL ES 3.1; `adb shell setprop debug.vein.soften 1` blurs all the same and `0` never, from the app's next start, to
+see or to time the difference. `VEIN_PAINTER=vulkan vein dev android` forces Vulkan on one phone until it restarts
+(`opengl`, `auto` and `app` are the other words: `app` gives the choice back to app.json). The log, `adb logcat -s Blood`, says which one runs and why.
 
 Apps look the same as on an iPhone, with Android's manners: its Back button and gesture, its font, and Material Symbols
 for icons. So far it was only run in emulators. [Widgets](widgets.md#on-android) work on the Home
@@ -166,7 +168,8 @@ sheets, menus and alerts.
 ## Web
 
 `build/web/notes` is a folder of plain files. Put it on any host that serves https, also in a subfolder. The smallest
-starter is about 770 KB to load the first time, compressed, and the Gallery 2.4 MB. It needs a current Chrome, Edge, Safari or Firefox with
+starter's code is about 580 KB to load the first time, compressed, and the Gallery's 2.3 MB; fonts and pictures come on
+top (a new app's font: 150 KB). It needs a current Chrome, Edge, Safari or Firefox with
 WebGL 2.
 
 When your Blood code stops, a phone's [report](device.md#events-errors-and-crashes) names the file and line, and a
@@ -202,7 +205,8 @@ readers, and typing goes through a real text field, so other languages' keyboard
 `"manifest"` in `app.json` is added to the web app's manifest, for example `{ "theme_color": "#dc2626" }`.
 
 The first web build looks for a WebAssembly linker (`wasm-ld`, Zig or Rust's). Without one it downloads Zig (54 MB) into
-`.toolchain/` and checks it.
+`.toolchain/` and checks it. A build is optimized at link time, which takes a linker no older than your clang: with an
+older one, the app comes out a quarter larger, and vein says so.
 
 ## What works where
 
@@ -255,9 +259,10 @@ What is missing answers with an `unavailable` error, never a crash, so one `Fail
 
 ## Wide windows
 
-`form` and `navigation` keep their cards in a column in the middle, at most `vein.Space { widest: 760.0 }` wide, and a
-sheet becomes a card in the middle. For more on a wide screen there are `vein.split_view`, columns side by side that
-become screens that push where there is no room, and `vein.sidebar_view` for a [window with a
+`form` and `navigation` keep their cards in a [column in the middle](components.md#how-wide-a-page-is), a sheet
+becomes a card in the middle, and in a window 900 points wide the tabs of a `tab_view` stand down the left. For more on
+a wide screen there are `vein.split_view`, columns side by side that become screens that push where there is no room,
+and `vein.sidebar_view` for a [window with a
 sidebar](components.md#settings-windows). Or look at the size yourself: `if v.width() > 900.0 { ... }`.
 
 ## Not done

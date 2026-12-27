@@ -76,3 +76,40 @@ test "a phone that cannot be reached is said so, not in CoreDevice's words" {
 priv fn said(err: str) -> str {
     try { tool.phone_ok(tool.Ran { ok: false, out: "", err: err.clone() })?; "" } catch { tool.Stop { words, .. } => words.clone() }
 }
+
+/// The shape of `devicectl list devices`: a phone at home, one that is not here, and one that was never paired.
+const LISTED: str = "{\"result\":{\"devices\":[{\"hardwareProperties\":{\"platform\":\"iOS\",\"reality\":\"physical\",\"udid\":\"A1\"},\"connectionProperties\":{\"tunnelState\":\"unavailable\",\"pairingState\":\"paired\"},\"deviceProperties\":{\"name\":\"Away\"}},{\"hardwareProperties\":{\"platform\":\"iOS\",\"reality\":\"physical\",\"udid\":\"N2\"},\"connectionProperties\":{\"tunnelState\":\"disconnected\",\"pairingState\":\"paired\"},\"deviceProperties\":{\"name\":\"Near\"}},{\"hardwareProperties\":{\"platform\":\"iOS\",\"reality\":\"physical\",\"udid\":\"S3\"},\"connectionProperties\":{\"tunnelState\":\"unavailable\",\"pairingState\":\"unpaired\"},\"deviceProperties\":{\"name\":\"Stranger\"}}]}}"
+
+test "vein run and vein dev build for a phone that is away, and for one in reach first" {
+    let all = tool.iphones(tool.parse(LISTED, "devicectl") ?? .Null)
+    assert all.len() == 2u64
+    assert meant(all.clone(), "") == "N2" && meant(all.clone(), "Away") == "A1" && meant(all.clone(), "Stranger") == ""
+    // With two away, one has to be named.
+    let away = tool.iphones(tool.parse(LISTED.replace("disconnected", "unavailable"), "devicectl") ?? .Null)
+    assert meant(away.clone(), "") == "" && meant(away.clone(), "Near") == "N2"
+}
+
+priv fn meant(all: Vec<tool.Device>, name: str) -> str {
+    match tool.phone_for(all, name) { .Some(d) => d.id.clone(), .None => "" }
+}
+
+test "a phone that is locked or away is waited for, or ends the run with --no-wait" {
+    let locked = "ERROR: The application failed to launch. (com.apple.dt.CoreDeviceError error 10002 (0x2712))\n  Unable to launch dev.notes.app because the device was not, or could not be, unlocked. (FBSOpenApplicationErrorDomain error 7 (0x07))\n  BSErrorCodeDescription = Locked\n"
+    let away = "ERROR: A connection to this device could not be established. (com.apple.dt.CoreDeviceError error 4000 (0xFA0))\n  The operation couldn’t be completed. (Network.NWError error 60 - Operation timed out)\n"
+    assert tool.held_up(locked) == .Locked && tool.held_up(away) == .Away && tool.held_up("ERROR: something new") == .Ready
+    assert tool.after_failure(.Phone, .Locked, false) is .Again && tool.after_failure(.Phone, .Away, true) is .Again
+    assert tool.after_failure(.No, .Away, false) is .NotThere && tool.after_failure(.No, .Locked, true) is .NotThere
+    // Anything else waits only for a locked phone that has the app already, as it did.
+    assert tool.after_failure(.Unlock, .Locked, true) is .Again && tool.after_failure(.Unlock, .Away, false) is .Fail
+    // What is not the phone being locked or away is never waited for.
+    assert tool.after_failure(.Phone, .Ready, false) is .Fail
+}
+
+/// From the shape of `devicectl device info lockState`.
+priv fn answered(words: str) -> tool.Reach { tool.reach_of(tool.parse(words.clone(), "devicectl") ?? .Null) }
+
+test "the phone is asked before the build, and said in one line when it is locked or away" {
+    assert answered("{\"result\":{\"passcodeRequired\":true}}") == .Locked && answered("{\"result\":{\"passcodeRequired\":false}}") == .Ready
+    assert tool.reach_of(.Null) == .Away
+    assert tool.before_build(.Ready, "Anna") == "" && tool.before_build(.Locked, "Anna").contains("Anna is locked") && tool.before_build(.Away, "Anna").contains("cannot be reached")
+}

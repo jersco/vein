@@ -8,6 +8,8 @@ pub struct App {
     system: vein.System = vein.System {}
     /// The records are written by `frame`.
     written: bool = false
+    /// The door has depth and its draw leaves out what is seen from behind.
+    solid: bool = false
     /// A button lies over the door.
     covered: bool = false
     follows: bool = false
@@ -34,8 +36,8 @@ impl ui.App<Msg> for App {
         v.stack("all", ui.Box.fill()) { mut v =>
             let camera = v.zoom_by_fingers(2.0, false, 0.5, 2400.0, 1200.0)
             let first = records(9u8)
-            let draw = ui.Draw { shader: shader(), records: ui.Kept.of(first), written: s.written }
-            let said = v.door("door", ui.Box.fill(), ui.Door { draws: [move draw], camera: .Some(camera), wide: 2400.0, high: 1200.0, moving: s.moving, follow: s.follows, note: [7u8, 8u8] })
+            let draw = ui.Draw { shader: shader(), records: ui.Kept.of(first), written: s.written, cull_back: s.solid }
+            let said = v.door("door", ui.Box.fill(), ui.Door { draws: [move draw], camera: .Some(camera), wide: 2400.0, high: 1200.0, moving: s.moving, follow: s.follows, note: [7u8, 8u8], depth: s.solid })
             if said.tap is .Some(t) { v.answer(.Tapped(t)) }
             if said.view is .Some(view) { if s.seen is .None { v.answer(.Seen(view)) } }
             if s.covered { v.button_box("over", "Over", .Fill, .Fill, ui.StyleId.none(), .Pressed) }
@@ -131,10 +133,22 @@ test "a door's shader, its records and its place go with the frame" {
     assert p.check(float(bytes, uniforms + 16u64) == 201.0 - 1200.0, "${float(bytes, uniforms + 16u64)}")
     assert float(bytes, uniforms + 20u64) == 437.0 - 600.0
     assert float(bytes, uniforms + 24u64) == 1.0 && float(bytes, uniforms + 28u64) == 1.0
-    // After the 28 numbers of its place: one draw, of two records and six corners.
-    let draws = uniforms + 112u64
+    // After the 28 numbers of its place: no depth, then one draw, of two records and six corners, that leaves nothing out.
+    assert word(bytes, uniforms + 112u64) == 0u32
+    let draws = uniforms + 116u64
     assert word(bytes, draws) == 1u32
     assert word(bytes, draws + 36u64) == 2u32 && word(bytes, draws + 40u64) == 6u32
+    assert word(bytes, draws + 52u64) == 0u32
+}
+
+test "a door with depth and a draw that leaves out what is seen from behind say so to the painter" {
+    let p = testing.phone<Msg>()
+    let app = App { solid: true }
+    p.show(mut app)
+    let bytes = ui.ios.frame_bytes(p.w, false)
+    let uniforms = data_of(bytes, 2u32) + 4u64
+    let draws = uniforms + 116u64
+    assert word(bytes, uniforms + 112u64) == 1u32 && word(bytes, draws) == 1u32 && word(bytes, draws + 52u64) == 1u32
 }
 
 test "a tap says where in the door's world it fell, and what lies over the door keeps it" {

@@ -1,0 +1,154 @@
+/// A menu drawn with plain words from `vein.bare.layer`, `vein.bare.lines` and `vein.bare.sweep`: opening, keys, a
+/// finger that slides, what a screen reader hears, and the ways out.
+namespace testing.bare_menu_tests
+
+pub enum Msg { Open, Closed, Chose(u64) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    from: Option<ui.Rect> = .None
+    sort: u64 = 0
+    chose: u64 = 0
+}
+
+const NAMES: [str; 3] = ["Name", "Date", "Size"]
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            v.button("sort", "Sort", .Open)
+            let near = s.from ?? ui.Rect.zero()
+            vein.bare.layer(mut v, e, "sorts", s.from is .Some(_), .Some(.Closed), vein.bare.LayerSpec { stands: .By(near) }) { mut v, move o =>
+                o.panel(mut v, e, ui.Box { w: .Fixed(200.0) }) { mut v, move _p => lines(s, mut v, e) }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Open => s.from = .Some(s.system.pressed)
+            .Closed => s.from = .None
+            .Chose(i) => {
+                s.from = .None
+                s.sort = i
+                s.chose += 1
+            }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn lines(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    vein.bare.lines(mut v, e, "lines", ui.Box {}, 3, vein.bare.ListSpec { counts: false }) { mut v, move l =>
+        let area = v.where_is(v.scope_id(), ui.Rect.zero())
+        let swept = vein.bare.sweep(mut v, area, [44.0, 88.0, 132.0])
+        if swept.let_go is .Some(i) { v.answer(.Chose(i)) }
+        for i in 0..l.count {
+            v.stack_ix(i, ui.Box { h: .Fixed(44.0) }) { mut v =>
+                let state = l.line(mut v, e, i, NAMES[i], s.sort == i, .Chose(i))
+                let name = NAMES[i]
+                let words = if swept.on is .Some(n) && n == i { "under $name" } else if state.on { "$name, now" } else { name.clone() }
+                v.row("words", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                    v.read_once()
+                    v.text("name", words, ui.StyleId.none())
+                }
+            }
+        }
+    }
+}
+
+priv fn opened() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    assert p.tap(mut app, "Sort")
+    p.wait(mut app, 1.0)
+    (p, app)
+}
+
+test "bare menu: a press chooses, a screen reader hears the words and the chosen one" {
+    let (p, app) = opened()
+    assert p.check(p.chosen("Name") && !p.chosen("Date"), "the chosen line says so")
+    assert p.check(p.value("Date") == "", "a line of a menu says no place: ${p.value("Date")}")
+    assert p.tap(mut app, "Date")
+    p.wait(mut app, 1.0)
+    assert p.check(app.sort == 1 && app.chose == 1 && p.gone("Size"), "chosen and gone")
+}
+
+test "bare menu: a finger slides onto a line and lets go there" {
+    let (p, app) = opened()
+    let first = p.rect("Name")
+    let x = first.x + first.w * 0.5
+    assert p.touch(mut app, "Name")
+    p.move_to(mut app, x, first.y + 100.0)
+    p.wait(mut app, 0.1)
+    assert p.check(p.sees("under Size"), "the line under the finger")
+    p.lift(mut app)
+    p.wait(mut app, 1.0)
+    assert p.check(app.sort == 2 && app.chose == 1, "let go on it, ${app.sort}")
+}
+
+test "bare menu: Down goes into it, Up to its last line, and Return chooses" {
+    for way in 0..2u64 {
+        let (p, app) = opened()
+        if way == 0 { assert p.key(mut app, "down") && p.key(mut app, "down") } else { assert p.key(mut app, "up") }
+        assert p.key(mut app, "return")
+        p.wait(mut app, 1.0)
+        let want: u64 = if way == 0 { 1 } else { 2 }
+        assert p.check(app.chose == 1 && app.sort == want, "way $way, line ${app.sort}")
+    }
+}
+
+test "bare menu: Escape and a touch beside it close and choose nothing" {
+    for way in 0..2u64 {
+        let (p, app) = opened()
+        if way == 0 { assert p.key(mut app, "escape") } else { p.tap_at(mut app, 390.0, 700.0) }
+        p.wait(mut app, 1.0)
+        assert p.check(app.from is .None && app.chose == 0 && p.gone("Size"), "way $way closed it")
+    }
+}
+
+pub struct Own { system: vein.System = vein.System {}, from: Option<ui.Rect> = .None, chose: u64 = 9 }
+
+impl ui.App<Msg> for Own {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            vein.button(mut v, e, "sort", "Sort", .Open)
+            let actions = [vein.Action { words: "Name" }, vein.Action { words: "Date", tick: .Some(true) }, vein.Action { words: "Size", disabled: true }]
+            vein.menu_with(mut v, e, "sorts", actions, s.from, { i => match i {
+                .Some(n) => .Chose(n)
+                .None => .Closed
+            } }) { mut v, move line =>
+                let n = line.value.to_u64()
+                let name = NAMES[n]
+                let words = if line.disabled { "$name, off" } else if line.on { "$name, ticked" } else if line.active { "$name, under" } else { "$name, mine" }
+                v.text("own", words, ui.StyleId.none())
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Open => s.from = .Some(s.system.pressed)
+            .Closed => s.from = .None
+            .Chose(i) => {
+                s.from = .None
+                s.chose = i
+            }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+test "menu_with: your content in each line, the press, the words and the arrows stay the menu's" {
+    let p = testing.phone<Msg>()
+    let app = Own { system: p.system }
+    assert p.tap(mut app, "Sort")
+    p.wait(mut app, 1.0)
+    // What is in a line is not read on its own, so it is looked for in what was drawn.
+    let drawn = std.text.from_utf8_slice(p.w.slab.v.decl.bytes.view_of()) ?? ""
+    assert p.check(drawn.contains("Name, mine") && drawn.contains("Date, ticked") && drawn.contains("Size, off"), "each line drawn by the app")
+    assert p.check(p.chosen("Date") && !p.chosen("Name") && p.disabled("Size"), "heard as before")
+    assert p.tap(mut app, "Name")
+    p.wait(mut app, 1.0)
+    assert p.check(app.chose == 0 && p.gone("Name"), "chosen and gone, ${app.chose}")
+}

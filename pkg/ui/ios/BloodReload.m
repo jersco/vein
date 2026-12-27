@@ -53,6 +53,10 @@ static void hear_stderr(void) {
     NSInteger _last;
     _Atomic BOOL _stopped;
     UILabel *_note;
+    // The connection on which `vein dev` takes words the app says unasked, or -1, and those not yet sent. Every write on a
+    // connection, and both of these, are under @synchronized(_unsaid).
+    int _ear;
+    NSMutableArray<NSString *> *_unsaid;
     // Requests of `vein do` that wait for the app's answer, by their number.
     NSMutableDictionary<NSNumber *, void (^)(NSString *)> *_waiting;
     uint32_t _asked;
@@ -69,6 +73,8 @@ static void hear_stderr(void) {
     [NSFileManager.defaultManager createDirectoryAtPath:_dir withIntermediateDirectories:YES attributes:nil error:nil];
     [self watch];
     _waiting = [NSMutableDictionary new];
+    _ear = -1;
+    _unsaid = [NSMutableArray new];
     // What the app says back to `vein do` comes as a call of its own: see Plugin.swift.
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(driven:) name:@"BloodDrive" object:nil];
     // `vein dev` launches the app with `-BLOOD_HOT port:token`. Remembered, for when you open the app again by hand.
@@ -108,7 +114,9 @@ static BOOL take(FILE *in, NSString *path, size_t size) {
 // put on the screen. On the main thread.
 - (void)driven:(NSNotification *)note {
     if ([note.userInfo[@"name"] isEqualToString:@"@drive.note"]) {
-        [self note:[[NSString alloc] initWithData:note.userInfo[@"args"] encoding:NSUTF8StringEncoding]];
+        NSString *words = [[NSString alloc] initWithData:note.userInfo[@"args"] encoding:NSUTF8StringEncoding];
+        [self note:words];
+        if (words) @synchronized (_unsaid) { [_unsaid addObject:words]; [self tell:_ear]; }
         return;
     }
     NSNumber *number = note.userInfo[@"id"];
@@ -134,6 +142,35 @@ static BOOL take(FILE *in, NSString *path, size_t size) {
         drawn = [view drawViewHierarchyInRect:CGRectOffset(view.bounds, -box.origin.x, -box.origin.y) afterScreenUpdates:YES];
     }];
     answer(drawn ? [@"png|" stringByAppendingString:[png base64EncodedStringWithOptions:0]] : @"no|The screen could not be drawn. Is the app in front?");
+}
+
+// One line on a connection, whole.
+static BOOL put(int fd, NSString *words) {
+    NSData *line = [[[words stringByReplacingOccurrencesOfString:@"\n" withString:@" "] stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+    for (size_t sent = 0; sent < line.length;) {
+        ssize_t n = write(fd, (const char *)line.bytes + sent, line.length - sent);
+        if (n <= 0) return NO;
+        sent += (size_t)n;
+    }
+    return YES;
+}
+
+// What the app has to say by itself, each once. Under @synchronized(_unsaid).
+- (void)tell:(int)fd {
+    while (fd >= 0 && _unsaid.count && put(fd, [@"note " stringByAppendingString:_unsaid.firstObject])) [_unsaid removeObjectAtIndex:0];
+}
+
+- (void)answer:(NSString *)words on:(int)fd {
+    @synchronized (_unsaid) { put(fd, words); }
+}
+
+// `vein dev` says that it takes such words on this connection.
+- (void)hearOn:(int)fd {
+    @synchronized (_unsaid) { _ear = fd; [self tell:fd]; put(fd, @"ok"); }
+}
+
+- (void)leave:(int)fd {
+    @synchronized (_unsaid) { if (_ear == fd) _ear = -1; }
 }
 
 // One request, from a connection's own thread: into the app on the main thread, and back with its answer.
@@ -176,12 +213,12 @@ static void talk(BloodReload *__weak weak, int fd, NSString *token) {
         if (strcmp(kind, "do") == 0) {
             NSMutableData *request = size <= 1 << 20 ? [NSMutableData dataWithLength:size] : nil;
             if (!request || fread(request.mutableBytes, 1, size, in) != size) break;
-            NSData *answer = [[[me ask:request] stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
-            for (size_t sent = 0; sent < answer.length;) {
-                ssize_t n = write(fd, (const char *)answer.bytes + sent, answer.length - sent);
-                if (n <= 0) break;
-                sent += (size_t)n;
-            }
+            [me answer:[me ask:request] on:fd];
+            me = nil;
+            continue;
+        }
+        if (strcmp(kind, "notes") == 0) {
+            [me hearOn:fd];
             me = nil;
             continue;
         }
@@ -190,16 +227,17 @@ static void talk(BloodReload *__weak weak, int fd, NSString *token) {
             if (!words || fread(words.mutableBytes, 1, size, in) != size) break;
             __block BOOL took = NO;
             dispatch_sync(dispatch_get_main_queue(), ^{ took = me.tell && me.tell(words); });
-            dprintf(fd, "%s\n", took ? "told" : "the app cannot take it now");
+            [me answer:took ? @"told" : @"the app cannot take it now" on:fd];
             me = nil;
             continue;
         }
         NSString *path = [me->_dir stringByAppendingPathComponent:[NSString stringWithFormat:@"net%ld.%s", number, kind]];
         if (!take(in, path, size)) break;
-        NSString *words = [me load:path number:number];
-        dprintf(fd, "%s\n", [words stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String);
+        [me answer:[me load:path number:number] on:fd];
         me = nil;
     }
+    BloodReload *last = weak;
+    [last leave:fd];
     fclose(in);
 }
 

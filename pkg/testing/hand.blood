@@ -131,7 +131,9 @@ pub fn Phone.wheel<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<M
     p.ready(mut app)
     for k in 0..steps {
         let flags = if notched { ui.touch.NOTCHED } else { ui.touch.PHASED | (if k == 0 { ui.touch.BEGINS } else if k + 1 == steps { ui.touch.ENDS } else { 0u32 }) }
-        let mods = (flags << 28) | (std.num.max<f32>(x, 0.0).to_u32() << 14) | std.num.max<f32>(y, 0.0).to_u32()
+        // Ctrl or Command, as `Phone.holding` holds them.
+        let held = if (p.hand.keys & 9u32) != 0u32 { ui.touch.HELD } else { 0u32 }
+        let mods = (flags << 28) | held | (std.num.max<f32>(x, 0.0).to_u32() << 14) | std.num.max<f32>(y, 0.0).to_u32()
         let ev = ui.engine.HostEvent { kind: ui.touch.EV_WHEEL, mods, a: sixteenths(0.0 - dx / steps.to_f32()), b: sixteenths(0.0 - dy / steps.to_f32()), t_ns: p.w.now_ns + testing.FRAME }
         let _ = p.happen(mut app, ev, [])
         p.frame(mut app)
@@ -320,13 +322,19 @@ pub fn Phone.drag_by<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.T
     true
 }
 
-/// Moves the page up by `dy` points, or down when it is below 0, as a mouse's wheel does.
+/// Moves the page up by `dy` points, or down when it is below 0, as a mouse's wheel does. In a window 900 points wide
+/// or more the page is taken to be on the right, beside places or a list down the left.
 pub fn Phone.scroll<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, dy: f32) {
     p.record("scroll", ["${dy.to_i32()}"])
     p.scroll_by(mut app, dy)
 }
 
-fn Phone.scroll_by<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, dy: f32) { p.send(mut app, ui.engine.EV_SCROLL, (20u32 << 16) | 400u32, 0, sixteenths(0.0 - dy)) }
+fn Phone.scroll_by<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, dy: f32) { p.scroll_at(mut app, p.page_x(), dy) }
+
+fn Phone.scroll_at<A: ui.App<Msg>, Msg: std.Clone + std.Storable>(mut p: Phone<Msg>, mut app: A, x: u32, dy: f32) { p.send(mut app, ui.engine.EV_SCROLL, (x << 16) | 400u32, 0, sixteenths(0.0 - dy)) }
+
+/// How far from the left the page is scrolled: at its margin, which in a wide window is the right one.
+fn Phone.page_x<Msg>(p: Phone<Msg>) -> u32 { if p.wide >= 900 { (p.wide - 20).to_u32() } else { 20u32 } }
 
 /// Scrolls until `on` is well in view, down first and then back up.
 pub fn Phone.scroll_to<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing.Target>(mut p: Phone<Msg>, mut app: A, on: T) -> bool {
@@ -334,23 +342,27 @@ pub fn Phone.scroll_to<A: ui.App<Msg>, Msg: std.Clone + std.Storable, T: testing
     let by = T.by(on)
     if by.exact != "" { p.record("reach", [by.exact.clone()]) }
     let (low, high) = (p.top.to_f32() + 60.0, p.down().to_f32() - p.bottom.to_f32() - 80.0)
-    for way in [1.0f32, -1.0f32] {
-        let last = ""
-        for _ in 0..400 {
-            if p.find(testing.By.by(by)) is .Some(f) {
-                let y = f.rect.y + f.rect.h / 2.0
-                if y >= low && y <= high && p.on_screen(f.rect) { return true }
-                // Close by: go just far enough.
-                let before = p.words_at()
-                p.scroll_by(mut app, y - (low + high) * 0.5)
-                if p.words_at() == before { return p.on_screen(f.rect) }
-                continue
+    // The page first, then in a wide window what may stand beside it on the left.
+    for x in [p.page_x(), 20u32] {
+        for way in [1.0f32, -1.0f32] {
+            let last = ""
+            for _ in 0..400 {
+                if p.find(testing.By.by(by)) is .Some(f) {
+                    let y = f.rect.y + f.rect.h / 2.0
+                    if y >= low && y <= high && p.on_screen(f.rect) { return true }
+                    // Close by: go just far enough.
+                    let before = p.words_at()
+                    p.scroll_at(mut app, x, y - (low + high) * 0.5)
+                    if p.words_at() == before { if p.on_screen(f.rect) { return true } else { break } }
+                    continue
+                }
+                let seen = p.words_at()
+                if seen == last { break }
+                last = seen
+                p.scroll_at(mut app, x, way * (high - low) * 0.6)
             }
-            let seen = p.words_at()
-            if seen == last { break }
-            last = seen
-            p.scroll_by(mut app, way * (high - low) * 0.6)
         }
+        if x == 20u32 { break }
     }
     p.missing("scroll_to", by)
     false

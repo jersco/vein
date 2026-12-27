@@ -27,6 +27,8 @@ pub struct Session {
     slots: u64 = 0
     /// What `vein dev` was told: `--register`, `--lan`, `--quiet`.
     register: bool = false
+    /// `--no-wait`: a phone that is locked or away is not waited for.
+    no_wait: bool = false
     lan: bool = false
     quiet: bool = false
     /// The copy of the project that is compiled, so that literals can be told ahead. None with `--exact`.
@@ -80,7 +82,7 @@ pub fn Project.session(p: Project, a: App, kinds: Vec<str>) -> Session needs { M
 
 /// `vein dev`: opens each of `places` and keeps them up to date until `q`. `name` is `--device`'s. `exact`: compile
 /// just what is written, and tell no literal ahead.
-pub fn Project.dev(p: Project, a: App, places: Vec<str>, name: str, register: bool, lan: bool, quiet: bool, exact: bool, new_key: bool = false) needs { Mac, Wires } fails { Stop } {
+pub fn Project.dev(p: Project, a: App, places: Vec<str>, name: str, register: bool, lan: bool, quiet: bool, exact: bool, new_key: bool = false, no_wait: bool = false) needs { Mac, Wires } fails { Stop } {
     // With no place it goes where `taken` says, and says so before anything else.
     let (wanted, name): (Vec<str>, str) = if places.len() > 0 { (places.clone(), name.clone()) } else if name != "" { ([""], name.clone()) } else {
         let (iphones, sims) = (phones(), simulators())
@@ -92,6 +94,7 @@ pub fn Project.dev(p: Project, a: App, places: Vec<str>, name: str, register: bo
     for w in wanted { for k in if w == "web" { page_kinds() } else { native_kinds() } { if !has(kinds, k) { kinds.push(k.clone()) } } }
     let s = p.session(a, kinds)?
     s.register = register
+    s.no_wait = no_wait
     s.lan = lan
     s.quiet = quiet
     s.new_key = new_key
@@ -114,7 +117,8 @@ fn Session.open(mut s: Session, place: str, name: str) needs { Mac, Wires } fail
         if s.web[0].page.wrong == "" { s.has_now(.Web, now) }
         s.check()
     } else {
-        let d = device(place, name)?
+        let d = device(place, name, true)?
+        if d.kind == .Phone { d.wait = if s.no_wait { .No } else { .Phone } }
         for i in 0..s.natives.len() {
             if s.natives[i].d.kind == d.kind && s.natives[i].d.id == d.id { s.natives[i].afresh(mut s.watch)?; s.retell(.Native(i)); return }
         }
@@ -122,6 +126,7 @@ fn Session.open(mut s: Session, place: str, name: str) needs { Mac, Wires } fail
         let first = !s.natives.any({ x => x.d.platform() == d.platform() })
         s.ready()?
         s.p.keep_compiler = d.kind == .Android && room_for_compiler(free_memory())
+        if d.kind == .Phone { d.ask_first() }
         let dev = s.p.native(s.a, d, s.register, first, s.slots, mut s.watch)?
         s.slots += 1
         s.natives.push(dev)

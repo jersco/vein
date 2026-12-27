@@ -2,8 +2,8 @@
 // drawing of those pictures. Included by metal_mac.m. `ui.engine.Decl.door_calls` (pkg/ui/door_engine.blood) says what
 // comes; what a shader is given is in pkg/ui/door.wgsl.
 
-typedef struct { uint64_t shader, records, vertices, indices; uint32_t instances, corners, numbers, numbers_at, textures, textures_at; } UiDoorDraw;
-typedef struct { float uniforms[24]; float scissor[4]; uint32_t first, count; } UiDoorPlace;
+typedef struct { uint64_t shader, records, vertices, indices; uint32_t instances, corners, numbers, numbers_at, textures, textures_at, cull; } UiDoorDraw;
+typedef struct { float uniforms[24]; float scissor[4]; uint32_t depth, first, count; } UiDoorPlace;
 typedef struct { uint32_t slot, across, down; } UiDoorTexture;
 
 // Notes that a frame reads `tex`, so that a new upload to its slot does not write into it meanwhile.
@@ -130,6 +130,7 @@ static void ui_door_read(UiDoors *d, const uint8_t *data, uint64_t len) {
         UiDoorPlace place = {0};
         for (int i = 0; i < 24; i++) { uint32_t x = word(); memcpy(&place.uniforms[i], &x, 4); }
         for (int i = 0; i < 4; i++) { uint32_t x = word(); memcpy(&place.scissor[i], &x, 4); }
+        place.depth = word();
         place.first = (uint32_t)(d.draws.length / sizeof(UiDoorDraw));
         for (uint32_t n = word(); n > 0 && at < len; n--) {
             UiDoorDraw draw = {0};
@@ -141,6 +142,7 @@ static void ui_door_read(UiDoors *d, const uint8_t *data, uint64_t len) {
             draw.corners = word();
             draw.numbers = word();
             draw.textures = word();
+            draw.cull = word();
             draw.numbers_at = (uint32_t)(d.numbers.length / 4);
             draw.textures_at = (uint32_t)(d.textures.length / sizeof(UiDoorTexture));
             for (uint32_t i = 0; i < draw.numbers && at < len; i++) { uint32_t x = word(); [d.numbers appendBytes:&x length:4]; }
@@ -244,10 +246,13 @@ static void ui_door_one(UiMetal *m, UiDoors *d, id<MTLRenderCommandEncoder> enc,
             [enc setFragmentBuffer:buffer offset:0 atIndex:3];
         }
     }
+    // The front is what goes anticlockwise on screen. The frame's own shapes are drawn with nothing left out.
+    if (draw->cull) { [enc setFrontFacingWinding:MTLWindingCounterClockwise]; [enc setCullMode:MTLCullModeBack]; }
     if (records) [enc setVertexBuffer:records offset:0 atIndex:0];
     if (vertices) [enc setVertexBuffer:vertices offset:0 atIndex:1];
     if (indices) [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:draw->corners indexType:MTLIndexTypeUInt16 indexBuffer:indices indexBufferOffset:0 instanceCount:draw->instances];
     else [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:draw->corners instanceCount:draw->instances];
+    if (draw->cull) [enc setCullMode:MTLCullModeNone];
 }
 
 // Draws door number `at` of the frame, inside what of the target may be painted now (`m->shown`). Gives whether the

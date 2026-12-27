@@ -2,6 +2,150 @@
 
 The newest first. Until 1.0, a middle number that goes up may ask for changes in your app: they stand under "To change".
 
+## 0.4.4
+
+### To change in your app
+
+- A `form` or `navigation` page with a table, charts or a board of cards is now 640 points wide in a large window.
+  Give it `e.wide_page()` for more, up to 1200.
+- `View.sprites`, `ui.Sheet`, `Cut`, `Bend`, `Sprite`, `Walk` and `World` are the package [life](https://github.com/jersco/life)
+  now: `vein add` it, write `life.` for `ui.`, and give your app `fn frame` calling `life.frame(mut f, key, world)`.
+- `ui.Tap` has no `sprite` and `walk` any more: `life` says what stands where a tap was.
+- A box with `h: .Fill`, or a spacer, in a sheet's body now takes the room that is left in the sheet, where it stood at
+  its own height: take it out of a body that should not stretch. In return an app no longer has to work out that height
+  to centre something or to stand it over the foot.
+
+### The web
+
+- **On the web, what a person did is kept when the page goes without a word.** A change made within a second of a write
+  waited in memory for its turn, and a tab closed on a busy machine before that could lose it. What a key, typed words
+  or the end of a tap or drag changed is now also held in the page's small store: at once, or, above 600 KB of state,
+  right after the next frame.
+- **A web app that stops as it opens says where.** The console held only "RuntimeError: unreachable"; it now names the
+  place in the code, as it did for an app that stopped later, and the page no longer blames the connection.
+- `vein build web` optimizes an app as one whole and for size. A new app loads 0.2 MB less and the Gallery 0.7 MB less,
+  and a frame takes as long as before. A new app's first frame comes a third of a second sooner on a 4 Mbit/s line with
+  a slow processor. Where the WebAssembly linker is older than the compiler, it builds as before and says so. It costs the
+  next build: a new app's `vein build web` after one changed word took 18.8 s on a GitHub machine, against 10.3 s without
+  this, and 18.6 s for a first build either way. `vein dev` is as it was.
+- `vein build web` leaves the comments out of Vein's own scripts, 19 KB less to load. Each line keeps its number, so
+  what a browser says went wrong still points to the source. A plugin's script goes as it is.
+
+### Headers
+
+- `vein.bare.header` is a page's header with no look at all: you draw the large title, the bar and its keys, and it
+  keeps the way back, the pull that refreshes, the title's handover to the scroll and the fade between pages. The
+  page's `vein.leading`, `vein.trailing` and `vein.foot` go where you place them. `vein.navigation` is made of it and
+  looks as before. The Gallery's "Headers" page has two other looks drawn on it.
+- The large title fades as it goes under the bar and is gone before the small one comes, so the soft edge never shows
+  the two at once.
+- A tap on a page's header no longer presses what has scrolled under it; a drag or the wheel there still scrolls the
+  page. The same is so of the top of a `vein.hero_navigation` page's hero, which the bar lies over.
+- `View.covers` keeps a tap and a mouse off what lies under a box, with no `draw`, no stop of the Tab key and nothing
+  told to a screen reader.
+
+### Zooming without fingers
+
+- Over what `zoom_by_fingers` zooms, so also `vein.zoomable` and `vein.viewer`, a mouse's wheel now zooms toward the
+  pointer. It moved what was larger than its box and did nothing otherwise; two fingers on a trackpad still move it. A
+  photo at its smallest in a page that scrolls leaves the wheel to the page.
+- It is now a stop of the Tab key: the arrows move it, = and - zoom it and 0 takes it back. A screen reader is told it
+  can be zoomed and how far it is, such as "150%"
+  ([behaviour.md](docs/behaviour.md#with-a-mouse-keys-or-a-screen-reader)).
+- With Ctrl or Command held, the wheel and two fingers on a trackpad pinch on iPad, Mac and Android too, as on the web.
+  On Android a fast turn of the wheel counts every notch.
+
+### Large windows
+
+- In a window 900 points wide or more, and more than 500 high, the places of a `tab_view` stand down the left as a
+  sidebar. The screen keeps where it is scrolled to and what is typed when a window is resized or an iPad turned.
+  `theme.shape.tab_beside: false` keeps the bar at the foot.
+- A page of `form` or `navigation` is at most 640 points wide, down from 760, so that a row's value stays near its
+  name, on a phone lying down too. `e.wide_page()` gives a page with a table, charts or cards the window, up to
+  `theme.space.wide`, 1200. An app that sets `theme.space.widest` keeps what it set.
+- A `picture` or a `zoomable` wider than a page's column takes the room it stands in, rather than running out of it.
+- `p.scroll` and `p.scroll_to` in a test scroll the page in a wide window, not what stands down its left.
+- The cards of a `carousel` that have a width of their own run on to the window's side, where they stopped a card
+  past the page's column.
+
+### Look and layout
+
+- Android blurs what scrolls under a bar too, with its OpenGL painter on chips of OpenGL ES 3.1 and later. An older
+  chip, the Vulkan painter and a phone saving power keep the fade alone.
+- A list's section header pinned under a header or a sheet's head stays sharp: the edge is cut where it begins.
+- The Gallery has an Edges page: Vein's own edge beside two drawn with `ui.Gradient.soften`.
+- A toast declared at the root of an app no longer lies over the tab bar or a `bottom_accessory`: it stands above them,
+  and comes down to the foot where they are away, as with a sheet over them. `vein.over_foot` gives that height for
+  something of your own.
+- A sheet keeps step with the keyboard, and is simply there when the phone is turned, where it came up a second time.
+- A `tooltip` is drawn over everything, so a card or a list no longer cuts it off. It takes no tap: what it lies over
+  does.
+- A box with `h: .Fill` in a scrolling page is as tall as what it holds once that is more than the page. A column that
+  centres or bottom-aligns no longer has its start cut off above the top, where no finger reached it.
+- `board.Layout { short: .Center }` puts a row that is not full in the middle of the grid, `.End` at its end.
+- `g.fill` and `g.tri` in `App.paint`, which draws `View.painted` and `vein.Parts`, are on the screen. Only the lines
+  were: a filled shape was left out without a word.
+- Right to left, a `vein.table` that is wider than its place starts at the right: a finger moves its columns the other
+  way, and a column grows as its edge is dragged to the left.
+- The Gallery's page "Your own look" shows the lists too: rows pulled aside, rows that change places, a head that opens
+  and a strip of filters.
+- Under a mouse or a pointer, a row that lights under a finger is washed, and so are the card of `choices`, a day of a
+  `date_picker`, a suggestion of a `combobox` and the answers of an alert. `theme.state.hover` of 0 shows nothing.
+- Nothing takes a press while `disabled` or `loading`. These still did, and are now faint and said as disabled:
+  `vein.hold_button` (held, it lets go and sends `ends`), `vein.bar_chip`, links in words and Markdown, a task's box,
+  the wheels and time pickers, the days and months of the date pickers and the week strip, the rows of lists, trees and
+  tables, the keys of a `state_tile`, Return and the swipe back of `vein.steps`, a combobox's suggestions, and the
+  "Move up" and "Move down" a screen reader offers from `vein.move_buttons`.
+- Right to left, a finger sliding over the stars of a `rating` or the swatches of a `color_picker` now picks the one
+  under it, not its mirror.
+
+### Drawing that moves
+
+- `ui.Painted { moving: 60 }` paints a box by the clock without `draw`: `App.paint` is asked for it again, that many
+  times a second, and told `p.t`, the seconds since the box appeared, and, when `p.index` changes, what it was and since
+  when. It is painted only while it can be seen, until it says `g.rest()`, and it stands still under Reduce Motion and in
+  Low Power Mode. `View.memo` keeps a part that holds one, and `ui.Work.moving_paints` counts it for tests. `View.since`
+  stays for movement that changes the layout.
+- `vein.appear` with a `delay` draws nothing while it waits. It drew the page at every refresh until the wait was over.
+
+### Your own shaders
+
+- **A door with depth.** `ui.Door { depth: true }` gives a box that shaders paint a depth buffer of its own, so real 3D
+  meshes overlap rightly and `discard` cuts out. `ui.Draw { cull_back: true }` leaves out triangles seen from behind.
+  A door without it costs what it cost. The web paints depth; iPhone, Mac and Android do not yet. Shaders that
+  `scripts/shaders.mjs` wrote before this must be written again before their door gets `depth`
+  ([door.md](docs/design/door.md#three-dimensions)).
+
+### Controls without a look
+
+- `vein.bare.list`, lines gone through with the arrow keys, Home, End, Return, Space and typed letters, with nothing
+  drawn. `View.field_since` says whether a text field drawn since a mark has the keyboard. Its `l.lazy` makes only
+  the lines near the screen, and `View.lazy_show` sends a `lazy` list to a row that is not made yet.
+- `vein.bare.lines`, the lines of a menu, and `vein.bare.sweep`, the finger that slides over them: `vein.menu` is made
+  of them and of `vein.bare.layer`. The arrow keys now go down every `vein.menu`, not only the menu of a row, and Down
+  from what opened it goes into it.
+- `vein.menu_with`, Vein's menu with what is in its lines drawn by you.
+- `vein.bare.press_area` and `press_state`, a press as one box among your own; `vein.bare.hold`, a key that is held, as
+  `vein.hold_button`; `vein.bare.takes_drops`, as `vein.drop_area`; `vein.bare.shows_copied`, the two seconds of a copy
+  button's check mark. Vein's buttons, chips, links and these are made of them and look and work as before.
+- `vein.bare.choice` and `Choice.area`, one of several as boxes of your own: `vein.rating` and `vein.color_picker` are
+  made of them. `vein.bare.wheel`, a wheel that snaps, as `vein.wheel` and the time, date and duration pickers. A
+  screen reader now hears what a wheel is at while it spins.
+
+### The tool
+
+- `vein run phone` and `vein dev phone` ask whether your iPhone can be reached before they build, and say in one line
+  when it is locked or away. They build anyway, then wait for it and put the app on by themselves; Ctrl+C ends the wait.
+  `vein run phone --again` puts the last build on without building. With `--no-wait`, for scripts and agents, they end
+  with code 4 instead of waiting.
+- What `vein dev` says on the screen about two things with one key reaches its terminal from an iPhone, a Mac and an
+  Android phone too, as from the web. Vein Go, and an iPhone it has no network connection to, say it on the screen alone.
+- **A test counts the rounded and serif designs as wide as they are drawn.** It counted them as the plain system font:
+  serif words got too little room and were cut in a picture, and small or bold rounded and serif text could pass a test
+  and be cut on a phone.
+- On a Mac, pictures draw `.Serif` in New York and `.Rounded` in SF Rounded, as a phone does, so pictures with them
+  change.
+
 ## 0.4.3
 
 ### To change in your app

@@ -63,12 +63,154 @@ priv fn light<Msg>(mut v: ui.View<Msg>, lit: Option<ui.Color>, own: ui.Color, do
     if lit is .Some(full) { v.follow_last(down, [ui.Stop { at: 0.0, fill: .Some(if own.a > 0.0 { own } else { full.with_alpha(0.0) }) }, ui.Stop { at: 1.0, fill: .Some(full) }]) }
 }
 
+/// What an area that is pressed says besides its words. `on` makes it one that is chosen or not, `switch` one that is on
+/// or off, and `hint` is said after the words. With `many` it is one of a set, `on` whether it is picked, and `many`
+/// whether several can be. With `busy` it waits: nothing to press, and said as loading. `off` is whether it takes no
+/// press, which without it is what the `vein.Env` says.
+pub struct AreaSpec { pub on: Option<bool> = .None, pub switch: Option<bool> = .None, pub many: Option<bool> = .None, pub hint: str = "", pub busy: bool = false, pub off: Option<bool> = .None }
+
+/// What is pressed, as one box of the one that is open, where `press` is a box too many: you draw under it and over it
+/// yourself. `words` is what a screen reader says and, in a style that shows them, what stands on it. `look` is the style
+/// of its ground, which the focus ring follows. `View.follow_last` after it moves it, by the `press` of `press_state`.
+/// While it takes no press it is its shape alone, which a screen reader hears dimmed.
+///
+/// ```blood
+/// v.stack("go", ui.Box.fixed(44.0, 44.0)) { mut v =>
+///     let s = vein.bare.press_state(mut v, e, "key")
+///     v.col("face", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v => v.decorative(); v.follow(s.press, shrink) }
+///     vein.bare.press_area(mut v, e, "key", "Add a bed", .Fill, .Fill, v.style(e.unseen()), .Add)
+/// }
+/// ```
+pub fn press_area<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, w: ui.Sizing, h: ui.Sizing, look: ui.StyleId, move msg: Msg, spec: AreaSpec = AreaSpec {}) {
+    vein.press_box(mut v, key, words, w, h, look, spec.busy || (spec.off ?? e.is_disabled()), move msg)
+    also_says(mut v, spec)
+    if spec.busy { v.describe(0u8, e.say("Loading")) }
+}
+
+/// What was declared last also says this, of an `AreaSpec`'s `on`, `switch`, `many` and `hint`: for a button that is
+/// already made, such as the page you are on among others.
+///
+/// ```blood
+/// vein.button(mut v, e, "page", "3", .Page(2))
+/// vein.bare.also_says(mut v, vein.bare.AreaSpec { on: .Some(true), hint: "Page 3" })
+/// ```
+pub fn also_says<Msg>(mut v: ui.View<Msg>, spec: AreaSpec) {
+    if spec.many is .Some(many) { v.describe_choice(spec.on ?? false, many) }
+    else if spec.on is .Some(on) { v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "") }
+    if spec.switch is .Some(on) { v.describe_switch(on) }
+    if spec.hint != "" { v.describe(0u8, spec.hint) }
+}
+
+/// How the area `key` of the box that is open is, for what you draw around it: ask before you declare it, where its
+/// ground depends on the answer. `s.press` is the live number that goes to 1 under a finger.
+pub fn press_state<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str) -> State {
+    let id = v.scope_id().child(key)
+    let off = e.is_disabled()
+    let down = e.pressing(mut v, id, false)
+    State { pressed: !off && e.held == id, focused: e.key_focus == id, disabled: off, busy: e.busy, at: down, press: down, lift: down, id }
+}
+
+/// A press that is held, in the box that is open, as a walkie-talkie's key is: `starts` is sent as a finger has held it,
+/// `ends` when it lets go, and the keyboard stays up under it. With `msg` a tap sends that instead; without, and with
+/// both ends, a tap turns it on and the next turns it off, and a screen reader hears a switch. With no `words` there is
+/// nothing to press. `s.pressed` is whether a finger is on it, and `s.on` whether it is running: held, or turned on by a
+/// tap. One that is disabled while a finger holds it lets go, and sends `ends`.
+///
+/// ```blood
+/// v.stack("talk", ui.Box.fixed(56.0, 56.0)) { mut v =>
+///     let s = vein.bare.hold(mut v, e, "go", "Talk", v.style(e.unseen()), .None, .Some(.Talk), .Some(.Done))
+///     v.col("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+///         v.decorative()
+///         vein.span(mut v, e, "say", if s.on { "Listening" } else { "Talk" }, .Headline, .Primary)
+///     }
+/// }
+/// ```
+pub fn hold<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, look: ui.StyleId, msg: Option<Msg>, starts: Option<Msg>, ends: Option<Msg>, spec: AreaSpec = AreaSpec {}) -> State {
+    let off = spec.off ?? e.is_disabled()
+    // The keyboard stays up under a finger on a key.
+    v.keeps_focus()
+    let held = v.slide("held", 0.0)
+    let turns = msg is .None && starts is .Some(_) && ends is .Some(_)
+    let turned = v.slide("on", 0.0)
+    if !turns { v.slide_set(turned, 0.0) }
+    // What stops taking a press under a finger lets go: nothing is left running.
+    if off && held.x > 0.5 {
+        v.slide_set(held, 0.0)
+        v.slide_set(turned, 0.0)
+        if ends is .Some(m) { v.answer(m.clone()) }
+    }
+    let on = turns && turned.x > 0.5
+    if !off && v.pan(.Hold) is .Some(ev) {
+        match ev.kind {
+            .Start => if starts is .Some(m) {
+                v.slide_set(held, 1.0); v.feel(.Tick)
+                // Held while a press has it on, it has started already: letting go ends it.
+                if !on { v.answer(m.clone()) }
+            }
+            .Move => {}
+            _ => if held.x > 0.5 {
+                v.slide_set(held, 0.0)
+                v.slide_set(turned, 0.0)
+                if ends is .Some(m) { v.answer(m.clone()) }
+            }
+        }
+    }
+    let id = v.scope_id().child(key)
+    let down = e.held == id || held.x > 0.5
+    if words != "" {
+        let pressed = if msg is .Some(_) { msg } else if on { ends } else { starts }
+        if pressed is .Some(m) {
+            vein.press_box(mut v, key, words, .Fill, .Fill, look, off, m.clone())
+            if turns {
+                v.describe_switch(on || held.x > 0.5)
+                if !off { v.flips_on_press(turned, key) }
+            }
+        }
+    }
+    let shown = v.live("touch.${id.bits}", if down { 1.0 } else { 0.0 }, e.theme.motion.touch)
+    State { on: on || held.x > 0.5, pressed: down, focused: e.key_focus == id, disabled: off, busy: e.busy, at: shown, press: shown, lift: shown, id }
+}
+
+/// The box this is called first in takes files, words and links that are dragged onto it: `kinds` as `files.pick` names them, plus
+/// "public.plain-text" and "public.url". `send` gets what was let go. `s.at` is 1 while something it takes is held over
+/// it, -1 while something it refuses is, and 0 otherwise, for `View.follow`. For a press as well, for the picker, put a
+/// `press_area` over what you draw.
+///
+/// ```blood
+/// v.stack("photos", ui.Box { h: .Fixed(120.0) }) { mut v =>
+///     let s = vein.bare.takes_drops(mut v, e, ["public.image"], { move got => .Added(move got.files) })
+///     v.col("glow", ui.Box { w: .Fill, h: .Fill, style: glow }) { mut v => v.decorative(); v.follow(s.at, lit) }
+///     vein.bare.press_area(mut v, e, "open", "Choose photos", .Fill, .Fill, v.style(e.unseen()), .Pick)
+/// }
+/// ```
+pub fn takes_drops<Msg>(mut v: ui.View<Msg>, e: vein.Env, kinds: [str], send: |move ui.Dropped| -> Msg) -> State {
+    let off = e.is_disabled()
+    let at = if off { v.slide("off", 0.0) } else { v.on_drop(kinds, { move d => send(move d) }) }
+    State { disabled: off, at, press: at, lift: at }
+}
+
+/// Whether the check mark of a copy button shows, in the box that is open: for two seconds after `copied` changes, as
+/// `vein.Copied` counts. Each copy starts them again.
+pub fn shows_copied<Msg>(mut v: ui.View<Msg>, copied: u64) -> bool {
+    // Kept as two numbers there: whether it shows, and for which copy.
+    let seen = v.slide("seen", copied.to_f32())
+    let going = v.slide("going", 0.0)
+    let phase: vein.CopyPhase = if going.x > 0.5 { .Copied(seen.x.to_u64()) } else { .Idle }
+    if seen.x != copied.to_f32() { phase = vein.copy_step(phase, .Copied(copied)) }
+    // Each copy has a clock of its own.
+    if vein.waited(mut v, "for.$copied", phase != vein.CopyPhase.Idle, vein.COPY_SHOWN) { phase = .Idle }
+    let done = phase != vein.CopyPhase.Idle
+    v.slide_set(seen, copied.to_f32())
+    v.slide_set(going, if done { 1.0 } else { 0.0 })
+    done
+}
+
 /// What a row says of itself besides its words. `on` makes it a switch, `chosen` one of several, `open` one that opens
 /// and closes; `hint` is said after the words.
 struct RowSays { pub on: Option<bool> = .None, pub chosen: Option<bool> = .None, pub open: Option<bool> = .None, pub hint: str = "" }
 
 /// The press of a whole row, under what stands on it: with `off` it is its shape alone, which a screen reader hears
-/// dimmed. With `lit` its ground fills under a finger and fades once it is up.
+/// dimmed. With `lit` its ground fills under a finger and fades once it is up, and washes under a mouse.
 fn press_row<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, says: RowSays, off: bool, lit: bool, move msg: Msg) {
     if off {
         let _ = move msg
@@ -76,12 +218,14 @@ fn press_row<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, says: RowSays, o
         v.describe_disabled()
     } else {
         let full = e.of(e.theme.colors.pressed)
-        let bg = ui.Color.clear()
+        let id = v.scope_id().child("action")
+        let over = lit && e.hovered(mut v, id)
+        let bg = e.under_mouse(ui.Color.clear(), over)
         let st = v.style(e.ringed(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(bg), hover_bg: .Some(bg), pressed_bg: .Some(bg), transition: .Snap, pad: ui.Insets.zero() }))
         v.button_box("action", words, .Fill, .Fill, st, move msg)
         if lit {
-            let held = e.pressing(mut v, v.scope_id().child("action"), false)
-            v.follow_last(held, [ui.Stop { at: 0.0, fill: .Some(full.with_alpha(0.0)) }, ui.Stop { at: 1.0, fill: .Some(full) }])
+            let held = e.pressing(mut v, id, false)
+            v.follow_last(held, [ui.Stop { at: 0.0, fill: .Some(if over { bg } else { full.with_alpha(0.0) }) }, ui.Stop { at: 1.0, fill: .Some(full) }])
         }
     }
     if e.in_chosen_row() { v.describe(ui.SELECTABLE | ui.SELECTED, "") }

@@ -34,7 +34,10 @@ pub enum SheetTap { Dismiss, Done }
 ///
 /// Parts said in the body go where a sheet has room for them. A `foot` is held under what scrolls, which fades out above
 /// it, and above the keyboard when that is up: a button as wide as itself, or a box of your own such as a chat's. It has
-/// to be part of the sheet, as a layer laid over a sheet hides the sheet from VoiceOver. `leading` and `trailing` are
+/// to be part of the sheet, as a layer laid over a sheet hides the sheet from VoiceOver. A body with less in it than the
+/// sheet shows is as high as what is seen of it, so a box in it with `h: .Fill`, or a spacer, takes the room that is left:
+/// what is centred is centred, what ends at the foot stands just over it, and it scrolls once it is higher. That holds at
+/// every height but `.Fit`. `leading` and `trailing` are
 /// parts of the bar, as in a page's header: see `sheet_bar`. A `head` is held over what scrolls, such as a search field;
 /// with nothing in `bar` the sheet has no row of its own, so the head is all there is and can draw a `sheet_bar`.
 ///
@@ -153,6 +156,9 @@ priv fn sheet_over<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, bar: SheetBar, b
     // Where a sheet with two heights was left.
     let tall = both && v.slide("grown", 0.0).x > 0.5
     let rest = if both && !tall { room.half } else { room.full }
+    // How high what scrolls turned out, and how much of that is below the screen's foot at this height.
+    let view_h = v.room_at(v.scope_id().child("place").child("panel").child("main").child(scrolls), ui.Size { w: 0.0, h: 0.0 }).h
+    let unseen = v.live("unseen", room.full - rest, e.theme.motion.sheet)
     // The layer keeps what is seen of it where it is under a keyboard and as the phone is turned.
     let seen = o.rises(mut v, room.full, room.half)
     let up = seen.at
@@ -219,17 +225,22 @@ priv fn sheet_over<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, bar: SheetBar, b
             // sheet with two heights is laid out as at full, and what stands at its foot is cut by the gap at half.
             let was = v.on_sheet
             v.on_sheet = if room.wide { e.look.safe.bottom } else { lifted }
-            let inner = v.style(ui.Style { pad: ui.Insets { left: e.theme.space.margin + aside + e.look.safe.left, top: e.theme.size.sheet_inset + bar.hangs + over_h, right: e.theme.space.margin + aside + e.look.safe.right, bottom: e.theme.space.group + std.num.max<f32>(under - lifted, foot_h) } })
+            let pad = ui.Insets { left: e.theme.space.margin + aside + e.look.safe.left, top: e.theme.size.sheet_inset + bar.hangs + over_h, right: e.theme.space.margin + aside + e.look.safe.right, bottom: e.theme.space.group + std.num.max<f32>(under - lifted, foot_h) }
+            let inner = v.style(ui.Style { pad })
+            // The body is at least as high as what is seen of the sheet for it, so that what fills in it has the room
+            // that is left, and it scrolls once it is higher. One as high as its content has none left.
+            let least = if bar.detent is .Fit { 0.0 } else { std.num.max<f32>(view_h - pad.top - pad.bottom - unseen.x, 0.0) }
             // What scrolls starts below the head, and goes under it as a page does under its header.
             let was_under = v.under_head
             v.under_head = over_h + bar.hangs
+            v.head_pinned = false
             v.host_parts([.Head, .Leading, .Trailing, .Foot], true, e.space(.Tight), e.space(.Near))
             // How much of the body is past its top and past its foot, which brings the edges in.
             let gone = v.scroll_past("main", false, over_h + 1.0)
             let to_come = v.scroll_past("main", true, below + 1.0)
             v.stack("main", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: below } }) { mut v =>
                 v.scroll(scrolls, ui.Box { h: .Fill, gap: e.space(.Item), style: inner }) { mut v =>
-                    v.col("fit", ui.Box { gap: e.space(.Item) }) { mut v =>
+                    v.col("fit", ui.Box { gap: e.space(.Item), min_h: least }) { mut v =>
                         let was = v.open_room(page)
                         body(mut v)
                         v.close_room(was)

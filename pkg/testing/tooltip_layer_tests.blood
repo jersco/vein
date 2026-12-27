@@ -1,0 +1,83 @@
+/// A tooltip is drawn on a layer of its own, so that no card cuts it, and that layer takes nothing from the screen.
+namespace testing.tooltip_layer_tests
+
+pub enum Msg { Link, Under, Open }
+
+pub struct App { system: vein.System = vein.System {}, linked: u64 = 0, under: u64 = 0 }
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Link => s.linked += 1u64, .Under => s.under += 1u64, .Open => () } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    vein.screen(mut v, e, "page", vein.Bar { title: "Project" }) { mut v =>
+        vein.section(mut v, e, "files", "Files", "") { mut v =>
+            v.row("last", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                vein.text(mut v, e, "name", "plan.md", .Body, .Primary)
+                vein.tooltip(mut v, e, "tip", "Copy a link to this file", vein.TipSpec { keys: "cmd+c" }) { mut v =>
+                    vein.icon_button(mut v, e, "more", "Copy link", "square.and.arrow.up", .Link)
+                }
+            }
+        }
+        vein.button(mut v, e, "under", "What is under the card, and as wide as it", .Under, vein.ButtonSpec { fill: true })
+        vein.tooltip(mut v, e, "open", "Open the folder it is in", vein.TipSpec { side: .Below }) { mut v =>
+            vein.button(mut v, e, "folder", "Folder", .Open)
+        }
+        vein.button(mut v, e, "last", "Under the folder", .Under, vein.ButtonSpec { fill: true })
+    }
+}
+
+test "a tooltip that is up leaves its control and what it covers to the pointer" {
+    let p = testing.phone_of<Msg>(402, 460)
+    p.mouse()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    let button = p.rect(testing.button("Copy link"))
+    p.hover(mut app, button.x + button.w * 0.5, button.y + button.h * 0.5)
+    p.wait(mut app, 1.2)
+    assert p.tap(mut app, testing.button("Copy link"))
+    assert app.linked == 1u64
+    p.hover(mut app, 20.0, 440.0)
+    p.wait(mut app, 1.0)
+    p.hover(mut app, button.x + button.w * 0.5, button.y + button.h * 0.5)
+    p.wait(mut app, 1.2)
+    assert p.tap(mut app, testing.button("What is under the card, and as wide as it"))
+    assert app.under == 1u64
+}
+
+test "a tap on a tooltip goes to what it lies over" {
+    let p = testing.phone_of<Msg>(402, 460)
+    p.mouse()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    let button = p.rect(testing.button("Folder"))
+    p.hover(mut app, button.x + button.w * 0.5, button.y + button.h * 0.5)
+    p.wait(mut app, 1.2)
+    let words = p.rect("Open the folder it is in")
+    let under = p.rect(testing.button("Under the folder"))
+    let (x, y) = (words.x + words.w * 0.5, words.y + words.h * 0.5)
+    assert p.check(under.contains(x, y), "the tooltip does not lie over the button: ${x.to_i32()}, ${y.to_i32()}")
+    p.tap_at(mut app, x, y)
+    p.settle(mut app)
+    assert p.equals(app.under, 1u64, "the tap went to what is under the tooltip")
+}
+
+test "where nothing cuts it the words are read with their control, as before" {
+    let p = testing.phone_of<Msg>(402, 460)
+    p.mouse()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    assert !p.sees("Open the folder it is in")
+    let button = p.rect(testing.button("Folder"))
+    p.hover(mut app, button.x + button.w * 0.5, button.y + button.h * 0.5)
+    p.wait(mut app, 1.2)
+    assert p.sees("Open the folder it is in")
+    let words = p.rect("Open the folder it is in")
+    assert p.check(words.y > button.y + button.h, "under its button: ${words.y.to_i32()}")
+}

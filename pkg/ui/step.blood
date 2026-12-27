@@ -1400,7 +1400,7 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
             let drafted = w.draft.springs.draw > w.slab.v.springs.draw
             let arrived = if drafted { w.draft.springs.frame_at(w.now_ns) } else { w.slab.v.springs.frame_at(w.now_ns) }
             if arrived { w.pending = w.pending.join(.Rebuild { cause: .Msg }) }
-            place_numbers(mut w, drafted)
+            place_painted(mut w, drafted, painter)
             ui.engine.commit(w.slab.v.decl, w.slab.laid, w.eph, w.slab.prev, mut w.motion, kind, w.now_ns, mut w.slab.shown)
             if drafted { ui.engine.place_letters(mut w.slab.v.decl, w.slab.shown, mut w.draft.springs, w.now_ns)
                 ui.engine.place_icons(mut w.slab.v.decl, mut w.draft.springs, w.now_ns, w.slab.shown, w.slab.v.vw, w.slab.v.vh) }
@@ -1473,7 +1473,7 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
                 }
             }
             // Under a finger nothing is on its way anywhere: the places are read as it takes them, without `draw`.
-            w.a11y.sync(w.slab.v.decl, w.slab.shown, w.eph, layout || live_held(w) || (w.pan is .Some(p) && (p.moves_x is .Some(_) || p.moves_y is .Some(_))))
+            w.sync_reader(layout || live_held(w) || (w.pan is .Some(p) && (p.moves_x is .Some(_) || p.moves_y is .Some(_))))
             let preserved_pose = quiescent_same_pose
                 && !w.surfaces_dirty
                 && !released_occluded
@@ -4268,7 +4268,7 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
             let prev_y = w.eph.pointer_y
             w.eph.pointer_x = x
             w.eph.pointer_y = y
-            let picked = w.pick(.Control, x, y)
+            let picked = w.pick_pressed(x, y)
             let id = if picked is .Some(p) { ui.Id { bits: p.target.owner.key } } else { ui.Id.none() }
             let keep = ui.engine.prior_field_sel(w, id)
             w.eph.grip = picked
@@ -4347,7 +4347,7 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
             } else if leaving {
                 (.Idle, .Leave { out, event: .Key { key, repeat: false } })
             } else {
-                if ui.asks_actions(mut w, key, mods) { (.Paint, .Done) } else { own_key(mut w, key, mods) }
+                if ui.asks_actions(mut w, key, mods) || ui.zoom_key(mut w, key, mods) { (.Paint, .Done) } else { own_key(mut w, key, mods) }
             }
             w.key_handled = w.key_handled || !(kn is .Idle && act is .Done)
             (kn.join(paint_if(reveal)), move act)
@@ -4384,7 +4384,7 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
         ui.Input.Adjust { id, more } => {
             let act: InputAction<Msg> = if owned_key_slot(w, id, if more { .Right } else { .Left }, ui.Mods {}) is .Some((b, i)) {
                 .Send { msg: w.bindings[b].msgs[i.to_u64()].clone() }
-            } else { .Done }
+            } else { ui.zoom_adjust(mut w, id, more); .Done }
             (ui.engine.FrameKind.Idle, move act)
         }
         ui.Input.Resize { width, height } => {

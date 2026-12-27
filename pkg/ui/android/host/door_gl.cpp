@@ -110,11 +110,13 @@ void Gl::Doors::frame(const uint8_t *data, size_t size) {
         Place place;
         for (float &x : place.uniforms) x = in.real();
         for (float &x : place.scissor) x = in.real();
+        place.depth = in.word() == 1;
         for (uint32_t n = in.word(); n > 0 && in.more(); n--) {
             Call call;
             call.shader = in.name(); call.records = in.name(); call.vertices = in.name(); call.indices = in.name();
             call.instances = in.word(); call.corners = in.word();
             const uint32_t numbers = in.word(), textures = in.word();
+            call.cull = in.word() == 1;
             for (uint32_t i = 0; i < numbers && in.more(); i++) call.numbers.push_back(in.real());
             // A uniform block ends at a whole row of four.
             call.numbers.resize((call.numbers.size() + 3) / 4 * 4, 0.f);
@@ -220,10 +222,13 @@ void Gl::door_one(const Doors::Call &call) {
     };
     attributes(program.fields, records, program.record, 1);
     attributes(program.shapes, vertices, program.shape, 0);
+    // The front is what goes anticlockwise on screen, as OpenGL has it from the start.
+    if (call.cull) glEnable(GL_CULL_FACE);
     if (indices) {
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices);
         glDrawElementsInstanced(GL_TRIANGLES, (GLsizei)call.corners, GL_UNSIGNED_SHORT, nullptr, (GLsizei)call.instances);
     } else glDrawArraysInstanced(GL_TRIANGLES, 0, (GLsizei)call.corners, (GLsizei)call.instances);
+    if (call.cull) glDisable(GL_CULL_FACE);
 }
 
 /// Door number `at` of the frame, inside `only`.

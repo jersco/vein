@@ -8,6 +8,9 @@ const EVERY = 1000
  * an app that changes all the time does not write at every change. */
 const LEAVING = 1000
 const HURRIED = 3
+/** A state up to this many bytes is copied to the small store in the turn of a tap, which takes about 3 ms at this size.
+ * A larger one is copied right after the frame that shows the change, so that the tap does not hold the frame up. */
+const AT_ONCE = 600_000
 /** How long the browser may take to hand over what it keeps, before the app starts without it. It is waited for in
  * steps: a page that stands still for seconds, on a slow phone, is late itself, and one step late is all it counts. */
 const PATIENCE = 4000
@@ -32,7 +35,7 @@ export class Saved {
     constructor(bundle, take) {
         // Where all of it was kept before, as base64. A browser without IndexedDB still keeps it there.
         this.before = `blood:${bundle}`
-        // What was not yet known to be written when the page went: the time of the change, and it.
+        // What was not yet known to be written: the time of the change, and it. For a page that goes before it is.
         this.word = `blood:${bundle}:last`
         this.name = `blood:${bundle}:state`
         this.take = take
@@ -48,6 +51,9 @@ export class Saved {
         this.dirty = false
         // The write that is on its way, and what it writes.
         this.writing = this.data = null
+        // How large the state was when last copied, and whether a copy waits for the next frame.
+        this.size = 0
+        this.later = false
     }
 
     /** Has to be called once, after `read`: the page is watched for being left. */
@@ -165,8 +171,11 @@ export class Saved {
         }
     }
 
-    /** The app has something new to keep. */
-    changed() {
+    /**
+     * The app has something new to keep. `acted`: the person did it, with a key, words typed or the end of a tap or a
+     * drag. A page can go and run nothing, as in a crash, and what they saw of their own doing has to be there again.
+     */
+    changed(acted) {
         this.dirty = true
         // Two changes may fall into one millisecond, and a clock may be set back. The later change is newer all the same.
         this.changedAt = Math.max(Date.now(), this.changedAt + 1)
@@ -176,7 +185,33 @@ export class Saved {
         // A write that is due is made from the change itself: a page that is typed at or drawing all the time keeps a
         // timer waiting for seconds. A timer that is waiting stays where it is, or a busy app would write nothing.
         if (hurry || now - this.began >= EVERY) queueMicrotask(() => this.write())
-        else this.timer ??= setTimeout(() => this.write(), this.began + EVERY - now)
+        else {
+            this.timer ??= setTimeout(() => this.write(), this.began + EVERY - now)
+            if (acted && !this.shut) this.size <= AT_ONCE ? this.hold() : this.holdAfterFrame()
+        }
+    }
+
+    /** Puts a change that waits for its turn where the page going cannot take it: in the small store, in this turn. */
+    hold() {
+        if (!this.dirty) return
+        // Without IndexedDB the small store is where all is kept, and writing there takes no turn.
+        if (!this.db) { this.write(); return }
+        const data = this.take()
+        if (!data) return
+        this.size = data.length
+        this.keepLast(data)
+    }
+
+    holdAfterFrame() {
+        if (this.later) return
+        this.later = true
+        requestAnimationFrame(() => setTimeout(() => { this.later = false; this.hold() }))
+    }
+
+    /** Keeps `data` as the last word, unless another tab keeps a newer one. */
+    keepLast(data) {
+        const old = small.get(this.word)
+        if (old === null || parseInt(old, 10) <= this.changedAt) small.set(this.word, `${this.changedAt} ${text(data)}`)
     }
 
     /**
@@ -192,6 +227,7 @@ export class Saved {
         this.dirty = false
         this.began = performance.now()
         this.data = data
+        this.size = data.length
         const written = this.writing = this.put(data, this.changedAt).then(() => {
             if (this.writing === written) this.writing = this.data = null
         })
@@ -201,10 +237,7 @@ export class Saved {
     /** Writes now. `gone`: the page may be gone before the browser is done, so it keeps a last word as well. */
     flush(gone) {
         const written = this.write()
-        if (gone && this.db && this.data && this.writtenAt < this.changedAt) {
-            const old = small.get(this.word)
-            if (old === null || parseInt(old, 10) <= this.changedAt) small.set(this.word, `${this.changedAt} ${text(this.data)}`)
-        }
+        if (gone && this.db && this.data && this.writtenAt < this.changedAt) this.keepLast(this.data)
         return written
     }
 }

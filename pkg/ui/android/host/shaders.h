@@ -1025,3 +1025,256 @@ void main() {
     if (ink_a != ink_b || ink_a != ink_c) ink = dithered(ink);
 })glsl" },
 };
+static const ShaderSource SOFTENS[] = {
+{ "composite", R"glsl(#version 300 es
+precision highp float; precision highp int; precision highp sampler2D;
+#ifdef VULKAN
+layout(push_constant) uniform Screen { vec2 view; float scale; float flip; vec2 upright; int rotation; };
+#define VERTEX_INDEX gl_VertexIndex
+#else
+uniform vec2 view;    // in points
+uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels
+#define VERTEX_INDEX gl_VertexID
+#endif
+#define sat(x) clamp(x, 0.0, 1.0)
+#define half_px (0.5 / max(scale, 1.0))
+
+uniform sampler2D clips;  // two texels each: rect, radii
+#ifdef VULKAN
+void put(vec2 pt) {
+    vec2 p = pt / max(view, vec2(1.0)) * 2.0 - 1.0;
+    if (rotation == 1) p = vec2(-p.y, p.x); else if (rotation == 2) p = -p; else if (rotation == 3) p = vec2(p.y, -p.x);
+    gl_Position = vec4(p, 0.0, 1.0);
+}
+#else
+void put(vec2 pt) { gl_Position = vec4((pt / max(view, vec2(1.0)) * 2.0 - 1.0) * vec2(1.0, -1.0), 0.0, 1.0); }
+#endif
+vec2 corner() { int i = VERTEX_INDEX; return vec2(i == 1 || i == 3 || i == 4, i == 2 || i == 4 || i == 5); }
+vec4 clip_part(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
+
+flat out uint turn_slot;
+void turn_by(uint slot) { turn_slot = slot < 16383u && clip_part(slot, 1).x < 0.0 ? slot : 0xFFFFFFFFu; }
+vec2 turned(vec2 p) {
+    if (turn_slot == 0xFFFFFFFFu) return p;
+    vec4 t = clip_part(turn_slot + 1u, 0);
+    return vec2(t.x * p.x - t.y * p.y + t.z, t.y * p.x + t.x * p.y + t.w);
+}
+
+layout(location=0) in vec4 i_rect; layout(location=1) in vec4 i_clip; layout(location=2) in uvec2 i_kind;
+layout(location=3) in vec4 i_radii; layout(location=4) in vec4 i_border; layout(location=5) in vec4 i_fill;
+layout(location=6) in vec4 i_second; layout(location=7) in vec4 i_shadow;
+flat out vec4 rect, clip, round, radii, border, fill, second, shadow; flat out uvec2 kind;
+void main() {
+    rect = i_rect; radii = i_radii; border = i_border; fill = i_fill; second = i_second; shadow = i_shadow;
+    kind = uvec2(i_kind.x & 255u, i_kind.y);
+    round = vec4(0.0); clip = min(i_clip, vec4(9e8)); turn_slot = 0xFFFFFFFFu;
+    if ((i_kind.y & 32u) != 0u) { clip = clip_part(i_kind.y >> 16u, 0); round = clip_part(i_kind.y >> 16u, 1); turn_by(i_kind.y >> 16u); }
+    float pad = kind.x == 0u && shadow.x > 0.01 && shadow.w > 0.001 ? shadow.x * 0.5 * clamp(sqrt(2.0 * log(max(250.0 * shadow.w, 1.0))), 1.0, 3.6) + abs(shadow.y) + 2.0 : 1.5;
+    put(turned(rect.xy - pad + corner() * (rect.zw + 2.0 * pad)));
+})glsl",
+R"glsl(#version 300 es
+precision highp float; precision highp int; precision highp sampler2D;
+#ifdef VULKAN
+layout(push_constant) uniform Screen { vec2 view; float scale; float flip; vec2 upright; int rotation; };
+#define VERTEX_INDEX gl_VertexIndex
+#else
+uniform vec2 view;    // in points
+uniform float scale;  // pixels in a point
+uniform float flip;   // the screen's height in pixels
+#define VERTEX_INDEX gl_VertexID
+#endif
+#define sat(x) clamp(x, 0.0, 1.0)
+#define half_px (0.5 / max(scale, 1.0))
+
+out vec4 ink;
+#ifdef VULKAN
+vec2 pixel() {
+    vec2 at = gl_FragCoord.xy;  // in the picture as it lies, which may be turned; upright is its size the right way up
+    return rotation == 1 ? vec2(at.y, upright.y - at.x) : rotation == 2 ? upright - at : rotation == 3 ? vec2(upright.x - at.y, at.x) : at;
+}
+#else
+vec2 pixel() { return vec2(gl_FragCoord.x, flip - gl_FragCoord.y); }
+#endif
+vec2 place() { return pixel() / max(scale, 1e-4); }
+
+float clip_coverage(vec4 c, vec4 radii, vec2 pt, float aa) {
+    if (c == vec4(0.0)) return 1.0;
+    float x0 = c.x, y0 = c.y, x1 = c.x + c.z, y1 = c.y + c.w;
+    if (!(c.z > 0.0 && c.w > 0.0 && c.z < 1e9 && c.w < 1e9) || !(pt.x >= x0 && pt.x <= x1 && pt.y >= y0 && pt.y <= y1)) return 0.0;
+    vec4 r = mix(vec4(0.0), radii, vec4(greaterThan(radii, vec4(0.01))) * vec4(lessThan(radii, vec4(1e9))));
+    if (max(max(r.x, r.y), max(r.z, r.w)) <= 0.01) return pt.x < x1 && pt.y < y1 ? 1.0 : 0.0;
+    vec2 q = vec2(max(x0 - pt.x, pt.x - x1), max(y0 - pt.y, pt.y - y1));
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+    if (r.x > 0.0 && pt.x < x0 + r.x && pt.y < y0 + r.x) d = max(d, length(pt - vec2(x0 + r.x, y0 + r.x)) - r.x);
+    if (r.y > 0.0 && pt.x > x1 - r.y && pt.y < y0 + r.y) d = max(d, length(pt - vec2(x1 - r.y, y0 + r.y)) - r.y);
+    if (r.z > 0.0 && pt.x > x1 - r.z && pt.y > y1 - r.z) d = max(d, length(pt - vec2(x1 - r.z, y1 - r.z)) - r.z);
+    if (r.w > 0.0 && pt.x < x0 + r.w && pt.y > y1 - r.w) d = max(d, length(pt - vec2(x0 + r.w, y1 - r.w)) - r.w);
+    return sat(0.5 - d / (2.0 * aa));
+}
+
+float dither() { return (fract(52.9829189 * fract(dot(pixel(), vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0; }
+// Noise against bands in a color ramp, as strong as half a step of the 8 bits it is stored in.
+vec4 dithered(vec4 c) { return vec4(max(c.rgb + dither() * c.a, vec3(0.0)), c.a); }
+
+flat in uint turn_slot;
+uniform sampler2D clips;
+vec4 turn_texel(uint slot, int part) { return texelFetch(clips, ivec2(int(slot & 255u) * 2 + part, int(slot >> 8u)), 0); }
+vec2 turn_back(vec4 t, vec2 p) { vec2 d = p - t.zw; return vec2(t.x * d.x + t.y * d.y, t.x * d.y - t.y * d.x); }
+// A clip seen in its own turned coordinates: soft on every edge, straight ones too.
+float turn_box(vec4 c, vec4 radii, vec2 p, float aa) {
+    if (c == vec4(0.0)) return 1.0;
+    if (!(c.z > 0.0 && c.w > 0.0)) return 0.0;
+    vec2 h = c.zw * 0.5, at = p - c.xy - h, pair = at.x > 0.0 ? radii.yz : radii.xw;
+    float rad = min(max(at.y > 0.0 ? pair.y : pair.x, 0.0), min(h.x, h.y));
+    vec2 q = abs(at) - (h - vec2(rad));
+    return clamp(0.5 - (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad) / (2.0 * aa), 0.0, 1.0);
+}
+// How much of the pixel the clips let through. For something turned, pt becomes the point in its own coordinates.
+float turn_cover(vec4 c, vec4 radii, inout vec2 pt, float aa) {
+    if (turn_slot == 0xFFFFFFFFu) return clip_coverage(c, radii, pt, aa);
+    vec2 screen = pt;
+    pt = turn_back(turn_texel(turn_slot + 1u, 0), screen);
+    radii.x = -1.0 - radii.x;
+    float cover = turn_box(c, radii, pt, aa), next = turn_texel(turn_slot + 1u, 1).x;
+    // What cuts it from outside: upright on screen, or itself turned.
+    for (int i = 0; i < 4 && next >= 0.0 && next < 16383.0; i++) {
+        uint n = uint(next);
+        vec4 cut = turn_texel(n, 0), corners = turn_texel(n, 1);
+        if (corners.x < 0.0) {
+            corners.x = -1.0 - corners.x;
+            cover *= turn_box(cut, corners, turn_back(turn_texel(n + 1u, 0), screen), aa);
+            next = turn_texel(n + 1u, 1).x;
+        } else {
+            cover *= clip_coverage(cut, corners, screen, aa);
+            next = -1.0;
+        }
+    }
+    return cover;
+}
+
+float poly_erf(float x) {
+    float a = abs(x), t = 1.0 / (1.0 + 0.3275911 * a);
+    return sign(x) * (1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-a * a));
+}
+// A sharp box has the pixels whose middle is in it. One thinner than a pixel would sometimes have none, so it gets the
+// first middle after its start: a hairline is one whole pixel wherever it lies.
+bool within(float at, float start, float size) {
+    if (at >= start && at < start + size) return true;
+    return size > 0.0 && size * scale < 1.0 && at >= start && at < start + 1.0 / scale;
+}
+// The same within 0.0005 and without exp(), for a sum that needs many.
+float quick_erf(float x) {
+    float a = abs(x), d = 1.0 + a * (0.278393 + a * (0.230389 + a * (0.000972 + a * 0.078108)));
+    d *= d;
+    return sign(x) * (1.0 - 1.0 / (d * d));
+}
+// Gaussian shadow of a rounded box: exact across, and summed in six slices down where the corners reach. Six stay
+// within 0.015 of the true blur for any radius and sigma, with no step where a corner begins.
+float shadow_rounded_box(vec2 p, vec2 half_size, float r, float sigma, bool sharp) {
+    float s = max(sigma * 0.5, 0.5), inv_s = 1.0 / (1.41421356 * s);
+    vec2 qa = abs(p);
+    if (sharp) {
+        float gx = 0.5 * (poly_erf((half_size.x - qa.x) * inv_s) + poly_erf((half_size.x + qa.x) * inv_s));
+        float gy = 0.5 * (poly_erf((half_size.y - qa.y) * inv_s) + poly_erf((half_size.y + qa.y) * inv_s));
+        return sat(gx * gy);
+    }
+    float rad = clamp(r, 0.0, min(half_size.x, half_size.y));
+    vec2 q = qa - (half_size - vec2(rad));
+    // Further than the blur reaches from the corners a side is straight.
+    if (q.y < -3.0 * s) return 0.5 * (poly_erf((half_size.x - qa.x) * inv_s) + poly_erf((half_size.x + qa.x) * inv_s));
+    if (q.x < -3.0 * s) return 0.5 * (poly_erf((half_size.y - qa.y) * inv_s) + poly_erf((half_size.y + qa.y) * inv_s));
+    float from = clamp(-3.0 * s, qa.y - half_size.y, qa.y + half_size.y);
+    float slice = (clamp(3.0 * s, qa.y - half_size.y, qa.y + half_size.y) - from) / 6.0;
+    float sum = 0.0;
+    // The far side of anything but a small box is out of the blur's reach.
+    bool wide = half_size.x - rad + qa.x > 3.0 * s;
+    for (int i = 0; i < 6; i++) {
+        float t = from + (float(i) + 0.5) * slice;
+        float c = max(abs(qa.y - t) - (half_size.y - rad), 0.0);
+        float across = half_size.x - rad + sqrt(max(rad * rad - c * c, 0.0));
+        sum += exp(-t * t * inv_s * inv_s) * (quick_erf((across - qa.x) * inv_s) + (wide ? 1.0 : quick_erf((across + qa.x) * inv_s)));
+    }
+    return sat(sum * slice * 0.19947114 / s);
+}
+// Continuous corners the way iOS draws them: a circular arc, with a soft start half a radius before and after the
+// point where it meets the straight edge. Where an edge has no room for that, as at the ends of a pill, it is an arc.
+float sdf_rrect(vec2 p, vec2 half_size, float r, bool squircle) {
+    float rad = min(r, min(half_size.x, half_size.y));
+    vec2 q = abs(p) - (half_size - vec2(rad));
+    float d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - rad;
+    if (squircle && rad > 1.5) {
+        // Along the edge that is nearest, from where the arc begins.
+        bool side = q.x > q.y;
+        float along = side ? q.y : q.x, room = side ? half_size.y - rad : half_size.x - rad;
+        float t = (along / rad - 0.09) / 0.55;
+        float soft = max(1.0 - t * t, 0.0);
+        d += 0.0168 * rad * soft * soft * sat(room / (0.53 * rad));
+    }
+    return d;
+}
+float corner_radius(vec2 p, vec4 radii) {
+    vec2 pair = p.x > 0.0 ? radii.yz : radii.xw;
+    return max(p.y > 0.0 ? pair.y : pair.x, 0.0);
+}
+float most(vec4 v) { return max(max(v.x, v.y), max(v.z, v.w)); }
+
+flat in vec4 rect, clip, round, radii, border, fill, second, shadow; flat in uvec2 kind;
+uniform sampler2D half_way, all_way, wash;
+uniform vec4 area;    // the copied part of the screen in pixels from the bottom left: x, y, width, height
+const float VEIL = 0.58, WASH = 0.6;
+void main() {
+    vec2 pt = place(), half_sz = rect.zw * 0.5, p = pt - (rect.xy + half_sz);
+    float aa = half_px, cover = turn_cover(clip, round, pt, aa);
+    if (most(radii) > 0.01) cover *= sat(0.5 - sdf_rrect(p, half_sz, corner_radius(p, radii), (kind.y & 1u) != 0u) / (2.0 * aa));
+    else if (!(within(pt.x, rect.x, rect.z) && within(pt.y, rect.y, rect.w))) discard;
+    if (cover <= 0.0005) discard;
+    float t = shadow.x > 0.5 ? sat((pt.y - rect.y) / max(rect.w, 1.0)) : sat((pt.x - rect.x) / max(rect.z, 1.0));
+    bool back = fill.a < second.a;
+    float x = back ? 1.0 - t : t;
+    float much = 1.0 - smoothstep(0.0, 1.0, x * x);
+    vec4 veil = mix(back ? fill : second, back ? second : fill, much) * (VEIL * cover);
+    float on = sat(much * 2.0) * shadow.w * cover;
+    vec2 at = (gl_FragCoord.xy - area.xy) / area.zw;
+    vec3 c = mix(texture(half_way, at).rgb, texture(all_way, at).rgb, sat(much * 2.0 - 1.0));
+    c = mix(c, texture(wash, at).rgb, WASH * much);
+    vec4 under = vec4(c * on, on);
+    ink = dithered(veil + under * (1.0 - veil.a));
+})glsl" },
+{ "gauss", R"glsl(#version 300 es
+precision highp float;
+out vec2 uv;
+void main() {
+    uv = vec2(gl_VertexID == 1 ? 2.0 : 0.0, gl_VertexID == 2 ? 2.0 : 0.0);
+    gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
+})glsl",
+R"glsl(#version 300 es
+precision highp float; precision highp sampler2D;
+uniform sampler2D from;
+uniform vec2 step;     // one texel, along the way blurred
+uniform float sigma;   // in texels
+in vec2 uv; out vec4 ink;
+void main() {
+    vec4 sum = texture(from, uv);
+    float total = 1.0;
+    for (float i = 1.0; i < 2.5 * sigma; i += 2.0) {
+        float a = exp(-0.5 * i * i / (sigma * sigma)), b = exp(-0.5 * (i + 1.0) * (i + 1.0) / (sigma * sigma)), w = a + b;
+        vec2 off = step * (i + b / w);
+        sum += (texture(from, uv + off) + texture(from, uv - off)) * w;
+        total += 2.0 * w;
+    }
+    ink = sum / total;
+})glsl" },
+{ "copy", R"glsl(#version 300 es
+precision highp float;
+out vec2 uv;
+void main() {
+    uv = vec2(gl_VertexID == 1 ? 2.0 : 0.0, gl_VertexID == 2 ? 2.0 : 0.0);
+    gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
+})glsl",
+R"glsl(#version 300 es
+precision highp float; precision highp sampler2D;
+uniform sampler2D from;
+in vec2 uv; out vec4 ink;
+void main() { ink = texture(from, uv); })glsl" },
+};

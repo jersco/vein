@@ -1,0 +1,210 @@
+/// `ui.Painted.moving`: painted again as often as it says, only while it can be seen, and `draw` does not run.
+namespace testing.moving_tests
+
+pub enum Msg { Down, Cover, Say(u64), Other, Gone }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    moving: u32 = 60
+    low: bool = false
+    covered: bool = false
+    said: u64 = 3
+    other: u64 = 0
+    memo: bool = false
+    gone: bool = false
+}
+
+priv fn mark(mut v: ui.View<Msg>, s: (u64, u32)) {
+    v.col("mark", ui.Box { w: .Fixed(200.0), h: .Fixed(32.0) }) { mut v => v.painted(ui.Painted { painter: 1, index: s.0, moving: s.1 }) }
+}
+
+impl ui.App<Msg> for App {
+    /// Five lines from the left edge, as long as what the painter was told: `index`, `was`, `since`, `held` and `t`.
+    fn paint(_s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
+        let style = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.from_rgb(0x3b82f6u32, 1.0) }
+        // Nine is for something that arrives and stops.
+        if p.index == 9u64 && p.since >= 0.5 { g.rest() }
+        let lengths = [p.index.to_f32() * 10.0, p.was.to_f32() * 10.0, std.f32.min(p.since, 6.0) * 20.0, p.held * 20.0, p.t * 20.0]
+        for i in 0..5u64 {
+            let y = 2.0 + i.to_f32() * 6.0
+            g.line(ui.canvas.Pt.new(1.0, y), ui.canvas.Pt.new(1.0 + lengths[i], y), style)
+        }
+        true
+    }
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { w: .Fill, h: .Fill, align: .Start }) { mut v =>
+            vein.button(mut v, e, "down", "Down", .Down)
+            vein.button(mut v, e, "cover", "Cover", .Cover)
+            vein.button(mut v, e, "say", "Say", .Say(7))
+            vein.button(mut v, e, "other", "Other ${s.other}", .Other)
+            vein.button(mut v, e, "gone", "Gone", .Gone)
+            if s.low { v.spacer("room", .Fill, .Fixed(2000.0)) }
+            if !s.gone {
+                if s.memo { v.memo("kept", (s.said, s.moving), mark) }
+                else { mark(mut v, (s.said, s.moving)) }
+            }
+        }
+        vein.cover(mut v, e, "over", s.covered, vein.SheetBar { title: "Over" }, { _t => Msg.Cover }) { mut v, move clear =>
+            v.col("in", ui.Box { h: .Fill, pad: clear }) { mut v => vein.span(mut v, e, "words", "All of it", .Body, .Primary) }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Down => { s.low = !s.low }
+            .Cover => { s.covered = !s.covered }
+            .Say(n) => { s.said = n }
+            .Other => { s.other += 1 }
+            .Gone => { s.gone = !s.gone }
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// How long each of the painter's five lines is on the screen, in the order `told` draws them.
+priv fn lines(mut p: testing.Phone<Msg>) -> [f32; 5] {
+    let shown = p.w.slab.shown
+    let out: [f32; 5] = [-1.0; 5]
+    let n: u64 = 0
+    for rec in shown.lives {
+        for k in rec.from.to_u64()..rec.to.to_u64() {
+            let (x0, _, x1, _) = ui.canvas.stroke_bounds(shown.live[k], 0.0, 0.0)
+            // The bounds are two points wider than the stroke on every side.
+            if n < 5u64 { out[n] = x1 - x0 - 5.0 }
+            n += 1u64
+        }
+    }
+    out
+}
+
+priv fn near(a: f32, b: f32, by: f32) -> bool { std.f32.abs(a - b) <= by }
+
+/// The work of the next `secs` seconds.
+priv fn after(mut p: testing.Phone<Msg>, mut app: App, secs: f32) -> ui.Work {
+    let before = p.work()
+    p.wait(mut app, secs)
+    p.work().since(before)
+}
+
+test "two seconds of breathing: the painter runs at every refresh and draw not once" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    let w = after(mut p, mut app, 2.0)
+    assert p.check(w.draws() == 0, "draw ran ${w.draws()} times")
+    assert p.check(w.moving_paints >= 235 && w.moving_paints <= 245, "the painter ran ${w.moving_paints} times in 240 refreshes")
+    assert p.check(p.w.wants_frame(), "it asks for the next")
+    let t = lines(mut p)[4]
+    assert p.check(near(t, 60.0, 2.0), "three seconds in, t makes a line of ${t} points")
+}
+
+test "a slow one is painted as often as it says, by the clock" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system, moving: 30 }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    let w = after(mut p, mut app, 2.0)
+    assert p.check(w.draws() == 0, "draw ran ${w.draws()} times")
+    assert p.check(w.moving_paints >= 55 && w.moving_paints <= 61, "the painter ran ${w.moving_paints} times in 2 s")
+}
+
+test "under Reduce Motion it stands at its first moment and asks for nothing" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    let w = after(mut p, mut app, 1.0)
+    assert p.check(w.moving_paints == 0 && !p.w.wants_frame(), "the painter ran ${w.moving_paints} times")
+    let l = lines(mut p)
+    assert p.check(near(l[4], 0.0, 0.5) && near(l[2], 120.0, 0.5), "t makes ${l[4]} points and since ${l[2]}")
+    // A new index is still shown.
+    assert p.tap(mut app, "Say")
+    assert p.check(near(lines(mut p)[0], 70.0, 0.5), "index makes ${lines(mut p)[0]} points")
+}
+
+test "off the screen it is not painted and asks for nothing, and goes on when it is back" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.tap(mut app, "Down")
+    p.wait(mut app, 1.0)
+    let w = after(mut p, mut app, 1.0)
+    assert p.check(w.moving_paints == 0 && !p.w.wants_frame(), "below the screen the painter ran ${w.moving_paints} times")
+    assert p.tap(mut app, "Down")
+    let back = after(mut p, mut app, 1.0)
+    assert p.check(back.moving_paints > 100, "back on it the painter ran ${back.moving_paints} times in 1 s")
+}
+
+test "covered whole it is not painted" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    p.show(mut app)
+    assert p.tap(mut app, "Cover")
+    p.wait(mut app, 1.5)
+    let w = after(mut p, mut app, 1.0)
+    assert p.check(w.moving_paints == 0, "under a cover the painter ran ${w.moving_paints} times")
+}
+
+test "one that says it rests is painted no more, until its index is another" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system, said: 9 }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    let w = after(mut p, mut app, 1.0)
+    assert p.check(w.moving_paints == 0 && !p.w.wants_frame(), "resting, the painter ran ${w.moving_paints} times")
+    assert p.tap(mut app, "Say")
+    let on = after(mut p, mut app, 1.0)
+    assert p.check(on.moving_paints > 100, "with a new index it ran ${on.moving_paints} times in 1 s")
+}
+
+test "a new index: the painter is told what it was, for how long, and counts from the change" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    p.show(mut app)
+    let first = lines(mut p)
+    assert p.check(near(first[0], 30.0, 0.5) && near(first[1], 30.0, 0.5), "index ${first[0]} and was ${first[1]} at first")
+    p.wait(mut app, 2.0)
+    assert p.tap(mut app, "Say")
+    p.wait(mut app, 0.5)
+    let l = lines(mut p)
+    assert p.check(near(l[0], 70.0, 0.5) && near(l[1], 30.0, 0.5), "index ${l[0]} and was ${l[1]}")
+    assert p.check(near(l[2], 10.0, 2.0), "half a second since the change makes ${l[2]} points")
+    assert p.check(near(l[3], 40.0, 2.0), "two seconds held makes ${l[3]} points")
+    assert p.check(near(l[4], 50.0, 2.0), "t goes on: ${l[4]} points")
+}
+
+test "a part a memo keeps goes on moving, and its clock with it" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system, memo: true }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    // The page is drawn again, and the memo has nothing new.
+    assert p.tap(mut app, "Other 0")
+    assert p.tap(mut app, "Other 1")
+    let w = after(mut p, mut app, 1.0)
+    assert p.check(w.moving_paints > 100 && w.draws() == 0, "${w.moving_paints} paints and ${w.draws()} draws in 1 s")
+    let t = lines(mut p)[4]
+    assert p.check(t >= 40.0, "the clock did not start over: ${t} points")
+}
+
+test "one that was gone starts over when it comes again" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.wait(mut app, 2.0)
+    assert p.tap(mut app, "Gone")
+    let w = after(mut p, mut app, 1.0)
+    assert p.check(w.moving_paints == 0 && !p.w.wants_frame(), "gone, the painter ran ${w.moving_paints} times")
+    assert p.tap(mut app, "Gone")
+    p.wait(mut app, 0.5)
+    let t = lines(mut p)[4]
+    assert p.check(near(t, 10.0, 2.0), "half a second again: ${t} points")
+}

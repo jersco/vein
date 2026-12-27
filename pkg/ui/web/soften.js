@@ -4,7 +4,8 @@
 // What is under the box is copied at half size and blurred there, so nothing of the full size is kept and the sharp
 // picture on the screen is its own: the blurred one is laid over it, as much as the curve says at each point, with the
 // gradient on it. Two widths are blurred, half and all of the one asked for, and a very wide wash at a sixteenth, which
-// takes the last shapes out. A frame with no such box does none of this.
+// takes the last shapes out. A frame with no such box does none of this. Android's OpenGL ES painter runs the same
+// shaders, in the same passes: pkg/ui/android/host/gl.cpp.
 import { fragment, quad, shapes } from './shaders.js'
 
 /** The kind of the quad in the frame: `ui.engine.QUAD_SOFTEN`. */
@@ -70,11 +71,18 @@ uniform sampler2D from;
 in vec2 uv; out vec4 ink;
 void main() { ink = texture(from, uv); }`
 
+/** What the passes run, for this painter and for Android's (make-shaders.mjs). */
+export const passes = {
+    composite: { vertex: quad.vertex, fragment: composite },
+    gauss: { vertex: corner, fragment: gauss },
+    copy: { vertex: corner, fragment: copy },
+}
+
 export class Softener {
     constructor(gl) {
         this.gl = gl
         this.programs = {}
-        for (const [name, vertex, fragment] of [['composite', quad.vertex, composite], ['gauss', corner, gauss], ['copy', corner, copy]]) {
+        for (const [name, { vertex, fragment }] of Object.entries(passes)) {
             const p = gl.createProgram()
             for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
                 const x = gl.createShader(type)

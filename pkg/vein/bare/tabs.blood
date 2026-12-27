@@ -31,18 +31,27 @@ pub struct TabsSpec {
 /// ```
 @inline
 pub fn tabs<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, tabs: [vein.Tab], chosen: u64, send: |u64| -> Msg, spec: TabsSpec = TabsSpec {}, body: |mut ui.View<Msg>, move State| -> ()) {
-    // Each place's message twice: one for its press, one for a finger that lets go on it.
-    let to: Vec<u64> = []
-    for k in 0..tabs.len() * 2 { to.push(k % tabs.len()) }
-    let msgs = [send(x) for x in to]
+    // Each place's message, for its press and for a finger that lets go on it: they follow each other.
+    let first: u32 = 0
+    for i in 0..tabs.len() {
+        let at = v.hold_msg(send(i))
+        if i == 0 { first = at }
+    }
+    tabs_held(mut v, e, key, b, tabs, chosen, first, spec) { mut v, move t => body(mut v, t) }
+}
+
+/// `tabs` where the places' messages are held already, one after the other from `first`: for `vein.tab_view`, which
+/// draws the same places down the left of a large window and may send from one place only.
+@inline
+fn tabs_held<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, tabs: [vein.Tab], chosen: u64, first: u32, spec: TabsSpec, body: |mut ui.View<Msg>, move State| -> ()) {
     v.stack(key, b) { mut v =>
-        let t = choosing(mut v, e, tabs.len(), chosen, spec, move msgs)
+        let t = choosing(mut v, e, tabs.len(), chosen, spec, first)
         body(mut v, t)
     }
 }
 
-/// Keeps the messages, hears the finger and moves the two edges of the mark.
-priv fn choosing<Msg>(mut v: ui.View<Msg>, e: vein.Env, count: u64, chosen: u64, spec: TabsSpec, move msgs: Vec<Msg>) -> State {
+/// Hears the finger and moves the two edges of the mark.
+priv fn choosing<Msg>(mut v: ui.View<Msg>, e: vein.Env, count: u64, chosen: u64, spec: TabsSpec, first: u32) -> State {
     let n = std.num.max<u64>(count, 1)
     let last = (n - 1).to_f32()
     let wide = v.room(ui.Size { w: v.width(), h: 0.0 }).w
@@ -118,18 +127,8 @@ priv fn choosing<Msg>(mut v: ui.View<Msg>, e: vein.Env, count: u64, chosen: u64,
     let colored = v.live("ink", aim, behind)
     let left = v.live("left", aim, to_left)
     let right = v.live("right", aim, to_right)
-    let msg: u32 = 0u32
-    let k: u64 = 0
-    for m in move msgs {
-        if k < count {
-            let at = v.hold_msg(m)
-            if k == 0 { msg = at }
-        } else if picked < n && k - count == picked {
-            v.answer(m)
-        }
-        k += 1
-    }
-    State { on: sliding, active: sliding, disabled: off, at: left, press: hand, lift: hand, trail: right, hand, travel: slot, msg, chosen, lit, count: n, air: spec.air, ink: colored }
+    if picked < n { v.answer_held(first + picked.to_u32()) }
+    State { on: sliding, active: sliding, disabled: off, at: left, press: hand, lift: hand, trail: right, hand, travel: slot, msg: first, chosen, lit, count: n, air: spec.air, ink: colored }
 }
 
 /// What goes to the chosen place: a box `w` by `h` points in the middle of a place, filled, rounded and cut as `style`

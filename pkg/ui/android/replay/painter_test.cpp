@@ -132,6 +132,26 @@ void holes_split_their_band() {
     CHECK(!c.draws[0].hole && c.draws[1].hole && c.draws[1].first == 1 && c.draws[1].count == 1 && !c.draws[2].hole);
 }
 
+/// QUAD_SOFTEN is drawn on its own, so that a backend can lay a blur first. Not while nothing is to be blurred.
+void a_gradient_that_blurs_is_drawn_on_its_own() {
+    Ready r;
+    r.painter.split = false;
+    Built b;
+    b.quad(0, 0, 400, 800, 0);
+    b.quad(0, 0, 400, 100, 0, false, 6);
+    b.quad(0, 0, 10, 10, 0);
+    b.put(b.quads, 80 + 74, Built::half(2.5f));  // how wide it blurs
+    b.put(b.quads, 80 + 78, Built::half(1));     // how much of it there is
+    const auto &c = r.of(b);
+    CHECK(c.draws.size() == 3 && !c.draws[0].soft && c.draws[1].soft && c.draws[1].first == 1 && c.draws[1].count == 1 && !c.draws[2].soft);
+
+    r.painter.blurs = [] { return false; };
+    CHECK(r.of(b).draws.size() == 1);
+    r.painter.blurs = [] { return true; };
+    b.put(b.quads, 80 + 74, Built::half(0));  // the gradient alone
+    CHECK(r.of(b).draws.size() == 1);
+}
+
 void an_opaque_sheet_hides_what_is_under_it() {
     Ready r;
     r.painter.split = false;  // These are large enough to be painted in five.
@@ -325,6 +345,7 @@ int main() {
     bands_and_layers();
     a_door_stands_among_the_pictures();
     holes_split_their_band();
+    a_gradient_that_blurs_is_drawn_on_its_own();
     an_opaque_sheet_hides_what_is_under_it();
     a_large_plain_inside_is_painted_apart();
     only_a_fill_alone_is_painted_apart();

@@ -243,6 +243,7 @@ export class Renderer {
         this.loadClips()
 
         this.findSpecial()
+        this.doors?.prepare()
         gl.viewport(0, 0, w, h)
         gl.disable(gl.SCISSOR_TEST)
         gl.clearColor(0, 0, 0, 0)

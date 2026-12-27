@@ -26,7 +26,9 @@ struct Door {
 @group(0) @binding(1) var door_edge: sampler;
 @group(0) @binding(2) var door_round: sampler;
 
-// Where the point `p` of the screen goes, for `@builtin(position)`.
+// Where the point `p` of the screen goes, for `@builtin(position)`. Its z is 0, the nearest: in a door with `depth`,
+// set your own from 0 (nearest) to 1 (farthest), `var at = door_place(p); at.z = depth;`. What lies before 0 or behind 1
+// is not drawn, and a pixel `discard`ed in `fs` writes no depth.
 fn door_place(p: vec2<f32>) -> vec4<f32> {
     let t = vec2<f32>(door.turn.x * p.x - door.turn.y * p.y, door.turn.y * p.x + door.turn.x * p.y) + door.turn.zw;
     return vec4<f32>((t / max(door.view, vec2<f32>(1.0)) * 2.0 - 1.0) * vec2<f32>(1.0, -1.0), 0.0, 1.0);

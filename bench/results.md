@@ -110,17 +110,36 @@ only 37 KB of native code in all. **Vein loses to a shrunk Compose app** by abou
 
 ## Web
 
-GitHub, 4 cores, Intel Xeon 6975P. Build times 5 runs. Bytes are everything the first load fetched, engines from a CDN
-included.
+GitHub, 4 cores, Intel Xeon Platinum 8573C, December 2026, Vein 0.4.4. Build times 5 runs. Bytes are everything the first
+load fetched, engines from a CDN included.
 
 | | Vein | Flutter | Expo |
 |---|---|---|---|
-| First load, brotli | 620 KB | 2.23 MB | **273 KB** |
-| First load, gzip | 802 KB | 2.95 MB | 339 KB |
-| Clean release build | 18.9 s | 20.9 s | 23.0 s |
-| After one changed word | 2.6 s | 21.2 s | **2.0 s** |
+| First load, brotli | 643 KB | 2.23 MB | **273 KB** |
+| First load, gzip | 801 KB | 2.95 MB | 339 KB |
+| Clean release build | 30.7 s | **26.0 s** | 30.5 s |
+| After one changed word | 25.0 s | 26.0 s | **2.6 s** |
 
-Vein and Flutter draw on a canvas; Expo makes a page of HTML elements. **Vein's download is 2.3 times Expo's.**
+Vein and Flutter draw on a canvas; Expo makes a page of HTML elements. **Vein's download is 2.4 times Expo's.**
+
+Vein's starters, the apps `vein new` makes, measured the same way:
+
+| First load | `tasks`, what `vein new` makes | `blank` |
+|---|---|---|
+| brotli | 658 KB | 589 KB |
+| gzip | 820 KB | 733 KB |
+
+Each of the Vein numbers includes the font Inter as it is, a TTF file: 124 KB brotli, 149 KB gzip.
+
+**A changed word costs `vein build web` nearly a whole build since 0.4.4**, which optimizes the app as one whole at every
+build for a smaller download. `vein dev` does not. The same new app (`tasks`) built by 0.4.4 as it is and without that,
+on one GitHub machine (AMD EPYC 9V45), the middle of 3 runs ([the lines](raw/web-link.txt)):
+
+| `vein build web` | without | 0.4.4 |
+|---|---|---|
+| First build | 18.6 s | 18.6 s |
+| After one changed word | **10.3 s** | 18.8 s |
+| Its "KB to load", compressed, fonts aside | 841 KB | **672 KB** |
 
 ## Start, memory and scrolling
 

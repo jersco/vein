@@ -70,6 +70,14 @@ function glsl(source) {
         .replace(/_group_0_binding_(\d+)_(vs|fs)/g, (whole, binding, stage) => (+binding >= 4 ? `picture${binding - 4}_${stage}` : whole))
 }
 
+// OpenGL's clip space has a depth from -1 to 1, WGSL's and Metal's from 0 to 1. Without this the web and Android would
+// keep what lies before 0, which Metal cuts away, and use half of a door's depth buffer.
+function depth(vertex) {
+    const main = /^void main\(\)/m
+    if (!main.test(vertex)) fail('A vertex shader without `void main()`: the translator writes another kind of GLSL now.')
+    return `${vertex.replace(main, 'void wgsl_main()')}\nvoid main() { wgsl_main(); gl_Position.z = 2.0 * gl_Position.z - gl_Position.w; }\n`
+}
+
 const quoted = (s) => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$/g, '\\$').replace(/\n/g, '\\n')}"`
 const hash = (s) => [...Buffer.from(s)].reduce((h, byte) => BigInt.asUintN(64, (h ^ BigInt(byte)) * 0x100000001b3n), 0xcbf29ce484222325n)
 // Comments and blank lines weigh in every app that ships them.
@@ -90,7 +98,7 @@ try {
         const at = bindings(source), { record, shape } = layout(file, own)
         const parts = [
             [`record ${record.size}`, `shape ${shape.size}`, ...record.fields.map((f) => `field ${f.join(' ')}`), ...shape.fields.map((f) => `shape_field ${f.join(' ')}`)].join('\n'),
-            `--- vertex\n${tight(glsl(translate(`${name}.vert`, '--profile', 'es300', '--entry-point', 'vs')))}`,
+            `--- vertex\n${tight(depth(glsl(translate(`${name}.vert`, '--profile', 'es300', '--entry-point', 'vs'))))}`,
             `--- fragment\n${tight(glsl(translate(`${name}.frag`, '--profile', 'es300', '--entry-point', 'fs')))}`,
             `--- metal\n${tight(metal(translate(`${name}.metal`), at))}`,
         ]

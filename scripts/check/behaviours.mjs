@@ -13,7 +13,8 @@ const PACKAGES = ['vein', 'board', 'chart', 'chat']
 const TABLE = 'docs/design/bare.md'
 // What a behaviour is for. A heading or a greyed field says only what it is, and asks nothing of a hand.
 // The view's own pressables are `v.button` and its kind: asked for by that name, since `vein.button` is made of press.
-const ITSELF = /\b(press_box|tap_cell)\(|\bv\.(button|action|toggle|toggle_on|item|name_field|text_field|drag)(?:_styled)?\(|\.(on_click|on_drag|on_input|on_drop|on_key|pan|finger|key|adjusts|field|field_styled|takes_focus|present|open_layer|button_box|button_held|button_styled|claim|claim_keys|zoom_by_fingers|describe|describe_switch|describe_choice|describe_open)\(/g
+// `tap_cell`, the whole row that a plain button is in a section, is made of `vein.bare.press_row`.
+const ITSELF = /\b(press_box)\(|\bv\.(button|action|toggle|toggle_on|item|name_field|text_field|drag)(?:_styled)?\(|\.(on_click|on_drag|on_input|on_drop|on_key|pan|finger|key|adjusts|field|field_styled|takes_focus|present|open_layer|button_box|button_held|button_styled|claim|claim_keys|zoom_by_fingers|describe|describe_switch|describe_choice|describe_open)\(/g
 
 const bare = source => source.replace(/\/\/[^\n]*/g, '')
 

@@ -99,6 +99,7 @@ pub fn layer<Msg: std.Clone>(mut v: ui.View<Msg>, e: vein.Env, key: str, open: b
     let how = ui.Layer { open, holds: spec.holds, kept: spec.kept, motion: spec.motion, fades: spec.fades, here: spec.here }
     // A layer is a tree of its own: the direction of where it was asked for does not reach it by itself.
     let rtl = v.rtl()
+    vein.cover_foot(mut v, key, open && spec.holds is .All && spec.stands is .Foot | .Window)
     let .Some(over) = v.open_layer(key, how) else { let _ = move closed; return }
     let o = opening(mut v, e, over.stands, over.left is .Some(_), move closed, spec)
     o.rtl = rtl
@@ -158,20 +159,28 @@ pub fn Layer.rises<Msg>(o: vein.bare.Layer, mut v: ui.View<Msg>, full: f32, half
     v.open_as(o.id)
     let was_full = v.slide("full", 0.0)
     let was_window = v.slide("window", o.window.h)
+    let was_wide = v.slide("wide", o.window.w)
     let grown = v.slide("grown", 0.0)
     let rest = if share > 0.0 && !(grown.x > 0.5) { share } else { 1.0 }
     let up = v.live("up", rest, o.spec.motion)
-    // The window gets shorter under a keyboard, another altogether when the phone is turned, and what is in a panel
-    // grows: what is seen of it stays where it is, and goes to its rest from there.
+    // The window gets shorter under a keyboard, and what is in a panel grows: what is seen of it stays where it is, and
+    // goes to its rest from there. In a window of another width, as with the phone turned, it is at its rest at once:
+    // the system turns the whole picture.
+    let turned = was_wide.x != o.window.w
+    let shorter = was_window.x != o.window.h
     if was_full.x > 0.0 {
-        if was_full.x != full || was_window.x != o.window.h { v.slide_set(up, std.num.max<f32>(up.x * was_full.x + o.window.h - was_window.x, 0.0) / full) }
+        if turned { v.slide_set(up, rest) }
+        else if was_full.x != full || shorter { v.slide_set(up, std.num.max<f32>(up.x * was_full.x + o.window.h - was_window.x, 0.0) / full) }
     } else if !(o.came.x < 1.0) {
         v.slide_set(up, rest)
     }
-    v.slide_set(was_full, full)
+    // As the phone turns, what is in a panel is not yet as high as it will be: the next draw starts anew.
+    v.slide_set(was_full, if turned { 0.0 } else { full })
     v.slide_set(was_window, o.window.h)
+    v.slide_set(was_wide, o.window.w)
     v.slide_set(v.slide("rest", 1.0), rest)
-    s.at = v.live("up", rest, o.spec.motion)
+    // A keyboard moves at the system's pace, not the theme's, and quicker than a sheet: the two keep step.
+    s.at = v.live("up", rest, if shorter && !turned { vein.spring(0.25, 0.0) } else { o.spec.motion })
     v.close_as()
     s.full = full
     s.share = share

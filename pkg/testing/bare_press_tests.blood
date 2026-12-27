@@ -128,3 +128,146 @@ test "a ground that lights up under a finger has its own color at rest" {
     let own = ui.Color.from_rgb(0x2244aau32, 1.0)
     assert p.check(std.f32.abs(behind.b - own.b) < 0.01 && std.f32.abs(behind.g - own.g) < 0.01, "behind the words: ${behind.r} ${behind.g} ${behind.b}")
 }
+
+// The press as one box among others, one that is held, one that takes what is dragged onto it, and a copy's check mark.
+
+priv enum Key { Tap, Talk, Quiet, Got(ui.Dropped), Pick, Copy, Ready(u64) }
+
+priv struct Keys {
+    system: vein.System = vein.System {}
+    heard: str = ""
+    off: bool = false
+    busy: bool = false
+    chosen: bool = false
+    copied: u64 = 0
+}
+
+impl ui.App<Key> for Keys {
+    fn on(mut s: Self, msg: Key, mut _cmds: ui.Cmds<Key>) {
+        match msg {
+            .Tap => { s.chosen = !s.chosen; s.heard.push("tap ") }
+            .Talk => s.heard.push("talk ")
+            .Quiet => s.heard.push("quiet ")
+            .Got(d) => s.heard.push("got ${std.text.join(d.files, ",")} ")
+            .Pick => s.heard.push("pick ")
+            .Copy => { s.copied += 1; s.heard.push("copy ") }
+            .Ready(_) => {}
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Key>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn draw(s: Self, mut v: ui.View<Key>) {
+        let e = s.system.env(vein.Theme {}).disabled(s.off).loading(s.busy)
+        v.col("page", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            let area = v.open_stack("area", ui.Box.fixed(200.0, 44.0))
+            let st = vein.bare.press_state(mut v, e, "key")
+            v.col("face", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                vein.text(mut v, e, "drawn", if st.pressed { "Held down" } else { "Up" }, .Body, .Primary)
+            }
+            vein.bare.press_area(mut v, e, "key", "Add a bed", .Fill, .Fill, v.style(e.unseen()), .Tap, vein.bare.AreaSpec { on: .Some(s.chosen) })
+            v.end(area)
+
+            let talk = v.open_stack("talk", ui.Box.fixed(200.0, 56.0))
+            let held = vein.bare.hold(mut v, e, "go", "Talk", v.style(e.unseen()), .None, .Some(.Talk), .Some(.Quiet))
+            v.col("said", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                vein.text(mut v, e, "say", if held.on { "Listening" } else { "Not listening" }, .Body, .Primary)
+            }
+            v.end(talk)
+
+            let drop = v.open_stack("photos", ui.Box.fixed(200.0, 80.0))
+            let lit = vein.bare.takes_drops(mut v, e, ["public.image"], { move d => .Got(move d) })
+            v.col("glow", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                vein.text(mut v, e, "hint", "Over ${lit.at.to.to_i32()}", .Body, .Primary)
+            }
+            vein.bare.press_area(mut v, e, "open", "Choose photos", .Fill, .Fill, v.style(e.unseen()), .Pick)
+            v.end(drop)
+
+            let copy = v.open_stack("copy", ui.Box.fixed(200.0, 44.0))
+            let done = vein.bare.shows_copied(mut v, s.copied)
+            vein.bare.press_area(mut v, e, "go", "Copy the command", .Fill, .Fill, v.style(e.unseen()), .Copy, vein.bare.AreaSpec { hint: if done { "Copied" } else { "" } })
+            v.col("mark", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                vein.text(mut v, e, "tick", if done { "Done" } else { "Not yet" }, .Body, .Primary)
+            }
+            v.end(copy)
+            vein.hold_button(mut v, e, "mic", "Record", .None, vein.HoldSpec { sign: "mic", starts: .Some(.Talk), ends: .Some(.Quiet) })
+        }
+    }
+}
+
+fn keys() -> (testing.Phone<Key>, Keys) {
+    let p = testing.phone<Key>()
+    let app = Keys { system: p.system }
+    p.show(mut app)
+    (move p, move app)
+}
+
+test "an area is pressed by a finger and the keyboard, and says whether it is chosen" {
+    let (p, app) = keys()
+    assert p.key(mut app, "tab")
+    assert p.key(mut app, "space")
+    assert p.check(p.chosen("Add a bed"), "the key chose it")
+    assert p.check(p.touch(mut app, "Add a bed"), "a finger comes down")
+    assert p.sees("Held down")
+    p.lift(mut app)
+    assert p.sees("Up") && !p.chosen("Add a bed")
+    assert p.equals(app.heard, "tap tap ", "heard")
+}
+
+test "a held one starts and ends, and a tap turns it on and off" {
+    let (p, app) = keys()
+    assert p.check(p.touch(mut app, "Talk"), "a finger comes down")
+    p.wait(mut app, 0.6)
+    assert p.sees("Listening")
+    p.lift(mut app)
+    p.wait(mut app, 0.1)
+    assert p.equals(app.heard, "talk quiet ", "held and let go")
+    assert p.sees("Not listening")
+    app.heard = ""
+    assert p.tap(mut app, "Talk")
+    assert p.sees("Listening")
+    assert p.check(p.chosen("Talk"), "a switch that is on")
+    assert p.tap(mut app, "Talk")
+    assert p.equals(app.heard, "talk quiet ", "a tap on and a tap off")
+}
+
+test "the ready key that is held starts and ends as before" {
+    let (p, app) = keys()
+    assert p.hold(mut app, "Record")
+    p.wait(mut app, 0.1)
+    assert p.equals(app.heard, "talk quiet ", "held and let go")
+}
+
+test "what takes drops says what is held over it, and its area picks" {
+    let (p, app) = keys()
+    assert p.hold_over(mut app, "Choose photos", ["a.png"])
+    p.show(mut app)
+    assert p.sees("Over 1")
+    p.carry_away(mut app)
+    assert p.drop(mut app, "Choose photos", ["b.jpg"])
+    assert !p.drop(mut app, "Choose photos", ["notes.pdf"])
+    assert p.tap(mut app, "Choose photos")
+    assert p.check(app.heard.ends_with("pick ") && app.heard.contains("b.jpg"), app.heard)
+}
+
+test "the check mark of a copy stays two seconds" {
+    let (p, app) = keys()
+    assert p.sees("Not yet")
+    assert p.tap(mut app, "Copy the command")
+    assert p.sees("Done")
+    p.wait(mut app, 2.3)
+    assert p.sees("Not yet")
+}
+
+test "disabled and waiting none of them takes anything" {
+    let (p, app) = keys()
+    app.off = true
+    p.show(mut app)
+    assert p.disabled("Add a bed") && p.disabled("Talk") && p.disabled("Copy the command")
+    let _ = p.tap(mut app, "Add a bed")
+    let _ = p.hold(mut app, "Talk")
+    assert !p.drop(mut app, "Choose photos", ["a.png"])
+    assert p.equals(app.heard, "", "nothing")
+    app.off = false
+    app.busy = true
+    p.show(mut app)
+    assert p.disabled("Add a bed") && p.disabled("Talk")
+}

@@ -21,6 +21,7 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
@@ -47,6 +48,16 @@ internal class Dev(private val view: BloodView) {
     /** Requests of `vein do` that wait for the app's answer, by their number. Only the main thread touches them. */
     private val asked = HashMap<Long, (String) -> Unit>()
     private var requests = 0
+    /** The connection on which `vein dev` takes words the app says unasked, and those not yet sent. Every write on a
+     * connection, and both of these, are under `unsaid`. */
+    private var ear: OutputStream? = null
+    private val unsaid = ArrayList<String>()
+    private fun put(to: OutputStream, words: String) { to.write((words.replace('\n', ' ') + "\n").toByteArray()); to.flush() }
+    /** What the app has to say by itself, each once. Under `unsaid`. */
+    private fun tell() {
+        val to = ear ?: return
+        try { while (unsaid.isNotEmpty()) { put(to, "note " + unsaid[0]); unsaid.removeAt(0) } } catch (e: IOException) { ear = null }
+    }
 
     fun start() {
         Host.hear()
@@ -59,7 +70,7 @@ internal class Dev(private val view: BloodView) {
             val who = try { door?.accept() ?: return@Thread } catch (_: IOException) { return@Thread }
             // adb runs as the shell, or as root on some emulators. Other apps on the phone get nothing.
             // `vein dev` stays connected, and a test may want to talk at the same time.
-            Thread({ try { if (who.peerCredentials.uid == Process.SHELL_UID || who.peerCredentials.uid == 0) talk(who) } catch (e: IOException) { Log.i("Blood", "vein left: ${e.message}") } finally { who.close() } }, "vein").start()
+            Thread({ try { if (who.peerCredentials.uid == Process.SHELL_UID || who.peerCredentials.uid == 0) talk(who) } catch (e: IOException) { Log.i("Blood", "vein left: ${e.message}") } finally { synchronized(unsaid) { if (ear === who.outputStream) ear = null }; who.close() } }, "vein").start()
         }
     }, "vein").start()
     fun stop() { open = false; view.native.drive = null; door?.close() }
@@ -67,7 +78,8 @@ internal class Dev(private val view: BloodView) {
     @Suppress("DEPRECATION")
     private fun talk(who: LocalSocket) {
         val from = DataInputStream(who.inputStream.buffered())
-        fun answer(words: String) { who.outputStream.write((words.replace('\n', ' ') + "\n").toByteArray()); who.outputStream.flush() }
+        val out = who.outputStream
+        fun answer(words: String) = synchronized(unsaid) { put(out, words) }
         val first = from.readLine() ?: return
         val token = try { File(view.activity.filesDir, "vein.token").readText() } catch (e: IOException) { "" }
         val known = token.length >= 16 && first == token
@@ -77,6 +89,8 @@ internal class Dev(private val view: BloodView) {
             val bytes = ByteArray(size.toInt()).also(from::readFully)
             answer(when (kind) {
                 "so" -> load(n.toLong(), bytes)
+                // `vein dev` says that it takes words the app says unasked on this connection.
+                "notes" -> synchronized(unsaid) { ear = out; tell(); "ok" }
                 // 272 is `ui.EV_TELL`: literals changed since this code was built.
                 "tell" -> main { if (view.send(272, 0, 0, 0, bytes)) "told" else "the app cannot take it now" }
                 "txt" -> { main { say(String(bytes)) }; "shown" }
@@ -111,7 +125,7 @@ internal class Dev(private val view: BloodView) {
     /** The answer to a request, the box of a picture the app wants taken, or words about a mistake of the app's to put on
      * the screen. On the main thread. */
     private fun driven(id: Long, name: String, args: ByteArray) {
-        if (name == "@drive.note") { val words = String(args); Log.w("Blood", words); say(words); return }
+        if (name == "@drive.note") { val words = String(args); Log.w("Blood", words); say(words); synchronized(unsaid) { unsaid.add(words); tell() }; return }
         val answer = asked.remove(id) ?: return
         if (name != "@drive.picture") return answer(String(args))
         val box = ByteBuffer.wrap(args).order(ByteOrder.LITTLE_ENDIAN)

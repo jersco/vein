@@ -157,3 +157,118 @@ test "what is in a place stands where its box says" {
     assert p.check(std.f32.abs(word.x + word.w * 0.5 - place.x - place.w * 0.5) < 1.0, "in the middle of its width: ${word.x} in ${place.x}")
     assert p.check(std.f32.abs(word.y + word.h * 0.5 - place.y - place.h * 0.5) < 1.0, "and of its height: ${word.y} in ${place.y}")
 }
+
+// A choice as boxes of your own in a row, the ready stars made of it, and a wheel drawn with plain words.
+
+priv enum Pick { Star(u64), Rate(u64), Hour(u64) }
+
+priv struct Picks {
+    system: vein.System = vein.System {}
+    stars: u64 = 2
+    rate: u64 = 1
+    hour: u64 = 7
+    off: bool = false
+    mirrored: bool = false
+}
+
+priv const HOURS: [str; 5] = ["One star", "Two stars", "Three stars", "Four stars", "Five stars"]
+
+impl ui.App<Pick> for Picks {
+    fn on(mut s: Self, msg: Pick, mut _cmds: ui.Cmds<Pick>) {
+        match msg {
+            .Star(i) => s.stars = i + 1
+            .Rate(n) => s.rate = n
+            .Hour(h) => s.hour = h
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Pick>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+    fn draw(s: Self, mut v: ui.View<Pick>) {
+        let e = s.system.env(vein.Theme {}).disabled(s.off)
+        let way = v.style(ui.Style { direction: if s.mirrored { .RightToLeft } else { .LeftToRight } })
+        v.col("page", ui.Box { h: .Fill, gap: 16.0, style: way }) { mut v =>
+            v.row("own", ui.Box { w: .Hug }) { mut v =>
+                let stars = vein.bare.choice(mut v, e, 5, s.stars - 1, { i => .Star(i) }, vein.bare.ChooseSpec { thumb: false })
+                stars.sweep(mut v)
+                for i in 0u64..5u64 {
+                    v.stack_ix(i, ui.Box.fixed(44.0, 44.0)) { mut v =>
+                        let star = stars.area(mut v, e, i, HOURS[i], ui.StyleId.none())
+                        vein.text(mut v, e, "w", if i < s.stars { "o" } else { "·" }, .Body, .Primary)
+                        v.decorative()
+                    }
+                }
+            }
+            vein.rating(mut v, e, "rate", "", s.rate, 5, { n => .Rate(n) })
+            v.stack("hours", ui.Box { w: .Fixed(120.0), h: .Fixed(200.0) }) { mut v =>
+                vein.bare.wheel(mut v, e, "Hour", "${s.hour} h", 24, s.hour, vein.bare.WheelSpec { line: 40.0, round: true }, { h => .Hour(h) }) { mut v, move w =>
+                    let at = ((std.f32.floor(w.value + 0.5).to_i64() % 24 + 24) % 24).to_u64()
+                    vein.text(mut v, e, "at", "At $at", .Body, .Primary)
+                }
+            }
+        }
+    }
+}
+
+fn picks() -> (testing.Phone<Pick>, Picks) {
+    let p = testing.phone<Pick>()
+    let app = Picks { system: p.system }
+    p.show(mut app)
+    (move p, move app)
+}
+
+test "places of your own in a row are pressed, chosen and slid over" {
+    let (p, app) = picks()
+    assert p.chosen("Two stars")
+    assert p.tap(mut app, "Four stars")
+    assert p.equals(app.stars, 4u64, "stars")
+    let from = p.rect("Four stars")
+    let to = p.rect("One star")
+    p.finger_down(mut app, from.x + 22.0, from.y + 22.0)
+    p.move_to(mut app, to.x + 22.0, to.y + 22.0)
+    p.lift(mut app)
+    assert p.equals(app.stars, 1u64, "slid to the first")
+}
+
+test "the ready stars are slid over right to left too" {
+    let (p, app) = picks()
+    app.mirrored = true
+    p.show(mut app)
+    let from = p.rect("1 of 5 stars")
+    let to = p.rect("4 of 5 stars")
+    assert p.check(to.x < from.x, "mirrored")
+    p.finger_down(mut app, from.x + from.w * 0.5, from.y + from.h * 0.5)
+    p.move_to(mut app, to.x + to.w * 0.5, to.y + to.h * 0.5)
+    p.lift(mut app)
+    assert p.equals(app.rate, 4u64, "rate")
+}
+
+test "a wheel is turned by a finger, a press beside the middle and a screen reader" {
+    let (p, app) = picks()
+    assert p.equals(p.value("Hour"), "7 h", "said")
+    let r = p.rect("Hour")
+    p.finger_down(mut app, r.x + r.w * 0.5, r.y + r.h * 0.5)
+    p.move_to(mut app, r.x + r.w * 0.5, r.y + r.h * 0.5 - 80.0, 1.0)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(app.hour >= 9u64 && app.hour <= 11u64, "turned on: ${app.hour}")
+    let was = app.hour
+    p.tap_at(mut app, r.x + r.w * 0.5, r.y + r.h - 4.0)
+    let _ = p.settle(mut app)
+    assert p.equals(app.hour, was + 1u64, "a press below turns it by one")
+    assert p.more(mut app, "Hour")
+    assert p.less(mut app, "Hour")
+    assert p.less(mut app, "Hour")
+    assert p.equals(app.hour, was, "by the screen reader")
+}
+
+test "disabled, neither the places nor the wheel take a hand" {
+    let (p, app) = picks()
+    app.off = true
+    p.show(mut app)
+    assert p.disabled("Four stars") && p.disabled("Hour")
+    let _ = p.tap(mut app, "Four stars")
+    let r = p.rect("Hour")
+    p.finger_down(mut app, r.x + r.w * 0.5, r.y + r.h * 0.5)
+    p.move_to(mut app, r.x + r.w * 0.5, r.y + r.h * 0.5 - 80.0)
+    p.lift(mut app)
+    assert p.equals(app.stars, 2u64, "stars") && p.equals(app.hour, 7u64, "hour")
+}

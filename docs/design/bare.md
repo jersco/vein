@@ -190,7 +190,7 @@ vein.toggle_with(mut v, e, "wifi", "Wi-Fi", s.wifi, { on => .Wifi(on) }, [.Thumb
 }
 ```
 
-`toggle_with` and `slider_with` are built; `menu_with`, `picker_with`, `select_with` come with their behaviours.
+`toggle_with`, `slider_with` and `menu_with` are built; `picker_with`, `select_with` come with their behaviours.
 `vein.bare.Part` names the parts (`Track`, `Thumb`, `Fill`, and later `Trigger`, `Ground`, `Line`); `Whole` is what a
 block of the behaviour alone is given.
 
@@ -220,7 +220,7 @@ Every public part of `vein`, `board`, `chart` and `chat` that draws, 199 of them
 `scripts/check/behaviours.mjs` holds the table to the code: a part without a line fails, and so does one marked **a** or
 **c** that calls `press_box`, `View.on_click`, `View.pan`, `View.key`, `View.describe` or the like by itself.
 
-Twelve behaviours and a thirteenth for two fingers: `press`, `toggle`, `range`, `stepper`, `field`, `choose`, `list` (lines with a
+Thirteen behaviours and a fourteenth for two fingers: `press`, `wheel`, `toggle`, `range`, `stepper`, `field`, `choose`, `list` (lines with a
 highlight, keys and type ahead), `layer` (what opens over the page), `strip` (a row wider than its place), `swipe`, `reorder`, `pages`
 (tabs, pagers, stacks) and `zoom`. A chip, a segment, a rating, a day, a tab and a line of a tree are one of them with
 another drawing.
@@ -232,23 +232,24 @@ another drawing.
 | `vein.slider`, `vein.slider_with`, `vein.slider_look` | a | range | — |
 | `vein.stepper` | a | stepper | — |
 | `vein.text_field` | a | field | — |
-| `vein.button`, `vein.button_row`, `vein.icon_button`, `vein.bar_item`, `vein.bar_chip`, `vein.action_button`, `vein.chip`, `vein.copy_button` | b | press | foundation |
-| `vein.hold_button` | b | press (hold) — held or repeated | foundation |
-| `vein.drop_area` | b | press (drop) — also takes files dragged onto it | foundation |
-| `vein.linked_text`, `vein.rich`, `vein.markdown`, `vein.markdown_of`, `vein.markdown_with` | b | press — links in running words, and a key that copies code | foundation |
+| `vein.button`, `vein.button_row`, `vein.icon_button`, `vein.bar_item`, `vein.bar_chip`, `vein.action_button`, `vein.chip`, `vein.copy_button` | a | press — `press`, or `press_area` where the look is one box of several; a key drawn by you is a `press`, so none has a bare form of its own | — |
+| `vein.hold_button` | a | press (`hold`) — held, or turned on and off by a tap. What repeats while held is `stepper` | — |
+| `vein.drop_area` | a | press (`takes_drops`) — also takes files dragged onto it | — |
+| `vein.linked_text`, `vein.rich`, `vein.markdown`, `vein.markdown_of`, `vein.markdown_with` | a | press — links in running words, ticks and the keys over a selection. Running words are no behaviour to draw anew: style them | — |
 | `vein.callout`, `vein.state_tile`, `vein.steps` | b | press | charts and containers |
-| `vein.choices` | b | toggle, choose — one of several, or several | foundation |
-| `vein.picker` | b | choose — its segments are made of it; its rows are not yet | foundation |
-| `vein.rating`, `vein.color_picker` | b | choose (sweep) | foundation |
-| `vein.date_picker`, `vein.date_range`, `vein.week_strip`, `vein.pagination`, `vein.breadcrumb` | b | choose — days, weeks and pages | foundation |
-| `vein.wheel`, `vein.time_picker`, `vein.date_wheel`, `vein.duration_picker` | b | choose (spin) — a wheel that snaps | foundation |
+| `vein.choices` | a | press — one of a set (`many`); a card of your own is a `press_area` with `on` and `many`, so no bare form | — |
+| `vein.picker` | a | choose — its segments; its rows are press, a whole row | — |
+| `vein.rating`, `vein.color_picker` | a | choose (`choice`, sweep) | — |
+| `vein.date_picker` | b | press — its days and arrows. Its months turn by `turning`, which the pager uses too: they move with `pages` | foundation |
+| `vein.date_range`, `vein.week_strip`, `vein.pagination`, `vein.breadcrumb` | a | press — a day, a chip, a page or a step is a press that says whether it is chosen: nothing else is shared, so no bare form | — |
+| `vein.wheel`, `vein.time_picker`, `vein.date_wheel`, `vein.duration_picker` | a | wheel — a wheel that snaps: it does not fit choose, whose places are all there | — |
 | `chart.under_finger`, `chart.plot`, `chart.plot_with`, `chart.heat`, `chart.pie`, `chart.radar` | b | choose (sweep) — a finger reads along a chart | charts and containers |
 | `vein.color_panel` | b | range — two axes and two strips | foundation |
 | `vein.panes` | b | range — a divider that is dragged | charts and containers |
 | `vein.progress_view` | b | range (read only) — says a value; nothing to drag | foundation |
 | `vein.field`, `vein.search_field`, `vein.growing_field`, `vein.text_editor`, `vein.growing_lines`, `vein.code_field`, `vein.time_field`, `vein.styled_editor`, `vein.markdown_editor` | b | field — the password key, the clear key and keys of their own go on press | foundation |
 | `vein.combobox` | b | field, list — the box is made of it, the suggestions are not | foundation |
-| `vein.menu`, `vein.command_menu`, `vein.split_button`, `vein.commands` | b | list — with layer for the panel | foundation |
+| `vein.menu`, `vein.menu_with`, `vein.command_menu`, `vein.split_button`, `vein.commands` | b | list — with layer for the panel | foundation |
 | `chat.composer`, `chat.entry_box`, `chat.mention_field`, `chat.working`, `chat.heard_line` | b | field, press | charts and containers |
 | `vein.popover` | a | layer | — |
 | `vein.alert`, `vein.prompt`, `vein.confirmation_dialog`, `vein.sheet`, `vein.cover`, `vein.toast`, `vein.toasts` | a | layer | — |
@@ -268,12 +269,12 @@ another drawing.
 | `vein.side_scroll`, `vein.scroll_row` | a | strip — a row wider than its place | lists |
 | `vein.pager`, `vein.carousel`, `vein.page_pan`, `vein.page_dots` | b | pages (new) — one page of several, turned by a finger | lists |
 | `vein.tab_view`, `vein.sidebar_view`, `vein.navigation_stack`, `vein.split_view`, `vein.tab_view_look` | b | pages (new) — the sidebar, the stack and the columns; the bar of the tabs is made of `vein.bare.tabs` | shell |
-| `vein.navigation`, `vein.hero_navigation`, `vein.screen` | b | press — the keys of the bar | shell |
+| `vein.navigation`, `vein.hero_navigation`, `vein.screen` | a | header — made of `vein.bare.header` | shell |
 | `board.grid`, `board.bare.grid`, `board.grid_look`, `board.columns` | b | reorder — the grid's behaviour is `board.bare.grid`, its own, in `pkg/board`; `columns` has none yet | board |
 | `board.held` | c | none: says which card is in the hand | board |
 | `vein.card`, `vein.card_head`, `vein.stat`, `vein.tiles`, `vein.description_list`, `vein.text`, `vein.span`, `vein.ticking`, `vein.image`, `vein.image_in`, `vein.label`, `vein.rich_line`, `vein.badge`, `vein.status`, `vein.divider`, `vein.content_unavailable`, `vein.content_unavailable_with`, `vein.picture`, `vein.avatar`, `vein.avatar_group`, `vein.reading`, `vein.aloud`, `vein.figures`, `vein.pane`, `vein.shape`, `vein.Env.card`, `vein.Env.lifted`, `vein.card_part`, `vein.one_thing`, `vein.keycap`, `vein.key_hint` | c | none: grounds, words and pictures |  |
 | `vein.skeleton`, `vein.skeleton_row`, `vein.skeleton_card`, `vein.placeholder`, `vein.activity`, `vein.progress_parts`, `vein.meter`, `chart.gauge`, `chart.funnel`, `chat.bubble` | c | none: waiting and reading a number |  |
-| `vein.column`, `vein.beside`, `vein.beside_with`, `vein.padded`, `vein.middle`, `vein.framed`, `vein.aside`, `vein.buttons`, `vein.bar_group`, `vein.heading`, `vein.heading_with`, `vein.section`, `vein.form`, `vein.spacer`, `vein.in_section`, `vein.lazy_section`, `vein.lazy_grid`, `vein.masonry`, `vein.masonry_sized`, `vein.scroll_edge`, `vein.foot`, `vein.leading`, `vein.trailing`, `vein.head`, `vein.sheet_foot_h` | c | none: places things |  |
+| `vein.column`, `vein.beside`, `vein.beside_with`, `vein.padded`, `vein.middle`, `vein.framed`, `vein.aside`, `vein.buttons`, `vein.bar_group`, `vein.heading`, `vein.heading_with`, `vein.section`, `vein.form`, `vein.spacer`, `vein.in_section`, `vein.lazy_section`, `vein.lazy_grid`, `vein.masonry`, `vein.masonry_sized`, `vein.scroll_edge`, `vein.foot`, `vein.leading`, `vein.trailing`, `vein.head`, `vein.sheet_foot_h`, `vein.over_foot` | c | none: places things |  |
 | `vein.arrive`, `vein.strike`, `vein.glide`, `vein.live`, `vein.drive`, `vein.release`, `vein.animate`, `vein.clock`, `vein.waited`, `vein.appear`, `vein.swap`, `vein.addresses` | c | none: moves things, or is told things; draws nothing to touch |  |
 
 ### Who builds what
@@ -282,7 +283,7 @@ A family changes only its own files, and adds its own lines to this table, `docs
 
 | Family | Behaviour files in `pkg/vein/bare` | Components' files |
 |---|---|---|
-| foundation | `state`, `press`, `toggle`, `range`, `field`, `choose`, `list` | `controls/`, `overlays/menu`, `markdown/`, `markdown_editor`, `foundation/linked` and `rich` |
+| foundation | `state`, `press`, `toggle`, `range`, `field`, `choose`, `wheel`, `list` | `controls/`, `overlays/menu`, `markdown/`, `markdown_editor`, `foundation/linked` and `rich` |
 | overlays | `layer`, `zoom` | the rest of `overlays/`, `foundation/zoomable` |
 | lists | `swipe`, `reorder`, `strip` | `lists/`, `table/`, `layout/side_scroll`, `containers/accordion`, `unfold` in `foundation/motion` |
 | shell | `pages` | `shell/` |

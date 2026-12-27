@@ -1,0 +1,142 @@
+/// A toast declared at the root stands above what floats at the foot: a tab bar, and a `bottom_accessory` over it.
+namespace testing.foot_tests
+
+pub enum Msg { Tab(u64), Push, Back, Play(bool), Say(bool), Ask(bool), Sheet(vein.SheetTap), Undo }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    path: vein.Path<u64> = vein.Path {}
+    playing: bool = false
+    said: bool = true
+    asking: bool = false
+    /// The sheet is declared after the toast, and not before it.
+    after: bool = false
+    undone: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Push => s.path.push(1u64)
+            .Back => s.path.pop()
+            .Play(on) => s.playing = on
+            .Say(on) => s.said = on
+            .Ask(on) => s.asking = on
+            .Sheet(_) => s.asking = false
+            .Undo => s.undone += 1u64
+            .Tab(_) => ()
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    let tabs = [vein.Tab { words: "Today", symbol: "sun.max" }, vein.Tab { words: "Log", symbol: "list.bullet" }]
+    v.stack("root", ui.Box.fill()) { mut v =>
+        vein.tab_view(mut v, e, "tabs", tabs, 0, { i => .Tab(i) }) { mut v =>
+            vein.bottom_accessory(mut v, e.above_tabs(), "now", s.playing, { mut v => vein.text(mut v, e, "song", "Now playing", .Body, .Primary) }) { mut v, move inner =>
+                vein.navigation_stack(mut v, inner, "stack", s.path, .Back, { mut v =>
+                    vein.navigation(mut v, inner, "home", vein.Bar { title: "Home" }, { _t => .Back }) { mut v => vein.button(mut v, inner, "push", "Open the page", .Push) }
+                }) { mut v, _level =>
+                    let whole = e.over_tabs()
+                    vein.navigation(mut v, whole, "deep", vein.Bar { title: "All of the screen", back: true }, { _t => .Back }) { mut v => vein.text(mut v, whole, "words", "Deep", .Body, .Primary) }
+                }
+            }
+        }
+        if !s.after { ask(s, mut v, e) }
+        vein.toast(mut v, e, "toast", s.said, "Meal deleted", "trash", .Say(false), .Some(vein.ToastSpec { action: .Some(vein.ToastAction { words: "Undo", msg: .Undo }) }))
+        if s.after { ask(s, mut v, e) }
+    }
+}
+
+priv fn ask(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    vein.sheet(mut v, e, "ask", s.asking, vein.SheetBar { title: "Ask" }, { t => .Sheet(t) }) { mut v => vein.text(mut v, e, "what", "What now?", .Body, .Primary) }
+}
+
+priv fn start() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.settle(mut app)
+    (p, app)
+}
+
+/// Where the toast's middle is when it stands `clear` points over the window's foot.
+priv fn middle(high: f32, clear: f32) -> f32 { high - clear - 12.0 - vein.Theme {}.size.toast_h * 0.5 }
+
+priv fn toast_at(p: testing.Phone<Msg>) -> f32 {
+    let r = p.rect(testing.button("Undo"))
+    r.y + r.h * 0.5
+}
+
+test "it stands above the tab bar, and what is on it is where it is seen" {
+    let (p, app) = start()
+    let bar = p.rect(testing.button("Log"))
+    let undo = p.rect(testing.button("Undo"))
+    assert p.check(undo.y + undo.h < bar.y, "the toast is over the bar: ${(undo.y + undo.h).to_i32()} and ${bar.y.to_i32()}")
+    assert p.tap(mut app, testing.button("Undo"))
+    assert app.undone == 1u64
+}
+
+test "it stands above a bottom_accessory too, and comes down as that leaves" {
+    let (p, app) = start()
+    let low = toast_at(p)
+    app.playing = true
+    p.show(mut app)
+    assert p.settle(mut app)
+    let song = p.rect("Now playing")
+    let undo = p.rect(testing.button("Undo"))
+    assert p.check(undo.y + undo.h < song.y, "the toast is over the accessory: ${(undo.y + undo.h).to_i32()} and ${song.y.to_i32()}")
+    app.playing = false
+    p.show(mut app)
+    assert p.settle(mut app)
+    assert p.check(std.f32.abs(toast_at(p) - low) < 1.0, "it did not come back down")
+}
+
+test "under a page that wants the whole screen, and over the keyboard, it goes to the foot, and glides there" {
+    let (p, app) = start()
+    p.animations()
+    let above = toast_at(p)
+    let foot = middle(874.0, 34.0)
+    assert p.check(above < foot - 40.0, "not above the bar to begin with")
+    assert p.tap(mut app, "Open the page")
+    for _ in 0..6 { p.frame(mut app) }
+    let between = toast_at(p)
+    assert p.check(between > above + 2.0 && between < foot - 2.0, "it jumped: ${above.to_i32()}, ${between.to_i32()}, ${foot.to_i32()}")
+    assert p.settle(mut app)
+    assert p.check(std.f32.abs(toast_at(p) - foot) < 2.0, "not at the foot under a whole page: ${toast_at(p).to_i32()} and ${foot.to_i32()}")
+    assert p.back(mut app)
+    assert p.settle(mut app)
+    assert p.check(std.f32.abs(toast_at(p) - above) < 2.0, "not back above the bar")
+    p.keyboard(mut app, true)
+    assert p.settle(mut app)
+    let undo = p.rect(testing.button("Undo"))
+    assert p.check(std.f32.abs(874.0 - 336.0 - 12.0 - vein.Theme {}.size.toast_h * 0.5 - (undo.y + undo.h * 0.5)) < 40.0, "not over the keyboard: ${undo.y.to_i32()}")
+}
+
+test "with a sheet over the tabs it stands at the foot, and goes back up as the sheet goes" {
+    for after in [false, true] {
+        let (p, app) = start()
+        app.after = after
+        let above = toast_at(p)
+        let foot = middle(874.0, 34.0)
+        app.asking = true
+        p.show(mut app)
+        assert p.settle(mut app)
+        assert p.check(std.f32.abs(toast_at(p) - foot) < 2.0, "not at the foot, declared after $after: ${toast_at(p).to_i32()} and ${foot.to_i32()}")
+        app.asking = false
+        p.show(mut app)
+        assert p.settle(mut app)
+        assert p.check(std.f32.abs(toast_at(p) - above) < 2.0, "not back above the bar, declared after $after: ${toast_at(p).to_i32()} and ${above.to_i32()}")
+    }
+}
+
+test "a push down on a toast above the bar still takes it away" {
+    let (p, app) = start()
+    let r = p.rect("Meal deleted")
+    p.swipe(mut app, "Meal deleted", .Down)
+    assert p.settle(mut app)
+    assert p.check(!app.said, "still up at ${r.y.to_i32()}")
+}

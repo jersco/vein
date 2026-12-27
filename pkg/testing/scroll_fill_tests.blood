@@ -1,0 +1,118 @@
+/// A box that fills a scroll view is as tall as the view while what it holds is shorter, and as tall as what it holds once
+/// that is taller, so none of it is cut off above the top where no finger reaches it.
+namespace testing.scroll_fill_tests
+
+pub enum Msg { Nothing }
+
+pub enum Shape { Alone, UnderWords, HoldsScroll, Cuts, Screen }
+
+pub struct App {
+    system: vein.System
+    shape: Shape = .Alone
+    justify: ui.Justify = .Center
+    rows: u64 = 3
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.page(s, mut v) }
+    fn on(mut _s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+fn lines<Msg>(mut v: ui.View<Msg>, from: str, rows: u64) {
+    let st = v.style(ui.Style { pad: ui.Insets.zero() })
+    for k in 0..rows { v.text_box("$from ${k}", "$from ${k}", .Fill, .Fixed(40.0), st) }
+}
+
+fn App.page(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    let fill = ui.Box { h: .Fill, justify: s.justify }
+    match s.shape {
+        .Alone => v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+            v.col("fill", fill) { mut v => lines(mut v, "Row", s.rows) }
+        }
+        .UnderWords => v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+            lines(mut v, "Above", 2)
+            v.col("fill", fill) { mut v => lines(mut v, "Row", s.rows) }
+        }
+        .HoldsScroll => v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+            v.col("fill", ui.Box { h: .Fill }) { mut v =>
+                lines(mut v, "Above", 1)
+                v.scroll("inside", ui.Box { h: .Fill }) { mut v => lines(mut v, "Row", s.rows) }
+                lines(mut v, "Below", 1)
+            }
+        }
+        .Cuts => v.scroll("page", ui.Box { h: .Fill }) { mut v =>
+            let cut = v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() })
+            v.col("fill", ui.Box { h: .Fill, style: cut }) { mut v => lines(mut v, "Row", s.rows) }
+            lines(mut v, "Below", 1)
+        }
+        .Screen => vein.screen(mut v, e, "page", vein.Bar { title: "Ask" }) { mut v =>
+            v.col("fill", fill) { mut v => lines(mut v, "Row", s.rows) }
+        }
+    }
+}
+
+priv fn start(move shape: Shape, justify: ui.Justify, rows: u64) -> (testing.Phone<Msg>, App) {
+    let p = testing.phone_of<Msg>(400, 800)
+    let app = App { system: p.system, shape, justify, rows }
+    p.show(mut app)
+    p.settle(mut app)
+    (p, app)
+}
+
+priv fn near(a: f32, b: f32) -> bool { a > b - 1.0 && a < b + 1.0 }
+
+test "scroll fill: short, it is the view's height" {
+    let (p, _) = start(move .Alone, .Center, 3)
+    assert p.check(near(p.rect("Row 0").y, 340.0), "centred: ${p.rect("Row 0").y}")
+    let (q, _) = start(move .Alone, .End, 3)
+    assert q.check(near(q.rect("Row 2").y, 760.0), "at the foot: ${q.rect("Row 2").y}")
+    let (r, _) = start(move .UnderWords, .End, 3)
+    assert r.check(near(r.rect("Row 2").y, 760.0), "what is left under the words: ${r.rect("Row 2").y}")
+}
+
+test "scroll fill: tall, it starts at the top and scrolls to its end" {
+    let justifies: Vec<ui.Justify> = [.Center, .End]
+    for justify in justifies {
+        let (p, app) = start(move .Alone, justify, 30)
+        assert p.check(near(p.rect("Row 0").y, 0.0), "the first at the top: ${p.rect("Row 0").y}")
+        p.scroll(mut app, 2000.0)
+        p.settle(mut app)
+        assert p.check(near(p.rect("Row 29").y, 760.0), "the last at the foot: ${p.rect("Row 29").y}")
+    }
+    let (q, app) = start(move .UnderWords, .Center, 30)
+    assert q.check(near(q.rect("Row 0").y, 80.0), "under the words: ${q.rect("Row 0").y}")
+    q.scroll(mut app, 2000.0)
+    q.settle(mut app)
+    assert q.check(near(q.rect("Row 29").y, 760.0), "the last at the foot: ${q.rect("Row 29").y}")
+}
+
+test "scroll fill: a scroll view inside one keeps its own length" {
+    let (p, app) = start(move .HoldsScroll, .Start, 60)
+    assert p.check(near(p.rect("Below 0").y, 760.0), "the page is no longer than the view: ${p.rect("Below 0").y}")
+    p.scroll(mut app, 5000.0)
+    p.settle(mut app)
+    assert p.check(near(p.rect("Row 59").y, 720.0), "the inner one scrolls to its end: ${p.rect("Row 59").y}")
+    assert p.check(near(p.rect("Above 0").y, 0.0), "and the page has not moved: ${p.rect("Above 0").y}")
+}
+
+test "scroll fill: a box that cuts off what does not fit stays the view's height" {
+    let (p, _) = start(move .Cuts, .Start, 30)
+    assert p.check(near(p.rect("Below 0").y, 760.0), "what is under it has its room: ${p.rect("Below 0").y}")
+}
+
+test "scroll fill: in a screen, short and tall" {
+    let (p, _) = start(move .Screen, .End, 3)
+    let last = p.rect("Row 2")
+    assert p.check(last.y + last.h > 720.0 && last.y + last.h <= 800.0, "over the foot: ${last.y}")
+    let justifies: Vec<ui.Justify> = [.Center, .End]
+    for justify in justifies {
+        let (q, app) = start(move .Screen, justify, 30)
+        assert q.check(q.rect("Row 0").y > 40.0, "the first is under the bar: ${q.rect("Row 0").y}")
+        q.scroll(mut app, 3000.0)
+        q.settle(mut app)
+        let end = q.rect("Row 29")
+        assert q.check(end.y + end.h > 720.0 && end.y + end.h <= 800.0, "the last is reached: ${end.y}")
+    }
+}

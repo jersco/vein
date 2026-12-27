@@ -58,7 +58,8 @@ vein.section(mut v, e, "wifi", "Network", "") { mut v =>
   nothing to press, Return alone opens it too. A `context_menu` in a swipe row makes one menu: its own lines, then
   the row's actions that it does not already say.
   `vein.menu(mut v, e, key, actions, from, send)` is SwiftUI's `Menu`, opening at the button that was tapped, and
-  `MenuSpec { place: .On }` opens on a button that was held, its top just above it, as iOS does.
+  `MenuSpec { place: .On }` opens on a button that was held, its top just above it, as iOS does. With the keyboard, Down
+  goes into an open menu and the arrows go from line to line.
   A menu opens under its button, or above it where there is more room, and is as wide as its longest line.
   `Action { divider: true, ... }` draws a line above a choice, and `header: "Exercises"` titles the part it starts.
 - **Options** come last, in a struct with defaults: what a control is about, what it is now, what happens, then how it
@@ -86,6 +87,10 @@ vein.section(mut v, e, "wifi", "Network", "") { mut v =>
   `vein.foot`. A title of your own, such as a running clock that opens a menu, is a `leading`, with `title` left empty.
   A card keeps a `vein.foot` too, and lays its buttons side by side at its end. A sheet and a screen put what is said in
   a foot one under the other: for two side by side, put `vein.buttons` in it.
+- **A body that fills a sheet**: with little in it, a sheet's body is as high as what is seen of the sheet at the
+  height it is at, so `v.col("page", ui.Box { h: .Fill, justify: .End })` stands its contents just over the foot, and
+  `.Center`, or a spacer of `.Fill` on each side, puts them in the middle. It scrolls once there is more. Not in a
+  `.Fit` sheet, which is as high as what is in it.
 - **A chat in a sheet**: a `chat.composer` in `vein.foot`. What scrolls fades out above the box, however far it grows,
   and `vein.sheet_foot_h(mut v, key, guess)` says how tall the foot turned out where the page has to know. A key back to
   the newest message lies over the foot: a box of no height before the composer, shifted up with `v.shift`.
@@ -152,6 +157,9 @@ vein.screen(mut v, e, "today", vein.Bar { title: "Today", subtitle: "Friday" }) 
   as the page, reaching under the header, with the header's buttons on it and the large title under it. The header takes
   its own ground once the hero has scrolled under it. A pull stretches it (not with Reduce Motion), and it takes at most
   45 % of the window's height. The Gallery's **Lists** tab has one, "Hero".
+- For a header that looks nothing like Vein's, `vein.bare.header` is the header without a look: it keeps the way back,
+  the pull that refreshes, the title's handover to the scroll and the fade between pages, and takes the page's
+  `vein.leading` and `vein.trailing` ([behaviour.md](behaviour.md#the-header-of-a-page)).
 - `View.scroll_pull` is how far a page is pulled past its top, and `View.scroll_past` how far it has scrolled from its
   top, or with `foot: true` how far it has still to go, both for a `View.follow` of your own.
 
@@ -166,6 +174,13 @@ vein.tab_view(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }) { mut v =>
     vein.trailing(mut v) { mut v => vein.action_button(mut v, e, "add", "Add", "plus", .Menu(!s.menu), vein.ActionSpec { labelled: false, open: s.menu }) }
     s.page(mut v, e.above_tabs()) }
 ```
+
+In a window 900 points wide or more, and more than 500 high, such as an iPad on its side or a desktop window, the places
+stand down the left as a sidebar and the screen lies beside them. `badge` stands at the end of its place, what is said
+`leading` and `trailing` stands under the places, and a `bottom_accessory` stays under the page. The screen is the same
+one: dragging a window wider or turning an iPad keeps where it is scrolled to and what is typed. `e.above_tabs()` leaves
+no room there, so your app says nothing. `shape: vein.Shape { tab_beside: false }` keeps the bar. A phone on its side
+is wide too, but low, and keeps the bar. The window's size comes with `s.system.follow`, as in every new app.
 
 For a bar that looks nothing like Vein's, `vein.bare.tabs` is the bar without a look. You give it the box and draw two
 things in it: `t.mark`, a box that goes to the chosen place and stretches on its way, and `t.places`, each told how it
@@ -512,6 +527,10 @@ vein.toasts(mut v, e, "toasts", s.toasts, { move t => .Toasts(t) })    // once, 
 `toasts` shows one `Notice` at a time and the next as it leaves. One with a number in `undo` offers Undo, and
 `Toasts.follow` hands the number back when it is chosen. For a single message with a state of your own, use `toast`.
 
+A toast stands above the bar of a `tab_view` and a `bottom_accessory`, wherever it is declared, and glides down as they
+leave for a page that wants the whole screen, or as a sheet, a cover or a dialog at the foot lies over them. For
+something of your own that floats at the foot beside those bars, `vein.over_foot(v, e)` is the height to keep clear.
+
 ```blood
 vein.section(mut v, e, "coming", "", "") { mut v => for i in 0..3 { vein.skeleton_row(mut v, e, "coming $i") } }
 vein.skeleton_card(mut v, e, "plan")
@@ -607,6 +626,9 @@ to it. Only the cards near the screen are made, as in `vein.list`, so there may 
 state, and do not count on one far down being drawn.
 
 ## Cards a person lays out
+
+Give the page a board stands on `e.wide_page()`, so that a large window leaves its cards room: see
+[how wide a page is](#how-wide-a-page-is).
 
 `board.grid` is a page of cards in an order of the person's own: a home screen, a dashboard. Hold a card until it lifts
 and drag it; the others make room, and the page scrolls when the card is held near its top or bottom. While
@@ -740,6 +762,9 @@ pub fn dashboard(mut v: ui.View<Msg>, e: vein.Env, order: Vec<u64>, arranging: b
   small card later in the order fills a hole that an earlier, wider one left; `fill: false` keeps every card after the
   one before it.
 - `stretch: false` leaves a lone card as wide as it is. `gap` is `theme.size.card_gap` when left out.
+- `short: .Center` puts a row that its cards do not fill in the middle, `.End` at the end, such as three shortcuts to a
+  row with the last two centred. It holds on an arranged page and while a card is carried: the cards glide as a row
+  fills. A row that a card of several rows stands in or reaches into stays at the start.
 - Right to left, the first column is the one at the right.
 - A card that `resizes` grows a column, or a row where it is already wider than one and the rows have a height of
   their own, while it is pulled. What it becomes is what your app makes of `.Resize`.
@@ -1214,7 +1239,7 @@ whom "@" offers, as in a `chat.mention_field`.
 `vein.hold_button` is the key to put at an end. A press sends `msg`; held, it sends `starts`, and on letting go `ends`.
 Without a `msg`, one press sends `starts` and the next `ends`, for whoever cannot hold, and a screen reader says whether
 it is on. The key remembers that itself, so if something else can end what it started, give it a `msg` and let your app
-decide. A `loud` one stands on the accent, and with `signs` its symbol changes in place. An `icon_button` is enough for a
+decide. Disabled while it is held, it lets go and sends `ends`. A `loud` one stands on the accent, and with `signs` its symbol changes in place. An `icon_button` is enough for a
 key that is only pressed.
 
 A place that holds boxes with boxes of their own, such as a row of two keys, draws them in a function of yours that the
@@ -1335,9 +1360,9 @@ take the keyboard; cmd+K does that by itself.
 - `copy_button` shows a check mark for two seconds, and with `CopySpec { words: true }` the word "Copied". It does not copy
   by itself:
   in `on`, copy with the [clipboard](device.md) and `s.copied.mark(key)` on a `copied: vein.Copied`.
-- A `tooltip` comes when the mouse rests on its control, at once if another was just up, and goes when it is pressed. A
-  finger that holds the control shows it too. It does not come with keyboard focus, and it is drawn where its control is:
-  give it the `side` that has room in a card or list that clips.
+- A `tooltip` comes when the mouse rests on its control, at once if another was just up, and goes when it is pressed. The
+  keyboard reaching the control shows it too, and so does a finger held on it. It is drawn over everything, so a card or
+  a list that clips does not cut it, and it takes no tap: what it lies over does.
 
 ## Command palette and shortcuts
 
@@ -1655,7 +1680,8 @@ let theme = vein.Theme {
 }
 ```
 
-On an iPad, a Mac or in a browser, `space: vein.Space { widest: 760.0 }` is as wide as cards get.
+On an iPad, a Mac or in a browser, a page keeps to a column in the middle: see [how wide a page
+is](#how-wide-a-page-is).
 
 [Styling and animation](styling.md) says how to change one kind of component or one place, draw a knob or a track your
 own way, and hook into the animations. `pkg/vein/foundation/theme.blood` and `pkg/vein/tokens/` list every field.
@@ -1725,6 +1751,27 @@ palette, a toast, the keys of a selection) keeps itself in the window: clear of 
 above the keyboard, in half of a split screen, on a phone lying down and at any text size. One that would be higher
 scrolls, and words too long for their line in a menu, an alert or a phone's palette take another. There is nothing to
 do in your app.
+
+### How wide a page is
+
+In a large window a `form` or a `navigation` page keeps to a column in the middle, its header with it. A page has one
+of two columns:
+
+| The page holds | You write | At most |
+| --- | --- | --- |
+| Rows, forms and words | nothing | `theme.space.widest`, 640 points: a row's value stays near its name |
+| A table, charts, or a board or grid of cards | `e.wide_page()` for the page | `theme.space.wide`, 1200 points, or `widest` if that is larger |
+
+```blood
+vein.navigation(mut v, e.wide_page(), "sales", vein.Bar { title: "Sales" }, .Bar) { mut v => s.figures(mut v, e) }
+```
+
+A `split_view` and a `sidebar_view` take the window, and each of their pages has a column of its own. Set `widest`
+large to have every page fill its room. Sections are never put side by side by themselves, since a form has an order:
+`vein.tiles` and `vein.aside` do that where you want it.
+
+A `picture` or a `zoomable` that asks for more than `widest`, as with `v.width()` in a large window, takes the room it
+stands in.
 
 ## Motion and drags
 
@@ -1903,7 +1950,10 @@ v.col("photo", ui.Box {}) { mut v =>
 
 It comes when a second finger does, unless the first already scrolls a list or drags a control. In a test,
 `p.pinch(mut app, "Photo", 2.0, 90.0)` does it, the last number being the degrees turned. On iPad, a Mac and the web,
-two fingers on a trackpad do it too, as does Ctrl and the wheel on the web. Where nothing can be pinched, the browser zooms its page as usual.
+two fingers on a trackpad do it too, as does Ctrl or Command with the wheel, on Android as well. Where nothing can be
+pinched, it is a wheel, or the browser zooms its page as usual.
+What `zoom_by_fingers` zooms is also zoomed by a mouse's wheel and worked with the keys and a screen reader
+([behaviour.md](behaviour.md#with-a-mouse-keys-or-a-screen-reader)).
 
 ### Taps on anything, and a frame drawn over things
 
@@ -1935,8 +1985,8 @@ v.col("board", ui.Box { w: .Fill, h: .Fixed(420.0) }) { mut v =>
 `z.point` gives the point of what is zoomed under a point of the screen. `moves_x` and `moves_y` are set to the
 size of the frame from its first corner, below zero to the left and up, in the same points; a box at that corner
 follows them with `wider` and `taller`, as `gallery/board.blood` does. Near an edge of what `zoom_by_fingers` moves, it
-moves on by itself and the first corner stays at its place on it. A mouse's right and middle button and its wheel move
-what is zoomed. A second finger ends the frame with `.Cancel` and pinches.
+moves on by itself and the first corner stays at its place on it. A mouse's right and middle button drag what is zoomed,
+and its wheel zooms it. A second finger ends the frame with `.Cancel` and pinches.
 
 A box whose only control is for the keys and a screen reader, as the track of a slider, asks with `v.tap_over()`:
 it hears a finger or the left button there too, and the control is not pressed by it.
@@ -1952,28 +2002,27 @@ pressed by each tap of a double tap.
 
 ```blood
 vein.zoomable(mut v, e, "plan", vein.Zoomable { h: 300.0, turns: true }) { mut v =>
-    vein.picture(mut v, e, "picture", "asset:plan.jpg", "The floor plan", v.width(), 300.0, vein.PictureSpec {})
+    vein.picture(mut v, e, "picture", "asset:plan.jpg", "The floor plan", v.room().w, 300.0, vein.PictureSpec {})
 }
 ```
 
 ### A map larger than the screen
 
-A game's map, a board or a seating plan is thousands of small pictures: too many to lay out as boxes. `View.sprites`
-takes them all at once, from one picture that holds every piece, and paints those in view in one go. The fingers move
-and zoom it, and what walks on it moves, without `draw` running.
+A game's map, a relief or a chart with a million points is too much to lay out as boxes. `View.door` is a box that
+shaders of your own, or a package's, paint on the graphics chip: the camera moves what is in it without `draw` running,
+it is clipped, faded and covered like any box, and a tap says where in its world it was.
 
 ```blood
-let camera = v.zoom_by_fingers(3.0, false, 0.4, s.world.wide, s.world.high)
-let sheet = ui.Sheet { source: "asset:tiles.png", wide: 268u32, high: 66u32, px: 0.5 }
-if v.sprites("world", ui.Box.fill(), sheet, s.world, camera, light) is .Some(tap) { v.answer(.Tapped(tap)) }
+let camera = v.zoom_by_fingers(3.0, false, 0.4, wide, high)
+let answer = v.door("world", ui.Box.fill(), ui.Door { draws: [move draw], camera, wide, high, taps: true })
+if answer.tap is .Some(tap) { v.answer(.Tapped(tap.x, tap.y)) }
 ```
 
-`light` tints everything that does not glow, for dusk and night. A tap says where in the world it was and what stands
-there. The camera's `at` opens it on a point of the world, and `bounds: .Diamond` keeps the middle of the screen on an
-isometric map's diamond of land. A walker that has to go round something takes them as
-`World.bends`. A screen reader hears nothing of it, so
-say what matters in words beside it. [sprites.md](design/sprites.md) has
-the parts and what they cost; the Gallery's map is `gallery/sprites.blood`.
+The camera's `at` opens it on a point of the world, and `bounds: .Diamond` keeps the middle of the screen on an
+isometric map's diamond of land. For shapes in three dimensions, such as real meshes, `ui.Door { depth: true }` gives
+the door a depth buffer of its own. A screen reader hears nothing of what a door paints, so say what matters in words
+beside it. [door.md](design/door.md) has the parts. For sprites and textured ground there is a package,
+[life](https://github.com/jersco/life).
 
 ### Without drawing the screen again
 
@@ -2241,10 +2290,33 @@ hole may reach over the edge and takes a bite out of it.
 One canvas holds 128 triangles and 256 strokes, and a filled curve takes about 20 to 40 triangles. `g.missed()` says how
 many did not fit, and a test's `p.accessible` fails on it. Draw those in a second canvas on top.
 
-A spring is for something on its way somewhere. For a scene that plays, or a character that breathes, work it out from
-the clock: `v.since("wave")` is the seconds since a draw first asked for that name. The screen is drawn at every refresh for
-as long as you ask, so stop when it is over, and do not ask when `system.look.calm` says that someone wants less motion.
-Timers and the clock keep going when `vein dev` swaps your code in.
+A spring is for something on its way somewhere. A character that breathes, a level that dances or a mark that turns into
+another moves by the clock. Give it a box, and a painter that `App.paint` is asked for again and again without `draw`
+(`moving:`, in times a second):
+
+```blood
+v.col("dot", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0) }) { mut v =>
+    v.painted(ui.Painted { painter: DOT, tint: e.color(.Tint), moving: 60 })
+}
+```
+
+```blood
+fn paint(_s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
+    if p.painter != DOT { return false }
+    g.circle(ui.canvas.Pt.new(8.0, 8.0), 6.0 + std.f32.sin(p.t * 4.0), p.tint)
+    true
+}
+```
+
+`p.t` is the seconds since the box appeared. When `p.index` changes it is also told `p.was`, `p.since` and `p.held`, to
+ease from the one to the other, and the rest of what it draws it reads from the app. It is painted only while it can be
+seen, stands at `t` 0 under Reduce Motion and in Low Power Mode, and no more once it calls `g.rest()`. A stroke that only
+slides, fades, swells or spins needs no painter: give it a `ui.canvas.Drift`.
+
+Where the movement changes what is laid out, work it out in `draw`: `v.since("wave")` is the seconds since a draw first
+asked for that name. The screen is drawn at every refresh for as long as you ask, so stop when it is over, and do not ask
+when `system.look.calm` says that someone wants less motion. Timers and both clocks keep going when `vein dev` swaps your
+code in.
 
 ## Calendar and week strip
 

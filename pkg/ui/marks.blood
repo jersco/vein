@@ -55,6 +55,22 @@ pub fn keys_stop_only(d: ui.engine.Decl, node: u64) -> bool {
     keys_only_node(d, node) && !(d.kind[node] is .Button) && d.msg[node] is .None && !is_draggable_node(d, node)
 }
 
+/// Where a pointer finds what is at `node`, which shows at `at`. The keys' stop of what `View.zoom_by_fingers` moves is
+/// nothing to it, so that it keeps no press or swipe from what it is in.
+pub fn pointed(d: ui.engine.Decl, node: u64, at: ui.Rect) -> ui.Rect {
+    if zooms_node(d, node) && keys_stop_only(d, node) { ui.engine.empty_clip() } else { at }
+}
+
+/// Whether `View.zoom_by_fingers` moves what is at `node`.
+priv fn zooms_node(d: ui.engine.Decl, node: u64) -> bool {
+    for m in d.marks {
+        let at = m.node.to_u64()
+        if at > node { break }
+        if at == node && m.zooms { return true }
+    }
+    false
+}
+
 /// Whether the input handler at `node` hears keys only.
 fn keys_only_node(d: ui.engine.Decl, node: u64) -> bool {
     for m in d.marks {
@@ -71,4 +87,49 @@ fn pointer_rect_in(list: Vec<ui.engine.DisplayedRect>, key: u64) -> Option<ui.Re
         if item.key == key { return if item.keys_only { .None } else { .Some(item.rect) } }
     }
     .None
+}
+
+/// Whether `node` keeps what is under it from a finger and a mouse: see `View.covers`.
+fn is_cover_node(d: ui.engine.Decl, node: u64) -> bool {
+    let (lo, hi): (u64, u64) = (0u64, d.marks.len())
+    loop {
+        if lo >= hi { break () }
+        let mid = lo + (hi - lo) / 2u64
+        if d.marks[mid].node.to_u64() < node { lo = mid + 1u64 } else { hi = mid }
+    }
+    for i in lo..d.marks.len() {
+        if d.marks[i].node.to_u64() != node { break }
+        if d.marks[i].stop == ui.engine.COVERS { return true }
+    }
+    false
+}
+
+namespace ui
+
+/// The box just closed keeps a tap and a mouse from what lies under it, and does nothing else with them: nothing is
+/// seen, no `draw` runs, the Tab key does not stop on it and a screen reader is not told of it. A finger's drag and the
+/// wheel still scroll what lies under it, and what is declared over it, such as a button in it, is pressed as ever.
+/// A press on it is a press beside every control: it takes the keyboard from a field, as a tap on the empty page does.
+/// For a header or a head that a page scrolls under. As `View.on_input`, call it after the box has closed.
+///
+/// ```blood
+/// v.stack("bar", ui.Box { h: .Fixed(56.0) }) { mut v => keys(mut v) }
+/// v.covers()
+/// ```
+pub fn View.covers<Msg>(mut v: ui.View<Msg>) {
+    if v.last_closed == ui.NO_NODE { return }
+    let node = v.last_closed
+    let ix = node.to_u64()
+    if ix < v.msg_floor || ix >= v.decl.len() || v.decl.id[ix].is_none() { return }
+    ui.engine.insert_mark_sorted(mut v.decl, ui.engine.Mark { node, stop: ui.engine.COVERS, flags: 0u8, value_at: 0u32, value_len: 0u32 })
+    v.decl.has_routes = true
+    v.memo_edit(ix)
+}
+
+/// What a press at `(x, y)` is on. A cover (`View.covers`) keeps what is under it and is itself nothing, so a press on
+/// it is one beside every control: it takes the keyboard from a field, as a tap on the empty page does.
+fn Scene.pick_pressed<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> Option<ui.authority.Pick> {
+    let p = w.pick(.Control, x, y)?
+    if w.slab.v.decl.find(ui.Id { bits: p.target.owner.key }) is .Some(node) && ui.engine.is_cover_node(w.slab.v.decl, node.to_u64()) { return .None }
+    .Some(p)
 }

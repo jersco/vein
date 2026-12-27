@@ -224,8 +224,8 @@ bool Painter::inside(const uint8_t *q, Box &plain) const {
     return plain.x1 > plain.x0 && plain.y1 > plain.y0 && (int64_t)(plain.x1 - plain.x0) * (plain.y1 - plain.y0) * 32 >= (int64_t)w * h;
 }
 
-/// Finds the quads that are not drawn in one call with their neighbors: holes for Android's own views, and large plain
-/// ones. And an opaque page or sheet over the screen's whole width: from `hidesY` down nothing with a key below `hidesKey`
+/// Finds the quads that are not drawn in one call with their neighbors: holes for Android's own views, gradients that
+/// blur what lies behind them, and large plain ones. And an opaque page or sheet over the screen's whole width: from `hidesY` down nothing with a key below `hidesKey`
 /// shows.
 void Painter::findSpecial() {
     apart.clear();
@@ -234,8 +234,10 @@ void Painter::findSpecial() {
     for (auto &[key, r] : quads.ranges) for (uint32_t i = r.first; i < r.first + r.second; i++) {
         const uint8_t *q = quads.data + (size_t)i * 80;
         const uint32_t all = u32(q, 32), kind = all & 255, flags = u32(q, 36);
-        if (kind == 1) { apart.push_back({ i, true, {} }); continue; }
-        if (Box plain; split && kind == 0 && inside(q, plain)) apart.push_back({ i, false, plain });
+        if (kind == 1) { apart.push_back({ i, Why::Hole, {} }); continue; }
+        // QUAD_SOFTEN: the second of its shadow's numbers is how wide it blurs, the fourth how much of it there is.
+        if (kind == 6) { if (half(q, 74) > 0.004f && half(q, 78) > 0.004f && blurs()) apart.push_back({ i, Why::Blurs, {} }); continue; }
+        if (Box plain; split && kind == 0 && inside(q, plain)) apart.push_back({ i, Why::Plain, plain });
         const float x = f32(q, 0), top = f32(q, 4);
         if (kind == 0 && key && !(flags & 32) && x <= 0 && x + f32(q, 8) >= width && half(q, 62) >= 0.9999f && !(half(q, 48) > 0.01f && half(q, 70) > 0.001f)) {
             float round[4], clip[4];
@@ -254,7 +256,7 @@ void Painter::band(uint32_t key, const Box &only) {
         auto i = s.ranges.find(key);
         if (i == s.ranges.end() || !i->second.second) continue;
         const uint32_t start = i->second.first, end = start + i->second.second;
-        auto draw = [&](uint32_t first, uint32_t n, uint32_t picture = 0, bool hole = false) { if (n) out.draws.push_back({ (Kind)k, hole, false, first, n, picture, only }); };
+        auto draw = [&](uint32_t first, uint32_t n, uint32_t picture = 0) { if (n) out.draws.push_back({ (Kind)k, false, false, first, n, picture, only }); };
         // In five: what is around the plain inside by the quad's own program, then the inside by the small one.
         auto five = [&](const Apart &a) {
             const Box &in = a.plain;
@@ -270,8 +272,11 @@ void Painter::band(uint32_t key, const Box &only) {
             for (const Apart &a : apart) {
                 if (a.at < from || a.at >= end) continue;
                 draw(from, a.at - from);
-                if (a.hole) draw(a.at, 1, 0, true);
-                else five(a);
+                if (a.why == Why::Plain) five(a);
+                else {
+                    draw(a.at, 1);
+                    (a.why == Why::Hole ? out.draws.back().hole : out.draws.back().soft) = true;
+                }
                 from = a.at + 1;
             }
             draw(from, end - from);

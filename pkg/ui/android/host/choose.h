@@ -15,6 +15,9 @@ inline constexpr const char *DEFAULT_PAINTER = "opengl";
 void ready_backend(const std::string &asked, const std::string &folder, const std::string &build);
 /// False after `adb shell setprop debug.vein.inside 0`, which `vein measure` says to compare a phone without `Painter::split`.
 bool split_wanted();
+/// `adb shell setprop debug.vein.soften 1` blurs under bars whatever the chip is, 0 never does: to see it, and to compare
+/// a phone. -1, with nothing set, leaves it to the chip (`Gl::blurring`).
+int soften_wanted();
 /// The app left the screen in good order. Before a first frame that says nothing about Vulkan, so no note stays.
 void backend_left();
 /// For `Painter`: the backend to begin with, or with `failed` the one for when that could not go on.

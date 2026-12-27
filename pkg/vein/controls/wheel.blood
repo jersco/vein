@@ -46,60 +46,48 @@ priv const DRUM: f32 = 0.4
 
 fn drum<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, words: str, d: Drum, text: |u64| -> str, send: |u64| -> Msg) {
     let (line, tall) = (e.theme.size.wheel_line, e.theme.size.wheel_h)
-    v.stack(key, ui.Box { h: .Fixed(tall), style: v.style(ui.Style { clip_children: true, pad: ui.Insets.zero() }) }) { mut v =>
-        let (at, picks) = wheel_pan(mut v, e, d)
-        let wide = v.room(ui.Size { w: v.width(), h: tall }).w
-        if d.band {
-            band(mut v, e, wide)
-            if d.count > 0 && is_amount(text(0)) && is_amount(text(d.count - 1)) { scale(mut v, e, d, at) }
+    v.stack(key, ui.Box { h: .Fixed(tall), style: v.style(ui.Style { clip_children: true, opacity: e.faint(), pad: ui.Insets.zero() }) }) { mut v =>
+        // What a screen reader says it is at.
+        let said: str = if d.chosen < d.count { text(d.chosen) } else { "" }
+        let how = vein.bare.WheelSpec { line, round: d.round }
+        vein.bare.wheel(mut v, e, words, said, d.count, d.chosen, how, { i => send(i) }) { mut v, move s =>
+            drum_face(mut v, e, d, s.value, { i => text(i) })
         }
-        let said = ""
-        let size = e.pt(if d.size > 0.0 { d.size } else { e.theme.text.title2 })
-        let ink = e.color(.Primary)
-        let first = std.f32.floor(at).to_i64() - 4
-        for k in first..first + 10 {
-            let i = d.place(k)
-            let off = k.to_f32() - at
-            let turn = off * line * 0.945 / (tall * DRUM)
-            if i is .Some(i) && std.f32.abs(turn) < 1.5 {
-                let flat = std.f32.cos(turn)
-                let shown = text(i)
-                if i == d.chosen { said = shown.clone() }
-                let near = ui.clamp01(1.5 - std.f32.abs(off) * 2.0)
-                let faint = if i >= d.usable { 0.3 } else { 1.0 }
-                let far = 0.353 * ui.clamp01(2.6 * flat - 1.15)
-                // The band shows the number in it in full, and one that leaves it fades.
-                let a = (far + (1.0 - far) * near) * faint
-                let inside = std.f32.abs(off) < 0.5
-                // Smaller the further round the drum, and never squashed. In steps, so that few sizes are drawn.
-                let small = std.f32.floor((0.72 + 0.28 * flat) * 40.0 + 0.5) / 40.0
-                // Larger about the middle of the wheel, like under a magnifying glass.
-                let k = if inside { d.big } else { 1.0 }
-                let (left, right) = (wide * 0.5 - (wide * 0.5 - d.left) * k, wide * 0.5 - (wide * 0.5 - d.right) * k)
-                // The one in the band is set as a reading is.
-                let face = e.type_at(size * (if inside { d.big } else { small }), if inside { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, d.align)
-                let _ = v.paint_text(shown, ui.PaintText { at: ui.Rect.new(left, (tall - line) * 0.5, ui.nonneg_f32(wide - left - right), line), color: ink.with_alpha(ink.a * a), font: face, shift_y: tall * DRUM * std.f32.sin(turn) })
-            }
-        }
-        // Tapping above or below turns it by one. To VoiceOver and the keyboard the wheel is one value.
-        let taps: Vec<Msg> = []
-        let steps: Vec<Msg> = []
-        for (k, to) in picks {
-            let msg = send(to)
-            if k == 2 { v.answer(move msg) } else if k == 5 {
-                v.button_box("choice", words, .Fill, .Fill, v.style(e.unseen()), move msg)
-                v.describe(0u8, said)
-            } else if k < 2 { taps.push(move msg) } else { steps.push(move msg) }
-        }
-        if steps.len() == 2 { try { let more = steps.pop()?; v.adjusts(steps.pop()?, move more, true) } catch { _ => {} } }
-        v.col("steps", ui.Box { h: .Fill }) { mut v =>
-            let first = true
-            for msg in move taps {
-                if !first { v.spacer("gap", .Fill, .Fixed(line)) }
-                v.button_box(if first { "less" } else { "more" }, "", .Fill, .Fill, v.style(e.unseen()), move msg)
-                v.decorative()
-                first = false
-            }
+    }
+}
+
+/// The numbers of a wheel that is at `at`, on their band.
+priv fn drum_face<Msg>(mut v: ui.View<Msg>, e: Env, d: Drum, at: f32, text: |u64| -> str) {
+    let (line, tall) = (e.theme.size.wheel_line, e.theme.size.wheel_h)
+    let wide = v.room(ui.Size { w: v.width(), h: tall }).w
+    if d.band {
+        band(mut v, e, wide)
+        if d.count > 0 && is_amount(text(0)) && is_amount(text(d.count - 1)) { scale(mut v, e, d, at) }
+    }
+    let size = e.pt(if d.size > 0.0 { d.size } else { e.theme.text.title2 })
+    let ink = e.color(.Primary)
+    let first = std.f32.floor(at).to_i64() - 4
+    for k in first..first + 10 {
+        let i = d.place(k)
+        let off = k.to_f32() - at
+        let turn = off * line * 0.945 / (tall * DRUM)
+        if i is .Some(i) && std.f32.abs(turn) < 1.5 {
+            let flat = std.f32.cos(turn)
+            let shown = text(i)
+            let near = ui.clamp01(1.5 - std.f32.abs(off) * 2.0)
+            let faint = if i >= d.usable { 0.3 } else { 1.0 }
+            let far = 0.353 * ui.clamp01(2.6 * flat - 1.15)
+            // The band shows the number in it in full, and one that leaves it fades.
+            let a = (far + (1.0 - far) * near) * faint
+            let inside = std.f32.abs(off) < 0.5
+            // Smaller the further round the drum, and never squashed. In steps, so that few sizes are drawn.
+            let small = std.f32.floor((0.72 + 0.28 * flat) * 40.0 + 0.5) / 40.0
+            // Larger about the middle of the wheel, like under a magnifying glass.
+            let k = if inside { d.big } else { 1.0 }
+            let (left, right) = (wide * 0.5 - (wide * 0.5 - d.left) * k, wide * 0.5 - (wide * 0.5 - d.right) * k)
+            // The one in the band is set as a reading is.
+            let face = e.type_at(size * (if inside { d.big } else { small }), if inside { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, d.align)
+            let _ = v.paint_text(shown, ui.PaintText { at: ui.Rect.new(left, (tall - line) * 0.5, ui.nonneg_f32(wide - left - right), line), color: ink.with_alpha(ink.a * a), font: face, shift_y: tall * DRUM * std.f32.sin(turn) })
         }
     }
 }
@@ -146,33 +134,6 @@ priv fn scale<Msg>(mut v: ui.View<Msg>, e: Env, d: Drum, at: f32) {
 priv fn Drum.place(d: Drum, k: i64) -> Option<u64> {
     let n = d.count.to_i64()
     if d.round && n > 0 { .Some((k % n + n).to_u64() % d.count) } else if k >= 0 && k < n { .Some(k.to_u64()) } else { .None }
-}
-
-/// Where the wheel is, and what may be sent: 0 for a tap above, 1 for one below, 2 for where a turn ended, and 3 to 5
-/// for one back, one on and what is chosen already.
-priv fn wheel_pan<Msg>(mut v: ui.View<Msg>, e: Env, d: Drum) -> (f32, Vec<(u64, u64)>) {
-    let at = v.slide("at", d.chosen.to_f32())
-    let last = if d.count > 0 { d.count - 1 } else { 0 }
-    let (up, down) = (if d.chosen > 0 { d.chosen - 1 } else if d.round { last } else { 0 }, if d.chosen < last { d.chosen + 1 } else if d.round { 0 } else { last })
-    let taps: Vec<(u64, u64)> = [(0, up), (1, down), (3, up), (4, down), (5, d.chosen)]
-    let line = e.theme.size.wheel_line
-    if v.pan(.Vertical) is .Some(ev) {
-        let end = last.to_f32()
-        let x = at.x - ev.my / line * (if !d.round && (at.x < 0.0 || at.x > end) { 0.4 } else { 1.0 })
-        if std.f32.floor(x + 0.5) != std.f32.floor(at.x + 0.5) { v.feel(.Tick) }
-        v.slide_hold(at, x, 0.0 - ev.vy / line)
-        if ev.kind is .End | .Cancel {
-            let thrown = std.f32.floor(x - ev.vy / line * 0.22 + 0.5)
-            let to = if d.round { thrown } else { std.num.max<f32>(0.0, std.num.min<f32>(thrown, end)) }
-            v.slide_to(at, to, e.theme.motion.spin)
-            return (x, if d.place(to.to_i64()) is .Some(i) { [(2, i)] } else { taps })
-        }
-        return (x, taps)
-    }
-    // On a wheel that goes round, the nearest of the places the choice is at.
-    let turns = if d.round && d.count > 0 { std.f32.floor((at.x - d.chosen.to_f32()) / d.count.to_f32() + 0.5) * d.count.to_f32() } else { 0.0 }
-    if !at.held { v.slide_to(at, d.chosen.to_f32() + turns, e.theme.motion.reflow) }
-    (at.x, taps)
 }
 
 priv fn two(n: i64) -> str { if n < 10 { "0${n}" } else { "${n}" } }

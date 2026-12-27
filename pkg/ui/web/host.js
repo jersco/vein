@@ -183,7 +183,7 @@ export class BloodView {
     }
     open(data) {
         const [p, n] = this.lend(data)
-        try { this.handle = this.code.blood_ios_open(p, n) } catch (error) { this.stopped(); throw error }
+        try { this.handle = this.code.blood_ios_open(p, n) } catch (error) { throw new Error(this.stopped() ?? String(error?.message ?? error), { cause: error }) }
         this.free(p, n)
     }
     /** Copies bytes to Blood's memory. */
@@ -381,7 +381,8 @@ export class BloodView {
         if (wants & WantsFrame) this.wake()
         else if (wait) this.due = setTimeout(() => this.wake(), wait)
         if (wants & (FeelsTick | FeelsKnock) && this.felt) navigator.vibrate?.(wants & FeelsKnock ? 14 : 4)
-        if (wants & Snapshot) this.store.changed()
+        // What the person did, and sees the end of, is kept at once; what the app does by itself waits its turn.
+        if (wants & Snapshot) this.store.changed(kind === Key || kind === Commit || kind === Action || kind === Touch && (mods & 7) === UpPhase)
         if (wants & HasAddress) this.bar?.take()
         this.room = wants >>> 8 & 0xFFFF
         this.pans = (wants & Pans) !== 0
@@ -525,13 +526,15 @@ export class BloodView {
     wheel(e) {
         if (this.fingers.size) return
         if (e.target.closest?.('[data-scrolls]')) return
-        if (e.ctrlKey) return this.wheelPinch(e)
+        // The wheel with Ctrl or Command down is a pinch; with Command, where nothing is pinched, it is a wheel.
+        if ((e.ctrlKey || e.metaKey) && (this.wheelPinch(e) || e.ctrlKey)) return
         e.preventDefault()
         const line = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? this.height : 1, p = this.place(e)
         // A notched wheel sends the same large step again and again.
         const notched = e.deltaMode === 1 || (Math.abs(e.deltaY) >= 60 && Number.isInteger(e.wheelDeltaY / 120))
-        const at = (v) => Math.max(0, Math.min(v | 0, 0x3FFF))
-        this.send(Wheel, (((notched ? Notched : 0) << 28) | at(p.x) << 14 | at(p.y)) >>> 0, fixed(-e.deltaX * line), fixed(-e.deltaY * line), undefined, e.timeStamp)
+        // The bit over the place across is for Ctrl or Command held, which here is a pinch already.
+        const at = (v, most = 0x3FFF) => Math.max(0, Math.min(v | 0, most))
+        this.send(Wheel, (((notched ? Notched : 0) << 28) | at(p.x, 0x1FFF) << 14 | at(p.y)) >>> 0, fixed(-e.deltaX * line), fixed(-e.deltaY * line), undefined, e.timeStamp)
     }
 
     /** What two fingers on a screen would say (`gesture.blood`): `scale` times as far apart as when they began.
@@ -548,11 +551,12 @@ export class BloodView {
         const now = this.pinched ??= { scale: 1, taken: this.pinch(0, e, 1) }
         clearTimeout(now.end)
         now.end = setTimeout(() => { this.pinched = null; if (now.taken) this.pinch(2, e, now.scale) }, 200)
-        if (!now.taken) return
+        if (!now.taken) return false
         e.preventDefault()
         const step = Math.max(-50, Math.min(e.deltaY * (e.deltaMode === 1 ? 20 : 1), 50))
         now.scale *= Math.exp(-step / 100)
         this.pinch(1, e, now.scale)
+        return true
     }
 
     gesture(phase, e) {
@@ -653,7 +657,7 @@ export class BloodView {
         const view = new DataView(this.memory.buffer), text = (p, n) => n ? this.decoder.decode(new Uint8Array(this.memory.buffer, bytes + p, n)) : ''
         const read = (i) => {
             const p = at + i * 64, u = (o) => view.getUint32(p + o, true), f = (o) => view.getFloat32(p + o, true)
-            return { id: view.getBigUint64(p, true), parent: view.getBigUint64(p + 8, true), x: f(16), y: f(20), w: f(24), h: f(28), label: text(u(32), u(36)), value: text(u(40), u(44)), role: view.getUint8(p + 56), flags: view.getUint8(p + 57), keys: view.getUint16(p + 58, true), opens: view.getUint16(p + 58, true) & 3, turn: view.getUint16(p + 58, true) >> 8, way: u(60) }
+            return { id: view.getBigUint64(p, true), parent: view.getBigUint64(p + 8, true), x: f(16), y: f(20), w: f(24), h: f(28), label: text(u(32), u(36)), value: text(u(40), u(44)), role: view.getUint8(p + 56), flags: view.getUint8(p + 57), keys: view.getUint16(p + 58, true), opens: view.getUint16(p + 58, true) & 3, turn: view.getUint16(p + 58, true) >> 8, way: u(60), from: u(48), to: u(52) }
         }
         // After the tree come the inputs: the focused field's and its form's.
         if (count && view.getUint32(at + 60, true) === Editor) {
@@ -699,7 +703,7 @@ export class BloodView {
             e.id = `blood-${n.id}`
             if (action) e.setAttribute('aria-describedby', `blood-${n.parent}`)
             else e.removeAttribute('aria-describedby')
-            const key = JSON.stringify([n.x, n.y, n.w, n.h, n.label, n.value, n.role, n.flags, n.opens])
+            const key = JSON.stringify([n.x, n.y, n.w, n.h, n.label, n.value, n.role, n.flags, n.opens, n.from, n.to])
             if (e.key === key) continue
             e.key = key
             e.style.transform = `translate(${n.x}px,${n.y}px)`
@@ -716,6 +720,9 @@ export class BloodView {
             set('aria-valuetext', adjusts && n.value ? n.value : null)
             set('aria-level', role === 'heading' ? '2' : null)
             set('aria-valuenow', adjusts ? parseFloat(n.value) || 0 : null)
+            // Where a slider does not go from 0 to 100, as what zooms does not, its ends are said.
+            set('aria-valuemin', adjusts && n.to ? n.from : null)
+            set('aria-valuemax', adjusts && n.to ? n.to : null)
             set('aria-checked', n.role === 9 || n.role === 12 || n.role === 13 ? String(!!(n.flags & 1)) : null)
             set('aria-pressed', n.role === 7 && n.flags & 16 ? String(!!(n.flags & 4)) : null)
             set('aria-disabled', n.flags & 8 ? 'true' : null)

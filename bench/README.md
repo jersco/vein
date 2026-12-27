@@ -16,7 +16,7 @@ its page no back arrow.
 
 | | |
 |---|---|
-| Vein | 0.2.3 for the new app, the builds and the web; 0.2.5 with a later fix for slow frames for start and memory; the unreleased tree after 0.2.6 for scrolling and for changes to the screen. Blood 0.0.22 |
+| Vein | 0.4.4 for the web; 0.2.3 for the new app and the other builds; 0.2.5 with a later fix for slow frames for start and memory; the unreleased tree after 0.2.6 for scrolling and for changes to the screen. Blood 0.0.22, and 0.0.23 for the web |
 | Flutter | 3.50.4 stable |
 | Expo | SDK 58 (`expo` 58.1.5, React Native 0.88.2, React 19.3.0, Reanimated 4.7.1) |
 | Compose | Kotlin 2.3.20, Compose BOM 2026.03.01, Android Gradle Plugin 9.0.1, Gradle 9.1.0 |

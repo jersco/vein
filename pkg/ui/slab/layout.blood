@@ -430,7 +430,7 @@ pub fn content_h(decl: ui.engine.Decl, i: u64, nat: Vec<ui.Size>) -> f32 {
 }
 
 /// The laid content height of a column's children with its gaps, using the heights layout
-/// actually assigned (a `Len.Fill` child inside a scroll is clamped to the viewport share).
+/// actually assigned (a `Len.Fill` child of a scroll has its share of the viewport, or more: see `spread_h`).
 @budget(max_heap_allocs: 0)
 pub fn content_h_laid(decl: ui.engine.Decl, i: u64, target: Vec<ui.Rect>) -> f32 {
     let end = decl.end[i].to_u64()
@@ -875,11 +875,11 @@ priv fn grow_h(decl: ui.engine.Decl, heights: Vec<ui.Sizing>, i: u64, mut laid: 
     let inner_h = ui.nonneg_f32(r.h - pad_y(pad))
     let y0 = r.y + ui.nonneg_f32(pad.top)
     match decl.kind[i] {
-        ui.engine.Kind.Col { align: _ } => stack_h(decl, heights, i, mut laid, y0, inner_h, true, decl.justify[i])
+        ui.engine.Kind.Col { align: _ } => stack_h(decl, heights, i, mut laid, y0, inner_h, true, decl.justify[i], false)
         ui.engine.Kind.Fit { mode, align } => fit_grow_h(decl, heights, i, mode, align, y0, ui.nonneg_f32(r.w - pad_x(pad)), inner_h, mut laid)
         ui.engine.Kind.Scroll => {
             let (sy0, view_h) = inset_span(r.y, r.h, border_w_of(decl, i))
-            stack_h(decl, heights, i, mut laid, sy0 + ui.nonneg_f32(pad.top), ui.nonneg_f32(view_h - pad_y(pad)), true, ui.Justify.Start)
+            stack_h(decl, heights, i, mut laid, sy0 + ui.nonneg_f32(pad.top), ui.nonneg_f32(view_h - pad_y(pad)), true, ui.Justify.Start, true)
         }
         ui.engine.Kind.List { at } => {
             let (sy0, view_h) = inset_span(r.y, r.h, border_w_of(decl, i))
@@ -895,7 +895,7 @@ priv fn grow_h(decl: ui.engine.Decl, heights: Vec<ui.Sizing>, i: u64, mut laid: 
                     continue(decl.end[j].to_u64())
                 }
             }
-            stack_h(decl, heights, i, mut laid, ly0 + la.top - above, l_inner_h, false, ui.Justify.Start)
+            stack_h(decl, heights, i, mut laid, ly0 + la.top - above, l_inner_h, false, ui.Justify.Start, false)
             if la.sticky is Option.Some { value } {
                 let count: u64 = 0
                 let last: u64 = end
@@ -1009,7 +1009,7 @@ priv fn col_justify(decl: ui.engine.Decl, heights: Vec<ui.Sizing>, laid: ui.engi
 }
 
 @budget(max_heap_allocs: 0)
-priv fn stack_h(decl: ui.engine.Decl, heights: Vec<ui.Sizing>, i: u64, mut laid: ui.engine.Laid, top: f32, room: f32, fill: bool, justify: ui.Justify) {
+priv fn stack_h(decl: ui.engine.Decl, heights: Vec<ui.Sizing>, i: u64, mut laid: ui.engine.Laid, top: f32, room: f32, fill: bool, justify: ui.Justify, scrolls: bool) {
     let end = decl.end[i].to_u64()
     let gap = gap_of(decl, i)
     let share: f32 = if fill { col_fill_share(decl, heights, laid, i, room) } else { 0.0 }
@@ -1018,7 +1018,10 @@ priv fn stack_h(decl: ui.engine.Decl, heights: Vec<ui.Sizing>, i: u64, mut laid:
     let count: u64 = 0u64
     loop (j: u64 = i + 1) {
         if j >= end { break () } else {
-            let h = clamp_h(decl, j, if fill && heights[j] is ui.Sizing.Fill { share } else { laid.nat[j].h })
+            let fills = fill && heights[j] is ui.Sizing.Fill
+            let h = clamp_h(decl, j, if fills { share } else { laid.nat[j].h })
+            // In a scroll view a box that fills is never shorter than what it holds: cut off above, it could not be reached.
+            let h = if fills && scrolls && laid.nat[j].h > h { more(h, spread_h(decl, heights, j, laid)) } else { h }
             laid.target[j].y = y
             laid.target[j].h = h
             used_children = used_children + h

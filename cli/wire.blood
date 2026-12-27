@@ -2,7 +2,8 @@
 namespace tool
 
 /// `app` is its bundle identifier.
-pub struct Wire { app: str, port: u16, token: str, fd: i32 = -1, at: Option<std.sys.IpAddr> = .None, heard: std.bytes.Bytes }
+/// `hears`: takes what the app says unasked, which goes to `notes` (`vein dev` does).
+pub struct Wire { app: str, port: u16, token: str, fd: i32 = -1, at: Option<std.sys.IpAddr> = .None, heard: std.bytes.Bytes, hears: bool = false, notes: Vec<str> }
 
 pub fn secret(bytes: u64) -> str needs { std.sys.Random } fails { Stop } {
     try { std.text.to_hex(std.sys.Random.bytes(bytes)?) } catch { std.os.Errno { .. } => fail Stop { words: "This Mac gave no random numbers." } }
@@ -16,7 +17,7 @@ pub fn Wire.new(app: str) -> Wire needs { Wires } fails { Stop } {
         port
     } catch { std.sys.IoError { .. } => 0 }
     if port == 0 { fail Stop { words: "There is no free port to reach the app on." } }
-    Wire { app: app.clone(), port, token: secret(16)?, heard: std.bytes.Bytes.new() }
+    Wire { app: app.clone(), port, token: secret(16)?, heard: std.bytes.Bytes.new(), notes: [] }
 }
 
 /// What the app is started with, so it knows where to listen and for whom.
@@ -43,7 +44,13 @@ pub fn Wire.open(mut w: Wire, d: Device, ms: u64) -> Option<u64> needs { Mac, Wi
             } catch { std.sys.IoError { .. } => -1 }
             w.fd = fd
             if fd >= 0 && w.write(std.bytes.of_str("${w.token}\n")) {
-                if w.line(std.num.min<u64>(std.num.max<u64>(ms, 500), 5000)) is .Some(said) { if (try std.num.parse_u64(said)).ok() is .Some(n) { return .Some(n) } }
+                if w.line(std.num.min<u64>(std.num.max<u64>(ms, 500), 5000)) is .Some(said) {
+                    if (try std.num.parse_u64(said)).ok() is .Some(n) {
+                        // From here on the app may say things by itself, on this line.
+                        if w.hears && w.write(std.bytes.of_str("0 notes 0\n")) { let _ = w.line(2000) }
+                        return .Some(n)
+                    }
+                }
             }
             w.close()
         }
@@ -74,19 +81,35 @@ pub fn send_within(fd: i32, bytes: [u8]) -> bool needs { Mac, Wires } {
     ok
 }
 
-/// The next line the app says, within `ms`.
-fn Wire.line(mut w: Wire, ms: u64) -> Option<str> needs { Wires } {
+/// The next whole line that was heard and answers something. What the app says unasked, "note " and words, goes to
+/// `notes`.
+pub fn Wire.next(mut w: Wire) -> Option<str> {
     loop {
         let n = w.heard.len()
         let end = std.bytes.find_byte(w.heard, 0, n, '\n')
-        if end < n {
-            let words = std.text.from_utf8_lossy(w.heard.view_of()[0..end])
-            w.heard.consume(end + 1)
-            return .Some(words)
-        }
+        if end >= n { return .None }
+        let words = std.text.from_utf8_lossy(w.heard.view_of()[0..end])
+        w.heard.consume(end + 1)
+        if !words.starts_with("note ") { return .Some(words) }
+        w.notes.push(printable(words[5..].clone()))
+    }
+}
+
+/// The next line the app says, within `ms`.
+fn Wire.line(mut w: Wire, ms: u64) -> Option<str> needs { Wires } {
+    loop {
+        if w.next() is .Some(words) { return .Some(words) }
         let got = std.sys.read_fd_within(w.fd, "app", mut w.heard, ms * 1_000_000, false) ?? 0
         if got == 0 { return .None }
     }
+}
+
+/// Reads what came without being asked for. False when the app has gone.
+pub fn Wire.hear(mut w: Wire) -> bool needs { Wires } {
+    let got = std.sys.read_fd_within(w.fd, "app", mut w.heard, 10_000_000, false) ?? 0
+    // An answer that came too late is dropped.
+    while w.next() is .Some(_) {}
+    got > 0
 }
 
 /// Returns the app's answer once the new code has drawn a frame, or nothing when the connection is gone.

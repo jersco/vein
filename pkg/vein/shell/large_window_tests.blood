@@ -1,0 +1,152 @@
+/// What a large window is given without the app asking: the places of a tab view down the left, a column that reads
+/// well, the empty state in the middle, and pictures that stay inside.
+namespace vein.shell.large_window_tests
+
+pub enum Msg { Tab(u64), Name(str), Add }
+
+pub struct Large {
+    system: vein.System = vein.System {}
+    tab: u64 = 0
+    name: str = ""
+    added: u64 = 0
+    /// What the test is about: "places", "bar", "wide", "pictures", "strip", or a toast: "said" over the places,
+    /// "said alone" with nothing under it.
+    shows: str = "places"
+}
+
+impl ui.App<Msg> for Large {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme { shape: vein.Shape { tab_beside: s.shows != "bar" } })
+        if s.shows == "places" || s.shows == "bar" { s.places(mut v, e); return }
+        if s.shows == "said" || s.shows == "said alone" {
+            v.stack("app", ui.Box { h: .Fill }) { mut v =>
+                if s.shows == "said" { s.places(mut v, e) }
+                vein.toast(mut v, e, "said", true, "Saved", "checkmark", .Add)
+            }
+            return
+        }
+        let page = if s.shows == "wide" { e.wide_page() } else { e }
+        vein.form(mut v, page, "page") { mut v =>
+            if s.shows == "pictures" {
+                vein.picture(mut v, e, "hero", "asset:hills.jpg", "Hills", v.width() - 32.0, 120.0, vein.PictureSpec {})
+                vein.zoomable(mut v, e, "close", vein.Zoomable { w: v.width() - 32.0, h: 120.0 }) { mut v => vein.text(mut v, e, "words", "Looked at closely", .Body, .Primary) }
+                vein.picture(mut v, e, "small", "asset:hills.jpg", "Small", 200.0, 120.0, vein.PictureSpec {})
+                return
+            }
+            if s.shows == "strip" {
+                vein.carousel(mut v, e, "cards", 12, vein.Pages { width: 150.0, height: 80.0, dots: false }) { mut v, i => vein.text(mut v, e, "words", "Card $i", .Body, .Primary) }
+                return
+            }
+            vein.section(mut v, e, "rows", "", "") { mut v => vein.row(mut v, e, "row", vein.Row { title: "Name", value: "Value" }) }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Tab(i) => s.tab = i, .Name(x) => s.name = x.clone(), .Add => s.added += 1 } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv fn Large.places(s: Large, mut v: ui.View<Msg>, e: vein.Env) {
+    let tabs = [vein.Tab { words: "Today", symbol: "sun.max" }, vein.Tab { words: "Beds", symbol: "leaf", badge: "2" }]
+    vein.tab_view(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }) { mut v =>
+        vein.trailing(mut v) { mut v => vein.action_button(mut v, e, "add", "Add", "plus", .Add) }
+        vein.form(mut v, e.above_tabs(), "page") { mut v =>
+            vein.text_field(mut v, e, "name", "Your name", s.name) { move x => .Name(move x) }
+            for i in 0..60u64 { vein.text(mut v, e, "line${i}", "Line ${i}", .Body, .Primary) }
+        }
+    }
+}
+
+test "in a large window the places stand down the left, with what stood beside the bar under them" {
+    let p = testing.phone_of<Msg>(1180, 820)
+    let app = Large { system: p.system }
+    p.show(mut app)
+    let (today, beds, add, line) = (p.rect("Today"), p.rect("Beds"), p.rect("Add"), p.rect("Line 0"))
+    assert p.check(today.x < 220.0 && beds.x < 220.0 && beds.y > today.y + 20.0 && beds.y < 200.0, "one under the other, at the left")
+    assert p.check(add.x + add.w <= 220.0 && add.y > 700.0, "what trailed the bar stands under the places")
+    assert p.check(line.x > 220.0, "the screen lies beside them")
+    assert p.tap(mut app, "Beds") && app.tab == 1
+    assert p.tap(mut app, "Add") && app.added == 1
+}
+
+test "a window made narrow or an iPad turned keeps the screen: where it is scrolled to, and the field being typed in" {
+    let p = testing.phone_of<Msg>(1180, 820)
+    let app = Large { system: p.system }
+    p.show(mut app)
+    assert p.type(mut app, "Your name", "Ada")
+    p.resize(mut app, 820, 820)
+    assert p.check(p.rect("Today").y > 700.0, "narrower, the bar is at the foot")
+    // What is written is the field's whole text: it arrives only where the field still has the keyboard.
+    p.write(mut app, "Ada L")
+    assert p.check(app.name == "Ada L", "the field is still the one typed in: ${app.name}")
+    p.resize(mut app, 1180, 820)
+    p.write(mut app, "Ada Lee")
+    assert p.check(app.name == "Ada Lee", "and back again: ${app.name}")
+    p.scroll(mut app, 300.0)
+    let before = p.rect("Line 20").y
+    p.resize(mut app, 820, 820)
+    assert p.check(std.f32.abs(p.rect("Line 20").y - before) < 1.0, "the screen is where it was scrolled to")
+    p.resize(mut app, 1180, 820)
+    assert p.check(p.rect("Today").x < 220.0 && std.f32.abs(p.rect("Line 20").y - before) < 1.0, "and back again")
+}
+
+/// How far down the toast stands in a window of this size.
+priv fn said_at(shows: str, wide: i32, high: i32) -> f32 {
+    let p = testing.phone_of<Msg>(wide, high)
+    let app = Large { system: p.system, shows: shows.clone() }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    p.rect("Saved").y
+}
+
+test "where the places stand down the left, a toast stands at the foot as with no bar" {
+    let (beside, alone) = (said_at("said", 1180, 820), said_at("said alone", 1180, 820))
+    assert std.f32.abs(beside - alone) < 1.0
+    // With the bar at the foot it stands over that.
+    assert said_at("said", 820, 1180) < said_at("said alone", 820, 1180) - 40.0
+}
+
+test "a finger that slides along the bar, or taps it, still opens the place" {
+    let p = testing.phone_of<Msg>(402, 874)
+    let app = Large { system: p.system, shows: "bar" }
+    p.show(mut app)
+    assert p.drag(mut app, "Today", "Beds") && app.tab == 1
+    assert p.tap(mut app, "Today") && app.tab == 0
+}
+
+test "a phone on its side keeps the bar, and so does the theme that says so" {
+    let p = testing.phone_of<Msg>(932, 430)
+    let app = Large { system: p.system }
+    p.show(mut app)
+    assert p.check(p.rect("Today").y > 300.0, "low, the bar is at the foot")
+    let q = testing.phone_of<Msg>(1180, 820)
+    let kept = Large { system: q.system, shows: "bar" }
+    q.show(mut kept)
+    assert q.check(q.rect("Today").y > 700.0, "tab_beside: false keeps the bar")
+}
+
+test "a row's value stays near its name in a wide window, and a page that asks gets more" {
+    let p = testing.phone_of<Msg>(1440, 900)
+    let app = Large { system: p.system, shows: "column" }
+    p.show(mut app)
+    let across = p.rect("Value").x + p.rect("Value").w - p.rect("Name").x
+    assert p.check(across > 560.0 && across <= 640.0, "a page of rows is at most 640 wide")
+    app.shows = "wide"
+    p.show(mut app)
+    let more = p.rect("Value").x + p.rect("Value").w - p.rect("Name").x
+    assert p.check(more > 1100.0 && more <= 1200.0, "wide_page takes the window up to 1200: ${more}")
+}
+
+test "a picture or a zoomable wider than a page's column takes the room it stands in" {
+    let p = testing.phone_of<Msg>(1440, 900)
+    let app = Large { system: p.system, shows: "pictures" }
+    p.show(mut app)
+    let (hero, small) = (p.rect("Hills"), p.rect("Small"))
+    assert p.check(hero.w <= 640.0 && hero.w > 600.0 && hero.x >= 400.0, "in the column")
+    assert p.check(small.w > 196.0 && small.w <= 200.0, "one that fits is as wide as it says, its outline in it: ${small.w}")
+}
+
+test "a carousel of narrow cards runs on to a large window's side, not only a card past the column" {
+    let p = testing.phone_of<Msg>(1440, 900)
+    let app = Large { system: p.system, shows: "strip" }
+    p.show(mut app)
+    assert p.check(p.rect("Card 6").x > 1100.0, "the seventh card is drawn right of the column")
+}
