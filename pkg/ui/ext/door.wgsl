@@ -1,4 +1,4 @@
-// What every door's shader starts with: `node scripts/shaders.mjs FOLDER` puts it in front of each .wgsl file there.
+// What every door's shader starts with: `vein shaders` puts it in front of each .wgsl file there.
 // docs/design/door.md has the whole of it.
 //
 // A file declares `@vertex fn vs(...)` and `@fragment fn fs(...)`. One struct that `vs` takes is one record, its fields

@@ -235,8 +235,8 @@ produced from upstream `wayland-protocols` XML definitions (`xdg-shell` and
 ## bnaga (bgpu) — MIT License
 
 The files named `shaders.gen.blood` are our own WGSL shaders as translated by bnaga, the shader compiler of bgpu (a port
-of naga), and may hold small helper functions it writes. The tool itself is not shipped: whoever changes a shader brings
-it (`scripts/shaders.mjs`).
+of naga), and may hold small helper functions it writes. The tool itself is not shipped: `vein shaders` downloads it
+(<https://github.com/Joseluk/bgpu>) for whoever changes a shader.
 
 - Copyright © 2026 José García
 - Licensed under the MIT License (text below)

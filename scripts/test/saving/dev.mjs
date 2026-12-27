@@ -84,6 +84,16 @@ try {
     await until(() => /390×700 has not taken the newest code\./.test(said), 'the line about the slow page')
     await until(() => /390×700 has it now\./.test(said), 'the line that it caught up')
     check('a page that lags is named, and so is its catching up', true)
+
+    // A saved .wgsl is translated and built in its place, and the line of the save says so. The first fetches and builds
+    // the translator.
+    const shader = (colour) => `@vertex\nfn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {\n    return door_place(vec2<f32>(f32(i), 0.0));\n}\n@fragment\nfn fs() -> @location(0) vec4<f32> {\n    return ${colour};\n}\n`
+    writeFileSync('savingapp/probe.wgsl', shader('vec4<f32>(1.0)'))
+    await until(() => /probe\.wgsl \(translated in \d+ ms\)/.test(said), 'the line of a saved shader')
+    check('a saved shader is translated and named in the line of its save', !/shaders\.gen\.blood/.test(said), said.slice(-600))
+    writeFileSync('savingapp/probe.wgsl', shader('nothing'))
+    await until(() => /probe\.wgsl:7:\d+: error: .*`nothing`/.test(said), "the mistake in a shader, with its file and line")
+    check('and a mistake in one names its file and line', true)
 } catch (error) {
     check('ran to the end', false, `${error.message.split('\n')[0]}\n${said.slice(-2000)}`)
 } finally {

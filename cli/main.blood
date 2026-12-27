@@ -23,7 +23,9 @@ const HELP: str = """
       vein config            what vein reads of the project
       vein icons, words      the app's icons; what is left to translate
       vein serve, measure    opens the finished web app; times the start and every frame
+      vein shaders [FOLDER]  writes shaders.gen.blood from the .wgsl files
       vein xcode, setup      the app in Xcode; Google's tools for Android
+      vein blood ARGS        this project's Blood, for what is no app
       vein doctor            says what is missing on this computer
       vein upgrade           gets the newest vein
 
@@ -31,7 +33,7 @@ const HELP: str = """
     """
 
 /// The commands, to find the one somebody meant.
-const COMMANDS: [str; 30] = ["new", "dev", "go", "run", "build", "test", "check", "open", "desktop", "devices", "logs", "ps", "stop", "session", "do", "mcp", "add", "plugins", "update", "remove", "config", "icons", "words", "serve", "measure", "xcode", "setup", "doctor", "upgrade", "help"]
+const COMMANDS: [str; 32] = ["new", "dev", "go", "run", "build", "test", "check", "open", "desktop", "devices", "logs", "ps", "stop", "session", "do", "mcp", "add", "plugins", "update", "remove", "config", "icons", "words", "serve", "measure", "shaders", "blood", "xcode", "setup", "doctor", "upgrade", "help"]
 
 fn say_moved(words: str) needs { std.sys.Stdio } {
     for line in moved(words) { say(yellow(line.clone())) }
@@ -225,6 +227,23 @@ priv fn help_of(command: str) -> str {
             Serves build/web as a host would, to try the finished web app.
 
               --lan              other devices on your network can open it too
+            """,
+        "shaders" => """
+            vein shaders [FOLDER] [--namespace NAME]
+
+            Turns each .wgsl file in FOLDER and the folders in it (here, without one) into a function in
+            shaders.gen.blood beside it, for View.door. Commit that file: only whoever changes a shader needs this.
+            vein dev does it by itself when a .wgsl of the app is saved. See docs/design/door.md.
+
+            The translator is bnaga (of bgpu, MIT), fetched and built the first time. BNAGA names another one.
+
+              --namespace NAME   where no .blood file in the folder says its namespace
+            """,
+        "blood" => """
+            vein blood ARGS...
+
+            Runs the Blood compiler that this vein builds with, with ARGS as they are, for a package with an entry
+            that is no app: vein blood run tools.main. In a project the framework in .vein is brought up to date first.
             """,
         "icons" => """
             vein icons [--app NAME]
@@ -503,7 +522,7 @@ fn Project.watched(p: Project, work: str, args: Vec<str>) -> u8 needs { Mac, std
     code
 }
 
-fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signals } fails { Stop } {
+fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signals, std.sys.ProcSys } fails { Stop } {
     match name {
         "" | "help" | "--help" | "-h" => {
             let words = if args.len() > 0 && args[0] == "do" { drive_help() } else if args.len() > 0 { help_of(args[0]) } else { HELP.clone() }
@@ -679,6 +698,12 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             else if place == "android" { p.start_android(a, device(place, q.value("--device"))?, q.value("--json"), q.value("--painter"))? }
             else { p.measure(a, device(place, q.value("--device"))?, q.value("--plan"), q.value("--json"))? }
         },
+        "shaders" => {
+            let q = ask(args, [], ["--namespace"])?
+            if q.words.len() > 1 { fail Stop { words: "vein shaders takes one folder: vein shaders assets/shaders", code: 2 } }
+            if !make_shaders(if q.words.len() == 1 { q.words[0].clone() } else { "." }, q.value("--namespace"))? { return 1 }
+        },
+        "blood" => run_as_blood(args)?,
         "xcode" => {
             let p = open_project()?
             p.locked_or_stop()?
@@ -746,12 +771,12 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
     0
 }
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.os.KqueueSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.os.KqueueSys, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.ProcSys } {
     let args = std.os.args()
     let name = if args.len() > 0 { args[0].clone() } else { "" }
     let rest: Vec<str> = []
     for i in 1..args.len() { rest.push(args[i].clone()) }
-    // `vein dev --help` is `vein help dev`.
-    if has(rest, "--help") || has(rest, "-h") { rest = [name]; name = "help" }
+    // `vein dev --help` is `vein help dev`. What follows `vein blood` is Blood's.
+    if name != "blood" && (has(rest, "--help") || has(rest, "-h")) { rest = [name]; name = "help" }
     provide { Inotify } { try { command_of(name, rest)? } catch { Stop { words, code } => { if words != "" { say(red(words)) }; code } } }
 }

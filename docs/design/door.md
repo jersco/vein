@@ -22,7 +22,7 @@ The pixel test below, on 26 December 2026:
   over ANGLE on a Mac.
 
 The test phone runs no shader: a test reads what a window would be given, and passes while nothing is painted. After
-changing a painter or `shaders.mjs`, run `sh scripts/test/door-test.sh web mac sim android`, or those of them you have.
+changing a painter or `vein shaders`, run `sh scripts/test/door-test.sh web mac sim android`, or those of them you have.
 It opens a small app on each, whose left half a door paints and whose right half plain boxes paint, and compares the two
 by their pixels: records, a shape, the shader's numbers, pictures under any alpha and in layers, what `fn frame` writes,
 round corners, fading, turning, what lies over what, depth, culling, smooth edges and a picture in layers under depth.
@@ -36,8 +36,8 @@ let draw = ui.Draw { shader: gallery.header_shader(), numbers: [0.11, 0.21, 0.55
 let _ = v.door("colours", ui.Box.fill(), ui.Door { draws: [move draw], moving: 30u32 })
 ```
 
-- `ui.Shader` is a program for one record drawn many times, in every painter's language. `node scripts/shaders.mjs
-  FOLDER` writes it from a WGSL file; see below.
+- `ui.Shader` is a program for one record drawn many times, in every painter's language. `vein shaders` writes it from a
+  WGSL file; see below.
 - `ui.Draw` is one thing a shader draws: once for each record of `records` (none: once), with `corners` vertices or
   with a shape (`vertices`, `indices`), the pictures `textures` and the shader's own `numbers`. A texture's bytes arrive as
   they are in the file, not multiplied by their alpha, so alpha may hold something else than opacity (at most 4096
@@ -119,7 +119,7 @@ let _ = v.door("harbour", ui.Box.fill(), ui.Door { draws: [move ship], depth: tr
 - The box is like any other: ordered, clipped, faded, turned and covered. A faded door fades each pixel as it paints it,
   as without depth.
 
-The GLSL that `scripts/shaders.mjs` writes puts `z` into OpenGL's range, -1 to 1. Shaders written by an older one must be
+The GLSL that `vein shaders` writes puts `z` into OpenGL's range, -1 to 1. Shaders written by an older one must be
 written again before their door gets `depth`.
 
 A door without `depth` is painted as before: no attachment is made and no pass is added. With it, the painter first draws
@@ -173,9 +173,15 @@ forgotten), and where the frame's doors stand. It answers how often the screen h
 
 ## Shaders written once
 
-WGSL, translated by `bnaga` (the shader compiler of bgpu, MIT, all Blood) with `node scripts/shaders.mjs FOLDER`, which
-writes `shaders.gen.blood` beside the files: GLSL ES 3.00 (web and Android) and Metal. Only
-whoever changes a shader needs bnaga; an app does not.
+WGSL, translated by `bnaga` (the shader compiler of bgpu, MIT, all Blood). `vein shaders [FOLDER]` turns each `.wgsl`
+file in `FOLDER` and the folders in it (here, without one) into a function `NAME_shader() -> ui.Shader` in
+`shaders.gen.blood` beside it, with GLSL ES 3.00 (web and Android) and Metal in it. Commit that file: only whoever changes
+a shader needs the translator. It is downloaded the first time, at one version (7 MB), and built with Vein's Blood in
+about half a minute into `.toolchain/`; `BNAGA` names another one. The namespace is the one a `.blood` file in the folder
+says, else `--namespace NAME`. A mistake names the file, the line and what is wrong.
+
+`vein dev` does the same when a `.wgsl` of the app is saved. The line of that save says how long the translation took;
+with a mistake in it, the app shows that and keeps the shaders it had.
 
 A package brings its shaders as Blood strings, not as files in `plugin.json`: nothing changes in the builds, there is no
 asset to load, and `vein dev` swaps them like any other code. The price is that a painter compiles them as it first

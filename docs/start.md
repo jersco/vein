@@ -83,6 +83,12 @@ builds the app as it is released.
 
 There is no native project to look after. `vein` writes it from `app.json` and `package.blood` each time.
 
+A project may also hold a package with an entry of its own that is no app, say a server or a generator. `vein blood`
+is the Blood compiler that Vein builds with, given your words as they are: `vein blood run tools.main`.
+
+A `.wgsl` file is a shader of your own, painted by `View.door`. `vein shaders` and `vein dev` turn it into Blood: see
+[Shaders written once](design/door.md#shaders-written-once).
+
 ## How an app works
 
 This is the `blank` starter (`vein new notes "My Notes" --template blank`), a little shorter than the file it writes.

@@ -106,6 +106,31 @@ CC
   fi
 fi
 
+# bnaga, the translator of shaders (of bgpu, MIT, all Blood), for `vein shaders`: fetched at one version and built once
+# with our Blood.
+bnagaversion=0.1.3
+bnagaat=$VEIN_HOME/.toolchain/bnaga-$bnagaversion
+get_bnaga() {
+  [ ! -x "$bnagaat/bnaga" ] || return 0
+  echo "Downloading the shader translator bnaga $bnagaversion (7 MB) and building it, once..." >&2
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+  bring "https://github.com/Joseluk/bgpu/archive/refs/tags/v$bnagaversion.tar.gz" 471424f5538da3a9be11dca484b45dc0052cd40c0fb6bb1ded04c003e31fc2a2 "$tmp/bgpu.tgz"
+  mkdir "$tmp/bgpu" "$tmp/own"
+  tar xzf "$tmp/bgpu.tgz" -C "$tmp/bgpu" --strip-components=1
+  # The compiler and its command line, without the drivers beside them.
+  mv "$tmp/bgpu/pkg/bnaga" "$tmp/bgpu/pkg/bnaga-cli" "$tmp/own/"
+  printf 'Workspace { members: ["bnaga", "bnaga-cli"] }\n' >"$tmp/own/workspace.blood"
+  # Blood's cache for it is 200 MB, and nothing builds it again.
+  (cd "$tmp/own" && env -u SDKROOT -u LIBRARY_PATH -u CPATH BLOOD_CACHE_DIR="$tmp/cache" \
+    "$blood/blood" build bnaga_cli.main --release -o "$tmp/bnaga" >"$tmp/log" 2>&1) || { cat "$tmp/log" >&2; exit 1; }
+  mkdir -p "$bnagaat"
+  cp "$tmp/bgpu/LICENSE" "$bnagaat/"
+  # Under another name first: another vein may be about to run it.
+  mv "$tmp/bnaga" "$bnagaat/bnaga.$$" && mv "$bnagaat/bnaga.$$" "$bnagaat/bnaga"
+  rm -rf "$tmp"; trap - EXIT
+}
+if [ "${1:-}" = get-bnaga ]; then get_bnaga; echo "$bnagaat/bnaga"; exit; fi
+
 # What the tool is made of, as one number: git gives a file a new time when it brings back the same one.
 source_sum() { (cd "$VEIN_HOME" && cat vein $(ls cli/*.blood cli/android/*.blood cli/plugins/*.blood cli/live/*.blood pkg/drive/wire/*.blood pkg/drive/door/*.blood | grep -v '_tests\.blood$')) | { if command -v shasum >/dev/null; then shasum -a 256; else sha256sum; fi; } | cut -c1-64; }
 stale() {

@@ -4,6 +4,13 @@ The newest first. Until 1.0, a middle number that goes up may ask for changes in
 
 ## Unreleased
 
+## 0.4.14
+
+- **`vein shaders [FOLDER]` writes `shaders.gen.blood` from your `.wgsl` files**, and `vein dev` does it when one is
+  saved. The translator, bnaga, is downloaded and built the first time. `scripts/shaders.mjs` is gone: no node, and no
+  bnaga of your own.
+- `vein blood ARGS` runs the Blood compiler that Vein builds with, for a package with an entry that is no app.
+
 ## 0.4.13
 
 ### Controls without a look
