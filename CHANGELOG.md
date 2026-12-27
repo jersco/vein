@@ -13,6 +13,11 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 - `shaders.gen.blood` keeps a sum of what it was made from. `vein check` and `vein build` say when it is older than a
   shader or a part, and `vein dev` makes it anew.
 - `vein shaders` and `vein shaders .` found no shaders, while the same folder by its full path worked.
+### Quick reload beside a dependency
+
+- In a project whose app is in a folder of its own, a dependency from git (a `package.lock`) turned quick reload off:
+  saved words and numbers waited for a build. They are on screen at once again.
+- When quick reload is off, `vein dev` says so in one line, and why.
 
 ### Ground under the hand
 

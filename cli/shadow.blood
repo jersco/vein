@@ -41,8 +41,16 @@ fn as_it_is(path: str) -> str needs { std.sys.Fs } {
 
 /// The files that are compiled beside the members, which the tool writes before a build: among them the framework of an
 /// app's own project, some 13 MB. Only what differs is written, and what is gone there goes here.
-fn Shadow.made(mut s: Shadow) needs { std.sys.Fs } fails { Stop } {
+pub fn Shadow.made(mut s: Shadow) needs { std.sys.Fs } fails { Stop } {
+    s.locked()?
     copy_made(s.root.clone(), s.dir.clone(), s.members.clone(), mut s.seen)?
+}
+
+/// Blood reads the lock beside `workspace.blood`. Where the root is no package it is no member's file, and without it a
+/// copy of an app with a dependency from git does not compile.
+fn Shadow.locked(s: Shadow) needs { std.sys.Fs } fails { Stop } {
+    let from = "${s.root}/package.lock"
+    if exists(from.clone()) { write("${s.dir}/package.lock", read(from)?)? } else { remove("${s.dir}/package.lock") }
 }
 
 /// Brings `dir` up to date with the hidden members of `root`. `seen` has what each file was when it was last written.
@@ -106,8 +114,13 @@ fn Project.copy_fault(p: Project, words: str) needs { std.sys.Fs } {
     try { write(p.work("live-fault.txt"), std.bytes.of_str(words))? } catch { Stop { .. } => () }
 }
 
+/// The line that says quick reload is off: `why` in its first line, which is where a compiler says what is wrong.
+pub fn quick_off(why: str) -> str {
+    "Quick reload is off, so saved words wait for a build: ${before(why.trim(), "\n")}"
+}
+
 /// Makes the copy, or brings the one of an earlier session up to date.
-fn shadow_open(p: Project, a: App) -> Shadow needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Stop } {
+pub fn shadow_open(p: Project, a: App) -> Shadow needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Stop } {
     p.drop_old_copy()
     // A folder of its own for each app: each wraps only its own app's code.
     let dir = p.work("live/${a.name}")
@@ -128,6 +141,7 @@ fn shadow_open(p: Project, a: App) -> Shadow needs { std.sys.Fs, std.sys.Process
     for m in s.members { for f in walk(if m == "" { p.root.clone() } else { "${p.root}/$m" }) { all.push(if m == "" { f.clone() } else { "$m/$f" }) } }
     s.take(all)?
     drop_stale(p.root.clone(), dir.clone(), s.members.clone())
+    s.locked()?
     s
 }
 

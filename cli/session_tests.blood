@@ -126,3 +126,29 @@ test "the framework beside an app is written to the copy only where it differs, 
         assert tool.read_text("$dir/$m/a.blood")? == "ONE"
     }
 }
+
+test "the copy of an app in a folder of its own has the lock of its dependencies, which Blood reads at the root" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let top = "build/test-locked-copy"
+        tool.remove(top)
+        for f in [("notes/app.blood", ""), ("notes/package.blood", ""), ("package.lock", "Lock {}")] {
+            tool.make_dir(tool.folder_of("$top/${f.0}"))?
+            tool.write("$top/${f.0}", std.bytes.of_str(f.1))?
+        }
+        let app = tool.App { name: "notes", folder: "notes", config: .Null }
+        let p = tool.Project { home: top.clone(), root: top.clone(), pkg: ".vein/pkg", apps: [app.clone()], packs: [tool.Pack { name: "notes", folder: "notes", deps: [] }] }
+        let s = tool.shadow_open(p, app)?
+        assert tool.read_text("$top/.vein/live/notes/package.lock")? == "Lock {}"
+        // And what `vein add` or `vein update` writes there while the session runs.
+        tool.write("$top/package.lock", std.bytes.of_str("Lock { deps: [] }"))?
+        s.made()?
+        assert tool.read_text("$top/.vein/live/notes/package.lock")? == "Lock { deps: [] }"
+        tool.remove("$top/package.lock")
+        s.made()?
+        assert !tool.exists("$top/.vein/live/notes/package.lock")
+    }
+}
+
+test "why quick reload is off is one line, the first the compiler said" {
+    assert tool.quick_off("\nerror: package.lock: life needs blood pkg lock\n --> notes/package.blood:3\n") == "Quick reload is off, so saved words wait for a build: error: package.lock: life needs blood pkg lock"
+}

@@ -49,8 +49,8 @@ bridge that `vein dev` writes hears it. What is left is an empty list in each vi
 If the copy does not compile, the project is compiled as written and its mistakes are shown, at the lines and columns you
 wrote. So a mistake is compiled twice before it shows: on the Gallery in a browser after 1.2 s, against 0.55 s with
 `--exact` (a four-core Linux machine). A mended save takes what any save does. If the project compiles where the copy did
-not, the rewriting was at fault: `vein dev` says so, keeps what the compiler said in `.vein/live-fault.txt`, and
-goes on without a copy. `vein dev --exact` never makes one.
+not, the rewriting was at fault: `vein dev` says in one line that quick reload is off and why, keeps the whole of what the
+compiler said in `.vein/live-fault.txt`, and goes on without a copy. `vein dev --exact` never makes one.
 `vein build`, `vein test` and release builds never see it.
 
 A stop while the app runs (`index out of bounds`) names the right file and line; on a line with a rewritten literal its
