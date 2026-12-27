@@ -96,86 +96,176 @@ test "after the last door with depth, the painter is told once more that there i
     assert d.door_calls([], [], mut book, 0u64, false).len() == 0u64
 }
 
-/// `frames` frames one refresh after another on a device that takes `took(fine)` ms for each.
-priv fn run(mut p: ui.engine.Pace, frames: u64, wide: f32, took: fn(f32) -> u64) {
-    for _ in 0..frames { p.saw(p.at_ns + took(p.fine()) * 1_000_000u64, true, wide, 800.0) }
+/// `frames` frames, each asking for the next, on a device that takes `took(rung)` ms for one. `rungs` are those that
+/// change something: all of them unless said.
+priv fn run(mut p: ui.engine.Pace, frames: u64, took: fn(u32) -> u64, rungs: u32 = 126u32, said: ui.engine.Told = ui.engine.Told {}) {
+    for _ in 0..frames { p.saw(p.at_ns + took(p.rung) * 1_000_000u64, true, 400.0, 800.0, rungs, said) }
 }
 
-/// A frame the pixels make slow: 8 ms and 40 more at full size, on a screen that shows a frame only at a refresh.
-priv fn filled(fine: f32) -> u64 { let ms = 8.0f32 + 40.0 * fine * fine; if ms <= 16.7 { 17u64 } else if ms <= 33.4 { 33u64 } else { 50u64 } }
-priv fn quick(_fine: f32) -> u64 { 17u64 }
-/// Slow whatever its pixels are.
-priv fn busy(_fine: f32) -> u64 { 40u64 }
+/// A frame on a screen that shows one only at a refresh of sixty, when the work for it takes `work` ms.
+priv fn refresh(work: u64) -> u64 { if work <= 16u64 { 17u64 } else if work <= 33u64 { 33u64 } else { 50u64 } }
+/// Smoothing and pixels make it slow: quick from the third rung on.
+priv fn filled(rung: u32) -> u64 { refresh(match rung { 0u32 => 30u64, 1u32 => 22u64, 2u32 => 19u64, _ => 14u64 }) }
+/// The same, on a phone that has since got hot.
+priv fn heated(rung: u32) -> u64 { refresh(match rung { 0u32 => 45u64, 1u32 => 34u64, 2u32 => 30u64, 3u32 => 22u64, 4u32 => 19u64, _ => 15u64 }) }
+priv fn quick(_rung: u32) -> u64 { 17u64 }
+/// Slow whatever the doors give up.
+priv fn busy(_rung: u32) -> u64 { 50u64 }
+/// Quick only without smoothing: the edge at which a pace could hunt.
+priv fn edge(rung: u32) -> u64 { if rung == 0u32 { 33u64 } else { 17u64 } }
+priv fn half(rung: u32) -> u64 { if rung >= 6u32 { 33u64 } else { refresh(25u64) } }
+priv fn thirty(_rung: u32) -> u64 { 33u64 }
 
-test "a quick door is never made coarser, and neither are frames that did not follow one another" {
+test "a quick device gives nothing up, and neither do frames that did not follow one another" {
     let p = ui.engine.Pace {}
-    run(mut p, 600u64, 400.0, quick)
-    assert p.steps == 0u32
+    run(mut p, 3000u64, quick)
+    assert p.rung == 0u32
     // A frame that nothing asked for, such as one for a key, says nothing however long after it comes.
-    let timed = p.gaps.len()
-    for i in 1..200u64 { p.saw(20_000_000_000u64 + i * 90_000_000u64, false, 400.0, 800.0) }
-    assert p.steps == 0u32 && p.gaps.len() == timed
+    p.next = false
+    for i in 1..200u64 { p.saw(100_000_000_000u64 + i * 90_000_000u64, false, 400.0, 800.0, 126u32, ui.engine.Told {}) }
+    assert p.rung == 0u32 && p.seen == 0u64
 }
 
-test "a slow door is drawn coarser until it is quick, past a step that alone made nothing quicker" {
+test "a slow device gives up rung by rung until its frames are quick, and stays there" {
     let p = ui.engine.Pace {}
-    run(mut p, 61u64, 400.0, filled)
-    assert p.steps == 1u32
-    // 0.82 still misses the refresh: the next step is tried before anything is taken back.
-    run(mut p, 60u64, 400.0, filled)
-    assert p.steps == 2u32 && !p.settled
-    run(mut p, 600u64, 400.0, filled)
-    assert p.steps == 4u32 && !p.settled && filled(p.fine()) == 17u64
+    run(mut p, 46u64, filled)
+    assert p.rung == 1u32
+    run(mut p, 90u64, filled)
+    assert p.rung == 3u32
+    // Ten seconds of quick frames try one rung up, it is slow, and the next try waits twice as long.
+    run(mut p, 700u64, filled)
+    assert p.rung == 3u32 && p.calm == 20_000_000_000u64
+    let tries = 0u64
+    let was = p.rung
+    for _ in 0..36000u64 {
+        run(mut p, 1u64, filled)
+        if p.rung < was { tries += 1u64 }
+        was = p.rung
+    }
+    // Ten minutes: a try every 160 seconds at most once the wait has grown.
+    assert tries <= 7u64 && p.rung == 3u32 && p.calm == 160_000_000_000u64
 }
 
-test "a door that is slow because of its code ends as fine as it was, until the window is another size" {
+test "a device that gets hot after it has settled gives up more, and takes it all back when it has cooled" {
     let p = ui.engine.Pace {}
-    run(mut p, 121u64, 400.0, busy)
-    assert p.steps == 2u32
-    run(mut p, 60u64, 400.0, busy)
-    assert p.steps == 0u32 && p.settled
-    run(mut p, 600u64, 400.0, busy)
-    assert p.steps == 0u32
-    run(mut p, 62u64, 700.0, busy)
-    assert p.steps == 1u32 && !p.settled
+    run(mut p, 1000u64, filled)
+    assert p.rung == 3u32
+    run(mut p, 600u64, heated)
+    assert p.rung == 5u32
+    // Cool again: a rung at a time, ten seconds or more apart.
+    run(mut p, 660u64, quick)
+    assert p.rung >= 3u32
+    run(mut p, 60000u64, quick)
+    assert p.rung == 0u32
 }
 
-/// What the painter is told of the fineness of the one door of `d`, which is shown: the share, and the dots.
-priv fn told(d: ui.engine.Decl, mut book: ui.engine.DoorBook) -> (f32, f32) {
+test "frames that are slow for no reason of the doors' get them back, and are left alone for longer each time" {
+    let p = ui.engine.Pace {}
+    run(mut p, 46u64, busy)
+    assert p.rung == 1u32
+    // Three rungs that made nothing quicker: all back.
+    run(mut p, 135u64, busy)
+    assert p.rung == 0u32 && p.rest == 60_000_000_000u64
+    // Half a minute of rest, another try, and a rest twice as long: in ten minutes, five tries and no more.
+    let tries = 0u64
+    let was = p.rung
+    for _ in 0..12000u64 {
+        run(mut p, 1u64, busy)
+        if was == 0u32 && p.rung > 0u32 { tries += 1u64 }
+        was = p.rung
+    }
+    assert tries <= 5u64 && p.rest == 240_000_000_000u64
+}
+
+test "no rung is taken back while the device says it is hot" {
+    let p = ui.engine.Pace {}
+    run(mut p, 200u64, edge)
+    assert p.rung == 1u32
+    run(mut p, 5000u64, quick, 126u32, ui.engine.Told { hot: true })
+    assert p.rung == 1u32
+    run(mut p, 700u64, quick)
+    assert p.rung == 0u32
+}
+
+test "half the frames come last, and thirty a second is quick then, as it is for one who saves power" {
+    let p = ui.engine.Pace {}
+    // Only half the frames to give.
+    run(mut p, 46u64, half, 64u32)
+    assert p.halved()
+    run(mut p, 200u64, half, 64u32)
+    assert p.halved()
+    let saver = ui.engine.Pace {}
+    run(mut saver, 600u64, thirty, 126u32, ui.engine.Told { saving: true })
+    assert saver.rung == 0u32
+}
+
+/// The door of `d`, on screen.
+priv fn paced(smooth: bool, coarser: bool, dots: f32, least_dots: f32, moving: u32 = 60u32) -> ui.engine.Decl {
+    let d = ui.engine.Decl.new(8)
+    d.doors.push(ui.engine.DoorAt { node: 0u32, number: 1u64, key: "one", wide: 0.0, high: 0.0, of: .None, moving, follow: false, taps: false, told: .None, draws: [], drawn_ns: 0u64, depth: true, smooth, coarser, dots, least_dots })
+    d
+}
+
+test "only the rungs that change something for a door are taken" {
+    // Smooth, two pixels to a point of three, down to one: all but the rung that asks for the two it has.
+    assert paced(true, true, 2.0, 1.0).pace_rungs(3.0) == 0b1111010u32
+    // Down to 1.5 and no further; on a screen of one pixel to a point there is only the smoothing and the half.
+    assert paced(true, true, 2.0, 1.5).pace_rungs(3.0) == 0b1001010u32
+    assert paced(true, true, 0.0, 1.0).pace_rungs(1.0) == 0b1000010u32
+    // What is coarse already and moves slowly has nothing to give, nor has a door that may not be coarser.
+    assert paced(false, true, 1.0, 1.0, 30u32).pace_rungs(3.0) == 0u32
+    assert paced(true, false, 2.0, 1.0).pace_rungs(3.0) == 0u32
+}
+
+/// The samples and dots that the painter is told of the one door of `d`, which is shown, and whether its next frame is
+/// asked for by the clock.
+priv fn told(d: ui.engine.Decl, mut book: ui.engine.DoorBook) -> (u32, f32, bool) {
     let places: Vec<ui.engine.DoorPlace> = [ui.engine.DoorPlace { door: 0u32, uniforms: [0.0; 28], scissor: [0.0, 0.0, 10.0, 10.0] }]
-    let calls = d.door_calls(places, [], mut book, 0u64, false)
+    let calls = d.door_calls(places, [], mut book, 1_000u64, false)
     let frame = calls[calls.len() - 1u64].data.view_of()
-    // Past the count of places, the 28 numbers, the scissor and the samples.
-    let at = 4u64 + 128u64 + 4u64
-    (number_at(frame, at), number_at(frame, at + 4u64))
+    // Past the count of places, the 28 numbers and the scissor.
+    let at = 4u64 + 128u64
+    (number_at(frame, at).to_bits(), number_at(frame, at + 4u64), book.due_ns != 0u64)
 }
 
 priv fn number_at(bytes: [u8], at: u64) -> f32 { f32.from_bits(bytes[at].to_u32() | (bytes[at + 1u64].to_u32() << 8u32) | (bytes[at + 2u64].to_u32() << 16u32) | (bytes[at + 3u64].to_u32() << 24u32)) }
 
-priv fn told_fine(d: ui.engine.Decl, mut book: ui.engine.DoorBook) -> f32 { told(d, mut book).0 }
-
-test "only a door that says so is painted coarser, and one shown again is tried anew" {
+test "the painter is told each rung of a door that may be coarser, and a door shown again is tried anew" {
     for coarser in [false, true] {
-        let d = ui.engine.Decl.new(8)
-        d.doors.push(ui.engine.DoorAt { node: 0u32, number: 1u64, key: "one", wide: 0.0, high: 0.0, of: .None, moving: 0u32, follow: false, taps: false, told: .None, draws: [], drawn_ns: 0u64, depth: false, smooth: false, coarser })
-        let book = ui.engine.DoorBook {}
-        assert told_fine(d, mut book) == 1.0
-        book.pace.steps = 2u32
-        assert told_fine(d, mut book) == if coarser { 0.82f32 * 0.82 } else { 1.0f32 }
+        let d = paced(true, coarser, 2.0, 1.0)
+        let book = ui.engine.DoorBook { scale: 3.0 }
+        assert told(d, mut book) == (4u32, 2.0f32, false)
+        for (rung, samples, dots, clock) in [(1u32, 1u32, 2.0f32, false), (3u32, 1u32, 1.5f32, false), (5u32, 1u32, 1.0f32, false), (6u32, 1u32, 1.0f32, true)] {
+            book.pace.rung = rung
+            assert told(d, mut book) == if coarser { (samples, dots, clock) } else { (4u32, 2.0f32, false) }
+        }
         // A frame without it, and it comes back.
         let _ = d.door_calls([], [], mut book, 0u64, false)
-        assert told_fine(d, mut book) == 1.0
+        assert told(d, mut book).1 == 2.0
     }
 }
 
-test "dots are said as they are, beside the share that a slow door lowers" {
+/// A door that moves at sixty, over the whole screen, and `coarser` when `turn` says so.
+pub struct Moving { coarser: bool = false }
+
+impl ui.App<u64> for Moving {
+    fn draw(s: Self, mut v: ui.View<u64>) {
+        let _ = v.door("door", ui.Box.fill(), ui.Door { draws: [ui.Draw { shader: shader() }], moving: 60u32, coarser: s.coarser })
+    }
+    fn on(mut _s: Self, _msg: u64, mut _cmds: ui.Cmds<u64>) {}
+}
+
+test "at half the frames a coarser door asks by the clock, and the others still want every refresh" {
     for coarser in [false, true] {
-        let d = ui.engine.Decl.new(8)
-        d.doors.push(ui.engine.DoorAt { node: 0u32, number: 1u64, key: "one", wide: 0.0, high: 0.0, of: .None, moving: 0u32, follow: false, taps: false, told: .None, draws: [], drawn_ns: 0u64, depth: false, smooth: false, coarser, dots: 2.0 })
-        let book = ui.engine.DoorBook {}
-        assert told(d, mut book) == (1.0f32, 2.0f32)
-        book.pace.steps = 2u32
-        assert told(d, mut book) == (if coarser { 0.82f32 * 0.82 } else { 1.0f32 }, 2.0f32)
+        let w = ui.Scene.open<u64>(64, 402.0, 874.0)
+        let shell = ui.Window.headless(.Light)
+        let app = Moving { coarser }
+        let _ = given(mut w, mut shell, app, 0u64)
+        assert w.wants_frame_now()
+        w.doors.pace.rung = 6u32
+        assert w.wants_frame_now() == !coarser
+        let _ = given(mut w, mut shell, app, 0u64)
+        assert (w.doors.due_ns != 0u64) == coarser
     }
 }
 
@@ -207,4 +297,12 @@ test "each sheet of a door's pictures is asked for once, at its own size" {
     assert asked.len() == 2u64
     assert asked[0] == "asset:a.png 64x32"
     assert asked[1] == "asset:b.png 16x128"
+}
+
+test "what a window answers says its pixels to a point, that it is hot, and what it has lost" {
+    let book = ui.engine.DoorBook {}
+    assert !book.heard(48u64 << 48u32)
+    assert book.scale == 3.0 && !book.hot && !book.saving_power
+    assert book.heard(ui.engine.DOOR_HOT | ui.engine.DOOR_SAVING | (32u64 << 48u32) | 1u64)
+    assert book.scale == 2.0 && book.hot && book.saving_power && book.losses == 1u64
 }

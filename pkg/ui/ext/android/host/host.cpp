@@ -42,7 +42,7 @@ struct Code {
 
 JavaVM *vm;
 jclass host;  // blood.Host
-jmethodID onMetrics, onMeasure, onWrap, onCut, onInk, onLine, onSymbol, onEmoji, onCall, onNodes, onCursor, onAnnounce, onSaving;
+jmethodID onMetrics, onMeasure, onWrap, onCut, onInk, onLine, onSymbol, onEmoji, onCall, onNodes, onCursor, onAnnounce, onSaving, onHot;
 JNIEnv *env() { JNIEnv *e = nullptr; vm->GetEnv((void **)&e, JNI_VERSION_1_6); return e; }
 
 struct Bytes {  // a jbyteArray for the time of a call
@@ -123,11 +123,11 @@ int buttonSide = 0, buttonDeep = 0;  // where they lie, as Painter::behind says,
 double now(clockid_t clock = CLOCK_MONOTONIC) { timespec t; clock_gettime(clock, &t); return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6; }
 
 /// Battery saver, asked at most once a second: what drifts then stands still, and nothing is blurred.
+static bool savingNow, hotNow;
 bool saving() {
-    static bool is;
     static double asked = -1e9;
-    if (now() - asked > 1000) { asked = now(); auto e = env(); is = e->CallStaticBooleanMethod(host, onSaving); }
-    return is;
+    if (now() - asked > 1000) { asked = now(); auto e = env(); savingNow = e->CallStaticBooleanMethod(host, onSaving); hotNow = e->CallStaticBooleanMethod(host, onHot); }
+    return savingNow;
 }
 
 /// What each frame took since the last report, which `vein measure` reads: of the processor, and from Blood's call until
@@ -186,7 +186,9 @@ SEEN uint64_t blood_ui_present_frame(uint64_t, const uint8_t *quads, uint64_t nq
     return 1;
 }
 SEEN uint64_t blood_ui_door(uint64_t, uint64_t op, uint64_t id, const uint8_t *data, uint64_t size) {
-    return painter.door((uint32_t)op, id, data, (size_t)size, lost) | (saving() ? 1ull << 63 : 0);
+    // Beside the losses (ext/door_engine.blood): saving, hot, and from bit 48 the pixels to a point in sixteenths.
+    const uint64_t losses = painter.door((uint32_t)op, id, data, (size_t)size, lost);
+    return losses | (saving() ? 1ull << 63 : 0) | (hotNow ? 1ull << 62 : 0) | (uint64_t)std::lround(painter.scale * 16) << 48;
 }
 SEEN uint64_t blood_ui_a11y_update(uint64_t, const uint8_t *nodes, uint64_t n, const uint64_t *, uint64_t, const uint8_t *text, uint64_t size, uint64_t, uint64_t) {
     auto e = env();
@@ -223,7 +225,7 @@ extern "C" SEEN jint JNI_OnLoad(JavaVM *v, void *) {
     auto at = [&](const char *name, const char *kind) { return e->GetStaticMethodID(host, name, kind); };
     onMetrics = at("metrics", "(I)[F"); onMeasure = at("measure", "(IF[B)F"); onWrap = at("wrap", "(IF[BF)[B"); onCut = at("cut", "(IF[BF)[B"); onInk = at("ink", "(IF[B)[F");
     onLine = at("line", "(IF[BFI)Landroid/graphics/Bitmap;"); onSymbol = at("symbol", "([BIFIIF)Landroid/graphics/Bitmap;"); onEmoji = at("emoji", "([BI)Landroid/graphics/Bitmap;");
-    onCall = at("called", "(J[B[B)V"); onNodes = at("nodes", "(Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)V"); onCursor = at("cursor", "(II)V"); onAnnounce = at("announce", "([B)V"); onSaving = at("saving", "()Z");
+    onCall = at("called", "(J[B[B)V"); onNodes = at("nodes", "(Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)V"); onCursor = at("cursor", "(II)V"); onAnnounce = at("announce", "([B)V"); onSaving = at("saving", "()Z"); onHot = at("hot", "()Z");
     return JNI_VERSION_1_6;
 }
 

@@ -165,7 +165,6 @@ void Gl::Doors::frame(const uint8_t *data, size_t size) {
         for (float &x : place.uniforms) x = in.real();
         for (float &x : place.scissor) x = in.real();
         place.samples = in.word();
-        place.share = in.real();
         place.dots = in.real();
         for (uint32_t n = in.word(); n > 0 && in.more(); n--) {
             Call call;
@@ -394,9 +393,8 @@ void Gl::doors_prepare(const Composed &c) {
     for (size_t i = 0; i < doors.places.size(); i++) {
         Doors::Place &place = doors.places[i];
         place.layer = -1;
-        // At most `dots` pixels to a point, `share` of those across, and no coarser for that than 1.5.
-        const float most = place.dots > 0.f ? std::min(1.f, place.dots / c.scale) : 1.f;
-        place.fine = std::max(place.share * most, std::min(most, 1.5f / c.scale));
+        // At most `dots` pixels to a point.
+        place.fine = place.dots > 0.f ? std::min(1.f, place.dots / c.scale) : 1.f;
         Box full;
         if ((!place.samples && place.fine >= 1.f) || !pixels(place.scissor, c.scale, { 0, 0, c.w, c.h }, full)) continue;
         const Composed in = seen(place.fine);

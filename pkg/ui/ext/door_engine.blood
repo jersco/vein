@@ -25,6 +25,7 @@ struct DoorAt {
     smooth: bool
     coarser: bool
     dots: f32 = 0.0
+    least_dots: f32 = 1.5
     holds: bool = false
     rested: bool = false
     /// The camera in the frame being painted, the clock the shaders are given, and the box's place.
@@ -73,8 +74,9 @@ struct DoorPlace {
 /// One call of `WindowHost.door`.
 struct DoorCall { op: u32, id: u64, data: Vec<u8> }
 
-/// What the window holds of the doors: the shaders and bytes it was sent, how often it has lost them, and whether the
-/// person saves power. `due_ns` is when a door that moves slowly wants its next frame, or 0, and `moving_due_ns` the
+/// What the window holds of the doors: the shaders and bytes it was sent, how often it has lost them, and what it says
+/// of the device: whether the person saves power, whether it is hot, and how many pixels its screen has to a point, 0
+/// until it has said. `due_ns` is when a door that moves slowly wants its next frame, or 0, and `moving_due_ns` the
 /// same for a painted box that moves by the clock.
 struct DoorBook {
     shaders: Vec<u64> = []
@@ -86,6 +88,8 @@ struct DoorBook {
     short: bool = false
     losses: u64 = 0
     saving_power: bool = false
+    hot: bool = false
+    scale: f32 = 0.0
     unheard: bool = false
     /// The last frame had a door with depth, for which the painter may hold a layer.
     deep: bool = false
@@ -135,9 +139,12 @@ priv const OP_FILE: u32 = 4u32
 priv const OP_FILE_INDICES: u32 = 5u32
 /// Keeps their names apart from those of the same bytes kept for another use.
 priv const INDICES: u64 = 0x4000_0000_0000_0000u64
-/// In what `WindowHost.door` answers: the person asked the system to save power. The rest counts how often the window
-/// has lost all it was sent.
+/// In what `WindowHost.door` answers: the person asked the system to save power, the system says the device is hot, and
+/// from bit 48 the screen's pixels to a point in sixteenths. The rest counts how often the window has lost all it was
+/// sent.
 pub const DOOR_SAVING: u64 = 0x8000_0000_0000_0000u64
+pub const DOOR_HOT: u64 = 0x4000_0000_0000_0000u64
+priv const DOOR_SCALE_AT: u64 = 48u64
 /// Names the bytes an app writes, and no hash.
 priv const WRITTEN: u64 = 0x8000_0000_0000_0000u64
 
@@ -179,7 +186,7 @@ fn DoorAt.moved(d: ui.engine.DoorAt, node: u32) -> ui.engine.DoorAt {
     note.append_copy(d.note)
     ui.engine.DoorAt {
         node, number: d.number, key: d.key.clone(), wide: d.wide, high: d.high, of: d.of, moving: d.moving, follow: d.follow, taps: d.taps, told: d.told
-        draws, drawn_ns: d.drawn_ns, note, depth: d.depth, smooth: d.smooth, coarser: d.coarser, dots: d.dots, holds: d.holds, rested: d.rested, scale: d.scale, x: d.x, y: d.y, turn: d.turn, time: d.time, rect: d.rect
+        draws, drawn_ns: d.drawn_ns, note, depth: d.depth, smooth: d.smooth, coarser: d.coarser, dots: d.dots, least_dots: d.least_dots, holds: d.holds, rested: d.rested, scale: d.scale, x: d.x, y: d.y, turn: d.turn, time: d.time, rect: d.rect
     }
 }
 
@@ -317,11 +324,12 @@ priv fn DoorAt.live(door: ui.engine.DoorAt, calm: bool, unheard: bool) -> bool {
     false
 }
 
-/// Whether a door on screen wants every refresh.
+/// Whether a door on screen wants every refresh. With `halved`, one that may be drawn coarser does not: it asks by the
+/// clock, for half of them.
 @budget(max_heap_allocs: 0)
-fn Decl.doors_busy(d: ui.engine.Decl, s: ui.engine.Shown, calm: bool, unheard: bool, w: f32, h: f32) -> bool {
+fn Decl.doors_busy(d: ui.engine.Decl, s: ui.engine.Shown, calm: bool, unheard: bool, halved: bool, w: f32, h: f32) -> bool {
     for door in d.doors {
-        if door.moving >= 50u32 && door.live(calm, unheard) && d.seen(s, door.node.to_u64(), w, h) { return true }
+        if door.moving >= 50u32 && !(halved && door.coarser) && door.live(calm, unheard) && d.seen(s, door.node.to_u64(), w, h) { return true }
     }
     false
 }
@@ -363,20 +371,20 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
         for x in places[p].uniforms { frame.push_u32_le(x.to_bits()) }
         for x in places[p].scissor { frame.push_u32_le(x.to_bits()) }
         if n >= d.doors.len() {
-            for x in [0u32, 1.0f32.to_bits(), 0u32, 0u32] { frame.push_u32_le(x) }
+            for x in [0u32, 0u32, 0u32] { frame.push_u32_le(x) }
             continue
         }
         let draws = d.doors[n].draws.len()
-        // The samples a pixel of the layer a door is painted in ahead of the frame: 0 for a door without depth, which has none.
-        frame.push_u32_le(if !d.doors[n].depth { 0u32 } else if d.doors[n].smooth { 4u32 } else { 1u32 })
         if d.doors[n].depth { book.deep = true }
         // A door that may be coarser and is shown again is tried anew.
         if d.doors[n].coarser && !was_coarse && !book.coarse { book.pace = ui.engine.Pace {} }
         if d.doors[n].coarser { book.coarse = true }
-        // The share of the pixels it may have, across, that it is painted with, and how many to a point those are at
-        // most: 0 for as many as the screen has.
-        frame.push_u32_le((if d.doors[n].coarser { book.pace.fine() } else { 1.0f32 }).to_bits())
-        frame.push_u32_le(std.num.max<f32>(d.doors[n].dots, 0.0).to_bits())
+        // The samples a pixel of the layer a door is painted in ahead of the frame (0 for a door without depth, which
+        // has none) and how many pixels to a point it has at most, 0 for as many as the screen has: both as the pace has
+        // them for a door that may be coarser.
+        let rung = book.pace.rung
+        frame.push_u32_le(if !d.doors[n].depth { 0u32 } else if d.doors[n].paced_smooth(rung) { 4u32 } else { 1u32 })
+        frame.push_u32_le(d.doors[n].paced_dots(rung, book.scale).to_bits())
         frame.push_u32_le(draws.to_u32())
         let texture: u64 = 0
         for i in 0..draws {
@@ -423,10 +431,12 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
                 frame.push_u32_le(0u32)
             }
         }
-        // A slow mover asks for its next frame by the clock.
+        // A slow mover asks for its next frame by the clock, and so does a fast one that is painted at half the frames:
+        // a little before the second refresh of sixty, which the frame then waits for.
         let fps = d.doors[n].moving
-        if fps > 0u32 && fps < 50u32 && d.doors[n].live(calm, book.unheard) {
-            let at = now_ns + 1_000_000_000u64 / fps.to_u64()
+        let halved = d.doors[n].coarser && book.pace.halved()
+        if fps > 0u32 && (fps < 50u32 || halved) && d.doors[n].live(calm, book.unheard) {
+            let at = now_ns + (if fps < 50u32 { 1_000_000_000u64 / fps.to_u64() } else { 29_000_000u64 })
             if due == 0u64 || at < due { due = at }
         }
     }
@@ -438,7 +448,10 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
 /// What the window answered: when it has lost what it was sent, everything is sent again.
 fn DoorBook.heard(mut book: ui.engine.DoorBook, said: u64) -> bool {
     book.saving_power = (said & ui.engine.DOOR_SAVING) != 0u64
-    let losses = said & (ui.engine.DOOR_SAVING - 1u64)
+    book.hot = (said & ui.engine.DOOR_HOT) != 0u64
+    let sixteenths = (said >> DOOR_SCALE_AT) & 0x3FFFu64
+    if sixteenths > 0u64 { book.scale = sixteenths.to_u32().to_f32() / 16.0 }
+    let losses = said & ((1u64 << DOOR_SCALE_AT) - 1u64)
     if losses == book.losses { return false }
     book.losses = losses
     book.shaders.clear()

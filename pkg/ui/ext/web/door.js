@@ -250,8 +250,8 @@ export class Doors {
         for (let p = whole[at++]; p > 0; p--) {
             const uniforms = parts.slice(at, at + 28), scissor = [parts[at + 28], parts[at + 29], parts[at + 30], parts[at + 31]]
             // `samples` of the layer a door with depth is painted in, and 0 without depth.
-            const samples = whole[at + 32], share = parts[at + 33], dots = parts[at + 34], draws = []
-            at += 35
+            const samples = whole[at + 32], dots = parts[at + 33], draws = []
+            at += 34
             let last = null
             for (let d = whole[at++]; d > 0; d--) {
                 const draw = { shader: name(), records: name(), vertices: name(), indices: name(), instances: whole[at], corners: whole[at + 1] }
@@ -275,7 +275,7 @@ export class Doors {
                 draws.push(draw)
             }
             // As it was, and so is all before it, by whose places in the frame a layer is told apart.
-            this.places.push({ uniforms, scissor, samples, share, dots, draws, same: at <= as_before })
+            this.places.push({ uniforms, scissor, samples, dots, draws, same: at <= as_before })
         }
     }
 
@@ -324,9 +324,8 @@ export class Doors {
         // One sample, where a chip has no four.
         const four = this.places.some((place) => place.samples > 1) && gl.getParameter(gl.MAX_SAMPLES) >= 4
         for (const place of this.places) {
-            // At most `dots` pixels to a point, `share` of those across, and no coarser for that than 1.5.
-            const scale = this.renderer.scale, most = place.dots > 0 ? Math.min(1, place.dots / scale) : 1
-            const fine = Math.max(place.share * most, Math.min(most, 1.5 / scale))
+            // At most `dots` pixels to a point.
+            const fine = place.dots > 0 ? Math.min(1, place.dots / this.renderer.scale) : 1
             place.layered = place.samples > 0 || fine < 1
             place.layer = -1
             const box = place.layered && this.box(place, [0, 0, width, height])

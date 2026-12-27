@@ -127,7 +127,7 @@ export class BloodView {
             },
             blood_ui_door: (_, op, id, data, length) => {
                 this.renderer.door(Number(op), id, new Uint8Array(this.memory.buffer, Number(data) >>> 0, Number(length)).slice())
-                return BigInt(this.renderer.losses)
+                return BigInt(this.renderer.losses) | BigInt(Math.round(this.renderer.scale * 16)) << 48n
             },
             blood_ui_set_ime_cursor: (_, at) => { const c = new Uint32Array(this.memory.buffer, (at >>> 0) + 16, 2); this.selection = [c[0], c[1]]; return 1n },
             blood_ui_present_frame: (_, quads, quadCount, tris, triCount, icons, iconCount, runs, runCount, text, textSize, strokes, strokeCount, images, imageCount, clips, clipCount) => {

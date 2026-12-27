@@ -1,61 +1,171 @@
-/// How fine the doors that may be drawn coarser are drawn, found from the times of the frames: see `ui.Door.coarser`.
+/// What the doors that may be drawn coarser give up to keep up, found from the times of the frames: see
+/// `ui.Door.coarser`. It is a ladder, each rung on top of those above it: no smoothing, then ever fewer pixels to a
+/// point, then half the frames.
 namespace ui.engine
 
-/// A frame at this distance from the one before is slow: under 48 a second.
+/// A frame at this distance from the one before is slow: rung_under 48 a second. With half the frames asked for, or by a
+/// person who saves power and whose screen may give only half: rung_under 25.
 priv const SLOW_NS: u64 = 21_000_000u64
-/// How many steps there are. The painters stop earlier, at 1.5 pixels a point.
-priv const STEPS: u32 = 4u32
+priv const SLOW_HALF_NS: u64 = 40_000_000u64
+/// The frames are judged after so many, or so long: slow when more than half of them were.
+priv const FRAMES: u64 = 45u64
+priv const WINDOW_NS: u64 = 2_000_000_000u64
+/// Quick this long before a rung is taken back. One that has to be given up again within `PACE_AGAIN_NS` doubles it.
+priv const CALM_NS: u64 = 10_000_000_000u64
+priv const CALM_MOST_NS: u64 = 160_000_000_000u64
+priv const PACE_AGAIN_NS: u64 = 60_000_000_000u64
+/// So many rungs may go without a frame a tenth quicker: then it was not the doors, and all of them are taken back for
+/// `REST_NS`, twice as long each time.
+priv const IN_VAIN: u32 = 3u32
+priv const REST_NS: u64 = 30_000_000_000u64
+priv const REST_MOST_NS: u64 = 240_000_000_000u64
+/// The rungs: 1 has no smoothing, 2 to 5 have at most `rung_dots` pixels to a point, and 6 has half the frames too.
+priv const SMOOTH_OFF: u32 = 1u32
+priv const HALF: u32 = 6u32
+
+priv fn rung_dots(rung: u32) -> f32 {
+    match rung { 2u32 => 2.0f32, 3u32 => 1.5f32, 4u32 => 1.25f32, _ => 1.0f32 }
+}
 
 struct Pace {
-    /// How many steps of 0.82 the picture is under the screen's pixels across.
-    steps: u32 = 0
-    /// The last gaps between frames that came one refresh after another, in order.
-    gaps: Vec<u64> = []
-    /// Where the steps were and how long a frame took when a step was tried that has not yet made anything quicker.
-    tried: Option<(u32, u64)> = .None
-    /// The pixels were not what took long: no more steps.
-    settled: bool = false
+    rung: u32 = 0
+    /// The frames since the last judgement: how many, how many of them slow, their time together and when they began.
+    seen: u64 = 0
+    slow: u64 = 0
+    sum: u64 = 0
+    since: u64 = 0
+    /// Going down: the rung that last made a frame quicker, how long a frame took there, and the rungs tried since.
+    from: Option<(u32, u64)> = .None
+    vain: u32 = 0
+    /// When the rung last changed, when one was last taken back, and how long the next has to wait.
+    changed: u64 = 0
+    climbed: u64 = 0
+    calm: u64 = CALM_NS
+    /// Nothing is tried before `until`; `rest` is how long the next rest is.
+    until: u64 = 0
+    rest: u64 = REST_NS
     /// The window's size in points. In another one everything is tried anew.
     wide: f32 = 0.0
     high: f32 = 0.0
     at_ns: u64 = 0
-    /// The frame at `at_ns` asked for the next refresh.
+    /// The frame at `at_ns` asked for the next one.
     next: bool = false
 }
 
-/// The share of the screen's pixels across.
-fn Pace.fine(p: ui.engine.Pace) -> f32 {
-    let f = 1.0f32
-    for _ in 0..p.steps { f *= 0.82 }
-    f
+/// What the device says of itself beside the times of its frames.
+struct Told {
+    /// The person saves power: the screen may give only half the frames.
+    saving: bool = false
+    /// The system says the device is hot: no rung is taken back meanwhile.
+    hot: bool = false
 }
 
-/// A frame is shown at `now_ns`; `next`: it asks for the refresh after it, so the time to that one says how quick the
-/// device is. After 60 such times their middle decides. A step that has not made a frame a tenth quicker is followed by
-/// one more, as a single step may not be enough to come in a refresh sooner; then both are taken back for good.
-fn Pace.saw(mut p: ui.engine.Pace, now_ns: u64, next: bool, wide: f32, high: f32) {
+/// Whether what moves is painted at half the frames.
+fn Pace.halved(p: ui.engine.Pace) -> bool { p.rung >= HALF }
+
+/// How many pixels to a point `door` has on `rung`, on a screen of `scale` (0 while it is not known): as
+/// `ui.Door.dots` says them, 0 for all the screen has.
+@budget(max_heap_allocs: 0)
+fn DoorAt.paced_dots(door: ui.engine.DoorAt, rung: u32, scale: f32) -> f32 {
+    let dots = std.num.max<f32>(door.dots, 0.0)
+    if !door.coarser || rung <= SMOOTH_OFF { return dots }
+    let all = if scale > 0.0 { scale } else { 8.0f32 }
+    let asked = if dots > 0.0 { std.num.min<f32>(dots, all) } else { all }
+    let paced = std.num.max<f32>(rung_dots(rung), door.least_dots)
+    if paced < asked { paced } else { dots }
+}
+
+@budget(max_heap_allocs: 0)
+fn DoorAt.paced_smooth(door: ui.engine.DoorAt, rung: u32) -> bool { door.depth && door.smooth && !(door.coarser && rung >= SMOOTH_OFF) }
+
+/// The rungs that change something for some door here, a bit each: the others are stepped over.
+@budget(max_heap_allocs: 0)
+fn Decl.pace_rungs(d: ui.engine.Decl, scale: f32) -> u32 {
+    let rungs = 0u32
+    for door in d.doors {
+        if !door.coarser { continue }
+        for rung in 1u32..(HALF + 1u32) {
+            let changes = door.paced_smooth(rung) != door.paced_smooth(rung - 1u32)
+                || door.paced_dots(rung, scale) != door.paced_dots(rung - 1u32, scale)
+                || (rung == HALF && door.moving >= 50u32)
+            if changes { rungs |= 1u32 << rung }
+        }
+    }
+    rungs
+}
+
+/// The next rung rung_under `rung` that changes something.
+priv fn rung_under(rung: u32, rungs: u32) -> Option<u32> {
+    for r in (rung + 1u32)..(HALF + 1u32) { if (rungs >> r) & 1u32 == 1u32 { return .Some(r) } }
+    .None
+}
+
+/// The rung above `rung` that changes something, which is where `rung` was stepped down from.
+priv fn above(rung: u32, rungs: u32) -> u32 {
+    let at = rung
+    while at > 0u32 {
+        at -= 1u32
+        if at == 0u32 || (rungs >> at) & 1u32 == 1u32 { break }
+    }
+    at
+}
+
+/// A frame is shown at `now_ns`; `next`: it asks for one after it, so the time to that one says how quick the device
+/// is. `rungs` are those that would change something (`Decl.pace_rungs`).
+fn Pace.saw(mut p: ui.engine.Pace, now_ns: u64, next: bool, wide: f32, high: f32, rungs: u32, said: ui.engine.Told) {
     if wide != p.wide || high != p.high { p = ui.engine.Pace { wide, high } }
     // A frame made for an input has the time of the refresh before it, and says nothing.
     if now_ns >= p.at_ns + 3_000_000u64 {
         let gap = now_ns - p.at_ns
-        if p.next && !p.settled && gap <= 250_000_000u64 {
-            let at = p.gaps.len()
-            p.gaps.push(gap)
-            while at > 0u64 && p.gaps[at - 1u64] > gap { p.gaps[at] = p.gaps[at - 1u64]; at -= 1u64 }
-            p.gaps[at] = gap
+        // A longer one is a page that was hidden or is loading.
+        if p.next && gap <= 250_000_000u64 {
+            if p.seen == 0u64 { p.since = now_ns }
+            p.seen += 1u64
+            p.sum += gap
+            if gap >= (if p.halved() || said.saving { SLOW_HALF_NS } else { SLOW_NS }) { p.slow += 1u64 }
         }
         p.at_ns = now_ns
     }
     p.next = next
-    if p.gaps.len() < 60u64 { return }
-    let middle = p.gaps[30u64]
-    p.gaps.clear()
-    if middle < SLOW_NS { p.tried = .None; return }
-    if p.tried is .Some((from, was)) {
-        if middle * 10u64 < was * 9u64 { p.tried = .None }
-        else if p.steps >= from + 2u32 || p.steps == STEPS { p.steps = from; p.settled = true; return }
+    if p.seen == 0u64 || (p.seen < FRAMES && now_ns < p.since + WINDOW_NS) { return }
+    let slow = p.slow * 2u64 > p.seen
+    let took = p.sum / p.seen
+    p.seen = 0u64
+    p.slow = 0u64
+    p.sum = 0u64
+    if now_ns < p.until { return }
+    if !slow {
+        // What was stepped down to is enough.
+        p.from = .None
+        p.vain = 0u32
+        p.rest = REST_NS
+        if p.rung > 0u32 && !said.hot && now_ns >= p.changed + p.calm {
+            p.rung = above(p.rung, rungs)
+            p.changed = now_ns
+            p.climbed = now_ns
+        }
+        return
     }
-    if p.steps == STEPS { return }
-    if p.tried is .None { p.tried = .Some((p.steps, middle)) }
-    p.steps += 1u32
+    if p.from is .Some((from, was)) {
+        if took * 10u64 <= was * 9u64 { p.from = .None; p.vain = 0u32 }
+        else if p.vain >= IN_VAIN || rung_under(p.rung, rungs) is .None {
+            p.rung = from
+            p.from = .None
+            p.vain = 0u32
+            p.changed = now_ns
+            p.until = now_ns + p.rest
+            p.rest = std.num.min<u64>(p.rest * 2u64, REST_MOST_NS)
+            return
+        }
+    }
+    let .Some(down) = rung_under(p.rung, rungs) else { return }
+    // The first step down after one was taken back says how soon that was too early.
+    if p.climbed != 0u64 {
+        p.calm = if now_ns < p.climbed + PACE_AGAIN_NS { std.num.min<u64>(p.calm * 2u64, CALM_MOST_NS) } else { CALM_NS }
+        p.climbed = 0u64
+    }
+    if p.from is .None { p.from = .Some((p.rung, took)) }
+    p.vain += 1u32
+    p.rung = down
+    p.changed = now_ns
 }

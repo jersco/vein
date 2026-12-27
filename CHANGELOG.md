@@ -73,6 +73,10 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 ### Doors
 
 - A tap on a door says which keys were held: `ui.DoorTap.mods`.
+- A door with `coarser` now gives up in steps and has them back once the frames are quick again, as when a hot phone has
+  cooled: its `smooth` first, then pixels down to `least_dots` a point (new, 1.5 unless you say else), then half the
+  frames. Before, it only drew fewer pixels and stayed so.
+- A door's depth has 24 bits on the web and Android, where it had 32.
 - `ui.Draw.blend`: with `blend: false`, a draw of a door with `depth` puts what its shader gives in place of what was
   there. For what is solid everywhere and never discards: a phone then does not paint what it hides.
 - A door with many pictures costs less script a frame: each picture's name is worked out once.

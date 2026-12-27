@@ -103,7 +103,8 @@ let _ = v.door("harbour", ui.Box.fill(), ui.Door { draws: [move ship], depth: tr
 ```
 
 - A door with `depth` has a depth buffer of its own. All its draws share it. It is clear when the door begins, so no
-  other door and nothing of the page is in it.
+  other door and nothing of the page is in it. It holds 24 bits on the web and Android, and a 32-bit float on iPhone and
+  Mac, whose chips have no 24-bit depth.
 - The shader's own `@builtin(position)` is used as it is: `z / w` is 0 at the nearest and 1 at the farthest, as WGSL and
   Metal have it, and what lies outside is not drawn. A pixel is painted where it is no farther than what is there.
   `door_place` gives 0: `var at = door_place(p); at.z = depth;`. For perspective, give the four numbers yourself:
@@ -223,29 +224,40 @@ fn fs(v: Varying) -> @location(0) vec4<f32> { return vec4<f32>(0.3, 0.3, 0.3, 1.
 let _ = v.door("world", ui.Box.fill(), ui.Door { draws: [move draw], moving: 60u32, coarser: true })
 ```
 
-A chip cannot always run an `fs` for every pixel of a dense screen in time. `coarser: true` says that this door may then
-be drawn with fewer and stretched over its box. Everything else on the screen, what lies over the door included, stays
-as sharp as the screen. It is off by default, and the app says nothing more: how coarse, the engine finds from the times
-of its frames (`pkg/ui/ext/door_pace.blood`).
+A chip cannot always run an `fs` for every pixel of a dense screen in time, and a phone that gets hot runs it slower
+still. `coarser: true` says that this door may then give something up, and have it back later. It is off by default. What
+and when, the engine finds from the times of its frames (`pkg/ui/ext/door_pace.blood`), and a device that keeps up is
+shown all that was asked for. What is given up, each on top of those before:
+
+1. `smooth`: its edges are no longer smoothed.
+2. Pixels: at most 2 to a point, then 1.5, 1.25 and 1, stretched over the box. Never below `least_dots`, 1.5 unless you
+   say else.
+3. Frames: what moves at 50 a second or more asks for 30.
+
+A step that would change nothing is passed over: a screen of one pixel a point has only `smooth` and the frames to give.
+Everything else on the screen, what lies over the door included, stays as sharp and as quick as it was.
 
 - Only frames that follow one that asked for them are timed: a door that stands still is never made coarser.
-- Of 60 such times, the middle one. Under 21 ms, which a screen of 60 frames a second meets, nothing changes. Else the door
-  is drawn with 0.82 of its pixels across, then 60 more times are taken, and so on, at most four steps (0.45).
-- A step need not show at once, since a screen holds a frame for a whole refresh. After two steps the middle time has to
-  be a tenth less than before them. If it is not, the door was slow for another reason, such as work in `draw` or
-  `fn frame`: both steps are taken back, and no more are tried.
+- The frames are judged every 45 of them, or every two seconds. They are slow when more than half came 21 ms or more
+  after the one before (40 ms at 30 a second, or where the person saves power).
+- Slow: one step down. Where three steps made no frame a tenth quicker, it was not the doors, but work in `draw` or
+  `fn frame`, say: all three are taken back, and nothing is tried for 30 s, then 60, up to four minutes.
+- Quick for 10 s: one step back. If that one has to be given up again within a minute, the next wait is twice as long, up
+  to 160 s, so that it does not go to and fro.
+- While the system says that the device is hot (iOS from "serious", Android from "severe"), nothing is taken back. A
+  browser says nothing of this, and there the times of the frames are all there is.
 - A window that changes its size starts afresh, and so does the next time such a door is shown after none was.
-- Never under 1.5 pixels a point. On a screen of no more than that, such as most desktop monitors, nothing changes.
 - A door that was drawn coarser stays so when it comes to rest.
-- `dots: 2.0` has it painted with at most two pixels to a point from the first frame on, `coarser` or not, and `coarser` goes on
-  from there. It may ask for less than 1.5: clouds do with one.
+- `dots: 2.0` has it painted with at most two pixels to a point from the first frame on, `coarser` or not, and `coarser`
+  goes on from there. It may ask for less than `least_dots`: clouds do with one.
 - In the shader `door.scale` is the pixels in a point that are being painted, and `@builtin(position)` counts in them.
 
-A coarser door is painted into a layer, as one with depth is, and laid into its place with linear sampling. In a browser
-the layer is as large as the finest of the doors needs, in the apps as large as the screen. It costs 4 bytes a pixel of
-its own, and is held only while a door is coarser or has depth. What the stretching
-costs in time, and what a slow door wins by it, is in [bench/results.md](../../bench/results.md): on a graphics chip about
-half the time at 0.67, on a browser that draws in software much less. No phone has been measured.
+A coarser door is painted into a layer, as one with depth is, and laid into its place with linear sampling. The layer
+costs 4 bytes a pixel of its own and is held only while a door is coarser or has depth. In the apps it is as large as the
+screen; in a browser as large as the finest layer has been since the canvas changed its size, so that a step makes no new
+buffers. What the stretching costs in time, and what a slow door wins by it, is in
+[bench/results.md](../../bench/results.md): on a graphics chip about half the time at 0.67 of the pixels across, on a
+browser that draws in software much less. No phone has been measured.
 
 ## Standing still while something else moves
 

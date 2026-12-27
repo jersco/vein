@@ -56,11 +56,10 @@ private:
         /// A picture as a door asks for it: whole, or with `across` cut into layers.
         struct Cut { uint32_t slot, across, down; bool operator<(const Cut &o) const { return std::tie(slot, across, down) < std::tie(o.slot, o.across, o.down); } };
         struct Call { uint64_t shader, records, vertices, indices; uint32_t instances, corners; bool cull, sheer, blend; std::vector<float> numbers; std::vector<Cut> textures; };
-        /// `samples` are those of the layer a door with depth is painted in, and 0 without depth; `share` and `dots` are
-        /// as `door_calls` says them, and `fine` what they make of this screen: the share of its pixels across that it
-        /// is painted with. `layer` and `box` are where it has been painted ahead of the frame, and `by` and `inner` what stretches it from there: the layer's pixels to one of the screen, and the
+        /// `samples` are those of the layer a door with depth is painted in, and 0 without depth; `dots` as `door_calls`
+        /// says it, and `fine` what that makes of this screen: the share of its pixels across that it is painted with. `layer` and `box` are where it has been painted ahead of the frame, and `by` and `inner` what stretches it from there: the layer's pixels to one of the screen, and the
         /// middles of the first and last filled.
-        struct Place { float uniforms[28], scissor[4]; uint32_t samples; float share, dots, fine; std::vector<Call> calls; int layer; Box box; float by[2], inner[4]; };
+        struct Place { float uniforms[28], scissor[4]; uint32_t samples; float dots, fine; std::vector<Call> calls; int layer; Box box; float by[2], inner[4]; };
         /// A layer that doors with depth or drawn coarser are painted in, as large as the frame.
         struct Surface { GLuint color, frame; };
         /// Bytes it was sent, or with `file` those of a file of assets/: `last` is then the highest corner that indices

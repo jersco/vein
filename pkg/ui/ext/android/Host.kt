@@ -86,4 +86,6 @@ internal object Host {
     @JvmStatic fun announce(words: ByteArray) { view?.announce(String(words)) }
     /** Whether the person asked the system to save power: what drifts then stands still, and nothing is blurred. */
     @JvmStatic fun saving() = view?.activity?.getSystemService(android.os.PowerManager::class.java)?.isPowerSaveMode == true
+    // Severe or worse: the system is slowing things down to cool.
+    @JvmStatic fun hot() = (view?.activity?.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus ?: 0) >= android.os.PowerManager.THERMAL_STATUS_SEVERE
 }

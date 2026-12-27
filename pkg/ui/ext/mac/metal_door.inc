@@ -3,12 +3,11 @@
 // comes; what a shader is given is in pkg/ui/ext/door.wgsl.
 
 typedef struct { uint64_t shader, records, vertices, indices; uint32_t instances, corners, numbers, numbers_at, textures, textures_at, cull, sheer, blend; } UiDoorDraw;
-// `samples` are those of the layer a door with depth is painted in, and 0 without depth; `share` and `dots` are as
-// `door_calls` says them, and `fine` what they make of this screen: the share of its pixels across that it is painted
-// with. `layer` and `box` are where it has been painted ahead of the frame, and
+// `samples` are those of the layer a door with depth is painted in, and 0 without depth; `dots` is as `door_calls` says
+// it, and `fine` what that makes of this screen: the share of its pixels across that it is painted with. `layer` and `box` are where it has been painted ahead of the frame, and
 // `lay` what stretches it from there: the layer's pixels to one of the screen, and the middles of the first and last filled.
 typedef struct { float by[2], unused[2], inner[4]; } UiDoorLay;
-typedef struct { float uniforms[28]; float scissor[4]; uint32_t samples, first, count; float share, dots, fine; int32_t layer; MTLScissorRect box; UiDoorLay lay; } UiDoorPlace;
+typedef struct { float uniforms[28]; float scissor[4]; uint32_t samples, first, count; float dots, fine; int32_t layer; MTLScissorRect box; UiDoorLay lay; } UiDoorPlace;
 typedef struct { uint32_t slot, across, down; } UiDoorTexture;
 
 // Notes that a frame reads `tex`, so that a new upload to its slot does not write into it meanwhile.
@@ -166,7 +165,6 @@ static void ui_door_read(UiDoors *d, const uint8_t *data, uint64_t len) {
         for (int i = 0; i < 28; i++) { uint32_t x = word(); memcpy(&place.uniforms[i], &x, 4); }
         for (int i = 0; i < 4; i++) { uint32_t x = word(); memcpy(&place.scissor[i], &x, 4); }
         place.samples = word();
-        { uint32_t x = word(); memcpy(&place.share, &x, 4); }
         { uint32_t x = word(); memcpy(&place.dots, &x, 4); }
         place.first = (uint32_t)(d.draws.length / sizeof(UiDoorDraw));
         for (uint32_t n = word(); n > 0 && at < len; n--) {
@@ -217,7 +215,8 @@ uint64_t ui_metal_door(UiMetal *m, uint32_t op, uint64_t id, const uint8_t *data
         d.kept[key] = len ? [m->device newBufferWithBytes:data length:len options:MTLResourceStorageModeShared] : nil;
         d.files[key] = nil;
     } else if (op == 2) ui_door_read(d, data, len);
-    return d.generation;
+    // From bit 48, the screen's pixels to a point in sixteenths.
+    return d.generation | (uint64_t)lroundf(m->scale * 16.0f) << 48;
 }
 
 uint64_t ui_metal_door_file(UiMetal *m, uint32_t op, uint64_t id, const char *name, const uint8_t *data, uint64_t len) {
@@ -420,9 +419,8 @@ static void ui_door_prepare(UiMetal *m, id<MTLCommandBuffer> cb, id<MTLTexture> 
     for (uint32_t i = 0; i < count; i++) {
         UiDoorPlace *place = &places[i];
         place->layer = -1;
-        // At most `dots` pixels to a point, `share` of those across, and no coarser for that than 1.5.
-        float most = place->dots > 0.0f ? MIN(1.0f, place->dots / m->scale) : 1.0f;
-        place->fine = MAX(place->share * most, MIN(most, 1.5f / m->scale));
+        // At most `dots` pixels to a point.
+        place->fine = place->dots > 0.0f ? MIN(1.0f, place->dots / m->scale) : 1.0f;
         MTLScissorRect box;
         if ((!place->samples && place->fine >= 1.0f) || !ui_door_box(m, place, (MTLScissorRect){ 0, 0, wide, high }, &box)) continue;
         float x = roundf((float)wide * place->fine) / (float)wide, y = roundf((float)high * place->fine) / (float)high;

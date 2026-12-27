@@ -191,7 +191,9 @@ uint64_t ui_metal_door_file(UiMetal *m, uint32_t op, uint64_t id, const char *na
 uint64_t blood_ui_door(uint64_t h, uint64_t op, uint64_t id, const uint8_t *data, uint64_t len) {
     BloodSurface *s = surface(h);
     if (!s) return 0;
-    uint64_t saving = NSProcessInfo.processInfo.lowPowerModeEnabled ? 1uLL << 63 : 0uLL;
+    // What the engine is told beside the losses (ext/door_engine.blood).
+    uint64_t saving = (NSProcessInfo.processInfo.lowPowerModeEnabled ? 1uLL << 63 : 0uLL) |
+        (NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious ? 1uLL << 62 : 0uLL);
     if (op != 4 && op != 5) return ui_metal_door(s.renderer, (uint32_t)op, id, data, len) | saving;
     // A file of assets/ is read here, in the frame that first names it, and mapped rather than copied where it can be.
     NSString *name = [[NSString alloc] initWithBytes:data length:len encoding:NSUTF8StringEncoding] ?: @"";
