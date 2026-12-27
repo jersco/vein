@@ -187,6 +187,8 @@ export class Renderer {
     /** Puts a decoded picture in a slot, or empties it. */
     picture(slot, bitmap) {
         const gl = this.gl, old = this.pictures.get(slot)
+        // A door may show it: no layer of doors keeps a picture from before.
+        if (this.doors) this.doors.fresh = true
         if (old) { gl.deleteTexture(old); this.pictures.delete(slot) }
         if (!bitmap) return
         const t = gl.createTexture()
@@ -208,6 +210,7 @@ export class Renderer {
         gl.bindTexture(gl.TEXTURE_2D, t)
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
         gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source)
+        if (this.doors?.places.some((place) => place.draws.some((draw) => draw.textures.some((texture) => texture.slot === slot)))) this.doors.fresh = true
     }
 
     use(name) {

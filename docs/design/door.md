@@ -247,6 +247,20 @@ its own, and is held only while a door is coarser or has depth. What the stretch
 costs in time, and what a slow door wins by it, is in [bench/results.md](../../bench/results.md): on a graphics chip about
 half the time at 0.67, on a browser that draws in software much less. No phone has been measured.
 
+## Standing still while something else moves
+
+On the web a layer of doors (those with `depth`, or `coarser`) keeps the picture it was painted with, and is not painted
+again while the frame says the same of its doors, their words, records and numbers, and no shader, bytes or picture has
+come since. One painted while a draw still waited for its shader, a file or a picture is painted again.
+
+- `holds: true` makes that so for a door whose shader reads `door.time`: while something scrolls, anywhere on the
+  screen, and for 160 ms after, the door's clock stands still. A list over a moving world then costs what the list costs.
+  The clock then goes on from the moment it is, so what moves by it takes a small step: say it of what drifts, not of
+  what must keep time.
+- `fn frame` is run all the same, and its `time` stands too only when every door with `written` records says `holds`.
+  Records written the same as before are not sent again, on any painter.
+- The painters of iPhone, Mac and Android hold the clock and paint all the same.
+
 ## Like any box
 
 Ordered by its place in the tree, among pictures. Clipped, faded, turned and covered like them: what lies on top takes

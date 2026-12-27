@@ -37,6 +37,8 @@ const FROM_FILE = 0xFFFFFFFF
 const named = (low, high) => low + ((high ^ (high >>> 21)) & 0x1FFFFF) * 4294967296
 // Whether two boxes of pixels (x, y, w, h) have a pixel in common.
 const meet = (a, b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+// Whether two stretches of bytes are the same.
+const alike = (a, b) => a?.length === b.length && a.every((x, i) => x === b[i])
 
 export class Doors {
     constructor(renderer) {
@@ -59,6 +61,11 @@ export class Doors {
         this.deep = this.smooth = null
         this.holds = ''
         this.laid = null
+        // For the picture a layer holds to serve again: the last frame's words, whether bytes, pictures or shaders came
+        // since, and whether a draw is still waiting for one of them.
+        this.last = null
+        this.fresh = true
+        this.missed = false
     }
 
     make() {
@@ -84,6 +91,7 @@ export class Doors {
         // written each frame.
         const whole = BigInt.asUintN(64, id), anew = whole >> 63n > 0n
         id = named(Number(whole & 0xFFFFFFFFn), Number(whole >> 32n))
+        if (op !== 2 && !(op === 1 && anew)) this.fresh = true
         if (op === 0) this.compile(id, new TextDecoder().decode(bytes))
         else if (op === 2) this.frame(bytes)
         else if (op === 4 || op === 5) this.read(id, new TextDecoder().decode(bytes), op === 5)
@@ -92,6 +100,12 @@ export class Doors {
             this.forget(id)
         } else if (op === 1 || op === 3) {
             const kept = this.kept.get(id) ?? {}
+            // Written each frame, and often as they were: then the chip has them.
+            if (anew && op === 1) {
+                if (alike(kept.bytes, bytes)) return
+                kept.bytes = bytes.slice()
+                this.fresh = true
+            }
             this.put(kept, bytes, op === 3, anew)
             this.kept.set(id, kept)
         }
@@ -227,6 +241,10 @@ export class Doors {
         const whole = new Uint32Array(at4.buffer, at4.byteOffset, at4.byteLength >> 2), parts = new Float32Array(at4.buffer, at4.byteOffset, at4.byteLength >> 2)
         let at = 0
         const name = () => { at += 2; return named(whole[at - 2], whole[at - 1]) }
+        // How many words from the start are as they were.
+        let as_before = 0
+        while (as_before < whole.length && whole[as_before] === this.last?.[as_before]) as_before++
+        this.last = whole
         this.places = []
         for (let p = whole[at++]; p > 0; p--) {
             const uniforms = parts.slice(at, at + 28), scissor = [parts[at + 28], parts[at + 29], parts[at + 30], parts[at + 31]]
@@ -255,7 +273,8 @@ export class Doors {
                 for (let i = 0; i < textures; i++, at += 4) draw.textures.push({ slot: whole[at], across: whole[at + 1], down: whole[at + 2] })
                 draws.push(draw)
             }
-            this.places.push({ uniforms, scissor, samples, share, dots, draws })
+            // As it was, and so is all before it, by whose places in the frame a layer is told apart.
+            this.places.push({ uniforms, scissor, samples, share, dots, draws, same: at <= as_before })
         }
     }
 
@@ -329,7 +348,13 @@ export class Doors {
         gl.enable(gl.BLEND)
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
         gl.depthFunc(gl.LEQUAL)
+        const fresh = this.fresh
+        this.fresh = false
         for (const [n, doors] of layers.entries()) {
+            const sign = `${width} ${height} ${this.renderer.scale} ${doors.fine} ${doors.smooth} ${doors.map(({ place, box }) => `${this.places.indexOf(place)}:${box}`)}`
+            // The picture it holds is this one.
+            if (!fresh && this.surfaces[n].sign === sign && doors.every(({ place }) => place.same)) continue
+            this.missed = false
             gl.bindFramebuffer(gl.FRAMEBUFFER, doors.smooth ? this.smooth.frame : this.surfaces[n].frame)
             gl.disable(gl.SCISSOR_TEST)
             gl.clearColor(0, 0, 0, 0)
@@ -349,6 +374,8 @@ export class Doors {
             }
             // Nothing reads them again: a chip that works in tiles need not write them out.
             const gone = doors.smooth ? [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT] : [gl.DEPTH_ATTACHMENT]
+            // With a draw still waited for, it is painted again.
+            this.surfaces[n].sign = this.missed ? '' : sign
             gl.invalidateFramebuffer(doors.smooth ? gl.READ_FRAMEBUFFER : gl.FRAMEBUFFER, gone)
         }
         gl.bindFramebuffer(gl.FRAMEBUFFER, null)
@@ -497,18 +524,20 @@ export class Doors {
 
     one(draw, state, deep) {
         const gl = this.renderer.gl, made = this.made, layout = this.programs.get(draw.shader)
+        // `missed`: the draw is left out for now, and will be there later.
+        if (layout === undefined) this.missed = true
         if (!layout || !draw.instances || !draw.corners) return
-        if (layout.stages && !this.linked(draw.shader, layout)) return
+        if (layout.stages && !this.linked(draw.shader, layout)) { this.missed ||= this.programs.get(draw.shader) !== null; return }
         const records = draw.records ? this.kept.get(draw.records) : null
         const vertices = draw.vertices ? this.kept.get(draw.vertices) : null
         const indices = draw.indices ? this.kept.get(draw.indices) : null
-        if ((layout.fields.length && !records) || (layout.shapes.length && !vertices) || (draw.indices && !indices)) return
+        if ((layout.fields.length && !records) || (layout.shapes.length && !vertices) || (draw.indices && !indices)) { this.missed = true; return }
         // A file that is not here yet.
-        if ([records, vertices, indices].some((kept) => kept && !kept.buffer)) return
+        if ([records, vertices, indices].some((kept) => kept && !kept.buffer)) { this.missed = true; return }
         const count = this.counts(draw, layout, records, vertices, indices)
         if (!count?.instances || !count.corners) return
         // Painted once its pictures are there.
-        for (const t of draw.textures) if (!this.renderer.pictures.get(t.slot)) return
+        for (const t of draw.textures) if (!this.renderer.pictures.get(t.slot)) { this.missed = true; return }
         gl.useProgram(layout.program)
         for (const [i, t] of draw.textures.entries()) {
             const texture = this.renderer.pictures.get(t.slot)

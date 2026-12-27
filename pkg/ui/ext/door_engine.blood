@@ -25,6 +25,7 @@ struct DoorAt {
     smooth: bool
     coarser: bool
     dots: f32 = 0.0
+    holds: bool = false
     rested: bool = false
     /// The camera in the frame being painted, the clock the shaders are given, and the box's place.
     scale: f32 = 1.0
@@ -93,6 +94,26 @@ struct DoorBook {
     pace: ui.engine.Pace = ui.engine.Pace {}
     due_ns: u64 = 0
     moving_due_ns: u64 = 0
+    /// Where the clock of the doors with `ui.Door.holds` is: it stands from when something scrolls until all has been at
+    /// rest a while.
+    still_ns: u64 = 0
+    still_until_ns: u64 = 0
+    scrolls: u64 = 0
+}
+
+/// How long nothing has to scroll before what stood still goes on: a finger that lifts and comes back at once finds it
+/// still standing.
+priv const STILL_NS: u64 = 160_000_000u64
+
+/// Where the clock of the doors that hold is at `now_ns`.
+@budget(max_heap_allocs: 0)
+fn DoorBook.hold(mut book: ui.engine.DoorBook, eph: ui.engine.Ephemera, now_ns: u64) -> u64 {
+    if eph.scroll_clock != book.scrolls || eph.scroll_busy(now_ns) {
+        book.scrolls = eph.scroll_clock
+        book.still_until_ns = now_ns + STILL_NS
+    }
+    if now_ns >= book.still_until_ns || book.still_ns == 0u64 { book.still_ns = now_ns }
+    book.still_ns
 }
 
 /// The `ImageId` with which a node says in `Decl.images` that a door paints it: it names no picture.
@@ -158,7 +179,7 @@ fn DoorAt.moved(d: ui.engine.DoorAt, node: u32) -> ui.engine.DoorAt {
     note.append_copy(d.note)
     ui.engine.DoorAt {
         node, number: d.number, key: d.key.clone(), wide: d.wide, high: d.high, of: d.of, moving: d.moving, follow: d.follow, taps: d.taps, told: d.told
-        draws, drawn_ns: d.drawn_ns, note, depth: d.depth, smooth: d.smooth, coarser: d.coarser, dots: d.dots, rested: d.rested, scale: d.scale, x: d.x, y: d.y, turn: d.turn, time: d.time, rect: d.rect
+        draws, drawn_ns: d.drawn_ns, note, depth: d.depth, smooth: d.smooth, coarser: d.coarser, dots: d.dots, holds: d.holds, rested: d.rested, scale: d.scale, x: d.x, y: d.y, turn: d.turn, time: d.time, rect: d.rect
     }
 }
 
@@ -220,9 +241,10 @@ fn DoorAt.view(d: ui.engine.DoorAt) -> Option<ui.DoorView> {
 
 /// Puts the cameras where their numbers are at `t_ns`, and the clock the shaders are given where it is.
 @budget(max_heap_allocs: 0)
-fn place_doors(mut d: ui.engine.Decl, book: ui.engine.SpringBook, t_ns: u64, calm: bool) {
+fn place_doors(mut d: ui.engine.Decl, book: ui.engine.SpringBook, t_ns: u64, still_ns: u64, calm: bool) {
     // Seconds an `f32` still tells apart by less than a millisecond.
     let time = if calm { 0.0 } else { (t_ns % 3_600_000_000_000u64).to_f64() / 1.0e9 }
+    let still = if calm { 0.0 } else { (still_ns % 3_600_000_000_000u64).to_f64() / 1.0e9 }
     for door in mut d.doors {
         if door.of is .Some(of) {
             if book.value(of.scale.id, t_ns) is .Some(s) { door.scale = std.num.max<f32>(s, 0.01) }
@@ -230,7 +252,7 @@ fn place_doors(mut d: ui.engine.Decl, book: ui.engine.SpringBook, t_ns: u64, cal
             if book.value(of.y.id, t_ns) is .Some(y) { door.y = y }
             if book.value(of.turn.id, t_ns) is .Some(turn) { door.turn = turn }
         }
-        door.time = time.to_f32()
+        door.time = (if door.holds { still } else { time }).to_f32()
     }
 }
 

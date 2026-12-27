@@ -4,6 +4,14 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+### Doors
+
+- `ui.Door.holds`: while something scrolls, the door's clock stands still, and on the web a door with `depth` or
+  `coarser` is then not painted again, so that a list over a world has the chip to itself
+  ([docs/design/door.md](docs/design/door.md#standing-still-while-something-else-moves)).
+- On the web a door with `depth` or `coarser` whose words, records, numbers and pictures are those of the frame before is
+  not painted again, and records written the same as before are not sent to the chip.
+
 ### Shaders
 
 - Shaders can share a part: `#include "light.part.wgsl"` for a file beside the shader, `#include "leaf/light.part.wgsl"`

@@ -1,6 +1,7 @@
 // What a picture of the proof app cannot show, on the web. The very first frame of a door with depth whose picture is cut
 // into layers: all of it painted and nothing amiss in WebGL's eyes, where `look.mjs` reads a picture taken many frames
-// later. And a door drawn coarser, which a page of one pixel a point, as the tests' is, never is. Run by door-test.sh.
+// later. A door drawn coarser, which a page of one pixel a point, as the tests' is, never is. And what is kept from one
+// frame to the next. Run by door-test.sh.
 import { readFileSync } from 'node:fs'
 import { browser } from '../../../pkg/testing/browser.mjs'
 
@@ -205,6 +206,56 @@ const linking = await page.evaluate(async () => {
     const ok = linking.join() === '0,0,1,1,1'
     if (!ok) bad++
     console.log(`${ok ? '✓' : '✗'} a shader still linking is not waited for: its draw is left out, one frame asked for, and painted when it is done${ok ? '' : `: ${linking.join(', ')}`}`)
+}
+// A layer keeps its picture while the frame says the same of its doors, and nothing they are painted from has come. One
+// painted while its shader was still linking is painted again, or the door would stay empty.
+const kept = await page.evaluate(async () => {
+    const { Doors } = await import('http://door/door.js')
+    const canvas = Object.assign(document.createElement('canvas'), { width: 8, height: 8 })
+    const gl = canvas.getContext('webgl2', { antialias: false, depth: false }), ask = gl.getProgramParameter.bind(gl), paint = gl.drawArraysInstanced.bind(gl)
+    let done = false, painted = 0
+    gl.getProgramParameter = (program, what) => (what === 0x91B1 ? done : ask(program, what))
+    gl.drawArraysInstanced = (...all) => { painted++; paint(...all) }
+    const doors = new Doors({ gl, canvas, scale: 1, width: 8, height: 8, pictures: new Map(), empty: gl.createVertexArray(), parallel: { COMPLETION_STATUS_KHR: 0x91B1 }, again() {} })
+    doors.call(0, 7n, new TextEncoder().encode('record 0\n--- vertex\n#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }\n--- fragment\n#version 300 es\nprecision highp float;\nout vec4 color;\nvoid main() { color = vec4(1.0); }\n'))
+    // One door with depth over the canvas; `clock` is one of its numbers. Then what of it is on screen.
+    const frame = (clock) => {
+        const bytes = new DataView(new ArrayBuffer(256))
+        let at = 0
+        const u32 = (...all) => { for (const x of all) { bytes.setUint32(at, x, true); at += 4 } }
+        const f32 = (...all) => { for (const x of all) { bytes.setFloat32(at, x, true); at += 4 } }
+        u32(1)
+        f32(0, 0, 0, clock, 0, 0, 1, 1, 0, 0, 8, 8, 0, 0, 8, 8, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 8, 8)
+        u32(1)
+        f32(1, 0)
+        u32(1, 7, 0, 0, 0, 0, 0, 0, 0, 1, 3, 0, 0, 0)
+        const before = painted
+        doors.call(2, 0n, new Uint8Array(bytes.buffer, 0, at))
+        doors.prepare()
+        gl.viewport(0, 0, 8, 8)
+        gl.clearColor(0, 0, 0, 0)
+        gl.clear(gl.COLOR_BUFFER_BIT)
+        doors.draw(0, [0, 0, 8, 8])
+        const all = new Uint8Array(8 * 8 * 4)
+        gl.readPixels(0, 0, 8, 8, gl.RGBA, gl.UNSIGNED_BYTE, all)
+        return `${painted - before}:${all.filter((x, i) => i % 4 === 3 && x === 255).length}`
+    }
+    const written = (first) => doors.call(1, -9223372036854775807n, new Uint8Array([first, 0, 0, 0]))
+    const all = [frame(1)]
+    done = true
+    all.push(frame(1), frame(1), frame(2), frame(2))
+    written(1)
+    all.push(frame(2))
+    written(1)
+    all.push(frame(2))
+    written(5)
+    all.push(frame(2), `error ${gl.getError()}`)
+    return all
+})
+{
+    const ok = kept.join() === '0:0,1:64,0:64,1:64,0:64,1:64,0:64,1:64,error 0'
+    if (!ok) bad++
+    console.log(`${ok ? '✓' : '✗'} a layer of doors keeps its picture while nothing of it changes, and not one that lacks a draw${ok ? '' : `: ${kept.join(', ')}`}`)
 }
 await one.close()
 process.exit(bad ? 1 : 0)
