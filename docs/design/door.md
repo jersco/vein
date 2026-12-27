@@ -290,7 +290,7 @@ its own:
 
 ```wgsl
 #include "light.part.wgsl"       // beside the shader
-#include "life/light.part.wgsl"  // at the root of the package "life", which this folder's package depends on
+#include "leaf/light.part.wgsl"  // at the root of the package "leaf", which this folder's package depends on
 ```
 
 The part's text stands where the line did, as if it had been typed there: it uses what the shader declares, and there are
@@ -299,7 +299,7 @@ file and line.
 
 `shaders.gen.blood` keeps a sum of each file it was made from, the parts too. When one of them is not as it was, for
 example after `vein update` brought a package's new part, `vein check` and `vein build` say `shaders are older than
-life/light.part.wgsl: run vein shaders`, and `vein dev` makes them anew by itself.
+leaf/light.part.wgsl: run vein shaders`, and `vein dev` makes them anew by itself.
 
 `vein dev` does the same when a `.wgsl` of the project is saved, a part for each shader that includes it. A package
 added from a folder outside the project is read when `vein dev` starts, as its code is: start it again after a change

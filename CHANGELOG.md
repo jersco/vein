@@ -6,7 +6,7 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ### Shaders
 
-- Shaders can share a part: `#include "light.part.wgsl"` for a file beside the shader, `#include "life/light.part.wgsl"`
+- Shaders can share a part: `#include "light.part.wgsl"` for a file beside the shader, `#include "leaf/light.part.wgsl"`
   for one of a package. A mistake in a part is told with the part's file and line, and `vein dev` makes the shaders
   anew that use a part you save in the project; a package added from a folder outside it is read when `vein dev`
   starts, as its code is ([docs/design/door.md](docs/design/door.md#shaders-written-once)).
@@ -65,7 +65,7 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 ### Packages
 
 - A package may bring files of its own in an `assets/` folder: they go into every app that uses it, under its name, so
-  `asset:life/grain.png` is `assets/grain.png` of the package `life`. An app's font may be one of them, and the package's
+  `asset:leaf/grain.png` is `assets/grain.png` of the package `leaf`. An app's font may be one of them, and the package's
   licences go into the app's. See [files of its own](docs/plugins.md#files-of-its-own).
 
 ## 0.5.23
