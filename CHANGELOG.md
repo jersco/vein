@@ -29,6 +29,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ### The web
 
+- A first visit shows its first picture a little sooner: the page's shaders are linked while the app starts, where it
+  waited for them before starting it.
 - When the file that paints doors did not load or did not run, a page showed an empty box and not a word. It now says
   it as any stop: "Something went wrong." with "Start again", on the page and in the terminal under `vein dev`, and to
   a plugin that listens for `blood-stopped`, as `door.js: TypeError` or the like.

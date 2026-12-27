@@ -133,15 +133,10 @@ export class Renderer {
             gl.linkProgram(p)
             return [name, p, stages]
         })
-        this.programs = {}
-        for (const [name, p, stages] of started) {
-            if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(`${name}: ${stages.map((x) => gl.getShaderInfoLog(x)).join('\n')}${gl.getProgramInfoLog(p)}`)
-            const at = {}
-            for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const { name } = gl.getActiveUniform(p, i); at[name.replace('[0]', '')] = gl.getUniformLocation(p, name) }
-            this.programs[name] = { p, at }
-        }
-        const units = { clips: 0, picture: 1, masks: 1, colors: 2 }
-        for (const { p, at } of Object.values(this.programs)) { gl.useProgram(p); for (const name in units) if (at[name]) gl.uniform1i(at[name], units[name]) }
+        // Read at the first frame: asking now would hold everything up until they are linked, where a browser can link them
+        // while the app starts.
+        this.started = started
+        this.programs = null
         this.batches = {}
         for (const name in layouts) this.batches[name] = new Batch(gl, name)
         this.empty = gl.createVertexArray()
@@ -152,6 +147,20 @@ export class Renderer {
         this.glyphs = { bytes: new ArrayBuffer(64 * 256) }
         this.glyphs.f = new Float32Array(this.glyphs.bytes)
         this.glyphs.u = new Uint32Array(this.glyphs.bytes)
+    }
+
+    /** Takes the programs `setup` began, waiting for those that are not linked yet. */
+    link() {
+        const gl = this.gl
+        this.programs = {}
+        for (const [name, p, stages] of this.started) {
+            if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(`${name}: ${stages.map((x) => gl.getShaderInfoLog(x)).join('\n')}${gl.getProgramInfoLog(p)}`)
+            const at = {}
+            for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const { name } = gl.getActiveUniform(p, i); at[name.replace('[0]', '')] = gl.getUniformLocation(p, name) }
+            this.programs[name] = { p, at }
+        }
+        const units = { clips: 0, picture: 1, masks: 1, colors: 2 }
+        for (const { p, at } of Object.values(this.programs)) { gl.useProgram(p); for (const name in units) if (at[name]) gl.uniform1i(at[name], units[name]) }
     }
 
     resize(width, height, scale) {
@@ -212,6 +221,7 @@ export class Renderer {
     present(memory, a) {
         const gl = this.gl
         if (gl.isContextLost() || !this.width) return false
+        if (!this.programs) this.link()
         const w = this.canvas.width, h = this.canvas.height
         const bytes = new Uint8Array(memory), ints = new Uint32Array(memory), floats = new Float32Array(memory)
         Object.assign(this, { bytes, ints, floats })

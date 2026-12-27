@@ -1,7 +1,7 @@
 // A paragraph longer than the screen, given to the web painter as Blood gives it: what shows of it must be, pixel for
 // pixel, what the same paragraph shows with all its other lines blank, on a taller screen, where no line of the window is near
 // an edge; and only about those lines may be made into bitmaps. And a screen of lines with emoji must stay in the atlas from
-// one frame to the next.
+// one frame to the next. And the painter must not wait for its shaders as it is made.
 //   node scripts/test/web-text.mjs
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -22,7 +22,12 @@ await page.goto('http://vein.test/')
 const checks = await page.evaluate(async () => {
     const [{ Renderer }, { Fonts }] = await Promise.all([import('http://vein.test/render.js'), import('http://vein.test/text.js')])
     const wide = 390, high = 844, scale = 3, size = 17, none = 0xFFFFFFFF, left = 16, column = 358
+    // How often the painter asked whether a shader is linked, which waits until it is.
+    let asked = 0
+    const ask = WebGL2RenderingContext.prototype.getProgramParameter
+    WebGL2RenderingContext.prototype.getProgramParameter = function (program, what) { if (what === this.LINK_STATUS) asked++; return ask.call(this, program, what) }
     const fonts = new Fonts(), canvas = document.createElement('canvas'), renderer = new Renderer(canvas, fonts, { find: () => null })
+    const early = asked
     renderer.resize(wide, high, scale)
     let made = 0
     const line = renderer.bitmaps.line
@@ -118,6 +123,7 @@ const checks = await page.evaluate(async () => {
     made = 0
     draw(colored, { y: at(400) })
     results.push([`a screen of lines with emoji is made once (${made} bitmaps again)`, made <= 50])
+    results.push([`no shader is waited for before the first frame, so that the app starts while they link (${early} asked, ${asked} with the frames)`, early === 0 && asked > 0])
     return results
 })
 
