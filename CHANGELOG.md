@@ -34,6 +34,7 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
   `v.zoom_by_fingers` takes. From 56 points in it moves slowly, in the last 12 at full speed; over a bar or a button only
   those 12 count. It waits a moment, and is quiet outside the window, behind another one, under a sheet and while
   somebody types.
+- `ui.MouseHand { command_drags: true }`: a drag with Command moves what is zoomed under a `.Frame` too.
 - `ui.MouseHand { right_drags: true }`: over tilted ground that turns, the right button drags and the middle one turns.
 - The middle of what is seen of tilted ground may go up to a third of a view beside it, so that a zoom near an edge
   keeps the place under the pointer.

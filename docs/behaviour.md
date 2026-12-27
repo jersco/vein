@@ -626,7 +626,7 @@ you to add:
   `ui.MouseHand { right_drags: true }` the middle one turns it and the right one drags.
 - Command (Control on others) and a drag moves it, past what lies on it: a pin, or what a drag of its own moves. A
   frame drawn over it with `v.pan(.Frame)` takes the mouse's plain drag, and one with Command too, with its `mods`, as
-  for adding to a selection. Where moving comes first, as on a map, say `v.pan(.ShiftFrame)`: a plain drag and one with
+  for adding to a selection (with `ui.MouseHand { command_drags: true }` that one moves it too). Where moving comes first, as on a map, say `v.pan(.ShiftFrame)`: a plain drag and one with
   Command move it, and Shift draws the frame.
 - With `ui.MouseHand { edges: true }`, the last thing `v.zoom_by_fingers` takes, a mouse near an edge of tilted ground
   moves it that way, hovering there or dragging something on it, as in a strategy game: slowly from 56 points in, at
