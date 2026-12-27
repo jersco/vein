@@ -605,7 +605,8 @@ vein.bare.zoom(mut v, e, "map", ui.Box { h: .Fixed(300.0) }) { mut v, move z =>
 ```
 
 Ground seen at a tilt (`v.zoom_by_fingers` with a `tilt`) that may turn is turned by two fingers all the way round
-about the place between them, once they have turned 7 degrees, and stays where it is left. A flick of two fingers goes
+about the place between them, once they have turned 7 degrees and farther round than apart, so that a pinch that is not
+quite straight only zooms, and stays where it is left. A flick of two fingers goes
 on a little, unless motion is reduced or power saved, and a flick of one stops sooner than a list does. A double tap
 brings the ground closer step by step, and from as close as it gets takes it back.
 [door.md](design/door.md#ground-seen-at-a-tilt) has how it is drawn.
@@ -637,6 +638,10 @@ you to add:
   while somebody types, and for a finger.
 - The middle of what is seen of tilted ground goes up to a third of a view beside it, so that zooming near an edge
   keeps the place under the pointer there.
+- Whatever zooms it, the place under the pointer, or in the middle of the two fingers, stays there in every picture on the
+  way, and not only at its end: how large it is and where it lies are one movement. A finger that comes down on ground
+  that still glides takes it as it is seen then, and zoomed past its end it goes back about the fingers. Beside tilted
+  ground it is the nearest place of it that stays.
 - A pointer at rest is told again when the ground moves under it, by a wheel, a key, an edge or a glide: `v.hover()`
   and `v.pan` inside what is zoomed hear the same place anew, so a tile lit under the pointer stays the one under it.
 - Two fingers on a trackpad move it, and it glides on as the system says. A pinch zooms it, and so does Ctrl or Command

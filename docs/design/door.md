@@ -270,6 +270,7 @@ come since. One painted while a draw still waited for its shader, a file or a pi
   screen, and for 160 ms after, the door's clock stands still. A list over a moving world then costs what the list costs.
   The clock then goes on from the moment it is, so what moves by it takes a small step: say it of what drifts, not of
   what must keep time.
+- A camera that moves is no scrolling: a hand that moves or zooms the world of the door sees it go on.
 - `fn frame` is run all the same, and its `time` stands too only when every door with `written` records says `holds`.
   Records written the same as before are not sent again, on any painter.
 - The painters of iPhone, Mac and Android hold the clock and paint all the same.
@@ -285,6 +286,9 @@ that stands outside a turned subtree cuts a door square.
 - **The camera** is numbers the engine animates; it reads them each frame.
 - **Time** is in the shader. A door that moves by it says how many frames a second it wants and gets none while it is
   out of view. Where motion is reduced or power saved, time stands still.
+- **What goes on evenly** and slowly is in the draw: `drift` says how much each of the first `numbers` changes a second,
+  and every frame has them as far on as the draw is ago, for six seconds at most. The next draw says the numbers anew:
+  the light of a sun that sinks then has no steps.
 - **What only the app knows** (what physics throws about, walkers): `fn frame(mut s: Self, mut f: ui.Frame)` of
   `ui.App`. It does nothing unless written, and most apps never need it. It runs before each frame that shows a door
   with a `written` draw, not while there is none on screen. `f.named(key)` gives the doors, `f.write(door, draw,

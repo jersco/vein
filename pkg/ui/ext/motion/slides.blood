@@ -37,6 +37,67 @@ struct KeptSlide {
     /// `View.wave`. 0 for every other number.
     wave: f32 = 0.0
     phase: f32 = 0.0
+    /// It grows to this: `track` then has its logarithm, so that it looks as quick when it is small as when it is large.
+    grows: Option<f32> = .None
+    /// What it goes along with, beside its own `track`: see `SpringBook.grow`.
+    along: Option<ui.engine.Along> = .None
+}
+
+/// A number that goes along with one that grows by `track` to `to`: `by` times as far as that one still is from there.
+@derive(Copy)
+struct Along { track: ui.motion.Track, to: f32, by: f32 }
+
+/// How large it is at `now_ns`, and how fast it grows, when `track` has its logarithm and it ends at `to`.
+@budget(max_heap_allocs: 0)
+priv fn grown(track: ui.motion.Track, to: f32, now_ns: u64) -> motion.Pose {
+    if !track.is_active(now_ns) { return motion.Pose { x: to, v: 0.0 } }
+    let p = track.sample(now_ns)
+    let x = std.f32.exp(p.x)
+    motion.Pose { x, v: x * p.v }
+}
+
+/// Where it is at `now_ns` and how fast it goes.
+@budget(max_heap_allocs: 0)
+fn KeptSlide.pose(s: ui.engine.KeptSlide, now_ns: u64) -> motion.Pose {
+    if s.grows is .Some(to) { return grown(s.track, to, now_ns) }
+    let p = s.track.sample(now_ns)
+    if s.along is .Some(a) {
+        let g = grown(a.track, a.to, now_ns)
+        return motion.Pose { x: p.x + a.by * (g.x - a.to), v: p.v + a.by * g.v }
+    }
+    p
+}
+
+/// Where it is on its way to.
+@budget(max_heap_allocs: 0)
+fn KeptSlide.goal(s: ui.engine.KeptSlide) -> f32 { s.grows ?? s.track.target() }
+
+/// Whether it is still on its way.
+@budget(max_heap_allocs: 0)
+fn KeptSlide.busy(s: ui.engine.KeptSlide, now_ns: u64) -> bool {
+    if s.track.is_active(now_ns) { return true }
+    if s.along is .Some(a) { a.track.is_active(now_ns) } else { false }
+}
+
+/// Puts it at `x`, still, and going along with nothing.
+@budget(max_heap_allocs: 0)
+fn KeptSlide.snap(mut s: ui.engine.KeptSlide, x: f32) {
+    s.grows = .None
+    s.along = .None
+    s.track.snap(x)
+}
+
+/// Has it begun at `start_ns`.
+@budget(max_heap_allocs: 0)
+priv fn KeptSlide.start_at(mut s: ui.engine.KeptSlide, start_ns: u64) {
+    s.track.start_at(start_ns)
+    if s.along is .Some(a) { let a = a; a.track.start_at(start_ns); s.along = .Some(a) }
+}
+
+/// The host's clock is known now: see `Track.rebase`.
+fn KeptSlide.rebase(mut s: ui.engine.KeptSlide, now_ns: u64) {
+    s.track.rebase(now_ns)
+    if s.along is .Some(a) { let a = a; a.track.rebase(now_ns); s.along = .Some(a) }
 }
 
 /// What of a scroll view a number tied to one is: how far it is pulled past its top, how much of it lies past its top,
@@ -46,7 +107,7 @@ enum ScrollTie { Pull, Top, Foot }
 
 @budget(max_heap_allocs: 0)
 fn KeptSlide.at(s: ui.engine.KeptSlide, now_ns: u64) -> f32 {
-    if s.wave <= 0.0 { return s.track.sample(now_ns).x }
+    if s.wave <= 0.0 { return s.pose(now_ns).x }
     let period = (s.wave.to_f64() * 1000000000.0).to_u64()
     let turns = (now_ns % period).to_f64() / period.to_f64()
     std.f32.sin((turns.to_f32() + s.phase) * motion.TAU)
@@ -54,8 +115,8 @@ fn KeptSlide.at(s: ui.engine.KeptSlide, now_ns: u64) -> f32 {
 
 @budget(max_heap_allocs: 0)
 fn KeptSlide.read(s: ui.engine.KeptSlide, now_ns: u64) -> ui.Slide {
-    let p = s.track.sample(now_ns)
-    ui.Slide { id: s.id, x: p.x, v: if s.held { s.speed } else { p.v }, to: s.track.target(), held: s.held }
+    let p = s.pose(now_ns)
+    ui.Slide { id: s.id, x: p.x, v: if s.held { s.speed } else { p.v }, to: s.goal(), held: s.held }
 }
 
 /// Numbers a drawing keeps for itself: see `View.keep`.
@@ -106,14 +167,16 @@ fn SpringBook.slide(mut b: ui.engine.SpringBook, id: ui.Id, start: f32) -> u64 {
 
 @budget(max_heap_allocs: 0)
 fn SpringBook.aim_slide(mut b: ui.engine.SpringBook, i: u64, target: f32, token: motion.Token, now_ns: u64) {
-    if !b.slides[i].held && b.slides[i].track.target() == target { return }
+    if !b.slides[i].held && b.slides[i].goal() == target { return }
     // What is on its way turns from where it was last seen. An event is stamped when it arrives, which is before the
     // frame on the screen then is shown, and a turn from there would jump.
-    let under_way = b.slides[i].live && !b.slides[i].held && b.slides[i].track.is_active(now_ns)
+    let under_way = b.slides[i].live && !b.slides[i].held && b.slides[i].busy(now_ns)
     let from_ns = if under_way { std.num.max<u64>(now_ns, b.shown_ns) } else { now_ns }
     let at = b.slides[i].read(from_ns)
     b.slides[i].held = false
     b.slides[i].speed = 0.0
+    b.slides[i].grows = .None
+    b.slides[i].along = .None
     // A live number ends a 4096th of its way short, and snaps: under a quarter of a pixel on a phone's whole height,
     // with no long crawl after it has arrived by eye.
     let close: f32 = if b.slides[i].live { std.num.max<f32>(std.num.max<f32>(std.f32.abs(target - at.x), std.f32.abs(at.v) * 0.1) / 4096.0, 0.000001) } else { ui.motion.DEFAULT_TOLERANCE }
@@ -130,7 +193,7 @@ fn SpringBook.aim_slide(mut b: ui.engine.SpringBook, i: u64, target: f32, token:
 fn SpringBook.hold(mut b: ui.engine.SpringBook, id: ui.Id, x: f32, speed: f32) {
     for s in mut b.slides {
         if s.id == id {
-            s.track.snap(x)
+            s.snap(x)
             s.speed = speed
             s.held = true
             s.fresh = false
@@ -158,10 +221,18 @@ fn SpringBook.free(mut b: ui.engine.SpringBook, id: ui.Id, target: f32, token: m
 fn SpringBook.shift(mut b: ui.engine.SpringBook, id: ui.Id, by: f32, now_ns: u64) {
     for i in 0..b.slides.len() {
         if b.slides[i].id != id { continue }
-        let to = b.slides[i].track.target() + by
-        if b.slides[i].held || !b.slides[i].track.is_active(now_ns) { b.slides[i].track.snap(to); b.moved = true; return }
-        let at = b.slides[i].read(std.num.max<u64>(now_ns, b.shown_ns))
-        b.slides[i].track.snap(at.x + by)
+        let to = b.slides[i].goal() + by
+        if b.slides[i].held || !b.slides[i].busy(now_ns) { b.slides[i].snap(to); b.moved = true; return }
+        let t = std.num.max<u64>(now_ns, b.shown_ns)
+        if b.slides[i].along is .Some(_) {
+            // What it goes along with goes on.
+            let p = b.slides[i].track.sample(t)
+            b.slides[i].track.start_from(motion.Pose { x: p.x + by, v: p.v }, to, .Spring(ui.motion.ZOOMED.enter), t, STRAYS)
+            b.moved = true
+            return
+        }
+        let at = b.slides[i].read(t)
+        b.slides[i].snap(at.x + by)
         b.slides[i].speed = at.v
         b.slides[i].held = true
         b.aim_slide(i, to, ui.motion.ZOOMED, std.num.max<u64>(now_ns, b.shown_ns))
@@ -172,8 +243,53 @@ fn SpringBook.shift(mut b: ui.engine.SpringBook, id: ui.Id, by: f32, now_ns: u64
 
 @budget(max_heap_allocs: 0)
 fn SpringBook.going(b: ui.engine.SpringBook, id: ui.Id) -> Option<f32> {
-    for s in b.slides { if s.id == id { return if s.held { .None } else { .Some(s.track.target()) } } }
+    for s in b.slides { if s.id == id { return if s.held { .None } else { .Some(s.goal()) } } }
     .None
+}
+
+/// How near what goes along with something comes to where it is to be before it is there: a sixteenth of a point.
+priv const STRAYS: f32 = 0.0625
+/// And how near a logarithm comes: a hundredth of a point at a hundred points from what stays put.
+priv const GROWN: f32 = 0.0001
+
+/// How `SpringBook.grow` sends two numbers along with one that grows: `to` is where they end and `by` how far they go for
+/// each 1 that it grows.
+@derive(Copy)
+struct GrowWith { x: ui.Id, y: ui.Id, to_x: f32, to_y: f32, by_x: f32, by_y: f32 }
+
+/// Sends the number `of` to `to`, and the two of `w` along with it as one movement: whatever way is left to them beyond
+/// that they go on a spring of their own. What a zoom keeps under the hand so stays there in every frame: on three
+/// springs each would end by itself, and one that was still going from before would leave the others.
+@budget(max_heap_allocs: 0)
+fn SpringBook.grow(mut b: ui.engine.SpringBook, of: ui.Id, to: f32, w: ui.engine.GrowWith, token: motion.Token, now_ns: u64) {
+    let (k, i, j): (Option<u64>, Option<u64>, Option<u64>) = (.None, .None, .None)
+    for n in 0..b.slides.len() {
+        if b.slides[n].id == of { k = .Some(n) } else if b.slides[n].id == w.x { i = .Some(n) } else if b.slides[n].id == w.y { j = .Some(n) }
+    }
+    let (.Some(k), .Some(i), .Some(j)) = (k, i, j) else { return }
+    let under_way = false
+    for n in [k, i, j] { if !b.slides[n].held && b.slides[n].busy(now_ns) { under_way = true } }
+    let t = if under_way { std.num.max<u64>(now_ns, b.shown_ns) } else { now_ns }
+    let from = b.slides[k].read(t)
+    let still = !(b.pref is .Full) || !(from.x > 0.0 && to > 0.0)
+    let track = ui.motion.Track.rest(0.0)
+    if !still { track.start_from(motion.Pose { x: std.f32.ln(from.x), v: from.v / from.x }, std.f32.ln(to), .Spring(token.enter), t, GROWN) }
+    for (n, end, by) in [(i, w.to_x, w.by_x), (j, w.to_y, w.by_y)] {
+        let at = b.slides[n].read(t)
+        b.slides[n].snap(end)
+        if !still {
+            b.slides[n].track.start_from(motion.Pose { x: at.x - by * (from.x - to), v: at.v - by * from.v }, end, .Spring(token.enter), t, STRAYS)
+            b.slides[n].along = .Some(Along { track, to, by })
+        }
+    }
+    b.slides[k].snap(to)
+    if !still { b.slides[k].track = track; b.slides[k].grows = .Some(to) }
+    for n in [k, i, j] {
+        b.slides[n].held = false
+        b.slides[n].speed = 0.0
+        b.slides[n].fresh = !under_way && !still
+    }
+    b.moved = true
 }
 
 /// The button `key` was pressed: what turns over with it goes to its other end, at once.
@@ -181,8 +297,8 @@ fn SpringBook.going(b: ui.engine.SpringBook, id: ui.Id) -> Option<f32> {
 fn SpringBook.flip(mut b: ui.engine.SpringBook, key: u64, now_ns: u64) {
     for s in mut b.slides {
         if s.pressed_by != key || key == 0 { continue }
-        let to: f32 = if s.track.sample(now_ns).x > 0.5 { 0.0 } else { 1.0 }
-        s.track.snap(to)
+        let to: f32 = if s.pose(now_ns).x > 0.5 { 0.0 } else { 1.0 }
+        s.snap(to)
         s.speed = 0.0
         s.held = false
         b.moved = true
@@ -192,7 +308,7 @@ fn SpringBook.flip(mut b: ui.engine.SpringBook, key: u64, now_ns: u64) {
 
 @budget(max_heap_allocs: 0)
 fn SpringBook.value(b: ui.engine.SpringBook, id: ui.Id, now_ns: u64) -> Option<f32> {
-    for s in b.slides { if s.id == id { return .Some(s.track.sample(now_ns).x) } }
+    for s in b.slides { if s.id == id { return .Some(s.pose(now_ns).x) } }
     .None
 }
 
@@ -206,13 +322,13 @@ fn SpringBook.frame_at(mut b: ui.engine.SpringBook, t_ns: u64) -> bool {
     for s in mut b.slides {
         if s.fresh {
             s.fresh = false
-            if t_ns > b.period_ns { s.track.start_at(t_ns - b.period_ns) }
+            if t_ns > b.period_ns { s.start_at(t_ns - b.period_ns) }
         }
     }
     // True when one that asked for it has arrived with this frame.
     let arrived = false
     for s in mut b.slides {
-        if s.wake && !s.held && !s.track.is_active(t_ns) { s.wake = false; arrived = true }
+        if s.wake && !s.held && !s.busy(t_ns) { s.wake = false; arrived = true }
     }
     arrived
 }
@@ -231,7 +347,7 @@ fn SpringBook.live_busy(b: ui.engine.SpringBook, now_ns: u64, d: ui.engine.Decl,
     if b.letters_busy(now_ns) || b.icons_busy(now_ns) { return true }
     for s in b.slides {
         if s.wave > 0.0 && d.followed_seen(s.id, shown, w, h) { return true }
-        if s.live && s.track.is_active(now_ns) && (!s.for_ever || d.followed_seen(s.id, shown, w, h)) { return true }
+        if s.live && s.busy(now_ns) && (!s.for_ever || d.followed_seen(s.id, shown, w, h)) { return true }
     }
     false
 }
@@ -254,7 +370,7 @@ fn SpringBook.follow_scrolls(mut b: ui.engine.SpringBook, eph: ui.engine.Ephemer
                 let down = eph.scroll_at(decl.id[i], t_ns).x
                 if s.tie is .Top { down } else { ui.engine.laid_scroll_range(decl, laid, i, decl.id[i]).most - down }
             } else { 0.0 }
-        s.track.snap(std.num.max<f32>(now, 0.0))
+        s.snap(std.num.max<f32>(now, 0.0))
     }
 }
 
@@ -309,7 +425,7 @@ fn SpringBook.go_on(mut b: ui.engine.SpringBook, now_ns: u64) {
     b.keep = false
     b.due_ns = b.asking_ns
     for s in mut b.slides {
-        if !s.live && s.track.is_active(now_ns) { b.moving = true }
+        if !s.live && s.busy(now_ns) { b.moving = true }
         if s.types != ui.Id.none() { b.types = s.types; s.types = ui.Id.none() }
     }
 }

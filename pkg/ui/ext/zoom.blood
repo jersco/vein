@@ -49,7 +49,11 @@ struct Zoomed { scale: ui.Id, x: ui.Id, y: ui.Id, turn: ui.Id, most: f32, turns:
 
 /// What the fingers have hold of, and where its numbers were when they took it.
 @derive(Copy)
-struct Zooming { of: ui.Zoomed, scale: f32, x: f32, y: f32, turn: f32 }
+struct Zooming {
+    of: ui.Zoomed, scale: f32, x: f32, y: f32, turn: f32
+    /// How far the fingers had gone round, in degrees, when tilted ground began to turn with them; 0 while it does not.
+    round: f32 = 0.0
+}
 
 /// How many seconds' worth of a finger's speed a flick goes on, as a list's does.
 const RUN: f32 = 0.499
@@ -144,8 +148,19 @@ fn reach(scale: f32, size: f32, whole: f32) -> f32 {
 fn held(of: ui.Zoomed, scale: f32, rect: ui.Rect, x: f32, y: f32) -> (f32, f32) {
     // Of tilted ground, the middle of what is seen stays on it, or a third of what is seen beside it: a zoom that
     // stopped at the ground's own edge would slide what is under the pointer along it, and not bring it back.
-    let (mx, my) = if of.lean > 0.0 { (rect.w * BESIDE, rect.h * BESIDE / of.lean) } else { (0.0f32, 0.0f32) }
-    let rect = if of.lean > 0.0 { ui.Rect { w: 0.0, h: 0.0, ..rect } } else { rect }
+    if of.lean > 0.0 { held_by(of, scale, ui.Rect { w: 0.0, h: 0.0, ..rect }, x, y, rect.w * BESIDE, rect.h * BESIDE / of.lean) } else { held_by(of, scale, rect, x, y, 0.0, 0.0) }
+}
+
+/// The place a zoom about `x`, `y` goes about, from the middle as `Zoomed.back` has it: of tilted ground the nearest that
+/// is still on it. About a place beside it the ground would run off to the other side as it grows, and be stopped on the way.
+fn Zooming.about(now: ui.Zooming, x: f32, y: f32) -> (f32, f32) {
+    if !(now.of.lean > 0.0) { return (x, y) }
+    let (hx, hy) = held_by(now.of, now.scale, ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, now.x - x, now.y - y, 0.0, 0.0)
+    (now.x - hx, now.y - hy)
+}
+
+/// `held`, with so much beside it.
+priv fn held_by(of: ui.Zoomed, scale: f32, rect: ui.Rect, x: f32, y: f32, mx: f32, my: f32) -> (f32, f32) {
     let (rx, ry) = (reach(scale, rect.w, of.wide) + mx, reach(scale, rect.h, of.high) + my)
     let (bx, by) = (within(x, rx), within(y, ry))
     if of.bounds == .Box { return (bx, by) }
@@ -242,7 +257,11 @@ priv fn Scene.bring_within<Msg>(mut w: ui.Scene<Msg>, of: ui.Zoomed, rect: ui.Re
 /// page. A number that moves with no spring, as every one does where motion is reduced, would leave it with where it
 /// was.
 fn Scene.zoom_moved<Msg>(mut w: ui.Scene<Msg>) {
+    // It is no scroll, though: a door that stands still while something scrolls (`ui.Door.holds`) goes on as its own camera
+    // moves.
+    let told = w.doors.scrolls == w.eph.scroll_clock
     w.eph.scroll_clock = w.eph.scroll_clock.wrapping_add(1u64)
+    if told { w.doors.scrolls = w.eph.scroll_clock }
     w.hover_only_paint = false
     w.repaint()
 }
@@ -260,12 +279,14 @@ priv fn Scene.send_slide<Msg>(mut w: ui.Scene<Msg>, of: ui.Id, to: f32, token: m
 /// Sends it to `scale` with what is at `px`, `py` from its place's middle staying there, as far as the edges let it. It
 /// goes on as fast as it was going, so that one step after another is one movement.
 fn Scene.zoom_to<Msg>(mut w: ui.Scene<Msg>, now: ui.Zooming, scale: f32, px: f32, py: f32, rect: ui.Rect, on: motion.Token = motion.SETTLE) {
-    let k = scale / std.num.max<f32>(now.scale, 0.01)
-    let (px, py) = now.of.back(px, py, now.turn)
-    w.free_slide(now.of.scale, scale, on)
-    let (x, y) = held(now.of, scale, rect, px - (px - now.x) * k, py - (py - now.y) * k)
-    w.free_slide(now.of.x, x, on)
-    w.free_slide(now.of.y, y, on)
+    // What is there is what was seen last: a wheel may turn on, or the pointer go elsewhere, while it still goes.
+    let seen = w.zooming(now.of)
+    let from = std.num.max<f32>(seen.scale, 0.01)
+    let (px, py) = now.of.back(px, py, seen.turn)
+    let (px, py) = seen.about(px, py)
+    let (by_x, by_y) = ((seen.x - px) / from, (seen.y - py) / from)
+    let (x, y) = held(now.of, scale, rect, px + by_x * scale, py + by_y * scale)
+    w.grow_slides(now.of.scale, scale, ui.engine.GrowWith { x: now.of.x, y: now.of.y, to_x: x, to_y: y, by_x, by_y }, on)
     if now.of.lean > 0.0 { return }
     // Out again, it stands as it did.
     let turn = if scale <= 1.0 { std.f32.floor(now.turn / 360.0 + 0.5) * 360.0 } else { now.turn }
@@ -346,9 +367,13 @@ pub fn zoom_tap<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> bool {
             w.eph.touched_y = y
             let (hx, hy) = held(of, now.scale, rect, now.x, now.y)
             // Larger or turned it moves too: all of it stops at once.
-            if of.lean > 0.0 { w.still_ground(now); w.ground_settles(of, now.scale) }
-            w.send_slide(of.x, hx, motion.SETTLE)
-            w.send_slide(of.y, hy, motion.SETTLE)
+            if of.lean > 0.0 {
+                w.still_ground(now)
+                if !w.ground_settles(of, rect, x - rect.x - rect.w / 2.0, y - rect.y - rect.h / 2.0) && (hx != now.x || hy != now.y) { w.send_slide(of.x, hx, motion.SETTLE); w.send_slide(of.y, hy, motion.SETTLE) }
+            } else {
+                w.send_slide(of.x, hx, motion.SETTLE)
+                w.send_slide(of.y, hy, motion.SETTLE)
+            }
         // A tap that a button over it takes, pinned there or from beside, is no half of a double tap.
         } else if !of.taps || std.f32.abs(x - w.eph.touched_x) > SLOP || std.f32.abs(y - w.eph.touched_y) > SLOP || w.taken_beside(.Some(i)) || w.taken_pinned(i, x, y) {
             w.eph.tapped_ns = 0u64

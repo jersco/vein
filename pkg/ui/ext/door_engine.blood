@@ -52,6 +52,7 @@ struct DrawAt {
     numbers: Vec<f32>
     /// Names `numbers`: the same for the same numbers.
     named: u64
+    drift: Vec<f32>
     written: bool
     cull_back: bool
     sheer: bool
@@ -106,6 +107,9 @@ struct DoorBook {
     still_until_ns: u64 = 0
     scrolls: u64 = 0
 }
+
+/// How long after a draw what drifts goes on (`ui.Draw.drift`): an app that says no more by then has stopped.
+priv const DRIFTS_NS: u64 = 6_000_000_000u64
 
 /// How long nothing has to scroll before what stood still goes on: a finger that lifts and comes back at once finds it
 /// still standing.
@@ -162,12 +166,12 @@ priv fn name_of(numbers: Vec<f32>) -> u64 {
 /// Takes what `m` holds: a draw is declared with a door that is not kept.
 fn DrawAt.of(mut m: ui.Draw) -> ui.engine.DrawAt {
     let names: Vec<u32> = [ui.engine.texture_name(t.source) for t in m.textures]
-    let named = name_of(m.numbers)
+    let named = if m.drift.len() == 0u64 { name_of(m.numbers) } else { name_of(m.numbers) ^ name_of(m.drift).wrapping_mul(3u64) }
     ui.engine.DrawAt {
         shader: m.shader.id, code: std.mem.replace(mut m.shader.code, ""), record: m.shader.record, shape: m.shader.shape, corners: m.corners
         records: std.mem.replace(mut m.records, ui.Kept {}), vertices: std.mem.replace(mut m.vertices, ui.Kept {})
         indices: std.mem.replace(mut m.indices, ui.Kept {}), textures: std.mem.replace(mut m.textures, []), names
-        numbers: std.mem.replace(mut m.numbers, []), named, written: m.written, cull_back: m.cull_back, sheer: m.sheer, blend: m.blend
+        numbers: std.mem.replace(mut m.numbers, []), drift: std.mem.replace(mut m.drift, []), named, written: m.written, cull_back: m.cull_back, sheer: m.sheer, blend: m.blend
     }
 }
 
@@ -176,11 +180,13 @@ fn DrawAt.copied(d: ui.engine.DrawAt) -> ui.engine.DrawAt {
     for t in d.textures { textures.push(ui.Texture { source: t.source.clone(), wide: t.wide, high: t.high, across: t.across, down: t.down }) }
     let numbers: Vec<f32> = Vec.with_capacity<f32>(d.numbers.len())
     numbers.append_copy(d.numbers)
+    let drift: Vec<f32> = Vec.with_capacity<f32>(d.drift.len())
+    drift.append_copy(d.drift)
     let now: Vec<u8> = Vec.with_capacity<u8>(d.now.len())
     now.append_copy(d.now)
     ui.engine.DrawAt {
         shader: d.shader, code: d.code.clone(), record: d.record, shape: d.shape, corners: d.corners
-        records: d.records.copied(), vertices: d.vertices.copied(), indices: d.indices.copied(), textures, names: d.names.clone(), numbers, named: d.named, written: d.written, cull_back: d.cull_back, sheer: d.sheer, blend: d.blend, now, wrote: d.wrote
+        records: d.records.copied(), vertices: d.vertices.copied(), indices: d.indices.copied(), textures, names: d.names.clone(), numbers, drift, named: d.named, written: d.written, cull_back: d.cull_back, sheer: d.sheer, blend: d.blend, now, wrote: d.wrote
     }
 }
 
@@ -399,6 +405,7 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
             continue
         }
         let draws = d.doors[n].draws.len()
+        let gone = std.num.min<u64>((if d.doors[n].holds && book.still_ns > 0u64 { book.still_ns } else { now_ns }).saturating_sub(d.doors[n].drawn_ns), DRIFTS_NS).to_f32() / 1.0e9
         if d.doors[n].depth { book.deep = true }
         // A door that may be coarser and is shown again is tried anew.
         if d.doors[n].coarser && !was_coarse && !book.coarse { book.pace = ui.engine.Pace {} }
@@ -453,15 +460,17 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
                 else { draw.corners }
             frame.push_u32_le(corners)
             let block: Option<u64> = .None
+            // What drifts is as far as its door's last draw is ago: another door's equal numbers are not the same.
+            let called = if draw.drift.len() == 0u64 { draw.named } else { draw.named ^ (d.doors[n].number + 1u64).wrapping_mul(0x9E37_79B9_7F4A_7C15u64) }
             if draw.numbers.len() > 0u64 {
-                for b in 0..blocks.len() { if blocks[b] == draw.named { block = .Some(b); break } }
-                if block is .None { blocks.push(draw.named) }
+                for b in 0..blocks.len() { if blocks[b] == called { block = .Some(b); break } }
+                if block is .None { blocks.push(called) }
             }
             frame.push_u32_le(if block is .Some(b) { b.to_u32() } else { draw.numbers.len().to_u32() })
             frame.push_u32_le(draw.textures.len().to_u32())
             frame.push_u32_le((if draw.cull_back { 1u32 } else { 0u32 }) | (if draw.sheer { 2u32 } else { 0u32 }) | (if draw.blend { 4u32 } else { 0u32 })
                 | (if block is .Some(_) { SAME_NUMBERS } else { 0u32 }))
-            if block is .None { for x in draw.numbers { frame.push_u32_le(x.to_bits()) } }
+            if block is .None { for j in 0..draw.numbers.len() { frame.push_u32_le((if j < draw.drift.len() { draw.numbers[j] + draw.drift[j] * gone } else { draw.numbers[j] }).to_bits()) } }
             for t in draw.textures {
                 frame.push_u32_le(if texture < slots[p].len() { slots[p][texture] } else { 0u32 })
                 texture += 1u64

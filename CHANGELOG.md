@@ -29,8 +29,25 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
   code, shaders, shader parts and files of its `assets/` as fast as the app's own. Until now they were read only when
   `vein dev` started.
 
+### A zoom that does not swing
+
+- What is zoomed goes there as one movement, and not as three springs for its size and its place. They came apart where
+  a hand took it up on its way and where it springs back from past its end. What is under the pointer or the fingers now
+  stays there in every picture, by the wheel, the fingers, the keys and a double tap.
+- Tilted ground zoomed with the pointer or the fingers beside it, as where all of it is seen, ran off to the other side.
+  It grows about the nearest place of it now.
+- Two fingers that spread and twist a little on the way zoomed tilted ground and turned it too, and it swung on when they
+  lifted. It turns with them only when they go farther round than apart.
+- A finger that came down on ground that still glided made it jump back by a picture's way.
+- `ui.Draw.drift`: how much a shader's `numbers` change a second. The light of an hour or the height of a sun then goes on
+  in every picture, without a draw and not in steps from one draw to the next.
+- On an iPhone with 120 pictures a second, an app that shows some of them and misses others is given 60, all as long as one
+  another, and tries for 120 again later.
+
 ### Doors
 
+- A door that `holds` stood still while the hand moved or zoomed the camera of its own world. It stands still for a list
+  that scrolls, and goes on under the hand.
 - `ui.Door.holds`: while something scrolls, the door's clock stands still, and on the web a door with `depth` or
   `coarser` is then not painted again, so that a list over a world has the chip to itself
   ([docs/design/door.md](docs/design/door.md#standing-still-while-something-else-moves)).

@@ -8,8 +8,11 @@ namespace ui
 
 // How it feels, all here.
 
-/// Degrees two fingers turn before the ground turns with them: nobody pinches quite straight.
+/// Degrees two fingers turn before the ground turns with them: nobody pinches quite straight. And who spreads them or
+/// brings them together turns it only by going farther round than apart, so that a zoom is a zoom.
 priv const TWIST: f32 = 7.0
+/// Over how many degrees it then catches up with them.
+priv const CATCHES: f32 = 30.0
 /// Degrees for each point a mouse's right button is dragged.
 priv const DRAGGED: f32 = 0.34
 /// Fingers that spread at less than `GROWS` (the logarithm of a second's growth) grow no more once they lift; faster,
@@ -48,9 +51,21 @@ fn Zoomed.back(of: ui.Zoomed, dx: f32, dy: f32, turn: f32) -> (f32, f32) { if of
 @budget(max_heap_allocs: 0)
 fn Zoomed.on(of: ui.Zoomed, dx: f32, dy: f32, turn: f32) -> (f32, f32) { if of.lean > 0.0 { ground_on(dx, dy, turn, of.lean) } else { (dx, dy) } }
 
-/// How far the fingers have turned it, of `turned` degrees.
-priv fn twisted(turned: f32) -> f32 {
-    if turned > TWIST { turned - TWIST } else if turned < 0.0 - TWIST { turned + TWIST } else { 0.0 }
+/// With whether the ground turns with fingers that have gone round by `turned` degrees and spread by `scale`.
+fn Zooming.twisted(z: ui.Zooming, turned: f32, scale: f32) -> ui.Zooming {
+    if z.round != 0.0 || !(z.of.lean > 0.0) { return z }
+    let least = TWIST + std.f32.abs(std.f32.ln(std.num.max<f32>(scale, 0.001))) * 57.29578
+    if std.f32.abs(turned) <= least { return z }
+    ui.Zooming { round: if turned > 0.0 { least } else { 0.0 - least }, ..z }
+}
+
+/// How far the ground is turned by fingers that have gone round by `turned`. Where it began late, because they spread as
+/// well, it catches up with them over the next `CATCHES` degrees.
+priv fn Zooming.turned(z: ui.Zooming, turned: f32) -> f32 {
+    if z.round == 0.0 || !z.of.turns { return 0.0 }
+    let on = turned - z.round
+    let late = if z.round > 0.0 { z.round - TWIST } else { z.round + TWIST }
+    on + late * std.num.clamp<f32>(on / CATCHES * (if z.round > 0.0 { 1.0 } else { -1.0 }), 0.0, 1.0)
 }
 
 /// How fast two fingers on tilted ground go: points a second, the logarithm of a second's growth and degrees a second,
@@ -63,14 +78,22 @@ fn ground_speeds(now: ui.PanNow, e: ui.PanEvent, phase: u32, t_ns: u64) -> (f32,
     (now.last.vx * 0.4 + e.mx / dt * 0.6, now.last.vy * 0.4 + e.my / dt * 0.6, now.grow * 0.4 + grown / dt * 0.6, now.spin * 0.4 + (e.turn - now.last.turn) / dt * 0.6)
 }
 
-/// Sends all four of its numbers on their way as one, so that what was under the fingers stays there.
-priv fn Scene.glide_ground<Msg>(mut w: ui.Scene<Msg>, now: ui.Zooming, scale: f32, x: f32, y: f32, turn: f32, inside: bool) {
+/// Sends all four of its numbers on their way as one, so that what was under the fingers stays there: `px`, `py` on the
+/// ground, from the middle of its place.
+priv fn Scene.glide_ground<Msg>(mut w: ui.Scene<Msg>, now: ui.Zooming, px: f32, py: f32, scale: f32, x: f32, y: f32, turn: f32, inside: bool) {
     let run: f32 = if inside { GLIDE } else { BACK }
     let token = if inside { ui.motion.GLIDED } else { motion.SETTLE }
-    for (of, from, to) in [(now.of.scale, now.scale, scale), (now.of.x, now.x, x), (now.of.y, now.y, y), (now.of.turn, now.turn, turn)] {
-        w.hold_slide(of, from, (to - from) / run)
-        w.free_slide(of, to, token)
-    }
+    let from = std.num.max<f32>(now.scale, 0.01)
+    let (by_x, by_y) = ((now.x - px) / from, (now.y - py) / from)
+    // Growing takes it so far; the rest of the way is the fingers' own.
+    let grows = std.f32.ln(scale / from) / run * from
+    let (rest_x, rest_y) = (x - now.x - by_x * (scale - from), y - now.y - by_y * (scale - from))
+    w.hold_slide(now.of.scale, from, grows)
+    w.hold_slide(now.of.x, now.x, by_x * grows + rest_x / run)
+    w.hold_slide(now.of.y, now.y, by_y * grows + rest_y / run)
+    w.grow_slides(now.of.scale, scale, ui.engine.GrowWith { x: now.of.x, y: now.of.y, to_x: x, to_y: y, by_x, by_y }, token)
+    w.hold_slide(now.of.turn, now.turn, (turn - now.turn) / run)
+    w.free_slide(now.of.turn, turn, token)
 }
 
 /// Stops it where it is, also when that is farther than it may stay.
@@ -81,10 +104,21 @@ fn Scene.still_ground<Msg>(mut w: ui.Scene<Msg>, now: ui.Zooming) {
     w.put_slide(now.of.turn, now.turn)
 }
 
-/// Larger or smaller than it may stay, it goes back.
-fn Scene.ground_settles<Msg>(mut w: ui.Scene<Msg>, of: ui.Zoomed, scale: f32) {
-    let to = std.num.max<f32>(of.least, std.num.min<f32>(scale, of.most))
-    if to != scale { w.free_slide(of.scale, to, motion.SETTLE) }
+/// Larger or smaller than it may stay, it goes back, about what is at `px`, `py` from the middle of `rect`. True when it
+/// does.
+fn Scene.ground_settles<Msg>(mut w: ui.Scene<Msg>, of: ui.Zoomed, rect: ui.Rect, px: f32, py: f32) -> bool {
+    let now = w.zooming(of)
+    let to = std.num.max<f32>(of.least, std.num.min<f32>(now.scale, of.most))
+    if to == now.scale { return false }
+    let from = std.num.max<f32>(now.scale, 0.01)
+    let (px, py) = of.back(px, py, now.turn)
+    let (px, py) = now.about(px, py)
+    let (by_x, by_y) = ((now.x - px) / from, (now.y - py) / from)
+    // It may be gliding: where to, it still goes.
+    let (on_x, on_y) = ((w.slide_going(of.x) ?? now.x) - now.x, (w.slide_going(of.y) ?? now.y) - now.y)
+    let (x, y) = held(of, to, rect, px + by_x * to + on_x, py + by_y * to + on_y)
+    w.grow_slides(of.scale, to, ui.engine.GrowWith { x: of.x, y: of.y, to_x: x, to_y: y, by_x, by_y }, motion.SETTLE)
+    true
 }
 
 /// `zoom_event` for tilted ground. `grow` and `spin` are as `ground_speeds` has them.
@@ -95,11 +129,15 @@ fn ground_event<Msg>(mut w: ui.Scene<Msg>, from: ui.Zooming, pinches: bool, from
     let flick = phase == ui.PAN_END && !w.calm()
     if pinches {
         let scale = zoom_give(of, zoom_asked(of, from.scale) * e.scale)
-        let turned = if of.turns { twisted(e.turn) } else { 0.0 }
+        let turned = from.turned(e.turn)
         let turn = from.turn + turned
         let k = scale / std.num.max<f32>(from.scale, 0.01)
-        let (ax, ay) = of.back(from_x - cx, from_y - cy, from.turn)
-        let (bx, by) = of.back(e.x - cx, e.y - cy, turn)
+        let (fx, fy) = of.back(from_x - cx, from_y - cy, from.turn)
+        let (ax, ay) = from.about(fx, fy)
+        // Fingers beside the ground hold the nearest of it, and it goes with them.
+        let (off_x, off_y) = of.on(fx - ax, fy - ay, from.turn)
+        let (at_x, at_y) = (e.x - cx - off_x, e.y - cy - off_y)
+        let (bx, by) = of.back(at_x, at_y, turn)
         // Past its edge it gives as under one finger.
         let (fx, fy) = (bx - (ax - from.x) * k, by - (ay - from.y) * k)
         let (ex, ey) = held(of, scale, e.rect, fx, fy)
@@ -113,23 +151,23 @@ fn ground_event<Msg>(mut w: ui.Scene<Msg>, from: ui.Zooming, pinches: bool, from
             let round = if flick && turned != 0.0 && std.f32.abs(spin) > SPINS { std.num.clamp<f32>(spin, 0.0 - MOST_SPUN, MOST_SPUN) * SPUN } else { 0.0 }
             let to = std.num.max<f32>(of.least, std.num.min<f32>(scale * more, of.most))
             let k = to / std.num.max<f32>(scale, 0.01)
-            let (qx, qy) = of.back(e.x - cx, e.y - cy, turn + round)
+            let (qx, qy) = of.back(at_x, at_y, turn + round)
             let (vx, vy) = if flick { of.back(e.vx, e.vy, turn + round) } else { (0.0f32, 0.0f32) }
             let (to_x, to_y) = (qx - (bx - now.x) * k + vx * CARRIED, qy - (by - now.y) * k + vy * CARRIED)
             let (hx, hy) = held(of, to, e.rect, to_x, to_y)
-            w.glide_ground(now, to, hx, hy, turn + round, scale >= of.least && scale <= of.most)
+            w.glide_ground(now, bx, by, to, hx, hy, turn + round, scale >= of.least && scale <= of.most)
         }
     } else if w.by_button() == (if of.mouse.right_drags { ui.Button.Middle } else { ui.Button.Right }) && of.turns {
         let turn = from.turn - e.dx * DRAGGED
         w.hold_slide(of.turn, turn, 0.0 - e.vx * DRAGGED)
-        if phase != ui.PAN_MOVE { w.free_slide(of.turn, turn - (if flick { e.vx * DRAGGED * GLIDE } else { 0.0 }), ui.motion.GLIDED); w.ground_settles(of, from.scale) }
+        if phase != ui.PAN_MOVE { w.free_slide(of.turn, turn - (if flick { e.vx * DRAGGED * GLIDE } else { 0.0 }), ui.motion.GLIDED); let _ = w.ground_settles(of, e.rect, 0.0, 0.0) }
     } else {
         let (dx, dy) = of.back(e.dx, e.dy, from.turn)
         let (vx, vy) = of.back(e.vx, e.vy, from.turn)
         let (x, y) = dragged(of, from.scale, e.rect, from.x, from.y, dx, dy)
         w.hold_slide(of.x, x, vx)
         w.hold_slide(of.y, y, vy)
-        if phase != ui.PAN_MOVE { w.throw(of, from.scale, e.rect, x, y, if flick { vx } else { 0.0 }, if flick { vy } else { 0.0 }); w.ground_settles(of, from.scale) }
+        if phase != ui.PAN_MOVE { w.throw(of, from.scale, e.rect, x, y, if flick { vx } else { 0.0 }, if flick { vy } else { 0.0 }); let _ = w.ground_settles(of, e.rect, e.x - cx, e.y - cy) }
     }
     w.moved_by_fingers()
 }

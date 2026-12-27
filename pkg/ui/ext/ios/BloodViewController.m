@@ -382,6 +382,9 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     BOOL _waited;              // the first picture has waited for what the window's buttons cover
     id _modifiers;             // AppKit's word of the modifiers, until the view goes
 #endif
+    BOOL _even;                // 60 pictures a second are asked for instead of all: `evenly`
+    CFTimeInterval _evenFrom, _evenFor; // since when, and how long at least
+    int _evenSeen, _evenGone;  // of the last refreshes, how many there were and how many went by
     BloodEar *_ear;
 }
 + (Class)layerClass { return CAMetalLayer.class; }
@@ -466,6 +469,8 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     ticks->view = self;
     _link = [CADisplayLink displayLinkWithTarget:ticks selector:@selector(tick:)];
     _link.paused = YES;
+    _even = NO;
+    _evenSeen = _evenGone = 0;
     // As often as the screen can: 120 times a second on ProMotion. It only runs while something moves.
     float most = (float)self.window.screen.maximumFramesPerSecond;
     _link.preferredFrameRateRange = CAFrameRateRangeMake(MIN(80, most), most, most);
@@ -768,13 +773,36 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 
 - (void)due { if (!_suspended) _link.paused = NO; }
 
+// Where a screen of 120 refreshes a second gets a picture for some and misses others, 60 are asked for: pictures that all
+// stay as long look smoother than quick and slow ones in turn. After a while all are tried again, later each time.
+- (void)evenly:(int)gone {
+    float most = (float)self.window.screen.maximumFramesPerSecond;
+    _evenSeen += 1 + gone;
+    _evenGone += gone;
+    if (most < 100 || _evenSeen < 90) return;
+    BOOL late = _evenGone * 6 > _evenSeen;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (!_even && late) {
+        _evenFor = _evenFrom > 0 && now - _evenFrom < 30 ? MIN(_evenFor * 2, 240) : 15;
+        _even = YES;
+        _evenFrom = now;
+        _link.preferredFrameRateRange = CAFrameRateRangeMake(60, 60, 60);
+    } else if (_even && !late && now - _evenFrom > _evenFor) {
+        _even = NO;
+        _evenFrom = now;
+        _link.preferredFrameRateRange = CAFrameRateRangeMake(MIN(80, most), most, most);
+    }
+    _evenSeen = _evenGone = 0;
+}
+
 - (void)tick:(CADisplayLink *)link {
     _shows = link.targetTimestamp;
     // Refreshes that went by without a tick although the last one asked for another.
     if (_ticked > 0) {
-        int gone = (int)lround((link.timestamp - _ticked) / MAX(link.duration, 0.001)) - 1;
-        blood_refreshes += 1 + MAX(gone, 0);
-        blood_missed += MAX(gone, 0);
+        int gone = MAX((int)lround((link.timestamp - _ticked) / (_even ? 1.0 / 60 : MAX(link.duration, 0.001))) - 1, 0);
+        blood_refreshes += 1 + gone;
+        blood_missed += gone;
+        [self evenly:gone];
     }
     [self showFresh];
     [self tock:link];
