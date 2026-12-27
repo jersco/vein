@@ -20,6 +20,11 @@ A word or a size changed in a view takes about a second to reach the screen, nea
 - What is told is counted from the code the app says it runs. An app that did not take new code is told nothing until it
   has taken some.
 
+## Which files
+
+Those of the app and of the packages beside it, and of packages added from a folder outside the project: the copy
+holds these in `.vein/plugins`, where a save in their folder lands first. A package from git is compiled as it is.
+
 ## Which literals
 
 A string, a number with a point, or a whole number for a `u8` (colours), when it is the whole argument of a call or the

@@ -4,6 +4,12 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+### A package from a folder outside, while `vein dev` runs
+
+- A save in a package added with `vein add ../it` reaches the app like a save in the app: words and numbers at once,
+  code, shaders, shader parts and files of its `assets/` as fast as the app's own. Until now they were read only when
+  `vein dev` started.
+
 ### Doors
 
 - `ui.Door.holds`: while something scrolls, the door's clock stands still, and on the web a door with `depth` or

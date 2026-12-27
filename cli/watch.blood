@@ -57,6 +57,8 @@ pub struct Watch {
     /// The endings that count.
     kinds: Vec<str>
     tops: Vec<str>
+    /// The folders outside the project that packages are added from, each with its copy, which is what gets compiled.
+    outside: Vec<(str, str)> = []
     /// The system tells this queue about files. The poller waits for it and for everything else.
     queue: i32
     poll: std.sys.Poller
@@ -75,7 +77,13 @@ pub fn counted(file: str, kinds: Vec<str>) -> bool { has(kinds, kind_of(file)) |
 
 pub fn Project.watch(p: Project, kinds: Vec<str>) -> Watch needs { Mac, Wires } fails { Stop } {
     let tops: Vec<str> = [p.path(p.pkg)]
-    for k in p.packs { if !k.folder.starts_with(p.pkg) { tops.push(p.path(k.folder)) } }
+    let outside: Vec<(str, str)> = []
+    for k in p.packs {
+        if k.folder.starts_with(p.pkg) { continue }
+        if k.source == "" { tops.push(p.path(k.folder)) }
+        // Its fake is inside it.
+        else if k.folder == "$COPIES/${k.name}" { outside.push((k.source.clone(), p.path(k.folder))) }
+    }
     let none = Stop { words: "This Mac would not say when files change." }
     try {
         let poll = std.sys.Poll.open()?
@@ -83,7 +91,7 @@ pub fn Project.watch(p: Project, kinds: Vec<str>) -> Watch needs { Mac, Wires } 
         // at the files a few times a second.
         let queue: i32 = if std.os.target() is .MacOs { std.os.KqueueSys.kqueue()? } else { Inotify.start(0x80800) }
         if queue >= 0 { std.sys.Poll.register(mut poll, queue, std.sys.Token { raw: FILES }, std.sys.Interest.of(.Readable))? }
-        let w = Watch { kinds: kinds.clone(), tops, queue, poll, seen: Map.new() }
+        let w = Watch { kinds: kinds.clone(), tops, outside, queue, poll, seen: Map.new() }
         let _ = w.look()
         w
     } catch { std.os.Errno { .. } => fail none, std.sys.IoError { .. } => fail Stop { words: "This Mac would not say when files change." } }
@@ -112,19 +120,40 @@ fn Watch.counts(w: Watch, path: str) -> bool {
     counted(path, w.kinds) && !name.ends_with("_tests.blood") && name != "workspace.blood" && (kind != ".json" || name == "plugin.json" || name == "app.json" || is_words(path) || path.contains("/assets/"))
 }
 
+/// A file of a package from outside, saved or gone: the copy gets the same, and the copy's file is the one that changed.
+/// Any other path is as it was.
+pub fn Watch.brought(w: Watch, path: str) -> str needs { Mac } {
+    for (from, into) in w.outside {
+        if !path.starts_with("$from/") { continue }
+        let to = "$into/${path[from.len() + 1..]}"
+        if !exists(path) { remove(to) }
+        else { try { write(to, read(path)?.view_of())? } catch { Stop { words } => say(red(words)) } }
+        return to
+    }
+    path.clone()
+}
+
 /// The files that changed since the last look.
 fn Watch.look(mut w: Watch) -> Vec<str> needs { Mac, Wires } {
     w.looked = std.sys.Clock.now()
     let now: Map<str, i64> = Map.new()
-    let todo = w.tops.clone()
+    // Each folder to look into, with the folder outside that it is part of, "" for the project's own.
+    let todo: Vec<(str, str)> = w.tops.map { t => (t.clone(), "") }
+    for o in w.outside { todo.push((o.0.clone(), o.0.clone())) }
     while todo.len() > 0 {
-        let top = todo.pop() ?? ""
+        let (top, from) = todo.pop() ?? ("", "")
         if now.contains(top) { continue }
         now.insert(top.clone(), 0)
         for f in list(top) {
             if f.name.starts_with(".") || f.name == "build" || f.name.ends_with(".xcodeproj") { continue }
             let path = "$top/${f.name}"
-            if f.kind is .Dir { todo.push(path); continue }
+            // Of a folder outside, only what its copy holds: no links, and no packages of their own, such as an example
+            // app, which may be this very project.
+            if from != "" && f.kind is .Symlink { continue }
+            if f.kind is .Dir {
+                if from == "" || path == "$from/fake" || !exists("$path/package.blood") && !exists("$path/workspace.blood") { todo.push((path, from.clone())) }
+                continue
+            }
             if !w.counts(path) { continue }
             try { now.insert(path, std.sys.Fs.stat("$top/${f.name}")?.modified.ns) } catch { std.sys.IoError { .. } => () }
         }
@@ -152,7 +181,7 @@ fn Watch.look(mut w: Watch) -> Vec<str> needs { Mac, Wires } {
     if !(std.os.target() is .MacOs) && w.queue >= 0 {
         for path in now.keys() { if (now.lookup(path) ?? 0) == 0 && !watch_folder(w.queue, path) { w.forget_queue(); break } }
     }
-    changed
+    changed.map { path => w.brought(path) }
 }
 
 /// Asks Linux to tell of what is written, made, moved or removed in a folder. Not when it has no more room for that.

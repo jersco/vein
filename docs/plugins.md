@@ -445,6 +445,10 @@ modes, libraries and the platforms it has not got. `package.lock` holds the exac
 of the libraries. Keep both with your app: a build takes exactly what they say, or stops and says why, and works
 without a network once it has fetched.
 
+A folder is read at every build, and `vein dev` watches it: a saved word, code, shader, shader part or file of
+`assets/` there reaches the running app as one saved in the app does. What is compiled is a copy in `.vein/plugins`, so
+edit the folder, not the copy.
+
 Then use it as `example/app.blood` does: `native.send` in `update`, `confetti.heard(mut r)` in `App.heard`, and
 `native.show` in a screen.
 
