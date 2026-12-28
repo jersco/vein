@@ -5763,8 +5763,8 @@ static bool encode_frame_passes(
     rpd.colorAttachments[0].texture = target_tex;
     rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
     rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-    // Clear to alpha=0: what lies under the layer shows where nothing is drawn.
-    rpd.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+    // Clear to alpha=0: what lies under the layer shows where nothing is drawn. Or to the colour the frame begins with.
+    rpd.colorAttachments[0].clearColor = plan.wash;
 
     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rpd];
     if (!enc) return false;

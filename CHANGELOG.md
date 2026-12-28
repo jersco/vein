@@ -17,6 +17,11 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
   picture does not go sharp and soft by turns on a busy phone.
 - The wheel of a mouse zooms by whole steps in every browser, and does not move the page at the end of the zoom.
 
+- `smooth` finds the edges in a door's finished picture and smooths them there, on the web, iPhone and Mac. A full world
+  takes a third less of the chip on the web and an eighth less on iPhone and Mac, and needs less memory. What a shader
+  `discard`s gets a soft edge now too.
+- One colour over the whole screen under everything else is what the frame is cleared to. It used to be painted.
+
 ### Doors cost less on iPhone and Mac
 
 - A door with some hundred draws is written down in about two thirds of the time: records that change with every frame go

@@ -23,11 +23,35 @@ function sections(code) {
     return found
 }
 
+// What lays a layer into the frame. With `fine.z` the edges in it are smoothed on the way: the picture along an edge is
+// mixed where neighbours differ, and nowhere else (FXAA, Timothy Lottes). Four samples a pixel cost a frame a third more.
+const LAYING = `#version 300 es
+precision highp float;
+uniform highp sampler2D layer;
+uniform vec3 fine;
+uniform vec4 inner;
+out vec4 color;
+vec4 at(vec2 p) { return textureLod(layer, clamp(p, inner.xy, inner.zw) / vec2(textureSize(layer, 0)), 0.0); }
+float much(vec4 c) { return dot(c, vec4(0.299, 0.587, 0.114, 0.4)); }
+void main() {
+    vec2 p = gl_FragCoord.xy * fine.xy;
+    color = at(p);
+    if (fine.z < 0.5) return;
+    float m = much(color), a = much(at(p + vec2(-1.0, -1.0))), b = much(at(p + vec2(1.0, -1.0))), c = much(at(p + vec2(-1.0, 1.0))), d = much(at(p + vec2(1.0, 1.0)));
+    float least = min(m, min(min(a, b), min(c, d))), most = max(m, max(max(a, b), max(c, d)));
+    if (most - least < max(0.07, most * 0.16)) return;
+    vec2 way = vec2((c + d) - (a + b), (a + c) - (b + d));
+    way = clamp(way / (min(abs(way.x), abs(way.y)) + max((a + b + c + d) * 0.03125, 0.0078125)), -6.0, 6.0);
+    vec4 near = 0.5 * (at(p - way * 0.16667) + at(p + way * 0.16667)), far = near * 0.5 + 0.25 * (at(p - way * 0.5) + at(p + way * 0.5));
+    float x = much(far);
+    color = x < least || x > most ? near : far;
+}`
+
 // What lays a layer of doors into the frame: one triangle over the screen, cut by the scissor to the door. `fine` is the
 // layer's pixels to one of the screen, and `inner` the middles of the first and last of them that the door filled.
 const laying = [
     '#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }',
-    '#version 300 es\nprecision highp float;\nuniform highp sampler2D layer;\nuniform vec2 fine;\nuniform vec4 inner;\nout vec4 color;\nvoid main() { color = texture(layer, clamp(gl_FragCoord.xy * fine, inner.xy, inner.zw) / vec2(textureSize(layer, 0))); }',
+    LAYING,
 ]
 // In a frame's bytes, a count of instances or corners that the painter takes from a file's size.
 const FROM_FILE = 0xFFFFFFFF
@@ -58,7 +82,7 @@ export class Doors {
         // For doors with depth or drawn coarser: the layers they are painted in, the depth buffer of those with one sample a pixel, the
         // buffers of those with four, what all of it was made for and what lays a layer.
         this.surfaces = []
-        this.deep = this.smooth = null
+        this.deep = null
         this.screen = ''
         this.wide = this.high = 0
         this.laid = null
@@ -251,7 +275,7 @@ export class Doors {
         const blocks = [], none = new Float32Array(0)
         for (let p = whole[at++]; p > 0; p--) {
             const uniforms = parts.slice(at, at + 28), scissor = [parts[at + 28], parts[at + 29], parts[at + 30], parts[at + 31]]
-            // `samples` of the layer a door with depth is painted in, and 0 without depth.
+            // `samples`: 0 for a door without depth, 1 for one with it, more where its edges are smoothed.
             const samples = whole[at + 32], dots = parts[at + 33], draws = []
             at += 34
             for (let d = whole[at++]; d > 0; d--) {
@@ -321,8 +345,6 @@ export class Doors {
             const texture = t.across && this.renderer.pictures.get(t.slot)
             if (texture) this.layers(t.slot, texture, t.across, t.down)
         }
-        // One sample, where a chip has no four.
-        const four = this.places.some((place) => place.samples > 1) && gl.getParameter(gl.MAX_SAMPLES) >= 4
         for (const place of this.places) {
             // At most `dots` pixels to a point.
             const fine = place.dots > 0 ? Math.min(1, place.dots / this.renderer.scale) : 1
@@ -335,15 +357,14 @@ export class Doors {
             const small = [x, y, right - x, top - y]
             place.inner = [...[0, 1].map((i) => Math.ceil(box[i] * by[i] - 0.5) + 0.5), ...[0, 1].map((i) => Math.floor((box[i] + box[i + 2]) * by[i] - 0.5) + 0.5)]
             place.by = by
-            const smooth = four && place.samples > 1
-            let n = layers.findIndex((all) => all.smooth === smooth && all.fine === fine && all.every((other) => !meet(other.box, small)))
-            if (n < 0) n = layers.push(Object.assign([], { smooth, fine, view })) - 1
+            let n = layers.findIndex((all) => all.fine === fine && all.every((other) => !meet(other.box, small)))
+            if (n < 0) n = layers.push(Object.assign([], { fine, view })) - 1
             layers[n].push({ place, box: small })
             place.layer = n
         }
         // As large as the finest of them needs.
         const most = layers.reduce(([w, h], { view }) => [Math.max(w, view[0]), Math.max(h, view[1])], [1, 1])
-        this.hold(layers.length, ...most, layers.some((all) => !all.smooth && all.some(({ place }) => place.samples)), layers.some((all) => all.smooth))
+        this.hold(layers.length, ...most, layers.some((all) => all.some(({ place }) => place.samples)))
         if (!layers.length) return
         gl.enable(gl.BLEND)
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
@@ -351,11 +372,11 @@ export class Doors {
         const fresh = this.fresh
         this.fresh = false
         for (const [n, doors] of layers.entries()) {
-            const sign = `${width} ${height} ${this.renderer.scale} ${doors.fine} ${doors.smooth} ${doors.map(({ place, box }) => `${this.places.indexOf(place)}:${box}`)}`
+            const sign = `${width} ${height} ${this.renderer.scale} ${doors.fine} ${doors.map(({ place, box }) => `${this.places.indexOf(place)}:${box}`)}`
             // The picture it holds is this one.
             if (!fresh && this.surfaces[n].sign === sign && doors.every(({ place }) => place.same)) continue
             this.missed = false
-            gl.bindFramebuffer(gl.FRAMEBUFFER, doors.smooth ? this.smooth.frame : this.surfaces[n].frame)
+            gl.bindFramebuffer(gl.FRAMEBUFFER, this.surfaces[n].frame)
             gl.disable(gl.SCISSOR_TEST)
             gl.clearColor(0, 0, 0, 0)
             gl.clearDepth(1)
@@ -366,17 +387,10 @@ export class Doors {
                 this.paint(place, box, doors.fine)
                 gl.disable(gl.DEPTH_TEST)
             }
-            if (doors.smooth) {
-                // The samples of each pixel of a door become the layer's one.
-                gl.disable(gl.SCISSOR_TEST)
-                gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.surfaces[n].frame)
-                for (const { box: [x, y, w, h] } of doors) gl.blitFramebuffer(x, y, x + w, y + h, x, y, x + w, y + h, gl.COLOR_BUFFER_BIT, gl.NEAREST)
-            }
-            // Nothing reads them again: a chip that works in tiles need not write them out.
-            const gone = doors.smooth ? [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT] : [gl.DEPTH_ATTACHMENT]
+            // Nothing reads the depth again: a chip that works in tiles need not write it out.
             // With a draw still waited for, it is painted again.
             this.surfaces[n].sign = this.missed ? '' : sign
-            gl.invalidateFramebuffer(doors.smooth ? gl.READ_FRAMEBUFFER : gl.FRAMEBUFFER, gone)
+            gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.DEPTH_ATTACHMENT])
         }
         gl.bindFramebuffer(gl.FRAMEBUFFER, null)
         gl.disable(gl.SCISSOR_TEST)
@@ -384,12 +398,11 @@ export class Doors {
     }
 
     /**
-     * Has `count` layers of at least `width` by `height` pixels, and what they are painted with: a depth buffer for those
-     * of one sample (`plain`), buffers of four samples for the others (`smooth`). With 0 it lets all of it go. All of it
-     * is as large as a layer has been on this canvas, and stays when the pace (ext/door_pace.blood) paints smaller or
-     * takes smoothing off, so that no step of it, back or forth, makes anything anew.
+     * Has `count` layers of at least `width` by `height` pixels, and with `deep` a depth buffer for them. With 0 it lets
+     * all of it go. All of it is as large as a layer has been on this canvas, and stays when the pace
+     * (ext/door_pace.blood) paints smaller, so that no step of it, back or forth, makes anything anew.
      */
-    hold(count, width, height, plain, smooth) {
+    hold(count, width, height, deep) {
         const gl = this.renderer.gl, { canvas } = this.renderer
         const screen = count ? `${canvas.width} ${canvas.height}` : '', same = screen === this.screen
         const anew = !same || width > this.wide || height > this.high
@@ -400,34 +413,21 @@ export class Doors {
         }
         if (anew) {
             gl.deleteRenderbuffer(this.deep)
-            gl.deleteFramebuffer(this.smooth?.frame ?? null)
-            for (const buffer of this.smooth?.buffers ?? []) gl.deleteRenderbuffer(buffer)
-            this.deep = this.smooth = null
+            this.deep = null
             this.wide = count ? Math.max(width, same ? this.wide : 0) : 0
             this.high = count ? Math.max(height, same ? this.high : 0) : 0
             this.screen = screen
         }
         if (!count) return
         ;[width, height] = [this.wide, this.high]
-        const buffer = (format, samples) => {
-            const made = gl.createRenderbuffer()
-            gl.bindRenderbuffer(gl.RENDERBUFFER, made)
-            gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, width, height)
-            return made
-        }
-        if (plain && !this.deep) {
-            this.deep = buffer(gl.DEPTH_COMPONENT24, 0)
+        if (deep && !this.deep) {
+            this.deep = gl.createRenderbuffer()
+            gl.bindRenderbuffer(gl.RENDERBUFFER, this.deep)
+            gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, width, height)
             for (const { frame } of this.surfaces) {
                 gl.bindFramebuffer(gl.FRAMEBUFFER, frame)
                 gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.deep)
             }
-        }
-        if (smooth && !this.smooth) {
-            const frame = gl.createFramebuffer(), buffers = [buffer(gl.RGBA8, 4), buffer(gl.DEPTH_COMPONENT24, 4)]
-            gl.bindFramebuffer(gl.FRAMEBUFFER, frame)
-            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, buffers[0])
-            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, buffers[1])
-            this.smooth = { frame, buffers }
         }
         while (this.surfaces.length < count) {
             const color = gl.createTexture(), frame = gl.createFramebuffer()
@@ -458,7 +458,7 @@ export class Doors {
         gl.enable(gl.SCISSOR_TEST)
         gl.scissor(...box)
         gl.useProgram(this.laid)
-        gl.uniform2fv(this.laid.fine, place.by)
+        gl.uniform3f(this.laid.fine, ...place.by, place.samples > 1 ? 1 : 0)
         gl.uniform4fv(this.laid.inner, place.inner)
         gl.activeTexture(gl.TEXTURE3)
         gl.bindTexture(gl.TEXTURE_2D, this.surfaces[place.layer].color)

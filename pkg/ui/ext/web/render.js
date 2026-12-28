@@ -297,8 +297,9 @@ export class Renderer {
         this.bands = [...bands].sort((x, y) => x - y)
         this.parting = undefined
         this.whole = true
+        this.wash = this.washed()
         this.doors?.prepare()
-        this.begin()
+        this.begin(this.wash)
         this.paint()
         gl.disable(gl.BLEND)
         this.bytes = this.ints = this.floats = null
@@ -336,7 +337,7 @@ export class Renderer {
             this.parting.kept = true
         }
         this.doors.prepare()
-        this.begin()
+        this.begin(this.wash)
         this.paint('under')
         gl.useProgram(this.kept.lay)
         gl.activeTexture(gl.TEXTURE7)
@@ -373,11 +374,24 @@ export class Renderer {
         return null
     }
 
-    begin() {
+    /** The colour the frame begins with, where its first quad is one colour over the whole screen: cleared to it costs
+     *  nothing, and painting it shades the screen once more. Null where it begins otherwise. */
+    washed() {
+        const { quad } = this.batches, first = quad.ranges.get(this.bands[0])
+        if (!first || first[0]) return null
+        const data = quad.data, floats = new Float32Array(data.buffer, data.byteOffset, 20), ints = new Uint32Array(data.buffer, data.byteOffset, 20), halves = new Uint16Array(data.buffer, data.byteOffset, 40)
+        const covers = (at) => floats[at] <= 0 && floats[at + 1] <= 0 && floats[at] + floats[at + 2] >= this.width && floats[at + 1] + floats[at + 3] >= this.height
+        if (ints[8] & 255 || ints[9] & 32 || !covers(0) || (floats[6] || floats[7]) && !covers(4) || half(halves[31]) < 0.9999) return null
+        if ([20, 21, 22, 23].some((i) => half(halves[i]) > 0.01) || half(halves[24]) > 0.01 && half(halves[35]) > 0.001) return null
+        return [half(halves[28]), half(halves[29]), half(halves[30])]
+    }
+
+    begin(wash) {
         const gl = this.gl
         gl.viewport(0, 0, this.canvas.width, this.canvas.height)
         gl.disable(gl.SCISSOR_TEST)
-        gl.clearColor(0, 0, 0, 0)
+        if (wash) gl.clearColor(...wash, 1)
+        else gl.clearColor(0, 0, 0, 0)
         gl.clear(gl.COLOR_BUFFER_BIT)
         gl.enable(gl.BLEND)
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
@@ -452,7 +466,7 @@ export class Renderer {
         let r = over ? null : quad.ranges.get(key)
         if (r) {
             this.use('quad')
-            let from = r[0]
+            let from = this.wash && !r[0] ? 1 : r[0]
             const end = r[0] + r[1]
             if (this.holes.size || this.softs.size) for (let i = from; i < end; i++) {
                 const soft = this.softs.get(i)

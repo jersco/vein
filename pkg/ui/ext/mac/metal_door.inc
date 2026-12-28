@@ -5,8 +5,9 @@
 typedef struct { uint64_t shader, records, vertices, indices; uint32_t instances, corners, numbers, numbers_at, textures, textures_at, cull, sheer, blend; } UiDoorDraw;
 // `samples` are those of the layer a door with depth is painted in, and 0 without depth; `dots` is as `door_calls` says
 // it, and `fine` what that makes of this screen: the share of its pixels across that it is painted with. `layer` and `box` are where it has been painted ahead of the frame, and
-// `lay` what stretches it from there: the layer's pixels to one of the screen, and the middles of the first and last filled.
-typedef struct { float by[2], unused[2], inner[4]; } UiDoorLay;
+// `lay` what stretches it from there: the layer's pixels to one of the screen, whether edges are smoothed on the way, and the middles of the
+// first and last filled.
+typedef struct { float by[2], edges, unused, inner[4]; } UiDoorLay;
 typedef struct { float uniforms[28]; float scissor[4]; uint32_t samples, first, count; float dots, fine; int32_t layer; MTLScissorRect box; UiDoorLay lay; } UiDoorPlace;
 typedef struct { uint32_t slot, across, down; } UiDoorTexture;
 
@@ -22,9 +23,9 @@ static void mark_image_used(UiMetal *m, uint32_t img, id<MTLTexture> tex) {
 
 @interface UiDoorProgram : NSObject
 @property(nonatomic, strong) id<MTLRenderPipelineState> state;
-// The same for a pass with a depth buffer, of one sample or of four, and each without blending for a draw that asks,
+// The same for a pass with a depth buffer, and without blending for a draw that asks,
 // made from `made` for the first such draw.
-@property(nonatomic, strong) id<MTLRenderPipelineState> deep, smooth, deepSolid, smoothSolid;
+@property(nonatomic, strong) id<MTLRenderPipelineState> deep, deepSolid;
 @property(nonatomic, strong) MTLRenderPipelineDescriptor *made;
 @property(nonatomic) BOOL fields, shapes;
 // The bytes of one record and of one corner of the shape.
@@ -82,11 +83,11 @@ static uint32_t ui_door_end(uint64_t id) { return (uint32_t)((id ^ id >> 21 ^ id
 @property(nonatomic, strong) id<MTLSamplerState> edge, around;
 // What was looked up last, by the ends of its name. The dictionaries hold them.
 @property(nonatomic) UiDoorQuick *quick;
-// For doors with depth or drawn coarser: the layers they are painted in, as large as the target, the depth buffer of those with one sample
-// a pixel, the samples of those with four and their depth, the test against it and what lays a layer into the frame.
+// For doors with depth or drawn coarser: the layers they are painted in, as large as the target, the depth buffer,
+// the test against it and what lays a layer into the frame.
 // Nothing of it without such a door.
 @property(nonatomic, strong) NSMutableArray<id<MTLTexture>> *layers;
-@property(nonatomic, strong) id<MTLTexture> depth, samples, fine;
+@property(nonatomic, strong) id<MTLTexture> depth;
 @property(nonatomic, strong) id<MTLDepthStencilState> nearer;
 @property(nonatomic, strong) id<MTLDepthStencilState> sheer;
 @property(nonatomic, strong) id<MTLRenderPipelineState> laid;
@@ -222,7 +223,9 @@ static void ui_door_read(UiDoors *d, const uint8_t *data, uint64_t len) {
         UiDoorPlace place = {0};
         for (int i = 0; i < 28; i++) { uint32_t x = word(); memcpy(&place.uniforms[i], &x, 4); }
         for (int i = 0; i < 4; i++) { uint32_t x = word(); memcpy(&place.scissor[i], &x, 4); }
+        // More than one asks for smooth edges, which laying it gives (`ui_door_lay`).
         place.samples = word();
+        if (place.samples > 1u) { place.samples = 1u; place.lay.edges = 1.0f; }
         { uint32_t x = word(); memcpy(&place.dots, &x, 4); }
         place.first = (uint32_t)(d.draws.length / sizeof(UiDoorDraw));
         for (uint32_t n = word(); n > 0 && at < len; n--) {
@@ -410,23 +413,14 @@ static void ui_door_one(UiMetal *m, UiDoors *d, id<MTLRenderCommandEncoder> enc,
     if (!p.state || !draw->instances || !draw->corners) return;
     // Only in a door with depth: one painted straight into the frame writes what its box's round corners cut away too.
     const bool solid = !draw->blend && samples;
-    id<MTLRenderPipelineState> state = samples == 0 ? p.state : samples == 1 ? (solid ? p.deepSolid : p.deep) : (solid ? p.smoothSolid : p.smooth);
+    id<MTLRenderPipelineState> state = samples == 0 ? p.state : solid ? p.deepSolid : p.deep;
     if (!state) {
         p.made.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
         p.made.colorAttachments[0].blendingEnabled = !solid;
-        // With the one of four samples the one of one is made, which the pace turns to: made then, it was a slow frame.
-        if (samples > 1 && !(solid ? p.deepSolid : p.deep)) {
-            p.made.rasterSampleCount = 1;
-            id<MTLRenderPipelineState> one = [m->device newRenderPipelineStateWithDescriptor:p.made error:nil];
-            if (solid) p.deepSolid = one; else p.deep = one;
-        }
-        p.made.rasterSampleCount = samples;
         state = [m->device newRenderPipelineStateWithDescriptor:p.made error:nil];
         p.made.colorAttachments[0].blendingEnabled = YES;
         if (!state) return;
-        if (samples == 1) { if (solid) p.deepSolid = state; else p.deep = state; }
-        else if (solid) p.smoothSolid = state;
-        else p.smooth = state;
+        if (solid) p.deepSolid = state; else p.deep = state;
     }
     id<MTLBuffer> records = ui_door_held(d, draw->records);
     id<MTLBuffer> vertices = ui_door_held(d, draw->vertices);
@@ -515,27 +509,24 @@ static bool ui_door_meet(MTLScissorRect a, MTLScissorRect b) {
     return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 }
 
-// A texture as large as `like` that a pass draws into, with `samples` a pixel.
-static id<MTLTexture> ui_door_surface(UiMetal *m, id<MTLTexture> like, MTLPixelFormat format, NSUInteger samples, MTLStorageMode storage) {
+// A texture as large as `like` that a pass draws into, and that is read where `reads`.
+static id<MTLTexture> ui_door_surface(UiMetal *m, id<MTLTexture> like, MTLPixelFormat format, bool reads, MTLStorageMode storage) {
     MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:like.width height:like.height mipmapped:NO];
-    td.usage = MTLTextureUsageRenderTarget;
-    if (samples > 1) { td.textureType = MTLTextureType2DMultisample; td.sampleCount = samples; }
-    else td.usage |= MTLTextureUsageShaderRead;
+    td.usage = MTLTextureUsageRenderTarget | (reads ? MTLTextureUsageShaderRead : 0);
     td.storageMode = storage;
     return [m->device newTextureWithDescriptor:td];
 }
 
 // Before the frame's own pass: paints each door with depth, and each that is drawn coarser, into a layer as large as
 // `target`, which `ui_door_draw` then lays where the door stands. A coarser door fills only the layer's upper left, and is
-// stretched from there. Doors that do not meet there and are alike share a layer (every chip that runs Metal has four
-// samples). Without one, nothing is held.
+// stretched from there. Doors that do not meet there and are alike share a layer. Without one, nothing is held.
 static void ui_door_prepare(UiMetal *m, id<MTLCommandBuffer> cb, id<MTLTexture> target) {
     UiDoors *d = m->doors;
     if (!d) return;
     UiDoorPlace *places = (UiDoorPlace *)d.places.mutableBytes;
     uint32_t count = (uint32_t)(d.places.length / sizeof(UiDoorPlace));
     int32_t layers = 0;
-    bool plain = false, smooth = false;
+    bool deep = false;
     NSUInteger wide = target.width, high = target.height;
     for (uint32_t i = 0; i < count; i++) {
         UiDoorPlace *place = &places[i];
@@ -547,7 +538,7 @@ static void ui_door_prepare(UiMetal *m, id<MTLCommandBuffer> cb, id<MTLTexture> 
         float x = roundf((float)wide * place->fine) / (float)wide, y = roundf((float)high * place->fine) / (float)high;
         NSUInteger left = (NSUInteger)floorf((float)box.x * x), top = (NSUInteger)floorf((float)box.y * y);
         place->box = (MTLScissorRect){ left, top, (NSUInteger)ceilf((float)(box.x + box.width) * x) - left, (NSUInteger)ceilf((float)(box.y + box.height) * y) - top };
-        place->lay = (UiDoorLay){ .by = { x, y }, .inner = { ceilf((float)box.x * x - 0.5f) + 0.5f, ceilf((float)box.y * y - 0.5f) + 0.5f,
+        place->lay = (UiDoorLay){ .by = { x, y }, .edges = place->lay.edges, .inner = { ceilf((float)box.x * x - 0.5f) + 0.5f, ceilf((float)box.y * y - 0.5f) + 0.5f,
             floorf((float)(box.x + box.width) * x - 0.5f) + 0.5f, floorf((float)(box.y + box.height) * y - 0.5f) + 0.5f } };
         int32_t n = 0;
         for (bool taken = true; taken; n += taken) {
@@ -557,28 +548,23 @@ static void ui_door_prepare(UiMetal *m, id<MTLCommandBuffer> cb, id<MTLTexture> 
         }
         place->layer = n;
         layers = MAX(layers, n + 1);
-        if (place->samples == 1) plain = true; else if (place->samples) smooth = true;
+        if (place->samples) deep = true;
     }
     id<MTLTexture> first = d.layers.firstObject;
     if (first && (first.width != target.width || first.height != target.height)) {
-        d.depth = d.samples = d.fine = nil;
+        d.depth = nil;
         [d.layers removeAllObjects];
     }
     while (d.layers.count > (NSUInteger)layers) [d.layers removeLastObject];
-    // What one sample or four are painted with stays once made, for the pace to take smoothing off and put it back.
-    if (!layers) { d.depth = d.samples = d.fine = nil; return; }
+    if (!layers) { d.depth = nil; return; }
     MTLStorageMode storage = MTLStorageModePrivate;
 #if !TARGET_OS_SIMULATOR
-    // A chip that works in tiles keeps depth and samples in the tile alone: no memory is taken for them.
+    // A chip that works in tiles keeps the depth in the tile alone: no memory is taken for them.
     if ([m->device supportsFamily:MTLGPUFamilyApple1]) storage = MTLStorageModeMemoryless;
 #endif
-    if (plain && !d.depth) d.depth = ui_door_surface(m, target, MTLPixelFormatDepth32Float, 1, storage);
-    if (smooth && !d.samples) {
-        d.samples = ui_door_surface(m, target, MTLPixelFormatBGRA8Unorm, 4, storage);
-        d.fine = ui_door_surface(m, target, MTLPixelFormatDepth32Float, 4, storage);
-    }
+    if (deep && !d.depth) d.depth = ui_door_surface(m, target, MTLPixelFormatDepth32Float, false, storage);
     while (d.layers.count < (NSUInteger)layers) {
-        id<MTLTexture> layer = ui_door_surface(m, target, MTLPixelFormatBGRA8Unorm, 1, MTLStorageModePrivate);
+        id<MTLTexture> layer = ui_door_surface(m, target, MTLPixelFormatBGRA8Unorm, true, MTLStorageModePrivate);
         if (!layer) return;
         [d.layers addObject:layer];
     }
@@ -595,13 +581,12 @@ static void ui_door_prepare(UiMetal *m, id<MTLCommandBuffer> cb, id<MTLTexture> 
         float fine = 1.0f;
         for (uint32_t i = 0; i < count; i++) if (places[i].layer == n) { samples = places[i].samples; fine = places[i].fine; }
         MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
-        rpd.colorAttachments[0].texture = samples > 1 ? d.samples : d.layers[(NSUInteger)n];
-        rpd.colorAttachments[0].resolveTexture = samples > 1 ? d.layers[(NSUInteger)n] : nil;
+        rpd.colorAttachments[0].texture = d.layers[(NSUInteger)n];
         rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
-        rpd.colorAttachments[0].storeAction = samples > 1 ? MTLStoreActionMultisampleResolve : MTLStoreActionStore;
+        rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
         rpd.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
         if (samples) {
-            rpd.depthAttachment.texture = samples > 1 ? d.fine : d.depth;
+            rpd.depthAttachment.texture = d.depth;
             rpd.depthAttachment.loadAction = MTLLoadActionClear;
             rpd.depthAttachment.storeAction = MTLStoreActionDontCare;
             rpd.depthAttachment.clearDepth = 1.0;
@@ -620,10 +605,26 @@ static void ui_door_lay(UiMetal *m, UiDoors *d, id<MTLRenderCommandEncoder> enc,
     if (!d.laid) {
         NSString *code = @"#include <metal_stdlib>\nusing namespace metal;\n"
             "vertex float4 vs(uint i [[vertex_id]]) { return float4(i == 1 ? 3.0 : -1.0, i == 2 ? 3.0 : -1.0, 0.0, 1.0); }\n"
-            "struct Lay { float2 by; float2 unused; float4 inner; };\n"
-            "fragment float4 fs(float4 p [[position]], texture2d<float> t [[texture(0)]], constant Lay &lay [[buffer(0)]]) {\n"
+            "struct Lay { float2 by; float edges, unused; float4 inner; };\n"
+            "// FXAA (Timothy Lottes): the picture along an edge is mixed where neighbours differ, and nowhere else. Four samples a pixel cost a frame a third more.\n"
+            "static float4 at(texture2d<float> t, constant Lay &lay, float2 p) {\n"
             "    constexpr sampler linear(filter::linear);\n"
-            "    return t.sample(linear, clamp(p.xy * lay.by, lay.inner.xy, lay.inner.zw) / float2(t.get_width(), t.get_height()));\n}\n";
+            "    return t.sample(linear, clamp(p, lay.inner.xy, lay.inner.zw) / float2(t.get_width(), t.get_height()), level(0.0));\n"
+            "}\n"
+            "static float much(float4 c) { return dot(c, float4(0.299, 0.587, 0.114, 0.4)); }\n"
+            "fragment float4 fs(float4 pos [[position]], texture2d<float> t [[texture(0)]], constant Lay &lay [[buffer(0)]]) {\n"
+            "    float2 p = pos.xy * lay.by;\n"
+            "    float4 color = at(t, lay, p);\n"
+            "    if (lay.edges < 0.5) return color;\n"
+            "    float m = much(color), a = much(at(t, lay, p + float2(-1.0, -1.0))), b = much(at(t, lay, p + float2(1.0, -1.0))), c = much(at(t, lay, p + float2(-1.0, 1.0))), d = much(at(t, lay, p + float2(1.0, 1.0)));\n"
+            "    float least = min(m, min(min(a, b), min(c, d))), most = max(m, max(max(a, b), max(c, d)));\n"
+            "    if (most - least < max(0.07, most * 0.16)) return color;\n"
+            "    float2 way = float2((c + d) - (a + b), (a + c) - (b + d));\n"
+            "    way = clamp(way / (min(abs(way.x), abs(way.y)) + max((a + b + c + d) * 0.03125, 0.0078125)), -6.0, 6.0);\n"
+            "    float4 near = 0.5 * (at(t, lay, p - way * 0.16667) + at(t, lay, p + way * 0.16667)), far = near * 0.5 + 0.25 * (at(t, lay, p - way * 0.5) + at(t, lay, p + way * 0.5));\n"
+            "    float x = much(far);\n"
+            "    return x < least || x > most ? near : far;\n"
+            "}\n";
         id<MTLLibrary> library = [m->device newLibraryWithSource:code options:nil error:nil];
         MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
         pd.vertexFunction = [library newFunctionWithName:@"vs"];

@@ -61,7 +61,7 @@ static bool encode_again(UiMetal *m, id<MTLCommandBuffer> cb, id<MTLTexture> tar
         }
         bool alone = c[layer].halted && lies_alone(slot->quads.items, c[layer].qi, c[layer].qe) && (layer || lies_alone(slot->quads.items, c[1].qi, c[1].qe));
         if (!alone) { m->kept_not = m->full_frames; return false; }
-        if (!m->kept_tex || m->kept_tex.width != target.width || m->kept_tex.height != target.height) m->kept_tex = ui_door_surface(m, target, MTLPixelFormatBGRA8Unorm, 1, MTLStorageModePrivate);
+        if (!m->kept_tex || m->kept_tex.width != target.width || m->kept_tex.height != target.height) m->kept_tex = ui_door_surface(m, target, MTLPixelFormatBGRA8Unorm, true, MTLStorageModePrivate);
         if (!m->kept_tex) return false;
         MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
         rpd.colorAttachments[0].texture = m->kept_tex;
@@ -85,7 +85,7 @@ static bool encode_again(UiMetal *m, id<MTLCommandBuffer> cb, id<MTLTexture> tar
     rpd.colorAttachments[0].texture = target;
     rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
     rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-    rpd.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+    rpd.colorAttachments[0].clearColor = plan.wash;
     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rpd];
     if (!enc) return false;
     bind_target_px(enc, target);

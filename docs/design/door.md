@@ -120,10 +120,10 @@ let _ = v.door("harbour", ui.Box.fill(), ui.Door { draws: [move ship], depth: tr
 - `ui.Draw.cull_back` leaves out triangles seen from behind. A triangle's front is where its corners go round
   anticlockwise in clip space with y up, as WebGPU has it by default, which is also how it looks on screen; every painter
   takes the same. It works with and without `depth`.
-- `smooth: true` beside `depth` smooths the edges of triangles, with four samples a pixel where the chip has them. It
-  costs, for a window of 2880 by 1800: on the web about 2.4 ms a frame and four and a half times the memory, on a Mac
-  almost nothing (measured below). `fs` still runs once a pixel, so what it `discard`s keeps a hard edge; a value read
-  off a triangle's edge can be asked for with `@interpolate(perspective, centroid)`. Without `smooth`, and without
+- `smooth: true` beside `depth` smooths edges: of the finished picture, as it is laid into the frame, wherever neighbours
+  differ (FXAA). So what `fs` `discard`s gets a soft edge as well, and it costs a few looks at the picture for each
+  pixel. Four samples a pixel, as it was until 0.5.23, cost a full world a third of its frame on the web and an eighth on
+  an iPhone's painter; Android still takes them. Without `smooth`, and without
   `depth`, no edge is smoothed: a shader that wants a soft one makes it, as `door_cover` does for round corners.
 - The box is like any other: ordered, clipped, faded, turned and covered. A faded door fades each pixel as it paints it,
   as without depth.
@@ -149,12 +149,11 @@ What a pixel of the screen is held for, in bytes, with one layer:
 
 What a frame costs, measured on an Apple M4 Pro with one door over a window of 2880 by 1800 pixels:
 
-- **Web** (Chromium with no window, ANGLE on Metal): a door with `depth` costs 0.55 ms more than one without. `smooth`
-  adds 2.4 ms to that, whatever is in the door.
-- **Mac** (GPU time): `smooth` adds nothing measurable for two figures of 25600 triangles, 0.1 ms for one shape over the
-  whole window and 0.6 ms for eight over one another.
+- **Web** (Chromium with no window, ANGLE on Metal): a door with `depth` costs 0.55 ms more than one without.
 
-Nothing is measured on a phone. That is why `smooth` is a switch and not a part of `depth`.
+And of a world of 80 draws on a screen of 390 by 844 points, two pixels to a point, drawn back to back so that the chip
+keeps its clock up: `smooth` adds less than can be measured, on the web and with the iPhone's painter. Four samples a
+pixel added 2.6 ms to 4.7 on the web, and 0.2 to 1.5 with the iPhone's painter.
 
 ## Ground seen at a tilt
 
