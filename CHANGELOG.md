@@ -4,6 +4,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+- An app whose code lies in folders, `app/saved.blood` say, keeps its state. `App.save`, `App.load`, `App.state` and `App.heard`
+  were looked for beside `app.json` only: an app that had moved them started afresh each time, and said nothing.
 - `http.socket` on the web takes a path such as `/line`: a socket to the server the page came from.
 - `sound.volume` fades a playing sound to another volume, at once or over a number of seconds. On the web a sound whose volume was
   asked for before its file had come did not play at all.
