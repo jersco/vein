@@ -48,8 +48,8 @@ pub const BEGINS: u32 = 4u32
 pub const ENDS: u32 = 8u32
 /// Ctrl or Command was held with a wheel: it pinches, as in a browser. The wheel's place across is under this bit.
 pub const HELD: u32 = 1u32 << 27
-/// A mouse's wheel that sends small steps, as a Mac makes of one: it zooms as a notched one does, and scrolls a page as
-/// a trackpad does. The wheel's place down is under this bit.
+/// A mouse's wheel that sends small steps, as a Mac makes of one: it zooms as a notched one does, and a page runs after
+/// them (`Touch.owed`). The wheel's place down is under this bit.
 pub const TICKS: u32 = 1u32 << 13
 /// `EV_WHEEL` once more, asked first: does something zoomed move with it (`View.zoom_by_fingers`)? `Seen.rolled` says.
 pub const EV_ROLL: u32 = 275u32
@@ -77,6 +77,8 @@ priv const BOTH: u64 = 80_000_000
 priv const DECELERATION: f32 = 0.998
 /// The steps a glide is worked out in, in milliseconds: a frame of a 120 Hz screen.
 priv const GLIDE_STEP: f32 = 8.333333
+/// How long a page takes to catch up with the ticks of a wheel, in milliseconds: two thirds of the way in this.
+priv const CATCHES_UP: f32 = 70.0
 /// What a glide keeps of its speed over one step once it is past the end.
 priv const PAST_END: f32 = 0.6
 /// A gap longer than this is a pause, not a slow frame: no more of it than this is made up.
@@ -189,6 +191,9 @@ pub struct Touch {
     coast: f32 = 0.0
     across: bool = false
     coasted_ns: u64 = 0
+    /// Points the ticks of a wheel have asked of a page and that it has yet to go: it runs after them, not from one to the
+    /// next.
+    owed: f32 = 0.0
     /// When the last frame was shown.
     frame_ns: u64 = 0
     /// What is left of a scroll after whole sixteenths.
@@ -230,12 +235,12 @@ fn whole(v: f32, most: f32) -> u32 { std.num.min<f32>(std.num.max<f32>(v, 0.0), 
 
 /// Whether the next frame has something to do here.
 pub fn Touch.wants_frame(t: ui.touch.Touch) -> bool {
-    t.one.moved || t.one.ahead || t.glows_ns != 0 || t.pinched_to != 0.0 || t.two.moved || t.hovering || t.rolled || t.coast != 0.0 || !(t.swipe is .None) || (t.one.finger is .Pressed && !t.one.caught && !t.one.rested)
+    t.one.moved || t.one.ahead || t.glows_ns != 0 || t.pinched_to != 0.0 || t.two.moved || t.hovering || t.rolled || t.coast != 0.0 || t.owed != 0.0 || !(t.swipe is .None) || (t.one.finger is .Pressed && !t.one.caught && !t.one.rested)
 }
 
 pub fn Touch.down(t: ui.touch.Touch) -> bool { !(t.one.finger is .Up) }
 /// Whether a flicked page is still going.
-pub fn Touch.coasting(t: ui.touch.Touch) -> bool { t.coast != 0.0 }
+pub fn Touch.coasting(t: ui.touch.Touch) -> bool { t.coast != 0.0 || t.owed != 0.0 }
 /// Whether a quick tap still shows, after the finger has left.
 pub fn Touch.glowing(t: ui.touch.Touch) -> bool { t.glows_ns != 0 }
 /// Whether the last finger did more than tap.
@@ -251,7 +256,7 @@ pub fn Touch.hear(mut t: ui.touch.Touch, ev: ui.engine.HostEvent, seen: ui.touch
     if ev.kind == EV_WHEEL {
         if t.one.finger is .Up && (t.roll_pinch(ev, say) || t.roll(ev, say)) { return }
         let flags = ev.mods >> 28
-        t.wheel(ev.t_ns, ((ev.mods >> 14) & 0x1FFF).to_f32(), (ev.mods & 0x1FFF).to_f32(), ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, flags, say)
+        t.wheel(ev.t_ns, ((ev.mods >> 14) & 0x1FFF).to_f32(), (ev.mods & 0x1FFF).to_f32(), ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0, flags, (ev.mods & TICKS) != 0, say)
         return
     }
     let phase = ev.mods & 7u32
@@ -351,11 +356,19 @@ pub fn Touch.frame(mut t: ui.touch.Touch, shown_ns: u64, seen: ui.touch.Seen, sa
         }
         t.scroll(by, t.across, say)
         if std.f32.abs(t.coast) < 10.0 { t.coast = 0.0; t.leave(say) }
+    } else if t.owed != 0.0 {
+        let ms = std.num.min<f32>(if shown_ns > t.coasted_ns { (shown_ns - t.coasted_ns).to_f32() / 1_000_000.0 } else { 0.0 }, LONGEST_GAP)
+        t.coasted_ns = shown_ns
+        let by = if std.f32.abs(t.owed) < 0.5 { t.owed } else { t.owed * (1.0 - std.f32.exp(0.0 - ms / CATCHES_UP)) }
+        t.owed -= by
+        t.scroll(by, false, say)
+        // At the end there is nothing left to run after.
+        if t.seen.past_end { t.owed = 0.0; t.over = true }
     }
     if t.glows_ns != 0 && shown_ns >= t.glows_ns { t.glows_ns = 0; t.light(LIGHT_OFF, say) }
     if t.pinched_to != 0.0 && shown_ns >= t.wheeled_ns + WHEEL_REST { t.roll_pinch_over(say) }
     // The wheel rests: what the pointer is over now lights up.
-    if t.rolled && t.one.finger is .Up && t.coast == 0.0 && shown_ns >= t.wheeled_ns + WHEEL_REST {
+    if t.rolled && t.one.finger is .Up && t.coast == 0.0 && t.owed == 0.0 && shown_ns >= t.wheeled_ns + WHEEL_REST {
         t.rolled = false
         t.point(ui.engine.EV_MOVE, t.hover_x, t.hover_y, say)
     }
@@ -395,6 +408,7 @@ priv fn Touch.began(mut t: ui.touch.Touch, now: u64, x: f32, y: f32, mouse: bool
     t.wheeling = false
     t.one.caught = taken || catches
     t.coast = 0.0
+    t.owed = 0.0
     if t.glows_ns != 0 { t.glows_ns = 0; t.light(LIGHT_OFF, say) }
     t.one.dark = !mouse && !t.one.caught
     if t.one.caught { return }
@@ -628,6 +642,7 @@ priv fn Touch.roll(mut t: ui.touch.Touch, ev: ui.engine.HostEvent, say: |u32, u3
     t.seen = seen
     t.wheeled_ns = ev.t_ns
     t.coast = 0.0
+    t.owed = 0.0
     // What the pointer is over is looked up again once the wheel rests.
     t.rolled = true
     t.hover_x = ((ev.mods >> 14) & 0x1FFF).to_f32()
@@ -637,7 +652,7 @@ priv fn Touch.roll(mut t: ui.touch.Touch, ev: ui.engine.HostEvent, say: |u32, u3
 
 /// Wheels jump and trackpads glide by themselves. Sideways, two fingers move what one would: a swiped row, the page to
 /// go back.
-priv fn Touch.wheel(mut t: ui.touch.Touch, now: u64, x: f32, y: f32, dx: f32, dy: f32, flags: u32, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+priv fn Touch.wheel(mut t: ui.touch.Touch, now: u64, x: f32, y: f32, dx: f32, dy: f32, flags: u32, ticks: bool, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
     if !(t.one.finger is .Up) { return }
     t.wheeling = true
     let phased = (flags & PHASED) != 0
@@ -690,6 +705,7 @@ priv fn Touch.wheel(mut t: ui.touch.Touch, now: u64, x: f32, y: f32, dx: f32, dy
         t.hover_x = x
         t.hover_y = y
         if (flags & NOTCHED) != 0 {
+            t.owed = 0.0
             // A push of v slides v / 2 far.
             t.glide(if !t.across && t.coast * dy > 0.0 { t.coast + dy * 2.0 } else { dy * 2.0 }, false, now)
             return
@@ -701,6 +717,12 @@ priv fn Touch.wheel(mut t: ui.touch.Touch, now: u64, x: f32, y: f32, dx: f32, dy
             t.over = false
         }
         t.pushed = dy
+        if ticks {
+            if t.owed == 0.0 { t.coasted_ns = if t.frame_ns + 40_000_000 > now { t.frame_ns } else { now } }
+            t.owed = if t.owed * dy < 0.0 { dy } else { t.owed + dy }
+            return
+        }
+        t.owed = 0.0
         t.scroll(dy, false, say)
         if !phased && t.seen.past_end { t.over = true }
     }

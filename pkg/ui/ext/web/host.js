@@ -553,11 +553,12 @@ export class BloodView {
         if (e.target.closest?.('[data-scrolls]')) return
         // The wheel with Ctrl or Command down is a pinch; with Command, where nothing is pinched, it is a wheel.
         const line = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? this.height : 1, p = this.place(e)
+        // A mouse's wheel on a Mac sends one small step many times over, in exact ticks of it. A fast turn is many ticks in
+        // one event, which may look like whole wheel steps as well: ticks are asked for first.
+        const ticks = e.deltaMode === 0 && e.deltaY !== 0 && Math.abs(e.deltaY / TICK - Math.round(e.deltaY / TICK)) < 1e-6
         // A notched wheel says so by its lines or its wheel steps, whatever the pixels of one event are.
         const stepped = (by, wheel) => wheel != null && Math.abs(by) >= 60 && Number.isInteger(wheel / 120)
-        const notched = e.deltaMode === 1 || e.deltaMode === 2 || stepped(e.deltaY, e.wheelDeltaY) || (!e.deltaY && stepped(e.deltaX, e.wheelDeltaX))
-        // A mouse's wheel on a Mac sends one small step many times over, in exact ticks of it.
-        const ticks = e.deltaMode === 0 && e.deltaY !== 0 && !notched && Math.abs(e.deltaY / TICK - Math.round(e.deltaY / TICK)) < 1e-6
+        const notched = !ticks && (e.deltaMode === 1 || e.deltaMode === 2 || stepped(e.deltaY, e.wheelDeltaY) || (!e.deltaY && stepped(e.deltaX, e.wheelDeltaX)))
         if ((e.ctrlKey || e.metaKey) && (this.wheelPinch(e) || e.ctrlKey)) return
         e.preventDefault()
         // The bit over the place across is for Ctrl or Command held, which here is a pinch already.

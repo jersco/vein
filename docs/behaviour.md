@@ -622,7 +622,8 @@ What `vein.zoomable`, `vein.bare.zoom` and `v.zoom_by_fingers` zoom is worked wi
 you to add:
 
 - A mouse's wheel zooms it toward the pointer, a quarter larger or smaller a notch, and notches that follow each other
-  add up to one movement. A Mac's mouse, whose wheel sends many small steps, zooms with them too. Its right and middle
+  add up to one movement. A Mac's mouse, whose wheel sends many small steps, zooms with them too, a fast turn less than
+  its steps together: the Mac has made more of it already. Its right and middle
   button drag it. Over tilted ground that turns, the right button turns it instead; with
   `ui.MouseHand { right_drags: true }` the middle one turns it and the right one drags.
 - Command (Control on others) and a drag moves it, past what lies on it: a pin, or what a drag of its own moves. A

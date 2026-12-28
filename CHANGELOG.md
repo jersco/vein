@@ -7,6 +7,9 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 - `http.socket` on the web takes a path such as `/line`: a socket to the server the page came from.
 - `sound.volume` fades a playing sound to another volume, at once or over a number of seconds. On the web a sound whose volume was
   asked for before its file had come did not play at all.
+- A mouse's wheel is smooth on a Mac's browser. Its steps run into one movement when they zoom (the way between two takes
+  0.42 s, not 0.26 s), a fast turn no longer jumps to the end of what it zooms, and a page runs after the steps, where it
+  went from one to the next. A fast turn was at times taken for another kind of wheel.
 
 ### Bars over a moving map cost nothing
 
