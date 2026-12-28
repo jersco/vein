@@ -33,6 +33,7 @@ export default {
         } finally { clearTimeout(timer) }
     },
     socket({ url: address, headers }, answers) {
+        if (address.startsWith('/')) address = new URL(address, location.href).href.replace(/^http/, 'ws')
         if (!/^wss?:/.test(address)) throw new Failure('failed', 'A socket address starts with wss://.')
         if (headers.length) throw new Failure('unavailable', 'A browser does not let a page send headers with a web socket.')
         const socket = new WebSocket(address)

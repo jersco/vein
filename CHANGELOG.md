@@ -4,6 +4,7 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+- `http.socket` on the web takes a path such as `/line`: a socket to the server the page came from.
 - `sound.volume` fades a playing sound to another volume, at once or over a number of seconds.
 
 ### Doors on an iPhone's web keep up
