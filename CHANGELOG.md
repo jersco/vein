@@ -13,6 +13,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 - A door with `moving: 60u32` gets 60 frames on a screen of 120 as well, not all 120. Ask for 120 to have every refresh.
 - A door with `coarser: true` gives up sharpness only when the graphics chip has too much to do, by the chip's own clock on
   iPhone, Mac and in Chromium. Until now any delay could cost it half its frames for minutes. It is all back in seconds.
+- A sharpness that had to be given up again within a quarter of an hour is tried four times as rarely, up to ten minutes, so the
+  picture does not go sharp and soft by turns on a busy phone.
 - The wheel of a mouse zooms by whole steps in every browser, and does not move the page at the end of the zoom.
 
 ### Doors cost less on iPhone and Mac
