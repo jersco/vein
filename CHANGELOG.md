@@ -7,6 +7,11 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 - `http.socket` on the web takes a path such as `/line`: a socket to the server the page came from.
 - `sound.volume` fades a playing sound to another volume, at once or over a number of seconds.
 
+### Doors with many files
+
+- On the web a door reads 24 of its files at once and asks again for one that a busy server turned away. Of some hundred
+  asked for together a proxy refused many, and what they show was missing.
+
 ### Doors on an iPhone's web keep up
 
 - A door with `coarser` now fits itself to the graphics chip in browsers that do not say how long a frame takes, as none

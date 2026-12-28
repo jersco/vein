@@ -64,9 +64,15 @@ const meet = (a, b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] +
 // Whether two stretches of bytes are the same.
 const alike = (a, b) => a?.length === b.length && a.every((x, i) => x === b[i])
 
+// How many files are read at once: of some hundred, a server or a proxy before it turns the rest away.
+const AT_ONCE = 24
+const later = (ms) => new Promise((go) => setTimeout(go, ms))
+
 export class Doors {
     constructor(renderer) {
         this.renderer = renderer
+        this.reading = 0
+        this.turns = []
         this.lost()
     }
 
@@ -163,18 +169,35 @@ export class Doors {
         for (const kept of made.of) kept?.bound.delete(made)
     }
 
+    /** A file of assets/ when its turn has come. One the server had no time for is asked for again. */
+    async file(name) {
+        if (this.reading < AT_ONCE) this.reading++
+        else await new Promise((go) => this.turns.push(go))
+        try {
+            for (let wait = 250; ; wait *= 3) {
+                try { return await this.renderer.asset(name) } catch (error) { if (wait > 3000) throw error }
+                await later(wait)
+            }
+        } finally {
+            const next = this.turns.shift()
+            if (next) next()
+            else this.reading--
+        }
+    }
+
     /** A file of assets/ as a buffer. Its door is painted without that draw until it is here. */
     read(id, name, indices) {
         this.forget(id)
         const kept = { name }
         this.kept.set(id, kept)
-        this.renderer.asset(name).then((data) => {
+        this.file(name).then((data) => {
             // Forgotten meanwhile, or the context was lost.
             if (this.kept.get(id) !== kept) return
             if (!data) throw new Error('not found')
             if (indices) kept.last = new Uint16Array(data, 0, data.byteLength >> 1).reduce((a, b) => (a > b ? a : b), 0)
             this.put(kept, new Uint8Array(data), indices)
-            this.renderer.again()
+            // Many come one after the other: one frame shows several.
+            this.coming ||= setTimeout(() => { this.coming = 0; this.renderer.again() }, this.reading > 4 ? 120 : 0)
         }).catch((e) => this.renderer.amiss(`A door cannot read assets/${name}: ${e.message}`))
     }
 

@@ -421,6 +421,8 @@ export class Files {
             // The file's checksum in its address: a page is given the file its own build means (sw.js).
             const name = path.slice(6), sum = this.config.sums?.[name]
             const r = await fetch(new URL(`assets/${name.split('/').map(encodeURIComponent).join('/')}${sum ? `?blood=${sum}` : ''}`, document.baseURI))
+            // Not that there is none, only that it did not come.
+            if (r.status >= 500 || r.status === 429) throw new Failure('failed', `The server did not send ${path} (${r.status}).`)
             return r.ok ? r.blob() : undefined
         }
         return this.#file(await this.store('readonly', (s) => s.get(this.#clean(path))))
