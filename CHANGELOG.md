@@ -11,7 +11,7 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 - A door with `coarser` now fits itself to the graphics chip in browsers that do not say how long a frame takes, as none
   does on an iPhone: now and then a frame is watched until the chip is done with it. Before, sharpness was given up step by
   step and then taken back, and a heavy world stuttered for good.
-- With the chip's time known, one late frame in eight is enough to act on. It took more than half.
+- One late frame in eight is enough to act on, where the chip's time is known and where it is not. It took more than half.
 
 ### A moving world costs a phone much less
 
