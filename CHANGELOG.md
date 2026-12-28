@@ -4,6 +4,9 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+- An app's own `system_event` is called in a build too, not only in its tests. So an app can hear that it is left
+  (`ui.EV_AWAY`) and change what it keeps before it is saved. One that has a `system_event` says `s.system.follow(mut w, ev)`
+  in it, as every example does; without that line its `system` learns nothing.
 - A door on the web finds out far sooner that what it is given is what it has: it was compared byte by byte, which took
   half of a frame's work on a map full of people.
 - An app whose code lies in folders, `app/saved.blood` say, keeps its state. `App.save`, `App.load`, `App.state` and `App.heard`
