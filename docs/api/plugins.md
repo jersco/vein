@@ -53,7 +53,7 @@ What each plugin offers. Every one also has `heard`, which turns a reply into it
 - [sensors](#sensors): `here`, `reading`, `attitude`, `Sensor`, `Here`, `Event`, `watch`, `watch_attitude`, `watch_steps`, `sense`, `steps_between`, `here`, `access`, `ask`, `unwatch`
 - [share](#share): `Event`, `text`, `link`, `file`, `files`
 - [shortcuts](#shortcuts): `Action`, `Event`, `here`, `set`
-- [sound](#sound): `voices`, `Event`, `Speaker`, `Voice`, `play`, `speak`, `cancel`, `voices`
+- [sound](#sound): `voices`, `Event`, `Speaker`, `Voice`, `play`, `volume`, `speak`, `cancel`, `voices`
 - [sqlite](#sqlite): `Value`, `Rows`, `Statement`, `Event`, `run`, `batch`, `Value.text`, `Value.int`, `Value.num`, `Rows.column`, `Rows.get`
 - [store](#store): `Product`, `Trial`, `Trial.words`, `Purchase`, `Event`, `products`, `buy`, `owned`, `restore`, `consumables`, `finish`
 - [stripe](#stripe): `declined`, `Intent`, `Customer`, `PaymentSheet`, `Event`, `Paint`, `Look`, `payment_sheet`, `wrong`, `look`
@@ -6084,6 +6084,14 @@ device's own. With `loops` it starts over at its end, until `cancel`.
 
 ```blood
 pub fn play<Msg>(mut c: ui.Cmds<Msg>, path: str, volume: f64 = 1.0, loops: bool = false) -> u64
+```
+
+### sound.volume
+
+Brings a sound that is playing, its `id` from `play`, to `to`, from 0 to 1, over `secs` seconds, or at once with 0.
+
+```blood
+pub fn volume<Msg>(mut c: ui.Cmds<Msg>, id: u64, to: f64, secs: f64 = 0.0)
 ```
 
 ### sound.speak

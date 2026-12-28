@@ -3,6 +3,8 @@ import AVFoundation
 final class SoundPlugin: Plugin, SoundCalls, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
     private var speaking: [ObjectIdentifier: Answers<SoundEvent>] = [:]
+    private var playing: [Int: AVAudioPlayer] = [:]
+    private var pending: [Int: (to: Double, secs: Double)] = [:]
 
     override func setup() { synthesizer.delegate = self }
     // What it holds of the phone's sound goes with its calls, which are stopped before this.
@@ -17,10 +19,19 @@ final class SoundPlugin: Plugin, SoundCalls, AVSpeechSynthesizerDelegate {
         player.numberOfLoops = loops ? -1 : 0
         player.isMeteringEnabled = true
         guard player.play() else { throw Failure(.failed, "\(path) cannot be played.") }
+        let id = answers.id
+        playing[id] = player
+        if let asked = pending.removeValue(forKey: id) { player.setVolume(Float(max(0, min(1, asked.to))), fadeDuration: max(0, asked.secs)) }
+        answers.whenOver { [weak self] in self?.playing.removeValue(forKey: id); self?.pending.removeValue(forKey: id) }
         follow(answers, stop: { player.stop() }) {
             player.updateMeters()
             return player.isPlaying ? (player.currentTime, player.duration, player.averagePower(forChannel: 0)) : nil
         } finished: { answers.send(.finished) }
+    }
+
+    func volume(id: Int, to: Double, secs: Double) async throws {
+        guard let player = playing[id] else { pending[id] = (to, secs); return }
+        player.setVolume(Float(max(0, min(1, to))), fadeDuration: max(0, secs))
     }
 
     func speak(words: String, voice: SoundVoice, answers: Answers<SoundEvent>) async throws {

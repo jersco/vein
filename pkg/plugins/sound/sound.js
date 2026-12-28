@@ -1,7 +1,17 @@
 import { Failure } from 'blood'
 
 let context
+const playing = new Map(), pending = new Map()
 const audio = async () => { context ??= new AudioContext(); if (context.state === 'suspended') await context.resume(); return context }
+const within = (volume) => Math.max(0, Math.min(1, volume))
+/** Brings a gain to `to` at once or over `secs`, from where it is now. */
+const ramp = (gain, to, secs) => {
+    const now = gain.context.currentTime, level = within(to)
+    if (gain.cancelAndHoldAtTime) gain.cancelAndHoldAtTime(now)
+    else { gain.cancelScheduledValues(now); gain.setValueAtTime(gain.value, now) }
+    if (secs > 0) gain.linearRampToValueAtTime(level, now + secs)
+    else gain.setValueAtTime(level, now)
+}
 /** How loud it is now, 0 to 1. */
 const meter = (node) => { const a = node.context.createAnalyser(), data = new Float32Array(1024); node.connect(a); return () => { a.getFloatTimeDomainData(data); return Math.min(1, Math.sqrt(data.reduce((s, x) => s + x * x, 0) / data.length)) } }
 const follow = (answers, now, stop) => {
@@ -36,15 +46,28 @@ const read = (answers, speech) => {
 export default {
     async play({ path, volume, loops }, answers) {
         const url = await this.files.url(path), player = new Audio()
-        player.volume = Math.max(0, Math.min(1, volume))
         player.loop = loops
         player.crossOrigin = 'anonymous'
         player.src = url
-        const c = await audio(), source = c.createMediaElementSource(player), level = meter(source), over = () => { URL.revokeObjectURL(url); source.disconnect(); answers.send('finished') }
-        source.connect(c.destination)
-        try { await player.play() } catch (e) { throw e.name === 'NotAllowedError' ? new Failure('denied', 'The browser plays sound only after a tap.') : new Failure('failed', `${path} cannot be played.`) }
+        const c = await audio(), source = c.createMediaElementSource(player), gain = c.createGain(), level = meter(gain)
+        gain.gain.value = within(volume)
+        source.connect(gain)
+        gain.connect(c.destination)
+        const over = () => { playing.delete(answers.id); pending.delete(answers.id); URL.revokeObjectURL(url); source.disconnect(); gain.disconnect(); answers.send('finished') }
+        playing.set(answers.id, { gain })
+        const asked = pending.get(answers.id)
+        if (asked) { pending.delete(answers.id); ramp(gain, asked.to, asked.secs) }
+        try { await player.play() } catch (e) {
+            playing.delete(answers.id); pending.delete(answers.id); source.disconnect(); gain.disconnect()
+            throw e.name === 'NotAllowedError' ? new Failure('denied', 'The browser plays sound only after a tap.') : new Failure('failed', `${path} cannot be played.`)
+        }
         const end = follow(answers, () => [player.currentTime, Number.isFinite(player.duration) ? player.duration : 0, level()], () => { player.pause(); over() })
         player.onended = () => { end(); over() }
+    },
+    async volume({ id, to, secs }) {
+        const gain = playing.get(id)?.gain
+        if (!gain) { pending.set(id, { to, secs }); return }
+        ramp(gain, to, secs)
     },
     async speak({ words, voice: { id, language, rate, pitch, volume } }, answers) {
         const speech = utterance(words)

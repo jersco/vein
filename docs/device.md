@@ -950,7 +950,8 @@ size, under a bare `MediaPlayer` too. No real phone has been tried.
 
 `sound.play(mut cmds, "asset:ding.mp3")` plays a sound that belongs to a screen, once and at the device's volume. A
 quieter one says so, and `true` after that makes it go round until `cancel`: `sound.play(mut cmds, "asset:rain.mp3", 0.4,
-true)`. For music, a podcast or a talk, use `player`: it plays on when the person leaves the app or locks the phone,
+true)`. `sound.volume(mut cmds, id, 0.0, 3.0)` brings a sound that is playing to another volume, at once or over the
+seconds given, so one can fade out as another fades in. For music, a podcast or a talk, use `player`: it plays on when the person leaves the app or locks the phone,
 shows the title and picture there, and answers to the lock screen's buttons and to headphones. It takes a file or an
 "https://" address. One track plays at a time.
 `player.pause` stops it where it is and `player.resume` goes on. `player.seek` jumps to a second of it,

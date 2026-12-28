@@ -4,6 +4,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+- `sound.volume` fades a playing sound to another volume, at once or over a number of seconds.
+
 ### Doors on an iPhone's web keep up
 
 - A door with `coarser` now fits itself to the graphics chip in browsers that do not say how long a frame takes, as none

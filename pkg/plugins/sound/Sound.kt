@@ -4,6 +4,7 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
@@ -23,6 +24,12 @@ class SoundPlugin : Plugin(), SoundCalls {
     private val speaking = LinkedHashMap<String, Speech>()
     private val waiting = ArrayList<Continuation<SoundEvent>>()
     private class Speech(val answers: Answers<SoundEvent>, val words: String, val voice: String, val language: String, val rate: Float, val pitch: Float, val volume: Float)
+    private class Playing(val player: MediaPlayer) {
+        var volume = 1f
+        var ramp: Runnable? = null
+    }
+    private val playing = HashMap<Long, Playing>()
+    private val pending = HashMap<Long, Pair<Double, Double>>()
 
     override suspend fun play(path: String, volume: Double, loops: Boolean, answers: Answers<SoundEvent>) {
         val player = MediaPlayer()
@@ -30,12 +37,49 @@ class SoundPlugin : Plugin(), SoundCalls {
         val at = files.at(path)
         if (!at.exists()) throw Failure("missing", "There is no file $path.")
         try { player.setDataSource(at.path); player.prepare() } catch (_: java.io.IOException) { player.release(); throw Failure("failed", "$path cannot be played.") }
-        player.setVolume(volume.toFloat(), volume.toFloat())
+        val level = volume.toFloat().coerceIn(0f, 1f)
+        player.setVolume(level, level)
         player.isLooping = loops
         answers.hold(AudioNeed.effect)
+        val held = Playing(player)
+        held.volume = level
+        playing[answers.id] = held
+        pending.remove(answers.id)?.let { (to, secs) -> fade(held, to, secs) }
         player.start()
         // Android tells how loud it is only to an app that may use the microphone, so apps get none.
-        follow(answers, { player.release() }, { answers.send(SoundEvent.Finished) }) { if (player.isPlaying) Triple(player.currentPosition / 1000.0, player.duration / 1000.0, 0.0) else null }
+        follow(answers, { stopRamp(held); player.release() }, { answers.send(SoundEvent.Finished) }) { if (player.isPlaying) Triple(player.currentPosition / 1000.0, player.duration / 1000.0, 0.0) else null }
+        answers.whenOver { stopRamp(held); playing.remove(answers.id); pending.remove(answers.id) }
+    }
+
+    override suspend fun volume(id: Long, to: Double, secs: Double) {
+        val held = playing[id]
+        if (held == null) { pending[id] = Pair(to, secs); return }
+        fade(held, to, secs)
+    }
+
+    private fun fade(held: Playing, to: Double, secs: Double) {
+        stopRamp(held)
+        val target = to.toFloat().coerceIn(0f, 1f)
+        if (secs <= 0.0) { held.volume = target; held.player.setVolume(target, target); return }
+        val from = held.volume
+        val started = SystemClock.uptimeMillis()
+        val total = (secs * 1000).toLong()
+        val step = object : Runnable {
+            override fun run() {
+                val t = ((SystemClock.uptimeMillis() - started).toFloat() / total).coerceIn(0f, 1f)
+                val v = if (t < 1f) from + (target - from) * t else target
+                held.volume = v
+                held.player.setVolume(v, v)
+                if (t < 1f) native.later.postDelayed(this, 50) else held.ramp = null
+            }
+        }
+        held.ramp = step
+        native.later.post(step)
+    }
+
+    private fun stopRamp(held: Playing) {
+        held.ramp?.let { native.later.removeCallbacks(it) }
+        held.ramp = null
     }
 
     override suspend fun speak(words: String, voice: SoundVoice, answers: Answers<SoundEvent>) =
