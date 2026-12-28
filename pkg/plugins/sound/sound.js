@@ -4,9 +4,9 @@ let context
 const playing = new Map(), pending = new Map()
 const audio = async () => { context ??= new AudioContext(); if (context.state === 'suspended') await context.resume(); return context }
 const within = (volume) => Math.max(0, Math.min(1, volume))
-/** Brings a gain to `to` at once or over `secs`, from where it is now. */
-const ramp = (gain, to, secs) => {
-    const now = gain.context.currentTime, level = within(to)
+/** Brings a gain node to `to` at once or over `secs`, from where it is now. */
+const ramp = ({ gain, context }, to, secs) => {
+    const now = context.currentTime, level = within(to)
     if (gain.cancelAndHoldAtTime) gain.cancelAndHoldAtTime(now)
     else { gain.cancelScheduledValues(now); gain.setValueAtTime(gain.value, now) }
     if (secs > 0) gain.linearRampToValueAtTime(level, now + secs)
