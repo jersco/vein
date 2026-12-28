@@ -246,7 +246,7 @@ A step that would change nothing is passed over: a screen of one pixel a point h
 Everything else on the screen, what lies over the door included, stays as sharp and as quick as it was.
 
 - Only frames that follow one that asked for them are timed: a door that stands still is never made coarser.
-- The frames are judged every 45 of them, or every two seconds. They are slow when more than half came 21 ms or more
+- The frames are judged every 45 of them, or every two seconds. They are slow when one in eight or more came 21 ms or more
   after the one before (40 ms at 30 a second, or where the person saves power).
 - On an iPhone, a Mac and in a browser that tells it (Chromium), the chip's own time for a frame is known, and decides:
   frames that come late while it takes under 11 ms are not the doors' doing, and nothing is given up for them. Else the

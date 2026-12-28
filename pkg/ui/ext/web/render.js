@@ -146,6 +146,8 @@ export class Renderer {
         // while the app starts.
         this.started = started
         this.programs = null
+        // Begun with them, though it is needed only once a door moves by itself: begun then, that frame would wait for it.
+        this.laying = this.layer()
         // Says whether a door's shader is linked without waiting for it, to a painter that can ask for another frame.
         this.parallel = this.again === lost ? null : gl.getExtension('KHR_parallel_shader_compile')
         this.batches = {}
@@ -336,7 +338,11 @@ export class Renderer {
         if (!this.parting) return false
         const w = this.canvas.width, h = this.canvas.height
         if (!this.parting.kept) {
-            this.kept ??= { frame: gl.createFramebuffer(), lay: this.layer() }
+            if (!this.kept) {
+                this.kept = { frame: gl.createFramebuffer(), lay: this.laying }
+                gl.useProgram(this.laying)
+                gl.uniform1i(gl.getUniformLocation(this.laying, 'picture'), 7)
+            }
             const { kept } = this
             gl.activeTexture(gl.TEXTURE7)
             if (kept.w !== w || kept.h !== h) {
@@ -376,8 +382,6 @@ export class Renderer {
         const gl = this.gl, p = gl.createProgram()
         LAY.forEach((source, i) => { const s = gl.createShader(i ? gl.FRAGMENT_SHADER : gl.VERTEX_SHADER); gl.shaderSource(s, source); gl.compileShader(s); gl.attachShader(p, s) })
         gl.linkProgram(p)
-        gl.useProgram(p)
-        gl.uniform1i(gl.getUniformLocation(p, 'picture'), 7)
         return p
     }
 

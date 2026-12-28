@@ -13,6 +13,9 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
   step and then taken back, and a heavy world stuttered for good.
 - One late frame in eight is enough to act on, where the chip's time is known and where it is not. It took more than half.
 
+- The first time a door moves by itself on the web no longer waits for a shader: what lays the bars over it is built at the
+  start, with the others.
+
 ### A moving world costs a phone much less
 
 - While only what is behind a door moves, nothing else is built, shaped or painted: the bars, cards and words over it are
