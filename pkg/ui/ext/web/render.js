@@ -1,4 +1,5 @@
 // Draws Blood's frames with WebGL2: what pkg/ui/mac/metal_mac.m does on Apple devices.
+import { DOOR, noted, stillFrom } from './still.js'
 import { Bitmaps } from './text.js'
 import * as shaders from './shaders.js'
 import { SOFTEN, Softener } from './soften.js'
@@ -122,6 +123,7 @@ export class Renderer {
     setup() {
         const gl = this.gl
         this.softener = this.kept = null
+        this.before = null
         // The chip's time for a frame of late, in hundredths of a millisecond, where the browser tells it. 0: not known.
         this.chip = 0
         this.turn = 0
@@ -197,21 +199,54 @@ export class Renderer {
 
     /** Puts a decoded picture in a slot, or empties it. */
     picture(slot, bitmap) {
-        const gl = this.gl, old = this.pictures.get(slot)
-        this.whole = false
-        // A door may show it: no layer of doors keeps a picture from before.
-        if (this.doors) this.doors.fresh = true
-        if (old) { gl.deleteTexture(old); this.pictures.delete(slot) }
-        if (!bitmap) return
+        const gl = this.gl
+        if (!bitmap) { this.hang(slot, null); return }
         const t = gl.createTexture()
         gl.activeTexture(gl.TEXTURE6)
         gl.bindTexture(gl.TEXTURE_2D, t)
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
         gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4)
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, bitmap)
-        Object.assign(t, { wide: bitmap.width, high: bitmap.height })
+        this.hang(slot, t, bitmap.width, bitmap.height)
+    }
+
+    /** Has a slot show the texture `t`, or nothing. */
+    hang(slot, t, wide, high) {
+        const gl = this.gl, old = this.pictures.get(slot)
+        this.whole = false
+        this.before = null
+        // A door may show it: no layer of doors keeps a picture from before.
+        if (this.doors) this.doors.fresh = true
+        if (old) { gl.deleteTexture(old); this.pictures.delete(slot) }
+        if (!t) return
+        gl.activeTexture(gl.TEXTURE6)
+        gl.bindTexture(gl.TEXTURE_2D, t)
+        Object.assign(t, { wide, high })
         for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v)
         this.pictures.set(slot, t)
+    }
+
+    /** Puts a picture in a slot that comes in strips (unpack.js), one a frame, so that no frame waits for all of it: twenty
+     *  megabytes at once are a stumble. The slot shows what it did until the last is there. False once `gone` says that
+     *  nobody wants it any more. */
+    async brought(slot, { width, height, parts }, gone) {
+        const gl = this.gl, t = gl.createTexture(), on = () => { gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, t) }
+        on()
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height)
+        let y = 0
+        for (const part of parts) {
+            // A page in the background has no frames.
+            if (y) await new Promise((done) => { const late = setTimeout(done, 100); requestAnimationFrame(() => { clearTimeout(late); done() }) })
+            if (gone() || gl.isContextLost()) { for (const one of parts) one.close(); gl.deleteTexture(t); return false }
+            on()
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
+            gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4)
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, gl.RGBA, gl.UNSIGNED_BYTE, part)
+            y += part.height
+            part.close()
+        }
+        this.hang(slot, t, width, height)
+        return true
     }
 
     /** The next frame of a moving picture, in the texture of the one before. */
@@ -219,6 +254,7 @@ export class Renderer {
         const gl = this.gl, t = this.pictures.get(slot)
         if (!t || t.w !== w || t.h !== h) { this.picture(slot, source); const made = this.pictures.get(slot); if (made) Object.assign(made, { w, h }); return }
         this.whole = false
+        this.before = null
         gl.activeTexture(gl.TEXTURE6)
         gl.bindTexture(gl.TEXTURE_2D, t)
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
@@ -308,6 +344,7 @@ export class Renderer {
             if (!this.bitmaps.full) break
             const stuck = again && !this.bitmaps.grow()
             this.bitmaps.clear()
+            this.before = null
             if (stuck) break
         }
         const keys = this.glyphs.keys
@@ -318,13 +355,17 @@ export class Renderer {
         const bands = new Set()
         for (const b of Object.values(this.batches)) for (const k of b.ranges.keys()) bands.add(k)
         this.bands = [...bands].sort((x, y) => x - y)
-        this.parting = undefined
+        this.parting = this.doors?.places.length ? this.part() : null
         this.whole = true
         this.wash = this.washed()
-        this.doors?.prepare()
-        this.begin(this.wash)
-        this.paint()
-        gl.disable(gl.BLEND)
+        this.calm = 0
+        const cut = this.cutting()
+        if (cut === null) {
+            this.doors?.prepare()
+            this.begin(this.wash)
+            this.paint()
+            gl.disable(gl.BLEND)
+        } else this.laid(cut)
         this.bytes = this.ints = this.floats = null
         return true
     }
@@ -332,40 +373,50 @@ export class Renderer {
     /** Draws the last frame once more, with the doors as they are now: nothing is read or uploaded for it. What lies over
      *  the last door is painted once, into a picture laid over the doors of every such frame. False where it takes a whole frame. */
     repeat() {
-        const gl = this.gl
-        if (!this.whole || !this.doors || gl.isContextLost()) return false
-        if (this.parting === undefined) this.parting = this.part()
-        if (!this.parting) return false
-        const w = this.canvas.width, h = this.canvas.height
-        if (!this.parting.kept) {
-            if (!this.kept) {
-                this.kept = { frame: gl.createFramebuffer(), lay: this.laying }
-                gl.useProgram(this.laying)
-                gl.uniform1i(gl.getUniformLocation(this.laying, 'picture'), 7)
-            }
-            const { kept } = this
-            gl.activeTexture(gl.TEXTURE7)
-            if (kept.w !== w || kept.h !== h) {
-                if (kept.picture) gl.deleteTexture(kept.picture)
-                Object.assign(kept, { w, h, picture: gl.createTexture() })
-                gl.bindTexture(gl.TEXTURE_2D, kept.picture)
-                gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h)
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-                gl.bindFramebuffer(gl.FRAMEBUFFER, kept.frame)
-                gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, kept.picture, 0)
-            }
-            gl.bindTexture(gl.TEXTURE_2D, null)
-            gl.bindFramebuffer(gl.FRAMEBUFFER, kept.frame)
-            this.begin()
-            this.paint('over')
-            gl.disable(gl.BLEND)
-            gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-            this.parting.kept = true
+        if (!this.whole || !this.doors || !this.parting || this.gl.isContextLost()) return false
+        const { kept } = this
+        // One that leaves something of the interface out is made anew once the interface rests.
+        if (!kept || kept.cut === null || kept.cut !== DOOR && this.calm++ > 8) { this.keep(DOOR); this.calm = 0 }
+        this.laid(this.kept.cut)
+        return true
+    }
+
+    /** Paints what lies from `cut` on into the kept picture. */
+    keep(cut) {
+        const gl = this.gl, w = this.canvas.width, h = this.canvas.height
+        if (!this.kept) {
+            this.kept = { frame: gl.createFramebuffer(), lay: this.laying }
+            gl.useProgram(this.laying)
+            gl.uniform1i(gl.getUniformLocation(this.laying, 'picture'), 7)
         }
+        const { kept } = this
+        gl.activeTexture(gl.TEXTURE7)
+        if (kept.w !== w || kept.h !== h) {
+            if (kept.picture) gl.deleteTexture(kept.picture)
+            Object.assign(kept, { w, h, picture: gl.createTexture() })
+            gl.bindTexture(gl.TEXTURE_2D, kept.picture)
+            gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h)
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+            gl.bindFramebuffer(gl.FRAMEBUFFER, kept.frame)
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, kept.picture, 0)
+        }
+        gl.bindTexture(gl.TEXTURE_2D, null)
+        gl.bindFramebuffer(gl.FRAMEBUFFER, kept.frame)
+        this.begin()
+        this.paint('over', cut)
+        gl.disable(gl.BLEND)
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+        kept.cut = cut
+        kept.waits = 0
+    }
+
+    /** Draws what lies under `cut`, and the kept picture over it. */
+    laid(cut) {
+        const gl = this.gl
         this.doors.prepare()
         this.begin(this.wash)
-        this.paint('under')
+        this.paint('under', cut)
         gl.useProgram(this.kept.lay)
         gl.activeTexture(gl.TEXTURE7)
         gl.bindTexture(gl.TEXTURE_2D, this.kept.picture)
@@ -374,7 +425,21 @@ export class Renderer {
         // Not left bound where the next one is painted into it.
         gl.bindTexture(gl.TEXTURE_2D, null)
         gl.disable(gl.BLEND)
-        return true
+    }
+
+    /** Where this frame is cut: what lies from there on is as it was in the last frame, and is in the kept picture. Null
+     *  where nothing worth it is, and the frame is painted whole. A map under a finger moves the pins on it, not the bars. */
+    cutting() {
+        const { kept } = this, still = this.parting ? stillFrom(this) : null
+        this.before = this.parting ? noted(this) : null
+        // The kept picture holds what lies from its own cut on, so that must be still.
+        const holds = kept && kept.cut !== null && kept.w === this.canvas.width && kept.h === this.canvas.height && still && (still.cut === DOOR || kept.cut !== DOOR && kept.cut >= still.cut)
+        if (kept && !holds) kept.cut = null
+        if (!still || !still.worth) return holds ? kept.cut : null
+        kept && (kept.waits = holds && kept.cut !== still.cut ? kept.waits + 1 : 0)
+        // More has come to rest than the picture holds: it is made anew when that has lasted.
+        if (!holds || kept.waits > 8) this.keep(still.cut)
+        return this.kept.cut
     }
 
     /** What lays the kept picture. */
@@ -424,17 +489,18 @@ export class Renderer {
         gl.bindTexture(gl.TEXTURE_2D, this.clips)
     }
 
-    /** Draws the bands of the frame: all of it, or of its `part` 'under' and with the last door or 'over' it. */
-    paint(part) {
-        const gl = this.gl, w = this.canvas.width, h = this.canvas.height, { hides, parting } = this
+    /** Draws the bands of the frame: all of it, or of its `part` what lies 'under' the band `cut` or from it on, 'over'. At
+     *  `DOOR` the cut is right behind the last door. */
+    paint(part, cut) {
+        const gl = this.gl, w = this.canvas.width, h = this.canvas.height, { hides, parting } = this, door = part && cut === DOOR
         for (const k of this.bands) {
-            if (part === 'under' && k > parting.key || part === 'over' && k < parting.key) continue
+            if (part === 'under' && (door ? k > parting.key : k >= cut) || part === 'over' && k < (door ? parting.key : cut)) continue
             const under = hides && k < hides.key
             if (under && hides.y <= 0) continue
             const rows = under ? Math.min(Math.ceil((hides.y + 1) * h / this.height), h) : h
             const within = [0, h - rows, w, rows]
             if (under) { gl.enable(gl.SCISSOR_TEST); gl.scissor(...within) }
-            this.band(k, within, under, part && k === parting.key ? part : null)
+            this.band(k, within, under, door && k === parting.key ? part : null)
             if (under) gl.disable(gl.SCISSOR_TEST)
         }
     }

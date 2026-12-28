@@ -1,5 +1,6 @@
 // Finds plugins, runs calls and brings the answers back: pkg/native/ios for web pages. See docs/native.md.
 import { readLooks, styledEditor, styles } from './styled.js'
+import { raster, unpacked } from './unpack.js'
 
 /** Reads what `native.Args` packed. A value that is not there reads as 0, false or "". */
 export class Reader {
@@ -330,10 +331,13 @@ export class Native {
             const unpack = () => decode(blob, w * devicePixelRatio, h * devicePixelRatio)
             bitmap = await (blob.size < LARGE ? unpack() : turn(stop.signal, unpack))
         } catch (e) { if (!stop.signal.aborted) console.warn(`Blood: the picture ${source} did not load.`, e) }
-        if (stop.signal.aborted) { bitmap?.close(); return }
+        if (stop.signal.aborted) { for (const one of bitmap?.parts ?? [bitmap]) one?.close(); return }
         // Without a picture, a height of 1 says the server was not reached, so another try is worth it.
         const size = bitmap ? [bitmap.width, bitmap.height] : [0, unreached ? 1 : 0]
-        if (bitmap) { host.renderer.picture(slot, bitmap); bitmap.close() }
+        if (bitmap) {
+            if (!bitmap.parts) { host.renderer.picture(slot, bitmap); bitmap.close() }
+            else if (!await host.renderer.brought(slot, bitmap, () => stop.signal.aborted)) return
+        }
         // A page in the background takes no events, so this waits until it is back.
         while (!host.send(259, slot, ...size)) { await new Promise((r) => setTimeout(r, 200)); if (stop.signal.aborted || host.broken) return }
     }
@@ -352,7 +356,7 @@ export class Native {
 // A photo takes its whole size in memory while it is unpacked, so of the large files two are at a time and the rest
 // wait, in the order they were asked for. What has left the screen is given up by Blood, so those waiting are on it.
 // Small files go at once: waiting would only make them later.
-const LARGE = 500_000
+const LARGE = 500_000, SMALL = 40_000
 let unpacking = 0
 const waiting = []
 function turn(signal, work) {
@@ -371,7 +375,7 @@ function next() {
     }
 }
 
-/** No larger than the screen needs, turned the way the camera was held. */
+/** No larger than the screen needs, turned the way the camera was held: a bitmap, or a large one's strips (unpack.js). */
 async function decode(blob, w, h) {
     const plain = { premultiplyAlpha: 'none', colorSpaceConversion: 'default' }
     if (blob.type.startsWith('image/svg')) {
@@ -383,11 +387,8 @@ async function decode(blob, w, h) {
         c.getContext('2d').drawImage(image, 0, 0, c.width, c.height)
         return createImageBitmap(c, plain)
     }
-    const full = await createImageBitmap(blob, plain), shrink = Math.min(1, Math.max(w / full.width, h / full.height), 4096 / Math.max(full.width, full.height))
-    if (shrink > 0.75) return full
-    const small = await createImageBitmap(full, { ...plain, resizeWidth: Math.max(1, Math.round(full.width * shrink)), resizeHeight: Math.max(1, Math.round(full.height * shrink)), resizeQuality: 'high' })
-    full.close()
-    return small
+    // Off this thread, but for small ones, which are no work.
+    return (blob.size > SMALL && await unpacked(blob, w, h)) || raster(blob, w, h)
 }
 
 // MARK: Files

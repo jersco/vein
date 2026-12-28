@@ -520,6 +520,8 @@ struct UiMetal {
     // What lay over the doors of whole frame number `kept_of` (again.inc); that of `kept_not` cannot be kept.
     uint64_t                   full_frames, kept_of, kept_not;
     id<MTLTexture>             kept_tex;
+    // From where on the kept picture holds what is drawn (still.inc), and for how many frames it could hold more.
+    uint32_t                   kept_cut, kept_calm;
 
     // One permit per frame in flight: a ring slot's CPU writes wait until the command buffer
     // that last read that slot has completed, so an upload never lands under a running GPU pass.
@@ -6674,7 +6676,12 @@ uint64_t ui_metal_render_frame(
         if (ov_max_band > 0u) memcpy(lf.ov_band_mask, ov_band_mask, sizeof(lf.ov_band_mask));
         m->encode_ri = ri;
         m->encode_pending = true;
-        if (!encode_frame_passes(m, cb, target_tex, overlay_tex, skip_overlay_on_base, &lf, post_pass_on)) {
+        bool laid = false;
+#if TARGET_OS_IOS
+        if (use_offscreen || overlay_tex || skip_overlay_on_base || post_pass_on || atlas_cleared || color_atlas_cleared) m->kept_of = 0uLL;
+        else laid = encode_still(m, cb, target_tex, &lf);
+#endif
+        if (!laid && !encode_frame_passes(m, cb, target_tex, overlay_tex, skip_overlay_on_base, &lf, post_pass_on)) {
             m->encode_pending = false;
             if (tracing) trace_finish_drop(m, use_offscreen, sync_transaction, t_tr0, t_tr_dr, 0uLL, TRACE_PH_ENCODE, gn, &tf);
             return drop_frame(m);

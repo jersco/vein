@@ -262,6 +262,7 @@ export class Doors {
             return false
         }
         layout.stages = null
+        if (this.on) this.on.program = null
         if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
             const errors = stages.map((stage) => gl.getShaderInfoLog(stage)).join('')
             renderer.amiss(`A door's shader: ${errors || gl.getProgramInfoLog(program)}`)
@@ -331,6 +332,7 @@ export class Doors {
         const gl = this.renderer.gl, key = `${slot} ${across} ${down}`, old = this.arrays.get(key)
         if (old?.from === texture) return old.array
         if (old) gl.deleteTexture(old.array)
+        if (this.on) this.on.textures = []
         gl.activeTexture(gl.TEXTURE6)
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.made.copy)
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0)
@@ -518,7 +520,7 @@ export class Doors {
         gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, made.uniforms)
         made.has = null
         // What the chip has on now, so that a draw that wants what is already on says nothing.
-        const state = { blend: true, cull: false, sheer: false }
+        const state = this.on = { blend: true, cull: false, sheer: false, program: null, textures: [] }
         gl.enable(gl.BLEND)
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
         for (const draw of place.draws) this.one(draw, state, place.samples > 0)
@@ -573,10 +575,13 @@ export class Doors {
         if (!count?.instances || !count.corners) return
         // Painted once its pictures are there.
         for (const t of draw.textures) if (!this.renderer.pictures.get(t.slot)) { this.missed = true; return }
-        gl.useProgram(layout.program)
-        for (const [i, t] of draw.textures.entries()) {
-            const texture = this.renderer.pictures.get(t.slot)
+        // A land is a hundred draws of ten shaders, and in Safari each call goes to another process.
+        if (state.program !== layout.program) gl.useProgram(state.program = layout.program)
+        for (let i = 0; i < draw.textures.length; i++) {
+            const t = draw.textures[i], texture = this.renderer.pictures.get(t.slot)
             const array = t.across && this.layers(t.slot, texture, t.across, t.down)
+            if (state.textures[i] === (array || texture)) continue
+            state.textures[i] = array || texture
             gl.activeTexture(gl.TEXTURE3 + i)
             gl.bindTexture(array ? gl.TEXTURE_2D_ARRAY : gl.TEXTURE_2D, array || texture)
         }

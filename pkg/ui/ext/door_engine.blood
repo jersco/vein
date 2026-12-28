@@ -83,9 +83,7 @@ struct DoorCall { op: u32, id: u64, data: Vec<u8> }
 /// same for a painted box that moves by the clock.
 struct DoorBook {
     shaders: Vec<u64> = []
-    held: Vec<u64> = []
-    /// Where in `held` the next name is looked for first (`finds`).
-    next: u64 = 0
+    held: ui.engine.Names = ui.engine.Names {}
     /// Bytes a draw named without bringing them, under a name the window did not hold: it held them under another, as
     /// records and indices are, or kept records and `written` ones. `View.held` brings these from then on.
     twice: Vec<u64> = []
@@ -386,29 +384,27 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
     book.coarse = false
     // With no door but a moving canvas, the window is still asked whether it saves power: see `DoorBook.heard`. After a
     // door with depth it is told once more that there is none, so that it lets that door's layer go.
-    if places.len() == 0u64 && book.held.len() == 0u64 && !d.has_movers() && !book.deep { book.due_ns = 0u64; return calls }
+    if places.len() == 0u64 && book.held.list.len() == 0u64 && !d.has_movers() && !book.deep { book.due_ns = 0u64; return calls }
     book.deep = false
     // Everything a door of this draw names, on screen or not: the rest is forgotten.
-    let named: Vec<u64> = []
+    let named = ui.engine.Names {}
     // A frame that is the doors' alone names what the last one did.
     if !book.alone { for door in d.doors {
         for i in 0..door.draws.len() {
-            if door.draws[i].written { named.push(written_name(door.number, i)) }
-            else if !door.draws[i].records.nothing() { named.push(door.draws[i].records.hash) }
-            if !door.draws[i].vertices.nothing() { named.push(door.draws[i].vertices.hash) }
-            if !door.draws[i].indices.nothing() { named.push(door.draws[i].indices.hash ^ INDICES) }
+            if door.draws[i].written { named.add(written_name(door.number, i)) }
+            else if !door.draws[i].records.nothing() { named.add(door.draws[i].records.hash) }
+            if !door.draws[i].vertices.nothing() { named.add(door.draws[i].vertices.hash) }
+            if !door.draws[i].indices.nothing() { named.add(door.draws[i].indices.hash ^ INDICES) }
         }
     } }
     if !book.alone {
-        let kept: Vec<u64> = []
-        let next: u64 = 0
-        for h in book.held {
-            if finds(named, h, mut next) { kept.push(h) }
+        let kept = ui.engine.Names {}
+        for h in book.held.list {
+            if named.has(h) { kept.add(h) }
             else { calls.push(ui.engine.DoorCall { op: OP_KEEP, id: h, data: [] }) }
         }
-        book.held = kept
+        if kept.list.len() < book.held.list.len() { book.held = kept }
     }
-    book.next = 0u64
     let due: u64 = 0
     let frame = std.bytes.Bytes.with_capacity(4u64 + places.len() * 176u64)
     frame.push_u32_le(places.len().to_u32())
@@ -459,7 +455,7 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
                     sent.push(i)
                     let data: Vec<u8> = Vec.with_capacity<u8>(size)
                     if draw.wrote { data.append_copy(draw.now) } else { data.append_copy(draw.records.bytes) }
-                    if !finds(book.held, records, mut book.next) { book.held.push(records) }
+                    book.held.add(records)
                     calls.push(ui.engine.DoorCall { op: OP_KEEP, id: records, data })
                 }
             } else {
@@ -526,14 +522,14 @@ fn DoorBook.heard(mut book: ui.engine.DoorBook, said: u64) -> bool {
 /// Has the window hold the bytes of `k` under `name`, and answers that name: 0 for none.
 priv fn keep(k: ui.Kept, op: u32, name: u64, mut book: ui.engine.DoorBook, mut calls: Vec<ui.engine.DoorCall>) -> u64 {
     if k.nothing() { return 0u64 }
-    if finds(book.held, name, mut book.next) { return name }
+    if book.held.has(name) { return name }
     if k.file != "" {
-        book.held.push(name)
+        book.held.add(name)
         calls.push(ui.engine.DoorCall { op: if op == OP_INDICES { OP_FILE_INDICES } else { OP_FILE }, id: name, data: bytes_of(k.file) })
     } else if k.bytes.len() > 0u64 {
         // A name without its bytes (`View.held`) is one the screen held when `draw` ran; if it has lost it since,
         // `doors_given` has the next draw bring them.
-        book.held.push(name)
+        book.held.add(name)
         let data: Vec<u8> = Vec.with_capacity<u8>(k.bytes.len())
         data.append_copy(k.bytes)
         calls.push(ui.engine.DoorCall { op, id: name, data })
@@ -552,15 +548,42 @@ priv fn holds(list: Vec<u64>, x: u64) -> bool {
     false
 }
 
-/// `holds`, looked for from `next` on, which is then behind it: one frame names the same as the last in the same order.
+/// Names, each once, in the order they came; whether one is there is asked hundreds of times a frame.
+struct Names {
+    list: Vec<u64> = []
+    /// Each name at the first free place from its own on, 0 where there is none: at most half of them are taken.
+    slots: Vec<u64> = []
+}
+
+fn Names.clear(mut n: ui.engine.Names) { n.list.clear(); n.slots.clear() }
+
+/// Where `x` is, or the free place it would have.
 @budget(max_heap_allocs: 0)
-priv fn finds(list: Vec<u64>, x: u64, mut next: u64) -> bool {
-    let n = list.len()
-    for k in 0..n {
-        let i = (next + k) % n
-        if list[i] == x { next = i + 1u64; return true }
+priv fn Names.place(n: ui.engine.Names, x: u64) -> u64 {
+    let last = n.slots.len() - 1u64
+    let i = (x.wrapping_mul(0x9E37_79B9_7F4A_7C15u64) >> 32u32) & last
+    for _ in 0..n.slots.len() {
+        if n.slots[i] == 0u64 || n.slots[i] == x { break }
+        i = (i + 1u64) & last
     }
-    false
+    i
+}
+
+@budget(max_heap_allocs: 0)
+fn Names.has(n: ui.engine.Names, x: u64) -> bool { n.slots.len() > 0u64 && x != 0u64 && n.slots[n.place(x)] == x }
+
+fn Names.add(mut n: ui.engine.Names, x: u64) {
+    if x == 0u64 || n.has(x) { return }
+    n.list.push(x)
+    if n.list.len() * 2u64 > n.slots.len() {
+        let room = std.num.max<u64>(n.slots.len() * 2u64, 64u64)
+        n.slots.clear()
+        for _ in 0..room { n.slots.push(0u64) }
+        for y in n.list { let i = n.place(y); n.slots[i] = y }
+        return
+    }
+    let i = n.place(x)
+    n.slots[i] = x
 }
 
 priv fn written_name(door: u64, draw: u64) -> u64 { WRITTEN | ((door.wrapping_mul(std.hash.FNV_PRIME) ^ draw) & (WRITTEN - 1u64)) }

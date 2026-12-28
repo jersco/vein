@@ -7,6 +7,15 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 - `http.socket` on the web takes a path such as `/line`: a socket to the server the page came from.
 - `sound.volume` fades a playing sound to another volume, at once or over a number of seconds.
 
+### Bars over a moving map cost nothing
+
+- Where a map moves the pins on it, only the pins are painted again: the bars, cards and words over them, which are as they
+  were in the last frame, come from a finished picture, on an iPhone and on the web. A dragged map took a third less of the
+  graphics chip's time in our heaviest app. Nothing is to be declared for it: the painter finds what is still by itself.
+- Large pictures on the web are unpacked in a worker and go to the graphics chip in strips of 4 MB a frame. In Safari a
+  sheet of 20 MB that came while something moved held the page up for a tenth of a second.
+- A door says only what changed from one draw to the next, which is about half as many calls to the browser.
+
 ### Doors with many files
 
 - On the web a door reads 24 of its files at once and asks again for one that a busy server turned away. Of some hundred
