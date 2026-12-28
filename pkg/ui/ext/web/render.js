@@ -236,17 +236,38 @@ export class Renderer {
     /** Runs `draw`, a frame, and takes the chip's time for every eighth. */
     timed(draw) {
         const { gl, timer } = this
-        if (!timer || this.asking || this.turn++ % 8) { draw(); this.answer(); return }
+        if (!timer) { this.watched(draw); return }
+        if (this.asking || this.turn++ % 8) { draw(); this.answer(); return }
         const query = gl.createQuery()
         gl.beginQuery(timer.TIME_ELAPSED_EXT, query)
         try { draw() } finally { gl.endQuery(timer.TIME_ELAPSED_EXT) }
         this.asking = query
     }
+    /** The same where the browser does not tell, as on every iPhone: a frame now and then is watched until the chip is done
+     *  with it, often at first and then twice a second. Nothing waits for that. */
+    watched(draw) {
+        const { gl } = this, every = this.turn < 60 ? 6 : 30
+        draw()
+        if (this.asking || this.again === lost || this.turn++ % every || !this.doors?.places.length || gl.isContextLost()) return
+        const began = performance.now(), sync = this.asking = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), { port1, port2 } = new MessageChannel()
+        gl.flush()
+        const over = () => { gl.deleteSync(sync); port1.close(); if (this.asking === sync) this.asking = null }
+        port1.onmessage = () => {
+            if (this.asking !== sync || gl.isContextLost()) { over(); return }
+            const took = performance.now() - began
+            if (gl.getSyncParameter(sync, gl.SYNC_STATUS) !== gl.SIGNALED) { if (took < 120) port2.postMessage(0); else over(); return }
+            over()
+            this.took(took * 100)
+        }
+        port2.postMessage(0)
+    }
+    /** Of late, not of one frame: `took` is in hundredths of a millisecond. */
+    took(took) { if (took > 0 && took < 5e4) this.chip = Math.min(Math.max(Math.round(this.chip ? this.chip + (took - this.chip) * 0.4 : took), 1), 65535) }
     answer() {
         const { gl, timer, asking } = this
         if (!asking || gl.isContextLost() || !gl.getQueryParameter(asking, gl.QUERY_RESULT_AVAILABLE)) return
         const took = gl.getParameter(timer.GPU_DISJOINT_EXT) ? 0 : gl.getQueryParameter(asking, gl.QUERY_RESULT) / 1e4
-        if (took > 0 && took < 5e4) this.chip = Math.min(Math.max(Math.round(this.chip ? this.chip + (took - this.chip) * 0.4 : took), 1), 65535)
+        this.took(took)
         gl.deleteQuery(asking)
         this.asking = null
     }
