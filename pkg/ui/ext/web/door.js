@@ -62,7 +62,15 @@ const named = (low, high) => low + ((high ^ (high >>> 21)) & 0x1FFFFF) * 4294967
 // Whether two boxes of pixels (x, y, w, h) have a pixel in common.
 const meet = (a, b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
 // Whether two stretches of bytes are the same.
-const alike = (a, b) => a?.length === b.length && a.every((x, i) => x === b[i])
+const alike = (a, b) => {
+    if (a?.length !== b.length) return false
+    // Four bytes at a time: a crowd is some hundred kilobytes, and is asked for at every frame.
+    const words = (a.byteOffset | b.byteOffset) & 3 ? 0 : a.length >>> 2
+    const x = new Uint32Array(a.buffer, words && a.byteOffset, words), y = new Uint32Array(b.buffer, words && b.byteOffset, words)
+    for (let i = 0; i < words; i++) if (x[i] !== y[i]) return false
+    for (let i = words * 4; i < a.length; i++) if (a[i] !== b[i]) return false
+    return true
+}
 
 // How many files are read at once: of some hundred, a server or a proxy before it turns the rest away.
 const AT_ONCE = 24
