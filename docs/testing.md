@@ -7,6 +7,11 @@ in its folder, and `vein test notes` those of the app `notes`. A test that does 
 compiler's words, and the others run; an unknown name or a missing bracket still stops them all. A file that ends in
 `_slow_tests.blood`, such as a benchmark that a busy computer fails, runs only with `vein test --slow`.
 
+A test runs your app unoptimized, which is the quickest to compile. For an app whose own work is heavy, `--release` is quicker
+by far: one test of a strategy game took 7 seconds after a change in place of 45. All that Blood checks is checked all the same,
+but what a test prints is left out: a failed one says less, and files that a door names are not looked for. Run that test again
+without it.
+
 ```blood
 namespace tasks.app_tests
 
@@ -65,6 +70,7 @@ have what they need.
 ```
 vein test                  every test of the app
 vein test -k "water"       only tests with these words in their name
+vein test --release        built as released: far quicker for an app that works hard, such as a game
 vein test --watch          again after every change, only what the change can affect; see --on below
 vein test --junit out.xml  also as JUnit XML, for CI
 vein test --report         also a page, .vein/report/index.html

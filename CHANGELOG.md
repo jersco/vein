@@ -4,6 +4,7 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+- `vein test --release` runs tests built as released. One of a large game takes 7 seconds after a change in place of 45.
 - A list that lies over ground held by `zoom_by_fingers` scrolls by a finger. The ground under it took the drag, so a tall card over a map could
   only be scrolled by a wheel.
 - A sideways list (`vein.side_scroll`, `vein.scroll_row`, the sideways columns of `vein.table`) follows a finger by painting alone. It drew
