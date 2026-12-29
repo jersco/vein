@@ -2948,6 +2948,7 @@ static bool grow_glyph_atlas(UiMetal *m, bool is_color, uint32_t min_size) {
         return false;
     }
     atlas_packer_on_grow(is_color ? &m->color_pack : &m->glyph_pack, 1u, 1u, 1u, new_size);
+    atomic_fetch_add_explicit(&m->memo_stale, 1u, memory_order_release); // Kept glyphs say where they are in shares of the old size.
     return true;
 }
 

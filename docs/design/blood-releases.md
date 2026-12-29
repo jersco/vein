@@ -59,6 +59,9 @@ remove the workaround if the code gets simpler, and the entry. The `--opt 1` in 
 - `ui.FieldSelection` is `ui.doc.Selection`, a package of theirs in `pkg/ui/doc` that is carried as it is. `empty()` is `is_empty()`.
 - A run of text gives its size in 64ths of a point, not 16ths: `ext/web/render.js`, `ext/android/host/text.cpp`, `metal_mac.m`.
 - Several messages sent by one `on` reach it one after another before the next `draw`, which was run between them before.
+- Their letter atlas on Apple devices grows when it is full, and letters say where they are in shares of its size. What
+  `ext/mac/glyph_memo.inc` had kept then pointed at nothing, and words that did not change went missing. Nothing but a look at a
+  running app showed it.
 - Left out: line height and letter spacing of their font (ours stand in `ext/slab/font`), blending in linear light, the hint for
   the frame rate, and the fading of a picture that leaves. Our hosts let go of pictures past the window, so another picture
   could stand in its place: `Window.headless` turns it off, as theirs do on the iPhone.

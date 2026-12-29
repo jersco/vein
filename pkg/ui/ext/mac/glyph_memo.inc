@@ -48,7 +48,7 @@ static inline bool memo_usable(const UiMetal *m) {
     return !m->glyph_budget_short && !m->glyph_stage_short && !m->atlas_overflowed;
 }
 
-// The memo of this frame, emptied when the atlas or a face changed since it was filled.
+// The memo of this frame, emptied when the atlas grew or a face changed since it was filled.
 static GlyphMemo *glyph_memo(UiMetal *m) {
     if (!m->memo) m->memo = calloc(1, sizeof(GlyphMemo));
     GlyphMemo *g = m->memo;
