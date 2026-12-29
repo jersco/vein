@@ -15,6 +15,14 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 - What a door is given is told apart from what it has several times faster on every platform.
 - The frame meter does not call a picture late that nobody asked for: a world painted 20 times a second behind a sheet reads
   as the pace the screen would have kept.
+- No tap gets lost any more when a frame is late. A finger that came down and left while a long frame was drawn was taken
+  for one that holds, because a browser draws again before it says that the finger left. A tap, a hold, a drag and a double
+  tap are now told apart by the finger's own times, however late they are worked on: a hold waits until frames come in time
+  again, and one given too soon is taken back (`.Cancel`).
+- A tap is on what the finger came down on. A draw between the two that moved a button, or put something over it, took the
+  tap away, or gave it to what lay beneath. A button that is gone by then is not pressed, and nothing else is.
+- A redraw takes no press away. When a door's file or a picture had come, the host had all drawn again by saying the
+  window's size once more, and that ended the press at hand: on the web a tap was lost just as something new appeared.
 - An app's own `system_event` is called in a build too, not only in its tests. So an app can hear that it is left
   (`ui.EV_AWAY`) and change what it keeps before it is saved. One that has a `system_event` says `s.system.follow(mut w, ev)`
   in it, as every example does; without that line its `system` learns nothing.

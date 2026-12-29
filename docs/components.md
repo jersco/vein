@@ -2098,6 +2098,10 @@ moves what is under it. Let go without moving, a finger's hold is a long press: 
 moving comes first, say `.ShiftFrame` instead: the mouse's plain drag then moves what is zoomed there and draws with
 Shift held, a finger does as before, and your block hears the same.
 
+What a finger did is told by its own times, also when a frame took long and it is only heard later: down and up within 0.42
+seconds is a tap. It is on what the finger came down on, even if a draw moved that or covered it before the finger left. A
+hold that a late frame gave too soon ends with `.Cancel`, so take back there what `.Start` began.
+
 ```blood
 v.col("board", ui.Box { w: .Fill, h: .Fixed(420.0) }) { mut v =>
     // No zoom on a double tap, the last `false`: two taps are the app's.

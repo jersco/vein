@@ -1,0 +1,180 @@
+/// A tap is one by the finger's own times and places, however late it is worked on, and it is on what the finger came
+/// down on, whatever a draw puts there before it leaves. A host whose frame was late draws again before it says what
+/// waited meanwhile: Chromium draws two frames first.
+namespace testing.late_tap_tests
+
+pub enum Msg { Key, Ground(u32), Holds, Let(bool), Dragged, Dropped }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    /// What a draw between down and up may change.
+    moved: bool = false
+    covered: bool = false
+    gone: bool = false
+    keys: u64 = 0
+    taps: u64 = 0
+    clicks: u32 = 0
+    holds: u64 = 0
+    cancelled: u64 = 0
+    drags: u64 = 0
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        v.stack("page", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+            v.col("ground", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                if v.pan(.Hold) is .Some(ev) { if ev.kind is .Start { v.answer(.Holds) } else if ev.kind is .Cancel { v.answer(.Let(true)) } else if ev.kind is .End { v.answer(.Let(false)) } }
+                if v.pan(.Any) is .Some(ev) { if ev.kind is .Start { v.answer(.Dragged) } }
+                if v.tap() is .Some(t) { v.answer(.Ground(t.clicks)) }
+                v.col("above", ui.Box { h: .Fixed(if s.moved { 300.0 } else { 100.0 }) }) { mut _v => () }
+                if !s.gone { v.button_box("Key", "Key", .Fixed(100.0), .Fixed(50.0), ui.StyleId.none(), .Key) }
+            }
+            if s.covered {
+                v.col("lid", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.covers()
+                    if v.tap() is .Some(_) { v.answer(.Dropped) }
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Key => s.keys += 1
+            .Ground(n) => { s.taps += 1; s.clicks = n }
+            .Holds => s.holds += 1
+            .Let(back) => if back { s.cancelled += 1 }
+            .Dragged => s.drags += 1
+            .Dropped => s.taps += 100
+        }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+priv const MS: u64 = 1_000_000
+
+/// What a host says of a finger that was there at `at`, with nothing drawn after it.
+priv fn says(mut p: testing.Phone<Msg>, mut app: App, phase: u32, x: f32, y: f32, at: u64) {
+    let _ = p.happen(mut app, ui.engine.HostEvent { kind: ui.touch.EV_TOUCH, mods: phase, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: at }, [])
+}
+
+/// A frame that took `ms`, and as many more in time as the host draws before it says what waited.
+priv fn late(mut p: testing.Phone<Msg>, mut app: App, ms: u64, more: u64 = 1) {
+    p.w.now_ns += ms * MS
+    for _ in 0..=more { p.frame(mut app) }
+}
+
+priv fn opened(mut app: App) -> testing.Phone<Msg> {
+    let p = testing.phone<Msg>()
+    app.system = p.system
+    p.show(mut app)
+    p.frame(mut app)
+    p
+}
+
+test "a tap that waits behind a late frame is a tap, on a key and on the ground" {
+    for (y, key) in [(125.0f32, true), (600.0f32, false)] {
+        for stall in [500u64, 700u64, 3000u64] {
+            let app = App {}
+            let p = opened(mut app)
+            let t = p.w.now_ns
+            says(mut p, mut app, ui.touch.DOWN, 50.0, y, t)
+            late(mut p, mut app, stall)
+            says(mut p, mut app, ui.touch.UP, 52.0, y, t + 60 * MS)
+            p.show(mut app)
+            assert p.check(app.holds == 0u64 && app.keys == (if key { 1u64 } else { 0u64 }) && app.taps == (if key { 0u64 } else { 1u64 }),
+                "after ${stall} ms at $y: ${app.keys} keys, ${app.taps} taps, ${app.holds} holds")
+        }
+    }
+}
+
+test "a hold given too soon is taken back when the finger turns out to have left" {
+    for (y, key) in [(125.0f32, true), (600.0f32, false)] {
+        let app = App {}
+        let p = opened(mut app)
+        let t = p.w.now_ns
+        says(mut p, mut app, ui.touch.DOWN, 50.0, y, t)
+        // So many frames in time that no host could still have something to say.
+        late(mut p, mut app, 700, 8)
+        assert p.check(app.holds == 1u64, "it holds")
+        says(mut p, mut app, ui.touch.UP, 50.0, y, t + 60 * MS)
+        p.show(mut app)
+        assert p.check(app.cancelled == 1u64 && app.keys + app.taps == 1u64 && app.keys == (if key { 1u64 } else { 0u64 }), "${app.cancelled} taken back, ${app.keys} keys, ${app.taps} taps")
+    }
+}
+
+test "a finger that rests holds in its time, and on a phone that is always slow too" {
+    for (gap, most) in [(16u64, 480u64), (90u64, 600u64), (200u64, 1300u64)] {
+        let app = App {}
+        let p = opened(mut app)
+        let t = p.w.now_ns
+        says(mut p, mut app, ui.touch.DOWN, 50.0, 600.0, t)
+        while app.holds == 0u64 && p.w.now_ns < t + 3000 * MS { p.w.now_ns += (gap - 16) * MS; p.frame(mut app) }
+        let took = (p.w.now_ns - t) / MS
+        assert p.check(app.holds == 1u64 && took >= 400u64 && took <= most, "frames of ${gap} ms: ${app.holds} holds after ${took} ms")
+        says(mut p, mut app, ui.touch.UP, 50.0, 600.0, p.w.now_ns)
+        p.show(mut app)
+        assert p.check(app.taps == 0u64 && app.cancelled == 0u64, "what held is no tap: ${app.taps}")
+    }
+}
+
+test "a flick that waits behind a late frame drags, and holds nothing" {
+    let app = App {}
+    let p = opened(mut app)
+    let t = p.w.now_ns
+    says(mut p, mut app, ui.touch.DOWN, 50.0, 600.0, t)
+    late(mut p, mut app, 700, 8)
+    for k in 1u64..=5u64 { says(mut p, mut app, ui.touch.MOVE, 50.0 + k.to_f32() * 20.0, 600.0, t + k * 16 * MS) }
+    says(mut p, mut app, ui.touch.UP, 150.0, 600.0, t + 90 * MS)
+    p.show(mut app)
+    assert p.check(app.drags == 1u64 && app.cancelled == app.holds && app.taps == 0u64, "${app.drags} drags, ${app.holds} holds, ${app.cancelled} taken back, ${app.taps} taps")
+}
+
+test "a tap goes to what the finger came down on, though a draw moved it, covered it or took it away" {
+    let ways: [(str, f32, u64, u64); 6] = [("moved", 125.0, 1u64, 0u64), ("covered", 125.0, 1u64, 0u64), ("gone", 125.0, 0u64, 0u64),
+        ("covered", 600.0, 0u64, 1u64), ("moved", 325.0, 0u64, 1u64), ("moved", 600.0, 0u64, 1u64)]
+    for (way, y, keys, taps) in ways {
+        let app = App {}
+        let p = opened(mut app)
+        let t = p.w.now_ns
+        says(mut p, mut app, ui.touch.DOWN, 50.0, y, t)
+        if way == "moved" { app.moved = true } else if way == "covered" { app.covered = true } else { app.gone = true }
+        p.show(mut app)
+        p.frame(mut app)
+        says(mut p, mut app, ui.touch.UP, 50.0, y, t + 60 * MS)
+        p.show(mut app)
+        assert p.check(app.keys == keys && app.taps == taps, "$way at $y: ${app.keys} keys, ${app.taps} taps")
+    }
+}
+
+test "two taps make a double tap by their own times" {
+    // Between them 200 ms, and a late frame before the second is heard; and 600 ms, both heard after one late frame.
+    for (apart, first_late, clicks) in [(200u64, false, 2u32), (600u64, true, 1u32)] {
+        let app = App {}
+        let p = opened(mut app)
+        let t = p.w.now_ns
+        if first_late { late(mut p, mut app, 900) }
+        says(mut p, mut app, ui.touch.DOWN, 50.0, 600.0, t)
+        says(mut p, mut app, ui.touch.UP, 50.0, 600.0, t + 60 * MS)
+        if !first_late { late(mut p, mut app, 900) }
+        says(mut p, mut app, ui.touch.DOWN, 50.0, 600.0, t + apart * MS)
+        says(mut p, mut app, ui.touch.UP, 50.0, 600.0, t + (apart + 60) * MS)
+        p.show(mut app)
+        assert p.check(app.taps == 2u64 && app.clicks == clicks, "${apart} ms apart: ${app.taps} taps, the last is number ${app.clicks}")
+    }
+}
+
+test "a tap outlives a redraw that a door or a picture asks for, and a window that changes size" {
+    for (y, key) in [(125.0f32, true), (600.0f32, false)] {
+        for high in [874i32, 800i32] {
+            let app = App {}
+            let p = opened(mut app)
+            let t = p.w.now_ns
+            says(mut p, mut app, ui.touch.DOWN, 50.0, y, t)
+            let _ = p.happen(mut app, ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0u32, a: 402 * 16, b: high * 16, t_ns: t + 20 * MS }, [])
+            p.frame(mut app)
+            says(mut p, mut app, ui.touch.UP, 50.0, y, t + 60 * MS)
+            p.show(mut app)
+            assert p.check(app.keys == (if key { 1u64 } else { 0u64 }) && app.taps == (if key { 0u64 } else { 1u64 }), "$high high, at $y: ${app.keys} keys, ${app.taps} taps")
+        }
+    }
+}

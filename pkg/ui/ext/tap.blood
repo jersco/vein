@@ -74,13 +74,42 @@ const NEAR: f32 = 40.0
 
 fn taps_again(since_ns: u64, t_ns: u64, dx: f32, dy: f32) -> bool { t_ns < since_ns + TWICE && std.f32.abs(dx) < NEAR && std.f32.abs(dy) < NEAR }
 
-/// The last tap told, for counting those that follow at once, and the small control that takes the press at hand from
-/// beside.
+/// The last tap told, for counting those that follow at once; the small control that takes the press at hand from
+/// beside, and the listener that press came down on; and the finger's own time for what is told now, 0 when no finger
+/// made it. After a late frame the scene's clock is ahead of that.
 @derive(Copy)
-struct Clicked { of: ui.Id = ui.Id.none(), button: ui.Button = .Left, t_ns: u64 = 0, x: f32 = 0.0, y: f32 = 0.0, count: u32 = 0, beside: Option<ui.Id> = .None }
+struct Clicked { of: ui.Id = ui.Id.none(), button: ui.Button = .Left, t_ns: u64 = 0, x: f32 = 0.0, y: f32 = 0.0, count: u32 = 0, beside: Option<ui.Id> = .None, on: ui.Id = ui.Id.none(), pub own_ns: u64 = 0 }
 
-/// A press came down: notes the small control that takes it from beside, with nothing under the point itself.
-pub fn press_began<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { w.eph.clicked.beside = w.beside(ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0) }
+/// A press came down: notes the small control that takes it from beside, with nothing under the point itself, and who
+/// hears a tap there. That one hears it, whatever a draw puts there before the finger has left.
+pub fn press_began<Msg>(mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) {
+    let (x, y) = (ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
+    w.eph.clicked.beside = w.beside(x, y)
+    w.eph.clicked.on = if w.tap_target(x, y) is .Some(p) { p.id } else { ui.Id.none() }
+}
+
+/// The listener the press at hand came down on, where it is still there.
+priv fn Scene.came_down_on<Msg>(w: ui.Scene<Msg>) -> Option<ui.PanAt> {
+    let n = w.slab.v.pans.len()
+    for k in 0..n {
+        let p = w.slab.v.pans[n - 1 - k]
+        if p.id == w.eph.clicked.on && !(p.hears is .Finger) && p.node.to_u64() < w.slab.v.decl.len() { return .Some(p) }
+    }
+    .None
+}
+
+/// The control a quick tap at `x`, `y` came down on, when that is no longer what is there: a draw between the two moved
+/// it or put something over it. It is pressed all the same.
+pub fn Scene.moved_from_under<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> Option<ui.Id> {
+    if w.eph.drag is .Some(_) { return .None }
+    let down = w.eph.grip?
+    if w.pick(.Control, x, y) is .Some(up) && up.target == down.target { return .None }
+    let id = ui.Id { bits: down.target.owner.key }
+    if w.control(id)?.target == down.target { .Some(id) } else { .None }
+}
+
+/// When what is told now happened, by the finger's own clock.
+fn Scene.own_time<Msg>(w: ui.Scene<Msg>, t_ns: u64) -> u64 { if w.eph.clicked.own_ns != 0 { w.eph.clicked.own_ns } else { t_ns } }
 
 priv fn Scene.beside<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> Option<ui.Id> {
     // As the press picks it: a cover is nothing.
@@ -147,9 +176,9 @@ priv fn Scene.tap_target<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> Option<ui.Pan
     .None
 }
 
-/// Tells the listener at `x`, `y` of a tap. False when there is none.
-priv fn tell_tap<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, x: f32, y: f32, t_ns: u64) -> bool {
-    let .Some(p) = w.tap_target(x, y) else { return false }
+/// Tells the listener `to` of a tap at `x`, `y`. False when there is none.
+priv fn tell_tap<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, to: Option<ui.PanAt>, x: f32, y: f32, t_ns: u64) -> bool {
+    let .Some(p) = to else { return false }
     let i = p.node.to_u64()
     let rect = w.slab.shown.presented[i]
     let (lx, ly) = w.slab.shown.turn_at(i).back(x, y)
@@ -157,6 +186,7 @@ priv fn tell_tap<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: 
     if w.in_world(p.node, rect, lx, ly) is .Some((wx, wy)) { lx = wx; ly = wy }
     let button = w.by_button()
     let last = w.eph.clicked
+    let t_ns = w.own_time(t_ns)
     let count = if last.of == p.id && last.button == button && taps_again(last.t_ns, t_ns, x - last.x, y - last.y) { last.count + 1 } else { 1 }
     w.eph.clicked = ui.Clicked { of: p.id, button, t_ns, x, y, count }
     let t = ui.Tap { x: lx, y: ly, button, clicks: count, mods: w.by_mods(), rect }
@@ -171,8 +201,9 @@ pub fn released<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A
     let (x, y) = (ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
     // A box that hears over its own control has the tap in place of it, also where that one was only near: the press is
     // let go of unsent.
-    let instead = w.eph.clicked.beside is .Some(_) || (w.tap_target(x, y) is .Some(p) && p.hears is .Over)
-    let _ = tell_tap(mut w, mut app, x, y, ev.t_ns)
+    let to = w.came_down_on()
+    let instead = w.eph.clicked.beside is .Some(_) || (to is .Some(p) && p.hears is .Over)
+    let _ = tell_tap(mut w, mut app, to, x, y, ev.t_ns)
     if instead && w.eph.press_to(ui.Id.none()) { w.repaint() }
 }
 
@@ -180,7 +211,8 @@ pub fn released<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A
 /// shows what a hold shows, as it does at once where nothing drags or clicks with it.
 pub fn click_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.engine.HostEvent) {
     let (x, y) = (ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
-    if tell_tap(mut w, mut app, x, y, ev.t_ns) || w.by_button() != .Right { return }
+    let to = w.tap_target(x, y)
+    if tell_tap(mut w, mut app, to, x, y, ev.t_ns) || w.by_button() != .Right { return }
     let at = (std.num.max<f32>(x, 0.0).to_u32() << 14) | std.num.max<f32>(y, 0.0).to_u32()
     for phase in [ui.PAN_MENU, ui.PAN_END] {
         ui.pan_event(mut w, mut app, ui.engine.HostEvent { kind: ui.EV_PAN, mods: (phase << 28) | at, a: ev.a, b: ev.b, t_ns: ev.t_ns }, true)

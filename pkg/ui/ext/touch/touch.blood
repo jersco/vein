@@ -36,6 +36,8 @@ pub const BY_UPRIGHT: u32 = 512u32
 pub const EV_CLICK: u32 = 274u32
 /// In `mods` of `EV_UP`: the press never went far enough to be a drag.
 pub const CLICKED: u32 = 1u32
+/// With it: by the finger's own times it was down shorter than a hold, so it is a tap on what it came down on.
+pub const TAPPED: u32 = 2u32
 
 /// A wheel or two fingers on a trackpad. `mods` is `flags << 28 | x << 14 | y`, where in whole points, 13 bits each; `a` and `b` are
 /// how far the content is to move, in sixteenths.
@@ -71,6 +73,14 @@ priv const GLOW: u64 = 100_000_000
 /// How far a finger may wander and still be a tap.
 priv const PLAY: f32 = 7.0
 priv const HOLD: u64 = 420_000_000
+/// A frame this long after the last one is late, and a host may still have touches to say that are older than it: a
+/// browser draws one or two frames first. No hold begins until frames have come in time for `CAUGHT_UP`, but one press
+/// waits for no more than `LATE_FRAMES` of them, or a phone that is always slow would never hold.
+priv const LATE: u64 = 100_000_000
+priv const CAUGHT_UP: u64 = 50_000_000
+priv const LATE_FRAMES: u32 = 4
+/// A frame is drawn for the moment it is seen, so a hold may begin this long before its time by the finger's clock.
+priv const EARLY: u64 = 40_000_000
 /// Two fingers that lift one a moment after the other drag nothing: the one that stays counts from where it is so long.
 priv const BOTH: u64 = 80_000_000
 /// UIScrollView's normal deceleration rate, a millisecond.
@@ -161,6 +171,11 @@ pub struct Contact {
     dark: bool = false
     /// Whether it had its long press, or went too far for one.
     rested: bool = false
+    /// It has what it has by resting on it.
+    holds: bool = false
+    /// The last late frame since it came down, and how many there were.
+    late_ns: u64 = 0
+    late: u32 = 0
     /// It moved since the last frame.
     moved: bool = false
     /// What is shown is ahead of its newest place.
@@ -300,6 +315,7 @@ pub fn Touch.hear(mut t: ui.touch.Touch, ev: ui.engine.HostEvent, seen: ui.touch
         if t.one.finger is .Up { t.coast = 0.0 } else if id == t.one.id { t.cancelled(say) }
     } else if !(t.one.finger is .Up) && id == t.one.id {
         t.one.keys = (ev.mods >> KEYS) & 0xF
+        t.too_soon(ev.t_ns, say)
         if phase == MOVE {
             t.one.x = x
             t.one.y = y
@@ -316,6 +332,7 @@ pub fn Touch.hear(mut t: ui.touch.Touch, ev: ui.engine.HostEvent, seen: ui.touch
 pub fn Touch.frame(mut t: ui.touch.Touch, shown_ns: u64, seen: ui.touch.Seen, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
     t.seen = seen
     t.knock = false
+    if shown_ns > t.frame_ns + LATE && t.one.late < LATE_FRAMES { t.one.late += 1; t.one.late_ns = shown_ns }
     if !(t.swipe is .None) && shown_ns >= t.wheeled_ns + SWIPE_OVER { t.swipe_over(shown_ns, say) }
     if t.one.finger is .Pinching {
         if t.one.moved || t.two.moved || t.one.ahead { t.pinched(shown_ns, say) }
@@ -330,10 +347,11 @@ pub fn Touch.frame(mut t: ui.touch.Touch, shown_ns: u64, seen: ui.touch.Seen, sa
             t.track(t.one.x, t.one.y, say)
         }
         if t.one.finger is .Pressed && t.one.dark && !t.one.held && shown_ns >= t.one.since_ns + LIGHT { t.one.dark = false; t.light(LIGHT_ON, say) }
-        if t.one.finger is .Pressed && !t.one.caught && !t.one.rested && shown_ns >= t.one.since_ns + HOLD {
+        if t.one.finger is .Pressed && !t.one.caught && !t.one.rested && shown_ns >= t.one.since_ns + HOLD && shown_ns >= t.one.late_ns + CAUGHT_UP {
             t.one.rested = true
             if t.pan(ui.PAN_HOLD, t.one.x, t.one.y, say) {
                 t.one.finger = .Panning
+                t.one.holds = true
                 t.one.far = true
                 t.knock = !t.one.mouse
             }
@@ -400,6 +418,9 @@ priv fn Touch.began(mut t: ui.touch.Touch, now: u64, x: f32, y: f32, mouse: bool
     t.one.trail.add(now, x, y)
     t.one.since_ns = now
     t.one.rested = false
+    t.one.holds = false
+    t.one.late = 0
+    t.one.late_ns = 0
     t.one.moved = false
     t.one.ahead = false
     t.one.far = false
@@ -410,12 +431,30 @@ priv fn Touch.began(mut t: ui.touch.Touch, now: u64, x: f32, y: f32, mouse: bool
     t.coast = 0.0
     t.owed = 0.0
     if t.glows_ns != 0 { t.glows_ns = 0; t.light(LIGHT_OFF, say) }
-    t.one.dark = !mouse && !t.one.caught
-    if t.one.caught { return }
+    t.one.dark = false
+    if !t.one.caught { t.presses(say) }
+}
+
+/// The first finger presses what is where it came down.
+priv fn Touch.presses(mut t: ui.touch.Touch, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+    let (x, y) = (t.one.x0, t.one.y0)
+    t.one.dark = !t.one.mouse
     if t.one.dark { t.seen = say(EV_LIGHT, LIGHT_WAITS, sixteenths(x), sixteenths(y)) }
     t.point(ui.engine.EV_DOWN, x, y, say)
     // What is dragged is no page: it shows the finger at once.
     if t.one.dark && t.seen.grabbed { t.one.dark = false; t.light(LIGHT_ON, say) }
+}
+
+/// The finger says something of a time before the hold it was given: a late frame gave it while that still waited to be
+/// heard. The hold is taken back, and the press is again what it was.
+priv fn Touch.too_soon(mut t: ui.touch.Touch, now: u64, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+    if !(t.one.finger is .Panning) || !t.one.holds || now + EARLY >= t.one.since_ns + HOLD { return }
+    let _ = t.pan(ui.PAN_CANCEL, t.one.x0, t.one.y0, say)
+    t.one.finger = .Pressed
+    t.one.holds = false
+    t.one.rested = false
+    t.one.far = false
+    t.presses(say)
 }
 
 /// The right or the middle button came down: it presses nothing, and whatever the right one would open when held opens
@@ -547,7 +586,7 @@ priv fn Touch.ended(mut t: ui.touch.Touch, now: u64, x: f32, y: f32, say: |u32, 
         return
     }
     let dragged = t.one.finger is .Dragging
-    if !dragged && !t.one.caught { t.point(ui.engine.EV_UP, x, y, say) }
+    if !dragged && !t.one.caught { t.point(ui.engine.EV_UP, x, y, say, now < t.one.since_ns + HOLD) }
     if t.one.dark { t.one.dark = false; t.glows_ns = now + GLOW; t.light(LIGHT_ON, say) }
     t.one.finger = .Up
     if t.one.mouse { t.one.last_x = x; t.one.last_y = y }
@@ -583,7 +622,7 @@ priv fn Touch.leave(mut t: ui.touch.Touch, say: |u32, u32, i32, i32| -> ui.touch
 @budget(max_heap_allocs: 0)
 priv fn Touch.by(t: ui.touch.Touch) -> u32 { if t.one.mouse { MOUSE } else { 0u32 } }
 
-priv fn Touch.point(mut t: ui.touch.Touch, kind: u32, x: f32, y: f32, say: |u32, u32, i32, i32| -> ui.touch.Seen) {
+priv fn Touch.point(mut t: ui.touch.Touch, kind: u32, x: f32, y: f32, say: |u32, u32, i32, i32| -> ui.touch.Seen, quick: bool = false) {
     if kind == ui.engine.EV_DOWN || kind == ui.engine.EV_UP { t.tell(say) }
     if kind == ui.engine.EV_DOWN {
         // A press that would move the keyboard, or bring it up, may be the start of a scroll: it waits.
@@ -598,7 +637,7 @@ priv fn Touch.point(mut t: ui.touch.Touch, kind: u32, x: f32, y: f32, say: |u32,
         }
     }
     // A press says whether a mouse made it: a finger leaves the keyboard with the field that has it.
-    let mods = if kind == ui.engine.EV_DOWN { t.by() } else if kind == ui.engine.EV_UP && !t.one.far { CLICKED } else { 0u32 }
+    let mods = if kind == ui.engine.EV_DOWN { t.by() } else if kind == ui.engine.EV_UP && !t.one.far { if quick { CLICKED | TAPPED } else { CLICKED } } else { 0u32 }
     t.seen = say(kind, mods, sixteenths(x), sixteenths(y))
 }
 

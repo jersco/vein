@@ -87,6 +87,8 @@ async function record(name, act, { touch = true, before } = {}) {
         async down(x, y) { clock = Date.now() / 1000; await this.touch('touchStart', [[x, y]]) },
         async move(x, y, ms = 10) { await page.waitForTimeout(ms); clock += ms / 1000; await this.touch('touchMove', [[x, y]]) },
         async both(type, points, ms = 10) { await page.waitForTimeout(ms); clock += ms / 1000; await this.touch(type, points) },
+        /** Stays down where it is: the finger's own clock goes on too. */
+        async rest(ms) { await page.waitForTimeout(ms); clock += ms / 1000 },
         async up(ms = 8) { await page.waitForTimeout(ms); clock += ms / 1000; await this.touch('touchEnd', []) },
         /** In a straight line from `from` to `to`, a place every `ms`. */
         async line(from, to, steps, ms = 10) {
@@ -130,19 +132,19 @@ await record('flick on a moving list', async (page, f) => {
 })
 await record('tap', async (_, f) => { await f.down(208, 525); await f.up(60) })
 await record('tap with a tremble', async (_, f) => { await f.down(87, 173); await f.move(90, 176); await f.move(91, 177); await f.up(30) })
-await record('hold', async (page, f) => { await f.down(87, 173); await page.waitForTimeout(700); await f.up() })
+await record('hold', async (_, f) => { await f.down(87, 173); await f.rest(700); await f.up() })
 await record('drag back and forth', async (_, f) => {
     await f.down(200, 500); await f.line([200, 500], [200, 400], 12); await f.line([200, 400], [200, 560], 18); await f.line([200, 560], [200, 470], 10); await f.up(100)
 })
 await record('slider', async (_, f) => { await f.down(170, 636); await f.line([170, 636], [300, 640], 20); await f.up(100) })
-await record('slider, held first', async (page, f) => { await f.down(170, 636); await page.waitForTimeout(600); await f.line([170, 636], [80, 636], 15); await f.up(100) })
+await record('slider, held first', async (_, f) => { await f.down(170, 636); await f.rest(600); await f.line([170, 636], [80, 636], 15); await f.up(100) })
 /** The page of lists and one of its rows, by where they are. */
 const lists = (row) => async (page, f) => {
     await page.getByRole('button', { name: 'Lists' }).click({ force: true }); await page.waitForTimeout(800)
     await page.getByRole('button', { name: row }).click({ force: true }); await page.waitForTimeout(1500)
 }
 await record('swipe a row', async (_, f) => { await f.down(330, 160); await f.line([330, 160], [150, 162], 14); await f.up(20) }, { before: lists('Mail') })
-await record('hold and carry a row', async (page, f) => { await f.down(200, 160); await page.waitForTimeout(650); await f.line([200, 160], [200, 270], 16, 16); await f.up(150) }, { before: lists('Order') })
+await record('hold and carry a row', async (_, f) => { await f.down(200, 160); await f.rest(650); await f.line([200, 160], [200, 270], 16, 16); await f.up(150) }, { before: lists('Order') })
 await record('cancel', async (page, f) => { await f.down(200, 500); await f.line([200, 500], [200, 430], 7); await f.both('touchCancel', []) })
 await record('two fingers', async (page, f) => {
     await f.down(150, 500)

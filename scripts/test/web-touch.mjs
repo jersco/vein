@@ -97,6 +97,7 @@ function made(page) {
     return {
         down: (x, y) => send([['pointerdown', at[0] = x, at[1] = y]]),
         move: (x, y) => send([['pointermove', at[0] = x, at[1] = y]]),
+        rest: (ms) => page.waitForTimeout(ms),
         up: () => send([['pointerup', ...at]]),
         /** Down at the first place, on to each of the others, and up. */
         swipe: (places) => send([['pointerdown', ...places[0]], ...places.slice(1).map((p) => ['pointermove', ...p]), ['pointerup', ...places.at(-1)]]),
@@ -126,6 +127,8 @@ async function open(mouse = false) {
     const finger = {
         down: (x, y) => { time = Date.now() / 1000; return touch('touchStart', x, y) },
         async move(x, y) { time += 0.01; await touch('touchMove', x, y); await page.waitForTimeout(10) },
+        /** Stays down where it is, and its own clock goes on too. */
+        async rest(ms) { await page.waitForTimeout(ms); time += ms / 1000 },
         up: () => { time += 0.01; return touch('touchEnd') },
         async swipe(places) {
             await finger.down(...places[0])
@@ -221,7 +224,7 @@ const checks = []
     // The menu's line: a row's own offer of "Copy" to a screen reader is only as high as its words.
     const lines = () => page.evaluate(() => [...window.now.values()].filter((n) => n.label === 'Copy' && n.h > 30).length)
     await finger.down(200, 160)
-    await page.waitForTimeout(800)
+    await finger.rest(800)
     const menu = await lines()
     const knocked = await page.evaluate(() => window.knocks)
     for (let y = 168; y <= 272; y += 8) await finger.move(200, y)

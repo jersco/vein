@@ -199,6 +199,13 @@ pub fn cancel<Msg>(mut w: ui.Scene<Msg>) {
     if w.eph.press_to(ui.Id.none()) { w.pending = w.pending.join(.Paint) }
 }
 
+/// Whether the window has another size now. A host also says `EV_RESIZE` with the same one, to have all drawn again: when
+/// a picture or a door's file has come, or the graphics chip lost what it had.
+pub fn resizes<Msg>(w: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> bool {
+    let now = w.vp()
+    ev.kind == ui.engine.EV_RESIZE && (std.f32.abs(ev.a.to_f32() / 16.0 - now.w) > 0.1 || std.f32.abs(ev.b.to_f32() / 16.0 - now.h) > 0.1)
+}
+
 /// Added to `mods` of an answer or a picture: another event is about to follow, so there is nothing to draw yet.
 /// The host asks for a frame at the next refresh, and that one draws all that came in between.
 pub const LATER: u32 = 0x10000u32
@@ -294,7 +301,8 @@ pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, e
     // Told before the press is let go of, as what it draws is what was tapped.
     if ev.kind == ui.engine.EV_UP && (ev.mods & ui.touch.CLICKED) != 0 { ui.released(mut w, mut app, ev, zoomed) }
     // EV_BLUR decodes to Input.Cancel below; clearing grip early would suppress DragKind.Cancel.
-    if ev.kind == ui.engine.EV_RESIZE || ev.kind == ui.engine.EV_SCROLL {
+    // A window that changes size under a finger, as a browser's does when its bar folds, ends a drag but no tap.
+    if (w.is_dragging() && resizes(w, ev)) || ev.kind == ui.engine.EV_SCROLL {
         if w.is_dragging() {
             w.input(mut app, .Cancel)
             if w.quit { return }
@@ -312,7 +320,10 @@ pub fn route<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, e
         let leads = ev.kind == ui.engine.EV_KEY && ui.engine.leads_on(w)
         // Nor does one on a button, after which a form may give a field the keyboard to show its fault.
         let typed = ev.kind == ui.engine.EV_KEY && editor(w) is .Some(_)
-        w.input(mut app, input)
+        if ev.kind == ui.engine.EV_UP && (ev.mods & ui.touch.TAPPED) != 0 && w.moved_from_under(ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0) is .Some(id) {
+            w.input(mut app, .Cancel)
+            w.input(mut app, .Activate { id })
+        } else { w.input(mut app, input) }
         if ev.kind == ui.engine.EV_MOVE { ui.hover_move(mut w, mut app, ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0) }
         if ev.kind == ui.engine.EV_KEY && ev.a == ui.tokens.KEY_ENTER.to_i32() && typed && !listed && !leads && editor(w) is .Some(_) { w.done_typing() }
         if ev.kind == ui.engine.EV_UP { w.end_claim() }
