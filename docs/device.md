@@ -2226,7 +2226,7 @@ pub fn App.on_msg(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Http(.Got(res)) => {
             if !res.ok() { s.problem = "The server said no (${res.status})." ; return }
             // Send this to your own server, which checks it, before you believe what it says.
-            s.token = try { std.json.decode<Tokens>(res.text())?.id_token } catch { _ => "" }
+            s.token = try { std.json.decode<Tokens>(res.text())?.id_token } catch { std.json.Bad { .. } => "" }
             s.state = ""
             let _ = secure.put(mut cmds, "id_token", s.token)
         }

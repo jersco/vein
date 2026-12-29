@@ -59,7 +59,7 @@ pub fn translate(folder: str, namespace_: str, bnaga: str, shelf: Vec<Pack> = []
     for file in files {
         let own = read_text(join(folder, file))?
         made_of.insert(file.clone(), hex_of(hash(own)))
-        let joined = pasted(join(folder, file), folder, own, packs.clone())?
+        let joined = pasted(join(folder, file), folder, own, packs)?
         for (name, sum) in joined.parts { made_of.insert(name.clone(), sum.clone()) }
         made.push(one_shader(folder, file, joined, prelude, temp, bnaga)?)
     }
@@ -105,7 +105,7 @@ fn Turn.out(t: Turn, to: str, options: Vec<str>) -> str needs { Mac } fails { St
     args.push(t.all.clone())
     args.push("${t.temp}/$to")
     let r = run_command(command(args, "", []))
-    if !r.ok { fail Stop { words: shader_words(r.words(), t.all, t.path, t.lines, t.joined.clone()) } }
+    if !r.ok { fail Stop { words: shader_words(r.words(), t.all, t.path, t.lines, t.joined) } }
     read_text("${t.temp}/$to")?
 }
 
@@ -129,7 +129,7 @@ fn placed(line: str, file: str, before: u64, from: Joined, mut head: str) -> str
         else if line[quoted_ + wgsl_word(line, quoted_).len()..].starts_with(" |") { (quoted_, quoted_) }
         else { return line.clone() }
     let digits = wgsl_word(line, start)
-    let n = try { std.text.parse_u64(digits)? } catch { _ => return line.clone() }
+    let n = try { std.text.parse_u64(digits)? } catch { std.Malformed { .. } => return line.clone(), std.Overflow => return line.clone() }
     if n <= before { return line.clone() }
     let (of, number) = from.place(n - before)
     let now = "$number"
@@ -322,7 +322,7 @@ fn bindings(code: str) -> Map<str, u64> {
         j += 3
         if code[j..].starts_with("<uniform>") { j += 9 }
         let name = wgsl_word(code, wgsl_space(code, j))
-        let n = try { std.text.parse_u64(number)? } catch { _ => continue }
+        let n = try { std.text.parse_u64(number)? } catch { std.Malformed { .. } => continue, std.Overflow => continue }
         if name != "" { found.insert(name, n) }
     }
     found
@@ -360,7 +360,7 @@ fn glsl(source: str) -> str {
         // The digits run into `_vs` or `_fs`.
         let digits = if number.contains("_") { number[0..(found_at(number, "_", 0) ?? 0)].clone() } else { number.clone() }
         let rest = p[digits.len()..].clone()
-        let n = try { std.text.parse_u64(digits)? } catch { _ => 0u64 }
+        let n = try { std.text.parse_u64(digits)? } catch { std.Malformed { .. } => 0u64, std.Overflow => 0u64 }
         out = if n >= 4 && (rest.starts_with("_vs") || rest.starts_with("_fs")) { "${out}picture${n - 4}${rest}" } else { "${out}_group_0_binding_$p" }
     }
     out
@@ -423,7 +423,7 @@ pub fn make_shaders(top: str, namespace_: str) -> bool needs { Mac } fails { Sto
     let fine = true
     for folder in folders {
         try {
-            let (count, _) = translate(folder, namespace_.clone(), bnaga.clone())?
+            let (count, _) = translate(folder, namespace_, bnaga)?
             say("${join(folder, SHADERS)}: $count shader${if count > 1 { "s" } else { "" }}")
         } catch { Stop { words } => { say(red(words)); fine = false } }
     }
@@ -461,7 +461,7 @@ fn Session.shaders(mut s: Session, files: Vec<str>) -> Vec<str> needs { Mac, Wir
     try {
         let bnaga = translator()?
         for folder in folders {
-            let (count, new_) = translate(folder, "", bnaga.clone(), s.p.shelf())?
+            let (count, new_) = translate(folder, "", bnaga, s.p.shelf())?
             let file = s.watch.brought(join(folder, SHADERS))
             written.push(file.clone())
             // After a mistake the places are still showing it: they get the code again, changed or not.

@@ -4,6 +4,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+- `vein lint` says what works but could be better in your own code: copies nobody needs, names nothing reads, failures that are
+  dropped. It is Blood's own linter, kept to the packages that are yours. About 350 needless copies went out of Vein with it.
 - `vein test --release` runs tests built as released. One of a large game takes 7 seconds after a change in place of 45.
 - A list that lies over ground held by `zoom_by_fingers` scrolls by a finger. The ground under it took the drag, so a tall card over a map could
   only be scrolled by a wheel.

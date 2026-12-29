@@ -11,6 +11,7 @@ const HELP: str = """
       vein build [WHAT]      makes the app to give to people: mac, web, ios, sim or android
       vein test              runs the app's tests
       vein check             finds mistakes without running anything
+      vein lint              what Blood would write better in your code
       vein open FILE|LINK    hands an .apk, an .app or an address to a place
       vein devices           what can run an app on this computer
       vein desktop           a Mac app for your projects and devices
@@ -33,10 +34,10 @@ const HELP: str = """
     """
 
 /// The commands, to find the one somebody meant.
-const COMMANDS: [str; 32] = ["new", "dev", "go", "run", "build", "test", "check", "open", "desktop", "devices", "logs", "ps", "stop", "session", "do", "mcp", "add", "plugins", "update", "remove", "config", "icons", "words", "serve", "measure", "shaders", "blood", "xcode", "setup", "doctor", "upgrade", "help"]
+const COMMANDS: [str; 33] = ["new", "dev", "go", "run", "build", "test", "check", "lint", "open", "desktop", "devices", "logs", "ps", "stop", "session", "do", "mcp", "add", "plugins", "update", "remove", "config", "icons", "words", "serve", "measure", "shaders", "blood", "xcode", "setup", "doctor", "upgrade", "help"]
 
 fn say_moved(words: str) needs { std.sys.Stdio } {
-    for line in moved(words) { say(yellow(line.clone())) }
+    for line in moved(words) { say(yellow(line)) }
 }
 
 fn commands() -> Vec<str> { [COMMANDS[i].clone() for i in 0..COMMANDS.len()] }
@@ -316,6 +317,7 @@ priv fn help_of(command: str) -> str {
               --fill    writes the missing ones into the files, empty, ready to translate
             """,
         "check" => "vein check [APP | PACKAGE]\n\nFinds mistakes in the app's code without running it, and calls a plugin declares that its Swift, Kotlin or\nJavaScript has no function for. A package goes by its name or folder, and a folder of packages means all of them.\n",
+        "lint" => LINT_HELP,
         "xcode" => "vein xcode\n\nOpens the project in Xcode. vein writes it from app.json and package.blood, so change those and not the project.\n",
         "setup" => """
             vein setup android
@@ -439,7 +441,7 @@ fn device(kind: str, name: str, away: bool = false) -> Device needs { Mac } fail
     if kind == "" && name == "" { if taken(phones(), simulators()) is .Some(d) { return d } }
     if away && (kind == "phone" || kind == "" && name != "") {
         let known = iphones(listed_phones())
-        if phone_for(known.clone(), name.clone()) is .Some(d) { return d }
+        if phone_for(known, name) is .Some(d) { return d }
         if name == "" && known.len() > 1u64 { fail Stop { words: "No iPhone can be reached. To build for one that is away, say which with --device: ${std.text.join(known.map { d => d.name.clone() }, ", ")}.", code: 3 } }
     } else if kind != "sim" && !(kind == "" && name == "") { if pick(phones(), name) is .Some(d) { return d.clone() } }
     if kind == "phone" { fail Stop { words: if name == "" { "No iPhone can be reached. Connect it with a cable and unlock it." } else { "There is no phone \"$name\". See: vein devices" }, code: 3 } }
@@ -549,8 +551,8 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             if q.words.len() > 2 { fail Stop { words: "Put quotes around a title with spaces: vein new ${q.words[0]} \"${std.text.join(q.words.slice(1, q.words.len()), " ")}\"" } }
             let template = q.value("--template")
             let starter = if template == "" { DEFAULT_TEMPLATE.clone() } else { template }
-            let p = make_app(q.words[0], if q.words.len() > 1 { q.words[1].clone() } else { "" }, starter.clone(), q.value("--bundle"), q.flag("--widget"))?
-            say(made_said(green("Made ${p.apps[0].title()}"), p.root.clone(), q.words[0], starter))
+            let p = make_app(q.words[0], if q.words.len() > 1 { q.words[1].clone() } else { "" }, starter, q.value("--bundle"), q.flag("--widget"))?
+            say(made_said(green("Made ${p.apps[0].title()}"), p.root, q.words[0], starter))
         },
         "dev" => {
             // Mistakes in the words are better told before anything starts.
@@ -641,7 +643,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             let folders = p.tested()
             if what != "" {
                 // A name with nothing to run must not look like tests that passed.
-                folders = p.asked_folders(what.clone(), folders)
+                folders = p.asked_folders(what, folders)
                 if folders.len() == 0 { fail Stop { words: "There are no tests in $what." } }
             }
             if folders.len() == 0 { fail Stop { words: "There are no tests yet. Put some in app_tests.blood: vein help test" } }
@@ -671,6 +673,11 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
             p.locked_or_stop()?
             if !p.check(ask(args, [], [])?.app()?)? { return 1 }
         },
+        "lint" => {
+            let q = ask(args, ["--all", "--fix"], [])?
+            let p = open_project()?
+            if !p.lint(if q.words.len() > 0 { q.words[0].clone() } else { "" }, q.flag("--all"), q.flag("--fix"))? { return 1 }
+        },
         "add" | "remove" | "update" => {
             let q = ask(args, [], ["--app"])?
             if name == "add" && q.words.len() == 0 { list_plugins(false)?; return 0 }
@@ -698,7 +705,7 @@ fn command_of(name: str, args: Vec<str>) -> u8 needs { Mac, Wires, std.sys.Signa
         "measure" => {
             let q = ask(args, [], ["--device", "--plan", "--json", "--painter"])?
             let place = q.one_of(["phone", "sim", "android", "web", "mac"])
-            measurable(place.clone())?
+            measurable(place)?
             let p = open_project()?
             let a = p.app(q.app()?)?
             if place == "web" { p.start_web(a, q.value("--json"))? }

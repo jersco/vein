@@ -206,6 +206,10 @@ the answers of the phone. See [testing.md](testing.md).
 `vein check` and `vein test` both take an app or a package by its name or folder, as `vein check notes/share`, and a
 folder of packages for all of them.
 
+`vein lint` says what works but could be better in your own code: copies nobody needs, names nothing reads, failures that
+are dropped. `--fix` mends what it can by itself, `--all` shows its advice too. What it is not to say goes into
+`blood-lint.json` beside `package.blood`: `{ "allow": ["large_copy_struct"] }`.
+
 ## Giving it to people
 
 ```sh

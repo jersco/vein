@@ -10,32 +10,32 @@ test "shaders written from .wgsl files are the committed ones, and a mistake nam
             for name in ["deep", "ground", "layer", "mark", "shape", "texel"] { let _ = tool.run(["cp", "$from/$name.wgsl", "$at/$name.wgsl"]) }
             tool.write("$at/a.blood", std.bytes.of_str("namespace proof\n"))?
             let bnaga = tool.translator()?
-            let (count, wrote) = tool.translate(at.clone(), "", bnaga.clone())?
+            let (count, wrote) = tool.translate(at, "", bnaga)?
             assert count == 6 && wrote
             // After a change to what is written: vein shaders scripts/test/door/proof
             assert tool.read_text("$at/shaders.gen.blood")? == tool.read_text("$from/shaders.gen.blood")?
-            let (_, again) = tool.translate(at.clone(), "", bnaga.clone())?
+            let (_, again) = tool.translate(at, "", bnaga)?
             assert !again
             // The translator sees the door's lines in front of the file's. Its words count the file's own.
             tool.write("$at/mark.wgsl", std.bytes.of_str("struct R { @location(0) a: f32 }\n@vertex\nfn vs(r: R) -> @builtin(position) vec4<f32> {\n    return vec4<f32>(nothing);\n}\n"))?
-            let said = try { let _ = tool.translate(at.clone(), "", bnaga.clone())?; "" } catch { tool.Stop { words } => words.clone() }
+            let said = try { let _ = tool.translate(at, "", bnaga)?; "" } catch { tool.Stop { words } => words.clone() }
             assert said.starts_with("$at/mark.wgsl:4:") && said.contains("`nothing`") && said.contains("\n 4 |     return vec4<f32>(nothing);")
             tool.write("$at/mark.wgsl", std.bytes.of_str("struct R { @location(0) a: mat2x2<f32> }\nfn vs(r: R) -> f32 { return 1.0; }\n"))?
-            let typed = try { let _ = tool.translate(at.clone(), "", bnaga)?; "" } catch { tool.Stop { words } => words.clone() }
+            let typed = try { let _ = tool.translate(at, "", bnaga)?; "" } catch { tool.Stop { words } => words.clone() }
             assert typed.starts_with("$at/mark.wgsl:1:") && typed.contains("a is something else")
             // A mistake in a part is told of the part, by its own lines.
             tool.write("$at/mark.wgsl", std.bytes.of_str("#include \"tint.part.wgsl\"\nstruct R { @location(0) a: f32 }\n@vertex\nfn vs(r: R) -> @builtin(position) vec4<f32> { return vec4<f32>(tint()); }\n@fragment\nfn fs() -> @location(0) vec4<f32> { return vec4<f32>(tint()); }\n"))?
             tool.write("$at/tint.part.wgsl", std.bytes.of_str("fn tint() -> f32 {\n    return nothing;\n}\n"))?
-            let parted = try { let _ = tool.translate(at.clone(), "", bnaga.clone())?; "" } catch { tool.Stop { words } => words.clone() }
+            let parted = try { let _ = tool.translate(at, "", bnaga)?; "" } catch { tool.Stop { words } => words.clone() }
             assert parted.contains("tint.part.wgsl:2:") && parted.contains("`nothing`") && parted.contains("\n 2 |     return nothing;") && !parted.contains("mark.wgsl:")
             tool.write("$at/tint.part.wgsl", std.bytes.of_str("fn tint() -> f32 {\n    return 0.5;\n}"))?
-            let (six, anew) = tool.translate(at.clone(), "", bnaga.clone())?
+            let (six, anew) = tool.translate(at, "", bnaga)?
             let made = tool.read_text("$at/shaders.gen.blood")?
             assert six == 6 && anew && made.contains("\n// from tint.part.wgsl ") && tool.older_than(at.clone(), tool.home()?, []) is .None
             // A comment changes the sum and nothing that is built.
             tool.write("$at/tint.part.wgsl", std.bytes.of_str("// Half.\nfn tint() -> f32 {\n    return 0.5;\n}\n"))?
             assert tool.older_than(at.clone(), tool.home()?, []) == .Some("tint.part.wgsl")
-            let (_, changed) = tool.translate(at.clone(), "", bnaga)?
+            let (_, changed) = tool.translate(at, "", bnaga)?
             assert !changed && tool.older_than(at.clone(), tool.home()?, []) is .None
             true
         } catch { tool.Stop { .. } => false }
@@ -92,7 +92,7 @@ test "a part stands where its line did, and each line is told of the file it cam
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live } {
         let at = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/vein-parts-test-${std.sys.Process.pid()}"
         assert try {
-            let shelf = with_a_package(at.clone())?
+            let shelf = with_a_package(at)?
             let joined = tool.pasted("$at/app/mark.wgsl", "$at/app", INCLUDES.clone(), shelf)?
             assert joined.text == "const near = 1.0;\nfn light() -> f32 {\n    return 1.0;\n}\nfn vs() {}\n"
             assert joined.place(1u64).0.ends_with("app/near.part.wgsl") && joined.place(1u64).1 == 1u64
@@ -112,22 +112,22 @@ test "a part stands where its line did, and each line is told of the file it cam
 }
 
 fn parts_refusal(at: str, own: str, shelf: Vec<tool.Pack>) -> str needs { Mac } {
-    try { let _ = tool.pasted("$at/app/mark.wgsl", "$at/app", own.clone(), shelf.clone())?; "" } catch { tool.Stop { words } => words.clone() }
+    try { let _ = tool.pasted("$at/app/mark.wgsl", "$at/app", own, shelf)?; "" } catch { tool.Stop { words } => words.clone() }
 }
 
 test "an include that cannot be is said with its file and line" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live } {
         let at = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/vein-parts-mistakes-${std.sys.Process.pid()}"
         assert try {
-            let shelf = with_a_package(at.clone())?
+            let shelf = with_a_package(at)?
             let on = "$at/app/mark.wgsl:2: "
-            assert parts_refusal(at.clone(), "\n#include \"none.part.wgsl\"\n", shelf.clone()) == "${on}there is no none.part.wgsl beside the shader."
-            assert parts_refusal(at.clone(), "\n#include \"rock/light.part.wgsl\"\n", shelf.clone()) == "${on}the package.blood of app lists no dependency \"rock\"."
-            assert parts_refusal(at.clone(), "\n#include \"leaf/dark.part.wgsl\"\n", shelf.clone()) == "${on}the package leaf has no dark.part.wgsl."
-            assert parts_refusal(at.clone(), "\n#include \"mark.wgsl\"\n", shelf.clone()).starts_with("$on\"mark.wgsl\" is not a part")
-            assert parts_refusal(at.clone(), "\n#include near.part.wgsl\n", shelf.clone()).starts_with("${on}write it as a line of its own")
+            assert parts_refusal(at, "\n#include \"none.part.wgsl\"\n", shelf) == "${on}there is no none.part.wgsl beside the shader."
+            assert parts_refusal(at, "\n#include \"rock/light.part.wgsl\"\n", shelf) == "${on}the package.blood of app lists no dependency \"rock\"."
+            assert parts_refusal(at, "\n#include \"leaf/dark.part.wgsl\"\n", shelf) == "${on}the package leaf has no dark.part.wgsl."
+            assert parts_refusal(at, "\n#include \"mark.wgsl\"\n", shelf).starts_with("$on\"mark.wgsl\" is not a part")
+            assert parts_refusal(at, "\n#include near.part.wgsl\n", shelf).starts_with("${on}write it as a line of its own")
             tool.write("$at/app/near.part.wgsl", std.bytes.of_str("const near = 1.0;\n#include \"leaf/light.part.wgsl\"\n"))?
-            assert parts_refusal(at.clone(), "#include \"near.part.wgsl\"\n", shelf).contains("near.part.wgsl:2: a part includes nothing")
+            assert parts_refusal(at, "#include \"near.part.wgsl\"\n", shelf).contains("near.part.wgsl:2: a part includes nothing")
             true
         } catch { tool.Stop { .. } => false }
         tool.remove(at)
@@ -138,28 +138,28 @@ test "shaders are older than the file that is not as it was, and nothing is said
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live } {
         let at = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/vein-parts-older-${std.sys.Process.pid()}"
         assert try {
-            let shelf = with_a_package(at.clone())?
+            let shelf = with_a_package(at)?
             let app = "$at/app"
             tool.write("$app/mark.wgsl", std.bytes.of_str(INCLUDES.clone()))?
             // Nothing made yet.
-            assert tool.older_than(app.clone(), "/nowhere", shelf.clone()) is .None
+            assert tool.older_than(app, "/nowhere", shelf) is .None
             // Made before there were sums, and yet it includes.
             tool.write("$app/shaders.gen.blood", std.bytes.of_str("namespace app\n"))?
-            assert tool.older_than(app.clone(), "/nowhere", shelf.clone()) == .Some("near.part.wgsl")
+            assert tool.older_than(app, "/nowhere", shelf) == .Some("near.part.wgsl")
             let made_of: Map<str, str> = Map.new()
             for (name, file) in [("mark.wgsl", "$app/mark.wgsl"), ("near.part.wgsl", "$app/near.part.wgsl"), ("leaf/light.part.wgsl", "$at/leaf/light.part.wgsl")] {
-                made_of.insert(name.clone(), tool.hex_of(tool.hash(tool.read_text(file.clone())?)))
+                made_of.insert(name.clone(), tool.hex_of(tool.hash(tool.read_text(file)?)))
             }
             tool.write("$app/shaders.gen.blood", std.bytes.of_str("${tool.header(made_of)}namespace app\n"))?
-            assert tool.older_than(app.clone(), "/nowhere", shelf.clone()) is .None
+            assert tool.older_than(app, "/nowhere", shelf) is .None
             tool.write("$at/leaf/light.part.wgsl", std.bytes.of_str("fn light() -> f32 { return 2.0; }\n"))?
-            assert tool.older_than(app.clone(), "/nowhere", shelf.clone()) == .Some("leaf/light.part.wgsl")
+            assert tool.older_than(app, "/nowhere", shelf) == .Some("leaf/light.part.wgsl")
             // A package that is not here tells nothing.
-            assert tool.older_than(app.clone(), "/nowhere", []) is .None
+            assert tool.older_than(app, "/nowhere", []) is .None
             tool.remove("$at/leaf/light.part.wgsl")
-            assert tool.older_than(app.clone(), "/nowhere", shelf.clone()) == .Some("leaf/light.part.wgsl")
+            assert tool.older_than(app, "/nowhere", shelf) == .Some("leaf/light.part.wgsl")
             tool.write("$app/new.wgsl", std.bytes.of_str("fn vs() {}\n"))?
-            assert tool.older_than(app.clone(), "/nowhere", []) == .Some("new.wgsl")
+            assert tool.older_than(app, "/nowhere", []) == .Some("new.wgsl")
             true
         } catch { tool.Stop { .. } => false }
         tool.remove(at)
@@ -174,7 +174,7 @@ test "the folder that is here is walked, and a part is no shader" {
             let _ = tool.run(["mkdir", "-p", "$at/shared"])
             tool.write("$at/shared/light.part.wgsl", std.bytes.of_str("const a = 1.0;\n"))?
             tool.write("$at/mark.wgsl", std.bytes.of_str("fn vs() {}\n"))?
-            assert tool.shader_folders(at.clone()) == [at.clone()] && tool.shader_files(at.clone()) == ["mark.wgsl"]
+            assert tool.shader_folders(at) == [at.clone()] && tool.shader_files(at) == ["mark.wgsl"]
             true
         } catch { tool.Stop { .. } => false }
         tool.remove(at)

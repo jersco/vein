@@ -1,0 +1,48 @@
+/// `vein lint`: Blood's own advice about the code of a project.
+namespace tool
+
+const LINT_HELP: str = """
+    vein lint [PACKAGE | FOLDER]
+
+    What works in your own code but could be better: copies nobody needs, names nothing reads, failures that are dropped.
+    Its warnings fail the command. What it is not to say goes into blood-lint.json beside package.blood:
+    { "allow": ["large_copy_struct"] }.
+
+      --all    also its advice, which never fails the command
+      --fix    mends what it can mend by itself
+    """
+
+/// The names of the project's own packages, or of those that are meant by a name or a folder: what came from elsewhere is
+/// another's to mend, and what stands in the documentation is there to be read.
+pub fn Project.own_packages(p: Project, name: str) -> Vec<str> fails { Stop } {
+    let all: Vec<str> = []
+    for k in p.packs {
+        if name == "" && (k.url != "" || k.source != "" || k.folder.starts_with(".vein") || k.folder.starts_with("docs/") || !p.own() && k.folder.starts_with(p.pkg)) { continue }
+        // Blood's own, which vein only adds to.
+        if name == "" && p.own() && has(["abi", "app_loop", "ui"], k.name) { continue }
+        if name != "" && k.name != name && k.folder != name && !k.folder.starts_with("$name/") { continue }
+        if !has(all, k.name) { all.push(k.name.clone()) }
+    }
+    // Vein's own tool is not listed among its packages.
+    if p.own() && (name == "" || name == "cli" || name == "tool") { all.push("tool") }
+    if all.len() == 0u64 { fail Stop { words: if name == "" { "There is no package of your own here." } else { "There is no package or folder \"$name\" here." } } }
+    all
+}
+
+/// Says what Blood's linter finds in the project's own code, and what each finding would have done instead. Its warnings
+/// make this false; advice, which `all` shows too, never does. `fix` mends what can be mended without asking.
+pub fn Project.lint(p: Project, name: str, all: bool, fix: bool) -> bool needs { Mac } fails { Stop } {
+    let args: Vec<str> = [p.blood(), "lint", "--db", ".vein/db/lint", "--format=compact"]
+    if fix { args.push("--fix") }
+    for f in p.own_packages(if name.ends_with("/") { name[0..name.len() - 1].clone() } else { name.clone() })? { args.push(f.clone()) }
+    let r = run_blood(command(args, p.root, p.env(false)))
+    let (warnings, advice) = (0u64, 0u64)
+    for line in r.words().lines() {
+        if line.contains(": warning lint[") { warnings += 1u64; say(line) }
+        else if line.contains(": advice lint[") { advice += 1u64; if all { say(line) } }
+        else if !r.ok && line.trim() != "" { say(line) }
+    }
+    if !all && advice > 0u64 { say("$advice more pieces of advice: vein lint --all") }
+    if r.ok { say("${green("✓")} Nothing to mend") }
+    r.ok
+}
