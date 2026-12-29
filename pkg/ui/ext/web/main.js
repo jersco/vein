@@ -73,6 +73,9 @@ async function start() {
     const view = new BloodView(box, { config, symbols, plugins, whole: true })
     if (dev) await dev.develop(view, JSON.parse(about), key)
     await view.start(module)
+    // The app has opened: its first picture stands within a frame or two, so the launch shell (index.html) goes
+    // away softly then. (Nothing dispatches `blood:ready` yet, which the shell also listens for.)
+    requestAnimationFrame(() => requestAnimationFrame(() => globalThis.__veinLaunchDone?.()))
     // The app still runs, in the system's font.
     if (unread.size) view.amiss(`Cannot read a font file of ${[...unread].join(', ')}. Its text is drawn in the system's font.`)
     globalThis.blood = view
