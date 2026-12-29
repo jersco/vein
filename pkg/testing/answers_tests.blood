@@ -2,7 +2,7 @@
 /// once, at the next frame.
 namespace testing.answers_tests
 
-pub enum Msg { Line(u64), Edit, Chain, Second, Late, Drop, Pressed(u64), Text(str), Wait, Tock(u64), Seen(i64), InView(u64), OutOfView(u64), Add(u64), Remove(u64) }
+pub enum Msg { Line(u64), Edit, Chain, Second, Late, Drop, Pressed(u64), Text(str), Wait, Tock(u64), Seen(i64), InView(u64), OutOfView(u64), Add(u64), Remove(u64), Breathe, Breath }
 
 pub struct App {
     system: vein.System = vein.System {}
@@ -28,6 +28,7 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
     if r.event == "edit" { return .Some(.Edit) }
     if r.event == "chain" { return .Some(.Chain) }
     if r.event == "drop" { return .Some(.Drop) }
+    if r.event == "breathe" { return .Some(.Breathe) }
     if r.event == "add" { return .Some(.Add(r.int().to_u64())) }
     if r.event == "remove" { return .Some(.Remove(r.int().to_u64())) }
     if r.event == "wait" { return .Some(.Wait) }
@@ -45,6 +46,8 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Second => { s.log.push("second"); cmds.after(std.time.millis(50), .Late) }
         .Late => s.log.push("late")
         .Drop => s.items.retain { i => i != 1 }
+        .Breathe => { s.log.push("asked"); cmds.after(std.time.millis(10), .Breath); cmds.unseen() }
+        .Breath => { s.log.push("breath"); cmds.unseen() }
         .Add(i) => s.items.push(i)
         .Remove(n) => s.items.retain { i => i != n }
         .Pressed(i) => s.log.push("pressed $i")
@@ -149,6 +152,18 @@ test "timers due at one refresh are all heard and cost one draw" {
     p.frame(mut app)
     assert p.check(app.log == ["tock 0", "tock 1", "tock 2", "second"], "all three, in order, and what the last one sent: ${app.log.len()}")
     assert p.check(p.work().since(before).draws() == 1, "one draw for them: ${p.work().since(before).draws()}")
+}
+
+test "a message that changes nothing to be seen is heard and draws nothing, from the phone or from a timer" {
+    let (p, app) = shown()
+    let before = p.work()
+    says(mut p, mut app, "breathe")
+    p.wait(mut app, 0.2)
+    assert p.check(app.log == ["asked", "breath"], "both were heard: ${app.log.len()}")
+    assert p.check(p.work().since(before).draws() == 0, "and nothing drew: ${p.work().since(before).draws()} draws")
+    says(mut p, mut app, "line", 7)
+    p.frame(mut app)
+    assert p.check(p.sees("1 lines"), "the next one that is seen draws as ever")
 }
 
 test "every event of a stream reaches update, also one whose state was never drawn" {

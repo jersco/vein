@@ -8,16 +8,18 @@ namespace ui
 pub fn post<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, move msg: Msg) {
     let floor = w.cmd_pending.len()
     let next = move msg
+    let (seen, before) = (false, w.pending)
     loop {
         if w.watching { w.heard.push(next.clone()) }
         let sink = dispatch_prepare(mut w)
         ui.App.on(mut app, next, mut sink)
+        if !sink.quiet { seen = true }
         take_effects(mut w, move sink)
         if about_the_view(w, floor) { draw_now(mut w, mut app, floor); return }
         let .Some(sent) = pop_next_send(mut w, floor) else { break }
         next = move sent
     }
-    w.stale()
+    if seen { w.stale() } else { w.pending = before }
 }
 
 /// `on` has run and nothing was drawn since: a view drawn before it is not the app's any more.
@@ -45,6 +47,12 @@ fn about_the_view<Msg>(w: ui.Scene<Msg>, floor: u64) -> bool {
         if w.cmd_pending[i] is .Focus { .. } | .Animate { .. } | .Authority { .. } { return true }
     }
     false
+}
+
+/// Whether all that was asked for since `floor` is messages for later.
+fn only_later<Msg>(w: ui.Scene<Msg>, floor: u64) -> bool {
+    for i in floor..w.cmd_pending.len() { if !(w.cmd_pending[i] is .After { .. } | .At { .. }) { return false } }
+    true
 }
 
 /// Moves what `on` asked for into the window: the effects to run, and the calls the host is to make.

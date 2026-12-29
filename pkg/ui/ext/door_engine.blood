@@ -183,9 +183,26 @@ priv const WRITTEN: u64 = 0x8000_0000_0000_0000u64
 
 priv fn name_of(numbers: Vec<f32>) -> u64 {
     let h = std.hash.FNV_BASIS ^ numbers.len()
-    for x in numbers { h = (h ^ x.to_bits().to_u64()).wrapping_mul(std.hash.FNV_PRIME); h = h ^ (h >> 29u32) }
+    // Eight at a time, two by two in lanes that do not wait for each other: a world's draws have some hundred thousand together.
+    let whole = numbers.len() / 8u64 * 8u64
+    if whole > 0u64 {
+        let (a, b, c, d) = (h, h ^ 0x9E37_79B9_7F4A_7C15u64, h ^ 0xC2B2_AE3D_27D4_EB4Fu64, h ^ 0x1656_67B1_9E37_79F9u64)
+        let i = 0u64
+        while i < whole {
+            a = (a ^ pair_of(numbers, i)).wrapping_mul(std.hash.FNV_PRIME); a = a ^ (a >> 29u32)
+            b = (b ^ pair_of(numbers, i + 2u64)).wrapping_mul(std.hash.FNV_PRIME); b = b ^ (b >> 29u32)
+            c = (c ^ pair_of(numbers, i + 4u64)).wrapping_mul(std.hash.FNV_PRIME); c = c ^ (c >> 29u32)
+            d = (d ^ pair_of(numbers, i + 6u64)).wrapping_mul(std.hash.FNV_PRIME); d = d ^ (d >> 29u32)
+            i += 8u64
+        }
+        for x in [a, b, c, d] { h = (h ^ x).wrapping_mul(std.hash.FNV_PRIME); h = h ^ (h >> 31u32) }
+    }
+    for i in whole..numbers.len() { h = (h ^ numbers[i].to_bits().to_u64()).wrapping_mul(std.hash.FNV_PRIME); h = h ^ (h >> 29u32) }
     h
 }
+
+@inline
+priv fn pair_of(numbers: Vec<f32>, i: u64) -> u64 { numbers[i].to_bits().to_u64() << 32u32 | numbers[i + 1u64].to_bits().to_u64() }
 
 /// Takes what `m` holds: a draw is declared with a door that is not kept.
 fn DrawAt.of(mut m: ui.Draw) -> ui.engine.DrawAt {

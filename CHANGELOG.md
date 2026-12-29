@@ -10,6 +10,9 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
   is painted that often and no more, also beside a quick one and under something that moves at the pace of the screen.
 - `theme.size.sheet_behind = 1.0` leaves the page behind a sheet entirely as it is, its corners too. A page that is dear to
   paint is then not painted for every picture of a sheet's way.
+- `cmds.unseen()` says that a message changed nothing the screen shows: one that a timer or the phone sent then costs no draw.
+  For a timer that looks after sounds, say, or one that only counts.
+- What a door is given is told apart from what it has several times faster on every platform.
 - The frame meter does not call a picture late that nobody asked for: a world painted 20 times a second behind a sheet reads
   as the pace the screen would have kept.
 - An app's own `system_event` is called in a build too, not only in its tests. So an app can hear that it is left

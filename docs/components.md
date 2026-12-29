@@ -2583,6 +2583,7 @@ fn on(mut s: Rest, msg: Msg, mut cmds: ui.Cmds<Msg>) {
   background; `cmds.now() - started` never does.
 - `cmds.at(moment, msg)` sends a message when the clock gets there, and at once on return if the app was away then.
   `cmds.after(duration, msg)` is for short waits, such as holding back a search until the typing pauses.
+  A message that changes nothing the screen shows, a timer that only looks after sounds say, calls `cmds.unseen()` and costs no draw.
 - The words keep room for the longest they are likely to be, so nothing beside them moves when 9:59 becomes 10:00.
 
 In a test the clock is the test phone's: `p.wait(mut app, 90.0)` is over at once, `p.away(mut app, 600.0)` is ten

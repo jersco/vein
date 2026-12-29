@@ -152,6 +152,7 @@ uint64_t blood_ui_font_metrics(uint64_t h, float size_pt, uint64_t face, float *
 
 uint64_t blood_ui_toggle_fullscreen(uint64_t h) { (void)h; return 0; }
 
+static uint64_t blood_shown; // Pictures given to the screen.
 // Of ext/mac/again.inc.
 bool ui_metal_again(UiMetal *m, uint64_t *us);
 
@@ -178,7 +179,7 @@ uint64_t blood_ui_present_frame(uint64_t h, const QuadInst *q, uint64_t nq, cons
         CGColorSpaceRelease(space);
     }
     [s drew];
-    if (!offscreen) BENCH_WORK(flags);
+    if (!offscreen) { blood_shown++; BENCH_WORK(flags); }
     uint64_t dropped = ui_metal_dropped_frames(s.renderer), us = 0;
     if ((flags & 0x1000uLL) && !offscreen && !sync_tx && ui_metal_again(s.renderer, &us)) {
         blood_drawing += us / 1000.0;
@@ -831,7 +832,10 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
         [self evenly:gone];
     }
     [self showFresh];
+    uint64_t shown = blood_shown;
     [self tock:link];
+    // Nothing wanted to be painted at this refresh, and nothing was held up.
+    if (blood_shown == shown && !_retry) meterStill += link.duration;
     _shows = 0;
     _ticked = link.paused ? 0 : link.timestamp;
 }
