@@ -6590,7 +6590,8 @@ pub struct Sizes {
     pub sheet_top: f32 = 10.0
     /// Between a sheet's bar and its body.
     pub sheet_inset: f32 = 8.0
-    /// How large the page is drawn behind a sheet pulled all the way up.
+    /// How large the page is drawn behind a sheet pulled all the way up. With 1 it is left as it is, its corners too: for a
+    /// page that is dear to paint, such as a world, which would otherwise be painted anew all the while a sheet moves.
     pub sheet_behind: f32 = 0.93
     pub alert_w: f32 = 312.0
     /// The command palette in a wide window: how wide and at most how high its list is, how far under the top it

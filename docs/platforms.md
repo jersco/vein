@@ -83,7 +83,9 @@ On the web the page is never empty or plain while it loads: before any of the ap
 stands on the launch ground with the launch picture in the middle, and under it a thin bar grows with the real
 share of the bytes loaded (the code, the symbols, and the launch picture). The bar's colour is `"launch_bar"` in
 app.json, a colour such as `"#C4662A"`; without it vein's own red is used. When the app's first picture stands the
-shell fades away softly, so the app can take over from it as it does from the system's screen.
+shell fades away softly, so the app can take over from it as it does from the system's screen. An app that draws its
+own bar in the same place, for what it still has to load (`v.arrived()`), says with `"launch_share"` how many hundredths
+of the way the page's bar goes: with `60` the app's own begins there, and one bar seems to run through.
 
 An app that has to fetch something before it has anything to show can keep the screen up. `"launch_hold"` in `app.json`
 is the most seconds it waits, a whole number from 1 to 10, and `screen.ready` takes it away sooner. It takes the

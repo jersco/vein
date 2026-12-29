@@ -98,13 +98,15 @@ class Batch {
 
 export class Renderer {
     /** `again` asks for another frame, `asset` reads a file of the app's assets/ for a door, `failed` hears of a file
-     *  that is loaded when first needed and then does not come or does not run, and `amiss` of what a door cannot do. */
-    constructor(canvas, fonts, symbols, { again = lost, asset, failed = (file, error) => { throw error }, amiss = (words) => console.error(words) } = {}) {
+     *  that is loaded when first needed and then does not come or does not run, `arrives` how many of the files and
+     *  shaders of doors are here, of how many, and `amiss` of what a door cannot do. */
+    constructor(canvas, fonts, symbols, { again = lost, asset, failed = (file, error) => { throw error }, arrives = () => {}, amiss = (words) => console.error(words) } = {}) {
         this.canvas = canvas
         this.fonts = fonts
         this.symbols = symbols
         this.again = again
         this.asset = asset
+        this.arrives = arrives
         this.failed = failed
         this.amiss = amiss
         this.pictures = new Map()
@@ -190,6 +192,8 @@ export class Renderer {
     door(op, id, bytes) {
         if (this.doors) return this.doors.call(op, id, bytes)
         this.asked.push([op, id, bytes])
+        // Before door.js is here too it is known that something is waited for.
+        if (!this.loading) queueMicrotask(() => { if (!this.doors) this.arrives(0, 1) })
         this.loading ??= import('./door.js').then(({ Doors }) => {
             this.doors = new Doors(this)
             for (const call of this.asked.splice(0)) this.doors.call(...call)

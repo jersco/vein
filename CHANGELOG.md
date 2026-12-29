@@ -4,6 +4,12 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+- `ui.MouseHand { still: true }` keeps what `zoom_by_fingers` holds where the app puts it: no finger, wheel or key moves a
+  picture in the background.
+- `v.arrived()` says how many of the files that the pictures and doors on the screen are made of are here, and how many
+  there are: an opening can show how far it has truly come, and give way only once all of its picture stands.
+- `"launch_share"` in app.json is how many hundredths of the web's launch bar the page fills, for an app that goes on with
+  a bar of its own in the same place. That bar keeps clear of the launch picture in a low window.
 - `application.frame_meter` stands at the lower left, 104 points above the bottom's safe area, on the web as on
   Apple devices, so it never lies over what an app puts at the top of its page.
 - On the web, the page is never empty while an app loads: index.html itself stands on the launch ground with the

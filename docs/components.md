@@ -1304,6 +1304,9 @@ opens out of. `shapes` frames each in its own width and height, and one of 0 by 
 a chart or a page. `v.picture_shape(source)` is a loaded picture's size in pixels; only iOS says it so far, so give the
 shape yourself where you know it, and draw pictures with `.Contain`.
 
+`v.arrived()` answers how many of the files behind the pictures and doors shown so far are here, and how many there are: a
+loading picture draws its bar from it, and gives way when the two are equal. In a test both are 0.
+
 ## A chat
 
 `vein add chat` adds the `chat` package: messages in bubbles, the line they are written on, and names that "@" offers.

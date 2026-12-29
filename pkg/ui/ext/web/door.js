@@ -81,6 +81,8 @@ export class Doors {
         this.renderer = renderer
         this.reading = 0
         this.turns = []
+        // How many files, and shaders a draw had to wait for, there have been, and how many of them wait no more.
+        this.asked = this.here = 0
         this.lost()
     }
 
@@ -193,10 +195,23 @@ export class Doors {
         }
     }
 
+    /** One that was waited for is here, or does not come: said, and shown. Many come one after the other: one frame shows several. */
+    came() {
+        this.here++
+        const say = () => {
+            // A page in the background hears nothing until it is back.
+            if (this.renderer.arrives(this.here, this.asked) === false) { this.coming = setTimeout(say, 250); return }
+            this.coming = 0
+            this.renderer.again()
+        }
+        this.coming ||= setTimeout(say, this.reading > 4 ? 120 : 0)
+    }
+
     /** A file of assets/ as a buffer. Its door is painted without that draw until it is here. */
     read(id, name, indices) {
         this.forget(id)
         const kept = { name }
+        this.asked++
         this.kept.set(id, kept)
         this.file(name).then((data) => {
             // Forgotten meanwhile, or the context was lost.
@@ -204,9 +219,7 @@ export class Doors {
             if (!data) throw new Error('not found')
             if (indices) kept.last = new Uint16Array(data, 0, data.byteLength >> 1).reduce((a, b) => (a > b ? a : b), 0)
             this.put(kept, new Uint8Array(data), indices)
-            // Many come one after the other: one frame shows several.
-            this.coming ||= setTimeout(() => { this.coming = 0; this.renderer.again() }, this.reading > 4 ? 120 : 0)
-        }).catch((e) => this.renderer.amiss(`A door cannot read assets/${name}: ${e.message}`))
+        }).catch((e) => this.renderer.amiss(`A door cannot read assets/${name}: ${e.message}`)).finally(() => this.came())
     }
 
     /** How many instances and corners a draw has: what the frame says, or what its files hold. Null, said once, for a
@@ -266,10 +279,12 @@ export class Doors {
         // Where the browser can say whether it is done, the page does not stand still for it: the draw is left out, and a
         // frame asked for in which it may be there.
         if (renderer.parallel && !gl.getProgramParameter(program, renderer.parallel.COMPLETION_STATUS_KHR)) {
+            if (!layout.waits) { layout.waits = true; this.asked++ }
             this.asking ||= requestAnimationFrame(() => { this.asking = 0; renderer.again() })
             return false
         }
         layout.stages = null
+        if (layout.waits) this.came()
         if (this.on) this.on.program = null
         if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
             const errors = stages.map((stage) => gl.getShaderInfoLog(stage)).join('')

@@ -93,7 +93,7 @@ export class BloodView {
         this.stamp = this.shows = this.refreshed = 0
         this.refresh = 1000 / 60
         const asset = (name) => this.native.files.find(`asset:${name}`).then((found) => found?.arrayBuffer())
-        this.renderer = new Renderer(this.canvas, this.fonts, symbols, { again: () => this.redraw(), asset, failed: (file, error) => this.without(file, error), amiss: (words) => this.amiss(words) })
+        this.renderer = new Renderer(this.canvas, this.fonts, symbols, { again: () => this.redraw(), asset, failed: (file, error) => this.without(file, error), arrives: (here, all) => this.send(259, LATER, here, all), amiss: (words) => this.amiss(words) })
         this.canvas.addEventListener('webglcontextlost', (e) => e.preventDefault())
         this.canvas.addEventListener('webglcontextrestored', () => { this.renderer.pictures.clear(); this.renderer.setup(); this.renderer.doors?.lost(); this.renderer.losses++; this.native.reload(); this.redraw() })
         this.imports = { env: this.functions() }

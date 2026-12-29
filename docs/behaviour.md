@@ -625,7 +625,8 @@ you to add:
   add up to one movement. A Mac's mouse, whose wheel sends many small steps, zooms with them too, a fast turn less than
   its steps together: the Mac has made more of it already. Its right and middle
   button drag it. Over tilted ground that turns, the right button turns it instead; with
-  `ui.MouseHand { right_drags: true }` the middle one turns it and the right one drags.
+  `ui.MouseHand { right_drags: true }` the middle one turns it and the right one drags. With `still: true` no hand moves it at all:
+  a picture in the background.
 - Command (Control on others) and a drag moves it, past what lies on it: a pin, or what a drag of its own moves. A
   frame drawn over it with `v.pan(.Frame)` takes the mouse's plain drag, and one with Command too, with its `mods`, as
   for adding to a selection (with `ui.MouseHand { command_drags: true }` that one moves it too). Where moving comes first, as on a map, say `v.pan(.ShiftFrame)`: a plain drag and one with

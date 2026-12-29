@@ -2823,6 +2823,7 @@ pub fn finish<Msg>(mut c: ui.Cmds<Msg>, socket: u64)
 
 Opens a web socket. `finish` closes it. A phone pings it while the app is in front, so that a line nothing answers
 on any more fails. A browser cannot: there the app sends a message of its own now and then and waits for an answer.
+On the web a `url` that begins with `/` is on the server the page came from.
 
 ```blood
 pub fn socket<Msg>(mut c: ui.Cmds<Msg>, url: str) -> u64

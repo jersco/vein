@@ -52,8 +52,30 @@ pub fn View.shared_node<Msg>(v: ui.View<Msg>, tag: str) -> Option<ui.Id> {
     .None
 }
 
-/// The host loaded a picture into `slot`: the views learn its shape.
+/// How many of the files that the pictures and doors shown so far are made of are here, and how many there are: for an
+/// opening that waits until all of it stands. A file that cannot be read counts as here, since nothing more comes of it.
+/// `(0, 0)` before the first has been heard of, and in a test, where nothing is waited for.
+pub fn View.arrived<Msg>(v: ui.View<Msg>) -> (u32, u32) {
+    let a = v.lazies.arrived
+    (a.pictures + a.files, a.pictures_all + a.files_all)
+}
+
+/// Told by a host in place of a picture, as slot 0: `here` of the `all` files and shaders that doors asked for are here.
+pub fn Scene.learn_files<Msg>(mut w: ui.Scene<Msg>, here: u32, all: u32) {
+    // Both books, whichever the next draw takes.
+    w.draft.lazies.arrived.files = here
+    w.draft.lazies.arrived.files_all = all
+    w.slab.v.lazies.arrived.files = here
+    w.slab.v.lazies.arrived.files_all = all
+}
+
+/// The host loaded a picture into `slot`: the views learn its shape, and how many are here.
 fn Scene.learn_shape<Msg>(mut w: ui.Scene<Msg>, slot: u32) {
+    let (here, all) = w.pictures.arrivals()
+    w.draft.lazies.arrived.pictures = here
+    w.draft.lazies.arrived.pictures_all = all
+    w.slab.v.lazies.arrived.pictures = here
+    w.slab.v.lazies.arrived.pictures_all = all
     for i in 0..w.pictures.items.len() {
         if w.pictures.items[i].slot != slot || !(w.pictures.items[i].w > 0.0) { continue }
         let shape = ui.engine.PictureShape { name: w.pictures.items[i].name, w: w.pictures.items[i].w, h: w.pictures.items[i].h }
@@ -89,6 +111,10 @@ priv enum Loading { Held, Asked, Ready, Failed }
 /// What `View.picture_shape` answers for the picture named `name`.
 @derive(Copy)
 struct PictureShape { name: u32, w: f32, h: f32 }
+
+/// What `View.arrived` adds up: the pictures, and what a host reads for doors by itself.
+@derive(Copy)
+struct Arrived { pictures: u32 = 0, pictures_all: u32 = 0, files: u32 = 0, files_all: u32 = 0 }
 
 struct Picture {
     name: u32
@@ -357,6 +383,13 @@ pub fn PictureBook.arrived(mut b: ui.engine.PictureBook, slot: u32, w: u32, h: u
         p.h = h.to_f32()
         p.state = .Ready
     }
+}
+
+/// How many are loaded or have failed, and how many there are.
+fn PictureBook.arrivals(b: ui.engine.PictureBook) -> (u32, u32) {
+    let here = 0u32
+    for p in b.items { if p.state is .Ready | .Failed { here += 1u32 } }
+    (here, b.items.len().to_u32())
 }
 
 /// The app is back in front: whatever was not reached is asked for again at the next frame.
