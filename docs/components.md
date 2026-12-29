@@ -2230,6 +2230,22 @@ v.col("panel", ui.Box {}) { mut v =>
 
 What `draw` says stays the target: a rest your app does not agree with is left again.
 
+For a list, a dial or a strip of your own, which stops anywhere between two ends, there is `v.glides`. The number is the
+finger's, not the app's: `v.glider` gives it its first value and keeps it from then on. Let go, it runs out as a flicked
+list does, and `draw` never runs for any of it:
+
+```blood
+let at = v.glider("at", 0.0)
+v.col("window", ui.Box { w: .Fill, h: .Fixed(44.0) }) { mut v =>
+    // A point to the left makes one more, from 0 to 600.
+    v.glides(at, .Sideways, -1.0, 0.0, 600.0)
+    v.row("strip", ui.Box {}) { mut v =>
+        v.follow(at, [ui.Stop { at: 0.0 }, ui.Stop { at: 600.0, x: -600.0 }])
+        body(mut v)
+    }
+}
+```
+
 ## A track of your own, and things to carry
 
 `vein` has one slider, and it moves lists' rows and boards' cards itself. A track with two thumbs, or things you carry

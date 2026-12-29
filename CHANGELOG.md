@@ -7,8 +7,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 - `vein test --release` runs tests built as released. One of a large game takes 7 seconds after a change in place of 45.
 - A list that lies over ground held by `zoom_by_fingers` scrolls by a finger. The ground under it took the drag, so a tall card over a map could
   only be scrolled by a wheel.
-- A sideways list (`vein.side_scroll`, `vein.scroll_row`, the sideways columns of `vein.table`) follows a finger by painting alone. It drew
-  the app again for every picture before, which was felt where a heavy screen stands behind it.
+- A sideways list (`vein.side_scroll`, `vein.scroll_row`, `vein.bare.strip`) follows a finger by painting alone. It drew the app again for
+  every picture before, which was felt where a heavy screen stands behind it. Strips that share a place, and a table's columns, still draw.
 - `v.glides(slide, how, per, low, high)` lets a drag over a box move a `v.glider(name, start)` between two ends, and lets it run out, with no
   `draw`: for lists, dials and strips of your own.
 - `vein check` takes an app's own function before one of the same name in a package, and no longer warns of icons that are none.
