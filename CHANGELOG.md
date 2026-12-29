@@ -4,8 +4,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
-- `application.frame_meter` on the web stands 112 points below the top's safe area, as on an iPhone, so that a bar and a line
-  under it stay readable.
+- `application.frame_meter` stands at the lower left, 104 points above the bottom's safe area, on the web as on
+  Apple devices, so it never lies over what an app puts at the top of its page.
 - On the web, the page is never empty while an app loads: index.html itself stands on the launch ground with the
   launch picture (a `launch.webp` beside app.json when there is one, preloaded with the page), and under it a thin
   bar grows with the real share of bytes loaded. `"launch_bar"` in app.json colours the bar. The shell fades away

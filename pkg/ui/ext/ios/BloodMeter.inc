@@ -1,5 +1,6 @@
 // `application.frame_meter`: how quickly the pictures come, over the app. Part of BloodViewController.m. The system draws
-// it, twice a second, and the app does not hear of it: what is measured is the app as it is without it.
+// it, twice a second, and the app does not hear of it: what is measured is the app as it is without it. It stands at
+// the lower left, above where an app's own foot stands, so it never lies over what an app puts at the top.
 
 static BOOL meterOn;
 static double meterRested, meterStill; // When the screen's refreshes were last left alone, 0 while they are not, and how long they were since the last picture.
@@ -16,7 +17,7 @@ static double meterTook, meterMost; // Seconds the app took since the meter was 
     NSString *_words;
 }
 - (instancetype)initOver:(UIView *)view of:(UiMetal *)renderer {
-    if (!(self = [super initWithFrame:CGRectMake(8, view.safeAreaInsets.top + 112, 172, 50)])) return nil;
+    if (!(self = [super initWithFrame:CGRectMake(8, view.bounds.size.height - view.safeAreaInsets.bottom - 154, 172, 50)])) return nil;
     self.userInteractionEnabled = NO;
     self.accessibilityElementsHidden = YES;
     self.opaque = NO;

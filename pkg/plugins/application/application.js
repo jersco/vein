@@ -94,7 +94,7 @@ export default {
         if (!on) return
         const box = meter = document.createElement('div')
         box.setAttribute('aria-hidden', 'true')
-        box.style.cssText = 'position:fixed;left:8px;top:calc(env(safe-area-inset-top, 0px) + 112px);z-index:99;padding:4px 6px;border-radius:6px;pointer-events:none;background:#000a;color:#fff;font:500 11px/14px system-ui;font-variant-numeric:tabular-nums'
+        box.style.cssText = 'position:fixed;left:8px;bottom:calc(env(safe-area-inset-bottom, 0px) + 104px);z-index:99;padding:4px 6px;border-radius:6px;pointer-events:none;background:#000a;color:#fff;font:500 11px/14px system-ui;font-variant-numeric:tabular-nums'
         document.body.append(box)
         let last = 0, from = 0, n = 0, longest = 0
         const look = (now) => {
