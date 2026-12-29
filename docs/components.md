@@ -2084,7 +2084,9 @@ v.col("photo", ui.Box {}) { mut v =>
 It comes when a second finger does, unless the first already scrolls a list or drags a control. In a test,
 `p.pinch(mut app, "Photo", 2.0, 90.0)` does it, the last number being the degrees turned. On iPad, a Mac and the web,
 two fingers on a trackpad do it too, as does Ctrl or Command with the wheel, on Android as well. Where nothing can be
-pinched, it is a wheel, or the browser zooms its page as usual.
+pinched, it is a wheel, or the browser zooms its page as usual. In an app that is one large picture, such as a map or a
+game, a pinch over a button would then blow up the buttons with the page: `"page_zoom": false` in app.json gives such a
+pinch, and Command or Ctrl with + and -, to what is in the middle of the page instead.
 What `zoom_by_fingers` zooms is also zoomed by a mouse's wheel and worked with the keys and a screen reader
 ([behaviour.md](behaviour.md#with-a-mouse-keys-or-a-screen-reader)).
 

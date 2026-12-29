@@ -4,6 +4,11 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+- Two fingers on a trackpad zoom what `zoom_by_fingers` holds also where the mouse draws a frame. They were taken for a drag, and
+  the browser magnified its page instead.
+- `"page_zoom": false` in app.json, for a map or a game on the web: a pinch over a button zooms what is in the middle of the page and
+  never the page itself, so nothing that floats over the picture moves or blurs. Command or Ctrl with + and - do the same.
+- Built with Blood 0.0.26.
 - `ui.MouseHand { still: true }` keeps what `zoom_by_fingers` holds where the app puts it: no finger, wheel or key moves a
   picture in the background.
 - `v.arrived()` says how many of the files that the pictures and doors on the screen are made of are here, and how many

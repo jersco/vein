@@ -567,11 +567,17 @@ export class BloodView {
     }
 
     /** What two fingers on a screen would say (`gesture.blood`): `scale` times as far apart as when they began.
-     *  Answers whether something is pinched. Where nothing is, the browser zooms its page. */
+     *  Answers whether something is pinched. Where nothing is, the browser zooms its page, unless app.json says
+     *  `"page_zoom": false`: then the pinch is for what is in the middle of the page, and the page keeps its size. */
     pinch(phase, e, scale, turn = 0) {
-        const p = this.place(e), at = (v) => Math.max(0, Math.min(fixed(v), 0xFFFF))
+        if (phase === 0) this.pinchAt = null
+        const p = this.pinchAt ?? this.place(e), at = (v) => Math.max(0, Math.min(fixed(v), 0xFFFF))
         const much = Math.min(Math.round(scale * 4096), 0x0FFFFFFF)
         this.send(Pinch, ((phase << 28) | much) >>> 0, Math.round(turn * 4096), ((at(p.x) << 16) | at(p.y)) >>> 0, undefined, e.timeStamp)
+        if (phase > 0 || this.pans || this.config.page_zoom !== false) return this.pans
+        // What was begun over a button or a menu, begins again over the middle.
+        this.pinchAt = { x: this.width / 2, y: this.height / 2 }
+        this.send(Pinch, much, 0, ((at(this.pinchAt.x) << 16) | at(this.pinchAt.y)) >>> 0, undefined, e.timeStamp)
         return this.pans
     }
 
@@ -580,16 +586,32 @@ export class BloodView {
         const now = this.pinched ??= { scale: 1, taken: this.pinch(0, e, 1) }
         clearTimeout(now.end)
         now.end = setTimeout(() => { this.pinched = null; if (now.taken) this.pinch(2, e, now.scale) }, 200)
-        if (!now.taken) return false
+        if (!now.taken && this.config.page_zoom !== false) return false
         e.preventDefault()
+        if (!now.taken) return true
         const step = Math.max(-50, Math.min(e.deltaY * (e.deltaMode === 1 ? 20 : 1), 50))
         now.scale *= Math.exp(-step / 100)
         this.pinch(1, e, now.scale)
         return true
     }
 
+    /** Command (or Ctrl) with + or -, where the page may not be zoomed: the same way in or out over the middle, in a glide.
+     *  With 0 the browser puts its own size right, as it may have been changed before. */
+    keyZoom(e) {
+        const way = ['+', '='].includes(e.key) ? -1 : e.key === '-' ? 1 : 0
+        if (!way) return false
+        e.preventDefault()
+        const b = this.box.getBoundingClientRect(), left = (n) => {
+            this.wheelPinch({ clientX: b.left + this.width / 2, clientY: b.top + this.height / 2, deltaY: way * 4, deltaMode: 0, timeStamp: performance.now(), preventDefault() {} })
+            if (n > 1) requestAnimationFrame(() => left(n - 1))
+        }
+        left(8)
+        return true
+    }
+
     gesture(phase, e) {
         if (phase === 0) this.gesturing = !this.fingers.size && this.pinch(0, e, 1)
+        if (this.config.page_zoom === false) e.preventDefault()
         if (!this.gesturing) return
         e.preventDefault()
         if (phase > 0) this.pinch(phase, e, e.scale, e.rotation)
@@ -611,6 +633,7 @@ export class BloodView {
         if (e.isComposing || e.keyCode === 229) return
         if (modifiers.includes(e.key)) { if (!e.repeat) this.send(Mods, held(e), 0, 0); return }
         const typing = this.fields.owns(e.target), command = apple ? e.metaKey : e.ctrlKey
+        if (command && this.config.page_zoom === false && this.keyZoom(e)) return
         let code = codeOf(e)
         // While typing, letters belong to the text, and so do arrows and backspace: plain up, down and backspace unless
         // the app has bound them. With a modifier they move and delete by words and lines, which stays.
