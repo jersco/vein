@@ -51,6 +51,11 @@ A `vein.bare.PressSpec` after the message says what else it does:
 | `dim: 0.4` | how faint it is while disabled |
 | `on: .Some(s.sweet)` | it is chosen or not, as a filter is, and a screen reader says so |
 | `hint: "Shows the steps"` | said after the words: what the press does, where they do not say it |
+| `sinks: 2.0` | what you draw goes down that many points under a finger |
+| `painter: vein.moves(3), index: 1` | `App.paint` draws the ground, see [styling.md](styling.md#your-own-drawing-of-a-part) |
+| `refused: true` | it shakes its head under a finger and still sends, so that your app can say why; disabled too, it sends nothing |
+
+`vein.shakes(mut v, "wrong", s.wrong)` has any box that is open shake its head once as `s.wrong` turns true.
 
 `vein.pressable` is this with the theme's give and faintness. Vein's buttons, chips, links and keys are all made with
 the calls here.

@@ -1,0 +1,86 @@
+/// What a painter that `vein.moves` is told of a finger, and a press that is refused.
+namespace testing.told_press_tests
+
+pub enum Msg { Go, No }
+
+priv struct App { system: vein.System = vein.System {}, went: u64 = 0, turned_down: u64 = 0, off: bool = false }
+
+impl ui.App<Msg> for App {
+    /// Four lines from the left edge, as long as what the painter was told: `press`, `touched`, `let_go` and `t`.
+    fn paint(_s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
+        let style = ui.canvas.StrokeStyle { width: 1.0, ink: p.ink }
+        let lengths = [p.press * 100.0, std.f32.min(p.touched, 5.0) * 20.0, std.f32.min(p.let_go, 5.0) * 20.0]
+        for i in 0..3u64 {
+            let y = 2.0 + i.to_f32() * 6.0
+            g.line(ui.canvas.Pt.new(1.0, y), ui.canvas.Pt.new(1.0 + lengths[i], y), style)
+        }
+        if p.quiet(0.5) { g.rest() }
+        true
+    }
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        let e = s.system.env(vein.Theme {})
+        v.col("page", ui.Box { w: .Fill, h: .Fill, align: .Start }) { mut v =>
+            v.spacer("room", .Fill, .Fixed(100.0))
+            vein.bare.press(mut v, e, "go", "Go", ui.Box.fixed(200.0, 60.0), .Go, vein.bare.PressSpec { painter: vein.moves(1u32), sinks: 2.0 }) { mut _v, move _s => }
+            vein.bare.press(mut v, e.disabled(s.off), "no", "No", ui.Box.fixed(200.0, 60.0), .No, vein.bare.PressSpec { refused: true }) { mut v, move _s =>
+                vein.span(mut v, e, "word", "Never", .Body, .Primary)
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) { match msg { .Go => { s.went += 1 }, .No => { s.turned_down += 1 } } }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+/// How long the painter's lines are on the screen.
+priv fn lines(p: testing.Phone<Msg>) -> [f32; 3] {
+    let shown = p.w.slab.shown
+    let out: [f32; 3] = [-1.0; 3]
+    let n: u64 = 0
+    for rec in shown.lives {
+        for k in rec.from.to_u64()..rec.to.to_u64() {
+            let (x0, _, x1, _) = ui.canvas.stroke_bounds(shown.live[k], 0.0, 0.0)
+            if n < 3u64 { out[n] = x1 - x0 - 5.0 }
+            n += 1u64
+        }
+    }
+    out
+}
+
+test "a painter is told how far it is pressed and how long ago, and draw does not run for it" {
+    let p = testing.phone<Msg>()
+    p.animations()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.wait(mut app, 1.0)
+    let before = lines(p)
+    assert p.check(before[0] < 1.0 && before[1] > 95.0 && before[2] > 95.0, "never touched: ${before[0]} ${before[1]} ${before[2]}")
+    assert p.check(!p.w.wants_frame(), "at rest it asks for nothing")
+    assert p.touch(mut app, "Go")
+    p.wait(mut app, 0.05)
+    let start = p.work()
+    p.wait(mut app, 1.0)
+    let held = lines(p)
+    assert p.check(p.work().since(start).draws() == 0u64, "draw ran ${p.work().since(start).draws()} times under a finger that rests")
+    assert p.check(held[0] > 98.0 && held[1] < 97.0 && held[2] > 95.0, "under a finger: ${held[0]} ${held[1]} ${held[2]}")
+    p.lift(mut app)
+    p.wait(mut app, 1.0)
+    let after = lines(p)
+    assert p.check(app.went == 1u64 && after[0] < 1.0 && after[2] < 97.0, "let go: ${after[0]} ${after[1]} ${after[2]}")
+}
+
+test "a refused press shakes its head and is sent, and one that is disabled too is not" {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    p.animations()
+    assert p.tap(mut app, "No")
+    let (low, high): (f32, f32) = (1000.0, -1000.0)
+    for r in p.watch(mut app, "Never", 0.6).frames { low = std.num.min<f32>(low, r.x); high = std.num.max<f32>(high, r.x) }
+    assert p.check(app.turned_down == 1u64 && high - low > 3.0, "sent ${app.turned_down} times, and moved ${high - low} points")
+    app.off = true
+    p.w.invalidate()
+    p.show(mut app)
+    p.tap_at(mut app, 100.0, 190.0)
+    p.wait(mut app, 0.5)
+    assert p.check(app.turned_down == 1u64, "a disabled one sent something")
+}

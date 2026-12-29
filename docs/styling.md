@@ -263,6 +263,24 @@ is (`night`), and colors that are already right for that: `tint`, `on_tint`, `in
 `outline`, with the theme's `radius`. `vein.part_of(p)` says which part it is, so one painter can serve several.
 `vein.fill_rect` and `vein.stroke_rect` draw rectangles with round corners.
 
+A look that answers the finger by itself is a painter wrapped in `vein.moves(n)`. It is called for every picture, with no
+`draw`, and is told how far the part is pressed (`press`, on `theme.motion.touch`) and how many seconds ago the finger came
+down (`touched`), was lifted (`let_go`), and the mouse came or went (`pointed`). Say `g.rest()` once all of it has arrived, and
+it costs nothing until something happens again:
+
+```blood
+// A light that spreads from where the finger fell, for a quarter of a second. `App.paint` calls it for painter 3.
+fn glow(mut g: ui.canvas.Ctx, p: ui.Painted) -> bool {
+    vein.fill_rect(mut g, ui.Rect { x: 0.0, y: 0.0, w: p.w, h: p.h }, p.radius, p.fill)
+    if p.touched < 0.25 { g.circle(ui.canvas.Pt.new(p.touch_x, p.touch_y), p.touched * 200.0, p.tint.with_alpha(0.3)) }
+    if p.quiet(0.4) { g.rest() }
+    true
+}
+```
+
+`vein.Parts { button: vein.moves(3) }` gives it to every button. With Reduce Motion it stands as it is once all has arrived. The same painter goes under a control of your own: in the block
+of anything in `vein.bare`, `s.paint(mut v, e, vein.moves(GLOW), 0)` draws on the box that is open, told how `s` is.
+
 The parts: `button`, `icon_button`, `toggle_track`, `toggle_knob`, `slider_track`, `slider_fill`, `slider_thumb`,
 `segment`, `tab_highlight`, `groove`, `progress_track`, `progress_fill`, `grabber`, `sheet`, `panel` (alerts, menus,
 popovers), `toast`, `tab_bar`, `chip`, `badge`, `field`, `edge`, `card_frame` (what a card lies on while cards are

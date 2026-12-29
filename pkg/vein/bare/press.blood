@@ -5,7 +5,22 @@ namespace vein.bare
 /// is while disabled. `on` makes it one that is chosen or not, as a filter is, and a screen reader says so. With `lit`
 /// its ground fills with that color under a finger and fades once it is up. A screen reader says `hint` after the words:
 /// what the press does, where the words do not.
-pub struct PressSpec { pub give: f32 = 0.0, pub dim: f32 = 1.0, pub on: Option<bool> = .None, pub lit: Option<ui.Color> = .None, pub hint: str = "" }
+///
+/// `sinks` is how many points what you draw goes down under a finger, on `theme.motion.touch`. `painter` draws the ground
+/// under it in `App.paint`, told `index`; in `vein.moves` it also hears of the finger and the mouse by the clock, for a glow,
+/// a glint or sparks. One that is `refused` shakes its head under a finger: the message is sent all the same, so that your
+/// app can say why, unless it is disabled too, when nothing is.
+pub struct PressSpec {
+    pub give: f32 = 0.0
+    pub dim: f32 = 1.0
+    pub on: Option<bool> = .None
+    pub lit: Option<ui.Color> = .None
+    pub hint: str = ""
+    pub sinks: f32 = 0.0
+    pub painter: u32 = 0u32
+    pub index: u64 = 0u64
+    pub refused: bool = false
+}
 
 /// Anything that can be pressed, drawn by you: touch, mouse, keyboard, the focus ring and what a screen reader says
 /// come with it. `words` is what a screen reader says; what you write inside that is in them is not said twice, and
@@ -22,23 +37,48 @@ pub struct PressSpec { pub give: f32 = 0.0, pub dim: f32 = 1.0, pub on: Option<b
 pub fn press<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, b: ui.Box, move msg: Msg, spec: PressSpec = PressSpec {}, body: |mut ui.View<Msg>, move State| -> ()) {
     let fade = v.style(ui.Style { opacity: if e.is_disabled() { spec.dim } else { 1.0 }, pad: ui.Insets.zero() })
     v.stack(key, ui.Box { w: b.w, h: b.h, style: fade }) { mut v =>
-        let s = pressing(mut v, e, words, b.style, spec.on, spec.lit, spec.hint, move msg)
+        let s = pressing(mut v, e, words, b.style, spec, move msg)
         let down = s.press
+        if spec.refused { vein.shakes(mut v, "no", s.pressed) }
         v.col("in", ui.Box { style: ui.StyleId.none(), ..b }) { mut v =>
             v.read_once()
+            s.paint(mut v, e, spec.painter, spec.index, b.style)
             body(mut v, s)
         }
-        v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 1.0 - spec.give }])
+        v.follow(down, [ui.Stop { at: 0.0 }, ui.Stop { at: 1.0, scale: 1.0 - spec.give, y: spec.sinks }])
     }
 }
 
+/// Has `painter` draw on the box that is open, told how the thing is and `index`: one look for a press, a place of a choice,
+/// a step and a switch of your own. In `vein.moves` it hears of the finger and the mouse by the clock. `look` is the style
+/// the box has where nothing is painted.
+///
+/// ```blood
+/// c.option(mut v, e, i, names[i], ui.Box.fixed(100.0, 44.0)) { mut v, move s =>
+///     s.paint(mut v, e, vein.moves(KEY), if s.on { 1 } else { 0 })
+///     vein.span(mut v, e, "name", names[i], .Body, .Primary)
+/// }
+/// ```
+pub fn State.paint<Msg>(s: State, mut v: ui.View<Msg>, e: vein.Env, painter: u32, index: u64 = 0u64, look: ui.StyleId = ui.StyleId.none()) {
+    if painter == 0u32 { return }
+    let how = vein.Doing { on: if s.on { 1.0 } else { 0.0 }, press: if s.pressed { 1.0 } else { 0.0 }, index, hovered: s.hovered(mut v), down: s.pressed }
+    v.painted(vein.Env.told(e.disabled(s.disabled), painter, .Button, v.lookup_style(look), how))
+}
+
 /// Declares what is pressed, under what is drawn, and says how it is.
-priv fn pressing<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, ground: ui.StyleId, on: Option<bool>, lit: Option<ui.Color>, hint: str, move msg: Msg) -> State {
+priv fn pressing<Msg>(mut v: ui.View<Msg>, e: vein.Env, words: str, ground: ui.StyleId, spec: PressSpec, move msg: Msg) -> State {
+    let PressSpec { on, lit, hint, refused, .. } = spec
     let id = v.scope_id().child("press")
     let off = e.is_disabled()
-    let held = !off && e.held == id
+    let held = (refused || !off) && e.held == id
     let down = v.live("down", if held { 1.0 } else { 0.0 }, e.theme.motion.touch)
-    let own = stop_box(mut v, e, "press", words, ground, move msg)
+    let own = if refused && off {
+        // Still there for a finger, to be told no.
+        let _ = move msg
+        v.silent_button("press", words, v.style(e.ringed(e.unseen())))
+        v.describe_disabled()
+        ui.Color.clear()
+    } else { stop_box(mut v, e, "press", words, ground, move msg) }
     light(mut v, lit, own, down, off)
     if on is .Some(chosen) { v.describe(if chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "") }
     if hint != "" { v.describe(0u8, hint) }

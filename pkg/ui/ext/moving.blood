@@ -35,6 +35,13 @@ struct Mover {
     /// The `index` before the one it has, and how long it had that one.
     was: u64
     held_ns: u64 = 0
+    /// When a finger last came down, when it was lifted, and when the mouse came or went: 0 for never.
+    touched_ns: u64 = 0
+    let_go_ns: u64 = 0
+    pointed_ns: u64 = 0
+    /// Where `press` was, and how fast it went, when the finger last came or went.
+    press_x: f32 = 0.0
+    press_v: f32 = 0.0
     seen: u64 = 0
     painted_ns: u64 = 0
     /// What was painted no longer holds, however long ago it was.
@@ -60,7 +67,8 @@ priv fn SpringBook.mover_at(b: ui.engine.SpringBook, id: ui.Id) -> Option<u64> {
 /// What a draw says of the moving box `id`. False if this draw has said it already.
 fn SpringBook.keep_mover(mut b: ui.engine.SpringBook, id: ui.Id, what: ui.Painted, now_ns: u64) -> bool {
     let .Some(i) = b.mover_at(id) else {
-        b.movers.push(ui.engine.Mover { id, what, born_ns: now_ns, changed_ns: now_ns, was: what.index, seen: b.draw })
+        let (down, over) = (if what.pressed { now_ns } else { 0u64 }, if what.hovered { now_ns } else { 0u64 })
+        b.movers.push(ui.engine.Mover { id, what, born_ns: now_ns, changed_ns: now_ns, was: what.index, seen: b.draw, touched_ns: down, pointed_ns: over })
         return true
     }
     if b.movers[i].seen == b.draw { return false }
@@ -71,7 +79,19 @@ fn SpringBook.keep_mover(mut b: ui.engine.SpringBook, id: ui.Id, what: ui.Painte
         b.movers[i].held_ns = now_ns.saturating_sub(b.movers[i].changed_ns)
         b.movers[i].changed_ns = now_ns
     }
+    if before.pressed != what.pressed {
+        let at = b.movers[i].press_at(now_ns)
+        b.movers[i].press_x = at.x
+        b.movers[i].press_v = at.v
+        if what.pressed { b.movers[i].touched_ns = now_ns } else { b.movers[i].let_go_ns = now_ns }
+    }
+    if before.hovered != what.hovered { b.movers[i].pointed_ns = now_ns }
     b.movers[i].what = ui.Painted { w: before.w, h: before.h, ..what }
+    // It keeps where its own finger fell, whatever has been touched since.
+    if b.movers[i].follows_finger() && !(what.pressed && !before.pressed) {
+        b.movers[i].what.touch_x = before.touch_x
+        b.movers[i].what.touch_y = before.touch_y
+    }
     b.movers[i].stale = true
     true
 }
@@ -109,6 +129,20 @@ fn Decl.has_movers(d: ui.engine.Decl) -> bool {
 
 priv fn secs(ns: u64) -> f32 { (ns.to_f64() / 1.0e9).to_f32() }
 
+/// Seconds since `then`, and very long if that never was.
+priv fn ago(now_ns: u64, then: u64) -> f32 { if then == 0u64 { ui.LONG_AGO } else { secs(now_ns.saturating_sub(then)) } }
+
+/// How far it is pressed at `now_ns`, on its spring from where it was when the finger last came or went.
+priv fn Mover.press_at(m: ui.engine.Mover, now_ns: u64) -> motion.Pose {
+    let to: f32 = if m.what.pressed { 1.0 } else { 0.0 }
+    let since = ago(now_ns, if m.what.pressed { m.touched_ns } else { m.let_go_ns })
+    if since > 4.0 { return motion.Pose { x: to, v: 0.0 } }
+    motion.sample(if m.what.pressed { m.what.spring.enter } else { m.what.spring.exit }, m.press_x, m.press_v, to, since)
+}
+
+/// Whether `press` is worked out here: once a finger has been on it. One that never says `pressed` says how far itself.
+priv fn Mover.follows_finger(m: ui.engine.Mover) -> bool { m.what.pressed || m.touched_ns != 0u64 }
+
 /// Runs the app's painter for it at `w` by `h`.
 priv fn Mover.paint(mut m: ui.engine.Mover, now_ns: u64, calm: bool, w: f32, h: f32, paint: |mut ui.canvas.Ctx, ui.Painted| -> bool) {
     let bounds = ui.Rect.new(0.0, 0.0, w, h)
@@ -125,6 +159,10 @@ priv fn Mover.paint(mut m: ui.engine.Mover, now_ns: u64, calm: bool, w: f32, h: 
         since: if calm { 3600.0 } else { secs(now_ns.saturating_sub(m.changed_ns)) }
         was: m.was
         held: secs(m.held_ns)
+        press: if !m.follows_finger() { m.what.press } else if calm { if m.what.pressed { 1.0 } else { 0.0 } } else { std.num.clamp<f32>(m.press_at(now_ns).x, 0.0, 1.0) }
+        touched: if calm { ui.LONG_AGO } else { ago(now_ns, m.touched_ns) }
+        let_go: if calm { ui.LONG_AGO } else { ago(now_ns, m.let_go_ns) }
+        pointed: if calm { ui.LONG_AGO } else { ago(now_ns, m.pointed_ns) }
         ..m.what
     }
     m.drew = paint(mut m.ctx[0], told)

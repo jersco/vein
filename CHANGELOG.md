@@ -4,6 +4,13 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+- A look of your own that lives: `vein.moves(n)` in `theme.parts` or `PressSpec.painter` has `App.paint` called by the clock, told how
+  far the part is pressed and how long ago the finger and the mouse came and went (`p.touched`, `p.let_go`, `p.pointed`), with no `draw`.
+  `p.quiet(secs)` says when all of it has arrived. For a glow from the finger, a glint along an edge, sparks as a button is let go.
+- `s.paint(mut v, e, painter, index)` draws one look under anything of `vein.bare`: a press, a place of a choice, a step, a switch.
+- `vein.bare.PressSpec` has `sinks`, `painter`, `index` and `refused`: one that is refused shakes its head and still sends, so that the app
+  can say why. `vein.shakes(mut v, name, no)` does the same for any box, as `vein.code_field` does for a wrong code.
+- `StepSpec` has `less` and `more`: what a screen reader says for the two steps, in your own words.
 - `vein lint` says what works but could be better in your own code: copies nobody needs, names nothing reads, failures that are
   dropped. It is Blood's own linter, kept to the packages that are yours. About 350 needless copies went out of Vein with it.
 - `vein test --release` runs tests built as released. One of a large game takes 7 seconds after a change in place of 45.

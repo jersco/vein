@@ -8,7 +8,7 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Address](#address): `addresses`, `Link`, `Link.text`, `link`, `Link.on`, `Link.query`, `At`, `At.read`, `At.is`, `At.under`, `At.word`, `At.number`, `At.query`, `At.link`, `At.from_url`
 - [Alert](#alert): `Action`, `alert`, `prompt`, `confirmation_dialog`
 - [Arrive](#arrive): `Arrival`, `arrive`
-- [Behaviour alone](#behaviour-alone): `CarriedBoxes`, `carry_open`, `carry_close`, `ChooseSpec`, `Choice`, `choose`, `choice`, `Choice.place`, `Choice.lifted`, `Choice.lit`, `Choice.option`, `Choice.area`, `Choice.thumb`, `Choice.swipe`, `Choice.sweep`, `FieldSpec`, `Field`, `field`, `Field.input`, `Field.code`, `digits`, `Field.reveal`, `Field.clear`, `Field.left`, `field_key`, `Field.field`, `HeaderSpec`, `Header`, `header`, `Header.scroll`, `Header.arrives`, `Header.leaves`, `Header.grows`, `Header.holds`, `Header.crosses`, `Header.back_key`, `Header.leading`, `Header.trailing`, `Header.has_foot`, `Header.foot`, `Place`, `LayerSpec`, `Layer`, `layer`, `Layer.rises`, `Layer.covers`, `Layer.pull`, `Layer.panel`, `Layer.inside`, `Layer.focus`, `Layer.tells`, `Held`, `held`, `ListTap`, `ListKeys`, `ListSpec`, `List`, `List.follow`, `Lines`, `list`, `line_keys`, `keys_under`, `lines`, `Lines.lazy`, `Lines.stop`, `Lines.line`, `Swept`, `sweep`, `PagesSpec`, `Paging`, `pages`, `Paging.pages`, `Paging.page`, `PaletteLine`, `Finding`, `palette`, `Finding.leave`, `Finding.field`, `Finding.rows`, `matched`, `PressSpec`, `press`, `AreaSpec`, `press_area`, `also_says`, `press_state`, `hold`, `takes_drops`, `shortcut`, `shows_copied`, `RangeSpec`, `range`, `progress`, `Steps`, `stepper`, `Steps.less`, `Steps.more`, `Spot`, `read`, `read_back`, `reorder`, `Carried`, `carry_row`, `ResizeSpec`, `resize`, `SidebarPart`, `sidebar`, `SplitPart`, `split`, `State`, `Part`, `State.of`, `State.stop`, `State.hovered`, `Strip`, `strip`, `Swipe`, `swipe`, `Swipe.shows`, `Swipe.button`, `Swipe.row`, `table_head`, `table_row`, `TabsSpec`, `tabs`, `State.mark`, `State.still`, `State.places`, `State.reached`, `State.unreached`, `State.place_wide`, `State.boxes`, `Says`, `ToggleSpec`, `toggle`, `State.swipe`, `State.thumb`, `State.fill`, `TooltipSpec`, `tooltip`, `tree`, `WheelSpec`, `wheel`, `ZoomSpec`, `Zoom`, `zoom`, `Zoom.content`
+- [Behaviour alone](#behaviour-alone): `CarriedBoxes`, `carry_open`, `carry_close`, `ChooseSpec`, `Choice`, `choose`, `choice`, `Choice.place`, `Choice.lifted`, `Choice.lit`, `Choice.option`, `Choice.area`, `Choice.thumb`, `Choice.swipe`, `Choice.sweep`, `FieldSpec`, `Field`, `field`, `Field.input`, `Field.code`, `digits`, `Field.reveal`, `Field.clear`, `Field.left`, `field_key`, `Field.field`, `HeaderSpec`, `Header`, `header`, `Header.scroll`, `Header.arrives`, `Header.leaves`, `Header.grows`, `Header.holds`, `Header.crosses`, `Header.back_key`, `Header.leading`, `Header.trailing`, `Header.has_foot`, `Header.foot`, `Place`, `LayerSpec`, `Layer`, `layer`, `Layer.rises`, `Layer.covers`, `Layer.pull`, `Layer.panel`, `Layer.inside`, `Layer.focus`, `Layer.tells`, `Held`, `held`, `ListTap`, `ListKeys`, `ListSpec`, `List`, `List.follow`, `Lines`, `list`, `line_keys`, `keys_under`, `lines`, `Lines.lazy`, `Lines.stop`, `Lines.line`, `Swept`, `sweep`, `PagesSpec`, `Paging`, `pages`, `Paging.pages`, `Paging.page`, `PaletteLine`, `Finding`, `palette`, `Finding.leave`, `Finding.field`, `Finding.rows`, `matched`, `PressSpec`, `press`, `State.paint`, `AreaSpec`, `press_area`, `also_says`, `press_state`, `hold`, `takes_drops`, `shortcut`, `shows_copied`, `RangeSpec`, `range`, `progress`, `Steps`, `stepper`, `Steps.less`, `Steps.more`, `Spot`, `read`, `read_back`, `reorder`, `Carried`, `carry_row`, `ResizeSpec`, `resize`, `SidebarPart`, `sidebar`, `SplitPart`, `split`, `State`, `Part`, `State.of`, `State.stop`, `State.hovered`, `Strip`, `strip`, `Swipe`, `swipe`, `Swipe.shows`, `Swipe.button`, `Swipe.row`, `table_head`, `table_row`, `TabsSpec`, `tabs`, `State.mark`, `State.still`, `State.places`, `State.reached`, `State.unreached`, `State.place_wide`, `State.boxes`, `Says`, `ToggleSpec`, `toggle`, `State.swipe`, `State.thumb`, `State.fill`, `TooltipSpec`, `tooltip`, `tree`, `WheelSpec`, `wheel`, `ZoomSpec`, `Zoom`, `zoom`, `Zoom.content`
 - [Bottom accessory](#bottom-accessory): `bottom_accessory`
 - [Button](#button): `ButtonStyle`, `ControlSize`, `Role`, `ButtonSpec`, `button`, `buttons`, `button_row`, `pressable`, `IconSpec`, `icon_button`, `bar_group`, `bar_item`, `bar_chip`, `ActionSpec`, `action_button`
 - [Callout](#callout): `CalloutKind`, `CalloutSpec`, `callout`
@@ -38,7 +38,7 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Foot](#foot): `over_foot`
 - [Header](#header): `Bar`, `Refresh`, `BarTap`, `navigation`, `hero_navigation`, `screen`, `scroll_edge`
 - [Hold button](#hold-button): `HoldSpec`, `hold_button`
-- [Hooks](#hooks): `live`, `drive`, `release`, `Anim`, `animate`, `clock`, `waited`, `Ease`, `Key`, `keyframes`, `after`, `Pose`, `fade`, `rise`, `fall`, `from_left`, `from_right`, `pop`, `Appear`, `appear`, `swap`
+- [Hooks](#hooks): `live`, `drive`, `release`, `Anim`, `animate`, `clock`, `waited`, `shakes`, `Ease`, `Key`, `keyframes`, `after`, `Pose`, `fade`, `rise`, `fall`, `from_left`, `from_right`, `pop`, `Appear`, `appear`, `swap`
 - [Icons](#icons): `Icon`, `Icon.name`
 - [Keys](#keys): `Chord`, `chord`, `chord_signs`, `chord_words`, `Keys`, `Keys.step`, `Keys.holds`, `KeySize`, `keycap`, `key_hint`, `hint_down`
 - [Layout](#layout): `column`, `OnLine`, `WhenFull`, `Beside`, `beside`, `beside_with`, `padded`, `middle`, `framed`, `Aside`, `aside`
@@ -60,7 +60,7 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Pages](#pages): `CrumbTap`, `Breadcrumb`, `Breadcrumb.follow`, `breadcrumb`, `pagination`
 - [Palette](#palette): `Command`, `PalettePage`, `Palette`, `PaletteTap`, `Palette.follow`, `Palette.into`, `commands`, `palette`
 - [Panes](#panes): `Panes`, `PaneTap`, `Panes.follow`, `PanesSpec`, `panes`
-- [Parts](#parts): `Component`, `PartKind`, `part_of`, `over`, `Parts`, `card_part`, `fill_rect`, `stroke_rect`
+- [Parts](#parts): `Component`, `PartKind`, `part_of`, `over`, `moves`, `Parts`, `card_part`, `fill_rect`, `stroke_rect`
 - [Picker](#picker): `PickerLook`, `PickerSpec`, `picker`
 - [Picture](#picture): `PictureSpec`, `picture`, `avatar`, `Member`, `avatar_group`
 - [Popover](#popover): `popover`
@@ -1718,8 +1718,23 @@ is while disabled. `on` makes it one that is chosen or not, as a filter is, and 
 its ground fills with that color under a finger and fades once it is up. A screen reader says `hint` after the words:
 what the press does, where the words do not.
 
+`sinks` is how many points what you draw goes down under a finger, on `theme.motion.touch`. `painter` draws the ground
+under it in `App.paint`, told `index`; in `vein.moves` it also hears of the finger and the mouse by the clock, for a glow,
+a glint or sparks. One that is `refused` shakes its head under a finger: the message is sent all the same, so that your
+app can say why, unless it is disabled too, when nothing is.
+
 ```blood
-pub struct PressSpec { pub give: f32 = 0.0, pub dim: f32 = 1.0, pub on: Option<bool> = .None, pub lit: Option<ui.Color> = .None, pub hint: str = "" }
+pub struct PressSpec {
+    pub give: f32 = 0.0
+    pub dim: f32 = 1.0
+    pub on: Option<bool> = .None
+    pub lit: Option<ui.Color> = .None
+    pub hint: str = ""
+    pub sinks: f32 = 0.0
+    pub painter: u32 = 0u32
+    pub index: u64 = 0u64
+    pub refused: bool = false
+}
 ```
 
 ### vein.bare.press
@@ -1738,6 +1753,23 @@ vein.bare.press(mut v, e, "go", "Start the run", ui.Box { pad: ui.Insets.all(12.
 
 ```blood
 pub fn press<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, b: ui.Box, move msg: Msg, spec: PressSpec = PressSpec {}, body: |mut ui.View<Msg>, move State| -> ())
+```
+
+### vein.bare.State.paint
+
+Has `painter` draw on the box that is open, told how the thing is and `index`: one look for a press, a place of a choice,
+a step and a switch of your own. In `vein.moves` it hears of the finger and the mouse by the clock. `look` is the style
+the box has where nothing is painted.
+
+```blood
+c.option(mut v, e, i, names[i], ui.Box.fixed(100.0, 44.0)) { mut v, move s =>
+    s.paint(mut v, e, vein.moves(KEY), if s.on { 1 } else { 0 })
+    vein.span(mut v, e, "name", names[i], .Body, .Primary)
+}
+```
+
+```blood
+pub fn State.paint<Msg>(s: State, mut v: ui.View<Msg>, e: vein.Env, painter: u32, index: u64 = 0u64, look: ui.StyleId = ui.StyleId.none())
 ```
 
 ### AreaSpec
@@ -5117,6 +5149,22 @@ moving, so it takes as long under Reduce Motion.
 pub fn waited<Msg>(mut v: ui.View<Msg>, name: str, running: bool, secs: f32) -> bool
 ```
 
+### vein.shakes
+
+The box that is open shakes its head, once each time `no` turns true: a wrong code, a press that is turned down. With
+Reduce Motion it stays still, so say what is wrong in words or color too.
+
+```blood
+v.row("code", ui.Box {}) { mut v =>
+    vein.shakes(mut v, "wrong", s.wrong)
+    places(mut v)
+}
+```
+
+```blood
+pub fn shakes<Msg>(mut v: ui.View<Msg>, name: str, no: bool, points: f32 = 6.0)
+```
+
 ### Ease
 
 How a keyframe is reached from the one before it. `Hold` jumps there at its time.
@@ -7161,6 +7209,20 @@ Painter `n` draws on top of the part and keeps what the theme draws: a ripple ov
 pub fn over(n: u32) -> u32
 ```
 
+### vein.moves
+
+Painter `n` moves by the clock: it is called again for every picture, without `draw`, until it says `g.rest()`, and is told
+how long ago the finger and the mouse came and went (`p.touched`, `p.let_go`, `p.pointed`). For a glow that spreads from the
+finger, a glint that runs along an edge, sparks as a key is let go. Rest as soon as all has arrived: `p.quiet(secs)`.
+
+```blood
+vein.Theme { parts: vein.Parts { button: vein.moves(KEY) } }
+```
+
+```blood
+pub fn moves(n: u32) -> u32
+```
+
 ### Parts
 
 Which painter draws each part: a number of your own, from 1, that `App.paint` is called with. 0 draws the part as the
@@ -8606,6 +8668,9 @@ pub struct StepSpec {
     pub max: i64 = 100
     pub by: i64 = 1
     pub name: str = ""
+    /// What a screen reader says for the two steps, in your own words: "One guest fewer".
+    pub less: str = ""
+    pub more: str = ""
 }
 ```
 
