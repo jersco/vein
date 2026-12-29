@@ -113,14 +113,66 @@ pub fn picture_size(png: [u8]) -> Option<(u64, u64)> {
     .Some((long_at(png, 16), long_at(png, 20)))
 }
 
-fn web_picture(l: Launch, name: str, query: str) -> str { if l.picture { " image-set(url($name.png$query) 3x) center / auto no-repeat" } else { "" } }
+/// The colour of the loading bar on the web, from `"launch_bar"` in app.json, or vein's own red when an app does
+/// not say. None when what was written is not a colour.
+pub fn launch_bar_color(d: Data) -> Option<str> {
+    match d {
+        .Null => .Some("#B0282A"),
+        .Text(x) => { let c = hex_color(x)?; .Some("#$c") }
+        _ => .None
+    }
+}
 
-/// The web's part: the page itself looks so until the app has drawn.
-fn Project.web_launch(p: Project, a: App, out: str, stamped: bool) -> str needs { Mac } fails { Stop } {
+/// The colour of the loading bar on the web, or a refusal when `"launch_bar"` is not a colour.
+pub fn App.launch_bar(a: App) -> str fails { Stop } {
+    launch_bar_color(a.config.at("launch_bar")) ?? { fail Stop { words: "\"launch_bar\" in ${a.path("app.json")} is a colour such as \"#C4662A\": the colour of the bar under the launch picture while the page loads." } }
+}
+
+/// How wide and high a WebP file's canvas is, if it says.
+pub fn webp_size(b: [u8]) -> Option<(u64, u64)> {
+    if b.len() < 30 || b[0] != 'R' || b[1] != 'I' || b[2] != 'F' || b[3] != 'F' || b[8] != 'W' || b[9] != 'E' || b[10] != 'B' || b[11] != 'P' || b[12] != 'V' || b[13] != 'P' || b[14] != '8' || b[15] != 'X' { return .None }
+    .Some((1u64 + b[24].to_u64() + (b[25].to_u64() << 8) + (b[26].to_u64() << 16), 1u64 + b[27].to_u64() + (b[28].to_u64() << 8) + (b[29].to_u64() << 16)))
+}
+
+/// Which picture the web shows for a launch file `name` ("launch" or "launch-dark"): a WebP beside app.json when
+/// there is one (it comes to a third of the PNG), else the PNG the systems show.
+fn Project.web_file(p: Project, a: App, name: str) -> str needs { Mac } {
+    if exists(p.path(a.path("$name.webp"))) { "$name.webp" } else { "$name.png" }
+}
+
+/// The background fragment for a launch picture of known bytes: the picture at a third of its pixels (its size
+/// in points, as the systems draw it), or told as three times its size when it does not say how large it is.
+fn launch_bg(bytes: [u8], file: str, query: str) -> str {
+    let size = if file.ends_with(".webp") { webp_size(bytes) } else { picture_size(bytes) }
+    match size {
+        .Some((w, h)) => " url($file$query) center / ${w / 3u64}px ${h / 3u64}px no-repeat",
+        .None => " image-set(url($file$query) 3x) center / auto no-repeat"
+    }
+}
+
+/// The web's part: the page itself looks so until the app has drawn, the launch picture preloaded with it, and the
+/// shell in index.html told how many bytes in all the first picture waits for and the bar's colour.
+fn Project.web_launch(p: Project, a: App, out: str, stamped: bool, total: u64) -> str needs { Mac } fails { Stop } {
     let l = p.launch(a)? ?? { return "" }
-    if l.picture { write("$out/launch.png", read(p.path(a.path("launch.png")))?)? }
-    if l.night { write("$out/launch-dark.png", read(p.path(a.path("launch-dark.png")))?)? }
-    let day = if stamped && l.picture { stamp("$out/launch.png")? } else { "" }
-    let night = if stamped && l.night { stamp("$out/launch-dark.png")? } else { day.clone() }
-    "\n<style>#app, #hold { background: #${l.light}${web_picture(l, "launch", day)}; } @media (prefers-color-scheme: dark) { #app, #hold { background: #${l.dark}${web_picture(l, if l.night { "launch-dark" } else { "launch" }, night)}; } }</style>"
+    let bar = a.launch_bar()?
+    let day_file = p.web_file(a, "launch")
+    let day_pic = exists(p.path(a.path(day_file)))
+    let (day_bg, preload): (str, str) = if day_pic {
+        let bytes = read(p.path(a.path(day_file)))?
+        let query = if stamped { stamp("$out/$day_file")? } else { "" }
+        let bg = launch_bg(bytes, day_file.clone(), query.clone())
+        write("$out/$day_file", bytes)?
+        (bg, "\n<link rel=\"preload\" as=\"image\" fetchpriority=\"high\" href=\"$day_file$query\">")
+    } else { ("", "") }
+    let night_file = p.web_file(a, "launch-dark")
+    let night_bg = if l.night || exists(p.path(a.path(night_file))) {
+        if exists(p.path(a.path(night_file))) {
+            let bytes = read(p.path(a.path(night_file)))?
+            let query = if stamped { stamp("$out/$night_file")? } else { "" }
+            let bg = launch_bg(bytes, night_file.clone(), query)
+            write("$out/$night_file", bytes)?
+            bg
+        } else { day_bg.clone() }
+    } else { day_bg.clone() }
+    "$preload\n<style>#app, #hold, #vein-launch { background: #${l.light}$day_bg; } @media (prefers-color-scheme: dark) { #app, #hold, #vein-launch { background: #${l.dark}$night_bg; } } #vein-launch-bar i { background: $bar; }</style><script>window.__veinLaunch={total:${total},color:\"$bar\"}</script>"
 }

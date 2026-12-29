@@ -75,8 +75,15 @@ behind it is `"launch"` in `app.json`: one color, or one for light and one for d
 "launch": ["#F2F2F7", "#000000"]
 ```
 
-iPhone, Android and the web show it. When the app's first frame has the same picture in the same place, nobody sees where
+On the web a `launch.webp` beside `app.json` is shown instead when there is one, and the page preloads it with
+itself. iPhone, Android and the web show it. When the app's first frame has the same picture in the same place, nobody sees where
 one ends and the other begins, and the app can go on to move it.
+
+On the web the page is never empty or plain while it loads: before any of the app's code runs, index.html itself
+stands on the launch ground with the launch picture in the middle, and under it a thin bar grows with the real
+share of the bytes loaded (the code, the symbols, and the launch picture). The bar's colour is `"launch_bar"` in
+app.json, a colour such as `"#C4662A"`; without it vein's own red is used. When the app's first picture stands the
+shell fades away softly, so the app can take over from it as it does from the system's screen.
 
 An app that has to fetch something before it has anything to show can keep the screen up. `"launch_hold"` in `app.json`
 is the most seconds it waits, a whole number from 1 to 10, and `screen.ready` takes it away sooner. It takes the

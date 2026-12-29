@@ -37,6 +37,9 @@ async function icons() {
     }
 }
 
+/** The launch shell in index.html goes away softly once the first picture stands, two frames on. */
+addEventListener('blood:ready', () => requestAnimationFrame(() => requestAnimationFrame(() => globalThis.__veinLaunchDone?.())), { once: true })
+
 /** The launch screen kept up until the app says `screen.ready`, or `seconds` have passed: a cover that looks the same. */
 function hold(seconds) {
     const cover = document.body.appendChild(Object.assign(document.createElement('div'), { id: 'hold' }))
@@ -82,6 +85,7 @@ start().catch((e) => {
     console.error(e)
     // What went wrong is shown, so nothing stays over it.
     document.getElementById('hold')?.remove()
+    document.getElementById('vein-launch')?.remove()
     box.replaceChildren(Object.assign(document.createElement('p'), { textContent: e.words || (e.cause ? config.stopped : globalThis.WebAssembly && document.createElement('canvas').getContext('webgl2') ? 'The app did not load. Check your connection and try again.' : 'This browser is too old for the app, or does not let it draw. It needs WebAssembly and WebGL 2.') }))
     // The next save that links brings the page back.
     if (config.dev) new EventSource('/blood/events').onmessage = ({ data }) => { if (['code', 'page'].includes(JSON.parse(data)[0])) location.reload() }
