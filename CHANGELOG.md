@@ -4,6 +4,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+- `application.frame_meter` on the web stands 112 points below the top's safe area, as on an iPhone, so that a bar and a line
+  under it stay readable.
 - A menu over a moving world costs what the menu costs. On an iPhone and a Mac, as on the web, a door with `depth` or
   `coarser` keeps its picture while nothing about it changed: a sheet that slides, or a list that scrolls, over one that says
   `holds` no longer paints the world behind it for each frame. A door that holds and asks for fewer than 50 frames a second
