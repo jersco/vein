@@ -21,7 +21,7 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 - Built with Blood 0.0.26, and the engine has its `ui` merged in: a finger that lands on a running list stops it and presses nothing,
   and several messages sent from one `on` are answered before the next `draw`, not with a `draw` between each.
 - `vein dev` sees what is saved in a folder called `build` that is part of an app's code, such as `app/build/`. Only the `build` beside a
-  package, which `vein` writes itself, is passed over, also when a plugin is copied.
+  app or at the top of a project, which `vein` writes itself, is passed over; a package of your own, or a plugin, may have one with code.
 - `ui.MouseHand { still: true }` keeps what `zoom_by_fingers` holds where the app puts it: no finger, wheel or key moves a
   picture in the background.
 - `v.arrived()` says how many of the files that the pictures and doors on the screen are made of are here, and how many
