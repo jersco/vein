@@ -797,7 +797,9 @@ int blood_vk_present(BloodAndroidRenderer *r, uint32_t width_px, uint32_t height
         r->device_lost = true;
         return -1;
     }
+    uint64_t w0 = vk_now_ns();
     VkResult rc = r->vk.WaitForFences(r->device, 1u, &f->in_flight, VK_TRUE, UINT64_MAX);
+    vk_add_wait_ns(r, w0);
     if (rc != VK_SUCCESS) { vk_note_err(r, rc); goto drop; }
     if ((r->surface_lost || r->surface == VK_NULL_HANDLE || r->swapchain == VK_NULL_HANDLE || r->swapchain_dirty) &&
         !vk_recreate_swapchain(r)) goto drop;
@@ -806,14 +808,18 @@ int blood_vk_present(BloodAndroidRenderer *r, uint32_t width_px, uint32_t height
     if (!paint->prepare(paint->self, r->frame_index)) goto drop;
 
     if (f->acquire_fence_pending) {
+        w0 = vk_now_ns();
         rc = r->vk.WaitForFences(r->device, 1u, &f->acquire_fence, VK_TRUE, UINT64_MAX);
+        vk_add_wait_ns(r, w0);
         if (rc != VK_SUCCESS) { vk_note_err(r, rc); goto drop; }
         f->acquire_fence_pending = false;
         if (!vk_reset_acquire_fence(r, f)) goto drop;
     }
     uint32_t img_idx = 0u;
+    w0 = vk_now_ns();
     VkResult acq = r->vk.AcquireNextImageKHR(
         r->device, r->swapchain, BLOOD_VK_ACQUIRE_TIMEOUT_NS, f->image_available, f->acquire_fence, &img_idx);
+    vk_add_wait_ns(r, w0);
     if (acq == VK_TIMEOUT || acq == VK_NOT_READY) goto drop;
     if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
         vk_note_err(r, acq);
@@ -828,7 +834,9 @@ int blood_vk_present(BloodAndroidRenderer *r, uint32_t width_px, uint32_t height
     }
     bool suboptimal = (acq == VK_SUBOPTIMAL_KHR);
     if (r->images_in_flight[img_idx] != VK_NULL_HANDLE && r->images_in_flight[img_idx] != f->in_flight) {
+        w0 = vk_now_ns();
         rc = r->vk.WaitForFences(r->device, 1u, &r->images_in_flight[img_idx], VK_TRUE, UINT64_MAX);
+        vk_add_wait_ns(r, w0);
         if (rc != VK_SUCCESS) {
             vk_note_err(r, rc);
             (void)vk_recover_sync(r, f, false);
@@ -869,7 +877,9 @@ int blood_vk_present(BloodAndroidRenderer *r, uint32_t width_px, uint32_t height
         .waitSemaphoreCount = 1u, .pWaitSemaphores = &r->render_finished[img_idx],
         .swapchainCount = 1u, .pSwapchains = &r->swapchain, .pImageIndices = &img_idx,
     };
+    w0 = vk_now_ns();
     VkResult pres = r->vk.QueuePresentKHR(r->queue, &pres_ci);
+    vk_add_wait_ns(r, w0);
     r->frame_index = (r->frame_index + 1u) % BLOOD_VK_FRAMES;
     if (pres != VK_SUCCESS && pres != VK_SUBOPTIMAL_KHR) {
         vk_note_err(r, pres);

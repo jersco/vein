@@ -81,7 +81,7 @@ static bool keep_from(UiMetal *m, id<MTLCommandBuffer> cb, id<MTLTexture> target
     rpd.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rpd];
     if (!enc) return false;
-    bind_target_px(enc, m->kept_tex);
+    bind_target_px(enc, m->kept_tex, &f->uniforms);
     Pen pen = { enc, cb, nil };
     c[layer].halt = 0u;
     c[layer].halted = false;
@@ -103,7 +103,7 @@ static bool lay_kept(UiMetal *m, id<MTLCommandBuffer> cb, id<MTLTexture> target,
     rpd.colorAttachments[0].clearColor = a->plan.wash;
     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rpd];
     if (!enc) return false;
-    bind_target_px(enc, target);
+    bind_target_px(enc, target, &f->uniforms);
     LayerCursor c[2];
     frame_cursors(f, &m->slots[f->ri], c);
     if (!cut) c[layer].halt = a->halt;

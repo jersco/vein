@@ -16,7 +16,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
   the browser magnified its page instead.
 - `"page_zoom": false` in app.json, for a map or a game on the web: a pinch over a button zooms what is in the middle of the page and
   never the page itself, so nothing that floats over the picture moves or blurs. Command or Ctrl with + and - do the same.
-- Built with Blood 0.0.26.
+- Built with Blood 0.0.26, and the engine has its `ui` merged in: a finger that lands on a running list stops it and presses nothing,
+  and several messages sent from one `on` are answered before the next `draw`, not with a `draw` between each.
 - `vein dev` sees what is saved in a folder called `build` that is part of an app's code, such as `app/build/`. Only the `build` beside a
   package, which `vein` writes itself, is passed over, also when a plugin is copied.
 - `ui.MouseHand { still: true }` keeps what `zoom_by_fingers` holds where the app puts it: no finger, wheel or key moves a

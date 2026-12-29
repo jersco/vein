@@ -3,8 +3,11 @@
 
 // Bind the active render-target pixel dimensions for frag_pt, since live CAMetalLayer
 // drawableSize can differ by 1-2 px from round(viewport_pt * scale) under sync_metal_scale.
-static inline void bind_target_px(id<MTLRenderCommandEncoder> enc, id<MTLTexture> tex) {
+// Letters and icons are placed by `glyph_proj_dim`, which holds them to whole pixels while a window is being resized.
+static inline void bind_target_px(id<MTLRenderCommandEncoder> enc, id<MTLTexture> tex, const FrameUniforms *u) {
     float px[2] = { (float)(tex ? tex.width : 1u), (float)(tex ? tex.height : 1u) };
+    float proj_px[2] = { glyph_proj_dim(px[0], u->viewport_pt[0], u->scale), glyph_proj_dim(px[1], u->viewport_pt[1], u->scale) };
+    [enc setVertexBytes:proj_px length:sizeof(proj_px) atIndex:4];
     [enc setFragmentBytes:px length:sizeof(px) atIndex:4];
 }
 
@@ -32,7 +35,7 @@ static void draw_quads(UiMetal *m, Pen *pen, const InstanceSlot *slot, const Fra
         // Not blurred, it stays with the quads after it.
         if (!on) continue;
         pen->enc = on;
-        bind_target_px(on, pen->target);
+        bind_target_px(on, pen->target, u);
         [on setScissorRect:m->shown];
         from = i + 1u;
     }

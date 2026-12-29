@@ -54,6 +54,14 @@ remove the workaround if the code gets simpler, and the entry. The `--opt 1` in 
 - A function that hands a mutable `View<Msg>` to a block wants `Msg: std.Storable`: 40 functions of `vein` and `ui`.
 - `bar_page` and `navigation_stack` are not `@inline` any more: their callers were refused with a false `call_aliases`
   (anomalyco/blood#10644). Put it back once that is fixed.
+- Their `ui` now has one namespace per file, so code moved between files and a plain merge met 145 conflicts. With our files
+  split the same way first, 95 smaller ones were left. A file of ours holds one namespace too, for the next time.
+- `ui.FieldSelection` is `ui.doc.Selection`, a package of theirs in `pkg/ui/doc` that is carried as it is. `empty()` is `is_empty()`.
+- A run of text gives its size in 64ths of a point, not 16ths: `ext/web/render.js`, `ext/android/host/text.cpp`, `metal_mac.m`.
+- Several messages sent by one `on` reach it one after another before the next `draw`, which was run between them before.
+- Left out: line height and letter spacing of their font (ours stand in `ext/slab/font`), blending in linear light, the hint for
+  the frame rate, and the fading of a picture that leaves. Our hosts let go of pictures past the window, so another picture
+  could stand in its place: `Window.headless` turns it off, as theirs do on the iPhone.
 
 **0.0.24**
 - Their `ui` uses packages of theirs, `motion`, `color` and `gpu`. Named as `.Blood` deps they want a package.lock and

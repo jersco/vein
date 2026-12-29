@@ -98,8 +98,10 @@ struct GlyphVOut {
     // How far right of and below the pixel grid the glyph sits, 0..1 pixels: zero for text at rest.
     float2 frac      [[flat]];
     float2 size      [[flat]];
-    // A zoomed glyph's or icon's place in the atlas. Zero when it is drawn pixel for pixel.
-    float4 box       [[flat]];
+    // A glyph's or icon's place in the atlas.
+    float4 uv_rect   [[flat]];
+    // Whether it is drawn larger or smaller than its bitmap: then each pixel mixes the texels around it.
+    float zoomed     [[flat]];
 };
 
 
@@ -371,12 +373,12 @@ fragment QuadFOut quad_fs(
         return quad_over(out_col);
     }
 
-    // 1. Wallace analytical Gaussian box shadow (drawn outside/behind box).
+    // 1. Wallace analytical Gaussian box shadow (exterior only; box covers its own shadow).
     float4 out_col = float4(0.0f);
     float blur = float(q.shadow.x);
     float sh_alpha = float(q.shadow.w);
     // Under an opaque inside there is no shadow to see.
-    bool has_shadow = blur > 0.01f && sh_alpha > 0.001f && !(float(q.fill.w) >= 0.9999f && d + float(q.border.x) < -aa);
+    bool has_shadow = blur > 0.01f && sh_alpha > 0.001f && fill_cov < 1.0f && !(float(q.fill.w) >= 0.9999f && d + float(q.border.x) < -aa);
     if (has_shadow) {
         float2 sp = p - float2(0.0f, float(q.shadow.y));
         float sh = shadow_rounded_box(sp, half_sz, shadow_corner_radius(sp, q.radii, blur), blur, max_rad <= 0.01f) * sh_alpha;
@@ -384,8 +386,8 @@ fragment QuadFOut quad_fs(
         out_col = float4(0.0f, 0.0f, 0.0f, sh);
     }
 
-    // 2. Partition the shared outer SDF coverage between inner border ring and interior fill
-    //    so outer AA is never double-counted, then composite once over the shadow.
+    // 2. Partition the shared outer SDF coverage between border ring, interior fill, and exterior
+    //    shadow so outer AA is never double-counted and translucent fills stay unshadowed.
     float4 bc = float4(0.0f);
     float bw = float(q.border.x);
     if (bw > 0.01f && float(q.second_ink.w) > 0.001f) {
@@ -398,12 +400,12 @@ fragment QuadFOut quad_fs(
         if (reach > 0.0f) bc *= 1.0f - clamp((p.y + half_sz.y) / reach, 0.0f, 1.0f);
     }
     float4 quad_col = bc + float4(q.fill) * max(fill_cov - bc.a, 0.0f);
-    out_col = quad_col + out_col * (1.0f - clamp(quad_col.a, 0.0f, 1.0f));
+    out_col = quad_col + out_col * (1.0f - fill_cov);
 
     out_col *= clip_cov;
     if (out_col.a <= 0.0005f) discard_fragment();
     // A constant fill has no ramp to band; dither only where the shadow ramp is visible.
-    if (has_shadow && quad_col.a < 1.0f) {
+    if (has_shadow) {
         out_col.rgb = dithered(in.pos.xy, out_col);
     }
     return quad_over(out_col);
@@ -491,7 +493,8 @@ vertex GlyphVOut glyph_vs(
     uint iid [[instance_id]],
     device const GlyphInst *glyphs [[buffer(0)]],
     constant FrameUniforms &u      [[buffer(1)]],
-    device const ClipRect *clips   [[buffer(2)]]
+    device const ClipRect *clips   [[buffer(2)]],
+    constant float2 &proj_px       [[buffer(4)]]
 ) {
     device const GlyphInst &g = glyphs[iid];
     // Text at rest and every icon sit on whole pixels, where px0 is g.pos and frac and grow are
@@ -524,22 +527,27 @@ vertex GlyphVOut glyph_vs(
         z.clip_ix = g.clip_ix;
         z.frac = float2(0.0f);
         z.size = sz;
-        z.box = float4(uv0, uvs);
+        z.uv_rect = float4(uv0, uvs);
+        z.zoomed = 1.0f;
         return z;
     }
     float2 px = px0 + o * sz + o * grow;
     float2 pt = px / max(u.scale, 1e-4f);
-    float2 ndc = to_ndc_pt(turned_at(clips, slot, pt), u.viewport_pt);
+    // Project pixel-snapped glyph and icon quads against proj_px (target_px across ordinary
+    // rounding mismatches, or viewport_pt * scale on capped/divergent axes) so nearest-sampled
+    // glyph texels stay 1:1 and icons avoid 1-2 px rounding stretch.
+    float2 ndc = to_ndc_pt(turned_at(clips, slot, pt) * u.scale, proj_px);
     GlyphVOut out;
     out.pos = float4(ndc, 0.0f, 1.0f);
-    out.uv = uv0 + o * uvs + o * grow * (uvs / max(sz, float2(1.0f)));
+    out.uv = uv0 + o * uvs + o * grow * (uvs / max(sz, float2(1e-4f)));
     out.pt = pt;
     out.cell = o * sz + o * grow;
     out.color = g.color;
     out.clip_ix = g.clip_ix;
     out.frac = frac;
     out.size = sz;
-    out.box = float4(0.0f);
+    out.uv_rect = float4(uv0, uvs);
+    out.zoomed = 0.0f;
     return out;
 }
 
@@ -547,6 +555,30 @@ vertex GlyphVOut glyph_vs(
 static inline float glyph_texel(texture2d<float> atlas, float2 t, float2 size, float2 origin) {
     if (t.x < 0.0f || t.y < 0.0f || t.x >= size.x || t.y >= size.y) return 0.0f;
     return atlas.read(uint2(origin + t)).r;
+}
+
+// Sample a glyph strictly inside its own [uv0, uv0 + uvs) texel rectangle, including fractional
+// motion taps when presentation scaling makes one screen pixel span multiple atlas texels.
+static inline float4 sample_glyph_atlas(texture2d<float> tex, GlyphVOut in) {
+    constexpr sampler s(mag_filter::nearest, min_filter::nearest, address::clamp_to_edge);
+    float2 half_texel = 0.5f / float2(tex.get_width(), tex.get_height());
+    float2 uv_min = in.uv_rect.xy + half_texel;
+    float2 uv_max = max(uv_min, in.uv_rect.xy + in.uv_rect.zw - half_texel);
+    if (in.frac.x <= 0.0f && in.frac.y <= 0.0f) {
+        return tex.sample(s, clamp(in.uv, uv_min, uv_max));
+    }
+    float2 uv_step = in.uv_rect.zw / max(in.size, float2(1e-4f));
+    float2 here = float2(in.cell < in.size);
+    float2 back = step(float2(1.0f), in.cell);
+    float4 c00 = (here.x * here.y > 0.0f)
+        ? tex.sample(s, clamp(in.uv, uv_min, uv_max)) : float4(0.0f);
+    float4 c10 = (in.frac.x > 0.0f && back.x * here.y > 0.0f)
+        ? tex.sample(s, clamp(in.uv - float2(uv_step.x, 0.0f), uv_min, uv_max)) : float4(0.0f);
+    float4 c01 = (in.frac.y > 0.0f && here.x * back.y > 0.0f)
+        ? tex.sample(s, clamp(in.uv - float2(0.0f, uv_step.y), uv_min, uv_max)) : float4(0.0f);
+    float4 c11 = (in.frac.x > 0.0f && in.frac.y > 0.0f && back.x * back.y > 0.0f)
+        ? tex.sample(s, clamp(in.uv - uv_step, uv_min, uv_max)) : float4(0.0f);
+    return mix(mix(c00, c10, in.frac.x), mix(c01, c11, in.frac.x), in.frac.y);
 }
 
 fragment float4 glyph_fs(
@@ -574,31 +606,16 @@ fragment float4 glyph_fs(
             coverage_scale *= saturate(edge * (64.0f / float(feather)));
         }
     }
-    constexpr sampler s(mag_filter::nearest, min_filter::nearest, address::clamp_to_edge);
     float cov;
-    if (in.box.z > 0.0f) {
+    if (in.zoomed > 0.0f) {
         float2 dim = float2(atlas.get_width(), atlas.get_height());
-        float2 origin = round(in.box.xy * dim), size = round(in.box.zw * dim);
+        float2 origin = round(in.uv_rect.xy * dim), size = round(in.uv_rect.zw * dim);
         float2 t = in.uv * dim - origin - 0.5f;
         float2 t0 = floor(t), f = t - t0;
         cov = mix(mix(glyph_texel(atlas, t0, size, origin), glyph_texel(atlas, t0 + float2(1.0f, 0.0f), size, origin), f.x),
                   mix(glyph_texel(atlas, t0 + float2(0.0f, 1.0f), size, origin), glyph_texel(atlas, t0 + 1.0f, size, origin), f.x), f.y);
     } else {
-        cov = atlas.sample(s, in.uv).r;
-    }
-    if (in.frac.x > 0.0f || in.frac.y > 0.0f) {
-        // The glyph is frac of a pixel right of and below this pixel grid, so each pixel takes its
-        // own texel and the ones to the left and above, weighted by frac: the bitmap moved by a
-        // fraction of a pixel. A texel outside the glyph's own bitmap counts as empty, whatever
-        // the atlas holds there.
-        float2 texel = 1.0f / float2(atlas.get_width(), atlas.get_height());
-        float2 here = step(in.cell, in.size);
-        float2 back = step(float2(1.0f), in.cell);
-        float c00 = cov * here.x * here.y;
-        float c10 = atlas.sample(s, in.uv - float2(texel.x, 0.0f)).r * back.x * here.y;
-        float c01 = atlas.sample(s, in.uv - float2(0.0f, texel.y)).r * here.x * back.y;
-        float c11 = atlas.sample(s, in.uv - texel).r * back.x * back.y;
-        cov = mix(mix(c00, c10, in.frac.x), mix(c01, c11, in.frac.x), in.frac.y);
+        cov = sample_glyph_atlas(atlas, in).r;
     }
     if (cov <= 0.002f) discard_fragment();
     cov *= coverage_scale;
@@ -634,18 +651,7 @@ fragment float4 color_glyph_fs(
             if (clip_cov <= 0.0005f) discard_fragment();
         }
     }
-    constexpr sampler s(mag_filter::nearest, min_filter::nearest, address::clamp_to_edge);
-    float4 tex = color_atlas.sample(s, in.uv);
-    if (in.frac.x > 0.0f || in.frac.y > 0.0f) {
-        float2 texel = 1.0f / float2(color_atlas.get_width(), color_atlas.get_height());
-        float2 here = step(in.cell, in.size);
-        float2 back = step(float2(1.0f), in.cell);
-        float4 c00 = tex * (here.x * here.y);
-        float4 c10 = color_atlas.sample(s, in.uv - float2(texel.x, 0.0f)) * (back.x * here.y);
-        float4 c01 = color_atlas.sample(s, in.uv - float2(0.0f, texel.y)) * (here.x * back.y);
-        float4 c11 = color_atlas.sample(s, in.uv - texel) * (back.x * back.y);
-        tex = mix(mix(c00, c10, in.frac.x), mix(c01, c11, in.frac.x), in.frac.y);
-    }
+    float4 tex = sample_glyph_atlas(color_atlas, in);
     float scale = saturate(float(in.color.a)) * clip_cov;
     if (tex.a * scale <= 0.002f) discard_fragment();
     // Drawn as it is, like an icon's own colours: colours mix here as they are written, not as light.
@@ -671,9 +677,9 @@ fragment float4 icon_fs(
     }
     constexpr sampler s(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
     float2 uv = in.uv;
-    if (in.box.z > 0.0f) {
+    if (in.zoomed > 0.0f) {
         float2 half_texel = 0.5f / float2(icon_atlas.get_width(), icon_atlas.get_height());
-        float2 lo = in.box.xy, hi = in.box.xy + in.box.zw;
+        float2 lo = in.uv_rect.xy, hi = in.uv_rect.xy + in.uv_rect.zw;
         if (any(uv < lo) || any(uv > hi)) discard_fragment();
         uv = clamp(uv, lo + half_texel, hi - half_texel);
     }

@@ -698,7 +698,7 @@ export class Renderer {
             if (b) this.push(key, x * scale + (w - Math.max(w, h)) * scale / 2, y * scale + (h - Math.max(w, h)) * scale / 2, Math.max(w, h) * scale, Math.max(w, h) * scale, b, rgba, 2, slot, 0)
             return
         }
-        const b = this.bitmaps.symbol(words, weight & 7 | (packed & 0x8000 ? 8 : 0), this.half16(ptr + 40) / 16, pw, ph, scale)
+        const b = this.bitmaps.symbol(words, weight & 7 | (packed & 0x8000 ? 8 : 0), this.half16(ptr + 40) / 64, pw, ph, scale)
         if (!b) return
         if (zoom === 1) this.push(key, Math.round(x * scale), Math.round(y * scale), pw, ph, b, rgba, 1, slot, 0)
         else this.push(key, x * scale, y * scale, w * scale, h * scale, b, rgba, 1, slot, 0)
@@ -706,7 +706,7 @@ export class Renderer {
     half16(ptr) { return this.bytes[ptr] | this.bytes[ptr + 1] << 8 }
 
     run(ptr, a) {
-        const { bytes, ints, floats, scale, fonts } = this, size = this.half16(ptr + 40) / 16, long = ints[ptr + 36 >> 2], len = long & 0xFFFFFF, rgba = ints[ptr + 44 >> 2]
+        const { bytes, ints, floats, scale, fonts } = this, size = this.half16(ptr + 40) / 64, long = ints[ptr + 36 >> 2], len = long & 0xFFFFFF, rgba = ints[ptr + 44 >> 2]
         const at = ptr >> 2, x = floats[at], y = floats[at + 1], w = floats[at + 2], h = floats[at + 3]
         if (!size || !len || !(rgba >>> 24) || !(w > 1) || !(h > 1)) return
         // The face, and above it the letter spacing that came with the length.

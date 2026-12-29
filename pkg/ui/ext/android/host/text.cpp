@@ -156,7 +156,7 @@ std::string Painter::more(uint32_t face, float size, std::string_view words, flo
 }
 
 void Painter::run(const uint8_t *p, const Frame &a) {
-    const float size = at<uint16_t>(p, 40) / 16.f, x = f32(p, 0), y = f32(p, 4), rw0 = f32(p, 8), rh0 = f32(p, 12);
+    const float size = at<uint16_t>(p, 40) / 64.f, x = f32(p, 0), y = f32(p, 4), rw0 = f32(p, 8), rh0 = f32(p, 12);
     // The face, and above it the letter spacing that came with the length.
     const uint32_t longer = u32(p, 36), len = longer & 0xFFFFFF, rgba = u32(p, 44), face = p[42] | (longer >> 24) << 8, flags = p[43], align = flags & 3, from = u32(p, 32);
     if (!(size > 0) || !len || !(rgba >> 24) || !(rw0 > 1) || !(rh0 > 1) || from + (uint64_t)len > a.textSize) return;
