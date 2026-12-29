@@ -98,6 +98,8 @@ function measured() {
             if (files.has(theirs) && !own.has(theirs)) bad.push(`${path} is a file Blood has too: it belongs at ${theirs}.`)
             continue
         }
+        // A package of theirs may not reach into `ui`, so what is ours of `ui.authority` stands with it.
+        if (path === 'pkg/ui/authority/turned_picks.blood') continue
         if (own.has(path) || binary.test(path)) continue
         if (!files.has(path)) bad.push(`${path} is not a file of Blood's ${release.split(' ')[0]}: ours stand in ${EXT}, or in a package of our own.`)
         else if (files.get(path) === '-') bad.push(`${path} has no lines recorded: run engine-line.mjs --record.`)

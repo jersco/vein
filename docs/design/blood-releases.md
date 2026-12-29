@@ -47,6 +47,14 @@ release makes unnecessary. Then try each case in [blood-bugs.md](blood-bugs.md) 
 remove the workaround if the code gets simpler, and the entry. The `--opt 1` in `cli/page.blood` is one.
 
 ## What came up
+**0.0.26** (with 0.0.25)
+- A package names every package it uses, also one whose type only shows in what it hands on: 30 `package.blood` files, and
+  the bridge the tool writes names `ui.tokens` and `drive.wire`. The refusal says which name to add.
+- `ui.authority` may no longer reach into `ui`, so what is ours of its picking stands in `pkg/ui/authority/turned_picks.blood`.
+- A function that hands a mutable `View<Msg>` to a block wants `Msg: std.Storable`: 40 functions of `vein` and `ui`.
+- `bar_page` and `navigation_stack` are not `@inline` any more: their callers were refused with a false `call_aliases`
+  (anomalyco/blood#10644). Put it back once that is fixed.
+
 **0.0.24**
 - Their `ui` uses packages of theirs, `motion`, `color` and `gpu`. Named as `.Blood` deps they want a package.lock and
   a download from GitHub in every project, so we carry the three in `pkg/`, as `pkg/abi` is carried: update-blood.sh

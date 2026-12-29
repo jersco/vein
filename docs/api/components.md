@@ -470,7 +470,7 @@ vein.bare.choose(mut v, e, "pace", ui.Box { h: .Fixed(40.0) }, 3, s.pace, { i =>
 ```
 
 ```blood
-pub fn choose<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, count: u64, chosen: u64, send: |u64| -> Msg, spec: ChooseSpec = ChooseSpec {}, body: |mut ui.View<Msg>, move Choice| -> ())
+pub fn choose<Msg: std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, count: u64, chosen: u64, send: |u64| -> Msg, spec: ChooseSpec = ChooseSpec {}, body: |mut ui.View<Msg>, move Choice| -> ())
 ```
 
 ### vein.bare.choice
@@ -1362,7 +1362,7 @@ vein.bare.list(mut v, e, "files", ui.Box {}, names.len(), s.list.at, { t => .Fil
 ```
 
 ```blood
-pub fn list<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, count: u64, at: Option<u64>, send: |ListTap| -> Msg, spec: ListSpec = ListSpec {}, body: |mut ui.View<Msg>, move Lines| -> ())
+pub fn list<Msg: std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, count: u64, at: Option<u64>, send: |ListTap| -> Msg, spec: ListSpec = ListSpec {}, body: |mut ui.View<Msg>, move Lines| -> ())
 ```
 
 ### vein.bare.line_keys
@@ -1562,7 +1562,7 @@ vein.bare.pages(mut v, e, "photos", ui.Box { gap: 8.0 }, s.photos.len(), s.photo
 ```
 
 ```blood
-pub fn pages<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, count: u64, at: u64, send: |u64| -> Msg, spec: PagesSpec = PagesSpec {}, body: |mut ui.View<Msg>, move Paging| -> ())
+pub fn pages<Msg: std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, count: u64, at: u64, send: |u64| -> Msg, spec: PagesSpec = PagesSpec {}, body: |mut ui.View<Msg>, move Paging| -> ())
 ```
 
 ### vein.bare.Paging.pages
@@ -1897,7 +1897,7 @@ vein.bare.range(mut v, e, "volume", "Volume", ui.Box { h: .Fixed(44.0) }, s.volu
 ```
 
 ```blood
-pub fn range<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, b: ui.Box, value: f32, send: |f32| -> Msg, spec: RangeSpec = RangeSpec {}, body: |mut ui.View<Msg>, move State| -> ())
+pub fn range<Msg: std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, b: ui.Box, value: f32, send: |f32| -> Msg, spec: RangeSpec = RangeSpec {}, body: |mut ui.View<Msg>, move State| -> ())
 ```
 
 ### vein.bare.progress
@@ -1950,7 +1950,7 @@ vein.bare.stepper(mut v, e, "guests", "Guests", ui.Box { w: .Fixed(96.0) }, s.gu
 ```
 
 ```blood
-pub fn stepper<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, b: ui.Box, value: i64, send: |i64| -> Msg, spec: vein.StepSpec = vein.StepSpec {}, body: |mut ui.View<Msg>, move Steps| -> ())
+pub fn stepper<Msg: std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, b: ui.Box, value: i64, send: |i64| -> Msg, spec: vein.StepSpec = vein.StepSpec {}, body: |mut ui.View<Msg>, move Steps| -> ())
 ```
 
 ### vein.bare.Steps.less
@@ -2107,7 +2107,7 @@ v.row("split", ui.Box { h: .Fill }) { mut v =>
 ```
 
 ```blood
-pub fn resize<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, b: ui.Box, at: ui.Slide, ends: vein.Range, send: |f32| -> Msg, spec: ResizeSpec = ResizeSpec {}, body: |mut ui.View<Msg>, move State| -> ())
+pub fn resize<Msg: std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, b: ui.Box, at: ui.Slide, ends: vein.Range, send: |f32| -> Msg, spec: ResizeSpec = ResizeSpec {}, body: |mut ui.View<Msg>, move State| -> ())
 ```
 
 ### SidebarPart
@@ -2153,7 +2153,7 @@ vein.bare.sidebar(mut v, e, "side", places, s.side, vein.SidebarSpec {}, { t => 
 ```
 
 ```blood
-pub fn sidebar<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, places: Vec<vein.SidebarItem>, side: vein.Sidebar, spec: vein.SidebarSpec, send: |vein.SidebarTap| -> Msg, body: |mut ui.View<Msg>, move State, move SidebarPart| -> ())
+pub fn sidebar<Msg: std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, places: Vec<vein.SidebarItem>, side: vein.Sidebar, spec: vein.SidebarSpec, send: |vein.SidebarTap| -> Msg, body: |mut ui.View<Msg>, move State, move SidebarPart| -> ())
 ```
 
 ### SplitPart
@@ -2193,7 +2193,7 @@ vein.bare.split(mut v, e, "mail", s.mail, vein.SplitSpec {}, { t => .Mail(t) }) 
 ```
 
 ```blood
-pub fn split<Msg, T: std.Clone>(mut v: ui.View<Msg>, e: vein.Env, key: str, split: vein.Split<T>, spec: vein.SplitSpec, send: |vein.SplitTap| -> Msg, body: |mut ui.View<Msg>, move vein.Env, move State, move SplitPart| -> ())
+pub fn split<Msg: std.Storable, T: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, split: vein.Split<T>, spec: vein.SplitSpec, send: |vein.SplitTap| -> Msg, body: |mut ui.View<Msg>, move vein.Env, move State, move SplitPart| -> ())
 ```
 
 ### State
@@ -2536,7 +2536,7 @@ vein.bare.tabs(mut v, e, "tabs", ui.Box { h: .Fixed(56.0) }, tabs, s.tab, { i =>
 ```
 
 ```blood
-pub fn tabs<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, tabs: [vein.Tab], chosen: u64, send: |u64| -> Msg, spec: TabsSpec = TabsSpec {}, body: |mut ui.View<Msg>, move State| -> ())
+pub fn tabs<Msg: std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, b: ui.Box, tabs: [vein.Tab], chosen: u64, send: |u64| -> Msg, spec: TabsSpec = TabsSpec {}, body: |mut ui.View<Msg>, move State| -> ())
 ```
 
 ### vein.bare.State.mark
@@ -2684,7 +2684,7 @@ vein.bare.toggle(mut v, e, "wifi", "Wi-Fi", ui.Box {}, s.wifi, { on => .Wifi(on)
 ```
 
 ```blood
-pub fn toggle<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, b: ui.Box, on: bool, send: |bool| -> Msg, spec: ToggleSpec = ToggleSpec {}, body: |mut ui.View<Msg>, move State| -> ())
+pub fn toggle<Msg: std.Storable>(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, b: ui.Box, on: bool, send: |bool| -> Msg, spec: ToggleSpec = ToggleSpec {}, body: |mut ui.View<Msg>, move State| -> ())
 ```
 
 ### vein.bare.State.swipe
@@ -3327,7 +3327,7 @@ vein.check(mut v, e, "water", "Water the basil", s.watered, { on => .Watered(on)
 ```
 
 ```blood
-pub fn check<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, send: |bool| -> Msg)
+pub fn check<Msg: std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, send: |bool| -> Msg)
 ```
 
 ### vein.check_look
@@ -3808,7 +3808,7 @@ Holding a finger on what `body` draws sends where it is, for something of your o
 things to do, `context_menu` keeps its own state.
 
 ```blood
-pub fn on_hold<Msg>(mut v: ui.View<Msg>, key: str, held: |ui.Rect| -> Msg, body: |mut ui.View<Msg>| -> ())
+pub fn on_hold<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, held: |ui.Rect| -> Msg, body: |mut ui.View<Msg>| -> ())
 ```
 
 ## Copy button
@@ -3914,7 +3914,7 @@ A `leading` or `trailing` said in the body goes into the bar, as into a sheet's.
 Behind it, once it is all the way up, nothing is drawn. For someone who asked for less motion it fades.
 
 ```blood
-pub fn cover<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, bar: SheetBar, send: |SheetTap| -> Msg, body: |mut ui.View<Msg>, move ui.Insets| -> ())
+pub fn cover<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, bar: SheetBar, send: |SheetTap| -> Msg, body: |mut ui.View<Msg>, move ui.Insets| -> ())
 ```
 
 ## Date picker
@@ -4874,7 +4874,7 @@ vein.steps(mut v, e, "ask", vein.Steps { at: s.at, of: 2, title: titles[s.at], r
 ```
 
 ```blood
-pub fn steps<Msg: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, move flow: Steps, send: |StepEvent| -> Msg, body: |mut ui.View<Msg>, u64| -> ())
+pub fn steps<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, move flow: Steps, send: |StepEvent| -> Msg, body: |mut ui.View<Msg>, u64| -> ())
 ```
 
 ## Foot
@@ -4948,7 +4948,7 @@ The titles take their fonts from the theme: `text.large_title`, `text.title` (th
 and `text.headline` for the small one. Change them for bars alone with `Theme.only` or `Env.with` for `.NavBar`.
 
 ```blood
-pub fn navigation<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send: |BarTap| -> Msg, body: |mut ui.View<Msg>| -> ())
+pub fn navigation<Msg: std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send: |BarTap| -> Msg, body: |mut ui.View<Msg>| -> ())
 ```
 
 ### vein.hero_navigation
@@ -4966,7 +4966,7 @@ vein.hero_navigation(mut v, e, "dish", vein.Bar { title: s.name.clone(), back: t
 ```
 
 ```blood
-pub fn hero_navigation<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send: |BarTap| -> Msg, high: f32, hero: |mut ui.View<Msg>, f32, f32| -> (), body: |mut ui.View<Msg>| -> ())
+pub fn hero_navigation<Msg: std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, send: |BarTap| -> Msg, high: f32, hero: |mut ui.View<Msg>, f32, f32| -> (), body: |mut ui.View<Msg>| -> ())
 ```
 
 ### vein.screen
@@ -4978,7 +4978,7 @@ vein.screen(mut v, e, "about", vein.Bar { title: "About" }) { mut v => vein.text
 ```
 
 ```blood
-pub fn screen<Msg>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, body: |mut ui.View<Msg>| -> ())
+pub fn screen<Msg: std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, bar: Bar, body: |mut ui.View<Msg>| -> ())
 ```
 
 ### vein.scroll_edge
@@ -7272,7 +7272,7 @@ vein.picker(mut v, e, "plan", ["Free", "Plus"], s.plan, { i => .Plan(i) }, vein.
 ```
 
 ```blood
-pub fn picker<Msg>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str], chosen: u64, send: |u64| -> Msg, spec: PickerSpec = PickerSpec {})
+pub fn picker<Msg: std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, choices: [str], chosen: u64, send: |u64| -> Msg, spec: PickerSpec = PickerSpec {})
 ```
 
 ## Picture
@@ -7750,7 +7750,7 @@ vein.sheet(mut v, e, "new", s.open, vein.SheetBar { title: "New bed" }, { t => .
 ```
 
 ```blood
-pub fn sheet<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, bar: SheetBar, send: |SheetTap| -> Msg, body: |mut ui.View<Msg>| -> ())
+pub fn sheet<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, open: bool, bar: SheetBar, send: |SheetTap| -> Msg, body: |mut ui.View<Msg>| -> ())
 ```
 
 ### vein.sheet_foot_h
@@ -7780,7 +7780,7 @@ vein.sheet_bar(mut v, e, vein.SheetBar { title: "Ask" }, { t => .Sheet(t) }, { m
 ```
 
 ```blood
-pub fn sheet_bar<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, bar: SheetBar, send: |SheetTap| -> Msg, leading: |mut ui.View<Msg>, move Env| -> (), trailing: |mut ui.View<Msg>, move Env| -> ())
+pub fn sheet_bar<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, bar: SheetBar, send: |SheetTap| -> Msg, leading: |mut ui.View<Msg>, move Env| -> (), trailing: |mut ui.View<Msg>, move Env| -> ())
 ```
 
 ### vein.foot
@@ -8000,7 +8000,7 @@ vein.sidebar_view(mut v, e, "side", places(), s.side, vein.SidebarSpec {}, { t =
 ```
 
 ```blood
-pub fn sidebar_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, items: Vec<SidebarItem>, side: Sidebar, move spec: SidebarSpec, send: |SidebarTap| -> Msg, body: |mut ui.View<Msg>, move SidebarPart| -> ())
+pub fn sidebar_view<Msg: std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, items: Vec<SidebarItem>, side: Sidebar, move spec: SidebarSpec, send: |SidebarTap| -> Msg, body: |mut ui.View<Msg>, move SidebarPart| -> ())
 ```
 
 ## Skeleton
@@ -8055,7 +8055,7 @@ As wide as the space around it. `words` is what VoiceOver says. The needle stays
 one that came down beside it, the strokes around it rise, and the line gives a little past its ends.
 
 ```blood
-pub fn slider<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: f32, send: |f32| -> Msg, range: Range = Range {})
+pub fn slider<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: f32, send: |f32| -> Msg, range: Range = Range {})
 ```
 
 ### vein.slider_with
@@ -8071,7 +8071,7 @@ vein.slider_with(mut v, e, "volume", "Volume", s.volume, { x => .Volume(x) }, [.
 ```
 
 ```blood
-pub fn slider_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: f32, send: |f32| -> Msg, own: Vec<bare.Part>, range: Range = Range {}, body: |mut ui.View<Msg>, move bare.State| -> ())
+pub fn slider_with<Msg: std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: f32, send: |f32| -> Msg, own: Vec<bare.Part>, range: Range = Range {}, body: |mut ui.View<Msg>, move bare.State| -> ())
 ```
 
 ### vein.slider_look
@@ -8320,7 +8320,7 @@ vein.split_view(mut v, e, "mail", s.mail, vein.SplitSpec {}, { t => .Mail(t) }) 
 Choose with `s.mail.show(1, id)`, and light the chosen row with `e.chosen(s.mail.chosen(1) == .Some(id))`.
 
 ```blood
-pub fn split_view<Msg, T: std.Clone>(mut v: ui.View<Msg>, e: Env, key: str, split: Split<T>, spec: SplitSpec, send: |SplitTap| -> Msg, column: |mut ui.View<Msg>, move Env, u64| -> ())
+pub fn split_view<Msg: std.Storable, T: std.Clone + std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, split: Split<T>, spec: SplitSpec, send: |SplitTap| -> Msg, column: |mut ui.View<Msg>, move Env, u64| -> ())
 ```
 
 ### vein.Env.beside
@@ -8619,7 +8619,7 @@ vein.stepper(mut v, e, "guests", "Guests", s.guests, { n => .Guests(n) }, vein.S
 ```
 
 ```blood
-pub fn stepper<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: i64, send: |i64| -> Msg, spec: StepSpec = StepSpec {})
+pub fn stepper<Msg: std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, words: str, value: i64, send: |i64| -> Msg, spec: StepSpec = StepSpec {})
 ```
 
 ## Strike
@@ -8844,7 +8844,7 @@ Only the pages in sight are drawn, so `count` may be all the weeks of a century.
 `vein.bare.pages` is the same behaviour with marks of your own.
 
 ```blood
-pub fn pager<Msg>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, at: u64, spec: Pages, send: |u64| -> Msg, body: |mut ui.View<Msg>, u64| -> ())
+pub fn pager<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, count: u64, at: u64, spec: Pages, send: |u64| -> Msg, body: |mut ui.View<Msg>, u64| -> ())
 ```
 
 ### vein.carousel
@@ -8965,7 +8965,7 @@ vein.tab_view(mut v, e, "tabs", tabs, s.tab, { i => .Tab(i) }) { mut v =>
 ```
 
 ```blood
-pub fn tab_view<Msg>(mut v: ui.View<Msg>, around: Env, key: str, tabs: [Tab], chosen: u64, send: |u64| -> Msg, body: |mut ui.View<Msg>| -> ())
+pub fn tab_view<Msg: std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, tabs: [Tab], chosen: u64, send: |u64| -> Msg, body: |mut ui.View<Msg>| -> ())
 ```
 
 ### vein.tab_view_look
@@ -9885,7 +9885,7 @@ pub fn toast<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, ke
 wider than itself, for a row that has its own words; `words` is still what VoiceOver says.
 
 ```blood
-pub fn toggle<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, send: |bool| -> Msg, labels_hidden: bool = false)
+pub fn toggle<Msg: std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, send: |bool| -> Msg, labels_hidden: bool = false)
 ```
 
 ### vein.toggle_with
@@ -9902,7 +9902,7 @@ vein.toggle_with(mut v, e, "wifi", "Wi-Fi", s.wifi, { on => .Wifi(on) }, [.Thumb
 ```
 
 ```blood
-pub fn toggle_with<Msg>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, send: |bool| -> Msg, own: Vec<bare.Part>, body: |mut ui.View<Msg>, move bare.State| -> ())
+pub fn toggle_with<Msg: std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, words: str, on: bool, send: |bool| -> Msg, own: Vec<bare.Part>, body: |mut ui.View<Msg>, move bare.State| -> ())
 ```
 
 ### vein.toggle_look
@@ -10314,7 +10314,7 @@ the same weekday of the week it came to, so the app keeps one date and nothing e
     vein.week_strip(mut v, e, "week", s.date, { d => .Day(d) }, vein.WeekSpec { marks: s.marks(), last: .Some(e.today()) })
 
 ```blood
-pub fn week_strip<Msg: std.Clone>(mut v: ui.View<Msg>, around: Env, key: str, chosen: std.time.Date, send: |std.time.Date| -> Msg, spec: WeekSpec = WeekSpec {})
+pub fn week_strip<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, chosen: std.time.Date, send: |std.time.Date| -> Msg, spec: WeekSpec = WeekSpec {})
 ```
 
 ## Wheel
