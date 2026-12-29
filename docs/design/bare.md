@@ -300,7 +300,7 @@ another drawing.
 | `vein.growing_lines` | c | none: counts the lines that words need |  |
 | `vein.skeleton`, `vein.skeleton_row`, `vein.skeleton_card`, `vein.placeholder`, `vein.activity`, `vein.progress_parts`, `vein.meter`, `chart.gauge`, `chart.funnel`, `chat.bubble` | c | none: waiting and reading a number |  |
 | `vein.column`, `vein.beside`, `vein.beside_with`, `vein.padded`, `vein.middle`, `vein.framed`, `vein.aside`, `vein.buttons`, `vein.bar_group`, `vein.heading`, `vein.heading_with`, `vein.section`, `vein.form`, `vein.spacer`, `vein.in_section`, `vein.lazy_section`, `vein.lazy_grid`, `vein.masonry`, `vein.masonry_sized`, `vein.scroll_edge`, `vein.foot`, `vein.leading`, `vein.trailing`, `vein.head`, `vein.sheet_foot_h`, `vein.over_foot` | c | none: places things |  |
-| `vein.arrive`, `vein.strike`, `vein.glide`, `vein.live`, `vein.drive`, `vein.release`, `vein.animate`, `vein.clock`, `vein.waited`, `vein.appear`, `vein.swap`, `vein.addresses` | c | none: moves things, or is told things; draws nothing to touch |  |
+| `vein.arrive`, `vein.strike`, `vein.glide`, `vein.live`, `vein.drive`, `vein.release`, `vein.animate`, `vein.clock`, `vein.waited`, `vein.appear`, `vein.swap`, `vein.shakes`, `vein.addresses` | c | none: moves things, or is told things; draws nothing to touch |  |
 
 ### Who builds what
 
