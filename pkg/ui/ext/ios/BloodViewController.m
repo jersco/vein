@@ -822,6 +822,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 
 - (void)tick:(CADisplayLink *)link {
     _shows = link.targetTimestamp;
+    if (meterRested > 0) { meterStill += MAX(link.timestamp - meterRested - link.duration, 0); meterRested = 0; }
     // Refreshes that went by without a tick although the last one asked for another.
     if (_ticked > 0) {
         int gone = MAX((int)lround((link.timestamp - _ticked) / (_even ? 1.0 / 60 : MAX(link.duration, 0.001))) - 1, 0);
@@ -900,7 +901,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     if (trap) { NSLog(@"Blood frame failed: %s", trap); _link.paused = YES; [self broke]; return NO; }
     _asked = requests;
     _link.paused = !_retry && !(requests & WantsFrame) && !(_following > 0);
-    if (_link.paused) _ticked = 0;
+    if (_link.paused) { _ticked = 0; if (!(meterRested > 0)) meterRested = _link.timestamp; }
     [self wakeAfter:(uint32_t)(answer >> 32)];
     if (requests & FeelsTick) {
         if (!_ticks) _ticks = [UISelectionFeedbackGenerator new];

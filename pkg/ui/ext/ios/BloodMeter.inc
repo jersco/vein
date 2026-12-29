@@ -2,6 +2,7 @@
 // it, twice a second, and the app does not hear of it: what is measured is the app as it is without it.
 
 static BOOL meterOn;
+static double meterRested, meterStill; // When the screen's refreshes were last left alone, 0 while they are not, and how long they were since the last picture.
 static double meterTook, meterMost; // Seconds the app took since the meter was last drawn, and the longest at once.
 
 @interface BloodMeter : UIView
@@ -49,6 +50,9 @@ static double meterTook, meterMost; // Seconds the app took since the meter was 
     double gap = (at - _last) * 1000;
     if (gap <= 0) return;
     _last = at;
+    // Nobody asked for a picture in between, as with a world that is painted 20 times a second: that is not late.
+    if (meterStill > 0) gap = MAX(gap - meterStill * 1000, MIN(gap, 1000.0 / 60));
+    meterStill = 0;
     // Nothing moved for so long: the app was at rest, and no picture was late.
     if (gap > 400) return;
     _gaps[_at++ % 80] = (float)gap;

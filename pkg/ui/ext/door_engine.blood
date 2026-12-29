@@ -125,14 +125,26 @@ priv const DRIFTS_NS: u64 = 6_000_000_000u64
 /// still standing.
 priv const STILL_NS: u64 = 160_000_000u64
 
-/// Where the clock of the doors that hold is at `now_ns`.
+/// How far apart the doors of `d` that hold want their frames, where none of them wants 50 a second or more; or 0.
 @budget(max_heap_allocs: 0)
-fn DoorBook.hold(mut book: ui.engine.DoorBook, eph: ui.engine.Ephemera, now_ns: u64) -> u64 {
+priv fn Decl.steps_ns(d: ui.engine.Decl) -> u64 {
+    let most = 0u32
+    for door in d.doors { if door.holds && door.moving > most { most = door.moving } }
+    if most == 0u32 || most >= 50u32 { return 0u64 }
+    1_000_000_000u64 / most.to_u64()
+}
+
+/// Where the clock of the doors that hold is at `now_ns`. Between the frames that slow ones ask for it stands too: what
+/// moves over them at the pace of the screen then finds their picture as it was.
+@budget(max_heap_allocs: 0)
+fn DoorBook.hold(mut book: ui.engine.DoorBook, eph: ui.engine.Ephemera, d: ui.engine.Decl, now_ns: u64) -> u64 {
     if eph.scroll_clock != book.scrolls || eph.scroll_busy(now_ns) {
         book.scrolls = eph.scroll_clock
         book.still_until_ns = now_ns + STILL_NS
     }
-    if now_ns >= book.still_until_ns || book.still_ns == 0u64 { book.still_ns = now_ns }
+    // As early as `DoorAt.next_ns` may ask, and a refresh.
+    let step = d.steps_ns().saturating_sub(12_000_000u64)
+    if book.still_ns == 0u64 || now_ns >= book.still_until_ns && now_ns >= book.still_ns + step { book.still_ns = now_ns }
     book.still_ns
 }
 
@@ -276,12 +288,20 @@ fn DoorAt.view(d: ui.engine.DoorAt) -> Option<ui.DoorView> {
     .Some(d.seen_in(d.rect))
 }
 
+/// Where the clock of a door that holds is, that of all of them being at `still_ns`: one that asks for fewer than 50 frames
+/// a second goes on by its own steps, so that it is painted no more often beside a quick one.
+@budget(max_heap_allocs: 0)
+priv fn DoorAt.steps(door: ui.engine.DoorAt, still_ns: u64) -> u64 {
+    if door.moving == 0u32 || door.moving >= 50u32 { return still_ns }
+    let step = 1_000_000_000u64 / door.moving.to_u64()
+    still_ns - still_ns % step
+}
+
 /// Puts the cameras where their numbers are at `t_ns`, and the clock the shaders are given where it is.
 @budget(max_heap_allocs: 0)
 fn place_doors(mut d: ui.engine.Decl, book: ui.engine.SpringBook, t_ns: u64, still_ns: u64, calm: bool) {
     // Seconds an `f32` still tells apart by less than a millisecond.
     let time = if calm { 0.0 } else { (t_ns % 3_600_000_000_000u64).to_f64() / 1.0e9 }
-    let still = if calm { 0.0 } else { (still_ns % 3_600_000_000_000u64).to_f64() / 1.0e9 }
     for door in mut d.doors {
         if door.of is .Some(of) {
             if book.value(of.scale.id, t_ns) is .Some(s) { door.scale = std.num.max<f32>(s, 0.01) }
@@ -289,7 +309,7 @@ fn place_doors(mut d: ui.engine.Decl, book: ui.engine.SpringBook, t_ns: u64, sti
             if book.value(of.y.id, t_ns) is .Some(y) { door.y = y }
             if book.value(of.turn.id, t_ns) is .Some(turn) { door.turn = turn }
         }
-        door.time = (if door.holds { still } else { time }).to_f32()
+        door.time = (if !door.holds { time } else if calm { 0.0 } else { (door.steps(still_ns) % 3_600_000_000_000u64).to_f64() / 1.0e9 }).to_f32()
     }
 }
 
@@ -420,7 +440,7 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
             continue
         }
         let draws = d.doors[n].draws.len()
-        let gone = std.num.min<u64>((if d.doors[n].holds && book.still_ns > 0u64 { book.still_ns } else { now_ns }).saturating_sub(d.doors[n].drawn_ns), DRIFTS_NS).to_f32() / 1.0e9
+        let gone = std.num.min<u64>((if d.doors[n].holds && book.still_ns > 0u64 { d.doors[n].steps(book.still_ns) } else { now_ns }).saturating_sub(d.doors[n].drawn_ns), DRIFTS_NS).to_f32() / 1.0e9
         if d.doors[n].depth { book.deep = true }
         // A door that may be coarser and is shown again is tried anew.
         if d.doors[n].coarser && !was_coarse && !book.coarse { book.pace = ui.engine.Pace {} }

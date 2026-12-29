@@ -6739,6 +6739,7 @@ uint64_t ui_metal_render_frame(
         dispatch_semaphore_t done_sem = use_offscreen ? dispatch_semaphore_create(0) : nil;
         dispatch_group_t slot_done = m->slot_done[ri];
         UiMetalAsyncState *astate = m->async_state;
+        const bool untimed = use_offscreen || ui_doors_spared(m);
         dispatch_group_enter(slot_done);
         m->encode_pending = false;
         [cb addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull done) {
@@ -6750,7 +6751,7 @@ uint64_t ui_metal_render_frame(
                 fprintf(stderr, "ui metal: command buffer failed (status=%lu): %s\n",
                         (unsigned long)done.status, cerr ? cerr.localizedDescription.UTF8String : "unknown");
             }
-            if (!use_offscreen) chip_took(astate, done.GPUEndTime - done.GPUStartTime);
+            if (!untimed) chip_took(astate, done.GPUEndTime - done.GPUStartTime);
             if (astate->gpu_took && !use_offscreen) astate->gpu_took(done.GPUEndTime - done.GPUStartTime);
             dispatch_group_leave(slot_done);
             dispatch_group_leave(gpu_done);

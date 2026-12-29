@@ -48,6 +48,8 @@ static void mark_image_used(UiMetal *m, uint32_t img, id<MTLTexture> tex) {
 // These are asked before them. An entry goes when what it says is changed (`ui_door_changed`), so none outlives its owner.
 #define UI_DOOR_QUICK 1024u
 #define UI_DOOR_SHEETS 64u
+// So many layers are known to be still as they were; more than that are painted for every frame.
+#define UI_DOOR_LAYERS 8u
 @class UiDoorProgram;
 typedef struct { uint64_t id; __unsafe_unretained id<MTLBuffer> buffer; } UiDoorHeld;
 typedef struct { uint64_t id; __unsafe_unretained UiDoorProgram *program; } UiDoorShader;
@@ -67,6 +69,10 @@ static uint32_t ui_door_end(uint64_t id) { return (uint32_t)((id ^ id >> 21 ^ id
 @interface UiDoorTurns : NSObject
 @property(nonatomic, strong) NSMutableArray<id<MTLBuffer>> *all;
 @property(nonatomic) NSUInteger at;
+// How many bytes the last was written with.
+@property(nonatomic) uint64_t len;
+// How often it was written with something else.
+@property(nonatomic) uint64_t times;
 @end
 @implementation UiDoorTurns
 @end
@@ -91,11 +97,19 @@ static uint32_t ui_door_end(uint64_t id) { return (uint32_t)((id ^ id >> 21 ^ id
 @property(nonatomic, strong) id<MTLDepthStencilState> nearer;
 @property(nonatomic, strong) id<MTLDepthStencilState> sheer;
 @property(nonatomic, strong) id<MTLRenderPipelineState> laid;
+// What each layer was painted from last (`ui_door_what`), 0 for nothing, and in which work for the chip: where that never
+// went out or failed, nothing is in it. `changes` counts what came for all doors: shaders, bytes and
+// files, but for what a frame writes anew, which is only its own door's (`UiDoorTurns.times`).
+@property(nonatomic) uint64_t *painted;
+@property(nonatomic) uint64_t changes;
+@property(nonatomic, strong) id<MTLCommandBuffer> by;
+// The frame had layers, and all of them were still as they had been painted: its time says nothing of what the doors cost.
+@property(nonatomic) BOOL spared;
 // How many renderers came before this one: a new one holds nothing of what the last was sent.
 @property(nonatomic) uint64_t generation;
 @end
 @implementation UiDoors
-- (void)dealloc { free(_quick); }
+- (void)dealloc { free(_quick); free(_painted); }
 @end
 
 static void ui_door_changed(UiDoors *d, uint64_t name) {
@@ -132,6 +146,7 @@ static UiDoors *ui_doors(UiMetal *m) {
     d.files = [NSMutableDictionary new];
     d.turns = [NSMutableDictionary new];
     d.quick = calloc(1, sizeof(UiDoorQuick));
+    d.painted = calloc(UI_DOOR_LAYERS, sizeof(uint64_t));
     d.arrays = [NSMutableDictionary new];
     d.places = [NSMutableData new];
     d.draws = [NSMutableData new];
@@ -287,6 +302,10 @@ static void ui_door_read(UiDoors *d, const uint8_t *data, uint64_t len) {
 static id<MTLBuffer> ui_door_again(UiMetal *m, UiDoors *d, NSNumber *key, const uint8_t *data, uint64_t len) {
     UiDoorTurns *turns = d.turns[key];
     if (!turns) { turns = [UiDoorTurns new]; turns.all = [NSMutableArray new]; d.turns[key] = turns; }
+    // The same as before: it stays, and so does what was painted with it.
+    if (turns.len == len && turns.at < turns.all.count && !memcmp(turns.all[turns.at].contents, data, len)) return turns.all[turns.at];
+    turns.times++;
+    turns.len = 0;
     turns.at = (turns.at + 1) % (RING_COUNT + 1);
     id<MTLBuffer> buffer = turns.at < turns.all.count ? turns.all[turns.at] : nil;
     // One far too large is let go too: a crowd that went by.
@@ -297,6 +316,7 @@ static id<MTLBuffer> ui_door_again(UiMetal *m, UiDoors *d, NSNumber *key, const 
         else { turns.at = turns.all.count; [turns.all addObject:buffer]; }
     }
     memcpy(buffer.contents, data, len);
+    turns.len = len;
     return buffer;
 }
 
@@ -305,6 +325,8 @@ uint64_t ui_metal_door(UiMetal *m, uint32_t op, uint64_t id, const uint8_t *data
     UiDoors *d = ui_doors(m);
     NSNumber *key = @(id);
     if (op != 2) ui_door_changed(d, id);
+    // What is written anew counts itself, where it is not the same again.
+    if (op != 2 && !(op == 1 && len && id & UI_DOOR_WRITTEN)) d.changes++;
     if (op == 0) d.programs[key] = ui_door_compile(m, data, len);
     else if (op == 1 || op == 3) {
         d.kept[key] = len ? (op == 1 && id & UI_DOOR_WRITTEN ? ui_door_again(m, d, key, data, len) : [m->device newBufferWithBytes:data length:len options:MTLResourceStorageModeShared]) : nil;
@@ -517,12 +539,56 @@ static id<MTLTexture> ui_door_surface(UiMetal *m, id<MTLTexture> like, MTLPixelF
     return [m->device newTextureWithDescriptor:td];
 }
 
+static uint64_t ui_door_mix(uint64_t h, const void *data, size_t len) {
+    const uint8_t *at = data;
+    for (; len >= 8; at += 8, len -= 8) { uint64_t x; memcpy(&x, at, 8); h = (h ^ x) * 0x9FB21C651E98DF25uLL; h ^= h >> 32; }
+    for (; len; at++, len--) h = (h ^ *at) * 0x9FB21C651E98DF25uLL;
+    return h ^ h >> 29;
+}
+
+// All that the picture in layer `n` comes from, as one number: where its doors stand, their clocks, cameras, words and
+// numbers, and what has come for them. Never 0.
+static uint64_t ui_door_what(UiMetal *m, UiDoors *d, const UiDoorPlace *places, uint32_t count, int32_t n) {
+    uint64_t changes = d.changes, h = ui_door_mix(0x243F6A8885A308D3uLL, &changes, sizeof(changes));
+    float screen[3] = { (float)m->width_pt, (float)m->height_pt, m->scale };
+    h = ui_door_mix(h, screen, sizeof(screen));
+    for (uint32_t i = 0; i < count; i++) {
+        const UiDoorPlace *place = &places[i];
+        if (place->layer != n) continue;
+        h = ui_door_mix(h, place->uniforms, sizeof(place->uniforms));
+        h = ui_door_mix(h, &place->box, sizeof(place->box));
+        const uint32_t how[3] = { place->samples, place->count, (uint32_t)lroundf(place->fine * 4096.0f) };
+        h = ui_door_mix(h, how, sizeof(how));
+        for (uint32_t k = 0; k < place->count; k++) {
+            UiDoorDraw draw = ((const UiDoorDraw *)d.draws.bytes)[place->first + k];
+            h = ui_door_mix(h, (const float *)d.numbers.bytes + draw.numbers_at, (size_t)draw.numbers * 4);
+            for (uint32_t t = 0; t < draw.textures; t++) {
+                const UiDoorTexture texture = ((const UiDoorTexture *)d.textures.bytes)[draw.textures_at + t];
+                uint32_t unused = 0;
+                const uint64_t of[3] = { (uint64_t)texture.slot << 32 | texture.across << 16 | texture.down,
+                    (uint64_t)(uintptr_t)(__bridge void *)image_texture(m, texture.slot, &unused), texture.slot >= 1 && texture.slot <= MAX_IMAGES ? m->image_writes[texture.slot - 1] : 0 };
+                h = ui_door_mix(h, of, sizeof(of));
+            }
+            if (draw.records & UI_DOOR_WRITTEN) { const uint64_t times = d.turns[@(draw.records)].times; h = ui_door_mix(h, &times, sizeof(times)); }
+            // Where in the frame its numbers and pictures were is nothing of it.
+            draw.numbers_at = draw.textures_at = 0;
+            h = ui_door_mix(h, &draw, sizeof(draw));
+        }
+    }
+    return h ? h : 1;
+}
+
+static bool ui_doors_spared(const UiMetal *m) { return m->doors && m->doors.spared; }
+
 // Before the frame's own pass: paints each door with depth, and each that is drawn coarser, into a layer as large as
 // `target`, which `ui_door_draw` then lays where the door stands. A coarser door fills only the layer's upper left, and is
-// stretched from there. Doors that do not meet there and are alike share a layer. Without one, nothing is held.
+// stretched from there. Doors that do not meet there and are alike share a layer. Without one, nothing is held. A layer whose
+// doors are still what they were keeps its picture: what moves over a world costs what it costs itself (`ui.Door.holds`).
 static void ui_door_prepare(UiMetal *m, id<MTLCommandBuffer> cb, id<MTLTexture> target) {
     UiDoors *d = m->doors;
     if (!d) return;
+    d.spared = NO;
+    if (d.by && d.by != cb && (d.by.status == MTLCommandBufferStatusNotEnqueued || d.by.status == MTLCommandBufferStatusError)) memset(d.painted, 0, UI_DOOR_LAYERS * sizeof(uint64_t));
     UiDoorPlace *places = (UiDoorPlace *)d.places.mutableBytes;
     uint32_t count = (uint32_t)(d.places.length / sizeof(UiDoorPlace));
     int32_t layers = 0;
@@ -556,7 +622,7 @@ static void ui_door_prepare(UiMetal *m, id<MTLCommandBuffer> cb, id<MTLTexture> 
         [d.layers removeAllObjects];
     }
     while (d.layers.count > (NSUInteger)layers) [d.layers removeLastObject];
-    if (!layers) { d.depth = nil; return; }
+    if (!layers) { d.depth = nil; d.by = nil; return; }
     MTLStorageMode storage = MTLStorageModePrivate;
 #if !TARGET_OS_SIMULATOR
     // A chip that works in tiles keeps the depth in the tile alone: no memory is taken for them.
@@ -566,6 +632,7 @@ static void ui_door_prepare(UiMetal *m, id<MTLCommandBuffer> cb, id<MTLTexture> 
     while (d.layers.count < (NSUInteger)layers) {
         id<MTLTexture> layer = ui_door_surface(m, target, MTLPixelFormatBGRA8Unorm, true, MTLStorageModePrivate);
         if (!layer) return;
+        if (d.layers.count < UI_DOOR_LAYERS) d.painted[d.layers.count] = 0;
         [d.layers addObject:layer];
     }
     if (!d.nearer) {
@@ -576,7 +643,12 @@ static void ui_door_prepare(UiMetal *m, id<MTLCommandBuffer> cb, id<MTLTexture> 
         test.depthWriteEnabled = NO;
         d.sheer = [m->device newDepthStencilStateWithDescriptor:test];
     }
+    d.spared = YES;
     for (int32_t n = 0; n < layers; n++) {
+        const uint64_t what = (uint32_t)n < UI_DOOR_LAYERS ? ui_door_what(m, d, places, count, n) : 0;
+        if (what && d.painted[n] == what) continue;
+        d.spared = NO;
+        if (what) d.painted[n] = 0;
         uint32_t samples = 0;
         float fine = 1.0f;
         for (uint32_t i = 0; i < count; i++) if (places[i].layer == n) { samples = places[i].samples; fine = places[i].fine; }
@@ -597,6 +669,8 @@ static void ui_door_prepare(UiMetal *m, id<MTLCommandBuffer> cb, id<MTLTexture> 
         [enc setViewport:(MTLViewport){ 0, 0, roundf((float)wide * fine), roundf((float)high * fine), 0, 1 }];
         for (uint32_t i = 0; i < count; i++) if (places[i].layer == n) ui_door_paint(m, d, enc, &places[i], places[i].box, samples, fine);
         [enc endEncoding];
+        if (what) d.painted[n] = what;
+        d.by = cb;
     }
 }
 

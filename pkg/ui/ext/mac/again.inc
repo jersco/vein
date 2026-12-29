@@ -187,10 +187,11 @@ bool ui_metal_again(UiMetal *m, uint64_t *us) {
         dispatch_semaphore_t sem = m->inflight;
         dispatch_group_t slot_done = m->slot_done[f.ri];
         UiMetalAsyncState *astate = m->async_state;
+        const bool spared = ui_doors_spared(m);
         dispatch_group_enter(slot_done);
         [cb addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull done) {
             if (done.status != MTLCommandBufferStatusCompleted) fprintf(stderr, "ui metal: command buffer failed (status=%lu): %s\n", (unsigned long)done.status, done.error ? done.error.localizedDescription.UTF8String : "unknown");
-            chip_took(astate, done.GPUEndTime - done.GPUStartTime);
+            if (!spared) chip_took(astate, done.GPUEndTime - done.GPUStartTime);
             if (astate->gpu_took) astate->gpu_took(done.GPUEndTime - done.GPUStartTime);
             dispatch_group_leave(slot_done);
             dispatch_group_leave(gpu_done);
