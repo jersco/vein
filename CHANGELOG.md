@@ -4,6 +4,13 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+- A list that lies over ground held by `zoom_by_fingers` scrolls by a finger. The ground under it took the drag, so a tall card over a map could
+  only be scrolled by a wheel.
+- A sideways list (`vein.side_scroll`, `vein.scroll_row`, the sideways columns of `vein.table`) follows a finger by painting alone. It drew
+  the app again for every picture before, which was felt where a heavy screen stands behind it.
+- `v.glides(slide, how, per, low, high)` lets a drag over a box move a `v.glider(name, start)` between two ends, and lets it run out, with no
+  `draw`: for lists, dials and strips of your own.
+- `vein check` takes an app's own function before one of the same name in a package, and no longer warns of icons that are none.
 - Two fingers on a trackpad zoom what `zoom_by_fingers` holds also where the mouse draws a frame. They were taken for a drag, and
   the browser magnified its page instead.
 - `"page_zoom": false` in app.json, for a map or a game on the web: a pinch over a button zooms what is in the middle of the page and

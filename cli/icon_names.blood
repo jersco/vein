@@ -7,8 +7,9 @@ pub struct Taker { at: u64, method: bool }
 
 /// What code names: `meant` stands where an icon goes, `seen` is any text that could be one, since names are often
 /// kept in lists and handed on. `filled` is a tab's icon, which is filled while the tab is chosen. `written` is the
-/// first place a meant name stands, as `file:line`, and `takers` the calls that take one, by their names.
-pub struct Names { seen: Set<str>, meant: Set<str>, filled: Set<str>, written: Map<str, str> = Map.new(), takers: Map<str, Vec<Taker>> = Map.new() }
+/// first place a meant name stands, as `file:line`, `takers` the calls that take one, by their names, and `declared` every
+/// function there is.
+pub struct Names { seen: Set<str>, meant: Set<str>, filled: Set<str>, written: Map<str, str> = Map.new(), takers: Map<str, Vec<Taker>> = Map.new(), declared: Set<str> = Set.new() }
 
 fn holds_icon(word: str) -> bool { word == "symbol" || word.ends_with("_symbol") }
 
@@ -129,6 +130,7 @@ fn learn_function(code: str, after: u64, mut into: Names) {
     let owner = ""
     while j < n && code.byte(j) == '.' { owner = code[from..j].clone(); from = j + 1; j = word_end(code, from) }
     let name: str = code[from..j].clone()
+    let _ = into.declared.insert(name.clone())
     let k = j
     if k < n && code.byte(k) == '<' {
         let depth: u64 = 0
@@ -181,8 +183,8 @@ fn Names.mean(mut into: Names, name: str, code: str, at: u64, file: str) {
 }
 
 /// The names one file of code writes. What it declares is learnt first; what other files declare, `learn_icons` has to
-/// have been told.
-pub fn scan_icons(blood: str, mut into: Names, file: str = "") {
+/// have been told. `own` is what the package of the file declares: a function of its own is meant before one of the same name elsewhere.
+pub fn scan_icons(blood: str, mut into: Names, file: str = "", own: Names = Names { seen: Set.new(), meant: Set.new(), filled: Set.new() }) {
     learn_icons(blood, mut into)
     let code = uncommented(blood)
     let n = code.len()
@@ -217,8 +219,8 @@ pub fn scan_icons(blood: str, mut into: Names, file: str = "") {
             for name in texts_of(value[from..value.len()].clone()) { into.mean(name, code, i, file) }
         }
         if j < n && code.byte(j) == '(' {
-            if into.takers.lookup(word) is .Some(takers) {
-                let called: Vec<Taker> = takers.clone()
+            let called: Vec<Taker> = (if own.declared.contains(word) { own.takers.lookup(word) } else { into.takers.lookup(word) }) ?? []
+            if called.len() > 0 {
                 let args = arguments(code, j)
                 let dotted = i > 0 && code.byte(i - 1) == '.'
                 for t in called {
@@ -236,20 +238,29 @@ pub fn Project.icon_names(p: Project, a: App, platform: str) -> Names needs { Ma
     let names = Names { seen: Set.new(), meant: Set.new(), filled: Set.new() }
     for s in a.config.words("symbols") { let _ = names.meant.insert(s.clone()); names.written.insert(s.clone(), a.path("app.json")) }
     let files: Vec<str> = []
+    // Which package each file is in.
+    let folders: Vec<str> = []
     // The app's own come first, so that a name it writes is said where it wrote it.
     let used = p.used(a.name)
     // The share screen is part of the app, and in no package the app lists.
     if p.share_screen(a) is .Some(s) { for k in p.used(s.name) { if !used.any({ u => u.name == k.name }) { used.push(k.clone()) } } }
     for k in used {
         // A package keeps parts in folders of its own, as `vein` does.
-        for f in walk(p.path(k.folder)) { if f.ends_with(".blood") && !f.ends_with("_tests.blood") { files.push(join(k.folder, f)) } }
+        for f in walk(p.path(k.folder)) { if f.ends_with(".blood") && !f.ends_with("_tests.blood") { files.push(join(k.folder, f)); folders.push(k.folder.clone()) } }
     }
     if platform == "android" && a.config.at("widgets").fields().len() > 0 && p.pack("${a.name}.widget") is .Some(w) {
-        for f in code_in(p.path(w.folder)) { files.push(join(w.folder, f)) }
+        for f in code_in(p.path(w.folder)) { files.push(join(w.folder, f)); folders.push(w.folder.clone()) }
     }
     let texts: Vec<str> = []
     for f in files { texts.push(read_text(p.path(f))?) }
     for text in texts { learn_icons(text, mut names) }
-    for i in 0..files.len() { scan_icons(texts[i], mut names, files[i]) }
+    let own = Names { seen: Set.new(), meant: Set.new(), filled: Set.new() }
+    for i in 0..files.len() {
+        if i == 0 || folders[i] != folders[i - 1] {
+            own = Names { seen: Set.new(), meant: Set.new(), filled: Set.new() }
+            for j in i..files.len() { if folders[j] == folders[i] { learn_icons(texts[j], mut own) } }
+        }
+        scan_icons(texts[i], mut names, files[i], own)
+    }
     names
 }

@@ -21,7 +21,7 @@ pub enum DragNews {
 }
 
 @derive(Copy)
-struct Bound { of: ui.Id, per: f32, rests: [f32; 3], count: u64, token: motion.Token, give: f32, throw: f32, lands: bool, quiet: bool, shares: bool }
+struct Bound { of: ui.Id, per: f32, rests: [f32; 3], count: u64, token: motion.Token, give: f32, throw: f32, lands: bool, quiet: bool, shares: bool, glides: bool = false }
 
 /// While a finger drags over the innermost open container the way `how` says, `of` goes with it, `per` points for 1.0
 /// of the number (negative when it grows as the finger goes up or left). `rests`, one to three in rising order, are
@@ -52,6 +52,27 @@ pub fn View.drag<Msg>(mut v: ui.View<Msg>, of: ui.Slide, how: ui.Pan, per: f32, 
     v.pan_request = .None
     v.request_consumed = true
     r.news
+}
+
+/// While a finger drags over the innermost open container the way `how` says, `of` goes with it between `low` and `high`,
+/// and gives like a rubber band past them. Let go, it glides on as a flicked list does. `draw` never runs for any of it:
+/// what is to move follows `of` (`View.follow`). `per` is as in `View.drag`, and `of` is from `View.glider`.
+pub fn View.glides<Msg>(mut v: ui.View<Msg>, of: ui.Slide, how: ui.Pan, per: f32, low: f32, high: f32) {
+    if v.open.len() == 0 || per == 0.0 { return }
+    hold_memo(mut v)
+    let node = v.open[v.open.len() - 1]
+    let id = v.decl.id[node.to_u64()]
+    let bind = ui.Bound { of: of.id, per, rests: [low, high, high], count: 2u64, token: motion.SETTLE, give: 0.4, throw: 0.0, lands: false, quiet: true, shares: false, glides: true }
+    v.pans.push(ui.PanAt { id, node, how, bind: .Some(bind) })
+}
+
+/// A number for `View.glides`, `start` the first time: only what follows it sees it move, and no `draw` runs for it.
+pub fn View.glider<Msg>(mut v: ui.View<Msg>, name: str, start: f32) -> ui.Slide {
+    hold_memo(mut v)
+    let i = v.springs.slide(v.scope_id().child(name), start)
+    v.springs.slides[i].live = true
+    v.springs.slides[i].for_ever = false
+    v.springs.slides[i].read(v.now_ns)
 }
 
 /// The rest nearest to `x`.
@@ -127,6 +148,13 @@ fn drag_event<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, 
         let crossed = near != now.near
         if crossed && w.pan is .Some(p) { w.pan = .Some(ui.PanNow { near, ..p }) }
         if crossed && !b.quiet { let _ = send_news(mut w, mut app, ui.PanRequest { id: now.id, how: now.how, event: e, news: .Some(.Crossed { rest: near }) }) }
+        w.repaint()
+        return
+    }
+    if b.glides {
+        let (to, off, token) = fling(x, if phase == ui.PAN_END { speed } else { 0.0 }, b.rests[0u64], b.rests[1u64])
+        w.hold_slide(b.of, x, off)
+        w.free_slide(b.of, to, token)
         w.repaint()
         return
     }
