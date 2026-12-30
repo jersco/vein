@@ -482,7 +482,8 @@ static void ui_door_one(UiMetal *m, UiDoors *d, id<MTLRenderCommandEncoder> enc,
         if (!textures[i].slot || !image_texture(m, textures[i].slot, &premultiplied)) return;
     }
     UiDoorSaid *said = &d.quick->said;
-    if (said->state != state) { [enc setRenderPipelineState:state]; said->state = state; }
+    // The front of a triangle is the side it goes round against the clock on, as the web has it: Metal has it the other way unless told.
+    if (said->state != state) { [enc setRenderPipelineState:state]; [enc setFrontFacingWinding:MTLWindingCounterClockwise]; said->state = state; }
     for (uint32_t i = 0; i < draw->textures; i++) {
         uint32_t premultiplied = 0;
         id<MTLTexture> texture = image_texture(m, textures[i].slot, &premultiplied);
@@ -516,8 +517,8 @@ static void ui_door_one(UiMetal *m, UiDoors *d, id<MTLRenderCommandEncoder> enc,
             [enc setFragmentBuffer:buffer offset:0 atIndex:3];
         }
     }
-    // The front is what goes anticlockwise on screen. The frame's own shapes are drawn with nothing left out.
-    if (draw->cull) { [enc setFrontFacingWinding:MTLWindingCounterClockwise]; [enc setCullMode:MTLCullModeBack]; }
+    // The frame's own shapes are drawn with nothing left out.
+    if (draw->cull) [enc setCullMode:MTLCullModeBack];
     if (draw->sheer && samples) [enc setDepthStencilState:d.sheer];
     if (records) [enc setVertexBuffer:records offset:0 atIndex:0];
     if (vertices) [enc setVertexBuffer:vertices offset:0 atIndex:1];
