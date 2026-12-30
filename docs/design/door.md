@@ -154,6 +154,33 @@ And of a world of 80 draws on a screen of 390 by 844 points, two pixels to a poi
 keeps its clock up: `smooth` adds less than can be measured, on the web and with the iPhone's painter. Four samples a
 pixel added 2.6 ms to 4.7 on the web, and 0.2 to 1.5 with the iPhone's painter.
 
+## Shadows
+
+A draw with `casts` is not seen. Ahead of the others, all of a door's go into its cast picture, which is `casts` pixels a side
+and holds one thing: how near the nearest is. The door's other draws read it. Seen from the light, a place lies in shadow
+where something is nearer than it.
+
+```blood
+let box = light_box(sun, camera)
+let shades = ui.Draw { shader: hull_cast_shader(), vertices: hull.copied(), records: ships.copied(), numbers: box.clone(), casts: 1024u32 }
+let seen = ui.Draw { shader: hull_shader(), vertices: hull, records: ships, numbers: box }
+let _ = v.door("harbour", ui.Box.fill(), ui.Door { draws: [move shades, move seen], depth: true })
+```
+
+- The `vs` of a draw that casts puts its corners where the light sees them: -1 to 1 across the picture, with y up, and 0 to 1
+  from near to far. Its `fs` paints nothing, and may `bgpu.cut()` what is not there of a leaf. Nothing is left out from behind,
+  whatever `cull_back` says.
+- Those who read it take `@bgpu.group(0) @bgpu.binding(11) cast: bgpu.DepthTex2D` and `@bgpu.group(0) @bgpu.binding(12)
+  nearest: bgpu.DepthSampler`, in `vs` or `fs`. `bgpu.sample_depth_compare_level(cast, nearest, uv, near, 0.0)` is 1 where nothing is
+  nearer than `near`, 0 where something is, and between the two along an edge. `uv` is `xy * 0.5 + 0.5` of what the casting shader
+  gave, with every painter. Such a shader has seven pictures of its own at most, not eight.
+- In a door in which nothing casts, everything is lit: one shader serves both.
+- What casts is given no camera (`door` holds the picture's side and nothing else): where the light looks from is in its `numbers`. So the
+  picture is painted again only when a draw that casts has other records, numbers or shapes, and a world that is dragged
+  pays for its shadows once. Move the box in whole pixels of the picture, or the shadows' edges crawl.
+- It holds 16 bits a pixel, two bytes: 1024 a side are 2 MB. What is painted into it is put a little farther than it is, more on a slope, so that
+  what faces the light does not lie in its own shadow. A small step along the normal in the shader that reads does the rest.
+
 ## Ground seen at a tilt
 
 A floor plan with walls that stand up, a map with a relief: `View.zoom_by_fingers` with a `tilt` is ground `wide` by

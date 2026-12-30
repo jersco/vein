@@ -57,6 +57,7 @@ struct DrawAt {
     cull_back: bool
     sheer: bool
     blend: bool
+    casts: u32
     /// What `fn frame` wrote, when it has.
     now: Vec<u8> = []
     wrote: bool = false
@@ -178,6 +179,8 @@ priv const DOOR_CHIP_AT: u64 = 32u64
 /// In a draw's flags: its numbers are those of an earlier draw of this frame and do not come again. In place of how many
 /// there are stands which block it is, counted among those that did come.
 priv const SAME_NUMBERS: u32 = 8u32
+/// Above those bits: how many pixels a side the cast picture of a draw's door is, and 0 for a draw that is seen.
+priv const CASTS_AT: u32 = 8u32
 /// Names the bytes an app writes, and no hash.
 priv const WRITTEN: u64 = 0x8000_0000_0000_0000u64
 
@@ -212,7 +215,7 @@ fn DrawAt.of(mut m: ui.Draw) -> ui.engine.DrawAt {
         shader: m.shader.id, code: std.mem.replace(mut m.shader.code, ""), record: m.shader.record, shape: m.shader.shape, corners: m.corners
         records: std.mem.replace(mut m.records, ui.Kept {}), vertices: std.mem.replace(mut m.vertices, ui.Kept {})
         indices: std.mem.replace(mut m.indices, ui.Kept {}), textures: std.mem.replace(mut m.textures, []), names
-        numbers: std.mem.replace(mut m.numbers, []), drift: std.mem.replace(mut m.drift, []), named, written: m.written, cull_back: m.cull_back, sheer: m.sheer, blend: m.blend
+        numbers: std.mem.replace(mut m.numbers, []), drift: std.mem.replace(mut m.drift, []), named, written: m.written, cull_back: m.cull_back, sheer: m.sheer, blend: m.blend, casts: m.casts
     }
 }
 
@@ -227,7 +230,7 @@ fn DrawAt.copied(d: ui.engine.DrawAt) -> ui.engine.DrawAt {
     now.append_copy(d.now)
     ui.engine.DrawAt {
         shader: d.shader, code: d.code.clone(), record: d.record, shape: d.shape, corners: d.corners
-        records: d.records.copied(), vertices: d.vertices.copied(), indices: d.indices.copied(), textures, names: d.names.clone(), numbers, drift, named: d.named, written: d.written, cull_back: d.cull_back, sheer: d.sheer, blend: d.blend, now, wrote: d.wrote
+        records: d.records.copied(), vertices: d.vertices.copied(), indices: d.indices.copied(), textures, names: d.names.clone(), numbers, drift, named: d.named, written: d.written, cull_back: d.cull_back, sheer: d.sheer, blend: d.blend, casts: d.casts, now, wrote: d.wrote
     }
 }
 
@@ -521,7 +524,7 @@ fn Decl.door_calls(d: ui.engine.Decl, places: Vec<ui.engine.DoorPlace>, images: 
             frame.push_u32_le(if block is .Some(b) { b.to_u32() } else { draw.numbers.len().to_u32() })
             frame.push_u32_le(draw.textures.len().to_u32())
             frame.push_u32_le((if draw.cull_back { 1u32 } else { 0u32 }) | (if draw.sheer { 2u32 } else { 0u32 }) | (if draw.blend { 4u32 } else { 0u32 })
-                | (if block is .Some(_) { SAME_NUMBERS } else { 0u32 }))
+                | (if block is .Some(_) { SAME_NUMBERS } else { 0u32 }) | (std.num.min(draw.casts, 8192u32) << CASTS_AT))
             if block is .None { for j in 0..draw.numbers.len() { frame.push_u32_le((if j < draw.drift.len() { draw.numbers[j] + draw.drift[j] * gone } else { draw.numbers[j] }).to_bits()) } }
             for t in draw.textures {
                 frame.push_u32_le(if texture < slots[p].len() { slots[p][texture] } else { 0u32 })

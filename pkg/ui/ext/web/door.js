@@ -102,6 +102,9 @@ export class Doors {
         this.screen = ''
         this.wide = this.high = 0
         this.laid = null
+        // The cast pictures of the doors that have one, in their order, and what the others are given: nothing is near in it.
+        this.casts = []
+        this.uncast = null
         // For the picture a layer holds to serve again: the last frame's words, whether bytes, pictures or shaders came
         // since, and whether a draw is still waiting for one of them.
         this.last = null
@@ -160,6 +163,7 @@ export class Doors {
         kept.buffer ??= gl.createBuffer()
         kept.number ??= ++this.numbered
         kept.size = bytes.length
+        kept.times = (kept.times ?? 0) + 1
         gl.bindVertexArray(null)
         gl.bindBuffer(target, kept.buffer)
         gl.bufferData(target, bytes, anew ? gl.STREAM_DRAW : gl.STATIC_DRAW)
@@ -323,7 +327,8 @@ export class Doors {
         for (let p = whole[at++]; p > 0; p--) {
             const uniforms = parts.slice(at, at + 28), scissor = [parts[at + 28], parts[at + 29], parts[at + 30], parts[at + 31]]
             // `samples`: 0 for a door without depth, 1 for one with it, more where its edges are smoothed.
-            const samples = whole[at + 32], dots = parts[at + 33], draws = []
+            const samples = whole[at + 32], dots = parts[at + 33], draws = [], casting = []
+            let side = 0
             at += 34
             for (let d = whole[at++]; d > 0; d--) {
                 const draw = { shader: name(), records: name(), vertices: name(), indices: name(), instances: whole[at], corners: whole[at + 1] }
@@ -341,12 +346,15 @@ export class Doors {
                     draw.numbers = numbers
                     at += count
                 } else draw.numbers = none
+                // A draw that casts is not seen: nothing of it is left out, and nothing blends.
+                const casts = how >>> 8
+                if (casts) { draw.cull = draw.sheer = draw.blend = false; side = Math.max(side, casts) }
                 draw.textures = []
                 for (let i = 0; i < textures; i++, at += 4) draw.textures.push({ slot: whole[at], across: whole[at + 1], down: whole[at + 2] })
-                draws.push(draw)
+                if (casts) casting.push(draw); else draws.push(draw)
             }
             // As it was, and so is all before it, by whose places in the frame a layer is told apart.
-            this.places.push({ uniforms, scissor, samples, dots, draws, same: at <= as_before })
+            this.places.push({ uniforms, scissor, samples, dots, draws, casting, side, cast: null, same: at <= as_before })
         }
     }
 
@@ -389,10 +397,11 @@ export class Doors {
     prepare() {
         const gl = this.renderer.gl, { width, height } = this.renderer.canvas, layers = []
         // Every picture is cut before anything is bound to paint into: cutting one binds another framebuffer.
-        for (const { draws } of this.places) for (const draw of draws) for (const t of draw.textures) {
+        for (const { draws, casting } of this.places) for (const draw of [...casting, ...draws]) for (const t of draw.textures) {
             const texture = t.across && this.renderer.pictures.get(t.slot)
             if (texture) this.layers(t.slot, texture, t.across, t.down)
         }
+        this.cast()
         for (const place of this.places) {
             // At most `dots` pixels to a point.
             const fine = place.dots > 0 ? Math.min(1, place.dots / this.renderer.scale) : 1
@@ -423,7 +432,7 @@ export class Doors {
             const sign = `${width} ${height} ${this.renderer.scale} ${doors.fine} ${doors.map(({ place, box }) => `${this.places.indexOf(place)}:${box}`)}`
             // The picture it holds is this one.
             if (!fresh && this.surfaces[n].sign === sign && doors.every(({ place }) => place.same)) continue
-            this.missed = false
+            this.missed = doors.some(({ place }) => place.cast?.sign === '')
             gl.bindFramebuffer(gl.FRAMEBUFFER, this.surfaces[n].frame)
             gl.disable(gl.SCISSOR_TEST)
             gl.clearColor(0, 0, 0, 0)
@@ -443,6 +452,68 @@ export class Doors {
         gl.bindFramebuffer(gl.FRAMEBUFFER, null)
         gl.disable(gl.SCISSOR_TEST)
         gl.viewport(0, 0, width, height)
+    }
+
+    /**
+     * Paints the cast picture of each door that has draws for one (`ui.Draw.casts`): how near the nearest thing is, and
+     * nothing else. The door it is given is as large as the picture and has no camera, so that a picture whose draws are
+     * as they were serves again however the ground is dragged.
+     */
+    cast() {
+        const gl = this.renderer.gl, places = this.places.filter((place) => place.casting.length)
+        for (const { depth, frame } of this.casts.splice(places.length)) { gl.deleteTexture(depth); gl.deleteFramebuffer(frame) }
+        let painted = false
+        for (const [n, place] of places.entries()) {
+            const { side, casting } = place
+            let cast = this.casts[n]
+            if (cast?.side !== side) {
+                if (cast) { gl.deleteTexture(cast.depth); gl.deleteFramebuffer(cast.frame) }
+                cast = this.casts[n] = { side, depth: this.nearness(side), frame: gl.createFramebuffer(), sign: '' }
+                gl.bindFramebuffer(gl.FRAMEBUFFER, cast.frame)
+                gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, cast.depth, 0)
+            }
+            place.cast = cast
+            if (cast.sign && place.same && !this.fresh) continue
+            const what = (id) => (id ? `${id}.${this.kept.get(id)?.times}` : '')
+            const sign = casting.map((d) => `${d.shader} ${what(d.records)} ${what(d.vertices)} ${what(d.indices)} ${d.instances} ${d.corners} ${d.textures.map((t) => t.slot)} ${d.numbers.words ??= d.numbers.join()}`).join(';')
+            if (cast.sign === sign) continue
+            painted = true
+            this.missed = false
+            gl.bindFramebuffer(gl.FRAMEBUFFER, cast.frame)
+            gl.viewport(0, 0, side, side)
+            gl.depthFunc(gl.LEQUAL)
+            gl.enable(gl.DEPTH_TEST)
+            gl.disable(gl.SCISSOR_TEST)
+            gl.clearDepth(1)
+            gl.clear(gl.DEPTH_BUFFER_BIT)
+            // A little farther than it is, more on a slope: else what faces the light lies in its own shadow in stripes.
+            gl.enable(gl.POLYGON_OFFSET_FILL)
+            gl.polygonOffset(1.5, 4)
+            const uniforms = new Float32Array(28)
+            uniforms[0] = uniforms[1] = side
+            this.run({ uniforms, draws: casting, cast: null }, [0, 0, side, side], [side, side, 1], true)
+            gl.disable(gl.POLYGON_OFFSET_FILL)
+            gl.disable(gl.DEPTH_TEST)
+            // With a draw still waited for, it is painted again.
+            cast.sign = this.missed ? '' : sign
+        }
+        if (!painted) return
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+        gl.disable(gl.SCISSOR_TEST)
+        gl.viewport(0, 0, this.renderer.canvas.width, this.renderer.canvas.height)
+    }
+
+    /** A picture of how near things are, which a shader compares with: with no `side`, one in which nothing is near. */
+    nearness(side) {
+        const gl = this.renderer.gl, depth = gl.createTexture()
+        gl.activeTexture(gl.TEXTURE10)
+        gl.bindTexture(gl.TEXTURE_2D, depth)
+        if (side) gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT16, side, side)
+        else gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT16, 1, 1, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_SHORT, new Uint16Array([65535]))
+        for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE],
+            [gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE], [gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL]]) gl.texParameteri(gl.TEXTURE_2D, k, v)
+        gl.bindTexture(gl.TEXTURE_2D, null)
+        return depth
     }
 
     /**
@@ -530,14 +601,20 @@ export class Doors {
 
     /** Runs the draws of one door, inside `box`, into what is bound, with `fine` of the screen's pixels across. */
     paint(place, box, fine = 1) {
-        const renderer = this.renderer, gl = renderer.gl, made = this.make(), scale = renderer.scale
+        const { width, height, scale } = this.renderer
+        this.run(place, box, [width, height, scale * fine], place.samples > 0)
+    }
+
+    /** `screen` is its width and height in points and how many pixels one is; `deep` whether there is a depth buffer. */
+    run(place, box, screen, deep) {
+        const gl = this.renderer.gl, made = this.make()
+        gl.activeTexture(gl.TEXTURE10)
+        gl.bindTexture(gl.TEXTURE_2D, place.cast?.depth ?? (this.uncast ??= this.nearness(0)))
         gl.enable(gl.SCISSOR_TEST)
         gl.scissor(...box)
         const door = made.door
         door.set(place.uniforms)
-        door[0] = renderer.width
-        door[1] = renderer.height
-        door[2] = scale * fine
+        door.set(screen)
         gl.bindBuffer(gl.UNIFORM_BUFFER, made.uniforms)
         gl.bufferData(gl.UNIFORM_BUFFER, door, gl.STREAM_DRAW)
         gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, made.uniforms)
@@ -546,7 +623,7 @@ export class Doors {
         const state = this.on = { blend: true, cull: false, sheer: false, program: null, textures: [] }
         gl.enable(gl.BLEND)
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
-        for (const draw of place.draws) this.one(draw, state, place.samples > 0)
+        for (const draw of place.draws) this.one(draw, state, deep)
         // Everything after a door expects what was on before it.
         if (!state.blend) { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA) }
         if (state.cull) gl.disable(gl.CULL_FACE)

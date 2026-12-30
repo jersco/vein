@@ -59,12 +59,17 @@ private:
         /// `samples` are those of the layer a door with depth is painted in, and 0 without depth; `dots` as `door_calls`
         /// says it, and `fine` what that makes of this screen: the share of its pixels across that it is painted with. `layer` and `box` are where it has been painted ahead of the frame, and `by` and `inner` what stretches it from there: the layer's pixels to one of the screen, and the
         /// middles of the first and last filled.
-        struct Place { float uniforms[28], scissor[4]; uint32_t samples; float dots, fine; std::vector<Call> calls; int layer; Box box; float by[2], inner[4]; };
+        struct Place { float uniforms[28], scissor[4]; uint32_t samples; float dots, fine; std::vector<Call> calls; int layer; Box box; float by[2], inner[4];
+            /// The draws of its cast picture (`ui.Draw.casts`), how many pixels a side that has, and the picture: 0 for none.
+            std::vector<Call> casting; uint32_t side = 0; GLuint cast = 0; };
         /// A layer that doors with depth or drawn coarser are painted in, as large as the frame.
         struct Surface { GLuint color, frame; };
+        /// The cast picture of a door: how near the nearest thing is, and `sign`, the draws it was painted from. Empty: it
+        /// has to be painted.
+        struct Cast { uint32_t side = 0; GLuint depth = 0, frame = 0; std::string sign; };
         /// Bytes it was sent, or with `file` those of a file of assets/: `last` is then the highest corner that indices
         /// point at, and `said` that it has been said not to fit.
-        struct Kept { GLuint buffer = 0; size_t size = 0; std::string file; uint32_t last = 0; bool said = false; };
+        struct Kept { GLuint buffer = 0; size_t size = 0; std::string file; uint32_t last = 0; bool said = false; uint32_t times = 0; };
 
         void compile(uint64_t id, std::string_view code);
         void keep(uint64_t id, const uint8_t *data, size_t size);
@@ -74,6 +79,8 @@ private:
         static bool counts(const Program &, Kept *records, Kept *vertices, Kept *indices, uint32_t &instances, uint32_t &corners);
         void frame(const uint8_t *data, size_t size);
         GLuint cut(const Cut &, GLuint picture, int wide, int high);
+        /// A picture of how near things are, which a shader compares with: with no `side`, one in which nothing is near.
+        static GLuint nearness(GLsizei side);
         /// The picture in the slot is another one now.
         void forget(uint32_t slot);
         /// All of it went with the context.
@@ -91,6 +98,8 @@ private:
         std::vector<Place> places;
         GLuint uniforms = 0, numbers = 0;
         std::vector<Surface> surfaces;
+        std::vector<Cast> casts;
+        GLuint uncast = 0;
         /// `deep` is the depth of one sample a pixel and `fine` of four. `smooth` is what four are painted in and
         /// `colors` its pixels; both are 0 where the chip keeps samples in its tiles and each layer's frame takes them.
         GLuint deep = 0, fine = 0, smooth = 0, colors = 0, laid = 0;
@@ -101,7 +110,10 @@ private:
     /// then lays in its place.
     void doors_prepare(const Composed &);
     void door_at(const Composed &, uint32_t at, const Box &only);
+    void doors_cast();
     void door_paint(const Composed &, const Doors::Place &, const Box &);
+    /// `x`, `y`, `w`, `h` of the box count from the bottom. `screen` is its width and height in points and how many pixels one is.
+    void door_run(const std::vector<Doors::Call> &, const Doors::Place &, const int (&box)[4], const float (&screen)[3], bool deep);
     void door_lay(const Composed &, const Doors::Place &, const Box &);
     void door_one(const Doors::Call &, bool solid);
 

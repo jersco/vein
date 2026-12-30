@@ -1,0 +1,32 @@
+/// Reads a door's cast picture from its foot to its head, across the box: one colour where nothing is nearer than half way, another where something is.
+namespace proof.shader.shaded
+
+@derive(Copy)
+pub struct Two {
+    @bgpu.location(0) @bgpu.packed(unorm8) pub lit: simd<f32, 4>
+    @bgpu.location(1) @bgpu.packed(unorm8) pub hid: simd<f32, 4>
+}
+
+@derive(Copy)
+pub struct Varying {
+    @bgpu.builtin(position) pub position: simd<f32, 4> = bgpu.v4s(0.0)
+    @bgpu.location(0) @bgpu.interpolate(flat) pub lit: simd<f32, 4> = bgpu.v4s(0.0)
+    @bgpu.location(1) @bgpu.interpolate(flat) pub hid: simd<f32, 4> = bgpu.v4s(0.0)
+    @bgpu.location(2) pub across: f32 = 0.0
+}
+
+/// @vertex
+pub fn vs(t: Two, @bgpu.builtin(vertex_index) i: u32, @bgpu.group(0) @bgpu.binding(0) door: bgpu.Door) -> Varying {
+    let corner = bgpu.v2(bgpu.select_f32(0.0, 1.0, i == 2 || i == 3 || i == 5), bgpu.select_f32(0.0, 1.0, i == 1 || i == 4 || i == 5))
+    let out = Varying {}
+    out.across = bgpu.px(corner)
+    out.position = bgpu.door_place(door, bgpu.xy(door.box_rect) + corner * bgpu.zw(door.box_rect))
+    out.lit = proof.shader.lit(bgpu.rgb(t.lit)).to4(1.0)
+    out.hid = proof.shader.lit(bgpu.rgb(t.hid)).to4(1.0)
+    out
+}
+
+/// @fragment
+pub fn fs(v: Varying, @bgpu.group(0) @bgpu.binding(11) cast: bgpu.DepthTex2D, @bgpu.group(0) @bgpu.binding(12) nearest: bgpu.DepthSampler) -> simd<f32, 4> {
+    bgpu.mix4(v.hid, v.lit, bgpu.sample_depth_compare_level(cast, nearest, bgpu.v2(0.3, v.across), 0.5, 0.0))
+}

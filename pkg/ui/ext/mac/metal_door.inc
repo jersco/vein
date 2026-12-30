@@ -2,13 +2,13 @@
 // drawing of those pictures. Included by metal_mac.m. `ui.engine.Decl.door_calls` (pkg/ui/ext/door_engine.blood) says what
 // comes; what a shader is given is in docs/design/door.md.
 
-typedef struct { uint64_t shader, records, vertices, indices; uint32_t instances, corners, numbers, numbers_at, textures, textures_at, cull, sheer, blend; } UiDoorDraw;
+typedef struct { uint64_t shader, records, vertices, indices; uint32_t instances, corners, numbers, numbers_at, textures, textures_at, cull, sheer, blend, casts; } UiDoorDraw;
 // `samples` are those of the layer a door with depth is painted in, and 0 without depth; `dots` is as `door_calls` says
 // it, and `fine` what that makes of this screen: the share of its pixels across that it is painted with. `layer` and `box` are where it has been painted ahead of the frame, and
 // `lay` what stretches it from there: the layer's pixels to one of the screen, whether edges are smoothed on the way, and the middles of the
-// first and last filled.
+// first and last filled. `side` is how many pixels its cast picture has, and `cast` which of `UiDoors.casts` that is, from 1.
 typedef struct { float by[2], edges, unused, inner[4]; } UiDoorLay;
-typedef struct { float uniforms[28]; float scissor[4]; uint32_t samples, first, count; float dots, fine; int32_t layer; MTLScissorRect box; UiDoorLay lay; } UiDoorPlace;
+typedef struct { float uniforms[28]; float scissor[4]; uint32_t samples, first, count; float dots, fine; int32_t layer; MTLScissorRect box; UiDoorLay lay; uint32_t side, cast; } UiDoorPlace;
 typedef struct { uint32_t slot, across, down; } UiDoorTexture;
 
 // Notes that a frame reads `tex`, so that a new upload to its slot does not write into it meanwhile.
@@ -25,7 +25,7 @@ static void mark_image_used(UiMetal *m, uint32_t img, id<MTLTexture> tex) {
 @property(nonatomic, strong) id<MTLRenderPipelineState> state;
 // The same for a pass with a depth buffer, and without blending for a draw that asks,
 // made from `made` for the first such draw.
-@property(nonatomic, strong) id<MTLRenderPipelineState> deep, deepSolid;
+@property(nonatomic, strong) id<MTLRenderPipelineState> deep, deepSolid, casting;
 @property(nonatomic, strong) MTLRenderPipelineDescriptor *made;
 @property(nonatomic) BOOL fields, shapes;
 // The bytes of one record and of one corner of the shape.
@@ -77,6 +77,14 @@ static uint32_t ui_door_end(uint64_t id) { return (uint32_t)((id ^ id >> 21 ^ id
 @implementation UiDoorTurns
 @end
 
+// The cast picture of one door (metal_door_cast.inc): `what` it was painted from last, 0 for nothing.
+@interface UiDoorCast : NSObject
+@property(nonatomic, strong) id<MTLTexture> depth;
+@property(nonatomic) uint64_t what;
+@end
+@implementation UiDoorCast
+@end
+
 @interface UiDoors : NSObject
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, UiDoorProgram *> *programs;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, id<MTLBuffer>> *kept;
@@ -105,6 +113,10 @@ static uint32_t ui_door_end(uint64_t id) { return (uint32_t)((id ^ id >> 21 ^ id
 @property(nonatomic, strong) id<MTLCommandBuffer> by;
 // The frame had layers, and all of them were still as they had been painted: its time says nothing of what the doors cost.
 @property(nonatomic) BOOL spared;
+// The cast pictures (metal_door_cast.inc), the one of a door that has none, in which nothing is near, and what compares with them.
+@property(nonatomic, strong) NSMutableArray<UiDoorCast *> *casts;
+@property(nonatomic, strong) id<MTLTexture> uncast;
+@property(nonatomic, strong) id<MTLSamplerState> nearest;
 // How many renderers came before this one: a new one holds nothing of what the last was sent.
 @property(nonatomic) uint64_t generation;
 @end
@@ -161,6 +173,12 @@ static UiDoors *ui_doors(UiMetal *m) {
     sd.mipFilter = MTLSamplerMipFilterLinear;
     sd.sAddressMode = sd.tAddressMode = MTLSamplerAddressModeRepeat;
     d.around = [m->device newSamplerStateWithDescriptor:sd];
+    MTLDepthStencilDescriptor *test = [MTLDepthStencilDescriptor new];
+    test.depthCompareFunction = MTLCompareFunctionLessEqual;
+    test.depthWriteEnabled = YES;
+    d.nearer = [m->device newDepthStencilStateWithDescriptor:test];
+    test.depthWriteEnabled = NO;
+    d.sheer = [m->device newDepthStencilStateWithDescriptor:test];
     d.generation = ui_door_renderers++;
     m->doors = d;
     return d;
@@ -257,6 +275,9 @@ static void ui_door_read(UiDoors *d, const uint8_t *data, uint64_t len) {
             draw.cull = how & 1;
             draw.sheer = how >> 1 & 1;
             draw.blend = how >> 2 & 1;
+            draw.casts = how >> 8;
+            // One that casts is not seen: nothing of it is left out, and nothing blends.
+            if (draw.casts) { draw.cull = draw.sheer = draw.blend = 0; place.side = MAX(place.side, draw.casts); }
             draw.textures_at = (uint32_t)(d.textures.length / sizeof(UiDoorTexture));
             if (how >> 3 & 1) {
                 // The numbers of an earlier draw of this frame: the count says which of the blocks that came.
@@ -430,19 +451,23 @@ static id<MTLTexture> ui_door_cut(UiMetal *m, UiDoors *d, id<MTLTexture> texture
     return array;
 }
 
+// In place of the samples of a pass: it is one into a cast picture.
+#define UI_DOOR_CASTING UINT32_MAX
 static void ui_door_one(UiMetal *m, UiDoors *d, id<MTLRenderCommandEncoder> enc, const UiDoorDraw *draw, uint32_t samples) {
     UiDoorProgram *p = ui_door_shader(d, draw->shader);
     if (!p.state || !draw->instances || !draw->corners) return;
     // Only in a door with depth: one painted straight into the frame writes what its box's round corners cut away too.
     const bool solid = !draw->blend && samples;
-    id<MTLRenderPipelineState> state = samples == 0 ? p.state : solid ? p.deepSolid : p.deep;
+    id<MTLRenderPipelineState> state = samples == 0 ? p.state : samples == UI_DOOR_CASTING ? p.casting : solid ? p.deepSolid : p.deep;
     if (!state) {
-        p.made.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        p.made.depthAttachmentPixelFormat = samples == UI_DOOR_CASTING ? MTLPixelFormatDepth16Unorm : MTLPixelFormatDepth32Float;
         p.made.colorAttachments[0].blendingEnabled = !solid;
+        if (samples == UI_DOOR_CASTING) p.made.colorAttachments[0].pixelFormat = MTLPixelFormatInvalid;
         state = [m->device newRenderPipelineStateWithDescriptor:p.made error:nil];
         p.made.colorAttachments[0].blendingEnabled = YES;
+        p.made.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
         if (!state) return;
-        if (solid) p.deepSolid = state; else p.deep = state;
+        if (samples == UI_DOOR_CASTING) p.casting = state; else if (solid) p.deepSolid = state; else p.deep = state;
     }
     id<MTLBuffer> records = ui_door_held(d, draw->records);
     id<MTLBuffer> vertices = ui_door_held(d, draw->vertices);
@@ -473,6 +498,8 @@ static void ui_door_one(UiMetal *m, UiDoors *d, id<MTLRenderCommandEncoder> enc,
         [enc setFragmentSamplerState:d.edge atIndex:0];
         [enc setVertexSamplerState:d.around atIndex:1];
         [enc setFragmentSamplerState:d.around atIndex:1];
+        [enc setVertexSamplerState:d.nearest atIndex:12];
+        [enc setFragmentSamplerState:d.nearest atIndex:12];
         said->samplers = true;
     }
     if (draw->numbers && (said->numbers != draw->numbers || said->numbers_at != draw->numbers_at)) {
@@ -514,17 +541,28 @@ static bool ui_door_box(UiMetal *m, const UiDoorPlace *place, MTLScissorRect wit
 
 // Runs the draws of one door, inside `box`, into a pass of `samples` with a depth buffer, or of 0 into one without, with
 // `fine` of the screen's pixels across.
-static void ui_door_paint(UiMetal *m, UiDoors *d, id<MTLRenderCommandEncoder> enc, const UiDoorPlace *place, MTLScissorRect box, uint32_t samples, float fine) {
+static void ui_door_run(UiMetal *m, UiDoors *d, id<MTLRenderCommandEncoder> enc, const UiDoorPlace *place, MTLScissorRect box, const float uniforms[28], uint32_t samples) {
     d.quick->said = (UiDoorSaid){ 0 };
     [enc setScissorRect:box];
+    [enc setVertexBytes:uniforms length:28 * sizeof(float) atIndex:2];
+    [enc setFragmentBytes:uniforms length:28 * sizeof(float) atIndex:2];
+    const bool casting = samples == UI_DOOR_CASTING;
+    id<MTLTexture> cast = !casting && place->cast ? d.casts[place->cast - 1].depth : d.uncast;
+    [enc setVertexTexture:cast atIndex:7];
+    [enc setFragmentTexture:cast atIndex:7];
+    for (uint32_t i = 0; i < place->count; i++) {
+        const UiDoorDraw *draw = (const UiDoorDraw *)d.draws.bytes + place->first + i;
+        if (casting == (draw->casts > 0)) ui_door_one(m, d, enc, draw, samples);
+    }
+}
+
+static void ui_door_paint(UiMetal *m, UiDoors *d, id<MTLRenderCommandEncoder> enc, const UiDoorPlace *place, MTLScissorRect box, uint32_t samples, float fine) {
     float uniforms[28];
     memcpy(uniforms, place->uniforms, sizeof(uniforms));
     uniforms[0] = (float)m->width_pt;
     uniforms[1] = (float)m->height_pt;
     uniforms[2] = m->scale * fine;
-    [enc setVertexBytes:uniforms length:sizeof(uniforms) atIndex:2];
-    [enc setFragmentBytes:uniforms length:sizeof(uniforms) atIndex:2];
-    for (uint32_t i = 0; i < place->count; i++) ui_door_one(m, d, enc, (const UiDoorDraw *)d.draws.bytes + place->first + i, samples);
+    ui_door_run(m, d, enc, place, box, uniforms, samples);
 }
 
 static bool ui_door_meet(MTLScissorRect a, MTLScissorRect b) {
@@ -546,6 +584,8 @@ static uint64_t ui_door_mix(uint64_t h, const void *data, size_t len) {
     return h ^ h >> 29;
 }
 
+#include "metal_door_cast.inc"
+
 // All that the picture in layer `n` comes from, as one number: where its doors stand, their clocks, cameras, words and
 // numbers, and what has come for them. Never 0.
 static uint64_t ui_door_what(UiMetal *m, UiDoors *d, const UiDoorPlace *places, uint32_t count, int32_t n) {
@@ -559,21 +599,7 @@ static uint64_t ui_door_what(UiMetal *m, UiDoors *d, const UiDoorPlace *places, 
         h = ui_door_mix(h, &place->box, sizeof(place->box));
         const uint32_t how[3] = { place->samples, place->count, (uint32_t)lroundf(place->fine * 4096.0f) };
         h = ui_door_mix(h, how, sizeof(how));
-        for (uint32_t k = 0; k < place->count; k++) {
-            UiDoorDraw draw = ((const UiDoorDraw *)d.draws.bytes)[place->first + k];
-            h = ui_door_mix(h, (const float *)d.numbers.bytes + draw.numbers_at, (size_t)draw.numbers * 4);
-            for (uint32_t t = 0; t < draw.textures; t++) {
-                const UiDoorTexture texture = ((const UiDoorTexture *)d.textures.bytes)[draw.textures_at + t];
-                uint32_t unused = 0;
-                const uint64_t of[3] = { (uint64_t)texture.slot << 32 | texture.across << 16 | texture.down,
-                    (uint64_t)(uintptr_t)(__bridge void *)image_texture(m, texture.slot, &unused), texture.slot >= 1 && texture.slot <= MAX_IMAGES ? m->image_writes[texture.slot - 1] : 0 };
-                h = ui_door_mix(h, of, sizeof(of));
-            }
-            if (draw.records & UI_DOOR_WRITTEN) { const uint64_t times = d.turns[@(draw.records)].times; h = ui_door_mix(h, &times, sizeof(times)); }
-            // Where in the frame its numbers and pictures were is nothing of it.
-            draw.numbers_at = draw.textures_at = 0;
-            h = ui_door_mix(h, &draw, sizeof(draw));
-        }
+        for (uint32_t k = 0; k < place->count; k++) h = ui_door_mix_draw(m, d, h, ((const UiDoorDraw *)d.draws.bytes)[place->first + k]);
     }
     return h ? h : 1;
 }
@@ -588,7 +614,12 @@ static void ui_door_prepare(UiMetal *m, id<MTLCommandBuffer> cb, id<MTLTexture> 
     UiDoors *d = m->doors;
     if (!d) return;
     d.spared = NO;
-    if (d.by && d.by != cb && (d.by.status == MTLCommandBufferStatusNotEnqueued || d.by.status == MTLCommandBufferStatusError)) memset(d.painted, 0, UI_DOOR_LAYERS * sizeof(uint64_t));
+    if (d.by && d.by != cb && (d.by.status == MTLCommandBufferStatusNotEnqueued || d.by.status == MTLCommandBufferStatusError)) {
+        memset(d.painted, 0, UI_DOOR_LAYERS * sizeof(uint64_t));
+        [d.casts removeAllObjects];
+        d.uncast = nil;
+    }
+    ui_door_cast(m, cb);
     UiDoorPlace *places = (UiDoorPlace *)d.places.mutableBytes;
     uint32_t count = (uint32_t)(d.places.length / sizeof(UiDoorPlace));
     int32_t layers = 0;
@@ -634,14 +665,6 @@ static void ui_door_prepare(UiMetal *m, id<MTLCommandBuffer> cb, id<MTLTexture> 
         if (!layer) return;
         if (d.layers.count < UI_DOOR_LAYERS) d.painted[d.layers.count] = 0;
         [d.layers addObject:layer];
-    }
-    if (!d.nearer) {
-        MTLDepthStencilDescriptor *test = [MTLDepthStencilDescriptor new];
-        test.depthCompareFunction = MTLCompareFunctionLessEqual;
-        test.depthWriteEnabled = YES;
-        d.nearer = [m->device newDepthStencilStateWithDescriptor:test];
-        test.depthWriteEnabled = NO;
-        d.sheer = [m->device newDepthStencilStateWithDescriptor:test];
     }
     d.spared = YES;
     for (int32_t n = 0; n < layers; n++) {

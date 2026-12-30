@@ -119,6 +119,7 @@ void Gl::Doors::keep(uint64_t id, const uint8_t *data, size_t size) {
     Kept &one = kept[id];
     if (!one.buffer) glGenBuffers(1, &one.buffer);
     one.size = size;
+    one.times++;
     one.file.clear();
     one.said = false;
     glBindBuffer(GL_ARRAY_BUFFER, one.buffer);
@@ -177,6 +178,9 @@ void Gl::Doors::frame(const uint8_t *data, size_t size) {
             call.cull = how & 1;
             call.sheer = how & 2;
             call.blend = how & 4;
+            // A draw that casts is not seen: nothing of it is left out, and nothing blends.
+            const uint32_t casts = how >> 8;
+            if (casts) { call.cull = call.sheer = call.blend = false; place.side = std::max(place.side, casts); }
             if (how & 8) {
                 if (numbers < blocks.size()) call.numbers = blocks[numbers];
             } else if (numbers) {
@@ -189,7 +193,7 @@ void Gl::Doors::frame(const uint8_t *data, size_t size) {
                 call.textures.push_back({ in.word(), in.word(), in.word() });
                 in.word();
             }
-            place.calls.push_back(std::move(call));
+            (casts ? place.casting : place.calls).push_back(std::move(call));
         }
         places.push_back(std::move(place));
     }
@@ -365,16 +369,93 @@ void Gl::door_one(const Doors::Call &call, bool solid) {
 
 /// Runs the draws of one door, inside `box`, into what is bound.
 void Gl::door_paint(const Composed &c, const Doors::Place &place, const Box &box) {
-    glScissor(box.x0, c.h - box.y1, box.x1 - box.x0, box.y1 - box.y0);
+    door_run(place.calls, place, { box.x0, c.h - box.y1, box.x1 - box.x0, box.y1 - box.y0 }, { c.width, c.height, c.scale }, place.samples);
+}
+
+void Gl::door_run(const std::vector<Doors::Call> &calls, const Doors::Place &place, const int (&box)[4], const float (&screen)[3], bool deep) {
+    glScissor(box[0], box[1], box[2], box[3]);
+    if (!doors.uncast) doors.uncast = Doors::nearness(0);
+    glActiveTexture(GL_TEXTURE10);
+    glBindTexture(GL_TEXTURE_2D, place.cast ? place.cast : doors.uncast);
     float uniforms[28];
     memcpy(uniforms, place.uniforms, sizeof uniforms);
-    uniforms[0] = c.width; uniforms[1] = c.height; uniforms[2] = c.scale;
+    memcpy(uniforms, screen, sizeof screen);
     if (!doors.uniforms) { glGenBuffers(1, &doors.uniforms); glGenBuffers(1, &doors.numbers); }
     glBindBuffer(GL_UNIFORM_BUFFER, doors.uniforms);
     glBufferData(GL_UNIFORM_BUFFER, sizeof uniforms, uniforms, GL_STREAM_DRAW);
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, doors.uniforms);
     // Only in a door with depth: one painted straight into the frame writes what its box's round corners cut away too.
-    for (const Doors::Call &call : place.calls) door_one(call, !call.blend && place.samples);
+    for (const Doors::Call &call : calls) door_one(call, !call.blend && deep);
+}
+
+GLuint Gl::Doors::nearness(GLsizei side) {
+    GLuint depth = 0;
+    const uint16_t far = 65535;
+    glGenTextures(1, &depth);
+    glActiveTexture(GL_TEXTURE10);
+    glBindTexture(GL_TEXTURE_2D, depth);
+    if (side) glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT16, side, side);
+    else glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, 1, 1, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, &far);
+    const std::pair<GLenum, GLint> how[] = { { GL_TEXTURE_MIN_FILTER, GL_LINEAR }, { GL_TEXTURE_MAG_FILTER, GL_LINEAR }, { GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE },
+        { GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE }, { GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE }, { GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL } };
+    for (const auto &[what, as] : how) glTexParameteri(GL_TEXTURE_2D, what, as);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return depth;
+}
+
+/// Paints the cast picture of each door that has draws for one. The door those are given is as large as the picture and has
+/// no camera, so that a picture whose draws are as they were serves again however the ground is dragged.
+void Gl::doors_cast() {
+    size_t n = 0;
+    for (Doors::Place &place : doors.places) {
+        if (!place.side) continue;
+        if (n == doors.casts.size()) doors.casts.emplace_back();
+        Doors::Cast &cast = doors.casts[n++];
+        const GLsizei side = (GLsizei)place.side;
+        if (cast.side != place.side) {
+            if (cast.depth) glDeleteTextures(1, &cast.depth);
+            if (!cast.frame) glGenFramebuffers(1, &cast.frame);
+            cast.depth = Doors::nearness(side);
+            cast.side = place.side;
+            cast.sign.clear();
+            glBindFramebuffer(GL_FRAMEBUFFER, cast.frame);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, cast.depth, 0);
+        }
+        std::string sign;
+        const auto add = [&](const void *data, size_t size) { sign.append((const char *)data, size); };
+        for (const Doors::Call &call : place.casting) {
+            for (uint64_t name : { call.shader, call.records, call.vertices, call.indices }) {
+                const auto found = doors.kept.find(name);
+                const uint32_t times = found == doors.kept.end() ? 0 : found->second.times;
+                add(&name, sizeof name); add(&times, sizeof times);
+            }
+            add(&call.instances, 4); add(&call.corners, 4);
+            for (const Doors::Cut &t : call.textures) { const uint32_t there = (uint32_t)pictures.count(t.slot); add(&t, sizeof t); add(&there, 4); }
+            add(call.numbers.data(), call.numbers.size() * 4);
+        }
+        if (sign != cast.sign) {
+            glBindFramebuffer(GL_FRAMEBUFFER, cast.frame);
+            glViewport(0, 0, side, side);
+            glDepthFunc(GL_LEQUAL);
+            glEnable(GL_DEPTH_TEST);
+            glDisable(GL_SCISSOR_TEST);
+            glClearDepthf(1);
+            glClear(GL_DEPTH_BUFFER_BIT);
+            // A little farther than it is, more on a slope: else what faces the light lies in its own shadow in stripes.
+            glEnable(GL_POLYGON_OFFSET_FILL);
+            glPolygonOffset(1.5f, 4.f);
+            Doors::Place plain{};
+            door_run(place.casting, plain, { 0, 0, side, side }, { (float)side, (float)side, 1.f }, true);
+            glDisable(GL_POLYGON_OFFSET_FILL);
+            glDisable(GL_DEPTH_TEST);
+            cast.sign = std::move(sign);
+        }
+        place.cast = cast.depth;
+    }
+    for (; doors.casts.size() > n; doors.casts.pop_back()) {
+        glDeleteTextures(1, &doors.casts.back().depth);
+        glDeleteFramebuffers(1, &doors.casts.back().frame);
+    }
 }
 
 /// Each door with depth, and each that is drawn coarser, is painted into a layer as large as the frame ahead of it. A
@@ -383,9 +464,11 @@ void Gl::door_paint(const Composed &c, const Doors::Place &place, const Box &box
 void Gl::doors_prepare(const Composed &c) {
     // Every picture is cut before anything is bound to paint into: cutting one copies out of another framebuffer.
     for (const Doors::Place &place : doors.places)
-        for (const Doors::Call &call : place.calls)
-            for (const Doors::Cut &t : call.textures)
-                if (t.across && pictures.count(t.slot)) doors.cut(t, pictures[t.slot].texture, pictures[t.slot].w, pictures[t.slot].h);
+        for (const auto *calls : { &place.casting, &place.calls })
+            for (const Doors::Call &call : *calls)
+                for (const Doors::Cut &t : call.textures)
+                    if (t.across && pictures.count(t.slot)) doors.cut(t, pictures[t.slot].texture, pictures[t.slot].w, pictures[t.slot].h);
+    doors_cast();
     // One sample, where a chip has no four.
     GLint samples_most = 0;
     glGetIntegerv(GL_MAX_SAMPLES, &samples_most);
