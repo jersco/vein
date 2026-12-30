@@ -17,6 +17,7 @@ pub fn is_part(path: str) -> bool { path.ends_with(PART) }
 
 /// The .wgsl files of `folder` that are shaders, sorted.
 pub fn shader_files(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    if in_blood(folder) { return shading_files(folder) }
     let files: Vec<str> = list(folder).filter { f => kind_of(f.name) == ".wgsl" && f.name != "door.wgsl" && !is_part(f.name) }.map { f => f.name.clone() }
     files.sort()
     files
@@ -153,7 +154,7 @@ fn header(made_of: Map<str, str>) -> str {
     let names: Vec<str> = []
     for name in made_of.keys_view() { names.push(name.clone()) }
     names.sort()
-    let out = "// Written by `vein shaders` from the .wgsl files beside it. Do not edit.\n"
+    let out = "// Written by `vein shaders` from the shaders beside it. Do not edit.\n"
     for name in names { out = "$out$FROM$name ${made_of.lookup(name) ?? ""}\n" }
     out
 }
@@ -161,17 +162,24 @@ fn header(made_of: Map<str, str>) -> str {
 /// A made file without its sums: what the app is built from.
 fn without_sums(made: str) -> str { std.text.join(made.split("\n").filter { l => !l.starts_with(FROM) }, "\n") }
 
-/// The name of the first file that the shaders.gen.blood of `folder` was made from and that is not as it was, as
-/// `#include` says it. None when nothing is, or when there is no telling.
-pub fn older_than(folder: str, home_: str, shelf: Vec<Pack>) -> Option<str> needs { std.sys.Fs } {
-    let made = std.sys.Fs.read(join(folder, SHADERS)) ?? return .None
+/// The files that the shaders.gen.blood of `folder` was made from, with their sums.
+fn made_from(folder: str) -> Vec<(str, str)> needs { std.sys.Fs } {
     let said: Vec<(str, str)> = []
+    let made = std.sys.Fs.read(join(folder, SHADERS)) ?? return said
     for line in std.text.from_utf8_lossy(made).split("\n") {
-        if !line.starts_with(FROM) { continue }
+        if !line.starts_with(FROM) { if line != "" && !line.starts_with("//") { break }; continue }
         let rest = line[FROM.len()..].clone()
         let cut = rest.split(" ")
         if cut.len() == 2 { said.push((cut[0].clone(), cut[1].clone())) }
     }
+    said
+}
+
+/// The name of the first file that the shaders.gen.blood of `folder` was made from and that is not as it was, as
+/// `#include` says it. None when nothing is, or when there is no telling.
+pub fn older_than(folder: str, home_: str, shelf: Vec<Pack>) -> Option<str> needs { std.sys.Fs } {
+    if !exists(join(folder, SHADERS)) { return .None }
+    let said = made_from(folder)
     let shaders = shader_files(folder)
     // Made before there were sums. One with an include in it cannot have been made then.
     if said.len() == 0 {
@@ -184,7 +192,8 @@ pub fn older_than(folder: str, home_: str, shelf: Vec<Pack>) -> Option<str> need
                 let found: Option<str> = try { part_file(folder, name, shelf)? } catch { Stop { .. } => return .Some(name.clone()) }
                 let .Some(at) = found else { continue }
                 at.clone()
-            } else { join(folder, name) }
+            } else if name.starts_with("$SHADING/") || !name.contains("/") { join(folder, name) }
+            else { let .Some(at) = shading_of(name, shelf) else { continue }; at.clone() }
         let now = std.sys.Fs.read(file) ?? return .Some(name.clone())
         if hex_of(hash(std.text.from_utf8_lossy(now))) != sum { return .Some(name.clone()) }
     }
@@ -250,15 +259,12 @@ pub fn Project.say_old_shaders(p: Project) needs { Mac } {
 pub fn Project.remake_shaders(p: Project) needs { Mac } {
     let old = p.old_shaders()
     if old.len() == 0 { return }
-    try {
-        let bnaga = translator()?
-        for (folder, name) in old {
-            try {
-                let _ = translate(folder, "", bnaga, p.shelf())?
-                say(dim("${near(join(folder, SHADERS))} made anew: it was older than $name"))
-                // One made outside goes into its copy.
-                let _ = p.copies()?
-            } catch { Stop { words } => say(red(words)) }
-        }
-    } catch { Stop { words } => say(red(words)) }
+    for (folder, name) in old {
+        try {
+            let _ = translate(folder, "", "", p.shelf())?
+            say(dim("${near(join(folder, SHADERS))} made anew: it was older than $name"))
+            // One made outside goes into its copy.
+            let _ = p.copies()?
+        } catch { Stop { words } => say(red(words)) }
+    }
 }

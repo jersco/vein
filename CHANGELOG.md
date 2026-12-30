@@ -4,6 +4,10 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+- Shaders in Blood: a `.blood` file with a `/// @fragment` in a folder called `shader` becomes `NAME_shader()` in the shaders.gen.blood
+  beside that folder. Pieces that shaders share are plain Blood files there, also those of a package you depend on, by their full name
+  (`leaf.shader.half(x)`); they run on the CPU in your tests like any other code. The compiler is bgpu, a package in Blood: nothing is
+  fetched, a mistake names its file and line, and eighteen large shaders take a tenth of a second. What comes out is about half as long.
 - `ui.MouseHand { option_turns: true }`: a drag with Option (Alt on others) turns tilted ground, past what lies on it. For
   trackpads, which have no wheel to press.
 - Q turns ground the way Shift and the left arrow do, and E the other way: they were the wrong way round.

@@ -9,6 +9,11 @@ pub const SHADERS: str = "shaders.gen.blood"
 pub fn shader_folders(top: str) -> Vec<str> needs { std.sys.Fs } {
     let found: Vec<str> = []
     for f in walk(top) {
+        if is_shading(f) && !f.starts_with("build/") {
+            let folder = join(top, folder_of(folder_of(f)))
+            if !has(found, folder) && in_blood(folder) { found.push(folder) }
+            continue
+        }
         if kind_of(f) != ".wgsl" || name_of(f) == "door.wgsl" || is_part(f) || f.starts_with("build/") { continue }
         let folder = if f.contains("/") { join(top, folder_of(f)) } else { top.clone() }
         if !has(found, folder) { found.push(folder) }
@@ -42,8 +47,10 @@ pub fn translator() -> str needs { Mac } fails { Stop } {
 /// there are, and whether their code is new: the sums in front may be all that changed. A mistake is said with its file
 /// and line. `shelf`: the packages a shader may name, where the caller has read them.
 pub fn translate(folder: str, namespace_: str, bnaga: str, shelf: Vec<Pack> = []) -> (u64, bool) needs { Mac } fails { Stop } {
+    if in_blood(folder) { return translate_blood(folder, namespace_, if shelf.len() > 0 { shelf.clone() } else { shelf_around(folder)? })? }
     let files = shader_files(folder)
     if files.len() == 0 { return (0, false) }
+    let bnaga = if bnaga != "" { bnaga.clone() } else { translator()? }
     let space = if namespace_ != "" { namespace_.clone() } else { namespace_of(folder)? }
     if space == "" { fail Stop { words: "No .blood file in $folder says its namespace: give --namespace NAME." } }
     let prelude = read_text("${home()?}/pkg/ui/ext/door.wgsl")?
@@ -63,12 +70,22 @@ pub fn translate(folder: str, namespace_: str, bnaga: str, shelf: Vec<Pack> = []
         for (name, sum) in joined.parts { made_of.insert(name.clone(), sum.clone()) }
         made.push(one_shader(folder, file, joined, prelude, temp, bnaga)?)
     }
+    keep_made(folder, space, made, made_of)?
+}
+
+/// Writes the functions of a folder's shaders, unless they are there already. How many, and whether their code is new.
+fn keep_made(folder: str, space: str, made: Vec<str>, made_of: Map<str, str>) -> (u64, bool) needs { std.sys.Fs } fails { Stop } {
     let text = "${header(made_of)}namespace $space\n\n${std.text.join(made, "\n")}"
     let to = join(folder, SHADERS)
     let was = if exists(to) { read_text(to)? } else { "" }
     if was == text { return (made.len(), false) }
     write(to, std.bytes.of_str(text))?
     (made.len(), without_sums(was) != without_sums(text))
+}
+
+/// The function of the shader `name`: the id is a sum of its code.
+fn shader_fn(name: str, record: u64, shape: u64, code: str) -> str {
+    "pub fn ${name}_shader() -> ui.Shader {\n    ui.Shader { id: 0x${hex_of(hash(code))}u64, record: ${record}u32, shape: ${shape}u32, code: ${blood_string(code)} }\n}\n"
 }
 
 /// One file's function, from its text with the parts in it.
@@ -93,7 +110,7 @@ fn one_shader(folder: str, file: str, joined: Joined, prelude: str, temp: str, b
     parts.push("--- fragment\n${tight(glsl(run_on.out("$name.frag", ["--profile", "es300", "--entry-point", "fs"])?))}")
     parts.push("--- metal\n${tight(metal(run_on.out("$name.metal", [])?, at))}")
     let code = "${std.text.join(parts, "\n")}\n"
-    "pub fn ${name}_shader() -> ui.Shader {\n    ui.Shader { id: 0x${hex_of(hash(code))}u64, record: ${taken.record.size}u32, shape: ${taken.shape.size}u32, code: ${blood_string(code)} }\n}\n"
+    shader_fn(name, taken.record.size, taken.shape.size, code)
 }
 
 /// One run of the translator over the joined source `all`, which begins with the `lines` of the door's.
@@ -417,13 +434,12 @@ fn hex_of(n: u64) -> str {
 pub fn make_shaders(top: str, namespace_: str) -> bool needs { Mac } fails { Stop } {
     if !is_dir(top) { fail Stop { words: "There is no folder $top.", code: 2 } }
     let folders = shader_folders(top)
-    if folders.len() == 0 { fail Stop { words: "No shader in $top: a .wgsl file. A .part.wgsl is only a part of one." } }
+    if folders.len() == 0 { fail Stop { words: "No shader in $top: a .blood file with a `/// @fragment` in a folder called shader." } }
     if namespace_ != "" && folders.len() > 1 { fail Stop { words: "--namespace goes with one folder: vein shaders ${folders[0]} --namespace NAME", code: 2 } }
-    let bnaga = translator()?
     let fine = true
     for folder in folders {
         try {
-            let (count, _) = translate(folder, namespace_, bnaga)?
+            let (count, _) = translate(folder, namespace_, "")?
             say("${join(folder, SHADERS)}: $count shader${if count > 1 { "s" } else { "" }}")
         } catch { Stop { words } => { say(red(words)); fine = false } }
     }
@@ -435,7 +451,8 @@ pub fn make_shaders(top: str, namespace_: str) -> bool needs { Mac } fails { Sto
 /// A saved .wgsl is translated first, and what comes of it is built in its place. The files to go on with.
 fn Session.shaders(mut s: Session, files: Vec<str>) -> Vec<str> needs { Mac, Wires } {
     let wgsl = files.filter { f => kind_of(f) == ".wgsl" }
-    if wgsl.len() == 0 {
+    let shading = files.filter { f => is_shading(f) && exists(f) }
+    if wgsl.len() == 0 && shading.len() == 0 {
         if !files.any({ f => name_of(f) == SHADERS }) { s.translated = "" }
         return files.clone()
     }
@@ -443,8 +460,8 @@ fn Session.shaders(mut s: Session, files: Vec<str>) -> Vec<str> needs { Mac, Wir
     let framework = "${s.p.path(s.p.pkg)}/"
     // Not one that was saved away: its function stays in the made file until another shader of its folder is saved.
     let mine = wgsl.filter { f => name_of(f) != "door.wgsl" && (s.p.own() || !f.starts_with(framework)) && exists(f) }
-    if mine.len() == 0 { return out }
-    let folders: Vec<str> = []
+    if mine.len() == 0 && shading.len() == 0 { return out }
+    let folders = s.p.folders_shaded(shading)
     // Of a package from outside, the shaders are made where they are written, and the copy gets what was made.
     for f in mine {
         let folder = s.p.written_in(folder_of(f))
@@ -453,15 +470,15 @@ fn Session.shaders(mut s: Session, files: Vec<str>) -> Vec<str> needs { Mac, Wir
     // A saved part: the folders whose shaders include it.
     let parts = mine.filter { f => is_part(f) }.map { f => name_of(f) }
     for folder in s.p.folders_with(parts) { if !has(folders, folder) { folders.push(folder.clone()) } }
+    for f in shading { mine.push(f.clone()) }
     let names = names_of(mine)
     let start = std.sys.Clock.now()
     let made: Vec<str> = []
     let written: Vec<str> = []
     let wrong = ""
     try {
-        let bnaga = translator()?
         for folder in folders {
-            let (count, new_) = translate(folder, "", bnaga, s.p.shelf())?
+            let (count, new_) = translate(folder, "", "", s.p.shelf())?
             let file = s.watch.brought(join(folder, SHADERS))
             written.push(file.clone())
             // After a mistake the places are still showing it: they get the code again, changed or not.
