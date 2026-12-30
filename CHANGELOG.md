@@ -4,6 +4,9 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+- `ui.MouseHand { option_turns: true }`: a drag with Option (Alt on others) turns tilted ground, past what lies on it. For
+  trackpads, which have no wheel to press.
+- Q turns ground the way Shift and the left arrow do, and E the other way: they were the wrong way round.
 - `vein check` throws away a store of answers that no longer keeps any, as after a check that was cut off. A large game was checked
   from nothing at every save because of one: 8.6 seconds, and 0.6 to 1.0 with a store that remembers.
 - A look of your own that lives: `vein.moves(n)` in `theme.parts` or `PressSpec.painter` has `App.paint` called by the clock, told how
