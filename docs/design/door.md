@@ -317,6 +317,8 @@ come since. One painted while a draw still waited for its shader, a file or a pi
   The clock then goes on from the moment it is, so what moves by it takes a small step: say it of what drifts, not of
   what must keep time.
 - A camera that moves is no scrolling: a hand that moves or zooms the world of the door sees it go on.
+- `clock: .Some(secs)` gives a door a clock of your own instead, said anew in each draw: a world that is stopped, slowed or wound back,
+  with all that its shaders do by `door.time`. `Frame.time` stays the engine's.
 - `fn frame` is run all the same, and its `time` stands too only when every door with `written` records says `holds`.
   Records written the same as before are not sent again, on any painter.
 - Doors that hold and ask for fewer than 50 frames a second (`moving`) have a clock that goes on only that often. A sheet
