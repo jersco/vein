@@ -13,6 +13,7 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 **New**
 
 - `cmds.hand(mut s.shop, m, wrap)` has an app inside yours take its message, as `View.scope` draws it.
+- `View.scope` keeps what Vein adds to a view: plates and crosses painted by hand, doors and sheets were missing in an app drawn inside another.
 - `vein do` on a screen that never rests, such as a game: it waits five seconds for that once, and then no longer than 0.6 for each step.
 - `"holds": "shop"` in `app.json`: an app with the app `shop` inside it has that one's files under the names they have there. For a workbench
   around your app ([testing.md](docs/testing.md#a-workbench-around-your-app)).
