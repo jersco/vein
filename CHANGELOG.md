@@ -4,6 +4,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+- `vein check` throws away a store of answers that no longer keeps any, as after a check that was cut off. A large game was checked
+  from nothing at every save because of one: 8.6 seconds, and 0.6 to 1.0 with a store that remembers.
 - A look of your own that lives: `vein.moves(n)` in `theme.parts` or `PressSpec.painter` has `App.paint` called by the clock, told how
   far the part is pressed and how long ago the finger and the mouse came and went (`p.touched`, `p.let_go`, `p.pointed`), with no `draw`.
   `p.quiet(secs)` says when all of it has arrived. For a glow from the finger, a glint along an edge, sparks as a button is let go.
