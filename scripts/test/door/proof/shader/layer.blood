@@ -1,0 +1,31 @@
+/// The same picture cut into four layers, one after another, each looked up past its edge, where it repeats.
+namespace proof.shader.layer
+
+@derive(Copy)
+pub struct Varying {
+    @bgpu.builtin(position) pub position: simd<f32, 4> = bgpu.v4s(0.0)
+    @bgpu.location(0) pub spot: simd<f32, 2> = bgpu.v2s(0.0)
+    @bgpu.location(1) pub at: simd<f32, 2> = bgpu.v2s(0.0)
+}
+
+/// @vertex
+pub fn vs(@bgpu.builtin(vertex_index) i: u32, @bgpu.group(0) @bgpu.binding(0) door: bgpu.Door) -> Varying {
+    let corner = bgpu.v2(bgpu.select_f32(0.0, 1.0, i == 1 || i == 3 || i == 4), bgpu.select_f32(0.0, 1.0, i == 2 || i == 4 || i == 5))
+    let out = Varying {}
+    out.at = bgpu.xy(door.box_rect) + corner * bgpu.zw(door.box_rect)
+    out.position = bgpu.door_place(door, out.at)
+    out.spot = corner
+    out
+}
+
+/// @fragment
+pub fn fs(
+    v: Varying,
+    @bgpu.group(0) @bgpu.binding(4) art: bgpu.Tex2DArray,
+    @bgpu.group(0) @bgpu.binding(2) round: bgpu.Sampler,
+    @bgpu.group(0) @bgpu.binding(0) door: bgpu.Door,
+) -> simd<f32, 4> {
+    let n = (bgpu.px(v.spot) * 4.0).floor().min(3.0).to_i32()
+    let c = bgpu.sample_level_layer(art, round, bgpu.v2(7.5, -3.5), n, 0.0)
+    bgpu.rgb(c).to4(1.0) * bgpu.door_cover(door, v.at)
+}

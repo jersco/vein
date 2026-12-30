@@ -1,6 +1,6 @@
 // What `View.door` draws with: an app's or a package's own shaders, in the place of a picture among the others. Loaded
 // only by a page that has a door. `ui.engine.Decl.door_calls` (pkg/ui/ext/door_engine.blood) says what comes; what a shader
-// is given is in pkg/ui/ext/door.wgsl.
+// is given is in docs/design/door.md.
 
 // The vertex formats a record or a shape may use: how many numbers, of what kind, and whether the shader reads them as
 // whole numbers.

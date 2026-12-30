@@ -232,13 +232,12 @@ produced from upstream `wayland-protocols` XML definitions (`xdg-shell` and
 - Licensed under the MIT License (text below)
 - Source: <https://gitlab.freedesktop.org/wayland/wayland-protocols>
 
-## bnaga (bgpu) — MIT License
+## bgpu — MIT License
 
-The files named `shaders.gen.blood` are our own WGSL shaders as translated by bnaga, the shader compiler of bgpu (a port
-of naga), and may hold small helper functions it writes. The tool itself is not shipped: `vein shaders` downloads it
-(<https://github.com/Joseluk/bgpu>) for whoever changes a shader.
+The files named `shaders.gen.blood` are our own shaders as translated by bgpu's shader compiler, and may hold small helper
+functions it writes. The compiler is part of `vein shaders` (<https://github.com/jersco/bgpu>).
 
-- Copyright © 2026 José García
+- Copyright © 2026 jersco
 - Licensed under the MIT License (text below)
 
 ## MIT License

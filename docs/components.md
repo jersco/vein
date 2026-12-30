@@ -2181,9 +2181,9 @@ v.col("town", ui.Box { w: .Fixed(96.0), h: .Fixed(24.0) }) { mut v =>
 
 For shapes in three dimensions, such as real meshes, `ui.Door { depth: true }` gives
 the door a depth buffer of its own. A screen reader hears nothing of what a door paints, so say what matters in words
-beside it. A shape too large to make in code can be a file of `assets/` (`ui.Kept.asset`). A shader of your own is WGSL,
-which `vein shaders` turns into Blood: a record is the struct its `vs` takes, packed as the fields stand, and a vertex of
-the shape is the struct named `shape`. [door.md](design/door.md) has the parts. For sprites and textured ground there is a package,
+beside it. A shape too large to make in code can be a file of `assets/` (`ui.Kept.asset`). A shader of your own is
+Blood too, in a folder called `shader`: `vein shaders` turns it into what every screen takes. A record is the struct its `vs`
+takes, packed as the fields stand, and a vertex of the shape is the one it calls `shape`. [door.md](design/door.md) has the parts. For sprites and textured ground there is a package,
 [life](https://github.com/jersco/life).
 
 ### Without drawing the screen again

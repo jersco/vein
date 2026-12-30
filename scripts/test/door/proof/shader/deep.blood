@@ -1,0 +1,48 @@
+/// Slabs in three dimensions: a place across the box, a depth at its left edge and at its right, and a colour.
+namespace proof.shader.deep
+
+@derive(Copy)
+pub struct Slab {
+    /// from and wide, in fractions of the box
+    @bgpu.location(0) pub span: simd<f32, 2>
+    @bgpu.location(1) pub depth: simd<f32, 2>
+    @bgpu.location(2) @bgpu.packed(unorm8) pub tint: simd<f32, 4>
+    /// 1: holes in the box's second and fourth quarter; 2: its back is to the viewer; 4: one triangle; 8: the pixels in a point, as a gray
+    @bgpu.location(3) pub how: u32
+}
+
+@derive(Copy)
+pub struct Varying {
+    @bgpu.builtin(position) pub position: simd<f32, 4> = bgpu.v4s(0.0)
+    @bgpu.location(0) @bgpu.interpolate(flat) pub tint: simd<f32, 4> = bgpu.v4s(0.0)
+    @bgpu.location(1) pub at: simd<f32, 2> = bgpu.v2s(0.0)
+    @bgpu.location(2) pub across: f32 = 0.0
+    @bgpu.location(3) @bgpu.interpolate(flat) pub how: u32 = 0
+}
+
+/// @vertex
+pub fn vs(s: Slab, @bgpu.builtin(vertex_index) i: u32, @bgpu.group(0) @bgpu.binding(0) door: bgpu.Door) -> Varying {
+    // Two triangles whose corners go anticlockwise on screen: top left, bottom left, top right; and the other half.
+    let corner = bgpu.v2(bgpu.select_f32(0.0, 1.0, i == 2 || i == 3 || i == 5), bgpu.select_f32(0.0, 1.0, i == 1 || i == 4 || i == 5))
+    // Or one triangle, twice as wide and as high, which the door cuts to its box.
+    if (s.how & 4) != 0 { corner = corner * 2.0 }
+    let x = bgpu.px(corner)
+    if (s.how & 2) != 0 { x = 1.0 - x }
+    let out = Varying {}
+    out.across = bgpu.px(s.span) + x * bgpu.py(s.span)
+    out.at = bgpu.xy(door.box_rect) + bgpu.v2(out.across, bgpu.py(corner)) * bgpu.zw(door.box_rect)
+    let at = bgpu.door_place(door, out.at)
+    at = bgpu.with_z(at, bgpu.mix(bgpu.px(s.depth), bgpu.py(s.depth), bgpu.px(corner)))
+    out.position = at
+    out.tint = proof.shader.lit(bgpu.rgb(s.tint)).to4(bgpu.w(s.tint))
+    out.how = s.how
+    out
+}
+
+/// @fragment
+pub fn fs(v: Varying, @bgpu.group(0) @bgpu.binding(0) door: bgpu.Door) -> simd<f32, 4> {
+    if (v.how & 1) != 0 && ((v.across * 4.0).to_u32() & 1) == 1 { bgpu.cut() }
+    let tint = v.tint
+    if (v.how & 8) != 0 { tint = bgpu.v3s(door.scale / 4.0).to4(1.0) }
+    bgpu.rgb(tint).scale(bgpu.w(tint)).to4(bgpu.w(tint)) * bgpu.door_cover(door, v.at)
+}

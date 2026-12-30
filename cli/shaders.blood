@@ -1,76 +1,124 @@
-/// `vein shaders`: each .wgsl of a folder becomes a function `NAME_shader() -> ui.Shader` in shaders.gen.blood beside
-/// it, with its GLSL ES 3.00 and its Metal in it, for `View.door` (docs/design/door.md). The translator is bnaga, which
-/// the `vein` script fetches and builds once. What shaders share is in `.part.wgsl` files (`parts.blood`).
+/// `vein shaders`: each file of a folder `shader` with a `/// @fragment` in it becomes a function
+/// `NAME_shader() -> ui.Shader` in the shaders.gen.blood beside that folder, for `View.door` (docs/design/door.md). The other
+/// files there are pieces that shaders share, also with those of packages that depend on this one. bgpu, a package in Blood
+/// like the rest, writes the GLSL ES 3.00 and the Metal; nothing is fetched and nothing else is run.
 namespace tool
 
+const SHADING: str = "shader"
 pub const SHADERS: str = "shaders.gen.blood"
 
 /// The folders that are `top` or lie in it and have a shader of somebody's own.
 pub fn shader_folders(top: str) -> Vec<str> needs { std.sys.Fs } {
     let found: Vec<str> = []
     for f in walk(top) {
-        if is_shading(f) && !f.starts_with("build/") {
-            let folder = join(top, folder_of(folder_of(f)))
-            if !has(found, folder) && in_blood(folder) { found.push(folder) }
-            continue
-        }
-        if kind_of(f) != ".wgsl" || name_of(f) == "door.wgsl" || is_part(f) || f.starts_with("build/") { continue }
-        let folder = if f.contains("/") { join(top, folder_of(f)) } else { top.clone() }
-        if !has(found, folder) { found.push(folder) }
+        if !is_shading(f) || f.starts_with("build/") { continue }
+        let folder = join(top, folder_of(folder_of(f)))
+        if !has(found, folder) && in_blood(folder) { found.push(folder) }
     }
     found
 }
 
-/// The namespace that the Blood files in `folder` say, "" when none says one.
-fn namespace_of(folder: str) -> str needs { std.sys.Fs } fails { Stop } {
-    for f in code_in(folder) {
-        if f == SHADERS { continue }
-        for line in read_text("$folder/$f")?.lines() { if line.starts_with("namespace ") { return line[10..].trim() } }
+/// Whether `path` is a shader or a piece of one, by where it lies.
+pub fn is_shading(path: str) -> bool { kind_of(path) == ".blood" && name_of(folder_of(path)) == SHADING && !path.ends_with("_tests.blood") }
+
+fn has_stage(text: str) -> bool { text.lines().any { l => l.trim().starts_with("/// @fragment") } }
+
+/// Whether `folder` has shaders.
+pub fn in_blood(folder: str) -> bool needs { std.sys.Fs } {
+    for f in shading_files(folder) { if has_stage(std.text.from_utf8_lossy(std.sys.Fs.read(join(folder, f)) ?? [])) { return true } }
+    false
+}
+
+/// The shader files of `folder`, as "shader/air.blood", sorted.
+fn shading_files(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    code_in(join(folder, SHADING)).map { f => "$SHADING/$f" }.filter { f => is_shading(f) }
+}
+
+/// A file that a shader may be made of: how the sums call it, where it is, and what is in it.
+struct Shading { name: str, path: str, text: str }
+
+/// The files of `folder`, and then the pieces that its package may use: its own, and those of what it depends on.
+fn shadings(folder: str, shelf: Vec<Pack>) -> Vec<Shading> needs { std.sys.Fs } fails { Stop } {
+    let found: Vec<Shading> = []
+    for f in shading_files(folder) { let path = join(folder, f); found.push(Shading { name: f.clone(), path: path.clone(), text: read_text(path)? }) }
+    let own = package_above(folder) ?? return found
+    let packs: Vec<Pack> = []
+    if (std.sys.Fs.resolve(folder) ?? folder) != own.folder { packs.push(own.clone()) }
+    let asked = own.deps.clone()
+    let i = 0u64
+    while i < asked.len() {
+        let name = asked[i].clone()
+        i += 1
+        for k in shelf {
+            if k.name != name { continue }
+            packs.push(k.clone())
+            for d in k.deps { if d != own.name && !has(asked, d) { asked.push(d.clone()) } }
+        }
     }
-    ""
+    for k in packs {
+        for f in shading_files(k.folder) {
+            let path = join(k.folder, f)
+            found.push(Shading { name: "${k.name}/$f", path: path.clone(), text: read_text(path)? })
+        }
+    }
+    found
 }
 
-/// The program that translates. `BNAGA` names another one.
-pub fn translator() -> str needs { Mac } fails { Stop } {
-    if std.sys.Env.var("BNAGA") is .Some(named) { return named }
-    // What it says while it fetches and builds is for the person who waits.
-    let script = "${home()?}/vein"
-    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: true }
-    let got = try {
-        ran(std.sys.IoChild.close(std.sys.spawn_io(command(["sh", script, "get-bnaga"], "", []), how)?)?)
-    } catch { std.sys.IoError { kind, .. } => Ran { ok: false, out: "", err: kind.message() } }
-    if !got.ok { fail Stop { words: "The shader translator could not be made.\n${got.words()}" } }
-    got.out.trim()
+/// The file that the sums call `name`, "leaf/shader/noise.blood", in the package "leaf". None when that is not on the shelf.
+fn shading_of(name: str, shelf: Vec<Pack>) -> Option<str> {
+    for k in shelf { if name.starts_with("${k.name}/$SHADING/") { return .Some(join(k.folder, name[k.name.len() + 1..].clone())) } }
+    .None
 }
 
-/// Writes `folder`/shaders.gen.blood from the .wgsl files in `folder`, unless it says that already. How many shaders
-/// there are, and whether their code is new: the sums in front may be all that changed. A mistake is said with its file
-/// and line. `shelf`: the packages a shader may name, where the caller has read them.
-pub fn translate(folder: str, namespace_: str, bnaga: str, shelf: Vec<Pack> = []) -> (u64, bool) needs { Mac } fails { Stop } {
-    if in_blood(folder) { return translate_blood(folder, namespace_, if shelf.len() > 0 { shelf.clone() } else { shelf_around(folder)? })? }
-    let files = shader_files(folder)
-    if files.len() == 0 { return (0, false) }
-    let bnaga = if bnaga != "" { bnaga.clone() } else { translator()? }
-    let space = if namespace_ != "" { namespace_.clone() } else { namespace_of(folder)? }
-    if space == "" { fail Stop { words: "No .blood file in $folder says its namespace: give --namespace NAME." } }
-    let prelude = read_text("${home()?}/pkg/ui/ext/door.wgsl")?
-    let temp = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/vein-shaders-${std.sys.Process.pid()}"
-    make_dir(temp)?
-    defer remove(temp)
-    let packs = shelf.clone()
-    // Reading a project takes a while, and only a package's part needs one.
-    if packs.len() == 0 && includes_of(folder).any({ n => n.contains("/") }) { packs = shelf_around(folder)? }
+/// Writes `folder`/shaders.gen.blood from the shaders in `folder`/shader, unless it says that already. How many there are,
+/// and whether their code is new: the sums in front may be all that changed. A mistake is said with its file and line.
+/// `shelf`: the packages a shader may name, where the caller has read them.
+pub fn translate(folder: str, namespace_: str, shelf: Vec<Pack> = []) -> (u64, bool) needs { Mac } fails { Stop } {
+    let all = shadings(folder, if shelf.len() > 0 { shelf.clone() } else { shelf_around(folder) })?
+    let files: Vec<bgpu.front.SourceFile> = all.map { s => bgpu.front.SourceFile { name: near(s.path), text: s.text.clone() } }
     let made: Vec<str> = []
     let made_of: Map<str, str> = Map.new()
-    made_of.insert(DOOR_PART.clone(), hex_of(hash(prelude)))
-    for file in files {
-        let own = read_text(join(folder, file))?
-        made_of.insert(file.clone(), hex_of(hash(own)))
-        let joined = pasted(join(folder, file), folder, own, packs)?
-        for (name, sum) in joined.parts { made_of.insert(name.clone(), sum.clone()) }
-        made.push(one_shader(folder, file, joined, prelude, temp, bnaga)?)
+    // A piece that no shader uses yet counts too: it is not newer than what was made.
+    for s in all { if is_own(s) { made_of.insert(s.name.clone(), hex_of(hash(s.text))) } }
+    let space = namespace_.clone()
+    for program in bgpu.front.programs(files.clone()) {
+        let own = all[program.files[0]]
+        if !is_own(own) { continue }
+        for i in program.files { made_of.insert(all[i].name.clone(), hex_of(hash(all[i].text))) }
+        if space == "" { space = home_of_shading(own)? }
+        let name = name_of(own.name)
+        name = name[0..name.len() - 6].clone()
+        let set: Vec<bgpu.front.SourceFile> = program.files.map { i => files[i].clone() }
+        let (bundle, said) = bgpu.compile_vein_door(set.clone())
+        if bgpu.has_errors(said) { fail Stop { words: shading_words(set, said) } }
+        made.push(shader_fn(name, bundle.record.to_u64(), bundle.shape.to_u64(), bundle.code))
     }
+    if made.len() == 0 { return (0, false) }
     keep_made(folder, space, made, made_of)?
+}
+
+/// Whether a file is of the folder itself, not a piece of a package's.
+fn is_own(s: Shading) -> bool { s.name.starts_with("$SHADING/") }
+
+/// The namespace that a shader's function goes to: `leaf` for the shader `leaf.shader.air`.
+fn home_of_shading(s: Shading) -> str fails { Stop } {
+    for line in s.text.lines() {
+        if !line.starts_with("namespace ") { continue }
+        let said = line[10..].trim()
+        let at = found_at("$said.", ".$SHADING.", 0) ?? break
+        return said[0..at].clone()
+    }
+    fail Stop { words: "${s.path}: a shader's namespace says whose it is and that it is a shader's: namespace leaf.$SHADING.${name_of(s.name)[0..name_of(s.name).len() - 6]}" }
+}
+
+/// What the compiler says, each with its file, its line and the line itself.
+fn shading_words(files: Vec<bgpu.front.SourceFile>, said: Vec<bgpu.ir.Diagnostic>) -> str {
+    let sm = bgpu.front.SourceMap.new(files.clone())
+    let out: Vec<str> = []
+    for d in said {
+        if d.severity == .Error && out.len() < 8 { let one = bgpu.front.render_diagnostic(sm, d).trim().clone(); if !has(out, one) { out.push(one) } }
+    }
+    std.text.join(out, "\n")
 }
 
 /// Writes the functions of a folder's shaders, unless they are there already. How many, and whether their code is new.
@@ -86,331 +134,6 @@ fn keep_made(folder: str, space: str, made: Vec<str>, made_of: Map<str, str>) ->
 /// The function of the shader `name`: the id is a sum of its code.
 fn shader_fn(name: str, record: u64, shape: u64, code: str) -> str {
     "pub fn ${name}_shader() -> ui.Shader {\n    ui.Shader { id: 0x${hex_of(hash(code))}u64, record: ${record}u32, shape: ${shape}u32, code: ${blood_string(code)} }\n}\n"
-}
-
-/// One file's function, from its text with the parts in it.
-fn one_shader(folder: str, file: str, joined: Joined, prelude: str, temp: str, bnaga: str) -> str needs { Mac } fails { Stop } {
-    let name = file[0..file.len() - 5].clone()
-    let path = join(folder, file)
-    if name == "" || std.text.is_ascii_digit(name.byte(0)) || wgsl_word(name, 0) != name { fail Stop { words: "$path: a shader's name is that of a function: letters, digits and _." } }
-    let source = "$prelude${joined.text}"
-    let all = "$temp/$name.wgsl"
-    write(all, std.bytes.of_str(source))?
-    // What `vs` takes is looked for in the file and its parts alone: the prelude speaks of `vs` too.
-    let taken = try { wgsl_layout(path, joined.text)? } catch { Stop { words } => fail Stop { words: shader_words(words, path, path, 0, joined) } }
-    let at = bindings(without_comments(source))
-    let lines = std.text.count(prelude, "\n")
-    let parts: Vec<str> = []
-    let head: Vec<str> = ["record ${taken.record.size}", "shape ${taken.shape.size}"]
-    for f in taken.record.fields { head.push("field $f") }
-    for f in taken.shape.fields { head.push("shape_field $f") }
-    parts.push(std.text.join(head, "\n"))
-    let run_on = Turn { bnaga: bnaga.clone(), all: all.clone(), temp: temp.clone(), path: path.clone(), lines, joined: joined.clone() }
-    parts.push("--- vertex\n${tight(depth(path, glsl(run_on.out("$name.vert", ["--profile", "es300", "--entry-point", "vs"])?))?)}")
-    parts.push("--- fragment\n${tight(glsl(run_on.out("$name.frag", ["--profile", "es300", "--entry-point", "fs"])?))}")
-    parts.push("--- metal\n${tight(metal(run_on.out("$name.metal", [])?, at))}")
-    let code = "${std.text.join(parts, "\n")}\n"
-    shader_fn(name, taken.record.size, taken.shape.size, code)
-}
-
-/// One run of the translator over the joined source `all`, which begins with the `lines` of the door's.
-struct Turn { bnaga: str, all: str, temp: str, path: str, lines: u64, joined: Joined }
-
-fn Turn.out(t: Turn, to: str, options: Vec<str>) -> str needs { Mac } fails { Stop } {
-    let args: Vec<str> = [t.bnaga.clone(), "--keep-coordinate-space"]
-    for o in options { args.push(o.clone()) }
-    args.push(t.all.clone())
-    args.push("${t.temp}/$to")
-    let r = run_command(command(args, "", []))
-    if !r.ok { fail Stop { words: shader_words(r.words(), t.all, t.path, t.lines, t.joined) } }
-    read_text("${t.temp}/$to")?
-}
-
-/// The translator's words about the joined source `joined`, told of the person's own files: its lines begin after the
-/// `before` lines of the door's, and `from` says which of them are a part's.
-pub fn shader_words(words: str, joined: str, file: str, before: u64, from: Joined) -> str {
-    let out: Vec<str> = []
-    // The file the latest place is in.
-    let head = file.clone()
-    for line in words.lines() {
-        let l = line.replace(joined, file)
-        out.push(placed(l, file, before, from, mut head))
-    }
-    std.text.join(out, "\n")
-}
-
-/// The place in `FILE:LINE`, or the line number before the `|` of the lines it quotes, as the file it comes from has it.
-fn placed(line: str, file: str, before: u64, from: Joined, mut head: str) -> str {
-    let quoted_ = wgsl_space(line, 0)
-    let (at, start): (u64, u64) = if found_at(line, "$file:", 0) is .Some(at) { (at, at + file.len() + 1) }
-        else if line[quoted_ + wgsl_word(line, quoted_).len()..].starts_with(" |") { (quoted_, quoted_) }
-        else { return line.clone() }
-    let digits = wgsl_word(line, start)
-    let n = try { std.text.parse_u64(digits)? } catch { std.Malformed { .. } => return line.clone(), std.Overflow => return line.clone() }
-    if n <= before { return line.clone() }
-    let (of, number) = from.place(n - before)
-    let now = "$number"
-    if start != quoted_ {
-        head = of.clone()
-        return "${line[0..at]}$of:$now${line[start + digits.len()..]}"
-    }
-    // As wide as it was, so that the quoted lines keep their places.
-    let room = if now.len() < digits.len() { std.text.repeat(" ", digits.len() - now.len()) } else { "" }
-    let other = if of == head { "" } else { "  ($of)" }
-    "${line[0..at]}$room$now${line[start + digits.len()..]}$other"
-}
-
-// What `vs` takes
-
-/// The fields of the record or of the shape, each as "location kindxcount offset", and the last of them by its name and
-/// its `@location`.
-struct Part { fields: Vec<str> = [], size: u64 = 0, last: str = "", location: u64 = 0 }
-
-struct Layout { record: Part, shape: Part }
-
-fn wgsl_space(s: str, from: u64) -> u64 {
-    let i = from
-    while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\n' || s.byte(i) == '\t' || s.byte(i) == '\r') { i += 1 }
-    i
-}
-
-/// The letters, digits and _ from `from` on.
-fn wgsl_word(s: str, from: u64) -> str {
-    let i = from
-    while i < s.len() && (std.text.is_ascii_alnum(s.byte(i)) || s.byte(i) == '_') { i += 1 }
-    s[from..i].clone()
-}
-
-fn line_at(s: str, at: u64) -> u64 { std.text.count(s[0..at], "\n") + 1 }
-
-/// Where `word` and then `then` stand, with nothing but space between, from `from` on.
-fn pair_at(code: str, word: str, then: str, from: u64) -> Option<u64> {
-    let i = from
-    while found_at(code, word, i) is .Some(at) {
-        let next = wgsl_space(code, at + word.len())
-        if code[next..].starts_with(then) && wgsl_word(code, at + word.len()) == "" { return .Some(next) }
-        i = at + 1
-    }
-    .None
-}
-
-/// Where the round bracket at `open` is closed.
-fn round_closes(code: str, open: u64) -> Option<u64> {
-    let depth: u64 = 0
-    for i in open..code.len() {
-        if code.byte(i) == '(' { depth += 1 }
-        if code.byte(i) == ')' { if depth <= 1 { return .Some(i) }; depth -= 1 }
-    }
-    .None
-}
-
-/// A struct that `vs` takes: the argument's name, the struct's, and the line the argument is on.
-struct Taken { name: str, kind: str, line: u64 }
-
-/// The fields `vs` takes, packed one after another: the record's and, of the argument named `shape`, the shape's.
-fn wgsl_layout(path: str, own: str) -> Layout fails { Stop } {
-    let code = without_comments(own)
-    let open = pair_at(code, "fn vs", "(", 0) ?? fail Stop { words: "$path: no `fn vs(...) -> ...`." }
-    let close = round_closes(code, open) ?? fail Stop { words: "$path: what `fn vs(` opens is never closed." }
-    let out = Layout { record: Part {}, shape: Part {} }
-    let takes = code[open + 1..close].clone()
-    let structs: Vec<Taken> = []
-    let records: Vec<Taken> = []
-    let loose: Vec<Taken> = []
-    let from = open + 1
-    for argument in takes.split(",") {
-        let line = line_at(own, wgsl_space(code, from))
-        from += argument.len() + 1
-        let a = argument.trim()
-        if found_at(a, "@location", 0) is .Some(_) {
-            let before = a.split(":")[0].split(")")
-            loose.push(Taken { name: before[before.len() - 1].trim(), kind: "", line })
-            continue
-        }
-        let name = wgsl_word(a, 0)
-        let colon = wgsl_space(a, name.len())
-        if name == "" || colon >= a.len() || a.byte(colon) != ':' { continue }
-        let kind = wgsl_word(a, wgsl_space(a, colon + 1))
-        if pair_at(code, "struct $kind", "{", 0) is .None {
-            if kind != "" && kind.byte(0) >= 'A' && kind.byte(0) <= 'Z' { fail Stop { words: "$path: no struct $kind." } }
-            continue
-        }
-        let one = Taken { name: name.clone(), kind: kind.clone(), line }
-        if name != "shape" { records.push(Taken { name, kind, line }) }
-        structs.push(one)
-    }
-    // Which of two is meant as the vertex's cannot be told by anything but the name.
-    if records.len() > 1 && records.len() == structs.len() {
-        let (one, two) = (records[0].clone(), records[1].clone())
-        fail Stop { words: "$path:${two.line}: `vs` takes two structs and neither is named `shape`: call `${two.name}` `shape` if it is a vertex of the shape, or else put its fields into ${one.kind}." }
-    }
-    // The painters give bytes to the fields of a struct and to nothing else.
-    if loose.len() > 0 {
-        let into = if records.len() > 0 { records[0].kind.clone() } else { "a struct that `vs` takes" }
-        fail Stop { words: "$path:${loose[0].line}: `${loose[0].name}` is an argument of `vs` on its own, and no bytes are read for it: put it, with its @location, into $into." }
-    }
-    for taken in structs {
-        let at = pair_at(code, "struct ${taken.kind}", "{", 0) ?? continue
-        let end = closes(code, at) ?? fail Stop { words: "$path: struct ${taken.kind} does not end." }
-        if taken.name == "shape" { fields(path, own, code, at + 1, end, mut out.shape)? } else { fields(path, own, code, at + 1, end, mut out.record)? }
-    }
-    out.record.size = rounded(out.record.size, 4)
-    out.shape.size = rounded(out.shape.size, 4)
-    out
-}
-
-fn rounded(n: u64, to: u64) -> u64 { (n + to - 1) / to * to }
-
-/// How many bytes one number of a kind takes, 0 for no kind.
-fn wgsl_size(kind: str) -> u64 {
-    match kind {
-        "float32" | "uint32" | "sint32" => 4,
-        "uint16" | "sint16" | "unorm16" | "float16" => 2,
-        "uint8" | "sint8" | "unorm8" | "snorm8" => 1,
-        _ => 0,
-    }
-}
-
-/// The type a comment names, for what a shader's own language cannot say, "" for another word.
-fn spoken(word: str) -> str {
-    match word { "u16" => "uint16", "i16" => "sint16", "u8" => "uint8", "i8" => "sint8", "unorm8" => "unorm8", "snorm8" => "snorm8", "unorm16" => "unorm16", "f16" => "float16", _ => "" }
-}
-
-fn wgsl_plain(word: str) -> str { match word { "f32" | "f" => "float32", "u32" | "u" => "uint32", "i32" | "i" => "sint32", _ => "" } }
-
-/// The fields with a `@location` between `from` and `end`.
-fn fields(path: str, own: str, code: str, from: u64, end: u64, mut into: Part) fails { Stop } {
-    let i = from
-    while found_at(code, "@location(", i) is .Some(at) {
-        if at >= end { break }
-        let location = wgsl_word(code, wgsl_space(code, at + 10))
-        let after = wgsl_space(code, (round_closes(code, at + 9) ?? end) + 1)
-        let j = if code[after..].starts_with("@interpolate(") { wgsl_space(code, (round_closes(code, after + 12) ?? end) + 1) } else { after }
-        let name = wgsl_word(code, j)
-        j = wgsl_space(code, wgsl_space(code, j + name.len()) + 1)
-        let typed = wgsl_word(code, j)
-        let k = j + typed.len()
-        let (of, count): (str, u64) = if typed.starts_with("vec") && typed.len() >= 4 && typed.byte(3) >= '2' && typed.byte(3) <= '4' {
-            let count = (typed.byte(3) - '0').to_u64()
-            if typed.len() > 4 { (typed[4..].clone(), count) }
-            else if k < code.len() && code.byte(k) == '<' {
-                let inner = wgsl_word(code, wgsl_space(code, k + 1))
-                k = (found_at(code, ">", k) ?? end) + 1
-                (inner, count)
-            } else { ("", count) }
-        } else { (typed.clone(), 1) }
-        // A comment names the type of the field before it on its line, not of the one below.
-        let c = k
-        while c < own.len() && (own.byte(c) == ' ' || own.byte(c) == '\t' || own.byte(c) == ',') { c += 1 }
-        let note = if own[c..].starts_with("//") {
-            c += 2
-            while c < own.len() && (own.byte(c) == ' ' || own.byte(c) == '\t') { c += 1 }
-            spoken(wgsl_word(own, c))
-        } else { "" }
-        let kind = if note != "" { note.clone() } else { wgsl_plain(of) }
-        if kind == "" { fail Stop { words: "$path:${line_at(own, j)}: what `vs` takes is f32, u32, i32 or a vec of 2 to 4 of them, and $name is something else." } }
-        let number = try { std.text.parse_u64(location)? } catch { _ => fail Stop { words: "$path:${line_at(own, j)}: write the @location of `$name` as a number." } }
-        // The bytes are packed as the fields stand, and whoever numbers them another way means another order. Which one
-        // the app packs cannot be told from here.
-        if into.last != "" && number < into.location {
-            fail Stop { words: "$path:${line_at(own, j)}: `$name` has @location($number) but stands after `${into.last}` with @location(${into.location}): the bytes are packed as the fields stand, so write them in the order your bytes come and number them upward." }
-        }
-        into.last = name.clone()
-        into.location = number
-        let one = wgsl_size(kind)
-        into.size = rounded(into.size, one)
-        into.fields.push("$location ${kind}x$count ${into.size}")
-        into.size += one * count
-        i = at + 1
-    }
-}
-
-/// What `code` declares at each binding, by name.
-fn bindings(code: str) -> Map<str, u64> {
-    let found: Map<str, u64> = Map.new()
-    let i: u64 = 0
-    while found_at(code, "@group(0)", i) is .Some(at) {
-        i = at + 1
-        let j = wgsl_space(code, at + 9)
-        if !code[j..].starts_with("@binding(") { continue }
-        let number = wgsl_word(code, wgsl_space(code, j + 9))
-        j = wgsl_space(code, (round_closes(code, j + 8) ?? continue) + 1)
-        if !code[j..].starts_with("var") { continue }
-        j += 3
-        if code[j..].starts_with("<uniform>") { j += 9 }
-        let name = wgsl_word(code, wgsl_space(code, j))
-        let n = try { std.text.parse_u64(number)? } catch { std.Malformed { .. } => continue, std.Overflow => continue }
-        if name != "" { found.insert(name, n) }
-    }
-    found
-}
-
-// What the painters need that the translator does not write
-
-/// Metal numbers buffers, pictures and samplers apart: the records and the shape are buffers 0 and 1, the door's values
-/// 2, the package's 3.
-fn metal(source: str, at: Map<str, u64>) -> str {
-    let parts = source.split(" [[user(fake0)]]")
-    let out = parts[0].clone()
-    for i in 1..parts.len() {
-        let before = parts[i - 1].clone()
-        let from = before.len()
-        while from > 0 && (std.text.is_ascii_alnum(before.byte(from - 1)) || before.byte(from - 1) == '_') { from -= 1 }
-        let slot = if at.lookup(before[from..].clone()) is .Some(b) {
-            if b == 0 { "buffer(2)" } else if b == 3 { "buffer(3)" } else if b < 3 { "sampler(${b - 1})" } else { "texture(${b - 4})" }
-        } else { "user(fake0)" }
-        out = "$out [[$slot]]${parts[i]}"
-    }
-    out
-}
-
-/// The painters ask for the blocks and the pictures by these names.
-fn glsl(source: str) -> str {
-    let lines: Vec<str> = []
-    for line in source.split("\n") { lines.push(block(line)) }
-    let named = std.text.join(lines, "\n")
-    let parts = named.split("_group_0_binding_")
-    let out = parts[0].clone()
-    for i in 1..parts.len() {
-        let p = parts[i].clone()
-        let number = wgsl_word(p, 0)
-        // The digits run into `_vs` or `_fs`.
-        let digits = if number.contains("_") { number[0..(found_at(number, "_", 0) ?? 0)].clone() } else { number.clone() }
-        let rest = p[digits.len()..].clone()
-        let n = try { std.text.parse_u64(digits)? } catch { std.Malformed { .. } => 0u64, std.Overflow => 0u64 }
-        out = if n >= 4 && (rest.starts_with("_vs") || rest.starts_with("_fs")) { "${out}picture${n - 4}${rest}" } else { "${out}_group_0_binding_$p" }
-    }
-    out
-}
-
-/// A line that declares a block of numbers, under the painters' name for it.
-fn block(line: str) -> str {
-    let at = found_at(line, "uniform ", 0) ?? return line.clone()
-    let open = found_at(line, " { ", at) ?? return line.clone()
-    if !line[at + 8..open].contains("_block_") { return line.clone() }
-    let kind = wgsl_word(line, open + 3)
-    let held = open + 3 + kind.len() + 1
-    if held >= line.len() || !line[held..].starts_with("_group_0_binding_") || !line.ends_with("; };") { return line.clone() }
-    let binding = line[held..line.len() - 4].clone()
-    let stage = if binding.ends_with("_vs") { "vs" } else if binding.ends_with("_fs") { "fs" } else { return line.clone() }
-    "${line[0..at]}uniform ${if binding.starts_with("_group_0_binding_0_") { "door" } else { "numbers" }}_$stage { $kind $binding; };"
-}
-
-/// OpenGL's clip space has a depth from -1 to 1, WGSL's and Metal's from 0 to 1. Without this the web and Android would
-/// keep what lies before 0, which Metal cuts away, and use half of a door's depth buffer.
-fn depth(path: str, vertex: str) -> str fails { Stop } {
-    let lines = vertex.split("\n")
-    for i in 0..lines.len() {
-        if !lines[i].starts_with("void main()") { continue }
-        lines[i] = "void wgsl_main()${lines[i][11..]}"
-        return "${std.text.join(lines, "\n")}\nvoid main() { wgsl_main(); gl_Position.z = 2.0 * gl_Position.z - gl_Position.w; }\n"
-    }
-    fail Stop { words: "$path: a vertex shader without `void main()`: the translator writes another kind of GLSL now." }
-}
-
-/// Without comments and blank lines, which weigh in every app that ships them.
-fn tight(source: str) -> str {
-    std.text.join(source.split("\n").filter { l => l.trim() != "" && !l.trim().starts_with("//") }, "\n")
 }
 
 /// The number a shader is known by: FNV's way over its code.
@@ -439,7 +162,7 @@ pub fn make_shaders(top: str, namespace_: str) -> bool needs { Mac } fails { Sto
     let fine = true
     for folder in folders {
         try {
-            let (count, _) = translate(folder, namespace_, "")?
+            let (count, _) = translate(folder, namespace_)?
             say("${join(folder, SHADERS)}: $count shader${if count > 1 { "s" } else { "" }}")
         } catch { Stop { words } => { say(red(words)); fine = false } }
     }
@@ -448,37 +171,37 @@ pub fn make_shaders(top: str, namespace_: str) -> bool needs { Mac } fails { Sto
 
 // `vein dev`
 
-/// A saved .wgsl is translated first, and what comes of it is built in its place. The files to go on with.
+/// The folders whose shaders are made of these saved shader files: the one each lies in, and those that use it.
+fn Project.folders_shaded(p: Project, files: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    for f in files {
+        let folder = p.written_in(folder_of(folder_of(f)))
+        if !has(found, folder) && in_blood(folder) { found.push(folder) }
+    }
+    let names = files.map { f => "/$SHADING/${name_of(f)}" }
+    for folder in p.shader_places() {
+        if !has(found, folder) && names.any({ n => made_from(folder).any({ m => m.0.ends_with(n) }) }) { found.push(folder.clone()) }
+    }
+    found
+}
+
+/// Saved shaders are translated first, and what comes of them is built in their place. The files to go on with.
 fn Session.shaders(mut s: Session, files: Vec<str>) -> Vec<str> needs { Mac, Wires } {
-    let wgsl = files.filter { f => kind_of(f) == ".wgsl" }
-    let shading = files.filter { f => is_shading(f) && exists(f) }
-    if wgsl.len() == 0 && shading.len() == 0 {
+    // Not one that was saved away: its function stays in the made file until another shader of its folder is saved.
+    let mine = files.filter { f => is_shading(f) && exists(f) }
+    if mine.len() == 0 {
         if !files.any({ f => name_of(f) == SHADERS }) { s.translated = "" }
         return files.clone()
     }
-    let out = files.filter { f => kind_of(f) != ".wgsl" }
-    let framework = "${s.p.path(s.p.pkg)}/"
-    // Not one that was saved away: its function stays in the made file until another shader of its folder is saved.
-    let mine = wgsl.filter { f => name_of(f) != "door.wgsl" && (s.p.own() || !f.starts_with(framework)) && exists(f) }
-    if mine.len() == 0 && shading.len() == 0 { return out }
-    let folders = s.p.folders_shaded(shading)
-    // Of a package from outside, the shaders are made where they are written, and the copy gets what was made.
-    for f in mine {
-        let folder = s.p.written_in(folder_of(f))
-        if !is_part(f) && !has(folders, folder) { folders.push(folder) }
-    }
-    // A saved part: the folders whose shaders include it.
-    let parts = mine.filter { f => is_part(f) }.map { f => name_of(f) }
-    for folder in s.p.folders_with(parts) { if !has(folders, folder) { folders.push(folder.clone()) } }
-    for f in shading { mine.push(f.clone()) }
+    let out = files.clone()
     let names = names_of(mine)
     let start = std.sys.Clock.now()
     let made: Vec<str> = []
     let written: Vec<str> = []
     let wrong = ""
     try {
-        for folder in folders {
-            let (count, new_) = translate(folder, "", "", s.p.shelf())?
+        for folder in s.p.folders_shaded(mine) {
+            let (count, new_) = translate(folder, "", s.p.shelf())?
             let file = s.watch.brought(join(folder, SHADERS))
             written.push(file.clone())
             // After a mistake the places are still showing it: they get the code again, changed or not.

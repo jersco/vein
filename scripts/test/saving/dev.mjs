@@ -1,7 +1,7 @@
 // `vein dev web` putting new code into an open page: what the app holds is still there, also when its fields change shape
 // and it starts again from what it saved. From BloodApp, with the app of this folder copied to ./savingapp (run.sh does).
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename } from 'node:path'
 import { browser as start } from '../../../pkg/testing/browser.mjs'
 
@@ -117,14 +117,27 @@ try {
         check('and the next save that links brings the page back', true)
     } else console.log('- dev: a gone object is not tried: Blood\'s cache is shared here (BLOOD_CACHE_DIR gives a run its own)')
 
-    // A saved .wgsl is translated and built in its place, and the line of the save says so. The first fetches and builds
-    // the translator.
-    const shader = (colour) => `@vertex\nfn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {\n    return door_place(vec2<f32>(f32(i), 0.0));\n}\n@fragment\nfn fs() -> @location(0) vec4<f32> {\n    return ${colour};\n}\n`
-    writeFileSync('savingapp/probe.wgsl', shader('vec4<f32>(1.0)'))
-    await until(() => /probe\.wgsl \(translated in \d+ ms\)/.test(said), 'the line of a saved shader')
+    // A saved shader is translated and built in its place, and the line of the save says so.
+    const probe = 'savingapp/shader/probe.blood'
+    const shader = (colour) => `namespace savingapp.shader.probe
+
+@derive(Copy)
+pub struct Varying { @bgpu.builtin(position) pub position: simd<f32, 4> }
+
+/// @vertex
+pub fn vs(@bgpu.builtin(vertex_index) i: u32, @bgpu.group(0) @bgpu.binding(0) door: bgpu.Door) -> Varying {
+    Varying { position: bgpu.door_place(door, bgpu.v2(i.to_f32(), 0.0)) }
+}
+
+/// @fragment
+pub fn fs(_v: Varying) -> simd<f32, 4> { ${colour} }
+`
+    mkdirSync('savingapp/shader')
+    writeFileSync(probe, shader('bgpu.v4s(1.0)'))
+    await until(() => /probe\.blood \(translated in \d+ ms\)/.test(said), 'the line of a saved shader')
     check('a saved shader is translated and named in the line of its save', !/shaders\.gen\.blood/.test(said), said.slice(-600))
-    writeFileSync('savingapp/probe.wgsl', shader('nothing'))
-    await until(() => /probe\.wgsl:7:\d+: error: .*`nothing`/.test(said), "the mistake in a shader, with its file and line")
+    writeFileSync(probe, shader('nothing'))
+    await until(() => /probe\.blood:12:\d+: error: .*nothing/.test(said), 'the mistake in a shader, with its file and line')
     check('and a mistake in one names its file and line', true)
 } catch (error) {
     check('ran to the end', false, `${error.message.split('\n')[0]}\n${said.slice(-2000)}`)

@@ -1,6 +1,6 @@
 // `View.door` with OpenGL ES 3: the shaders an app or a package brings, in the web's GLSL, painted in the place of a
 // picture among the others. `ui.engine.Decl.door_calls` (pkg/ui/ext/door_engine.blood) says what comes; what a shader is
-// given is in pkg/ui/ext/door.wgsl. It does what web/door.js does.
+// given is in docs/design/door.md. It does what web/door.js does.
 #include "gl.h"
 #include <EGL/egl.h>
 #include <GLES2/gl2ext.h>

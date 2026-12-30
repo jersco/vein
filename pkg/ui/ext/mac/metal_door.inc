@@ -1,6 +1,6 @@
 // `View.door`: the shaders an app or a package brings, painted in the place of a picture among the others, and the
 // drawing of those pictures. Included by metal_mac.m. `ui.engine.Decl.door_calls` (pkg/ui/ext/door_engine.blood) says what
-// comes; what a shader is given is in pkg/ui/ext/door.wgsl.
+// comes; what a shader is given is in docs/design/door.md.
 
 typedef struct { uint64_t shader, records, vertices, indices; uint32_t instances, corners, numbers, numbers_at, textures, textures_at, cull, sheer, blend; } UiDoorDraw;
 // `samples` are those of the layer a door with depth is painted in, and 0 without depth; `dots` is as `door_calls` says

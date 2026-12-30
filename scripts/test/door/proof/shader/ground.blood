@@ -1,0 +1,38 @@
+/// Tiles on ground seen 60 degrees from straight down and turned half round, some of them held up from it: each is laid
+/// so that it comes to lie on its share of the box.
+namespace proof.shader.ground
+
+@derive(Copy)
+pub struct Tile {
+    /// from and wide, in fractions of the box
+    @bgpu.location(0) pub span: simd<f32, 2>
+    @bgpu.location(1) @bgpu.packed(unorm8) pub tint: simd<f32, 4>
+    /// how far above the ground it stands, in heights of the box
+    @bgpu.location(2) pub up: f32
+}
+
+@derive(Copy)
+pub struct Varying {
+    @bgpu.builtin(position) pub position: simd<f32, 4> = bgpu.v4s(0.0)
+    @bgpu.location(0) @bgpu.interpolate(flat) pub tint: simd<f32, 4> = bgpu.v4s(0.0)
+    @bgpu.location(1) pub at: simd<f32, 2> = bgpu.v2s(0.0)
+}
+
+/// @vertex
+pub fn vs(t: Tile, @bgpu.builtin(vertex_index) i: u32, @bgpu.group(0) @bgpu.binding(0) door: bgpu.Door) -> Varying {
+    let corner = bgpu.v2(bgpu.select_f32(0.0, 1.0, i == 2 || i == 3 || i == 5), bgpu.select_f32(0.0, 1.0, i == 1 || i == 4 || i == 5))
+    let box = bgpu.zw(door.box_rect)
+    // The ground is 400 by 400 with its middle in the box's. At 60 degrees it shows half as deep, and a height as
+    // 0.866 of what it is: so much farther back a raised tile stands, to be seen where a flat one is.
+    let high = t.up * bgpu.py(box)
+    let x = 200.0 + (bgpu.px(t.span) + bgpu.px(corner) * bgpu.py(t.span) - 0.5) * bgpu.px(box)
+    let y = 200.0 + (bgpu.py(corner) - 0.5) * bgpu.py(box) * 2.0 - high * 1.7320508
+    let out = Varying {}
+    out.at = bgpu.door_on_screen(door, bgpu.v3(x, y, high))
+    out.position = bgpu.door_place(door, out.at)
+    out.tint = proof.shader.lit(bgpu.rgb(t.tint)).to4(1.0)
+    out
+}
+
+/// @fragment
+pub fn fs(v: Varying, @bgpu.group(0) @bgpu.binding(0) door: bgpu.Door) -> simd<f32, 4> { v.tint * bgpu.door_cover(door, v.at) }

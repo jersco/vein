@@ -1,0 +1,135 @@
+/// What a shaders.gen.blood was made from. It keeps a sum of each file, so that `check`, `build` and `dev` can tell when it is
+/// older than one of them: "shader/air.blood" beside it, "leaf/shader/noise.blood" of the package "leaf".
+namespace tool
+
+const FROM: str = "// from "
+
+/// The project's packages with their folders in full: the ones a shader can name.
+pub fn Project.shelf(p: Project) -> Vec<Pack> {
+    p.packs.map { k => Pack { name: k.name.clone(), folder: p.path(k.folder), deps: k.deps.clone() } }
+}
+
+/// The shelf of the project around `folder`, or else around here. Empty where there is none.
+fn shelf_around(folder: str) -> Vec<Pack> needs { Mac } {
+    let there = std.sys.Fs.resolve(folder) ?? folder.clone()
+    let root = root_above(there) ?? root_above(here()) ?? return []
+    // A folder that is no app, as a package on its own, has nothing beside it.
+    try { open_at(root)?.shelf() } catch { Stop { .. } => [] }
+}
+
+/// The package that `folder` is in: the nearest package.blood at or above it.
+fn package_above(folder: str) -> Option<Pack> needs { std.sys.Fs } {
+    let at = std.sys.Fs.resolve(folder) ?? return .None
+    while at != "" && at != "." {
+        if exists("$at/package.blood") {
+            let text = std.sys.Fs.read("$at/package.blood") ?? []
+            return .Some(read_pack(std.text.from_utf8_lossy(text), at))
+        }
+        at = folder_of(at)
+    }
+    .None
+}
+
+/// A path as somebody here would type it.
+fn near(path: str) -> str needs { Mac } {
+    let here_ = "${here()}/"
+    if path.starts_with(here_) { path[here_.len()..].clone() } else { path.clone() }
+}
+
+/// The first line of the made file and the sums of what it was made from, sorted by name.
+fn header(made_of: Map<str, str>) -> str {
+    let names: Vec<str> = []
+    for name in made_of.keys_view() { names.push(name.clone()) }
+    names.sort()
+    let out = "// Written by `vein shaders` from the shaders beside it. Do not edit.\n"
+    for name in names { out = "$out$FROM$name ${made_of.lookup(name) ?? ""}\n" }
+    out
+}
+
+/// A made file without its sums: what the app is built from.
+fn without_sums(made: str) -> str { std.text.join(made.split("\n").filter { l => !l.starts_with(FROM) }, "\n") }
+
+/// The files that the shaders.gen.blood of `folder` was made from, with their sums.
+fn made_from(folder: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let said: Vec<(str, str)> = []
+    let made = std.sys.Fs.read(join(folder, SHADERS)) ?? return said
+    for line in std.text.from_utf8_lossy(made).split("\n") {
+        if !line.starts_with(FROM) { if line != "" && !line.starts_with("//") { break }; continue }
+        let rest = line[FROM.len()..].clone()
+        let cut = rest.split(" ")
+        if cut.len() == 2 { said.push((cut[0].clone(), cut[1].clone())) }
+    }
+    said
+}
+
+/// The name of the first file that the shaders.gen.blood of `folder` was made from and that is not as it was. None when nothing
+/// is, or when there is no telling.
+pub fn older_than(folder: str, shelf: Vec<Pack>) -> Option<str> needs { std.sys.Fs } {
+    if !exists(join(folder, SHADERS)) { return .None }
+    let said = made_from(folder)
+    for (name, sum) in said {
+        let file: str = if name.starts_with("$SHADING/") { join(folder, name) } else { let .Some(at) = shading_of(name, shelf) else { continue }; at.clone() }
+        let now = std.sys.Fs.read(file) ?? return .Some(name.clone())
+        if hex_of(hash(std.text.from_utf8_lossy(now))) != sum { return .Some(name.clone()) }
+    }
+    for f in shading_files(folder) { if !said.any({ x => x.0 == f }) { return .Some(f.clone()) } }
+    .None
+}
+
+/// Where `folder` is written: for one in the copy of a package from outside, that folder outside.
+pub fn Project.written_in(p: Project, folder: str) -> str {
+    for k in p.packs {
+        if k.source == "" || k.folder != "$COPIES/${k.name}" { continue }
+        let copy = p.path(k.folder)
+        if folder == copy || folder.starts_with("$copy/") { return "${k.source}${folder[copy.len()..]}" }
+    }
+    folder.clone()
+}
+
+/// The folders with shaders that the person can make anew: the project's and those of packages added from a folder.
+fn Project.shader_places(p: Project) -> Vec<str> needs { std.sys.Fs } {
+    let found = shader_folders(p.root)
+    for k in p.packs {
+        let outside = k.source != ""
+        if k.url != "" || !(outside || k.folder.starts_with("../") || k.folder.starts_with("/")) { continue }
+        for f in shader_folders(if outside { k.source.clone() } else { p.path(k.folder) }) { if !has(found, f) { found.push(f.clone()) } }
+    }
+    found
+}
+
+/// The shader folders that are older than what they were made from, each with the file that says so.
+pub fn Project.old_shaders(p: Project) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let shelf = p.shelf()
+    let found: Vec<(str, str)> = []
+    for folder in p.shader_places() {
+        if older_than(folder, shelf) is .Some(name) { found.push((folder.clone(), name.clone())) }
+    }
+    found
+}
+
+/// What `check` and `build` say of them: one line for the project's, and one for each folder outside it.
+pub fn Project.say_old_shaders(p: Project) needs { Mac } {
+    let said: Vec<str> = []
+    for (folder, name) in p.old_shaders() {
+        let inner = folder == p.root || folder.starts_with("${p.root}/") && !folder.starts_with("${p.root}/../")
+        let how = if inner { "vein shaders" } else { "vein shaders ${near(folder)}" }
+        if has(said, how) { continue }
+        said.push(how.clone())
+        let shown = if folder == p.root || !name.starts_with("$SHADING/") { name.clone() } else { "${near(folder)}/$name" }
+        say(yellow("shaders are older than $shown: run $how"))
+    }
+}
+
+/// `vein dev` makes them anew itself. A mistake is said, and the shaders stay as they were.
+pub fn Project.remake_shaders(p: Project) needs { Mac } {
+    let old = p.old_shaders()
+    if old.len() == 0 { return }
+    for (folder, name) in old {
+        try {
+            let _ = translate(folder, "", p.shelf())?
+            say(dim("${near(join(folder, SHADERS))} made anew: it was older than $name"))
+            // One made outside goes into its copy.
+            let _ = p.copies()?
+        } catch { Stop { words } => say(red(words)) }
+    }
+}

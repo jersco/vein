@@ -4,6 +4,14 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 ## Unreleased
 
+**To change in your app**
+
+- `.wgsl` files are no longer read. Write each as a `.blood` file in a folder called `shader`
+  ([door.md](docs/design/door.md#shaders-written-once)) and have your package depend on `bgpu`. The painters take the same as
+  before, so a shaders.gen.blood you have goes on working until you change a shader.
+
+**New**
+
 - Shaders in Blood: a `.blood` file with a `/// @fragment` in a folder called `shader` becomes `NAME_shader()` in the shaders.gen.blood
   beside that folder. Pieces that shaders share are plain Blood files there, also those of a package you depend on, by their full name
   (`leaf.shader.half(x)`); they run on the CPU in your tests like any other code. The compiler is bgpu, a package in Blood: nothing is

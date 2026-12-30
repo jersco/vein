@@ -39,7 +39,7 @@ let _ = v.door("colours", ui.Box.fill(), ui.Door { draws: [move draw], moving: 3
 ```
 
 - `ui.Shader` is a program for one record drawn many times, in every painter's language. `vein shaders` writes it from a
-  WGSL file; see below.
+  shader in Blood; see below.
 - `ui.Draw` is one thing a shader draws: once for each record of `records` (none: once), with `corners` vertices or
   with a shape (`vertices`, `indices`), the pictures `textures` and the shader's own `numbers`. A texture's bytes arrive as
   they are in the file, not multiplied by their alpha, so alpha may hold something else than opacity (at most 4096
@@ -55,9 +55,8 @@ let _ = v.door("colours", ui.Box.fill(), ui.Door { draws: [move draw], moving: 3
 - `View.door(key, box, door)` answers what is in view (with `follow`; of ground that is turned, the box round all that
   shows, and `turn`) and the point of the world that was tapped.
 
-`pkg/ui/ext/door.wgsl` stands in front of every shader. It says what a shader is given (the screen, the scale, the time,
-where the camera has the world, the box, what cuts it, its turn, its opacity), with `door_on_screen(place)`,
-`door_place(point)` and `door_cover(point)`, and how a file declares a record, a shape, its own values and its pictures.
+What a shader is given, and how it declares a record, a shape, its own values and its pictures, is under
+[Shaders written once](#shaders-written-once).
 
 ## A shape from a file
 
@@ -106,11 +105,11 @@ let _ = v.door("harbour", ui.Box.fill(), ui.Door { draws: [move ship], depth: tr
 - A door with `depth` has a depth buffer of its own. All its draws share it. It is clear when the door begins, so no
   other door and nothing of the page is in it. It holds 24 bits on the web and Android, and a 32-bit float on iPhone and
   Mac, whose chips have no 24-bit depth.
-- The shader's own `@builtin(position)` is used as it is: `z / w` is 0 at the nearest and 1 at the farthest, as WGSL and
-  Metal have it, and what lies outside is not drawn. A pixel is painted where it is no farther than what is there.
-  `door_place` gives 0: `var at = door_place(p); at.z = depth;`. For perspective, give the four numbers yourself:
-  `vec4(door_place(p).xy * w, z * w, w)`.
-- A pixel that `fs` leaves with `discard` writes no depth: that is how a cut-out is made.
+- The shader's own `@bgpu.builtin(position)` is used as it is: `z / w` is 0 at the nearest and 1 at the farthest, as Metal
+  has it, and what lies outside is not drawn. A pixel is painted where it is no farther than what is there.
+  `bgpu.door_place` gives 0: `bgpu.with_z(bgpu.door_place(door, p), depth)`. For perspective, give the four numbers
+  yourself: `bgpu.v4(x * w, y * w, z * w, w)` of its `x` and `y`.
+- A pixel that `fs` leaves with `bgpu.cut()` writes no depth: that is how a cut-out is made.
 - A see-through pixel writes depth like any other. Draw what is solid first, then what is see-through from the farthest
   to the nearest. Or give that draw `sheer: true`: what is nearer still hides it, and it writes no depth, so it hides
   nothing and need not be in order: a shadow, smoke, a ring on the floor under a thing.
@@ -178,35 +177,44 @@ v.stack("plan", ui.Box.fill()) { mut v =>
 }
 ```
 
-The shader gives `door_on_screen` a place as `x` and `y` on the ground and `z` up from it:
+The shader gives `bgpu.door_on_screen` a place as `x` and `y` on the ground and `z` up from it:
 
-```wgsl
-// A wall 40 high, from one place of the ground to another: two triangles.
-struct Wall {
-    @location(0) a: vec2<f32>,
-    @location(1) b: vec2<f32>,
+```blood
+/// A wall 40 high, from one place of the ground to another: two triangles.
+namespace plan.shader.wall
+
+@derive(Copy)
+pub struct Wall {
+    @bgpu.location(0) pub a: simd<f32, 2>
+    @bgpu.location(1) pub b: simd<f32, 2>
 }
-struct Varying {
-    @builtin(position) position: vec4<f32>,
-    @location(0) at: vec2<f32>,
+
+@derive(Copy)
+pub struct Varying {
+    @bgpu.builtin(position) pub position: simd<f32, 4> = bgpu.v4s(0.0)
+    @bgpu.location(0) pub at: simd<f32, 2> = bgpu.v2s(0.0)
 }
-@vertex
-fn vs(w: Wall, @builtin(vertex_index) i: u32) -> Varying {
-    let along = f32(i == 1u || i == 4u || i == 5u);
-    let high = f32(i == 2u || i == 3u || i == 5u);
-    let p = vec3<f32>(mix(w.a, w.b, along), high * 40.0);
+
+/// @vertex
+pub fn vs(w: Wall, @bgpu.builtin(vertex_index) i: u32, @bgpu.group(0) @bgpu.binding(0) door: bgpu.Door) -> Varying {
+    let along = bgpu.select_f32(0.0, 1.0, i == 1 || i == 4 || i == 5)
+    let high = bgpu.select_f32(0.0, 40.0, i == 2 || i == 3 || i == 5)
+    let p = bgpu.mix2(w.a, w.b, along)
     // How near the eye it is, for `depth`: down the screen along the ground, and up from it.
-    let lean = length(door.orbit.zw);
-    let toward = dot(door.orbit.zw, p.xy - vec2<f32>(400.0, 300.0)) / lean;
-    let near = toward * sqrt(max(1.0 - lean * lean, 0.0)) + p.z * lean;
-    var out: Varying;
-    out.at = door_on_screen(p);
-    out.position = door_place(out.at);
-    out.position.z = clamp(0.5 - near / 2000.0, 0.0, 1.0);
-    return out;
+    let down = bgpu.zw(door.orbit)
+    let lean = bgpu.length2(down)
+    let toward = bgpu.dot2(down, p - bgpu.v2(400.0, 300.0)) / lean
+    let near = toward * (1.0 - lean * lean).max(0.0).sqrt() + high * lean
+    let out = Varying {}
+    out.at = bgpu.door_on_screen(door, bgpu.v3p(p, high))
+    out.position = bgpu.with_z(bgpu.door_place(door, out.at), (0.5 - near / 2000.0).clamp(0.0, 1.0))
+    out
 }
-@fragment
-fn fs(v: Varying) -> @location(0) vec4<f32> { return vec4<f32>(0.3, 0.3, 0.3, 1.0) * door_cover(v.at); }
+
+/// @fragment
+pub fn fs(v: Varying, @bgpu.group(0) @bgpu.binding(0) door: bgpu.Door) -> simd<f32, 4> {
+    bgpu.v4(0.3, 0.3, 0.3, 1.0) * bgpu.door_cover(door, v.at)
+}
 ```
 
 - `x` and `y` stay the ground's own: a tap, `Zoom.point` and `View.pin` say the same place however it is turned.
@@ -320,38 +328,63 @@ forgotten), and where the frame's doors stand. It answers how often the screen h
 
 ## Shaders written once
 
-WGSL, translated by `bnaga` (the shader compiler of bgpu, MIT, all Blood). `vein shaders [FOLDER]` turns each `.wgsl`
-file in `FOLDER` and the folders in it (here, without one) into a function `NAME_shader() -> ui.Shader` in
-`shaders.gen.blood` beside it, with GLSL ES 3.00 (web and Android) and Metal in it. Commit that file: only whoever changes
-a shader needs the translator. It is downloaded the first time, at one version (7 MB), and built with Vein's Blood in
-about half a minute into `.toolchain/`; `BNAGA` names another one. The namespace is the one a `.blood` file in the folder
-says, else `--namespace NAME`. A mistake names the file, the line and what is wrong.
+In Blood, with the words of [bgpu](https://github.com/jersco/bgpu), a package of the same people. An app or package with
+shaders depends on it:
 
-The struct that `vs` takes is one record, and the struct it takes under the name `shape` is one vertex of the shape. Their
-bytes are packed as the fields stand, so write the fields in the order your bytes come and number their `@location`
-upward. `vein shaders` refuses fields numbered in another order, two structs with neither named `shape`, and a
-`@location` argument of `vs` outside a struct: each would compile and draw the wrong thing.
-
-What several shaders share goes into a part, a file whose name ends in `.part.wgsl`, and a shader names it on a line of
-its own:
-
-```wgsl
-#include "light.part.wgsl"       // beside the shader
-#include "leaf/light.part.wgsl"  // at the root of the package "leaf", which this folder's package depends on
+```blood
+deps: ["ui", { name: "bgpu", source: .Git { url: "https://github.com/jersco/bgpu.git", rev: "…" } }]
 ```
 
-The part's text stands where the line did, as if it had been typed there: it uses what the shader declares, and there are
-no names or scopes of its own. A part is no shader and includes nothing. A mistake in a part is named with the part's
-file and line.
+A folder called `shader` holds them. Each file there with a `/// @vertex` and a `/// @fragment` is a shader, and
+`vein shaders [FOLDER]` turns it into a function `NAME_shader() -> ui.Shader` in the `shaders.gen.blood` beside that folder,
+with GLSL ES 3.00 (web and Android) and Metal in it. Commit that file: only whoever changes a shader needs the
+compiler, which is part of `vein`. The function's namespace is the one the `.blood` files beside the folder say, else
+`--namespace NAME`. A mistake names the file, the line and what is wrong. As it is Blood like any other, `vein check` reads
+it too, and a test can call what is in it.
 
-`shaders.gen.blood` keeps a sum of each file it was made from, the parts too. When one of them is not as it was, for
-example after `vein update` brought a package's new part, `vein check` and `vein build` say `shaders are older than
-leaf/light.part.wgsl: run vein shaders`, and `vein dev` makes them anew by itself.
+What `vs` and `fs` take, each by an attribute:
 
-`vein dev` does the same when a `.wgsl` of the project is saved, a part for each shader that includes it. A package
-added from a folder outside the project is read when `vein dev` starts, as its code is: start it again after a change
-there. The line of a save says how long the translation took;
-with a mistake in it, the app shows that and keeps the shaders it had.
+| Argument | What it is |
+| --- | --- |
+| `@bgpu.group(0) @bgpu.binding(0) door: bgpu.Door` | the screen and the box, below |
+| `binding(1) edge: bgpu.Sampler`, `binding(2) round: bgpu.Sampler` | for pictures: one that is cut at its edges, one that repeats |
+| `binding(3) numbers: YOURS` | your own struct of values, `ui.Draw.numbers` |
+| `binding(4)` and on, `bgpu.Tex2D` or `bgpu.Tex2DArray` | the pictures, in the order of `ui.Draw.textures` |
+| `@bgpu.builtin(vertex_index) i: u32` | in `vs`: which corner |
+| a struct of fields with `@bgpu.location(n)` | in `vs`: one record; the one called `shape` is a vertex of the shape |
+
+`bgpu.Door` has:
+
+| Field | What it is |
+| --- | --- |
+| `view`, `scale` | the screen in points, and the pixels in a point |
+| `time` | seconds, within the hour; 0 where motion is reduced or power saved |
+| `origin`, `zoom` | where the world's 0, 0 is on screen, and points of the screen to one of the world |
+| `box_rect`, `opacity` | `x`, `y`, `w`, `h` of the box in points |
+| `clip`, `radii` | what cuts it (a width under 0 cuts nothing), and its corners from the top left round to the bottom left |
+| `turn`, `orbit` | how the box is turned; how ground is turned and tilted |
+
+`bgpu.door_on_screen(door, place)` is where a place of the world (`x` and `y` on the ground, `z` up from it) is on screen,
+`bgpu.door_place(door, point)` where a point of the screen goes for `@bgpu.builtin(position)`, and
+`bgpu.door_cover(door, point)` how much of the pixel there shows. A colour leaves `fs` multiplied by its own alpha, and by
+that cover.
+
+The bytes of a record and of a vertex are packed as the fields stand, so write the fields in the order your bytes come
+and number them upward. A field is `f32`, `u32` or `i32`, or a `simd` of them; `@bgpu.packed(unorm8)` before it says that it comes
+smaller: `uint8`, `sint8`, `uint16`, `sint16`, `unorm8`, `snorm8`, `unorm16`, `snorm16`, `float16`. `vein shaders` refuses fields numbered in
+another order, two structs with neither called `shape`, and an `@bgpu.location` argument of `vs` outside a struct: each would
+compile and draw the wrong thing.
+
+The other files of the folder are pieces that shaders share, named in full: `leaf.shader.half(x)` for one in the `shader`
+folder of the package `leaf`, which this folder's package depends on. A shader has a namespace of its own under the folder's,
+`leaf.shader.wall`, so two of them may each have a `helper`.
+
+`shaders.gen.blood` keeps a sum of each file it was made from, the pieces too. When one of them is not as it was, for
+example after `vein update` brought a package's new piece, `vein check` and `vein build` say `shaders are older than
+leaf/shader/light.blood: run vein shaders`, and `vein dev` makes them anew by itself.
+
+`vein dev` does the same when one is saved, a piece for each shader that uses it. The line of a save says how long the
+translation took; with a mistake in it, the app shows that and keeps the shaders it had.
 
 A package brings its shaders as Blood strings, not as files in `plugin.json`: nothing changes in the builds, there is
 no asset to load, and `vein dev` swaps them like any other code. The price is that a painter compiles them as it first
