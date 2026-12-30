@@ -6,6 +6,8 @@ namespace drive
 /// How long a tap's finger stays down, and the most any action takes unless it says.
 const PRESS_NS: u64 = 60_000_000u64
 const LONGEST_NS: u64 = 5_000_000_000u64
+/// The same where the last action has shown that this screen never rests, as a game or a moving picture does not.
+priv const RESTLESS_NS: u64 = 600_000_000u64
 
 /// How many half screens a thing a recorded test means is looked for, down and then back up: a long list has only what
 /// is near the screen.
@@ -41,6 +43,8 @@ priv struct Job {
     /// Frames in a row in which nothing moved, and how many of them make a screen at rest.
     still: u64 = 0
     rest: u64 = 2
+    /// How long it waits for that.
+    longest: u64 = LONGEST_NS
     scrolls: u64 = 0
     /// Half screens looked through, and whether what lay under a bar has been brought out once.
     search: u64 = 0
@@ -60,7 +64,8 @@ priv struct Job {
     lay: bool = false
 }
 
-struct Player { jobs: Vec<Job> = [], log: drive.Exchanges = drive.Exchanges {}, dark: bool = false, last: Option<drive.Why> = .None, tape: drive.Tape = drive.Tape {} }
+/// `restless`: the screen moved until the end of the last action, which had waited for it to rest.
+struct Player { jobs: Vec<Job> = [], restless: bool = false, log: drive.Exchanges = drive.Exchanges {}, dark: bool = false, last: Option<drive.Why> = .None, tape: drive.Tape = drive.Tape {} }
 
 /// What the bridge does after an event.
 pub struct Step {
@@ -98,15 +103,15 @@ priv fn aim_of(a: drive.wire.Action) -> Option<drive.wire.Aim> {
 }
 
 /// The job of an action, or why there can be none.
-priv fn job_of(id: u64, action: drive.wire.Action, now: u64) -> Result<Job, str> {
+priv fn job_of(id: u64, action: drive.wire.Action, now: u64, longest: u64) -> Result<Job, str> {
     if aim_of(action) is .Some(at) && at.role != "" && drive.kind_named(at.role) is .None { return .Err("There is no kind \"${at.role}\".") }
-    let job = Job { id, action: action.clone(), ends: now + LONGEST_NS }
+    let job = Job { id, action: action.clone(), ends: now + longest, longest }
     match job.action.clone() {
         .See { .. } | .Find { .. } => { job.phase = .Settle; job.ends = now + 1_000_000_000u64 },
         .Wait { until, seconds } => {
             job.ends = now + secs_ns(seconds)
             match until {
-                .Still => job.phase = .Settle,
+                .Still => { job.phase = .Settle; job.ends = now + LONGEST_NS },
                 .Later => { job.until = job.ends; job.said = "waited"; job.phase = .Playing { start: now } },
                 _ => {},
             }
@@ -224,7 +229,7 @@ priv fn Job.seek<Msg>(mut j: Job, w: ui.Scene<Msg>, at: drive.wire.Aim, now: u64
         let looks = at.strict || j.action is .Scroll { .. }
         if !looks || late || j.search >= DOWN_LOOKS + UP_LOOKS { return refused(missing(w, at, j.search > 0)) }
         // What a test means, or `scroll_to`, is looked for further down, then back up, as a person looks.
-        if j.search == 0 { j.ends = now + LONGEST_NS }
+        if j.search == 0 { j.ends = now + j.longest }
         let way: f32 = if j.search < DOWN_LOOKS { 1.0 } else { -1.0 }
         j.search += 1
         j.still = 0
@@ -447,7 +452,7 @@ priv fn Job.wait_for_host(mut j: Job, now: u64) -> Next {
     j.phase = .Settle
     j.rest = HOST_REST
     j.still = 0
-    j.ends = now + LONGEST_NS
+    j.ends = now + j.longest
     .Going
 }
 
@@ -524,7 +529,7 @@ priv fn Job.finish<Msg>(mut j: Job, w: ui.Scene<Msg>, dark: bool, late: bool, no
                 if enter { for kind in [ui.engine.EV_KEY, ui.engine.EV_KEY_UP] { out.feed.push((event(kind, 0u32, ui.tokens.KEY_ENTER.to_i32(), 0, now), "")) } }
                 j.typed = true
                 j.still = 0
-                j.ends = now + LONGEST_NS
+                j.ends = now + j.longest
                 return .Going
             }
             // Return often empties a field. Without it the field has to hold what was typed.
@@ -584,7 +589,7 @@ priv fn Job.advance<Msg>(mut j: Job, w: ui.Scene<Msg>, log: drive.Exchanges, dar
             if j.next < j.beats.len() || now < j.until { return .Going }
             j.phase = .Settle
             j.still = 0
-            j.ends = now + LONGEST_NS
+            j.ends = now + j.longest
             .Going
         },
         .Settle => if j.still < j.rest && !late { .Going } else { j.finish(w, dark, late, now, mut out) },
@@ -660,7 +665,7 @@ pub fn step<Msg>(w: ui.Scene<Msg>, mut kept: ui.ios.Kept, ev: ui.engine.HostEven
     if asked {
         let id = ev.a.to_i64().to_u64() & 0xFFFFFFFFu64
         match drive.wire.read_request(std.text.from_utf8_slice(text) ?? "") {
-            .Ok(action) => match job_of(id, action, ev.t_ns) {
+            .Ok(action) => match job_of(id, action, ev.t_ns, if p.restless { RESTLESS_NS } else { LONGEST_NS }) {
                 .Ok(job) => p.jobs.push(job),
                 .Err(why) => out.replies.push((id, drive.wire.no(why))),
             },
@@ -690,6 +695,7 @@ pub fn step<Msg>(w: ui.Scene<Msg>, mut kept: ui.ios.Kept, ev: ui.engine.HostEven
                         y.tick(now)
                         job.why = .Some(y)
                     }
+                    if job.still >= 2 { p.restless = false } else if now >= job.ends && job.phase is .Settle { p.restless = true }
                     match job.advance(w, p.log, p.dark, resting(w, kept), now, mut out) {
                         .Going => p.jobs.insert(0, move job)?,
                         .Handed => {},

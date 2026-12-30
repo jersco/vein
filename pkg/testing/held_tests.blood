@@ -1,0 +1,37 @@
+/// An app inside another one.
+namespace testing.held_tests
+
+priv enum Inner { More, Later }
+priv struct Counter { count: i64 = 0 }
+impl ui.App<Inner> for Counter {
+    fn draw(s: Self, mut v: ui.View<Inner>) { v.button("more", "More ${s.count}", .More) }
+    fn on(mut s: Self, msg: Inner, mut cmds: ui.Cmds<Inner>) {
+        match msg { .More => { s.count += 1; cmds.after(std.time.millis(100), .Later); let _ = cmds.native("bell.ring", []) }, .Later => s.count += 10 }
+    }
+}
+
+priv enum Msg { Counter(Inner), Own }
+priv struct Holder { inner: Counter = Counter {}, own: i64 = 0 }
+impl ui.App<Msg> for Holder {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        v.col("both", ui.Box.fill()) { mut v =>
+            v.button("own", "Own ${s.own}", .Own)
+            v.scope("inner", |move m: Inner| -> Msg { .Counter(m) }) { mut v => ui.App.draw(s.inner, mut v) }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg { .Counter(m) => cmds.hand(mut s.inner, m, |move m: Inner| -> Msg { .Counter(m) }), .Own => s.own += 1 }
+    }
+}
+
+test "an app inside another gets its taps and its timers, and its calls go out" {
+    let p = testing.phone<Msg>()
+    let app = Holder {}
+    p.show(mut app)
+    p.tap(mut app, "More 0")
+    p.wait(mut app, 0.3)
+    assert app.inner.count == 11
+    assert app.own == 0 && p.asked("bell.ring") == 1u64
+    p.tap(mut app, "Own 0")
+    assert app.own == 1 && app.inner.count == 11
+}

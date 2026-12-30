@@ -12,6 +12,10 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 **New**
 
+- `cmds.hand(mut s.shop, m, wrap)` has an app inside yours take its message, as `View.scope` draws it.
+- `vein do` on a screen that never rests, such as a game: it waits five seconds for that once, and then no longer than 0.6 for each step.
+- `"holds": "shop"` in `app.json`: an app with the app `shop` inside it has that one's files under the names they have there. For a workbench
+  around your app ([testing.md](docs/testing.md#a-workbench-around-your-app)).
 - Shaders in Blood: a `.blood` file with a `/// @fragment` in a folder called `shader` becomes `NAME_shader()` in the shaders.gen.blood
   beside that folder. Pieces that shaders share are plain Blood files there, also those of a package you depend on, by their full name
   (`leaf.shader.half(x)`); they run on the CPU in your tests like any other code. The compiler is bgpu, a package in Blood: nothing is

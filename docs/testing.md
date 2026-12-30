@@ -469,3 +469,32 @@ call asked for, and `p.view_says(mut app, "maps.map", event)` speaks for a plugi
 
 Text editors and password fields are the phone's own views. A test finds them by their hint and types into them, but
 cannot see how they look.
+
+## A workbench around your app
+
+An app may hold another one: a second app in the workspace, never shipped, that shows yours with whatever helps you build it beside
+it. It has an `App` and a `Msg` of its own, and `"holds"` in its `app.json` names the package of the app inside, whose files then go by
+the names they have there (`asset:grain.png`, not `asset:shop/grain.png`):
+
+```json
+{ "name": "Shop bench", "bundle": "com.example.shopbench", "holds": "shop", "fonts": ["assets/fonts/Inter.ttf"] }
+```
+
+```blood
+pub enum Msg { Shop(shop.Msg), Empty }
+
+fn draw(s: Self, mut v: ui.View<Msg>) {
+    v.stack("bench", ui.Box.fill()) { mut v =>
+        v.scope("shop", |move m: shop.Msg| -> Msg { .Shop(m) }) { mut v => ui.App.draw(s.shop, mut v) }
+        // What helps you, over it.
+    }
+}
+fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Shop(m) => cmds.hand(mut s.shop, m, |move m: shop.Msg| -> Msg { .Shop(m) })
+        .Empty => s.shop = shop.App { system: s.system }
+    }
+}
+```
+
+`paint`, `frame` and `reply` are handed on the same way, and `vein do` works on both.

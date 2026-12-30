@@ -7,9 +7,12 @@ namespace tool
 pub struct Asset { name: str, file: str }
 
 /// The packages that `package` uses and that bring files, as (its name, the folder of the files, from the project).
-/// `app` is the app's own folder: what lies there is the app's, and goes by no package's name.
+/// `app` is the app's own folder: what lies there is the app's, and goes by no package's name. Neither do the files of the app
+/// that it holds inside itself ("holds" in app.json), which asks for them by the names they have there: their name is "".
 pub fn Project.asset_packages(p: Project, package: str, app: Option<str>) -> Vec<(str, str)> needs { std.sys.Fs } fails { Stop } {
     let found: Vec<(str, str)> = []
+    let held = ""
+    if app is .Some(own) { for a in p.apps { if a.folder == own { held = a.config.word("holds", "") } } }
     for k in p.used(package) {
         if app is .Some(own) && own == k.folder { continue }
         let folder = join(k.folder, "assets")
@@ -18,6 +21,7 @@ pub fn Project.asset_packages(p: Project, package: str, app: Option<str>) -> Vec
         if link_out(p.path(folder), p.path(k.folder)) is .Some(at) {
             fail Stop { words: "$at is a link that leads out of the package ${k.name}. Put the file itself there." }
         }
+        if k.name == held { found.push(("", folder)); continue }
         if app is .Some(own) && exists(p.path(join(own, "assets/${k.name}"))) {
             fail Stop { words: "${join(own, "assets/${k.name}")} and the assets/ of the package ${k.name} would both be asset:${k.name}. Give the app's folder another name." }
         }
@@ -26,13 +30,16 @@ pub fn Project.asset_packages(p: Project, package: str, app: Option<str>) -> Vec
     found
 }
 
+/// What the files of a package have before their names in an app.
+pub fn asset_prefix(package: str) -> str { if package == "" { "" } else { "$package/" } }
+
 /// Every file of the app `a`.
 pub fn Project.assets(p: Project, a: App) -> Vec<Asset> needs { std.sys.Fs } fails { Stop } {
     let own = a.path("assets")
     let found: Vec<Asset> = []
     for f in walk(p.path(own)) { found.push(Asset { name: f.clone(), file: "$own/$f" }) }
     for (package, folder) in p.asset_packages(a.name, .Some(a.folder.clone()))? {
-        for f in walk(p.path(folder)) { found.push(Asset { name: "$package/$f", file: "$folder/$f" }) }
+        for f in walk(p.path(folder)) { found.push(Asset { name: "${asset_prefix(package)}$f", file: "$folder/$f" }) }
     }
     found
 }
@@ -40,7 +47,7 @@ pub fn Project.assets(p: Project, a: App) -> Vec<Asset> needs { std.sys.Fs } fai
 /// Where the file a package brings as `asset:name` is, when it is a file that stays in that package's assets/.
 pub fn Project.package_asset(p: Project, a: App, name: str) -> Option<str> needs { std.sys.Fs } fails { Stop } {
     for (package, folder) in p.asset_packages(a.name, .Some(a.folder.clone()))? {
-        if name.starts_with("$package/") { return inside(p.path(folder), name[package.len() + 1..]) }
+        if name.starts_with(asset_prefix(package)) && inside(p.path(folder), name[asset_prefix(package).len()..]) is .Some(file) { return .Some(file) }
     }
     .None
 }
@@ -52,8 +59,8 @@ pub fn Project.asset_place(p: Project, a: App, file: str) -> str needs { std.sys
     if exists(p.path(own)) { return own }
     if !file.starts_with("assets/") { return own }
     for (package, folder) in p.asset_packages(a.name, .Some(a.folder.clone()))? {
-        if file[7..].starts_with("$package/") {
-            let there = join(folder, file[8 + package.len()..].clone())
+        if file[7..].starts_with(asset_prefix(package)) {
+            let there = join(folder, file[7 + asset_prefix(package).len()..].clone())
             if exists(p.path(there)) { return there }
         }
     }
