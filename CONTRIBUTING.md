@@ -40,10 +40,18 @@ Before you send a change:
   compiles them all; `./vein check samples` only those that `docs/samples/app.blood` calls.
 - `sh scripts/check/spacing.sh`: a component takes its gaps and paddings from the scale (`e.space(.Near)`), and the files
   that still type numbers only get fewer.
+- `sh scripts/check/colors.sh`: a component names its colours from the tokens (`e.color(...)`, `e.of(...)`) and never
+  types one; the files that still do are listed with how many each may have, and that number only goes down.
 - `node scripts/check/engine-line.mjs`: what is ours in the engine stands in `pkg/ui/ext/`, and the lines of ours inside
   Blood's own files only get fewer ([the line](docs/design/engine-layer.md)).
 - `sh scripts/check/caps.sh`: every package names in `caps` what it may use of the system, and a package of `pkg/` uses none
   (`caps: []`): a component or plugin reaches the phone through `native`, not by reading files or the network itself.
+- `sh scripts/check/deep.sh`: the tests of the packages that work with raw bytes, text and layout (`ui`, `gpu`, `markdown`,
+  `color`, `chart`, `tool.live`, `drive` and its parts) again under the address and undefined-behaviour sanitizers, with
+  memory poisoned and no cache; one package may be named, and with none the C++ painter test runs with `DEEP=1` too.
+- `blood bench bench --compare bench/baseline.tsv`: what a frame costs is kept in `bench/` (laying out a long text, one
+  scroll step of a long list, building and diffing a screen, encoding its paint, parsing Markdown, springs in flight).
+  Compare on one machine; `--save bench/baseline.tsv` after a change you mean to keep.
 - `sh scripts/check/file-size.sh`: a file has at most 800 lines, and the ones that were longer only get shorter.
 - `node scripts/check/overlays.mjs`: a part of `vein` that opens a layer over the page is opened at the smallest sizes by
   `pkg/testing/inside_tests.blood`. What opens there stays in the window by `pkg/vein/overlays/room.blood`.

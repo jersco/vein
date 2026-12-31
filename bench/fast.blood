@@ -1,0 +1,178 @@
+/// What a picture costs, as `bench_*` functions for `blood bench`: laying out a long text, one scroll step of a
+/// long list, building and diffing a screen, encoding its paint, parsing Markdown, and springs in flight. The
+/// sums kept are bits of where things stand, so a change lands on the ledger.
+namespace vein.bench
+
+/// A long piece of prose to lay out and to read as Markdown, built the same on every machine.
+priv fn long_words() -> str {
+    let words = ""
+    for i in 0..80u64 {
+        words.push("Paragraph $i says the quick brown fox jumps over the lazy dog near the river bank. ")
+    }
+    words
+}
+
+/// A long text in a scrolled page, at a width that moves a little each frame.
+pub struct LongText {
+    words: str = ""
+    turn: u64 = 0
+}
+
+impl ui.App<u64> for LongText {
+    fn draw(s: Self, mut v: ui.View<u64>) {
+        let wide = 300.0 + (s.turn % 40u64).to_f32() * 8.0
+        v.scroll("page", ui.Box.fill()) { mut v =>
+            v.text_box("long", "${s.words} ${s.turn}", ui.Sizing.Fixed { pt: wide }, ui.Sizing.Hug, ui.StyleId.none())
+        }
+    }
+    fn on(mut _s: Self, _msg: u64, mut _cmds: ui.Cmds<u64>) {}
+}
+
+/// Laying out a long text, as every picture with words in it does: the width moves, so the lines are laid again.
+pub fn bench_text(mut b: std.perf.Bencher) -> u64 {
+    let w = ui.Scene.open<u64>(256, 402.0, 874.0)
+    let shell = ui.Window.headless(.Light)
+    let app = LongText { words: long_words() }
+    let _ = w.step(app, mut shell, ui.OutlineText {})
+    let acc = 0u64
+    while b.step() {
+        app.turn += 1u64
+        w.invalidate()
+        let _ = w.step(app, mut shell, ui.OutlineText {})
+        acc = acc.wrapping_add(w.node_count())
+    }
+    acc
+}
+
+/// A page of forty rows under a title that changes, as a screen an app builds every frame.
+pub struct Page { turn: u64 = 0 }
+
+impl ui.App<u64> for Page {
+    fn draw(s: Self, mut v: ui.View<u64>) {
+        v.col("page", ui.Box.fill()) { mut v =>
+            v.text_box("title", "Turn ${s.turn}", ui.Sizing.Hug, ui.Sizing.Hug, ui.StyleId.none())
+            for i in 0..40u64 {
+                v.row_ix(i, ui.Box {}) { mut v =>
+                    v.rect("ground", ui.Box.fixed(200.0, 16.0))
+                    v.text_box("words", "heading ${i * 1234567u64} with plain words to read", ui.Sizing.Hug, ui.Sizing.Hug, ui.StyleId.none())
+                }
+            }
+        }
+    }
+    fn on(mut _s: Self, _msg: u64, mut _cmds: ui.Cmds<u64>) {}
+}
+
+/// Building a screen and diffing the next one against it: only the title changed.
+pub fn bench_screen(mut b: std.perf.Bencher) -> u64 {
+    let w = ui.Scene.open<u64>(256, 402.0, 874.0)
+    let shell = ui.Window.headless(.Light)
+    let app = Page {}
+    let _ = w.step(app, mut shell, ui.OutlineText {})
+    let acc = 0u64
+    while b.step() {
+        app.turn += 1u64
+        w.invalidate()
+        let _ = w.step(app, mut shell, ui.OutlineText {})
+        acc = acc.wrapping_add(w.node_count())
+    }
+    acc
+}
+
+/// Encoding the paint of a frame that stands: quads, runs and glyphs into their buffers.
+pub fn bench_encode(mut b: std.perf.Bencher) -> u64 {
+    let w = ui.Scene.open<u64>(256, 402.0, 874.0)
+    let shell = ui.Window.headless(.Light)
+    let _ = w.step(Page {}, mut shell, ui.OutlineText {})
+    let fb = ui.engine.FrameBuffers.empty()
+    let acc = 0u64
+    while b.step() {
+        fb.ensure_for(w.slab.v.decl, w.slab.shown)
+        ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, ui.tokens.Theme.Light, mut fb)
+        acc = acc.wrapping_add(fb.quads.len()).wrapping_add(fb.runs.len() * 17u64).wrapping_add(fb.glyphs.len() * 131u64)
+    }
+    acc
+}
+
+/// What a list tells its app.
+pub enum RowsMsg { Listed(vein.ListEvent) }
+
+/// A thousand rows in a scrolled page, pushed down by `down` points of spacer.
+pub struct Rows {
+    down: f32 = 0.0
+    system: vein.System = vein.System {}
+}
+
+impl ui.App<RowsMsg> for Rows {
+    fn draw(s: Self, mut v: ui.View<RowsMsg>) {
+        let e = s.system.env(vein.Theme {})
+        v.scroll("page", ui.Box.fill()) { mut v =>
+            v.rect("above", ui.Box.fixed(1.0, s.down))
+            vein.list(mut v, e, "rows", vein.ListSpec { count: 1000, tap: true }, { i => i }, { x => .Listed(x) }) { mut v, r =>
+                if r.part is .Row {
+                    vein.row(mut v, e, "row", vein.Row { title: "Row ${r.row}", caption: "Second line of row ${r.row}" })
+                }
+            }
+        }
+    }
+    fn on(mut _s: Self, _msg: RowsMsg, mut _cmds: ui.Cmds<RowsMsg>) {}
+}
+
+/// One scroll step of a long list: the spacer grows by a row, and the rows it shows are worked out again.
+pub fn bench_list_scroll(mut b: std.perf.Bencher) -> u64 {
+    let w = ui.Scene.open<RowsMsg>(256, 402.0, 874.0)
+    let shell = ui.Window.headless(.Light)
+    let app = Rows {}
+    let _ = w.step(app, mut shell, ui.OutlineText {})
+    let acc = 0u64
+    while b.step() {
+        app.down += 52.0
+        if app.down > 5200.0 { app.down = 0.0 }
+        w.invalidate()
+        let _ = w.step(app, mut shell, ui.OutlineText {})
+        acc = acc.wrapping_add(w.node_count())
+    }
+    acc
+}
+
+/// Parsing a long Markdown document into its blocks and spans.
+pub fn bench_markdown(mut b: std.perf.Bencher) -> u64 {
+    let words = long_words()
+    let acc = 0u64
+    while b.step() {
+        let d = markdown.parse(words)
+        acc = acc.wrapping_add(d.blocks.len())
+        for block in d.blocks {
+            if block.kids.len() > 0u64 { acc = acc.wrapping_add(block.kids.len()) }
+        }
+    }
+    acc
+}
+
+/// Sixty-four springs in flight, sampled a frame at a time as a screen samples them.
+pub fn bench_springs(mut b: std.perf.Bencher) -> u64 {
+    let springs: Vec<motion.Spring> = []
+    let starts: Vec<f32> = []
+    let vels: Vec<f32> = []
+    for i in 0..64u64 {
+        springs.push(motion.Spring { duration: 0.2 + (i % 8u64).to_f32() * 0.05, bounce: (i % 5u64).to_f32() * 0.05 })
+        starts.push((i % 9u64).to_f32() * 17.0)
+        vels.push(0.0)
+    }
+    let acc = 0u64
+    while b.step() {
+        for i in 0..64u64 {
+            let spot = starts[i]
+            let vel = vels[i]
+            let target = if (i % 2u64) == 0u64 { 240.0 } else { 0.0 }
+            for _ in 0..90u64 {
+                let pose = motion.sample(springs[i], spot, vel, target, 0.016666668)
+                spot = pose.x
+                vel = pose.v
+            }
+            starts[i] = spot
+            vels[i] = vel
+            acc = acc.wrapping_add(spot.to_bits().to_u64())
+        }
+    }
+    acc
+}

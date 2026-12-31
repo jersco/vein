@@ -73,7 +73,7 @@ struct Built {
         memcpy(runs.data() + at, r, 16);
         put(runs, at + 32, (uint32_t)text.size());
         put(runs, at + 36, (uint32_t)words.size());
-        put(runs, at + 40, (uint16_t)(size * 16));
+        put(runs, at + 40, (uint16_t)(size * 64));
         put(runs, at + 44, (uint32_t)0xFF000000);
         put(runs, at + 60, fade);
         put(runs, at + 62, (uint16_t)0x8000);  // settled

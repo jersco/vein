@@ -17,6 +17,9 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 - Every package now says in its `package.blood` what it may use of the system: `caps: []` for the framework's packages,
   checked by the compiler, and the tool and apps name theirs. A component or plugin that reaches for files, the network, the
   clock or the environment is refused when the workspace is checked.
+- Guards for colour and speed: `scripts/check/colors.sh` counts colours typed instead of named from the tokens,
+  `scripts/check/deep.sh` runs the byte-, text- and layout-heavy tests under the sanitizers, and `bench/baseline.tsv`
+  keeps what a frame costs. The small sums every part makes each frame carry `@budget(max_heap_allocs: 0)`.
 - The tool holds no power of the system itself: `cli/start` is its beginning and hands on files, network, programs and clock,
   and each function of `cli` says in `needs` which of them it was given.
 - `ui.Door.clock` gives the shaders of a door a clock of your own: a world that is stopped, slowed or wound back.
