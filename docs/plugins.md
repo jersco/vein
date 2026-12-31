@@ -918,6 +918,49 @@ still be shown, which is what parts `.CanAsk` from `.SettingsOnly`. Android does
 refusals are counted: after two, the answer is `.SettingsOnly`, also for a person who twice closed the question without
 answering. The `pulse` plugin above does this for the camera.
 
+## Work beside the drawing
+
+What takes longer than a frame, such as rendering a sound or reading a large file, holds up the screen when `update` does
+it. On iPhone, iPad and Mac an app can have a plugin do it on a thread of the plugin's own. The app says how, in its
+package's own namespace:
+
+```blood
+/// Does the job under `ticket`, on whatever thread it is called.
+pub fn aside(ticket: u64) {
+    let job = match std.hot.try_box_take<Desk>(ticket) { .Some(j) => j, .None => return }
+    let _ = std.hot.try_box_put<Desk>(ticket, done(move job))
+}
+```
+
+**`aside` never touches the app's state or a `View`.** It gets a ticket, reads its own input from under it, and leaves
+its result there; the app picks that up on a frame. The ticket is Blood's `std.hot.try_box_new_shared`: one thread at a
+time holds what lies under it, and only a value that may cross threads goes in (`blood guide concurrency`). So `update`
+makes the ticket and sends it in a call, the plugin runs it and answers with the same ticket, and `update` takes the
+result out with `std.hot.try_box_into_inner`.
+
+In the plugin's Swift:
+
+```swift
+@_silgen_name("blood_ios_aside") private func bloodAside(_ ticket: UInt64) -> Bool
+@_silgen_name("blood_thread_enter") private func bloodThreadEnter() -> Int32
+@_silgen_name("blood_thread_leave") private func bloodThreadLeave()
+
+let thread = Thread {
+    var did = false
+    if bloodThreadEnter() == 0 { did = bloodAside(UInt64(bitPattern: Int64(ticket))); bloodThreadLeave() }
+    done.resume(returning: did)
+}
+thread.stackSize = 16 << 20 // a queue's threads have half a megabyte
+thread.start()
+```
+
+A ticket is any 64 bits, so the top one may be set: carry it as `i64` and turn it back with `bitPattern`.
+
+`false` means that nothing was done, and the app does the job itself between two frames. That is always so under
+`vein dev`, where new code takes over the memory of the old and a thread still in it would be left without. Ask with
+ticket 0, which is nobody's, before the first job. Android and the web have no `blood_ios_aside`: an app that runs there
+too does the work between frames, in pieces small enough for one.
+
 ## Sound and the microphone
 
 An iPhone has one audio session for an app and Android one audio focus, and Vein alone sets them, so that one plugin

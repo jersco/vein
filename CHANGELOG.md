@@ -14,6 +14,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 **New**
 
+- On iPhone, iPad and Mac a plugin can do an app's long work on a thread of its own: the app says `pub fn aside(ticket: u64)`
+  ([plugins.md](docs/plugins.md#work-beside-the-drawing)). An app without it has the bridge it had.
 - Tests of an app whose doors name many files run up to three times quicker: the test phone looked each name up one by one in every frame.
 - A redirect to another server now takes only the headers that are nobody's secret along (`Accept`, `Content-Type`
   and the like, listed in [device.md](docs/device.md#asking-a-server)): `Authorization`, `Cookie` and a header of the app's own
