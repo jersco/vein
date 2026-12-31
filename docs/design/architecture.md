@@ -69,6 +69,9 @@ no seam.
 9. **Smoothness is tested.** Each component has a scripted scene that is filmed at 120 frames a second (`p.roll`,
    `p.cut`: see testing.md). The check fails on a jump, on something still that moved, on a late start or on a `draw` that ran
    without need.
+10. **Each package says what it may use of the system.** `caps` in its `package.blood` is checked by the compiler: a package
+   of `pkg/` has `caps: []` and reaches the phone through `native`, so a component that reads a file or the network does not
+   build. An app, the tool and a test say which ones they need.
 
 ## One frame
 

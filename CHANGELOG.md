@@ -14,6 +14,9 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 - A door on Mac and iPhone knows the front of a triangle from its back in every draw, as the web does. A shader that asks for `front_facing` had it
   the wrong way round in a draw without `cull_back`, until one with it had come before.
+- Every package now says in its `package.blood` what it may use of the system: `caps: []` for the framework's packages,
+  checked by the compiler, and the tool and apps name theirs. A component or plugin that reaches for files, the network, the
+  clock or the environment is refused when the workspace is checked.
 - `ui.Door.clock` gives the shaders of a door a clock of your own: a world that is stopped, slowed or wound back.
 - `cmds.hand(mut s.shop, m, wrap)` has an app inside yours take its message, as `View.scope` draws it.
 - `View.scope` keeps what Vein adds to a view: plates and crosses painted by hand, doors and sheets were missing in an app drawn inside another.

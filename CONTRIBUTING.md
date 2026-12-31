@@ -42,6 +42,8 @@ Before you send a change:
   that still type numbers only get fewer.
 - `node scripts/check/engine-line.mjs`: what is ours in the engine stands in `pkg/ui/ext/`, and the lines of ours inside
   Blood's own files only get fewer ([the line](docs/design/engine-layer.md)).
+- `sh scripts/check/caps.sh`: every package names in `caps` what it may use of the system, and a package of `pkg/` uses none
+  (`caps: []`): a component or plugin reaches the phone through `native`, not by reading files or the network itself.
 - `sh scripts/check/file-size.sh`: a file has at most 800 lines, and the ones that were longer only get shorter.
 - `node scripts/check/overlays.mjs`: a part of `vein` that opens a layer over the page is opened at the smallest sizes by
   `pkg/testing/inside_tests.blood`. What opens there stays in the window by `pkg/vein/overlays/room.blood`.
