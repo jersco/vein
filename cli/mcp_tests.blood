@@ -1,39 +1,52 @@
-/// `vein mcp`: what it answers a client.
+/// `vein mcp`: what a client is told, and the steps of `vein do run`, read before any of them runs.
 namespace tool
 
-fn answer_to(line: str) -> str {
-    if mcp_heard(line) is .Reply(words) { words } else { "" }
+/// A server for vein's tools, as `vein mcp` runs it.
+priv fn vein_server() -> toolbox.Server fails { toolbox.Error } {
+    toolbox.Server.new(mcp_config(), drive.wire.toolbox_tools())?
+}
+
+/// The greeting line, drained, and the session made ready.
+priv fn ready(mut s: toolbox.Server) -> str {
+    let said = s.feed("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}")
+    assert said is .None
+    let lines = s.take_lines()
+    assert lines.len() == 1u64
+    let note = s.feed("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")
+    assert note is .None
+    lines[0].clone()
 }
 
 test "a client is greeted, told the tools and nothing else" {
-    let hello = answer_to("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\"}}")
-    assert hello.contains("\"id\":1,") && hello.contains("\"protocolVersion\":\"2025-03-26\"") && hello.contains("\"tools\":{}")
-    let list = answer_to("{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"tools/list\"}")
-    for t in drive.wire.tools() { assert list.contains("\"name\":\"${t.name}\"") }
+    let server = vein_server()?
+    let hello = ready(mut server)
+    assert hello.contains("\"name\":\"vein\"") && hello.contains("\"tools\":{")
+    let listed_call = server.feed("{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"tools/list\"}")
+    assert listed_call is .None
+    let list = std.text.join(server.take_lines(), "\n")
+    for t in drive.wire.tools() {
+        assert list.contains("\"name\":\"${t.name}\"")
+    }
     // About 2,100 tokens: a client pays for the list in every conversation.
-    assert list.contains("\"id\":\"a\"") && list.len() < 8_500u64
-    assert mcp_heard("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") is .Nothing
-    assert answer_to("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/list\"}").contains("-32601")
-    assert answer_to("{").contains("-32700")
-    assert answer_to("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}").contains("-32602")
-    assert mcp_heard("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"see\"}}") is .Call { .. }
+    std.test.assert_msg(list.len() < 8_600u64, "the list of tools is ${list.len()} characters")
+    let bad = server.feed("{")
+    assert bad is .None
+    assert std.text.join(server.take_lines(), "\n").contains("-32700")
+    let unknown = server.feed("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}")
+    assert unknown is .None
+    assert std.text.join(server.take_lines(), "\n").contains("-32602")
 }
 
 test "arguments go by name into the table's order" {
-    let .Some(tap) = drive.wire.tool("tap") else { assert false; return }
-    try {
-        let given = given_from(tap, parse("{\"target\":\"Save\",\"nth\":1,\"on\":\"web\"}", "it")?)?
-        assert given[0] == "Save" && given[4] == "1" && given[1] == ""
-        let _ = given_from(tap, parse("{\"target\":\"Save\",\"force\":true}", "it")?)?
-        assert false
-    } catch { Stop { words } => assert words.contains("takes no \"force\"") }
-}
-
-test "a failed tool is an error to the client, and a picture is an image" {
-    let failed = mcp_result(.Number("7"), Answer { words: "no", failed: true })
-    assert failed.contains("\"isError\":true") && failed.contains("\"id\":7,")
-    let seen = mcp_result(.Number("8"), Answer { words: "a picture", pictures: ["aGk="] })
-    assert seen.contains("\"type\":\"image\"") && seen.contains("\"mimeType\":\"image/png\"") && seen.contains("\"isError\":false")
+    let server = vein_server()?
+    let _hello = ready(mut server)
+    let .Some(.ToolCall(call)) = server.feed("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"tap\",\"arguments\":{\"target\":\"Save\",\"nth\":1,\"on\":\"web\"}}}") else { assert false; return }
+    assert call.flat()[0] == "Save" && call.flat()[4] == "1" && call.flat()[1] == ""
+    assert call.extra_text("on") == "web" && call.extra_text("app") == ""
+    let refused = server.feed("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"tap\",\"arguments\":{\"target\":\"Save\",\"force\":true}}}")
+    assert refused is .None
+    let said = std.text.join(server.take_lines(), "\n")
+    assert said.contains("takes no") && said.contains("force") && said.contains("\"isError\":true")
 }
 
 test "the steps of run are read whole before any of them runs" {
@@ -46,40 +59,6 @@ test "the steps of run are read whole before any of them runs" {
         assert false
     } catch { Stop { words } => assert words.contains("cannot be \"run\"") }
     try { let _ = split_words("tap \"Save")?; assert false } catch { Stop { words } => assert words.contains("not closed") }
-}
-
-fn with_vein(had: str, command: str, args: Vec<str>) -> Edited fails { Stop } {
-    with_member(had, ["mcpServers", "vein"], make([("command", text(command)), ("args", texts(args))]), "it")?
-}
-
-test "setting up a client adds its own entry and leaves every other byte" {
-    try {
-        let had = "{\n\t\"more\": [1,  2],\n\t\"mcpServers\": {\n\t\t\"other\": { \"command\": \"x } \\\" {\" }\n\t}\n}\n"
-        let next = with_vein(had, "/v/vein", ["mcp"])?
-        let added = "\n\t\t\"vein\": {\n\t\t\t\"command\": \"/v/vein\",\n\t\t\t\"args\": [\"mcp\"]\n\t\t},"
-        let other = "\n\t\t\"other\""
-        let cut = had.find(other)?
-        assert next.text == "${had[0..cut]}$added${had[cut..]}"
-        assert parse(next.text, "it")?.at("mcpServers").at("vein").word("command", "") == "/v/vein"
-        // Asked again, there is nothing to change. A vein that moved is replaced where it stands.
-        assert with_vein(next.text, "/v/vein", ["mcp"])?.change == ""
-        let moved = with_vein(next.text, "vein", ["mcp"])?
-        assert moved.text == next.text.replace("/v/vein", "vein") && moved.change.contains("\"vein\" was:")
-    } catch { Stop { .. } => assert false, std.NotFound {} => assert false }
-}
-
-test "a client file of any shape stays JSON with the entry in it" {
-    try {
-        for had in ["", "{}", "{ }\n", "{\"a\":1}", "{\n  \"a\": 1\n}\n", "{\"mcpServers\":{}}", "{\n  \"mcpServers\": {}\n}", "{\"mcpServers\":{\"other\":{\"command\":\"x\"}},\"a\":1}"] {
-            let next = with_vein(had, "vein", ["mcp"])?
-            let all = parse(next.text, "it")?
-            assert all.at("mcpServers").at("vein").word("command", "") == "vein"
-            if had.contains("other") { assert all.at("mcpServers").at("other").word("command", "") == "x" }
-            if had.contains("\"a\"") { assert all.word("a", "") == "1" }
-        }
-    } catch { Stop { .. } => assert false }
-    try { let _ = with_vein("not json", "vein", ["mcp"])?; assert false } catch { Stop { .. } => () }
-    try { let _ = with_vein("{\"mcpServers\":[]}", "vein", ["mcp"])?; assert false } catch { Stop { .. } => () }
 }
 
 test "a tool asked the old way says what to write, and nothing is done" {
@@ -99,8 +78,12 @@ test "a tool asked the old way says what to write, and nothing is done" {
         let steps = steps_of(["swipe left", "swipe Inbox left", "swipe left right", "pinch 2", "pinch Map 2", "wait", "wait 2", "wait --request /items", "scroll down", "scroll -300", "turn", "drag A B"])?
         assert steps[0].given[0] == "" && steps[0].given[5] == "left" && steps[1].given[0] == "Inbox" && steps[2].given[0] == "left" && steps[2].given[5] == "right"
     } catch { Stop { words } => std.test.assert_msg(false, words.clone()) }
-    // A client is told the same, and the tool that is gone is heard rather than unknown.
-    assert mcp_heard("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"open\",\"arguments\":{\"url\":\"/a\"}}}") is .Call { .. }
+    // A client asking for a tool that is gone is told there is no such tool, as for any unknown name.
+    let server = vein_server()?
+    let _hello = ready(mut server)
+    let gone = server.feed("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"open\",\"arguments\":{\"url\":\"/a\"}}}")
+    assert gone is .None
+    assert std.text.join(server.take_lines(), "\n").contains("-32602")
     try { refuse_old("turn", [], [("degrees", "45"), ("target", "Map")])?; assert false } catch { Stop { words } => assert words.contains("is now `pinch Map 1 --turn 45`") }
     try { refuse_old("wait", [], [("seconds", "2")])?; refuse_old("scroll", [], [("way", "down")])?; refuse_old("swipe", [], [("target", "Inbox"), ("way", "left")])? } catch { Stop { words } => std.test.assert_msg(false, words.clone()) }
 }

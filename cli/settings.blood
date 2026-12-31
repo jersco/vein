@@ -43,18 +43,38 @@ priv const NARROWEST: u64 = 340
 priv const SHORTEST: u64 = 480
 priv const BIGGEST: u64 = 8000
 
+/// The window an app asks for on a Mac the first time it opens there: its first size in points, and whether its
+/// title bar is clear (see `mac_window`).
+pub struct MacWindow {
+    pub width: u64
+    pub height: u64
+    /// The page goes up behind the title bar: no title, and the window's three buttons over the app's own top row.
+    pub clear: bool = false
+}
+
 /// The size the app's window has on a Mac the first time it opens, width then height in points: app.json's
-/// "mac": {"window": {"width": 420, "height": 560}}. `file` is named when it says something else there.
-pub fn mac_window(config: Data, file: str) -> Option<(u64, u64)> fails { Stop } {
+/// "mac": {"window": {"width": 420, "height": 560}}. With `"bar": "clear"` beside them, the page goes up behind
+/// the title bar. `file` is named when it says something else there.
+pub fn mac_window(config: Data, file: str) -> Option<MacWindow> fails { Stop } {
     let .Some(mac) = config.get("mac") else { return .None }
-    let shape = "\"mac\": {\"window\": {\"width\": 420, \"height\": 560}}"
+    let shape = "\"mac\": {\"window\": {\"width\": 420, \"height\": 560, \"bar\": \"clear\"}}"
     if !(mac is .Dict(_)) || mac.fields().any({ f => f.key != "window" }) { fail Stop { words: "$file: \"mac\" holds only \"window\", as in $shape." } }
     let .Some(window) = mac.get("window") else { return .None }
     // Anything that is no whole number counts as 0, which is too small.
     let width = if window.at("width") is .Number(n) { std.num.parse_u64(n) ?? 0u64 } else { 0u64 }
     let height = if window.at("height") is .Number(n) { std.num.parse_u64(n) ?? 0u64 } else { 0u64 }
-    if window.fields().len() == 2 && width >= NARROWEST && height >= SHORTEST && width <= BIGGEST && height <= BIGGEST { return .Some((width, height)) }
-    fail Stop { words: "$file: a window's \"width\" is a whole number from $NARROWEST and its \"height\" from $SHORTEST, both up to $BIGGEST, as in $shape." }
+    // The only other key a window may carry is "bar", and its only word is "clear".
+    let clear = match window.get("bar") {
+        .Some(.Text(t)) => t == "clear",
+        .Some(_) => false,
+        .None => false,
+    }
+    let bar_ok = !window.has("bar") || clear
+    let keys_ok = window.fields().all({ f => f.key == "width" || f.key == "height" || f.key == "bar" })
+    if keys_ok && window.has("width") && window.has("height") && bar_ok && width >= NARROWEST && height >= SHORTEST && width <= BIGGEST && height <= BIGGEST {
+        return .Some(MacWindow { width, height, clear })
+    }
+    fail Stop { words: "$file: a window's \"width\" is a whole number from $NARROWEST and its \"height\" from $SHORTEST, both up to $BIGGEST, and its \"bar\" is \"clear\" or not there, as in $shape." }
 }
 
 /// Refuses an app.json with a key that nothing reads, or with a list that needs a plugin the app does not use.

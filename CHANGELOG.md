@@ -9,9 +9,15 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 - `.wgsl` files are no longer read. Write each as a `.blood` file in a folder called `shader`
   ([door.md](docs/design/door.md#shaders-written-once)) and have your package depend on `bgpu`. The painters take the same as
   before, so a shaders.gen.blood you have goes on working until you change a shader.
+- `vein do` refusals now come from the shared table (`toolbox`): a missing argument or value says what it needs and what the
+  tool takes, where they said `What should --name be?` before. The calls that are refused are the same.
 
 **New**
 
+- One table of tools (`toolbox`, in `pkg/toolbox`) now reads as the command line, its help and MCP at once, on Blood's own
+  `mcp` package, which speaks the protocol of 2025-06-18, 2025-11-25 and 2026-07-28 alike. `vein mcp` serves through it, and
+  setting a client up (`vein mcp --install`) is the same code for every program. A tool asked the gone way (`open`, `holds`)
+  over MCP is now told there is no such tool; on the command line it still says what to write instead.
 - A door on Mac and iPhone knows the front of a triangle from its back in every draw, as the web does. A shader that asks for `front_facing` had it
   the wrong way round in a draw without `cull_back`, until one with it had come before.
 - Every package now says in its `package.blood` what it may use of the system: `caps: []` for the framework's packages,

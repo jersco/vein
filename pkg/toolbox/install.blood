@@ -1,0 +1,351 @@
+/// Setting up a client's MCP server, the same for every program: the program's name and the command that
+/// starts it are its arguments. The file it writes keeps every other byte as it was.
+namespace toolbox
+
+/// Where a member of an object is in the text.
+priv struct MemberSpan {
+    key: str
+    from: u64
+    to: u64
+    at: u64
+}
+
+/// Whether `b` is a blank in JSON.
+priv fn blank(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+/// After the blanks at `i`.
+priv fn after_space(s: str, i: u64) -> u64 {
+    let at = i
+    while at < s.len() && blank(s.byte(at)) {
+        at += 1
+    }
+    at
+}
+
+/// After the string that opens at `i`.
+priv fn after_string(s: str, i: u64) -> u64 {
+    let at = i + 1
+    while at < s.len() && s.byte(at) != '"' {
+        at += if s.byte(at) == 92 { 2 } else { 1 }
+    }
+    at + 1
+}
+
+/// After the value that starts at `i`.
+priv fn after_value(s: str, i: u64) -> u64 {
+    if i >= s.len() {
+        return i
+    }
+    let first = s.byte(i)
+    if first == '"' {
+        return after_string(s, i)
+    }
+    if first != '{' && first != '[' {
+        let at = i
+        while at < s.len() && !blank(s.byte(at)) && s.byte(at) != ',' && s.byte(at) != '}' && s.byte(at) != ']' {
+            at += 1
+        }
+        return at
+    }
+    let deep: u64 = 0
+    let at = i
+    while at < s.len() {
+        let b = s.byte(at)
+        if b == '"' {
+            at = after_string(s, at)
+            continue
+        }
+        if b == '{' || b == '[' {
+            deep += 1
+        } else if b == '}' || b == ']' {
+            deep -= 1
+            if deep == 0 {
+                return at + 1
+            }
+        }
+        at += 1
+    }
+    at
+}
+
+/// The members of the object that opens at `open`, in a text that is known to be JSON.
+priv fn members_at(s: str, open: u64) -> Vec<MemberSpan> {
+    let out: Vec<MemberSpan> = []
+    let at = after_space(s, open + 1)
+    while at < s.len() && s.byte(at) == '"' {
+        let named = after_string(s, at)
+        let key = ""
+        match (try std.json.Value.parse(s[at..named].clone())).ok() {
+            .Some(v) => {
+                match v.as_str() {
+                    .Some(text) => {
+                        key = text.clone()
+                    },
+                    .None => (),
+                }
+            },
+            .None => (),
+        }
+        let from = after_space(s, after_space(s, named) + 1)
+        let to = after_value(s, from)
+        out.push(MemberSpan { key, from, to, at })
+        at = after_space(s, to)
+        if at >= s.len() || s.byte(at) != ',' {
+            break
+        }
+        at = after_space(s, at + 1)
+    }
+    out
+}
+
+/// The blanks before `at` on its line, or none when something else stands there.
+priv fn indent_at(s: str, at: u64) -> Option<str> {
+    let from = at
+    while from > 0 && (s.byte(from - 1) == 32 || s.byte(from - 1) == 9) {
+        from -= 1
+    }
+    if from == 0 || s.byte(from - 1) == 10 {
+        .Some(s[from..at].clone())
+    } else {
+        .None
+    }
+}
+
+/// A word as JSON writes it, in quotes.
+priv fn quoted(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    std.json.push_str(mut b, s.clone())
+    b.into_str_lossy()
+}
+
+/// A value as it is written under `indent`: an object on lines of its own, anything else on one. With no
+/// indent, all of it on one line.
+priv fn laid_out(v: std.json.Value, indent: Option<str>, unit: str) -> str {
+    if !v.is_object() {
+        return v.encode()
+    }
+    let entries: Vec<(str, std.json.Value)> = []
+    let .Object { keys, values } = v.clone() else {
+        return v.encode()
+    }
+    for i in 0..keys.len() {
+        entries.push((keys[i].clone(), values[i].clone()))
+    }
+    match indent.clone() {
+        .Some(i) => {
+            let lines: Vec<str> = []
+            for (key, value) in entries.clone() {
+                lines.push("$i$unit${quoted(key.clone())}: ${laid_out(value.clone(), .Some("$i$unit"), unit.clone())}")
+            }
+            "{\n${std.text.join(lines, ",\n")}\n$i}"
+        },
+        .None => {
+            let parts: Vec<str> = []
+            for (key, value) in entries.clone() {
+                parts.push("${quoted(key.clone())}:${laid_out(value.clone(), .None, unit.clone())}")
+            }
+            "{${std.text.join(parts, ",")}}"
+        },
+    }
+}
+
+/// `value` under the names of `path` from the one numbered `from` on: what is put where they are not there yet.
+priv fn json_under(path: Vec<str>, from: u64, value: std.json.Value) -> std.json.Value {
+    let d = value.clone()
+    for k in 0..path.len() - from {
+        let name = path[path.len() - 1u64 - k].clone()
+        let wrapper = std.json.object()
+        wrapper.push(name.clone(), d.clone())
+        d = wrapper.finish()
+    }
+    d
+}
+
+/// What an edit of a JSON file comes to: its new text, and what changes, "" when nothing does.
+pub struct Edited {
+    pub text: str
+    pub change: str
+}
+
+/// `had`, a JSON object or nothing yet, with `value` under the names of `path`: added, or put in place of what
+/// was there. Everything else is left as it was. `file` is what it is called when it cannot be changed.
+pub fn with_member(had: str, path: Vec<str>, value: std.json.Value, file: str) -> Edited fails { Error } {
+    if had.trim() == "" {
+        let text = "${laid_out(json_under(path.clone(), 0, value.clone()), .Some("".clone()), "  ".clone())}\n"
+        return Edited { change: "It is new:\n$text", text }
+    }
+    let parsed = match (try std.json.Value.parse(had.clone())).ok() {
+        .Some(v) => v,
+        .None => fail Error { message: "$file is not valid JSON. Nothing was written." },
+    }
+    if !parsed.is_object() {
+        fail Error { message: "$file is not a JSON object. Nothing was written." }
+    }
+    let open0 = after_space(had, if had.starts_with("\u{feff}") { 3u64 } else { 0u64 })
+    let top = members_at(had.clone(), open0)
+    let unit: str = if top.len() > 0 { indent_at(had.clone(), top[0].at) ?? "  ".clone() } else { "  ".clone() }
+    let open = open0
+    let above: Option<str> = .Some("".clone())
+    for k in 0..path.len() {
+        let held = members_at(had.clone(), open)
+        let found: Option<u64> = .None
+        for i in 0..held.len() {
+            if held[i].key == path[k] {
+                found = .Some(i)
+            }
+        }
+        let .Some(i) = found else {
+            let indent: Option<str> = if held.len() > 0 {
+                indent_at(had.clone(), held[0].at)
+            } else if above is .Some(a) {
+                .Some(if k == 0u64 { unit.clone() } else { "$a$unit" })
+            } else {
+                .None
+            }
+            let member = "${quoted(path[k].clone())}: ${laid_out(json_under(path.clone(), k + 1u64, value.clone()), indent.clone(), unit.clone())}"
+            let change = if k == 0u64 { "Adds:\n$member" } else { "Adds to \"${path[k - 1u64]}\":\n$member" }
+            return Edited { text: put_first(had.clone(), open, held.len() == 0u64, indent, member), change }
+        }
+        let m_at = held[i].at
+        let from = held[i].from
+        let to = held[i].to
+        if k + 1u64 == path.len() {
+            let next = laid_out(value.clone(), indent_at(had.clone(), m_at), unit.clone())
+            let old = had[from..to].clone()
+            if old == next {
+                break
+            }
+            return Edited { text: "${had[0u64..from]}$next${had[to..]}", change: "\"${path[k]}\" was:\n$old\nand becomes:\n$next" }
+        }
+        if had.byte(from) != '{' {
+            fail Error { message: "\"${path[k]}\" in $file is not an object. Nothing was written." }
+        }
+        above = indent_at(had.clone(), m_at)
+        open = from
+    }
+    Edited { text: had.clone(), change: "" }
+}
+
+/// `member` as the first of the object that opens at `open`.
+priv fn put_first(had: str, open: u64, empty: bool, indent: Option<str>, member: str) -> str {
+    let after = open + 1
+    match indent {
+        // An empty object closes on a line of its own, one step back.
+        .Some(i) => {
+            if empty {
+                let close = after_space(had.clone(), after)
+                let back = if i.len() >= 2 { i[0u64..i.len() - 2].clone() } else { "" }
+                "${had[0u64..after]}\n$i$member\n$back${had[close..]}"
+            } else {
+                "${had[0u64..after]}\n$i$member,${had[after..]}"
+            }
+        },
+        .None => "${had[0u64..after]}$member${if empty { "" } else { ", " }}${had[after..]}",
+    }
+}
+
+/// How a program is started by a client, and with what arguments.
+pub struct Install {
+    /// The program's name in a client's file, such as "vein".
+    pub name: str
+    /// The command that starts it.
+    pub command: str
+    /// Its arguments, such as `["mcp"]`.
+    pub args: Vec<str> = []
+    /// Its arguments for Cursor, where they differ; empty takes `args`.
+    pub cursor_args: Vec<str> = []
+    /// Its arguments for Codex, where they differ and `{root}` is the project's folder; empty takes `args`.
+    pub codex_args: Vec<str> = []
+}
+
+/// The arguments of `list`, or `other` where `list` is empty.
+priv fn or_args(list: Vec<str>, other: Vec<str>) -> Vec<str> {
+    if list.len() > 0u64 {
+        list.clone()
+    } else {
+        other.clone()
+    }
+}
+
+/// The folder before the last `/` in `path`, or "" where there is none.
+priv fn folder_before(path: str) -> str {
+    match (try path.rfind("/")).ok() {
+        .Some(at) => {
+            if at == 0u64 {
+                "".clone()
+            } else {
+                path[0u64..at].clone()
+            }
+        },
+        .None => "".clone(),
+    }
+}
+
+/// Sets a program up in an agent's client in this project: for the one named it says what changes in the
+/// project's file and writes it, or with `dry` only says it. `codex` says what to run, since Codex keeps its
+/// servers outside the project. The words to say are returned.
+pub fn install_mcp(client: str, dry: bool, root: str, cfg: Install) -> str needs { std.sys.Fs } fails { Error } {
+    if client == "" {
+        return "Name the client to set it up in this project:\n\n  ${cfg.name} mcp --install claude    .mcp.json\n  ${cfg.name} mcp --install cursor    .cursor/mcp.json\n  ${cfg.name} mcp --install codex     says what to run: Codex keeps its servers outside the project\n\n--dry-run shows the change and writes nothing. Or add it by hand: the command is ${cfg.command}, its arguments ${std.text.join(cfg.args.clone(), " ")}."
+    }
+    if client == "codex" {
+        let codex: Vec<str> = []
+        for a in or_args(cfg.codex_args.clone(), cfg.args.clone()) {
+            codex.push(if a == "{root}" { root.clone() } else { a.clone() })
+        }
+        return "codex mcp add ${cfg.name} -- ${cfg.command} ${std.text.join(codex, " ")}"
+    }
+    let file = if client == "cursor" {
+        ".cursor/mcp.json".clone()
+    } else if client == "claude" {
+        ".mcp.json".clone()
+    } else {
+        fail Error { message: "There is no setup for \"$client\". There is: claude, cursor, codex." }
+    }
+    let args = if client == "cursor" {
+        or_args(cfg.cursor_args.clone(), cfg.args.clone())
+    } else {
+        cfg.args.clone()
+    }
+    let at = if root == "" { file.clone() } else { "${root}/$file" }
+    let existed = std.sys.Fs.exists(at.clone()) ?? false
+    let had = ""
+    if existed {
+        try {
+            had = std.text.from_utf8_lossy(std.sys.Fs.read(at.clone())?)
+        } catch {
+            std.sys.IoError { kind, path } => fail Error { message: "Could not read $path: ${kind.message()}." },
+        }
+    }
+    let server = std.json.object()
+    server.push("command".clone(), .Str { value: cfg.command.clone() })
+    let list: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for a in args.clone() {
+        std.buf.push(mut list, .Str { value: a.clone() })
+    }
+    server.push("args".clone(), .List { items: list })
+    let next = with_member(had.clone(), ["mcpServers".clone(), cfg.name.clone()], server.finish(), file.clone())?
+    if next.change == "" {
+        return "$file has it already. Nothing to change."
+    }
+    let said = if existed {
+        "$file, and nothing else in it changes. ${next.change}"
+    } else {
+        "$file. ${next.change}"
+    }
+    if dry {
+        return "$said\n\nNothing was written (--dry-run)."
+    }
+    let folder = folder_before(at.clone())
+    try {
+        if folder != "" {
+            std.sys.Fs.make_dir_all(folder.clone())?
+        }
+        std.sys.Fs.write_atomic(at.clone(), std.bytes.of_str(next.text.clone()))?
+    } catch {
+        std.sys.IoError { kind, path } => fail Error { message: "Could not write $path: ${kind.message()}." },
+    }
+    "$said\n\nWritten. Restart the client, or reload its MCP servers."
+}

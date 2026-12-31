@@ -1,0 +1,233 @@
+/// The table read three ways, a whole conversation in each era of the protocol, and a client set up.
+namespace toolbox
+
+/// Two tools that only read, two that act, and one that runs steps.
+priv fn fake_table() -> Vec<Tool> {
+    [
+        Tool { name: "see", about: "look at the screen", args: [
+            Arg { name: "all", about: "also what is off the screen", takes: .Flag }
+        ] }
+        Tool { name: "tap", about: "tap a thing", reads: false, destroys: true, args: [
+            Arg { name: "target", about: "words on the screen", bare: true, needed: true }
+            Arg { name: "nth", about: "which one, 0 is the top one", takes: .Whole }
+            Arg { name: "fast", about: "be quick", takes: .Flag }
+        ] }
+        Tool { name: "judge", about: "play trials", args: [
+            Arg { name: "trials", about: "trials to play", takes: .Words, bare: true }
+            Arg { name: "faults", about: "each fault by itself", takes: .Flag, bare: true }
+            Arg { name: "level", about: "how hard", takes: .Choice, choices: ["easy".clone(), "hard".clone()], default: "easy" }
+        ] }
+        Tool { name: "echo", about: "say it back", args: [
+            Arg { name: "text", about: "what to say", bare: true, needed: true }
+            Arg { name: "times", about: "how many times", takes: .Number, default: "1" }
+        ] }
+        Tool { name: "run", about: "several tools in one call", reads: false, args: [
+            Arg { name: "steps", about: "the tools to run", takes: .Steps, bare: true, needed: true }
+        ] }
+    ]
+}
+
+/// The fake server's setup.
+priv fn fake_config() -> Config {
+    Config {
+        name: "fake"
+        version: "1"
+        instructions: "Fake tools."
+        extras: [Arg { name: "app", about: "which app" }]
+    }
+}
+
+/// A server for the fake table.
+priv fn fake_server() -> Server fails { Error } {
+    Server.new(fake_config(), fake_table())?
+}
+
+/// The legacy greeting, line by line, drained.
+priv fn ready(mut s: Server) -> str {
+    let said = s.feed("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}")
+    assert said is .None
+    let lines = s.take_lines()
+    assert lines.len() == 1u64
+    let note = s.feed("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")
+    assert note is .None
+    lines[0].clone()
+}
+
+/// A modern request's `_meta`, with `extra` in it.
+priv fn modern_meta(extra: str) -> str {
+    "{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}${if extra == "" { "" } else { ",$extra" }}}"
+}
+
+/// What a doing that reports progress does.
+priv fn progress_echo(mut call: Call) -> Answer needs { std.sys.Stdio } {
+    assert call.progress(0.5, .Some(1.0), "half")
+    assert !call.progress(0.5, .None, "")
+    assert call.progress(1.0, .Some(1.0), "done")
+    Answer { words: "hi" }
+}
+
+test "the command line and a client give the same call" {
+    let .Ok(cli) = parse_words(fake_table(), "tap", ["Save".clone(), "--nth".clone(), "2".clone(), "--fast".clone()]) else { assert false; return }
+    let server = fake_server()?
+    let _hello = ready(mut server)
+    let line = "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"tap\",\"arguments\":{\"target\":\"Save\",\"nth\":2,\"fast\":true,\"app\":\"notes\"}}}"
+    let .Some(.ToolCall(call)) = server.feed(line) else { assert false; return }
+    assert cli.flat() == call.flat()
+    assert cli.given == call.given
+    assert call.flat() == ["Save", "2", "1"]
+    assert call.extra_text("app") == "notes"
+    assert cli.named == call.named
+}
+
+test "a refusal says what is missing" {
+    match parse_words(fake_table(), "tap", []) {
+        .Err(why) => assert why.contains("tap needs target"),
+        .Ok(_) => assert false,
+    }
+    match parse_words(fake_table(), "tap", ["Save".clone(), "--nth".clone(), "1.5".clone()]) {
+        .Err(why) => assert why.contains("nth") && why.contains("whole"),
+        .Ok(_) => assert false,
+    }
+    match parse_words(fake_table(), "judge", ["field".clone(), "--level".clone(), "wild".clone()]) {
+        .Err(why) => assert why.contains("level") && why.contains("easy"),
+        .Ok(_) => assert false,
+    }
+    let server = fake_server()?
+    let _hello = ready(mut server)
+    let heard = server.feed("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"tap\",\"arguments\":{}}}")
+    assert heard is .None
+    let said = std.text.join(server.take_lines(), "\n")
+    assert said.contains("\"isError\":true") && said.contains("tap needs target")
+    let heard2 = server.feed("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"tap\",\"arguments\":{\"target\":\"Save\",\"wings\":2}}}")
+    assert heard2 is .None
+    let said2 = std.text.join(server.take_lines(), "\n")
+    assert said2.contains("takes no") && said2.contains("wings")
+}
+
+test "a whole conversation in the handshake era, line by line" {
+    let server = fake_server()?
+    let hello = ready(mut server)
+    assert hello.contains("\"protocolVersion\":\"2025-06-18\"") && hello.contains("\"name\":\"fake\"") && hello.contains("\"tools\":{") && hello.contains("Fake tools.")
+    let list = server.feed("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}")
+    assert list is .None
+    let listed = std.text.join(server.take_lines(), "\n")
+    assert listed.contains("\"name\":\"tap\"") && listed.contains("\"destructiveHint\":true") && listed.contains("\"type\":\"integer\"")
+    let ping = server.feed("{\"jsonrpc\":\"2.0\",\"id\":\"p\",\"method\":\"ping\"}")
+    assert ping is .None
+    assert std.text.join(server.take_lines(), "\n").contains("\"result\":{}")
+    let .Some(.ToolCall(call)) = server.feed("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hi\"}}}") else { assert false; return }
+    assert server.run(move call, { move c => Answer { words: "said ${c.text("text")}" } })
+    let answered = std.text.join(server.take_lines(), "\n")
+    assert answered.contains("\"id\":5") && answered.contains("said hi") && !answered.contains("isError")
+    let unknown = server.feed("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"fly\"}}")
+    assert unknown is .None
+    assert std.text.join(server.take_lines(), "\n").contains("-32602")
+}
+
+test "a whole conversation in the modern era, line by line" {
+    let server = fake_server()?
+    let discover_params = "{\"_meta\":${modern_meta("")}}"
+    let heard = server.feed("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":$discover_params}")
+    assert heard is .None
+    let discovered = std.text.join(server.take_lines(), "\n")
+    assert discovered.contains("\"resultType\":\"complete\"") && discovered.contains("\"2026-07-28\"") && discovered.contains("\"name\":\"fake\"")
+    let call_params = "{\"name\":\"echo\",\"arguments\":{\"text\":\"hi\"},\"_meta\":${modern_meta("\"progressToken\":7")}}"
+    let .Some(.ToolCall(call)) = server.feed("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":$call_params}") else { assert false; return }
+    assert server.run(move call, { move c => Answer { words: "modern hi" } })
+    let answered = std.text.join(server.take_lines(), "\n")
+    assert answered.contains("\"resultType\":\"complete\"") && answered.contains("modern hi")
+}
+
+test "a cancelled call is cancelled where the doing looks" {
+    let server = fake_server()?
+    let _hello = ready(mut server)
+    let .Some(.ToolCall(call)) = server.feed("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hi\"}}}") else { assert false; return }
+    let note = server.feed("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":9}}")
+    assert note is .Some(.Cancelled)
+    let seen = false
+    let queued = server.run(move call, { move c => { seen = c.cancelled; Answer { words: "ran anyway" } } })
+    assert seen && !queued
+    assert server.take_lines().len() == 0u64
+}
+
+test "progress is said as it happens, and only increasing" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}\n")
+        std.sys.Stdio.Capture.feed_text("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+        std.sys.Stdio.Capture.feed_text("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hi\"},\"_meta\":{\"progressToken\":7}}}\n")
+        serve(fake_config(), fake_table(), { move call => progress_echo(mut call) })?
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        assert lines.len() == 4u64
+        assert lines[1].contains("notifications/progress") && lines[1].contains("\"progressToken\":7") && lines[1].contains("\"progress\":0.5")
+        assert lines[2].contains("\"progress\":1") && lines[2].contains("done")
+        assert lines[3].contains("\"id\":2") && lines[3].contains("hi")
+    }
+}
+
+test "an answer carries its words, pictures, sounds and JSON, and its failure" {
+    let server = fake_server()?
+    let _hello = ready(mut server)
+    let .Some(.ToolCall(call)) = server.feed("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hi\"}}}") else { assert false; return }
+    let sound = Sound { bytes: [82u8, 73, 70, 70, 36, 0, 0, 0, 87, 65, 86, 69], mime: "" }
+    assert server.run(move call, { move c => Answer { words: "here", pictures: [[137u8, 80, 78, 71]], sounds: [sound.clone()], structured: "{\"ok\":true}" } })
+    let said = std.text.join(server.take_lines(), "\n")
+    assert said.contains("\"type\":\"image\"") && said.contains("\"data\":\"iVBORw==\"") && said.contains("\"mimeType\":\"image/png\"")
+    assert said.contains("\"type\":\"audio\"") && said.contains("\"mimeType\":\"audio/wav\"")
+    assert said.contains("\"structuredContent\":{\"ok\":true}")
+    let .Some(.ToolCall(call2)) = server.feed("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hi\"}}}") else { assert false; return }
+    assert server.run(move call2, { move c => Answer { words: "no", failed: true } })
+    assert std.text.join(server.take_lines(), "\n").contains("\"isError\":true")
+}
+
+test "the help and the schemas are read from the table" {
+    let judge = help_word(tool_named(fake_table(), "judge") ?? Tool { name: "x", about: "x" })
+    assert judge.contains("judge [<trials...>] [faults] [--level <value>]") && judge.contains("level (one of: easy, hard, by --level): how hard (default easy)")
+    let tap_schema = schema_of(tool_named(fake_table(), "tap") ?? Tool { name: "x", about: "x" }, fake_table())
+    assert tap_schema.contains("\"nth\":{\"type\":\"integer\"") && tap_schema.contains("\"required\":[\"target\"]")
+    let run_schema = schema_of(tool_named(fake_table(), "run") ?? Tool { name: "x", about: "x" }, fake_table())
+    assert run_schema.contains("\"enum\":[\"see\",\"tap\",\"judge\",\"echo\"]")
+    let .Ok(echo) = parse_words(fake_table(), "echo", ["hi".clone()]) else { assert false; return }
+    assert echo.text("times") == "1" && echo.number("times", 0.0) == 1.0 && echo.argv() == ["hi", "--times", "1"]
+    let .Ok(judged) = parse_words(fake_table(), "judge", ["field".clone(), "ram".clone(), "faults".clone()]) else { assert false; return }
+    assert judged.words("trials") == ["field", "ram"] && judged.flag("faults") && judged.argv() == ["field", "ram", "faults", "--level", "easy"]
+}
+
+test "steps are read whole, as objects and as lines" {
+    let server = fake_server()?
+    let _hello = ready(mut server)
+    let .Some(.ToolCall(call)) = server.feed("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"run\",\"arguments\":{\"steps\":[{\"tool\":\"tap\",\"target\":\"Save\",\"nth\":2}]}}}") else { assert false; return }
+    assert call.steps.len() == 1u64 && call.steps[0].name == "tap" && call.steps[0].named == [("target", "Save"), ("nth", "2")]
+    let .Ok(cli) = parse_words(fake_table(), "run", ["tap Save --nth 2".clone()]) else { assert false; return }
+    assert cli.steps.len() == 1u64 && cli.steps[0].name == "tap" && cli.steps[0].named == call.steps[0].named
+    match parse_words(fake_table(), "run", ["run tap".clone()]) {
+        .Err(why) => assert why.contains("cannot be \"run\" itself"),
+        .Ok(_) => assert false,
+    }
+}
+
+test "setting up a client says what changes and writes nothing on a dry run" {
+    provide { std.sys.Host } {
+        let cfg = Install { name: "fake", command: "fake", args: ["mcp"], codex_args: ["mcp", "--project", "{root}"] }
+        assert install_mcp("codex", false, "/proj", cfg.clone())? == "codex mcp add fake -- fake mcp --project /proj"
+        assert install_mcp("", true, "/proj", cfg.clone())?.contains("fake mcp --install claude")
+        let said = install_mcp("claude", true, "no-such-folder-xyz", cfg.clone())?
+        assert said.contains(".mcp.json") && said.contains("\"fake\"") && said.contains("Nothing was written (--dry-run)")
+        try {
+            let _ = install_mcp("zed", false, "/proj", cfg.clone())?
+            assert false
+        } catch {
+            Error { message } => assert message.contains("no setup for \"zed\""),
+        }
+        let server = std.json.object()
+        server.push("command", .Str { value: "/v/fake".clone() })
+        let list: buf<std.json.Value> = std.buf.new<std.json.Value>()
+        std.buf.push(mut list, .Str { value: "mcp".clone() })
+        server.push("args", .List { items: list })
+        let had = "{\n\t\"more\": [1,  2],\n\t\"mcpServers\": {\n\t\t\"other\": { \"command\": \"x } \\\" {\" }\n\t}\n}\n"
+        let next = with_member(had, ["mcpServers".clone(), "fake".clone()], server.finish(), "it")?
+        let added = "\n\t\t\"fake\": {\n\t\t\t\"command\": \"/v/fake\",\n\t\t\t\"args\": [\"mcp\"]\n\t\t},"
+        let other = "\n\t\t\"other\""
+        let cut = had.find(other)?
+        assert next.text == "${had[0..cut]}$added${had[cut..]}"
+    }
+}

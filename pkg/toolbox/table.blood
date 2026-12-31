@@ -1,0 +1,249 @@
+/// The table itself: what a tool is called, what it does, what it takes, and what it answers. The command line,
+/// the help, the JSON schemas and the MCP catalog are all read from this one table, in `given.blood` and
+/// `server.blood`.
+namespace toolbox
+
+/// What one argument of a tool takes.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// Text, one word.
+    Text
+    /// A number, whole or broken.
+    Number
+    /// A whole number.
+    Whole
+    /// One of the argument's `choices`.
+    Choice
+    /// There or not; given by its name, or as `--name`.
+    Flag
+    /// Several words, one after the other.
+    Words
+    /// Several tools, one after the other: what a `run` tool takes.
+    Steps
+}
+
+/// One argument of a tool: its name in a call and in the help, and what it takes.
+pub struct Arg {
+    pub name: str
+    pub about: str
+    /// What it takes.
+    pub takes: Kind = .Text
+    /// Given without a name, in the table's order.
+    pub bare: bool = false
+    /// It must be given, or the call is refused and says so.
+    pub needed: bool = false
+    /// The words a `Choice` may be.
+    pub choices: Vec<str> = []
+    /// The value when it is not given, as written; "" for none. A flag's is "1" for yes.
+    pub default: str = ""
+    /// Said once in the server's instructions, so left out of each schema a client pays for by the token.
+    pub say_once: bool = false
+}
+
+/// One tool of the table.
+pub struct Tool {
+    pub name: str
+    /// What a client may show as its title; "" for none.
+    pub title: str = ""
+    /// What it does, as a client is told it.
+    pub about: str
+    pub args: Vec<Arg> = []
+    /// It only reads, and changes nothing (MCP's `readOnlyHint`).
+    pub reads: bool = true
+    /// It may destroy what was there (MCP's `destructiveHint`).
+    pub destroys: bool = false
+}
+
+/// A sound a tool answers with: its bytes, and its kind when it is not known from them.
+pub struct Sound {
+    pub bytes: Vec<u8>
+    /// "audio/wav" or "audio/ogg"; "" sniffs the bytes, and takes wav where neither is found.
+    pub mime: str = ""
+}
+
+/// What a tool answers: its words, its pictures as PNG bytes, its sounds, a JSON object of its own, and whether it failed.
+pub struct Answer {
+    pub words: str = ""
+    pub pictures: Vec<Vec<u8>> = []
+    pub sounds: Vec<Sound> = []
+    /// A JSON object, as text; "" for none. Sent as MCP's `structuredContent`.
+    pub structured: str = ""
+    pub failed: bool = false
+}
+
+/// A mistake in the table or the setup, said in words for whoever must mend it.
+@derive(Eq, Show)
+pub struct Error {
+    pub message: str
+}
+
+/// The tool of that name in the table, if there is one.
+pub fn tool_named(table: Vec<Tool>, name: str) -> Option<Tool> {
+    for t in table {
+        if t.name == name {
+            return .Some(t.clone())
+        }
+    }
+    .None
+}
+
+/// The names of a tool's arguments, by commas.
+priv fn arg_names(tool: Tool) -> str {
+    std.text.join(tool.args.map { a => a.name.clone() }, ", ")
+}
+
+/// Why a call is refused for want of `arg`.
+priv fn needs_it(tool: Tool, arg: Arg) -> str {
+    "${tool.name} needs ${arg.name}: ${arg.about}."
+}
+
+/// Why a call is refused for a value of the wrong kind.
+priv fn needs_as(tool: Tool, arg: Arg, kind: str) -> str {
+    "${tool.name} needs ${arg.name} as $kind: ${arg.about}."
+}
+
+/// Why a call is refused for a name the tool does not take.
+priv fn no_arg(tool: Tool, name: str) -> str {
+    "${tool.name} takes no \"$name\". It takes: ${arg_names(tool.clone())}."
+}
+
+/// The place of the argument called `name` in the tool, if there is one.
+priv fn place_of(tool: Tool, name: str) -> Option<u64> {
+    for k in 0..tool.args.len() {
+        if tool.args[k].name == name {
+            return .Some(k)
+        }
+    }
+    .None
+}
+
+/// Whether `text` is a number that can be written in JSON.
+priv fn number_ok(text: str) -> bool {
+    match (try std.num.parse_f64(text)).ok() {
+        .Some(n) => n.is_finite(),
+        .None => false,
+    }
+}
+
+/// A value of `arg`'s kind, as it is kept, or why it is refused.
+priv fn check_single(tool: Tool, arg: Arg, value: str) -> Result<str, str> {
+    match arg.takes {
+        .Number => {
+            if number_ok(value.clone()) {
+                .Ok(value.clone())
+            } else {
+                .Err(needs_as(tool.clone(), arg.clone(), "a number"))
+            }
+        },
+        .Whole => {
+            match (try std.num.parse_i64(value)).ok() {
+                .Some(n) => .Ok("${n}"),
+                .None => .Err(needs_as(tool.clone(), arg.clone(), "a whole number")),
+            }
+        },
+        .Choice => {
+            if arg.choices.contains(value) {
+                .Ok(value.clone())
+            } else {
+                .Err(needs_as(tool.clone(), arg.clone(), "one of ${std.text.join(arg.choices.clone(), ", ")}"))
+            }
+        },
+        _ => .Ok(value.clone()),
+    }
+}
+
+/// The JSON value of an argument's default, or none where it has none worth saying.
+priv fn default_value(arg: Arg) -> Option<std.json.Value> {
+    if arg.default == "" {
+        return .None
+    }
+    match arg.takes {
+        .Flag => {
+            if arg.default == "1" {
+                .Some(.Bool { value: true })
+            } else {
+                .None
+            }
+        },
+        .Number => (try std.json.Value.parse(arg.default.clone())).ok(),
+        .Whole => {
+            match (try std.num.parse_i64(arg.default.clone())).ok() {
+                .Some(n) => .Some(std.json.Value.from_i64(n)),
+                .None => .None,
+            }
+        },
+        .Words | .Steps => .None,
+        .Text | .Choice => .Some(.Str { value: arg.default.clone() }),
+    }
+}
+
+/// A JSON list of those words.
+priv fn list_value(items: Vec<str>) -> std.json.Value {
+    let list: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for x in items {
+        std.buf.push(mut list, .Str { value: x.clone() })
+    }
+    .List { items: list }
+}
+
+/// One tool's input schema, as a client is told it. `table` names the tools a `Steps` argument may run.
+pub fn schema_of(tool: Tool, table: Vec<Tool>) -> str {
+    let props = std.json.object()
+    let needed: Vec<std.json.Value> = []
+    for a in tool.args {
+        let prop = std.json.object()
+        match a.takes {
+            .Text | .Choice => prop.push("type", .Str { value: "string".clone() }),
+            .Number => prop.push("type", .Str { value: "number".clone() }),
+            .Whole => prop.push("type", .Str { value: "integer".clone() }),
+            .Flag => prop.push("type", .Str { value: "boolean".clone() }),
+            .Words => {
+                prop.push("type", .Str { value: "array".clone() })
+                let items = std.json.object()
+                items.push("type", .Str { value: "string".clone() })
+                prop.push("items", items.finish())
+            },
+            .Steps => {
+                prop.push("type", .Str { value: "array".clone() })
+                let names: Vec<str> = []
+                for t in table.clone() {
+                    if t.name != tool.name {
+                        names.push(t.name.clone())
+                    }
+                }
+                let name_prop = std.json.object()
+                name_prop.push("type", .Str { value: "string".clone() })
+                name_prop.push("enum", list_value(names))
+                let step = std.json.object()
+                step.push("type", .Str { value: "object".clone() })
+                let step_props = std.json.object()
+                step_props.push("tool", name_prop.finish())
+                step.push("properties", step_props.finish())
+                step.push("required", list_value(["tool".clone()]))
+                prop.push("items", step.finish())
+            },
+        }
+        if a.takes == .Choice {
+            prop.push("enum", list_value(a.choices.clone()))
+        }
+        if a.about != "" && !a.say_once {
+            prop.push("description", .Str { value: a.about.clone() })
+        }
+        if default_value(a.clone()) is .Some(d) {
+            prop.push("default", d.clone())
+        }
+        props.push(a.name.clone(), prop.finish())
+        if a.needed {
+            needed.push(.Str { value: a.name.clone() })
+        }
+    }
+    let required: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for x in needed {
+        std.buf.push(mut required, x.clone())
+    }
+    let schema = std.json.object()
+    schema.push("type", .Str { value: "object".clone() })
+    schema.push("properties", props.finish())
+    schema.push("required", .List { items: required })
+    schema.finish().encode()
+}

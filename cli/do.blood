@@ -93,20 +93,40 @@ priv fn send_all(fd: i32, bytes: std.bytes.Bytes) needs { Wires } fails { Stop }
     if !ok { fail Stop { words: "The connection to the app broke." } }
 }
 
-/// Reads until `done` says there is enough, the other side closes, or too long has passed.
-priv fn hear(fd: i32, mut heard: std.bytes.Bytes, done: |std.bytes.Bytes| -> bool) needs { Wires, std.sys.Clock } {
+/// Whether all of an HTTP answer is in `b`, by the length its head says. Only the head is read, at the start of
+/// `b`: a picture's body is never looked at to know whether it is whole.
+priv fn http_whole(b: std.bytes.Bytes) -> bool {
+    let v = b.view_of()
+    let end: Option<u64> = .None
+    for i in 0..v.len() {
+        if i + 3u64 < v.len() && v[i] == '\r' && v[i + 1u64] == '\n' && v[i + 2u64] == '\r' && v[i + 3u64] == '\n' { end = .Some(i); break }
+    }
+    let .Some(end) = end else { return false }
+    let head = std.text.from_utf8_lossy(v[0u64..end])
+    for h in head.split("\r\n") {
+        if std.text.ascii_lower_str(h).starts_with("content-length:") { let long = std.num.parse_u64(h[15u64..].trim()) ?? 0u64; return v.len() >= end + 4u64 + long }
+    }
+    false
+}
+
+/// Reads until the answer is whole: an HTTP answer when its length is all there, a line answer when its second
+/// line has ended. Only what arrived since the last look is counted, so a picture of megabytes is not looked
+/// over again for every piece of it. The other side closing, or too long passing, ends it too.
+priv fn hear(fd: i32, mut heard: std.bytes.Bytes, http: bool) needs { Wires, std.sys.Clock } {
     let start = std.sys.Clock.now()
-    while !done(heard) && ms_since(start) < PATIENCE {
+    let scanned: u64 = 0
+    let lines: u64 = 0
+    while ms_since(start) < PATIENCE {
+        if http { if http_whole(heard) { break } }
+        else if lines >= 2u64 { break }
         // Nothing yet is waited out. A closed or broken line ends it.
         let got: i64 = try { std.sys.read_fd_within(fd, "app", mut heard, 1_000_000_000u64, false)?.to_i64() } catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { -1i64 } else { 0i64 } }
         if got == 0i64 { break }
+        if got > 0i64 && !http {
+            for x in heard.view_of()[scanned..heard.len()] { if x == '\n' { lines += 1 } }
+            scanned = heard.len()
+        }
     }
-}
-
-priv fn lines_of(b: std.bytes.Bytes) -> u64 {
-    let n: u64 = 0
-    for x in b.view_of() { if x == '\n' { n += 1 } }
-    n
 }
 
 /// The body of an HTTP answer, once all of it is there: a part of an answer is none.
@@ -136,14 +156,14 @@ fn Link.ask(l: Link, line: str) -> str needs { Mac, Wires } fails { Stop } {
     if l.place == "web" {
         out.push_str("POST /blood/do HTTP/1.1\r\nHost: localhost:${l.port}\r\nx-vein-token: ${l.token}\r\nContent-Length: ${line.len()}\r\nConnection: close\r\n\r\n$line")
         send_all(fd, out)?
-        hear(fd, mut heard) { b => body_of(std.text.from_utf8_lossy(b.view_of())) is .Some(_) }
+        hear(fd, mut heard, true)
         let words = std.text.from_utf8_lossy(heard.view_of())
         if words != "" && !words.starts_with("HTTP/1.1 200") { shut(fd); fail Stop { words: "The server of `vein dev` did not take the request. Start `vein dev` again." } }
         answer = body_of(words)
     } else {
         out.push_str("${l.token}\n0 do ${line.len()}\n$line")
         send_all(fd, out)?
-        hear(fd, mut heard) { b => lines_of(b) >= 2 }
+        hear(fd, mut heard, false)
         answer = line_of(std.text.from_utf8_lossy(heard.view_of()))
     }
     shut(fd)
@@ -398,8 +418,8 @@ fn steps_of(lines: Vec<str>) -> Vec<DoStep> fails { Stop } {
         let words = split_words(line)?
         if words.len() == 0 { fail Stop { words: "One of the steps is empty." } }
         if words[0] == "run" { fail Stop { words: "A step cannot be \"run\" itself." } }
-        let (t, given) = called(words[0].clone(), [words[i].clone() for i in 1..words.len()])?
-        out.push(step(t, given)?)
+        let (t, call) = called(words[0].clone(), [words[i].clone() for i in 1..words.len()])?
+        out.push(step(t, call.flat())?)
     }
     out
 }
@@ -428,8 +448,8 @@ fn refuse_old(name: str, bare: Vec<str>, named: Vec<(str, str)>) fails { Stop } 
     }
 }
 
-/// The tool a command line names and what it gives it, in the table's order.
-fn called(name: str, words: Vec<str>) -> (drive.wire.Tool, Vec<str>) fails { Stop } {
+/// The tool a command line names and what it gives it, read by the shared table.
+fn called(name: str, words: Vec<str>) -> (drive.wire.Tool, toolbox.Call) fails { Stop } {
     let flags: Vec<str> = ["gone", "all"]
     if drive.wire.tool(name) is .Some(t) { for a in t.args { if a.takes == .Flag { flags.push(a.name.clone()) } } }
     let bare: Vec<str> = []
@@ -445,50 +465,11 @@ fn called(name: str, words: Vec<str>) -> (drive.wire.Tool, Vec<str>) fails { Sto
     }
     refuse_old(name, bare, named)?
     let t = tool_named(name)?
-    let given = read_args(t, words)?
-    (t, given)
-}
-
-/// Reads the words after `vein do TOOL` by the tool's table. Gives the request's arguments, in the table's order.
-/// Words given without a name fill the arguments that need none, in order; where there are too few for all of them,
-/// those that can be left out are, so that `swipe left` swipes the screen and `swipe Inbox left` that row.
-fn read_args(t: drive.wire.Tool, words: Vec<str>) -> Vec<str> fails { Stop } {
-    let given: Vec<str> = t.args.map { _ => "" }
-    // An argument can be given as "", which is not the same as not at all.
-    let filled: Vec<bool> = t.args.map { _ => false }
-    let loose: Vec<str> = []
-    let i: u64 = 0
-    while i < words.len() {
-        let w = words[i].clone()
-        i += 1
-        if !w.starts_with("--") { loose.push(w); continue }
-        let name = w[2..].clone()
-        let at: Option<u64> = .None
-        for k in 0..t.args.len() { if t.args[k].name == name { at = .Some(k) } }
-        let .Some(k) = at else { fail Stop { words: "${t.name} takes no \"$w\". See: vein help do" } }
-        if t.args[k].takes == .Flag { given[k] = "1" }
-        else if i < words.len() { given[k] = words[i].clone(); i += 1 }
-        else { fail Stop { words: "What should $w be?" } }
-        filled[k] = true
+    let call = match toolbox.parse_words(drive.wire.toolbox_tools(), name.clone(), words.clone()) {
+        .Ok(c) => c,
+        .Err(why) => fail Stop { words: why },
     }
-    let needed: u64 = 0
-    for k in 0..t.args.len() { if t.args[k].bare && t.args[k].needed && !filled[k] { needed += 1u64 } }
-    let spare: u64 = if loose.len() > needed { loose.len() - needed } else { 0u64 }
-    let next: u64 = 0
-    for k in 0..t.args.len() {
-        if next >= loose.len() { break }
-        if !t.args[k].bare || filled[k] { continue }
-        if !t.args[k].needed {
-            if spare == 0u64 { continue }
-            spare -= 1u64
-        }
-        given[k] = loose[next].clone()
-        filled[k] = true
-        next += 1u64
-    }
-    if next < loose.len() { fail Stop { words: "${t.name} takes no \"${loose[next]}\". Words with spaces go in quotes. See: vein help do" } }
-    for k in 0..t.args.len() { if t.args[k].needed && given[k] == "" && !(filled[k] && t.args[k].name == "text") { fail Stop { words: "${t.name} needs ${t.args[k].name}: ${t.args[k].about}." } } }
-    given
+    (t, call)
 }
 
 /// `vein do`: finds the running app, asks it one thing and prints the answer.
@@ -519,9 +500,8 @@ pub fn Project.drive_do(p: Project, args: Vec<str>) -> u8 needs { Mac, Wires } f
     } else if name == "record" && words.len() == 1 && !(words[0] == "start" || words[0] == "check" || words[0] == "stop") {
         p.link_for(app, place)?.record_live(p, words[0].clone())?
     } else {
-        let (t, given) = called(name, words)?
-        let action = to_file(action_for(t, given)?, "$picture.png")
-        p.link_for(app, place)?.act(p, action)?
+        let (_, call) = called(name, words)?
+        doing(p, call, app, place.clone(), "$picture.png")?
     }
     say(if json { answer.data.json() } else { answer.words.clone() })
     if answer.failed { 1 } else { 0 }

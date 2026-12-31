@@ -113,7 +113,9 @@ the test does.
 objects (`{"tool":"tap","target":"Save"}`), and `picture` returns the image itself. It finds the app at each call, so
 it can start before `vein dev` does. `vein mcp --install` says how to set each client up; `--install claude` or
 `cursor` shows what it will change in the project's file and then writes it, leaving everything else byte for byte
-(`--dry-run` only shows it). `codex` prints the command to run.
+(`--dry-run` only shows it). `codex` prints the command to run. The table, the protocol and the loop are shared
+(`pkg/toolbox`, on Blood's own `mcp` package, which answers the discovery of 2026-07-28 and the greeting of
+2025-06-18 and 2025-11-25 alike), so another program's tools are served by the same loop and set up the same way.
 
 ## What it costs an agent
 

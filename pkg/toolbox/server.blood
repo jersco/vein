@@ -1,0 +1,318 @@
+/// The server: a table and a protocol session, fed one line at a time and answering with lines. `serve` is the
+/// one short loop that reads standard input and writes standard output; a program gives it one doing function,
+/// and the command line reaches the same function through `parse_words`.
+namespace toolbox
+
+/// What a server is called, and what every call may also carry.
+pub struct Config {
+    /// The server's name, as a client is told it.
+    pub name: str
+    /// The server's version, as a client is told it.
+    pub version: str
+    /// What a client is told once, at the start.
+    pub instructions: str = ""
+    /// Arguments every call may carry besides its tool's own, such as `app` and `on`. They are not in the
+    /// schemas or the help: they belong to the server, not to a tool.
+    pub extras: Vec<Arg> = []
+}
+
+/// What one line from a client asked for.
+pub enum Heard {
+    /// A tool to run.
+    ToolCall(Call)
+    /// A call the client cancelled. The session has already forgotten its answer.
+    Cancelled
+}
+
+/// A table being served over the protocol.
+pub struct Server {
+    priv table: Vec<Tool>
+    priv extras: Vec<Arg>
+    priv session: mcp.Session
+    priv cancelled: Vec<mcp.CallId>
+}
+
+/// Why a table cannot be served, or a setup cannot be written.
+priv fn bad(message: str) -> Error {
+    Error { message: message.clone() }
+}
+
+/// Whether a table can be served: names once each, choices with choices, defaults of their kind.
+priv fn check_table(table: Vec<Tool>) -> Result<(), Error> {
+    for i in 0..table.len() {
+        let t = table[i].clone()
+        if t.name == "" {
+            return .Err(bad("a tool has no name"))
+        }
+        for j in 0..i {
+            if table[j].name == t.name {
+                return .Err(bad("duplicate tool: ${t.name}"))
+            }
+        }
+        for k in 0..t.args.len() {
+            let a = t.args[k].clone()
+            for m in 0..k {
+                if t.args[m].name == a.name {
+                    return .Err(bad("${t.name} has two arguments called ${a.name}"))
+                }
+            }
+            let wrong = match a.takes {
+                .Choice => a.choices.len() == 0u64 || (a.default != "" && !a.choices.contains(a.default)),
+                .Number => a.default != "" && !number_ok(a.default.clone()),
+                .Whole => a.default != "" && (try std.num.parse_i64(a.default.clone())).ok() is .None,
+                .Flag => a.default != "" && a.default != "1" && a.default != "0",
+                _ => false,
+            }
+            if wrong {
+                return .Err(bad("${t.name} argument ${a.name} does not fit its kind"))
+            }
+        }
+    }
+    .Ok(())
+}
+
+/// A server for `table`, or why it cannot be one.
+pub fn Server.new(config: Config, table: Vec<Tool>) -> Server fails { Error } {
+    match check_table(table.clone()) {
+        .Ok(_) => (),
+        .Err(e) => fail e,
+    }
+    let tools: Vec<mcp.Tool> = []
+    for t in table.clone() {
+        let schema = mcp.Schema.parse(schema_of(t.clone(), table.clone())) catch {
+            mcp.Error { message, .. } => fail bad(message.clone()),
+        }
+        let tool = mcp.Tool.new(t.name.clone(), t.about.clone(), move schema)
+        if t.title != "" {
+            tool = tool.with_title(t.title.clone())
+        }
+        // Only the destructive hint is sent: a client that is told nothing assumes a tool may write, so
+        // `readOnlyHint` would say again what costs nothing, on every list a client ever reads.
+        if t.destroys {
+            tool = tool.with_annotations(mcp.Tool.Annotations {
+                title: .None,
+                read_only_hint: .None,
+                destructive_hint: .Some(true),
+                idempotent_hint: .None,
+                open_world_hint: .None,
+            })
+        }
+        tools.push(tool)
+    }
+    let catalog = mcp.Catalog.new(mcp.Catalog.Spec { tools, resources: .Disabled, resource_templates: [], prompts: .Disabled }) catch {
+        mcp.Error { message, .. } => fail bad(message.clone()),
+    }
+    let session_config = mcp.Session.Config.new(config.name.clone(), config.version.clone())
+    if config.instructions != "" {
+        session_config.instructions = .Some(config.instructions.clone())
+    }
+    let session = mcp.Session.new(move session_config, move catalog) catch {
+        mcp.Error { message, .. } => fail bad(message.clone()),
+    }
+    Server { table: table.clone(), extras: config.extras.clone(), session, cancelled: [] }
+}
+
+/// Feeds one line from the client. Protocol answers queue in the session, for `take_lines`; a tool call whose
+/// arguments refuse the table is answered at once with what is missing, and no call is handed over.
+pub fn Server.feed(mut s: Server, line: str) -> Option<Heard> {
+    let event = s.session.feed(line)
+    let .Some(event) = event else {
+        return .None
+    }
+    match move event {
+        .CallTool(call) => {
+            let .Some(tool) = tool_named(s.table.clone(), call.name.clone()) else {
+                return .None
+            }
+            let args = (try std.json.Value.parse(call.arguments_raw.clone())).ok() ?? .Null
+            match parse_mcp_args(s.table.clone(), s.extras.clone(), tool, args, .Some(call.id), call.meta.progress_token) {
+                .Ok(c) => {
+                    return .Some(.ToolCall(c))
+                },
+                .Err(why) => {
+                    let _ = s.session.reply_tool(call.id, mcp.Tool.Result.error(why))
+                    return .None
+                },
+            }
+        },
+        .Cancelled { call, .. } => {
+            if call is .Some(id) {
+                s.cancelled.push(id)
+            }
+            .Some(.Cancelled)
+        },
+        _ => .None,
+    }
+}
+
+/// Whether the client cancelled `id` before its answer.
+priv fn was_cancelled(s: Server, id: Option<mcp.CallId>) -> bool {
+    let .Some(id) = id else {
+        return false
+    }
+    s.cancelled.any({ c => c == id })
+}
+
+/// Runs one call with the program's doing function, and queues its answer. False where the client cancelled
+/// the call, or there was no call to answer.
+pub fn Server.run(mut s: Server, move call: Call, h: |move Call| -> Answer) -> bool {
+    call.cancelled = was_cancelled(s, call.id)
+    let id = call.id
+    let answer = h(move call)
+    match id {
+        .Some(i) => s.reply(i, answer.clone()),
+        .None => false,
+    }
+}
+
+/// What a sound is, by its bytes: wav where it starts RIFF, ogg where it starts OggS, wav otherwise.
+priv fn sound_mime(sound: Sound) -> str {
+    if sound.mime != "" {
+        return sound.mime.clone()
+    }
+    let b = sound.bytes.clone()
+    if b.len() >= 4u64 && b[0] == 82u8 && b[1] == 73u8 && b[2] == 70u8 && b[3] == 70u8 {
+        return "audio/wav".clone()
+    }
+    if b.len() >= 4u64 && b[0] == 79u8 && b[1] == 103u8 && b[2] == 103u8 && b[3] == 83u8 {
+        return "audio/ogg".clone()
+    }
+    "audio/wav".clone()
+}
+
+/// An answer as the protocol sends it: its words first, then its pictures and sounds, its JSON object beside them.
+priv fn answer_result(a: Answer) -> mcp.Tool.Result {
+    let content: Vec<mcp.Content> = [.Text(a.words.clone())]
+    for p in a.pictures.clone() {
+        content.push(.Image { data_base64: std.enc.base64_str(p.clone(), .Standard), mime_type: "image/png".clone() })
+    }
+    for sound in a.sounds.clone() {
+        content.push(.Audio { data_base64: std.enc.base64_str(sound.bytes.clone(), .Standard), mime_type: sound_mime(sound.clone()) })
+    }
+    let structured: Option<mcp.JsonObject> = .None
+    if a.structured != "" {
+        let got: Option<mcp.JsonObject> = try {
+            .Some(mcp.JsonObject.parse(a.structured.clone())?)
+        } catch {
+            mcp.Error { .. } => .None,
+        }
+        match got {
+            .Some(obj) => {
+                structured = .Some(obj)
+            },
+            .None => {
+                return mcp.Tool.Result.error(if a.words != "" { a.words.clone() } else { "the answer is not a JSON object".clone() })
+            },
+        }
+    }
+    mcp.Tool.Result {
+        content,
+        structured,
+        status: if a.failed { .Error } else { .Ok },
+    }
+}
+
+/// Queues an answer for a call. False where the client already cancelled it.
+pub fn Server.reply(mut s: Server, id: mcp.CallId, a: Answer) -> bool {
+    s.session.reply_tool(id, answer_result(a.clone())) == .Queued
+}
+
+/// Drains the lines the client is to be sent, one message each, without their ends.
+pub fn Server.take_lines(mut s: Server) -> Vec<str> {
+    s.session.take_outbound().map { o => std.text.from_utf8_lossy(o.bytes.view_of()) }
+}
+
+/// Says how far a call has got, at once, where the client asked for progress with a token and the numbers
+/// increase. False where it cannot be said: no token, no increase, or the line is gone. On the command line
+/// there is no token, so it says nothing and is false.
+pub fn Call.progress(mut c: Call, value: f64, total: Option<f64>, message: str) -> bool needs { std.sys.Stdio } {
+    if !value.is_finite() {
+        return false
+    }
+    if total is .Some(t) {
+        if !t.is_finite() {
+            return false
+        }
+    }
+    if c.last_progress is .Some(prev) && value <= prev {
+        return false
+    }
+    let .Some(token) = c.token.clone() else {
+        return false
+    }
+    c.last_progress = .Some(value)
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":")
+    match token.clone() {
+        .Int { value: n } => bytes.push_str("${n}"),
+        .Str { value: text } => std.json.push_str(mut bytes, text.clone()),
+    }
+    bytes.push_str(",\"progress\":${std.json.Value.from_f64(value).encode()}")
+    if total is .Some(t) {
+        bytes.push_str(",\"total\":${std.json.Value.from_f64(t).encode()}")
+    }
+    if message != "" {
+        bytes.push_str(",\"message\":")
+        std.json.push_str(mut bytes, message.clone())
+    }
+    bytes.push_str("}}\n")
+    try {
+        std.sys.Stdio.write_out_no_sigpipe(bytes.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Writes the queued lines to standard output. False where the line is gone, and serving stops.
+priv fn flush(mut s: Server) -> bool needs { std.sys.Stdio } {
+    for line in s.take_lines() {
+        let bytes = std.bytes.of_str("${line}\n")
+        let ok = try {
+            std.sys.Stdio.write_out_no_sigpipe(bytes.view_of())?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+/// Serves the table until the client closes the line: read a line, answer what the protocol answers, run what
+/// it asks with `h`, and write the answers. The loop only needs standard output, so it lives here in the
+/// otherwise screenless package: a `caps: []` package may not hand `.Stdio` on to a dependency, which is what
+/// using `mcp.stdio` from here would take.
+pub fn serve(config: Config, table: Vec<Tool>, h: |move Call| -> Answer) -> () needs { std.sys.Stdio } fails { Error } {
+    let server = Server.new(config, table)?
+    let reader = std.io.StdinLineReader.new(std.io.Options.bounded(mcp.DEFAULT_MAX_MESSAGE_BYTES))
+    loop {
+        let line: Option<str> = .None
+        try {
+            line = reader.next_line()?
+        } catch {
+            std.sys.IoError { .. } => (),
+            std.Malformed { .. } => {
+                line = .Some("?".clone())
+            },
+            std.io.TooLong { .. } => {
+                line = .Some("?".clone())
+            },
+        }
+        let .Some(line) = line else {
+            break
+        }
+        let heard = server.feed(line.clone())
+        if !flush(mut server) {
+            break
+        }
+        if heard is .Some(.ToolCall(call)) {
+            let _ = server.run(move call, h)
+        }
+        if !flush(mut server) {
+            break
+        }
+    }
+}
