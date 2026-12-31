@@ -593,6 +593,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     CGSize full = CGSizeMake(floor(self.bounds.size.width), floor(self.bounds.size.height));
     CGSize size = CGSizeMake(full.width, full.height - _covered);
     CGFloat scale = self.window.screen.scale;
+    if (blood_unseen()) return;
     if (_screen || _suspended || !self.window || size.width < 1 || size.height < 1 || scale <= 0) return;
     if (_handle && _renderer && CGSizeEqualToSize(_size, size) && _scale == scale) return;
     _finger = _other = nil;
@@ -1039,6 +1040,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 
 #include "BloodDrop.inc"
 #include "BloodSeats.inc"
+#include "BloodBeside.inc"
 
 @implementation BloodViewController {
     NSURL *_url;
@@ -1085,6 +1087,9 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     BloodReload *reload = _reload = [[BloodReload alloc] initWithView:self.view swap:^(BloodCode next) { return [weak swap:next] ?: @"no view"; }];
     _surface.trapped = ^(NSString *words) { [reload note:words]; };
     seats_join(reload);
+#if TARGET_OS_MACCATALYST
+    beside_open();
+#endif
     reload.reopen = ^NSString *(uint32_t number, NSData *saved) { BloodSurface *on = (BloodSurface *)seat_asked(number) ?: weak; return on ? [on reopen:saved] : @"There is no screen."; };
     // 280 is `drive.wire.EV_DRIVE`.
     reload.drive = ^BOOL(uint32_t number, NSData *line) { return [weak send:280 mods:0 a:(int32_t)number b:0 text:line]; };

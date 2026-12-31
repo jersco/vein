@@ -158,7 +158,18 @@ goes, and comes back at its address when it is named again.
 `restore before` without a seat is the window's.
 
 An agent that starts `vein dev APP mac` itself says `VEIN_BEHIND=1` before it: the app then opens behind the windows that are
-there.
+there. With `VEIN_UNSEEN=1` it opens no window at all and is not in the Dock: its seats are all there is of it. It keeps what it
+saves in its own project, so copies of one app, each in a checkout of its own, run beside each other without mixing up their data.
+
+Another app can show it, live and with the mouse and the keys, by the plugin `beside`: a studio or an editor that has several
+apps open at once, each a program of its own. One that crashes takes nothing else with it, and comes back into its place when
+it runs again. The app that shows it only needs the file `.vein/drive/APP-mac.json` of its project:
+
+```blood
+beside.live(mut v, "notes", ui.Size { w: 900.0, h: 600.0 }, beside.App { file: s.file.clone(), seat: "left" }, beside.Live { held: true })
+```
+
+Text typed there goes one key at a time: no paste, and no input methods for Chinese or Japanese yet.
 
 An app can list the seats and show what each sees, with the plugin `seats`: `seats.watch` and `seats.live`, with `held: true` while the person has it in hand. The app in a seat
 knows it by `system.look.seat`, and can leave out what only a person needs. It is not in the menu bar, but what it plays

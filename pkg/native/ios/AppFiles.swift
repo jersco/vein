@@ -102,7 +102,7 @@ enum BloodFiles {
     #if targetEnvironment(macCatalyst)
     // On a Mac these folders are shared by every app, and Documents is the person's own. The app keeps to a folder of its own.
     /// The app's own `support`, also while Vein Go shows a project.
-    static let home = own(URL.applicationSupportDirectory)
+    static let home = blood_unseen() ? made(BloodStateURL().deletingLastPathComponent()) : own(URL.applicationSupportDirectory)
     private static let documents = own(home, "Documents")
     private static let temporary = own(FileManager.default.temporaryDirectory)
     private static func own(_ parent: URL, _ name: String = Bundle.main.bundleIdentifier ?? "blood") -> URL {

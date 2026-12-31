@@ -71,7 +71,12 @@ static void hear_stderr(void) {
     hear_stderr();
     _view = view;
     _swap = swap;
+#if TARGET_OS_MACCATALYST
+    // That folder is every app's on a Mac, and several copies of one may run.
+    _dir = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"hot-%d", getpid()]];
+#else
     _dir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"hot"];
+#endif
     // Files from an earlier run belong to older code.
     [NSFileManager.defaultManager removeItemAtPath:_dir error:nil];
     [NSFileManager.defaultManager createDirectoryAtPath:_dir withIntermediateDirectories:YES attributes:nil error:nil];

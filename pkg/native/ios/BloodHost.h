@@ -59,6 +59,18 @@ void blood_seat_unwatch(id _Nonnull watching);
 UIView *_Nullable blood_seat_take(NSString *_Nonnull name);
 void blood_seat_give(NSString *_Nonnull name);
 
+// The same of another app that `vein dev` runs on this Mac, a program of its own (pkg/ui/ext/ios/BloodBeside.inc). `file` says how
+// to reach it: `.vein/drive/APP-mac.json` of its project. It may come and go: "BloodBeside" is posted with `file`, `seat` and
+// `why` it cannot be seen, "" once it can.
+id _Nonnull blood_beside_watch(NSString *_Nonnull file, NSString *_Nonnull seat, CGSize size, bool small, bool runs, void (^_Nonnull frame)(CVPixelBufferRef _Nonnull));
+void blood_beside_unwatch(id _Nonnull watching);
+NSArray<NSDictionary<NSString *, NSString *> *> *_Nonnull blood_besides(void);
+UIView *_Nullable blood_beside_take(NSString *_Nonnull file, NSString *_Nonnull seat);
+void blood_beside_give(UIView *_Nonnull view);
+
+// Whether this run has no window: `VEIN_UNSEEN=1 vein dev APP mac`. Its seats are all there is of it.
+bool blood_unseen(void);
+
 #if BLOOD_GUEST
 // Vein Go: another app's library in place of this app's code, which goes on unseen. See pkg/ui/ext/ios/BloodGuest.inc.
 // The library's path, where its state is kept, and who is told what its menu chose. Returns what went wrong, or "".

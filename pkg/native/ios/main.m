@@ -18,7 +18,24 @@ NSURL *BloodResources(void) {
 #endif
 }
 
+bool blood_unseen(void) {
+#if BLOOD_RELOAD && TARGET_OS_MACCATALYST && !BLOOD_SHARE
+    static bool is;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ is = [NSUserDefaults.standardUserDefaults stringForKey:@"BLOOD_UNSEEN"].length > 0; });
+    return is;
+#else
+    return false;
+#endif
+}
+
 NSURL *BloodStateURL(void) {
+    // Several copies of one app run beside each other without a window: each keeps what it saves in its own project.
+    if (blood_unseen()) {
+        NSURL *own = [NSURL fileURLWithPath:[NSUserDefaults.standardUserDefaults stringForKey:@"BLOOD_UNSEEN"] isDirectory:YES];
+        [NSFileManager.defaultManager createDirectoryAtURL:own withIntermediateDirectories:YES attributes:nil error:nil];
+        return [own URLByAppendingPathComponent:@"state.txt"];
+    }
     NSURL *dir = [NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask
                                              appropriateForURL:nil create:YES error:nil];
 #if TARGET_OS_MACCATALYST
@@ -273,6 +290,14 @@ static void BloodClearBar(UIWindowScene *pane, UIViewController *host) {
         BloodClearBar(pane, self.window.rootViewController);
     }
     pane.sizeRestrictions.minimumSize = CGSizeMake(340, 480);
+#endif
+#if TARGET_OS_MACCATALYST
+    if (blood_unseen()) {
+        // Its code runs from here, and no window is ever put on screen. It is in neither the Dock nor the list of apps.
+        [self.window.rootViewController loadViewIfNeeded];
+        [[NSClassFromString(@"NSApplication") valueForKey:@"sharedApplication"] setValue:@2 forKey:@"activationPolicy"];
+        return;
+    }
 #endif
     [self.window makeKeyAndVisible];
 #if TARGET_OS_MACCATALYST

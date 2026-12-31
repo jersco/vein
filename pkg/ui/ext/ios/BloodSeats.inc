@@ -101,6 +101,8 @@ static void seats_news(void) {
     [self send:Mods mods:0 a:0 b:0 text:nil];
     [self send:KeyUp mods:0 a:0 b:0 text:nil];
 }
+// Another app shows it and hears the mouse and the keys for it (BloodBeside.inc): in hand, with no view of its own in a window.
+- (void)lends { _handed = YES; }
 - (void)take {
     if (_handed) return;
     _handed = YES;
@@ -484,7 +486,7 @@ static BloodSeat *seat_named(NSString *head, NSString **why) {
     unsigned w = 0, h = 0;
     if (parts.count > 1 && sscanf(parts[1].UTF8String, "%ux%u", &w, &h) != 2) { *why = @"After a seat's name comes its size, such as 1280x800."; return nil; }
     if ((w || h) && (w < 64 || h < 64 || w > 4096 || h > 4096)) { *why = @"A seat is 64 to 4096 points wide and high."; return nil; }
-    if (!shown.handle) { *why = @"The app has no window yet."; return nil; }
+    if (!shown.handle && !blood_unseen()) { *why = @"The app has no window yet."; return nil; }
     BloodSeat *s = seats[name];
     if (!s) {
         s = [[BloodSeat alloc] initWithFrame:CGRectZero];

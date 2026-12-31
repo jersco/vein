@@ -10,6 +10,7 @@ What each plugin offers. Every one also has `heard`, which turns a reply into it
 - [attest](#attest): `Event`, `here`, `new_key`, `prove`, `sign`, `check`
 - [background](#background): `Schedule`, `Event`, `here`, `schedule`, `unschedule`, `hold`, `finish`, `due`
 - [barcodes](#barcodes): `Event`, `read`
+- [beside](#beside): `App`, `State`, `Event`, `watch`, `unwatch`, `Live`, `live`
 - [betterauth](#betterauth): `Auth.heard`, `Auth.take`, `User`, `Factor`, `Event`, `Step`, `Auth`, `client`, `Auth.user`, `Auth.loading`, `Auth.start`, `Auth.refresh`, `Auth.sign_up`, `Auth.sign_in`, `Auth.sign_out`, `Auth.social`, `Auth.id_token`, `Auth.magic_link`, `Auth.send_email_otp`, `Auth.email_otp`, `Auth.request_password_reset`, `Auth.reset_password`, `Auth.verify_two_factor`, `Auth.send_two_factor_otp`, `Auth.passkey_options`, `Auth.passkey`, `Auth.fetch`, `Auth.post`, `Auth.send_to_server`, `user`, `signed_in`, `session`, `ended`, `two_factor`, `error`, `done`, `signed_out`, `kept`
 - [biometrics](#biometrics): `Prompt`, `Event`, `confirm`, `confirm_with`, `here`, `kind`
 - [ble](#ble): `Device`, `Characteristic`, `Event`, `here`, `access`, `ask`, `scan`, `connect`, `disconnect`, `read`, `write`, `watch`, `uuid`, `unwatch`
@@ -662,6 +663,69 @@ The answer arrives in `heard`, with the number this returns.
 
 ```blood
 pub fn read<Msg>(mut c: ui.Cmds<Msg>, path: str) -> u64
+```
+
+## beside
+
+### App
+
+An app that runs, by the file in which its `vein dev` says how to reach it: `.vein/drive/NAME-mac.json` in its project.
+Which seat of it is looked at is by name; small letters, digits and -.
+
+```blood
+pub struct App { pub file: str, pub seat: str = "beside" }
+```
+
+### State
+
+Whether it can be seen: `why` not, or "".
+
+```blood
+pub struct State { pub file: str, pub seat: str, pub why: str = "" }
+```
+
+### Event
+
+```blood
+pub enum Event {
+    Says(beside.State)
+    Failed(native.Error)
+}
+```
+
+### beside.watch
+
+Sends `Says` for each app that is shown, and again whenever one comes or goes, until `unwatch`.
+
+```blood
+pub fn watch<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+### beside.unwatch
+
+Ends the `watch` that gave this number.
+
+```blood
+pub fn unwatch<Msg>(mut c: ui.Cmds<Msg>, id: u64)
+```
+
+### Live
+
+```blood
+pub struct Live {
+    /// Its time goes on. Without this it stands still between what is done there.
+    pub runs: bool = true
+    /// The mouse, the wheel and the keys over the picture go to it.
+    pub held: bool = false
+}
+```
+
+### beside.live
+
+What the app draws, `size` points large: its page is laid out for just that.
+
+```blood
+pub fn live<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, app: beside.App, spec: Live = Live {})
 ```
 
 ## betterauth

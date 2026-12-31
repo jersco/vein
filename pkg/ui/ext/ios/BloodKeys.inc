@@ -35,6 +35,7 @@ enum { PressesTellModifiers = !TARGET_OS_MACCATALYST };
     }];
 }
 - (void)leaveModifiers {
+    if (!_modifiers) return;
     [(Class<BloodEvents>)NSClassFromString(@"NSEvent") removeMonitor:_modifiers];
     _modifiers = nil;
 }
