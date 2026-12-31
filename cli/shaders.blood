@@ -185,6 +185,23 @@ fn Project.folders_shaded(p: Project, files: Vec<str>) -> Vec<str> needs { std.s
     found
 }
 
+/// Whether the code in `text` is not what was last built from `file`, and remembers it. Not asked of the file itself: with two
+/// sessions on one folder the first writes it, and to the second it would look as if nothing had changed.
+fn news_to(mut built: Map<str, u64>, file: str, text: str) -> bool {
+    let sum = hash(without_sums(text))
+    if built.contains(file) && (built.get(file) ?? 0) == sum { return false }
+    built.insert(file.clone(), sum)
+    true
+}
+
+test "code that another session wrote first is still news to this one" {
+    let (mine, others): (Map<str, u64>, Map<str, u64>) = (Map.new(), Map.new())
+    assert news_to(mut others, "a", "one") && news_to(mut mine, "a", "one")
+    assert !news_to(mut mine, "a", "one") && news_to(mut mine, "a", "two")
+    // The sums in front are not code.
+    assert !news_to(mut mine, "a", "// from shader/x.blood 12\ntwo")
+}
+
 /// Saved shaders are translated first, and what comes of them is built in their place. The files to go on with.
 fn Session.shaders(mut s: Session, files: Vec<str>) -> Vec<str> needs { Mac, Wires } {
     // Not one that was saved away: its function stays in the made file until another shader of its folder is saved.
@@ -201,11 +218,11 @@ fn Session.shaders(mut s: Session, files: Vec<str>) -> Vec<str> needs { Mac, Wir
     let wrong = ""
     try {
         for folder in s.p.folders_shaded(mine) {
-            let (count, new_) = translate(folder, "", s.p.shelf())?
+            let (count, _) = translate(folder, "", s.p.shelf())?
             let file = s.watch.brought(join(folder, SHADERS))
             written.push(file.clone())
             // After a mistake the places are still showing it: they get the code again, changed or not.
-            if count > 0 && (new_ || s.shader_wrong) { made.push(file) }
+            if count > 0 && (news_to(mut s.shaders_built, file, read_text(file)?) || s.shader_wrong) { made.push(file) }
         }
     } catch { Stop { words } => wrong = words.clone() }
     let ms = ms_since(start)

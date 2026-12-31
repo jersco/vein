@@ -22,6 +22,7 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 - A tool of `toolbox` that a client calls with a flag the command line writes as `--name` gets it so in `Call.argv`. It was
   refused as a word too many.
 - `vein dev` tells macOS that a Mac app changed before it opens it, so that the Dock shows a new icon and not the first it ever saw.
+- With two `vein dev` on one folder of shaders, both apps show a saved shader. The second one thought it the same as before.
 - On newer versions of macOS a window with `"bar": "clear"` takes clicks in its top row again: the system's empty title bar lay
   over it and kept them all.
 - `VEIN_BEHIND=1 vein dev APP mac` opens the app behind the windows that are there. An app that is opened again after a
