@@ -4,10 +4,12 @@ final class SensorsPlugin: Plugin, SensorsCalls {
     private let manager = CMMotionManager(), pedometer = CMPedometer()
 
     func watch(timesPerSecond: Double, answers: Answers<SensorsEvent>) async throws {
-        guard manager.isDeviceMotionAvailable else { throw Failure(.unavailable, "This device has no motion sensors.") }
-        manager.deviceMotionUpdateInterval = 1 / min(max(1, timesPerSecond), 100)
-        answers.onStop { [manager] in manager.stopDeviceMotionUpdates() }
-        manager.startDeviceMotionUpdates(to: .main) { motion, _ in
+        // Its own manager, as `attitude`: all calls share one CMMotionManager would let the end of one stop the others.
+        let own = CMMotionManager()
+        guard own.isDeviceMotionAvailable else { throw Failure(.unavailable, "This device has no motion sensors.") }
+        own.deviceMotionUpdateInterval = 1 / min(max(1, timesPerSecond), 100)
+        answers.onStop { own.stopDeviceMotionUpdates() }
+        own.startDeviceMotionUpdates(to: .main) { motion, _ in
             guard let motion else { return }
             let g = motion.gravity, a = motion.userAcceleration
             MainActor.assumeIsolated { answers.send(.tilt(x: g.x, y: g.y, z: g.z, pushX: a.x, pushY: a.y, pushZ: a.z)) }

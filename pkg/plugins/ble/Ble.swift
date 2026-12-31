@@ -4,7 +4,7 @@ import CoreBluetooth
 final class BlePlugin: Plugin, BleCalls, CBCentralManagerDelegate, CBPeripheralDelegate {
     // Made on the first call: making it is what asks the person.
     private var central: CBCentralManager?
-    private var starting: [CheckedContinuation<Void, Never>] = []
+    private var starting: [CheckedContinuation<Void, Error>] = []
     private var scans: [Int: (services: [CBUUID], answers: Answers<BleEvent>)] = [:]
     private var told: [Int: Set<UUID>] = [:]
     private var devices: [UUID: CBPeripheral] = [:]
@@ -18,7 +18,7 @@ final class BlePlugin: Plugin, BleCalls, CBCentralManagerDelegate, CBPeripheralD
     private func radio() async throws -> CBCentralManager {
         if central == nil { central = CBCentralManager(delegate: self, queue: .main, options: [CBCentralManagerOptionShowPowerAlertKey: false]) }
         let central = central!
-        if central.state == .unknown || central.state == .resetting { await withCheckedContinuation { starting.append($0) } }
+        if central.state == .unknown || central.state == .resetting { try await withCheckedThrowingContinuation { (next: CheckedContinuation<Void, Error>) in starting.append(next) } }
         switch central.state {
         case .poweredOn: return central
         case .poweredOff: throw Failure(.unavailable, "Bluetooth is turned off.")
@@ -29,10 +29,29 @@ final class BlePlugin: Plugin, BleCalls, CBCentralManagerDelegate, CBPeripheralD
     }
 
     override func end() {
+        // Everything waiting is answered once, here, with the tables cleared first: a continuation answered
+        // again crashes, and the callbacks and the 15 s timeout that may come after find nothing left to answer.
+        // A disconnect that was asked for is answered disconnected, as on Android and in `gone`.
+        let start = starting; starting = []
+        for next in start { next.resume(throwing: Failure(.cancelled, "Disconnected.")) }
+        let wait = waiting; waiting = [:]
+        for (key, list) in wait {
+            if key.hasPrefix("disconnect ") {
+                let id = String(key.dropFirst("disconnect ".count)).lowercased()
+                for next in list { next.resume(returning: .disconnected(id)) }
+            } else {
+                for next in list { next.resume(throwing: Failure(.cancelled, "Disconnected.")) }
+            }
+        }
+        let openScans = scans; scans = [:]
+        for scan in openScans.values { scan.answers.end() }
+        let openWatches = watches; watches = [:]
+        for watchers in openWatches.values { for answers in watchers.values { answers.end() } }
+        let connected = devices
+        (told, devices, unread, tries) = ([:], [:], [:], [:])
         guard let central else { return }
         if central.state == .poweredOn { central.stopScan() }
-        for device in devices.values where device.state != .disconnected { central.cancelPeripheralConnection(device) }
-        (scans, told, watches) = ([:], [:], [:])
+        for device in connected.values where device.state != .disconnected { central.cancelPeripheralConnection(device) }
     }
 
     // MARK: Finding

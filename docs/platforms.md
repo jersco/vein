@@ -55,8 +55,8 @@ TestFlight or the App Store, which needs a paid Apple developer account. Sending
 ## The Mac
 
 The same app is a Mac app: `vein dev mac` runs it in a window, and `vein build mac` makes an `.app`. The window can be
-dragged to any size from 340 by 480 points up, and the Mac keeps the size a person gave it. The size it has the first
-time it opens on a Mac goes in `app.json`, in points:
+dragged to any size from 340 by 480 points up, and the Mac keeps the size and place a person gave it: an app reopens
+where it was left. The size it has the first time it opens on a Mac goes in `app.json`, in points:
 
 ```json
 "mac": { "window": { "width": 420, "height": 560 } }
@@ -64,6 +64,20 @@ time it opens on a Mac goes in `app.json`, in points:
 
 vein refuses a width under 340, a height under 480 and anything that is not a whole number. `vein config` says what it
 read. An app that has opened on that Mac before keeps the window it had.
+
+With `"bar": "clear"` beside the size, the page goes up behind the title bar: there is no title, and the Mac's three
+buttons stand over the app's own top row:
+
+```json
+"mac": { "window": { "width": 1440, "height": 810, "bar": "clear" } }
+```
+
+The app is told by its safe insets how much room the buttons take: `safe.top` is the strip they stand in, and 70
+points at the left is theirs. The empty parts of that strip drag the window, a double click in them zooms it as on
+any title bar, and the app's own keys in its top row still work. In full screen the room is given back. A wide-window
+app does not lay this out itself: `vein.workbench_view` puts its top row there, after the buttons, with a rail at
+the left that `cmd+b` folds away, the work in the middle, an inspector at the right and a strip at the foot, and
+`vein.workbench_layout` says which of its sides stand at a window's width.
 
 ## The launch screen
 

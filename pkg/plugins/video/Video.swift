@@ -27,10 +27,7 @@ private final class VideoView: NativeView, VideoPlayerView {
         screen.player = player
         screen.view.backgroundColor = .black
         addSubview(screen.view)
-        clock = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2), queue: .main) { [weak self] t in
-            // Also when it stops, goes on or jumps, which is how the app hears where a paused one is.
-            MainActor.assumeIsolated { if let self, self.player.currentItem?.status == .readyToPlay { self.say(VideoEvent.time(t.seconds)) } }
-        }
+        startClock()
         NotificationCenter.default.addObserver(self, selector: #selector(ended), name: AVPlayerItem.didPlayToEndTimeNotification, object: nil)
         // The person's own buttons start and unmute it too.
         hearing = [
@@ -43,11 +40,18 @@ private final class VideoView: NativeView, VideoPlayerView {
     override func willMove(toWindow window: UIWindow?) {
         super.willMove(toWindow: window)
         away = window == nil
-        guard away else { return }
+        // Coming back into a window puts the clock back, which leaving took away.
+        guard away else { if clock == nil { startClock() }; return }
         player.pause()
         if let clock { player.removeTimeObserver(clock) }
         clock = nil
         quiet()
+    }
+    private func startClock() {
+        clock = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2), queue: .main) { [weak self] t in
+            // Also when it stops, goes on or jumps, which is how the app hears where a paused one is.
+            MainActor.assumeIsolated { if let self, self.player.currentItem?.status == .readyToPlay { self.say(VideoEvent.time(t.seconds)) } }
+        }
     }
 
     /// Takes the sound while it can be heard. One that plays behind takes it muted too: it needs the session to go on.

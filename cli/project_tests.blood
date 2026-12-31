@@ -1,0 +1,55 @@
+/// The bundle identifier in app.json: it goes unquoted into `adb shell` lines, so `look` refuses one that is not
+/// letters, digits, `_` and `-` in parts separated by dots, each part beginning with a letter.
+namespace tool.project_tests
+
+/// What `look` says for an app in `.vein/` whose bundle is `bundle`, or "" when it reads it.
+priv fn refused(at: str, bundle: str) -> str needs { tool.Mac } fails { tool.Stop } {
+    let home = tool.here()
+    let root = "$home/.vein/test-project/$at"
+    tool.remove(root)
+    let base = "Dep { name: \"ui\", allow_ffi: true }, Dep { name: \"vein\", allow_ffi: true }, Dep { name: \"native\", allow_ffi: true }"
+    for (file, text) in [
+        ("toy/package.blood", "Package { name: \"toy\", deps: [$base] }\n"),
+        ("toy/app.json", "{\"name\": \"Toy\", \"bundle\": \"$bundle\"}"),
+        ("toy/app.blood", tool.read_text("$home/templates/blank/app.blood")?.replace("blank", "toy")),
+    ] { tool.write("$root/$file", std.bytes.of_str(text).view_of())? }
+    let p = tool.Project { home, root: root.clone(), pkg: "../../../pkg", apps: [], packs: [] }
+    let said = try { p.look()?; "" } catch { tool.Stop { words, .. } => words.clone() }
+    tool.remove(root)
+    said
+}
+
+test "a bundle is letters, digits, _ and - in parts beginning with a letter, or empty" {
+    provide { std.sys.Host } {
+        assert refused("plain", "com.example.toy")? == ""
+        assert refused("one", "toy")? == "" && refused("empty", "")? == ""
+        assert refused("mixed", "A1.b-2_c.D")? == ""
+        for bad in ["1com.example", "com.1example", "com..example", "com.example.", ".com.example", "com.example toy", "com/example", "com.example;rm"] {
+            let said = refused("bad", bad)?
+            assert said.contains("\"$bad\"") && said.contains("is not a bundle identifier")
+        }
+    }
+}
+
+/// What a project gets of a framework with two packages, when its one package has `deps`.
+priv fn brought(at: str, deps: str) -> (bool, bool) needs { tool.Mac } fails { tool.Stop } {
+    let root = "${tool.here()}/.vein/test-bring/$at"
+    tool.remove(root)
+    for (file, text) in [
+        ("home/pkg/ui/package.blood", "Package { name: \"ui\" }\n")
+        ("home/pkg/toolbox/package.blood", "Package { name: \"toolbox\", deps: [Dep { name: \"mcp\", source: .Blood }] }\n")
+        ("notes/cli/package.blood", "Package { name: \"notes_cli\", deps: [$deps] }\n")
+    ] { tool.write("$root/$file", std.bytes.of_str(text).view_of())? }
+    let p = tool.Project { home: "$root/home", root: "$root/notes", pkg: ".vein/pkg", apps: [], packs: [] }
+    p.bring()?
+    let has = (tool.exists("$root/notes/.vein/pkg/ui/package.blood"), tool.exists("$root/notes/.vein/pkg/toolbox"))
+    tool.remove(root)
+    has
+}
+
+test "a project has the toolbox, which needs a package from outside, only when it names it" {
+    provide { std.sys.Host } {
+        assert brought("without", "")? == (true, false)
+        assert brought("with", "Dep { name: \"toolbox\" }")? == (true, true)
+    }
+}

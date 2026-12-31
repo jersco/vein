@@ -24,10 +24,7 @@ final class GeofencePlugin: Plugin, GeofenceCalls, CLLocationManagerDelegate {
         return .access(may)
     }
     func ask() async throws -> GeofenceEvent {
-        if manager.authorizationStatus == .notDetermined {
-            manager.requestWhenInUseAuthorization()
-            while manager.authorizationStatus == .notDetermined { try await Task.sleep(for: .milliseconds(100)) }
-        }
+        try await LocationPlugin.asked(manager)
         if manager.authorizationStatus == .authorizedWhenInUse {
             manager.requestAlwaysAuthorization()
             // iOS asks at once, or keeps it for later. The app is not active while it asks.

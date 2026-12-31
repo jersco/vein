@@ -1,0 +1,75 @@
+/// `vein.bare.strip` with a slide several strips share: when what is in it shrinks, it goes back, and not while held.
+namespace vein.bare.strip_tests
+
+pub enum Msg { Pick(u64) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    words: u64 = 8u64
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { () }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0), gap: 24.0 }) { mut v =>
+        let shared = v.slide("shared", 0.0)
+        for row in ["own", "other"] {
+            vein.bare.strip(mut v, e, row, ui.Box { h: .Fixed(44.0), gap: 8.0 }, .Some(shared)) { mut v, move _at =>
+                for i in 0..s.words {
+                    v.col("w$i", ui.Box.fixed(100.0, 44.0)) { mut v => vein.text(mut v, e, "w", "$row $i", .Body, .Primary) }
+                }
+            }
+        }
+    }
+}
+
+priv fn ready() -> (testing.Phone<Msg>, App) {
+    let p = testing.phone<Msg>()
+    let app = App { system: p.system }
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    (move p, move app)
+}
+
+/// Drags what says `words` by `by` points, slowly enough that nothing is flung. The finger stays down.
+priv fn drag_held(mut p: testing.Phone<Msg>, mut app: App, words: str, by: f32) {
+    let at = p.rect(words)
+    let (x, y) = (at.x + at.w * 0.5, at.y + at.h * 0.5)
+    p.finger_down(mut app, x, y)
+    p.move_to(mut app, x + by, y, 1.0)
+    p.rest(mut app, 0.2)
+}
+
+test "strip: a shared strip goes back when its content shrinks, and the one sharing its slide goes with it" {
+    let (p, app) = ready()
+    let off = p.rect("own 1").x
+    drag_held(mut p, mut app, "own 1", -60.0)
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(off - p.rect("own 1").x > 45.0, "went ${off - p.rect("own 1").x}")
+    app.words = 3u64
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(std.f32.abs(p.rect("own 1").x - off) < 1.0, "back where it starts: ${p.rect("own 1").x - off}")
+    assert p.check(std.f32.abs(p.rect("other 1").x - p.rect("own 1").x) < 1.0, "the other went back with it")
+}
+
+test "strip: a shared strip does not go back while a finger holds it, though its content shrank" {
+    let (p, app) = ready()
+    let off = p.rect("own 1").x
+    drag_held(mut p, mut app, "own 1", -60.0)
+    assert p.check(off - p.rect("own 1").x > 45.0, "went ${off - p.rect("own 1").x}")
+    app.words = 3u64
+    p.frame(mut app)
+    assert p.check(off - p.rect("own 1").x > 10.0, "still held out: ${off - p.rect("own 1").x}")
+    p.lift(mut app)
+    let _ = p.settle(mut app)
+    p.show(mut app)
+    let _ = p.settle(mut app)
+    assert p.check(std.f32.abs(p.rect("own 1").x - off) < 1.0, "back where it starts: ${p.rect("own 1").x - off}")
+}

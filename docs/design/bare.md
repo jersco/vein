@@ -290,6 +290,7 @@ another drawing.
 | `vein.tab_view`, `vein.tab_view_look` | a | tabs — the bar is `vein.bare.tabs`, and `tab_view_look` is Vein's drawing of it | shell |
 | `vein.navigation_stack` | d | nothing of a look: you draw every page, and its head with `vein.bare.header`. The slide and the swipe back are the platform's own way, which `theme.motion.push` paces | shell |
 | `vein.sidebar_view` | a | sidebar — a column of places or a drawer over the page, its finger, its edge and its keys | shell |
+| `vein.workbench_view` | a | sidebar, split — named slots on one ground; the rail folds as a sidebar does, the row as a split does, and the fold keys and menu words are `shortcut` | shell |
 | `vein.split_view` | a | split — which columns stand, the swipe back and the edges | shell |
 | `vein.navigation`, `vein.hero_navigation`, `vein.screen` | a | header — made of `vein.bare.header` | shell |
 | `board.bare.grid`, `board.grid_look` | a | reorder — the grid's behaviour, its own in `pkg/board`, and Vein's look of it | board |

@@ -49,14 +49,37 @@ enum BloodFiles {
     static func url(_ path: String) -> URL {
         #if BLOOD_GUEST
         if let guest {
-            if path.hasPrefix("tmp:") { return made(temporary(of: guest.lastPathComponent)).appending(path: path.dropFirst(4)) }
-            if path.hasPrefix("asset:") { return guest.appending(path: "app/assets").appending(path: path.dropFirst(6)) }
-            return guest.appending(path: "data").appending(path: path)
+            if path.hasPrefix("tmp:") { return inside(made(temporary(of: guest.lastPathComponent)), String(path.dropFirst(4))) }
+            if path.hasPrefix("asset:") { return inside(guest.appending(path: "app/assets"), String(path.dropFirst(6))) }
+            return inside(guest.appending(path: "data"), path)
         }
         #endif
-        if path.hasPrefix("tmp:") { return temporary.appending(path: path.dropFirst(4)) }
-        if path.hasPrefix("asset:") { return BloodResources().appending(path: "assets").appending(path: path.dropFirst(6)) }
-        return documents.appending(path: path)
+        if path.hasPrefix("tmp:") { return inside(temporary, String(path.dropFirst(4))) }
+        if path.hasPrefix("asset:") { return inside(BloodResources().appending(path: "assets"), String(path.dropFirst(6))) }
+        return inside(documents, path)
+    }
+    /// A path stays in the folder it names, as on Android (which refuses it): `../` out of it, and a link out of it,
+    /// must not reach another project's data or the person's own files. Most callers cannot throw (a view's update, a
+    /// picker callback), so a path that leads out names a fresh file inside the root, which is surely not there: reads
+    /// find nothing and writes land nowhere that is ever read back. Both sides are resolved the same way, so /var and
+    /// /private/var, and a link inside the root, are told apart from a way out of it.
+    private static func inside(_ root: URL, _ relative: String) -> URL {
+        let candidate = root.appending(path: relative)
+        let folder = real(root)
+        let place = real(candidate)
+        if place == folder || place.hasPrefix(folder + "/") { return candidate }
+        return root.appending(path: ".blood-outside-\(UUID().uuidString)")
+    }
+    /// Where it is with every link followed, also for a file that is not there yet: Apple follows links, and takes
+    /// `/private` off, only for what exists. An iPhone keeps `tmp` in `/private/var/…`.
+    private static func real(_ url: URL) -> String {
+        var there = url.standardized, rest: [String] = []
+        while there.pathComponents.count > 1, !FileManager.default.fileExists(atPath: there.path) {
+            rest.insert(there.lastPathComponent, at: 0)
+            there.deleteLastPathComponent()
+        }
+        let path = rest.reduce(there.resolvingSymlinksInPath().path) { $0 + "/" + $1 }
+        return path.hasPrefix("/private/") ? String(path.dropFirst(8)) : path
     }
     /// For what the app keeps and nobody opens, such as its database.
     static var support: URL {

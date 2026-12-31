@@ -52,7 +52,8 @@ class HttpPlugin : Plugin(), HttpCalls {
         answers.onStop { stopped = true; open?.let { beside(it::disconnect) } }
         work(answers) {
             try {
-                val wait = (request.timeout * 1000).toInt().coerceAtLeast(1)
+                // A timeout of 0 or below is no limit: for HttpURLConnection 0 is exactly that.
+                val wait = if (request.timeout > 0) (request.timeout * 1000).toInt().coerceAtLeast(1) else 0
                 val c = askServer(url, request.method, request.headers.map { it.name to it.value }, request.body) { it.connectTimeout = wait; it.readTimeout = wait; open = it }
                 val status = c.responseCode; val from: InputStream? = if (status >= 400) c.errorStream else c.inputStream
                 val got: ByteArray

@@ -104,6 +104,7 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Viewer](#viewer): `Viewer`, `viewer`
 - [Week strip](#week-strip): `WeekSpec`, `week_strip`
 - [Wheel](#wheel): `wheel`, `time_picker`, `date_wheel`, `duration_picker`
+- [Workbench](#workbench): `Workbench`, `WorkbenchTap`, `Workbench.follow`, `WorkbenchSpec`, `workbench_layout`, `WorkbenchPart`, `workbench_view`
 - [Wrap](#wrap): `Bit`, `Piece`, `rich_starts`
 - [Zoomable](#zoomable): `Zoomable`, `zoomable`
 
@@ -9161,6 +9162,11 @@ pub struct Chosen {
     keys: Vec<u64> = []
     /// Counts the changes, by which what is made from the chosen rows knows that it is old.
     version: u64 = 0
+    /// How many of the rows there are chosen, at `version` for `live_rows` rows: set by `Table` when it sees the
+    /// rows. Keys of rows that are gone stay in `keys`, for their rows may come back, and are not counted here.
+    live: u64 = 0
+    live_at: u64 = 0
+    live_rows: Option<u64> = .None
 }
 ```
 
@@ -9172,7 +9178,8 @@ pub fn Chosen.has(c: Chosen, key: u64) -> bool
 
 ### vein.Chosen.count
 
-How many of `rows` rows are chosen.
+How many of `rows` rows are chosen. Where the rows were counted for this choice and this many rows, that count:
+keys of rows that are gone are not in it. Until then, as many keys as there are.
 
 ```blood
 pub fn Chosen.count(c: Chosen, rows: u64) -> u64
@@ -10418,6 +10425,134 @@ A length of time up to a day, in minutes.
 
 ```blood
 pub fn duration_picker<Msg: std.Storable>(mut v: ui.View<Msg>, e: Env, key: str, minutes: i64, send: |i64| -> Msg)
+```
+
+## Workbench
+
+### Workbench
+
+What is kept of a workbench: whether its rail and its inspector stand. Keep one in your app,
+`bench: vein.Workbench = vein.Workbench {}`, and pass what `workbench_view` sends to `follow`.
+
+```blood
+pub struct Workbench {
+    /// The rail at the left stands.
+    pub side: bool = true
+    /// The inspector at the right stands.
+    pub inspector: bool = false
+}
+```
+
+### WorkbenchTap
+
+What a tap or a key asks of a workbench.
+
+```blood
+pub enum WorkbenchTap {
+    /// Show or hide the rail: the rail's button, or its keys (`cmd+b` as written).
+    ToggleSide
+    /// Show or hide the inspector.
+    ToggleInspector
+    /// The rail stands, or not.
+    Side(bool)
+    /// The inspector stands, or not.
+    Inspector(bool)
+}
+```
+
+### vein.Workbench.follow
+
+```blood
+pub fn Workbench.follow(mut b: Workbench, t: WorkbenchTap)
+```
+
+### WorkbenchSpec
+
+What a window folds away first, in the order it goes: the inspector, then the rail. The middle keeps `main_min`
+points as long as it can, so a narrow window loses its sides before it loses its work.
+
+```blood
+pub struct WorkbenchSpec {
+    /// How much of the window the work in the middle needs at the least, before the sides fold.
+    pub main_min: f32 = 520.0
+    /// How wide the rail starts.
+    pub side_w: f32 = 240.0
+    /// How wide the inspector starts.
+    pub inspector_w: f32 = 300.0
+    /// How high the top row is. Where the window's own buttons stand over the app, the row is in line with them and at
+    /// least as high as they need; else it is under what the system has at the top. 0 is the theme's `nav_bar`.
+    pub bar_h: f32 = 0.0
+    /// The top row stands. Without it the rail, the work and the inspector reach the window's top edge.
+    pub bar: bool = true
+    /// The strip at the foot stands, and `body` is asked for it.
+    pub foot: bool = false
+    /// The area the window's own buttons take at its top left, when the system draws them over the app, as a Mac's
+    /// three buttons over a clear title bar. The top row starts after them. Left `.None`, a window that is used with
+    /// a mouse and has something of the system's over its top has them, 70 points wide and `safe.top` high.
+    pub buttons: Option<ui.Size> = .None
+    /// The ground the frame paints behind its slots. Left `.None`, it is the theme's `background`. A colour with
+    /// no opacity paints nothing, and what stands behind the frame (a canvas, a picture) shows through.
+    pub ground: Option<ui.Color> = .None
+    /// The rail's keys, such as "cmd+b": they show and hide it wherever the keyboard is. "" binds nothing.
+    pub side_keys: str = "cmd+b"
+    /// The inspector's keys, as `side_keys`. "" binds nothing.
+    pub inspector_keys: str = ""
+    /// The rail's words in the menu bar, with `side_keys` beside them. "" puts nothing there.
+    pub side_words: str = ""
+    /// The inspector's words in the menu bar, as `side_words`. "" puts nothing there.
+    pub inspector_words: str = ""
+}
+```
+
+### vein.workbench_layout
+
+Which of a workbench's sides stand in a window `wide` across: a side the app folded stays folded; of the sides
+that stand, the inspector goes first when the middle would be left less than `spec.main_min`.
+
+```blood
+pub fn workbench_layout(wide: f32, spec: WorkbenchSpec, bench: Workbench) -> (bool, bool)
+```
+
+### WorkbenchPart
+
+What a `workbench_view` asks its body to draw, in the order it stands.
+
+```blood
+pub enum WorkbenchPart {
+    /// In the top row, after the window's own buttons: the app's name, its tools, its transport.
+    Bar
+    /// In the rail at the left.
+    Side
+    /// The work, in the middle: what is left of the window.
+    Main
+    /// In the inspector at the right.
+    Inspector
+    /// In the strip at the foot, when `spec.foot` is on.
+    Foot
+}
+```
+
+### vein.workbench_view
+
+The workbench: `body` draws each `WorkbenchPart` that stands, in its slot, with the slot's own size as
+`v.width()` and `v.height()`. `send` gets what the rail's and the
+inspector's keys and menu words ask for; the app answers with `bench.follow(tap)`. The middle is drawn last in
+the row but takes what the sides leave.
+
+```blood
+vein.workbench_view(mut v, e, "bench", s.bench, vein.WorkbenchSpec { foot: true }, { t => .Bench(t) }) { mut v, part =>
+    match part {
+        .Bar => title(mut v, e),
+        .Side => places(mut v, e),
+        .Main => desk(mut v, e),
+        .Inspector => controls(mut v, e),
+        .Foot => status(mut v, e),
+    }
+}
+```
+
+```blood
+pub fn workbench_view<Msg: std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, bench: Workbench, spec: WorkbenchSpec, send: |WorkbenchTap| -> Msg, body: |mut ui.View<Msg>, move WorkbenchPart| -> ())
 ```
 
 ## Wrap

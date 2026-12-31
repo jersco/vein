@@ -18,10 +18,7 @@ final class TripPlugin: Plugin, TripCalls, CLLocationManagerDelegate {
     func here() async throws -> TripEvent { .here(await LocationPlugin.here()) }
     func access() async throws -> TripEvent { .access(LocationPlugin.access(manager)) }
     func ask() async throws -> TripEvent {
-        if manager.authorizationStatus == .notDetermined {
-            manager.requestWhenInUseAuthorization()
-            while manager.authorizationStatus == .notDetermined { try await Task.sleep(for: .milliseconds(100)) }
-        }
+        try await LocationPlugin.asked(manager)
         return try await access()
     }
     func watch(how: TripWatch) async throws {

@@ -107,6 +107,12 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews, UIImagePickerControl
     nonisolated(unsafe) let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "blood.camera"), photo = AVCapturePhotoOutput(), scanner = AVCaptureMetadataOutput()
     private var allowed = false, open = true, front: Bool?, code = "", torch = false, codes = false
+    /// True while the view is away and the session is stopped: `resume` starts it again. `stop` is for good.
+    private var paused = false
+    /// True while a `start` is still on its way, so that nothing starts it twice at once.
+    private var starting = false
+    /// Which camera the session was set up for, against the front last asked for.
+    private var configuredFront: Bool?
     private var flash = CameraFlash.off, zoom = 1.0
     /// Frames for Blood, where someone wants them.
     private let frames: AVCaptureVideoDataOutput?
@@ -125,7 +131,7 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews, UIImagePickerControl
         self.codes = codes
         self.flash = flash
         self.zoom = zoom
-        if self.front != front { self.front = front; start() } else if allowed { scan(); adjust() }
+        if self.front != front { self.front = front; if !paused { start() } } else if allowed { scan(); adjust() }
     }
     func shoot() {
         guard allowed, let c = photo.connection(with: .video), c.isActive else { return }
@@ -136,7 +142,21 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews, UIImagePickerControl
         if photo.supportedFlashModes.contains(burst) { settings.flashMode = burst }
         photo.capturePhoto(with: settings, delegate: self)
     }
-    func stop() { open = false; film?.stopRecording(); let s = session; queue.async { s.stopRunning() } }
+    /// Let go for good: what is still starting stays off, and `resume` will not bring it back.
+    func stop() { open = false; paused = true; film?.stopRecording(); let s = session; queue.async { s.stopRunning() } }
+    /// The view is away: the session stops, and `resume` starts it again with the values last set.
+    func pause() { paused = true; film?.stopRecording(); let s = session; queue.async { s.stopRunning() } }
+    /// The view is back: the session runs again, with no second start while one is still on its way.
+    func resume() {
+        guard open, front != nil else { return }
+        paused = false
+        if starting { return }
+        if allowed, front == configuredFront {
+            scan(); adjust()
+            let s = session
+            queue.async { s.startRunning() }
+        } else { start() }
+    }
 
     /// Apple's view of the camera, where there is one: it is turned as the phone is held.
     var shown: AVCaptureVideoPreviewLayer?
@@ -231,7 +251,9 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews, UIImagePickerControl
     }
 
     private func start() {
+        starting = true
         Task {
+            defer { starting = false }
             guard await AVCaptureDevice.requestAccess(for: .video) else { return problem(.denied, "Camera access is off. You can turn it on in Settings.") }
             guard open else { return }
             guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: front == true ? .front : .back) ?? AVCaptureDevice.default(for: .video),
@@ -253,11 +275,12 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews, UIImagePickerControl
             turn()
             session.commitConfiguration()
             follow(camera)
+            configuredFront = camera.position == .front
             allowed = true
             adjust()
             tell(.opened(mostZoom: camera.maxAvailableVideoZoomFactor, flash: camera.hasFlash, torch: camera.hasTorch))
-            let s = session
-            queue.async { s.startRunning() }
+            let s = session, away = paused
+            queue.async { if !away { s.startRunning() } }
         }
     }
 
@@ -327,6 +350,8 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews, UIImagePickerControl
 private final class CameraView: NativeView, CameraPreviewView {
     private lazy var lens = Lens { [weak self] in self?.say($0) }
     private var shots: Int?
+    /// The values of the last update, to run with again when the view comes back into a window.
+    private var last: (front: Bool, torch: Bool, codes: Bool, flash: CameraFlash, zoom: Double)?
     override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
 
     override init(frame: CGRect) {
@@ -340,13 +365,15 @@ private final class CameraView: NativeView, CameraPreviewView {
     required init?(coder: NSCoder) { fatalError() }
 
     func update(front: Bool, torch: Bool, codes: Bool, shots: Int, flash: CameraFlash, zoom: Double) {
+        last = (front, torch, codes, flash, zoom)
         lens.set(front: front, torch: torch, codes: codes, flash: flash, zoom: zoom)
         if let before = self.shots, shots > before { lens.shoot() }
         self.shots = shots
     }
     override func willMove(toWindow window: UIWindow?) {
         super.willMove(toWindow: window)
-        if window == nil { lens.stop() }
+        if window == nil { lens.pause() }
+        else if let last { lens.set(front: last.front, torch: last.torch, codes: last.codes, flash: last.flash, zoom: last.zoom); lens.resume() }
     }
 }
 

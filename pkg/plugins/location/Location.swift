@@ -140,11 +140,21 @@ final class LocationPlugin: Plugin, LocationCalls, CLLocationManagerDelegate {
                         area: p.administrativeArea ?? "", postcode: p.postalCode ?? "", country: p.country ?? "", countryCode: p.isoCountryCode ?? "")
     }
 
-    private func allow() async throws {
-        if manager.authorizationStatus == .notDetermined {
-            manager.requestWhenInUseAuthorization()
-            while manager.authorizationStatus == .notDetermined { try await Task.sleep(for: .milliseconds(100)) }
+    /// Asks for the location, and waits for the answer while the app can be asked from.
+    /// Woken in the background there is no screen to ask from, and no answer will come, so it fails at once, as on
+    /// Android. A question on screen holds the app inactive, and a person may take a minute over it: that waits.
+    static func asked(_ manager: CLLocationManager) async throws {
+        guard manager.authorizationStatus == .notDetermined else { return }
+        guard UIApplication.shared.applicationState != .background else { throw Failure(.unavailable, "The app is not on screen.") }
+        manager.requestWhenInUseAuthorization()
+        while manager.authorizationStatus == .notDetermined {
+            if UIApplication.shared.applicationState == .background { throw Failure(.unavailable, "The app is not on screen.") }
+            try await Task.sleep(for: .milliseconds(100))
         }
+    }
+
+    private func allow() async throws {
+        try await Self.asked(manager)
         guard [.authorizedWhenInUse, .authorizedAlways].contains(manager.authorizationStatus) else { throw Failure(.denied, "The app may not use your location.") }
     }
 

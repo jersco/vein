@@ -23,7 +23,7 @@ async function strips(blob, w, h) {
     return { width, height, parts }
 }
 
-if (typeof document === 'undefined') addEventListener('message', async ({ data: { id, blob, w, h } }) => {
+if (typeof document === 'undefined' && typeof addEventListener === 'function') addEventListener('message', async ({ data: { id, blob, w, h } }) => {
     try {
         const made = await strips(blob, w, h)
         postMessage({ id, ...made }, made.parts)

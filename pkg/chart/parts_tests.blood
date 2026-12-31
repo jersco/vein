@@ -2,7 +2,7 @@
 namespace chart.parts_tests
 
 pub enum Msg { None }
-pub struct App { system: vein.System = vein.System {}, heat: bool = false }
+pub struct App { system: vein.System = vein.System {}, heat: bool = false, many: bool = false }
 
 impl ui.App<Msg> for App {
     fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
@@ -21,7 +21,11 @@ pub fn App.screen(s: App, mut v: ui.View<Msg>) {
     let e = s.system.env(vein.Theme {})
     v.scroll("s", ui.Box {}) { mut v =>
         v.col("app", ui.Box { pad: ui.Insets.all(16.0), gap: 20.0 }) { mut v =>
-            if s.heat {
+            if s.many {
+                let many: Vec<chart.Part> = []
+                for i in 0..200u64 { many.push(chart.Part { words: "Part $i", value: if i < 3 { 1000.0 - i.to_f32() * 100.0 } else { 10.0 } }) }
+                chart.pie(mut v, e, "many", chart.Pie { words: "Many", parts: many, size: 200.0 })
+            } else if s.heat {
                 // Dec 1, 2025 and on.
                 chart.heat(mut v, e, "year", chart.Heat { words: "Steps", values: [((i * 31 + 7) % 13).to_f32() for i in 0..365u64], first: .Some(20423) })
                 chart.heat(mut v, e, "weeks", chart.Heat { words: "Steps, ten weeks", values: days(), first: .Some(20423) })
@@ -67,6 +71,24 @@ test "a donut and a pie say each part's name, number and share" {
     p.rest(mut app, 0.1)
     let written = for n in ui.ios.letterings(p.w) { if n.words == "Carbohydrate" && n.rect.y > 100.0 && n.rect.y < 160.0 { break true } } else { false }
     assert p.check(written, "the middle does not say the part:\n${p.words()}")
+}
+
+test "a pie of more parts than fit shows the largest and one slice for the rest, always a full circle" {
+    let p: testing.Phone<Msg> = testing.phone_of(402, 1400)
+    let app = App { system: p.system, many: true }
+    p.show(mut app)
+    assert p.settle(mut app)
+    let lost = ui.ios.overfull(p.w)
+    assert p.check(lost.len() == 0, "left out ${if lost.len() > 0 { lost[0].1 } else { 0 }} shapes")
+    let (arcs, span) = (0u64, 0.0f32)
+    for s in p.w.slab.v.decl.strokes {
+        if std.simd.u32x4.to_array(s.meta)[3u64] == ui.engine.STROKE_ARC {
+            arcs += 1
+            span += std.simd.f32x4.to_array(s.ctrl)[3u64] - std.simd.f32x4.to_array(s.ctrl)[2u64]
+        }
+    }
+    assert p.check(arcs == 128, "$arcs slices drawn")
+    assert p.check(std.f32.abs(span - motion.TAU) < 0.02, "the slices span $span, not a full circle")
 }
 
 test "a heat map is a calendar or a grid, and a finger reads a cell" {

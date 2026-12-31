@@ -220,6 +220,38 @@ fn host_end(s: str, from: u64) -> u64 {
     i
 }
 
+/// The `@` of `user:pass@host` whose user ends at `colon`, when a host follows it. A time, as `12:30@cafe`, and a
+/// bare trailing `@` as in `a:b@` are not one: there is no host, or both parts are figures. The look ahead is
+/// bounded, as a name's is, so a long line takes no longer for each letter.
+fn bare_user(s: str, user: u64, colon: u64) -> Option<u64> {
+    let pass = colon + 1
+    let i = pass
+    while i < s.len() && i < pass + AHEAD * 4 {
+        let b = s.byte(i)
+        if b == '@' || b == ' ' || b == '\t' || b == '\r' || b == '/' || b == '?' || b == '#' || b == '"' || b == '\'' || b == '<' || b == '>' || b == ',' || b == ';' { break }
+        i += 1
+    }
+    if i == pass || i >= s.len() || s.byte(i) != '@' { return .None }
+    if host_end(s, i + 1) <= i + 1 { return .None }
+    let figures = all_digits(s[user..colon].clone())
+    if figures {
+        let time = i > pass
+        for k in pass..i { if !std.text.is_ascii_digit(s.byte(k)) && s.byte(k) != ':' { time = false } }
+        if time { return .None }
+    }
+    .Some(i)
+}
+
+/// Whether a header's name and `:` or `=` stand just before `at`, as in `Authorization: Bearer …`.
+fn header_before(s: str, at: u64) -> bool {
+    let i = at
+    while i > 0 && (s.byte(i - 1) == ' ' || s.byte(i - 1) == '\t') { i -= 1 }
+    if i == 0 || !(s.byte(i - 1) == ':' || s.byte(i - 1) == '=') { return false }
+    i -= 1
+    while i > 0 && (s.byte(i - 1) == ' ' || s.byte(i - 1) == '\t') { i -= 1 }
+    i > 0 && in_word(s.byte(i - 1))
+}
+
 /// One line, read from its start to its end. In a `form` every name is one of a query.
 fn scan(s: str, form: bool) -> str {
     let out = ""
@@ -271,11 +303,21 @@ fn scan(s: str, form: bool) -> str {
             i = host_end(s, host)
             continue
         }
+        // The same with no scheme before it: `user:pass@host`, also after `//`.
+        if end < s.len() && s.byte(end) == ':' && bare_user(s, i, end) is .Some(at) {
+            out.push(s[told..i])
+            out.push(HIDDEN)
+            told = at
+            if at + 1 >= address { address = address_end(s, at + 1) }
+            i = host_end(s, at + 1)
+            continue
+        }
         let low = std.text.ascii_lower_str(word)
         if low == "bearer" || low == "basic" {
             let from = spaces_end(s, end)
             let stop = bare_end(s, from, s.len())
-            if from > end && token_like(s[from..stop].clone()) {
+            // In a header-like line a token of six or more is a token however plain its letters: `Bearer abcdefgh`.
+            if from > end && (token_like(s[from..stop].clone()) || (header_before(s, i) && stop - from >= 6)) {
                 out.push(s[told..from])
                 out.push(HIDDEN)
                 i = stop

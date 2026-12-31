@@ -2727,7 +2727,7 @@ pub struct Request {
     pub method: str = "GET"
     pub headers: Vec<Header> = []
     pub body: Vec<u8> = []
-    /// Seconds without any data before it gives up.
+    /// Seconds without any data before it gives up. 0 or less means no limit.
     pub timeout: f64 = 60.0
     /// Writes the answer to this file, named as in `files`, and leaves `body` empty. For anything large.
     pub save_to: str = ""

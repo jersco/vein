@@ -111,16 +111,15 @@ fn trend_line(mut g: ui.canvas.Ctx, up: Upright, xs: [f32], values: [f32], every
     g.line(from, to, ui.canvas.StrokeStyle { width: 1.5, ink, dash_period: 7.0, dash_duty: 0.55, caps: ui.CAP_DASH })
 }
 
-/// Draws every mark of these. `heights` are each mark's blocks as `mark_values` lays them out, in parts of the way up
-/// the plot, and `held` what they stand for.
-fn mark_series(mut g: ui.canvas.Ctx, e: vein.Env, up: Upright, marks: [chart.Mark], colors: [ui.Color], heights: [Vec<f32>], held: [Vec<f32>], xs: [f32], inner: f32, laid: f32, total: f32, per: u64, at: Option<u64>, ground: ui.Color) {
-    for k in 0..marks.len() {
+/// Draws mark `k` of these, in a canvas of its own. `heights` are each mark's blocks as `mark_values` lays them out,
+/// in parts of the way up the plot, and `held` what they stand for.
+fn mark_one(mut g: ui.canvas.Ctx, e: vein.Env, up: Upright, marks: [chart.Mark], colors: [ui.Color], heights: [Vec<f32>], held: [Vec<f32>], xs: [f32], inner: f32, laid: f32, total: f32, per: u64, at: Option<u64>, ground: ui.Color, k: u64) {
         match marks[k] {
             // One that closed higher than it opened is hollow and one that closed lower solid, so that they are told
             // apart without colour. At most three strokes a candle.
             .Candles { .. } => {
                 let m = heights[k].len() / 4
-                if m == 0 || held[k].len() < 4 * m { continue }
+                if m == 0 || held[k].len() < 4 * m { return }
                 let slot = inner / m.to_f32()
                 let wide = std.num.max<f32>(std.num.min<f32>(slot * 0.62, 22.0), 1.0)
                 for j in 0..m {
@@ -153,7 +152,7 @@ fn mark_series(mut g: ui.canvas.Ctx, e: vein.Env, up: Upright, marks: [chart.Mar
             }
             // Level across each step's room, then straight up or down to the next.
             .Line { values, shape, fill, .. } => {
-                if !(shape is .Steps) { continue }
+                if !(shape is .Steps) { return }
                 let m = heights[k].len()
                 let line = ui.canvas.StrokeStyle { width: 2.5, ink: colors[k], caps: ui.CAP_ROUND }
                 for j in 0..m {
@@ -187,5 +186,88 @@ fn mark_series(mut g: ui.canvas.Ctx, e: vein.Env, up: Upright, marks: [chart.Mar
             }
             _ => {}
         }
+}
+
+/// Every `stride`th of `pts` and its last, at most `most` of them: a line thinned to what its canvas holds.
+fn thinned(pts: [ui.canvas.Pt], most: u64) -> Vec<ui.canvas.Pt> {
+    if pts.len() <= most { return [p for p in pts] }
+    let stride = pts.len() / std.num.max<u64>(most, 1) + 1
+    [pts[i] for i in 0..pts.len() if i % stride == 0 || i + 1 == pts.len()]
+}
+
+/// One smooth line in a canvas of its own, with the dots asked for and its end: pieces, end discs, dots and knob
+/// counted into the 256 strokes the canvas holds, so the end is never the stroke that does not fit.
+fn smooth_line(mut g: ui.canvas.Ctx, up: Upright, values: [f32], color: ui.Color, faint: bool, end: bool, dots_at: [u64], cand: [f32], smoothed: [f32], dotted: [f32], xs: [f32], spaced: [f32], along: [f32], laid: f32, total: f32, from: f32, has_bars: bool, slotted: bool, n: u64, at: Option<u64>, axes: bool, ground: ui.Color) {
+    let .Some(had) = ends_of(values) else { return }
+    let ends = std.num.min<u64>(had.1, n - 1)
+    let stops = xs[ends]
+    let width: f32 = if faint { 2.0 } else if axes { 2.5 } else { 2.0 }
+    // Over bars it runs from the first step's middle, not from the edge.
+    let starts = if had.0 > 0 || has_bars || slotted { xs[std.num.min<u64>(had.0, n - 1)] } else { from }
+    let through: Vec<ui.canvas.Pt> = [ui.canvas.Pt.new(across(std.num.max<f32>(from, starts), laid, total), up.of(cand[0]))]
+    for j in 1..cand.len() {
+        if spaced[j] > stops + 0.0001 { break }
+        if spaced[j] <= starts + 0.0001 && starts > from { continue }
+        through.push(ui.canvas.Pt.new(along[j], up.of(cand[j])))
+    }
+    // Past 200 of the dots asked for, every so many are drawn, as points are.
+    let stride = dots_at.len() / 200 + 1
+    let shown = (dots_at.len() + stride - 1) / stride
+    // Two end discs and a knob of three strokes stand inside what is left.
+    let room = 256u64.saturating_sub(shown + 5)
+    if had.0 < had.1 { one_stroke(mut g, thinned(through, room), width, color, room) }
+    let nth: u64 = 0
+    let asked: u64 = 0
+    for i in dots_at {
+        if i < values.len() {
+            if asked % stride == 0 && i < n && std.f32.is_finite(values[i]) { g.circle(ui.canvas.Pt.new(across(xs[i], laid, total), up.of(dotted[nth])), 3.5, color) }
+            nth += 1
+        }
+        asked += 1
+    }
+    if at is .Some(i) {
+        if i <= ends && std.f32.is_finite(values[i]) { knob(mut g, ui.canvas.Pt.new(across(xs[i], laid, total), up.of(smoothed[i])), 4.5, color, ground, false) }
+    } else if end || had.0 == had.1 {
+        knob(mut g, ui.canvas.Pt.new(across(xs[ends], laid, total), up.of(dotted[dotted.len() - 1])), if axes { 4.5 } else { 3.5 }, color, ground, axes)
+    }
+}
+
+/// Every mark in a canvas of its own, first the candles, ranges, steps and points, then the smooth lines and dots,
+/// as they were drawn in one canvas.
+fn marks_drawn<Msg>(mut v: ui.View<Msg>, e: vein.Env, up: Upright, marks: [chart.Mark], colors: [ui.Color], curves: [Vec<f32>], spots: [Vec<f32>], dotted: [Vec<f32>], xs: [f32], spaced: [f32], along: [f32], laid: f32, total: f32, inner: f32, area: ui.Size, wide: f32, height: f32, from: f32, to: f32, per: u64, at: Option<u64>, ground: ui.Color, see_from: f32, see_to: f32, has_bars: bool, slotted: bool, axes: bool, n: u64) {
+    for k in 0..marks.len() {
+        v.col_ix(100 + k, ui.Box { w: .Fixed(wide), h: .Fixed(height) }) { mut v =>
+            v.canvas_static("one", area) { mut g => mark_one(mut g, e, up, marks, colors, curves, spots, xs, inner, laid, total, per, at, ground, k) }
+        }
+    }
+    for k in 0..marks.len() {
+        v.col_ix(200 + k, ui.Box { w: .Fixed(wide), h: .Fixed(height) }) { mut v =>
+            v.canvas_static("one", area) { mut g =>
+                drawn_one(mut g, e, up, marks, curves, spots, dotted, xs, spaced, along, laid, total, from, to, has_bars, slotted, n, at, axes, ground, see_from, see_to, k)
+            }
+        }
+    }
+}
+
+/// One smooth line or mark of dots, mark `k`, in a canvas of its own.
+fn drawn_one(mut g: ui.canvas.Ctx, e: vein.Env, up: Upright, marks: [chart.Mark], curves: [Vec<f32>], spots: [Vec<f32>], dotted: [Vec<f32>], xs: [f32], spaced: [f32], along: [f32], laid: f32, total: f32, from: f32, to: f32, has_bars: bool, slotted: bool, n: u64, at: Option<u64>, axes: bool, ground: ui.Color, see_from: f32, see_to: f32, k: u64) {
+    match marks[k] {
+        .Line { values, ink, end, faint, dots_at, aside, shape, .. } => {
+            if values.len() == 0 || curves[k].len() == 0 || shape is .Steps { return }
+            let color = if faint { ui.Color.mix_srgb(ground, e.fill_ink(ink), 0.45) } else if aside { ui.Color.mix_srgb(ground, e.fill_ink(ink), 0.55) } else { e.fill_ink(ink) }
+            smooth_line(mut g, up, values, color, faint, end, dots_at, curves[k], spots[k], dotted[k], xs, spaced, along, laid, total, from, has_bars, slotted, n, at, axes, ground)
+        }
+        .Dots { values, ink } => dots_one(mut g, up, values, e.fill_ink(ink), dotted[k], xs, laid, total, from, to, n, ground, see_from, see_to),
+        _ => {}
+    }
+}
+
+/// One mark of dots in a canvas of its own.
+fn dots_one(mut g: ui.canvas.Ctx, up: Upright, values: [f32], color: ui.Color, dotted: [f32], xs: [f32], laid: f32, total: f32, from: f32, to: f32, n: u64, ground: ui.Color, see_from: f32, see_to: f32) {
+    let held: u64 = 0
+    for i in 0..values.len() { if seen_at(xs, i, see_from, see_to) { held += 1 } }
+    if held > DOTS_MOST { return }
+    for i in 0..std.num.min<u64>(values.len(), n) {
+        if xs[i] >= from && xs[i] <= to && given(values[i]) != 0.0 { dot(mut g, across(xs[i], laid, total), up, dotted[i], color, ground) }
     }
 }

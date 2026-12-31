@@ -132,7 +132,9 @@ answers `.Asked`, and you read what you can.
 - A phone keeps no cookies between requests; a browser handles its own, and asks only servers that allow your page.
   With `cookies: true` a web app also sends and keeps cookies for a server on another address, which must then name your
   page's address in `Access-Control-Allow-Origin` (not `*`) and answer `Access-Control-Allow-Credentials: true`.
-- A redirect to another server, port or scheme never takes `Authorization` or `Cookie` along.
+- A redirect to another server, port or scheme takes only the headers that are nobody's secret (`Accept`,
+  `Accept-Language`, `Accept-Encoding`, `Content-Type`, `Content-Length`, `Range`, `User-Agent` and `If-*`) along:
+  `Authorization`, `Cookie` and any header of the app's own, such as `x-api-key`, stay behind.
 - To go on after the app is closed, use [`transfers`](#downloads-and-uploads-while-the-app-is-away).
 
 **A web socket** stays open and sends as things happen:
@@ -621,7 +623,8 @@ pub fn App.update(mut s: App, m: Msg, mut cmds: ui.Cmds<Msg>) {
 
 `vein add files` and `vein add sqlite`. A path is relative to the app's own documents; `tmp:` paths may be cleared by
 the system, and `asset:` paths read what is in the app's `assets` folder, and under a package's name
-what that package brings.
+what that package brings. A path stays in the folder it names: `../` out of it reaches nothing outside the app's own
+folder (on Android it is refused outright).
 
 ```blood
 let _ = files.write_text(mut c, "notes/today.md", s.draft)   // .Done(path); makes the folders it needs

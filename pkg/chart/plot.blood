@@ -582,7 +582,9 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
                                     }
                                 }
 
-                                // MARK: Marks
+                                // MARK: Marks. A canvas for each mark, in the order they were drawn in one: one
+                                // canvas holds 256 strokes, and every mark is counted into its share there.
+                                let colors = mark_colors(e, ground, c.marks)
                                 v.canvas_static("marks", area) { mut g =>
                                     if on_scale {
                                         let y = std.f32.round(up.of(ruled_at)) - 0.25
@@ -592,54 +594,11 @@ pub fn plot_with<Msg>(mut v: ui.View<Msg>, e: vein.Env, key: str, c: chart.Plot,
                                         let x = across(xs[i], laid, total)
                                         g.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x, height), ui.canvas.StrokeStyle { width: 1.0, ink: rule_ink.with_alpha(0.5) })
                                     }
-                                    let colors = mark_colors(e, ground, c.marks)
-                                    bar_series(mut g, e, up, c.marks, colors, curves, spots, c.stacked, inner, laid, per, at, ground)
-                                    mark_series(mut g, e, up, c.marks, colors, curves, spots, xs, inner, laid, total, per, at, ground)
-                                    let index: u64 = 0
-                                    for m in c.marks {
-                                        let k = index
-                                        index += 1
-                                        match m {
-                                            .Line { values, ink, end, faint, dots_at, aside, shape, .. } => {
-                                                if values.len() == 0 || curves[k].len() == 0 || shape is .Steps { continue }
-                                                let smoothed = spots[k]
-                                                let color = if faint { ui.Color.mix_srgb(ground, e.fill_ink(ink), 0.45) } else if aside { ui.Color.mix_srgb(ground, e.fill_ink(ink), 0.55) } else { e.fill_ink(ink) }
-                                                // A line that stops before the last step ends there.
-                                                let .Some(had) = ends_of(values) else { continue }
-                                                let ends = std.num.min<u64>(had.1, n - 1)
-                                                let stops = xs[ends]
-                                                let width: f32 = if faint { 2.0 } else if c.axes { 2.5 } else { 2.0 }
-                                                // Over bars it runs from the first step's middle, not from the edge.
-                                                let starts = if had.0 > 0 || has_bars || slotted { xs[std.num.min<u64>(had.0, n - 1)] } else { from }
-                                                let through: Vec<ui.canvas.Pt> = [ui.canvas.Pt.new(across(std.num.max<f32>(from, starts), laid, total), up.of(curves[k][0]))]
-                                                for j in 1..curves[k].len() {
-                                                    if spaced[j] > stops + 0.0001 { break }
-                                                    if spaced[j] <= starts + 0.0001 && starts > from { continue }
-                                                    through.push(ui.canvas.Pt.new(along[j], up.of(curves[k][j])))
-                                                }
-                                                // The lines share what the canvas holds.
-                                                if had.0 < had.1 { one_stroke(mut g, through, width, color, 200u64 / std.num.max<u64>(lines_in(c.marks), 1)) }
-                                                let nth: u64 = 0
-                                                for i in dots_at { if i < values.len() { if i < n && std.f32.is_finite(values[i]) { g.circle(ui.canvas.Pt.new(across(xs[i], laid, total), up.of(dotted[k][nth])), 3.5, color) }; nth += 1 } }
-                                                if at is .Some(i) {
-                                                    if i <= ends && std.f32.is_finite(values[i]) { knob(mut g, ui.canvas.Pt.new(across(xs[i], laid, total), up.of(smoothed[i])), 4.5, color, ground, false) }
-                                                } else if end || had.0 == had.1 {
-                                                    knob(mut g, ui.canvas.Pt.new(across(xs[ends], laid, total), up.of(dotted[k][dotted[k].len() - 1])), if c.axes { 4.5 } else { 3.5 }, color, ground, c.axes)
-                                                }
-                                            }
-                                            .Dots { values, ink } => {
-                                                let color = e.fill_ink(ink)
-                                                let held: u64 = 0
-                                                for i in 0..values.len() { if seen_at(xs, i, see_from, see_to) { held += 1 } }
-                                                if held > DOTS_MOST { continue }
-                                                for i in 0..std.num.min<u64>(values.len(), n) {
-                                                    if xs[i] >= from && xs[i] <= to && given(values[i]) != 0.0 { dot(mut g, across(xs[i], laid, total), up, dotted[k][i], color, ground) }
-                                                }
-                                            }
-                                            _ => {}
-                                        }
-                                    }
                                 }
+                                v.canvas_static("bars", area) { mut g =>
+                                    bar_series(mut g, e, up, c.marks, colors, curves, spots, c.stacked, inner, laid, per, at, ground)
+                                }
+                                marks_drawn(mut v, e, up, c.marks, colors, curves, spots, dotted, xs, spaced, along, laid, total, inner, area, wide, height, from, to, per, at, ground, see_from, see_to, has_bars, slotted, c.axes, n)
                                 v.decorative()
                             }
                         }

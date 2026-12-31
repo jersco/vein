@@ -20,7 +20,8 @@ class Files(private val context: Context) {
     /** A place on disk. For a file in `assets` it is a copy, which is made the first time. */
     fun at(path: String): File {
         if (path.startsWith("asset:")) {
-            val name = path.drop(6).trim('/'); val copy = File(context.cacheDir, "assets-${context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime}/$name")
+            val name = path.drop(6).trim('/'); val copies = File(context.cacheDir, "assets-${context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime}"); val copy = File(copies, name).canonicalFile
+            if (copy != copies.canonicalFile && !copy.path.startsWith(copies.canonicalPath + "/")) throw Failure("denied", "$path is outside the app's folder.")
             if (!copy.exists()) {
                 copy.parentFile?.mkdirs()
                 val part = File("${copy.path}.part")

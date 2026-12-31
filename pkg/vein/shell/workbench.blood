@@ -1,0 +1,208 @@
+/// A workbench: the frame of a wide-window app, made of named slots on one ground. A top row over everything, a rail
+/// at the left and an inspector at the right that can both be folded away, the work in the middle, and a strip at
+/// the foot. Quiet hairlines between the parts; no boxes in boxes, and no colour or word of any app: the look comes
+/// from the theme, the words and the work from the app's `body`. A drawing desk, an editor and a mail app want the
+/// same frame, so nothing here knows what stands in its slots.
+namespace vein
+
+/// What is kept of a workbench: whether its rail and its inspector stand. Keep one in your app,
+/// `bench: vein.Workbench = vein.Workbench {}`, and pass what `workbench_view` sends to `follow`.
+@derive(Copy, Eq)
+pub struct Workbench {
+    /// The rail at the left stands.
+    pub side: bool = true
+    /// The inspector at the right stands.
+    pub inspector: bool = false
+}
+
+/// What a tap or a key asks of a workbench.
+@derive(Copy, Eq)
+pub enum WorkbenchTap {
+    /// Show or hide the rail: the rail's button, or its keys (`cmd+b` as written).
+    ToggleSide
+    /// Show or hide the inspector.
+    ToggleInspector
+    /// The rail stands, or not.
+    Side(bool)
+    /// The inspector stands, or not.
+    Inspector(bool)
+}
+
+pub fn Workbench.follow(mut b: Workbench, t: WorkbenchTap) {
+    match t {
+        .ToggleSide => b.side = !b.side
+        .ToggleInspector => b.inspector = !b.inspector
+        .Side(on) => b.side = on
+        .Inspector(on) => b.inspector = on
+    }
+}
+
+/// What a window folds away first, in the order it goes: the inspector, then the rail. The middle keeps `main_min`
+/// points as long as it can, so a narrow window loses its sides before it loses its work.
+pub struct WorkbenchSpec {
+    /// How much of the window the work in the middle needs at the least, before the sides fold.
+    pub main_min: f32 = 520.0
+    /// How wide the rail starts.
+    pub side_w: f32 = 240.0
+    /// How wide the inspector starts.
+    pub inspector_w: f32 = 300.0
+    /// How high the top row is. Where the window's own buttons stand over the app, the row is in line with them and at
+    /// least as high as they need; else it is under what the system has at the top. 0 is the theme's `nav_bar`.
+    pub bar_h: f32 = 0.0
+    /// The top row stands. Without it the rail, the work and the inspector reach the window's top edge.
+    pub bar: bool = true
+    /// The strip at the foot stands, and `body` is asked for it.
+    pub foot: bool = false
+    /// The area the window's own buttons take at its top left, when the system draws them over the app, as a Mac's
+    /// three buttons over a clear title bar. The top row starts after them. Left `.None`, a window that is used with
+    /// a mouse and has something of the system's over its top has them, 70 points wide and `safe.top` high.
+    pub buttons: Option<ui.Size> = .None
+    /// The ground the frame paints behind its slots. Left `.None`, it is the theme's `background`. A colour with
+    /// no opacity paints nothing, and what stands behind the frame (a canvas, a picture) shows through.
+    pub ground: Option<ui.Color> = .None
+    /// The rail's keys, such as "cmd+b": they show and hide it wherever the keyboard is. "" binds nothing.
+    pub side_keys: str = "cmd+b"
+    /// The inspector's keys, as `side_keys`. "" binds nothing.
+    pub inspector_keys: str = ""
+    /// The rail's words in the menu bar, with `side_keys` beside them. "" puts nothing there.
+    pub side_words: str = ""
+    /// The inspector's words in the menu bar, as `side_words`. "" puts nothing there.
+    pub inspector_words: str = ""
+}
+
+/// Which of a workbench's sides stand in a window `wide` across: a side the app folded stays folded; of the sides
+/// that stand, the inspector goes first when the middle would be left less than `spec.main_min`.
+pub fn workbench_layout(wide: f32, spec: WorkbenchSpec, bench: Workbench) -> (bool, bool) {
+    let side = bench.side
+    let inspector = bench.inspector
+    if inspector && wide - spec.side_w * (if side { 1.0 } else { 0.0 }) - spec.inspector_w < spec.main_min {
+        inspector = false
+    }
+    if side && wide - spec.inspector_w * (if inspector { 1.0 } else { 0.0 }) - spec.side_w < spec.main_min {
+        side = false
+    }
+    (side, inspector)
+}
+
+/// What a `workbench_view` asks its body to draw, in the order it stands.
+@derive(Copy, Eq)
+pub enum WorkbenchPart {
+    /// In the top row, after the window's own buttons: the app's name, its tools, its transport.
+    Bar
+    /// In the rail at the left.
+    Side
+    /// The work, in the middle: what is left of the window.
+    Main
+    /// In the inspector at the right.
+    Inspector
+    /// In the strip at the foot, when `spec.foot` is on.
+    Foot
+}
+
+/// The buttons of the window itself at its top left, as the spec says or as a mouse window with a clear bar has them.
+priv fn workbench_buttons(e: Env, spec: WorkbenchSpec) -> ui.Size {
+    if spec.buttons is .Some(own) { return own }
+    let on = e.look.mouse && e.look.safe.top > 0.0
+    ui.Size { w: if on { 70.0 } else { 0.0 }, h: if on { e.look.safe.top } else { 0.0 } }
+}
+
+/// A hairline across the workbench, the colour every rule of the theme has.
+priv fn workbench_rule<Msg>(mut v: ui.View<Msg>, e: Env, key: str, down: bool) {
+    let ink = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.outline)), corners: .Sharp, pad: ui.Insets.zero() })
+    if down {
+        v.row(key, ui.Box { h: .Fixed(e.theme.shape.line) }) { mut v => v.rect("ink", ui.Box { w: .Fill, h: .Fill, style: ink }) }
+    } else {
+        v.col(key, ui.Box { w: .Fixed(e.theme.shape.line), h: .Fill }) { mut v => v.rect("ink", ui.Box { w: .Fill, h: .Fill, style: ink }) }
+    }
+}
+
+/// The workbench: `body` draws each `WorkbenchPart` that stands, in its slot, with the slot's own size as
+/// `v.width()` and `v.height()`. `send` gets what the rail's and the
+/// inspector's keys and menu words ask for; the app answers with `bench.follow(tap)`. The middle is drawn last in
+/// the row but takes what the sides leave.
+///
+/// ```blood
+/// vein.workbench_view(mut v, e, "bench", s.bench, vein.WorkbenchSpec { foot: true }, { t => .Bench(t) }) { mut v, part =>
+///     match part {
+///         .Bar => title(mut v, e),
+///         .Side => places(mut v, e),
+///         .Main => desk(mut v, e),
+///         .Inspector => controls(mut v, e),
+///         .Foot => status(mut v, e),
+///     }
+/// }
+/// ```
+pub fn workbench_view<Msg: std.Storable>(mut v: ui.View<Msg>, around: Env, key: str, bench: Workbench, spec: WorkbenchSpec, send: |WorkbenchTap| -> Msg, body: |mut ui.View<Msg>, move WorkbenchPart| -> ()) {
+    let e = around.tuned(.Link)
+    if spec.side_keys != "" { vein.bare.shortcut(mut v, spec.side_keys.clone(), send(.ToggleSide)) }
+    if spec.inspector_keys != "" { vein.bare.shortcut(mut v, spec.inspector_keys.clone(), send(.ToggleInspector)) }
+    if spec.side_words != "" { v.menu_entry(spec.side_words.clone(), "View", spec.side_keys.clone(), false, send(.ToggleSide)) }
+    if spec.inspector_words != "" { v.menu_entry(spec.inspector_words.clone(), "View", spec.inspector_keys.clone(), false, send(.ToggleInspector)) }
+    let (side, inspector) = workbench_layout(v.width(), spec, bench)
+    let frame_w = v.width()
+    let frame_h = v.height()
+    let line = e.theme.shape.line
+    let buttons = workbench_buttons(e, spec)
+    // The window's buttons stand in the top row, not over it: the row begins at the window's edge, in line with them.
+    let lined = buttons.h > 0.0
+    let top = if lined { 0.0 } else { e.look.safe.top }
+    let asked = if spec.bar_h > 0.0 { spec.bar_h } else { e.theme.size.nav_bar }
+    let high = std.num.max<f32>(asked, buttons.h)
+    // What the buttons take at the left is taken from the top row alone: the parts under it reach the window's edge.
+    let left = if lined { 0.0 } else { e.look.safe.left }
+    let bar_h = if spec.bar { top + high + line } else { 0.0 }
+    let ground = v.style(ui.Style { bg: .Some(spec.ground ?? e.of(e.theme.colors.background)), corners: .Sharp, clip_children: true, pad: ui.Insets.zero() })
+    v.col(key, ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
+        if spec.bar {
+            let pad = e.space(.Near)
+            let bar = v.style(ui.Style { pad: ui.Insets { left: std.num.max<f32>(buttons.w, e.look.safe.left) + pad, top, right: std.num.max<f32>(pad, e.look.safe.right), bottom: 0.0 } })
+            v.row("bar", ui.Box { w: .Fill, h: .Fixed(top + high), align: .Center, gap: pad, style: bar }) { mut v =>
+                let was = v.open_room(v.room(ui.Size { w: frame_w, h: top + high }))
+                body(mut v, .Bar)
+                v.close_room(was)
+            }
+            workbench_rule(mut v, e, "bar-rule", true)
+        }
+        // Without a top row the sides begin at the window's top edge, under its own buttons.
+        let under = if spec.bar { 0.0 } else { std.num.max<f32>(e.look.safe.top, workbench_buttons(e, spec).h) }
+        let row = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: under, right: 0.0, bottom: 0.0 } })
+        v.row("row", ui.Box { w: .Fill, h: .Fill, style: row }) { mut v =>
+            if side {
+                let pad = e.space(.Near)
+                let rail = v.style(ui.Style { pad: ui.Insets { left: std.num.max<f32>(pad, left), top: pad, right: pad, bottom: std.num.max<f32>(pad, e.look.safe.bottom) } })
+                v.col("side", ui.Box { w: .Fixed(spec.side_w), h: .Fill, style: rail }) { mut v =>
+                    let was = v.open_room(v.room(ui.Size { w: std.num.max<f32>(spec.side_w - std.num.max<f32>(pad, left) - pad, 0.0), h: frame_h }))
+                    body(mut v, .Side)
+                    v.close_room(was)
+                }
+                workbench_rule(mut v, e, "side-rule", false)
+            }
+            v.col("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                let taken = (if side { spec.side_w + line } else { 0.0 }) + (if inspector { spec.inspector_w + line } else { 0.0 })
+                let was = v.open_room(v.room(ui.Size { w: std.num.max<f32>(frame_w - taken, 0.0), h: std.num.max<f32>(frame_h - bar_h, 0.0) }))
+                body(mut v, .Main)
+                v.close_room(was)
+            }
+            if inspector {
+                workbench_rule(mut v, e, "inspector-rule", false)
+                let pad = e.space(.Near)
+                let pane = v.style(ui.Style { pad: ui.Insets { left: pad, top: pad, right: std.num.max<f32>(pad, e.look.safe.right), bottom: std.num.max<f32>(pad, e.look.safe.bottom) } })
+                v.col("inspector", ui.Box { w: .Fixed(spec.inspector_w), h: .Fill, style: pane }) { mut v =>
+                    let was = v.open_room(v.room(ui.Size { w: std.num.max<f32>(spec.inspector_w - pad - std.num.max<f32>(pad, e.look.safe.right), 0.0), h: frame_h }))
+                    body(mut v, .Inspector)
+                    v.close_room(was)
+                }
+            }
+        }
+        if spec.foot {
+            workbench_rule(mut v, e, "foot-rule", true)
+            let pad = e.space(.Near)
+            let foot = v.style(ui.Style { pad: ui.Insets { left: std.num.max<f32>(pad, left), top: 0.0, right: std.num.max<f32>(pad, e.look.safe.right), bottom: std.num.max<f32>(pad, e.look.safe.bottom) } })
+            v.row("foot", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: pad, style: foot }) { mut v =>
+                let was = v.open_room(v.room(ui.Size { w: frame_w, h: frame_h }))
+                body(mut v, .Foot)
+                v.close_room(was)
+            }
+        }
+    }
+}

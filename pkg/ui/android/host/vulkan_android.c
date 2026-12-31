@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define BLOOD_VK_ACQUIRE_TIMEOUT_NS         1000000000uLL
 #define BLOOD_VK_MAX_RECREATE_FAILS         3u
@@ -78,6 +79,7 @@ struct BloodAndroidRenderer {
     VkFence *images_in_flight;
     VkRenderPass render_pass;
     BloodVkFrame frames[BLOOD_VK_FRAMES];
+    uint64_t wait_ns;
 };
 
 // Always assigns every resolving entry (no early return) so destroy pointers stay
@@ -130,6 +132,21 @@ static uint32_t vk_transform_rot_bits(VkSurfaceTransformFlagBitsKHR t) {
         default:                                      return 0u;
     }
 }
+
+static uint64_t vk_now_ns(void) {
+    struct timespec ts = { 0 };
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0uLL;
+    return (uint64_t)ts.tv_sec * 1000000000uLL + (uint64_t)ts.tv_nsec;
+}
+
+static void vk_add_wait_ns(BloodAndroidRenderer *r, uint64_t start_ns) {
+    if (start_ns == 0uLL) return;
+    uint64_t end_ns = vk_now_ns();
+    if (end_ns <= start_ns) return;
+    uint64_t delta = end_ns - start_ns;
+    r->wait_ns = (UINT64_MAX - r->wait_ns < delta) ? UINT64_MAX : (r->wait_ns + delta);
+}
+
 
 static bool vk_pick_pre_transform(
     const VkSurfaceCapabilitiesKHR *caps, VkSurfaceTransformFlagBitsKHR *out) {

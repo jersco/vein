@@ -1,0 +1,85 @@
+/// The arrows of `vein.bare.tree`, right to left: into is to the left, as in a table's cells.
+namespace vein.bare.tree_tests
+
+pub enum Msg { Files(vein.TreeEdit) }
+
+pub struct App {
+    system: vein.System = vein.System {}
+    rtl: bool = false
+    items: Vec<vein.TreeItem> = []
+    files: vein.Tree = vein.Tree {}
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: Self, mut v: ui.View<Msg>) { App.screen(s, mut v) }
+    fn on(mut s: Self, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg { .Files(t) => { let _ = s.files.edit(t, mut s.items) } }
+    }
+    fn system_event(mut s: Self, mut w: ui.Scene<Msg>, ev: ui.engine.HostEvent) { s.system.follow(mut w, ev) }
+}
+
+pub fn App.screen(s: App, mut v: ui.View<Msg>) {
+    let e = s.system.env(vein.Theme {})
+    let way = v.style(ui.Style { direction: if s.rtl { .RightToLeft } else { .LeftToRight }, pad: ui.Insets.zero() })
+    v.col("page", ui.Box { style: way }) { mut v =>
+        vein.bare.tree(mut v, e, "files", s.items.view_of(), s.files, { move t => .Files(t) }, vein.TreeSpec { row: 40.0 }, { mut v, i, move state =>
+            let mark = if !s.items[i].folder { "-" } else if state.open { "v" } else { ">" }
+            let pad = ui.Insets { left: 8.0 + 20.0 * s.items[i].depth.to_f32(), top: 0.0, right: 8.0, bottom: 0.0 }
+            v.row("line", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 8.0, pad }) { mut v =>
+                vein.text(mut v, e, "mark", mark, .Body, .Secondary)
+                vein.text(mut v, e, "words", s.items[i].words, .Body, .Primary)
+            }
+        }) { mut v, i, move state =>
+            if state.lifted { vein.text(mut v, e, "card", "holding ${s.items[i].words}", .Body, .Primary) }
+            else { v.rect("before", ui.Box { w: .Fixed(20.0 * s.items[i].depth.to_f32() + 24.0), h: .Fill }) }
+        }
+    }
+}
+
+priv fn planted(mut p: testing.Phone<Msg>, rtl: bool) -> App {
+    let app = App { system: p.system, rtl, items: [
+        vein.TreeItem { id: 1u64, words: "Garden", folder: true },
+        vein.TreeItem { id: 2u64, words: "Beds", depth: 1u64 },
+        vein.TreeItem { id: 3u64, words: "Shed", folder: true },
+    ] }
+    p.show(mut app)
+    p.settle(mut app)
+    app
+}
+
+priv fn depth_of(app: App, words: str) -> u64 {
+    for i in 0..app.items.len() { if app.items[i].words == words { return app.items[i].depth } }
+    99u64
+}
+
+test "tree: right to left, the left arrow opens and the right closes, and opt with them moves in and out" {
+    let p = testing.phone_of<Msg>(402, 600)
+    let app = planted(mut p, true)
+    assert p.tap(mut app, "Garden, folder, closed") && p.settle(mut app)
+    assert p.sees("Beds")
+    assert p.key(mut app, "right") && p.settle(mut app)
+    assert p.check(!p.sees("Beds"), "the right arrow did not close it:\n${p.words()}")
+    assert p.key(mut app, "left") && p.settle(mut app)
+    assert p.check(p.sees("Beds"), "the left arrow did not open it:\n${p.words()}")
+    assert p.tap(mut app, "Shed, folder, closed") && p.settle(mut app)
+    assert p.key(mut app, "opt+left") && p.settle(mut app)
+    assert p.check(depth_of(app, "Shed") == 1, "opt+left did not move the shed into the garden")
+    assert p.key(mut app, "opt+right") && p.settle(mut app)
+    assert p.check(depth_of(app, "Shed") == 0, "opt+right did not move the shed out")
+}
+
+test "tree: left to right, the right arrow opens and the left closes, and opt with them moves in and out" {
+    let p = testing.phone_of<Msg>(402, 600)
+    let app = planted(mut p, false)
+    assert p.tap(mut app, "Garden, folder, closed") && p.settle(mut app)
+    assert p.sees("Beds")
+    assert p.key(mut app, "left") && p.settle(mut app)
+    assert p.check(!p.sees("Beds"), "the left arrow did not close it:\n${p.words()}")
+    assert p.key(mut app, "right") && p.settle(mut app)
+    assert p.check(p.sees("Beds"), "the right arrow did not open it:\n${p.words()}")
+    assert p.tap(mut app, "Shed, folder, closed") && p.settle(mut app)
+    assert p.key(mut app, "opt+right") && p.settle(mut app)
+    assert p.check(depth_of(app, "Shed") == 1, "opt+right did not move the shed into the garden")
+    assert p.key(mut app, "opt+left") && p.settle(mut app)
+    assert p.check(depth_of(app, "Shed") == 0, "opt+left did not move the shed out")
+}

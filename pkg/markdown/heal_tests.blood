@@ -1,0 +1,46 @@
+/// A text still being written reads as it will once its marks are closed: the same words, in one pass.
+namespace markdown.heal_tests
+
+/// The plain words of `spans`, as a reader sees them.
+priv fn plain_of(spans: [markdown.Span]) -> str {
+    let out = ""
+    for s in spans {
+        match s.kind {
+            .Text(w) | .Code(w) | .Html(w) => out.push(w),
+            .Soft => out.push(" "),
+            _ => out.push(plain_of(s.kids.view_of())),
+        }
+    }
+    out
+}
+
+/// The plain words `text` heals to, or itself when it needs no healing.
+priv fn healed_plain(text: str) -> str {
+    let d = markdown.Document { text: text.clone(), options: markdown.Options {} }
+    let b = markdown.Block { kind: .Paragraph, from: 0, to: text.len(), line: 0, last_line: 0, text: text.clone() }
+    if markdown.healed(d, b) is .Some(spans) { return plain_of(spans.view_of()) }
+    text.clone()
+}
+
+test "healed keeps its words on the inputs it has always had" {
+    assert healed_plain("plain text") == "plain text"
+    assert healed_plain("a [link](https://x.co") == "a link"
+    assert healed_plain("a ![alt](img") == "a alt"
+    assert healed_plain("a [b c") == "a b c"
+    assert healed_plain("a [^note") == "a"
+    assert healed_plain("*star") == "star"
+    assert healed_plain("a **bo") == "a bo"
+    assert healed_plain("`code") == "code"
+    assert healed_plain("a [b](ok)") == "a [b](ok)"
+    assert healed_plain("![a](b)![c](d") == "ac"
+}
+
+@budget(max_steps: 10000000)
+priv fn healed_brackets(words: str) -> str { healed_plain(words) }
+
+test "healed drops twenty thousand open brackets in one pass" {
+    let words = ""
+    for _ in 0..20000u64 { words.push("[") }
+    words.push("x")
+    assert healed_brackets(words.clone()) == "x"
+}

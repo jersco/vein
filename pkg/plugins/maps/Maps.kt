@@ -76,17 +76,35 @@ private object Tiles {
                 if (!wanted()) return@execute
                 val file = File(dir, MessageDigest.getInstance("SHA-1").digest(url.toByteArray()).joinToString("") { "%02x".format(it) })
                 if (!trimmed) { trimmed = true; trim(dir) }
-                var bytes: ByteArray? = if (file.exists() && System.currentTimeMillis() - file.lastModified() < KEEP) file.readBytes() else null
-                if (bytes == null) bytes = try {
+                // Fetched beside its place and renamed there, so a tile half written is never kept as a whole one.
+                fun fetch(): ByteArray? = try {
                     val c = URL(url).openConnection() as HttpURLConnection
                     c.connectTimeout = 15_000; c.readTimeout = 15_000
                     c.setRequestProperty("User-Agent", agent)
                     // OpenStreetMap's refusal is a picture that says so, and comes marked rather than as an error.
-                    try { if (c.responseCode == 200 && c.getHeaderField("x-blocked") == null) c.inputStream.use { it.readBytes() }.also { dir.mkdirs(); file.writeBytes(it) } else null } finally { c.disconnect() }
+                    try { if (c.responseCode == 200 && c.getHeaderField("x-blocked") == null) c.inputStream.use { it.readBytes() }.also { got ->
+                        dir.mkdirs()
+                        val part = File(dir, file.name + ".part")
+                        try { part.writeBytes(got); part.renameTo(file) } catch (_: Exception) { } finally { part.delete() }
+                    } else null } finally { c.disconnect() }
                 } catch (_: Exception) { null }
-                // An old picture is better than none when there is no network.
-                if (bytes == null && file.exists()) bytes = file.readBytes()
-                val picture = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                var picture: Bitmap? = null
+                val kept = if (file.exists() && System.currentTimeMillis() - file.lastModified() < KEEP) file.readBytes() else null
+                // A kept tile that cannot be decoded is deleted and fetched again, in this same call.
+                if (kept != null) {
+                    picture = BitmapFactory.decodeByteArray(kept, 0, kept.size)
+                    if (picture == null) file.delete()
+                }
+                if (picture == null) {
+                    val got = fetch()
+                    picture = got?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                    // An old picture is better than none when there is no network.
+                    if (picture == null && got == null && file.exists()) {
+                        val old = file.readBytes()
+                        picture = BitmapFactory.decodeByteArray(old, 0, old.size)
+                        if (picture == null) file.delete()
+                    }
+                }
                 if (picture == null) failed[url] = System.currentTimeMillis()
                 else { memory.put(url, picture); view.post(done) }
             } catch (_: Exception) {

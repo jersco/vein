@@ -1,7 +1,10 @@
 import UIKit
 
 final class HttpPlugin: Plugin, HttpCalls, URLSessionDownloadDelegate, URLSessionWebSocketDelegate {
-    private lazy var session: URLSession = {
+    private var made: URLSession?
+    /// Made on first use, so that `end` does not make it just to end it.
+    private var session: URLSession {
+        if let made { return made }
         // An app signs in with a header. A cookie that comes along makes servers treat it as a browser.
         let how = URLSessionConfiguration.default
         how.httpCookieStorage = nil
@@ -11,8 +14,10 @@ final class HttpPlugin: Plugin, HttpCalls, URLSessionDownloadDelegate, URLSessio
         how.urlCache = nil
         how.urlCredentialStorage = nil
         #endif
-        return URLSession(configuration: how, delegate: self, delegateQueue: .main)
-    }()
+        let made = URLSession(configuration: how, delegate: self, delegateQueue: .main)
+        self.made = made
+        return made
+    }
     private struct Download { let answers: Answers<HttpEvent>, file: URL }
     private var downloads: [Int: Download] = [:], sockets: [Int: URLSessionWebSocketTask] = [:], socketAnswers: [Int: Answers<HttpEvent>] = [:]
     /// The pings of each open socket, and what looks at them.
@@ -21,6 +26,22 @@ final class HttpPlugin: Plugin, HttpCalls, URLSessionDownloadDelegate, URLSessio
     override func setup() {
         NotificationCenter.default.addObserver(self, selector: #selector(left), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(back), name: UIApplication.willEnterForegroundNotification, object: nil)
+    }
+
+    override func end() {
+        clock?.invalidate()
+        clock = nil
+        // Answered here, once, with the tables cleared first: what the session says afterwards finds nothing left.
+        let openSockets = sockets; sockets = [:]
+        let answers = socketAnswers; socketAnswers = [:]
+        beats = [:]
+        for answer in answers.values { answer.send(.closed); answer.end() }
+        let open = downloads; downloads = [:]
+        for download in open.values { download.answers.fail(Failure(.cancelled, "Cancelled.")); download.answers.end() }
+        for task in openSockets.values { task.cancel(with: .normalClosure, reason: nil) }
+        // Only where one was made, and it ends every download and request still out.
+        made?.invalidateAndCancel()
+        made = nil
     }
     @objc private func left() { clock?.invalidate() }
     @objc private func back() {
@@ -59,7 +80,8 @@ final class HttpPlugin: Plugin, HttpCalls, URLSessionDownloadDelegate, URLSessio
         var request = URLRequest(url: url)
         request.httpMethod = asked.method
         if !asked.body.isEmpty { request.httpBody = asked.body }
-        request.timeoutInterval = asked.timeout
+        // A timeout of 0 or below is no limit: a year is long enough for a request left idle that it never matters.
+        request.timeoutInterval = asked.timeout > 0 ? asked.timeout : 365 * 24 * 60 * 60
         for header in asked.headers { request.setValue(header.value, forHTTPHeaderField: header.name) }
 
         let task: URLSessionTask

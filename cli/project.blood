@@ -75,6 +75,22 @@ pub fn recording_away(config: Data, mods: Vec<Plugin>) -> Option<str> {
 /// What people see under the icon.
 pub fn App.title(a: App) -> str { a.config.word("name", a.name) }
 pub fn App.bundle(a: App) -> str { a.config.word("bundle", "") }
+/// A bundle identifier goes unquoted into `adb shell` lines: letters, digits, `_` and `-`, in parts separated by dots,
+/// each part beginning with a letter. "" is allowed, as it was, for an app with no bundle yet.
+fn checked_bundle(bundle: str) fails { Stop } {
+    if bundle == "" { return }
+    let beginning = true
+    let fine = true
+    for i in 0..bundle.len() {
+        let c = bundle.byte(i)
+        if c == '.' { if beginning { fine = false }; beginning = true; continue }
+        if beginning && !std.text.is_ascii_alpha(c) { fine = false }
+        if !(std.text.is_ascii_alnum(c) || c == '_' || c == '-') { fine = false }
+        beginning = false
+    }
+    if beginning { fine = false }
+    if !fine { fail Stop { words: "\"$bundle\" is not a bundle identifier: use letters, digits, _ and -, in parts separated by dots and each part beginning with a letter." } }
+}
 /// A file in the app's folder, from the project's.
 pub fn App.path(a: App, file: str) -> str { join(a.folder, file) }
 
@@ -201,14 +217,17 @@ pub fn open_at(root: str) -> Project needs { Mac } fails { Stop } {
 pub fn Project.look(mut p: Project) needs { Mac } fails { Stop } {
     p.apps = []
     p.packs = []
-    let files = walk(p.root).filter { f => name_of(f) == "package.blood" && !f.starts_with("build/") && f != "cli/package.blood" && f != "cli/start/package.blood" && f != "cli/live/package.blood" }
+    // Vein's own tool lives in cli/ and is named as a member below; another project's cli/ is an ordinary package there.
+    let files = walk(p.root).filter { f => name_of(f) == "package.blood" && !f.starts_with("build/") && !(p.own() && (f == "cli/package.blood" || f == "cli/start/package.blood" || f == "cli/live/package.blood")) }
     if !p.own() { for f in walk(p.path(p.pkg)) { if name_of(f) == "package.blood" { files.push(join(p.pkg, f)) } } }
     for f in files {
         let pack = read_pack(read_text(p.path(f))?, folder_of(f))
         let folder = if pack.folder == "." { "" } else { pack.folder.clone() }
         if exists(p.path(join(folder, "app.json"))) {
             let file = join(folder, "app.json")
-            p.apps.push(App { name: pack.name.clone(), folder: folder.clone(), config: parse(read_text(p.path(file))?, file)? })
+            let config = parse(read_text(p.path(file))?, file)?
+            checked_bundle(config.word("bundle", ""))?
+            p.apps.push(App { name: pack.name.clone(), folder: folder.clone(), config })
         }
         p.packs.push(Pack { name: pack.name.clone(), folder, deps: pack.deps.clone() })
     }
@@ -351,14 +370,26 @@ pub fn Project.app(p: Project, name: str) -> App needs { std.sys.Fs } fails { St
 
 /// Puts this version of the framework into the project. The Mac copies files without using more room on the disk.
 pub fn Project.bring(p: Project) needs { Mac } fails { Stop } {
-    let now = "$VERSION ${newest(join(p.home, "pkg"))}"
+    let tools = p.asks_for_toolbox()?
+    let now = "$VERSION ${newest(join(p.home, "pkg"))}${if tools { " toolbox" } else { "" }}"
     if p.brought()? == now { return }
     make_dir(p.path(".vein"))?
     // Two commands can start at once in a new project. One brings it, and the other finds it there.
     let turn = lock(p.path(".vein/bring.lock"))?
-    let done = try { p.bring_now(now)?; "" } catch { Stop { words, .. } => words }
+    let done = try { p.bring_now(now, tools)?; "" } catch { Stop { words, .. } => words }
     unlock(turn)
     if done != "" { fail Stop { words: done } }
+}
+
+/// The one package of the framework that needs a package from outside. Blood asks for that in package.lock wherever the
+/// folder only stands, so a project has it only when a package of its own names it.
+const TOOLBOX: str = "toolbox"
+
+fn Project.asks_for_toolbox(p: Project) -> bool needs { Mac } fails { Stop } {
+    for f in walk(p.root) {
+        if name_of(f) == "package.blood" && read_pack(read_text(p.path(f))?, folder_of(f)).deps.contains(TOOLBOX) { return true }
+    }
+    false
 }
 
 /// The version of the framework that the project has, "" for none.
@@ -367,12 +398,13 @@ fn Project.brought(p: Project) -> str needs { std.sys.Fs } fails { Stop } {
     if exists(mark) { read_text(mark)? } else { "" }
 }
 
-fn Project.bring_now(p: Project, now: str) needs { Mac } fails { Stop } {
+fn Project.bring_now(p: Project, now: str, tools: bool) needs { Mac } fails { Stop } {
     let had = p.brought()?
     if had == now { return }
     let next = p.path(".vein/pkg.new")
     remove(next)
     or_stop(run(["cp", if std.os.target() is .MacOs { "-Rc" } else { "-R" }, join(p.home, "pkg"), next.clone()]))?
+    if !tools { remove(join(next, TOOLBOX)) }
     // Swapped by two renames: a `vein dev` that runs reads here while another command brings a newer one.
     let old = p.path(".vein/pkg.old")
     remove(old)

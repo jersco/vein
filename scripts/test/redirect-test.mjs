@@ -23,7 +23,7 @@ const serve = () => new Promise((done) => {
         q.on('end', () => {
             if (url.pathname === '/keep') r.setHeader('set-cookie', 'kept=yes; Path=/; HttpOnly')
             r.writeHead(200, { 'content-type': 'application/json' })
-            r.end(JSON.stringify({ method: q.method, authorization: q.headers.authorization ?? '', cookie: q.headers.cookie ?? '', body }))
+            r.end(JSON.stringify({ method: q.method, authorization: q.headers.authorization ?? '', cookie: q.headers.cookie ?? '', x_api_key: q.headers['x-api-key'] ?? '', accept: q.headers.accept ?? '', body }))
         })
     }).listen(0, () => done(server))
 })

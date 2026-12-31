@@ -33,7 +33,12 @@ final class RecorderPlugin: Plugin, RecorderCalls {
     }
 
     func start(path: String, answers: Answers<RecorderEvent>) async throws {
+        // The stop is heard from the first line, as in `Location.watch`: one during the question below counts.
+        var open = true
+        var finish: ((Bool) -> Void)?
+        answers.onStop { open = false; finish?(true) }
         guard await AVAudioApplication.requestRecordPermission() else { throw Failure(.denied, "The app may not use the microphone.") }
+        guard open else { return }
         guard running == nil else { throw Failure(.unavailable, "It is recording already.") }
         // What an earlier one left is made first. Where this very name cannot be, recording over it would lose it.
         for left in cut { if !whole(left) && left == path { throw Failure(.failed, bloodNoRoom) } }
@@ -47,11 +52,14 @@ final class RecorderPlugin: Plugin, RecorderCalls {
             return room.map { $0 < least } ?? false
         }
         if full(2 << 20) { throw Failure(.failed, bloodNoRoom) }
-        // A call or an alarm ends it, with what there is.
-        try answers.hold(.microphone) { [weak self] word in if word == .end { self?.running?(true) } }
-        let recorder = try AVAudioRecorder(url: part(path), settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1])
+        // A call or an alarm ends it, with what there is. Where the hold or the microphone will not start,
+        // the hold is given up at once, so that nothing stays held for a recording that is not there.
+        let held = try answers.hold(.microphone) { [weak self] word in if word == .end { self?.running?(true) } }
+        let recorder: AVAudioRecorder
+        do { recorder = try AVAudioRecorder(url: part(path), settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1]) }
+        catch { held.release(); throw error }
         recorder.isMeteringEnabled = true
-        guard recorder.record() else { recorder.deleteRecording(); throw Failure(.failed, "The microphone did not start.") }
+        guard recorder.record() else { recorder.deleteRecording(); held.release(); throw Failure(.failed, "The microphone did not start.") }
         // What was under this name is replaced, from now.
         try? FileManager.default.removeItem(at: BloodFiles.url(path))
         UserDefaults.standard.set(cut.filter { $0 != path } + [path], forKey: unfinished)
@@ -103,7 +111,7 @@ final class RecorderPlugin: Plugin, RecorderCalls {
             self?.paused = on
             if on { recorder.pause() } else { recorder.record() }
         }
-        answers.onStop { end(true) }
+        finish = end
     }
 
     func finish() async throws { try ending(keep: true) }

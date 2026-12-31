@@ -97,12 +97,31 @@ pub struct Chosen {
     keys: Vec<u64> = []
     /// Counts the changes, by which what is made from the chosen rows knows that it is old.
     version: u64 = 0
+    /// How many of the rows there are chosen, at `version` for `live_rows` rows: set by `Table` when it sees the
+    /// rows. Keys of rows that are gone stay in `keys`, for their rows may come back, and are not counted here.
+    live: u64 = 0
+    live_at: u64 = 0
+    live_rows: Option<u64> = .None
 }
 
 pub fn Chosen.has(c: Chosen, key: u64) -> bool { c.all != among(c.keys, key) }
 
-/// How many of `rows` rows are chosen.
-pub fn Chosen.count(c: Chosen, rows: u64) -> u64 { if c.all { rows - std.num.min<u64>(c.keys.len(), rows) } else { c.keys.len() } }
+/// How many of `rows` rows are chosen. Where the rows were counted for this choice and this many rows, that count:
+/// keys of rows that are gone are not in it. Until then, as many keys as there are.
+pub fn Chosen.count(c: Chosen, rows: u64) -> u64 {
+    if c.live_at == c.version && c.live_rows is .Some(n) && n == rows { return c.live }
+    if c.all { rows - std.num.min<u64>(c.keys.len(), rows) } else { c.keys.len() }
+}
+
+/// How many of `data`'s rows are chosen, in one look at each row. Keys of rows that are gone are not counted, and
+/// stay kept, for their rows may come back.
+fn chosen_present<R: vein.TableRows>(c: Chosen, data: R) -> u64 {
+    let rows = data.row_count()
+    if c.keys.len() == 0 { return if c.all { rows } else { 0u64 } }
+    let n: u64 = 0
+    for r in 0..rows { if c.has(data.row_key(r)) { n += 1 } }
+    n
+}
 
 pub fn Chosen.clear(mut c: Chosen) { c.all = false; c.keys.clear(); c.version += 1 }
 
@@ -393,7 +412,7 @@ priv fn Table.take<R: vein.TableRows>(mut t: Table, tap: TableTap, spec: TableSp
         }
         .All => {
             if spec.select != .Many { return .None }
-            let full = t.chosen.count(rows) == rows
+            let full = chosen_present(t.chosen, data) == rows
             t.chosen.clear()
             t.chosen.all = !full
             t.chosen.version += 1
@@ -508,16 +527,22 @@ fn Table.sums_kept(t: Table, columns: u64, rows: u64) -> bool { t.summed == t.ch
 priv fn Table.keep_sums<R: vein.TableRows>(mut t: Table, spec: TableSpec, data: R) {
     let rows = data.row_count()
     if t.sums_kept(spec.columns.len(), rows) { return }
-    t.sums = table_sums(t.chosen, spec, data)
-    if t.chosen.count(rows) == 0 { t.widest = t.sums.clone() }
+    let (sums, present) = table_sums(t.chosen, spec, data)
+    t.sums = sums
+    t.chosen.live = present
+    t.chosen.live_at = t.chosen.version
+    t.chosen.live_rows = .Some(rows)
+    if present == 0 { t.widest = t.sums.clone() }
     t.summed_rows = rows
     t.summed = t.chosen.version + 1
 }
 
-/// Each summed column added up, over the chosen rows where there are any.
-fn table_sums<R: vein.TableRows>(chosen: Chosen, spec: TableSpec, data: R) -> Vec<f64> {
+/// Each summed column added up, over the chosen rows where there are any present, and how many rows are chosen.
+/// Where none of the chosen rows is there any more, over all rows, as where none was chosen.
+fn table_sums<R: vein.TableRows>(chosen: Chosen, spec: TableSpec, data: R) -> (Vec<f64>, u64) {
     let rows = data.row_count()
-    let some = chosen.count(rows) > 0
+    let present = chosen_present(chosen, data)
+    let some = present > 0
     let out: Vec<f64> = []
     for c in 0..spec.columns.len() {
         let total: f64 = 0.0
@@ -529,7 +554,7 @@ fn table_sums<R: vein.TableRows>(chosen: Chosen, spec: TableSpec, data: R) -> Ve
         }
         out.push(total)
     }
-    out
+    (move out, present)
 }
 
 /// What a row is sorted by in one column.
@@ -581,7 +606,7 @@ priv fn table_order(keys: [Vec<TableKey>], sorts: [TableSort], a: u64, b: u64) -
 priv fn Table.copied<R: vein.TableRows>(t: Table, spec: TableSpec, data: R) -> str {
     let out = ""
     let rows = data.row_count()
-    let none = t.chosen.count(rows) == 0
+    let none = chosen_present(t.chosen, data) == 0
     for at in 0..rows {
         let row = t.row(at, rows)
         if if none { at != t.cursor } else { !t.chosen.has(data.row_key(row)) } { continue }

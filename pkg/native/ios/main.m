@@ -68,16 +68,161 @@ static void BloodFirstSize(UIWindowScene *pane) {
 }
 #endif
 
+#if TARGET_OS_MACCATALYST
+#import <objc/runtime.h>
+
+// The AppKit window behind a Catalyst scene answers to these, which UIKit's headers do not declare.
+@interface NSObject (BloodKitWindow)
+- (void)setTitlebarAppearsTransparent:(BOOL)clear;
+- (void)performZoom:(id)sender;
+@end
+
+// A clear title bar: app.json's "mac" window with `"bar": "clear"`. No title, and the window's three buttons over
+// the app's own top row. The app reads the room they take from its safe insets: the strip at the top, and 70 points
+// at the left, which full screen gives back. The empty parts of that strip drag the window and a double click in
+// them zooms it; the app's own keys there still work, because the gestures cancel nothing and a click that does
+// not move is the app's.
+@interface BloodBar : NSObject <UIGestureRecognizerDelegate>
+@property(nonatomic, weak) UIWindowScene *pane;
+@property(nonatomic, weak) UIViewController *host;
+@property(nonatomic) CGRect start;
+@property(nonatomic) CGRect parked;
+@property(nonatomic) BOOL parkedOn;
+@property(nonatomic) UIEdgeInsets extra;
+@end
+
+@implementation BloodBar
+// The AppKit window behind this scene, reached by name as elsewhere in Vein: some builds of the system give
+// Catalyst no other door to it. Nil where there is none.
+- (id)appKitWindow {
+    id kite = nil;
+    @try { kite = [self.pane valueForKey:@"nsWindow"]; } @catch (NSException *e) { kite = nil; }
+    if (!kite) {
+        @try { kite = [self.host.view.window valueForKey:@"nsWindow"]; } @catch (NSException *e) { kite = nil; }
+    }
+    return [kite isKindOfClass:[NSObject class]] && kite != self.pane ? kite : nil;
+}
+
+- (BOOL)fullScreen {
+    id kite = [self appKitWindow];
+    if (kite && [kite respondsToSelector:@selector(styleMask)]) {
+        NSUInteger mask = 0;
+        @try { mask = [[kite valueForKey:@"styleMask"] unsignedIntegerValue]; } @catch (NSException *e) { mask = 0; }
+        if (mask) return (mask & (1u << 14)) != 0;
+    }
+    if (@available(macCatalyst 16.0, *)) {
+        CGRect at = self.pane.effectiveGeometry.systemFrame;
+        return !CGRectIsEmpty(at) && CGRectEqualToRect(at, self.pane.screen.bounds);
+    }
+    return NO;
+}
+
+// Full screen has no title bar and no buttons over it: the room comes back, and leaving brings it again.
+- (void)enteredFullScreen { self.host.additionalSafeAreaInsets = UIEdgeInsetsZero; }
+- (void)leftFullScreen { self.host.additionalSafeAreaInsets = self.extra; }
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+    CGPoint at = [touch locationInView:gesture.view];
+    return at.y < MAX(28.0, gesture.view.safeAreaInsets.top);
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other { return YES; }
+
+// Dragging the empty strip moves the window by the hand's movement, in the space the geometry preferences use:
+// its origin is the main display's top left corner, as a pan's y is down.
+- (void)drag:(UIPanGestureRecognizer *)gesture {
+    if (@available(macCatalyst 16.0, *)) {
+        if (gesture.state == UIGestureRecognizerStateBegan) {
+            self.start = [self fullScreen] ? CGRectNull : self.pane.effectiveGeometry.systemFrame;
+        } else if (gesture.state == UIGestureRecognizerStateChanged && !CGRectIsNull(self.start)) {
+            CGPoint moved = [gesture translationInView:gesture.view];
+            CGRect to = CGRectOffset(self.start, moved.x, moved.y);
+            [self.pane requestGeometryUpdateWithPreferences:[[UIWindowSceneGeometryPreferencesMac alloc] initWithSystemFrame:to] errorHandler:nil];
+        }
+    }
+}
+
+// A double click in the strip zooms, as on a title bar: AppKit zooms its own window where it can be reached.
+- (void)zoomTap:(UITapGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateRecognized || [self fullScreen]) return;
+    id kite = [self appKitWindow];
+    if (kite && [kite respondsToSelector:@selector(performZoom:)]) {
+        [kite performZoom:nil];
+        return;
+    }
+    if (@available(macCatalyst 16.0, *)) {
+        CGRect at = self.pane.effectiveGeometry.systemFrame;
+        CGRect big = self.pane.screen.bounds;
+        big.origin.y += 28;
+        big.size.height -= 28;
+        if (self.parkedOn && CGSizeEqualToSize(at.size, big.size)) {
+            [self.pane requestGeometryUpdateWithPreferences:[[UIWindowSceneGeometryPreferencesMac alloc] initWithSystemFrame:self.parked] errorHandler:nil];
+            self.parkedOn = NO;
+        } else if (!CGRectIsEmpty(at)) {
+            self.parked = at;
+            self.parkedOn = YES;
+            [self.pane requestGeometryUpdateWithPreferences:[[UIWindowSceneGeometryPreferencesMac alloc] initWithSystemFrame:big] errorHandler:nil];
+        }
+    }
+}
+@end
+
+// The clear bar itself, on the scene that is about to show. AppKit's window is asked by name, and every ask that
+// fails is left alone: the bar still hides its title and keeps its strip.
+static void BloodClearBar(UIWindowScene *pane, UIViewController *host) {
+    pane.titlebar.titleVisibility = UITitlebarTitleVisibilityHidden;
+    // An empty toolbar makes the title bar as high as an app's top row, with the three buttons in its middle.
+    pane.titlebar.toolbar = [[NSToolbar alloc] initWithIdentifier:@"BloodBar"];
+    if (@available(macCatalyst 14.0, *)) pane.titlebar.toolbarStyle = UITitlebarToolbarStyleUnified;
+    if (@available(macCatalyst 14.0, *)) pane.titlebar.separatorStyle = UITitlebarSeparatorStyleNone;
+    BloodBar *bar = [[BloodBar alloc] init];
+    bar.pane = pane;
+    bar.host = host;
+    bar.start = CGRectNull;
+    bar.parked = CGRectNull;
+    id kite = [bar appKitWindow];
+    @try {
+        if (kite && [kite respondsToSelector:@selector(setTitlebarAppearsTransparent:)]) [kite setTitlebarAppearsTransparent:YES];
+        if (kite) {
+            NSUInteger mask = [[kite valueForKey:@"styleMask"] unsignedIntegerValue];
+            [kite setValue:@(mask | (1u << 15)) forKey:@"styleMask"];
+        }
+    } @catch (NSException *e) { (void)e; }
+    // The room the three buttons take, told through the safe insets: 70 points at the left. The strip at the top
+    // is the safe area's own, which the system already counts.
+    bar.extra = UIEdgeInsetsMake(0, 70, 0, 0);
+    host.additionalSafeAreaInsets = bar.extra;
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:bar action:@selector(drag:)];
+    pan.delegate = bar;
+    pan.cancelsTouchesInView = NO;
+    pan.delaysTouchesBegan = NO;
+    pan.maximumNumberOfTouches = 1;
+    [host.view addGestureRecognizer:pan];
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:bar action:@selector(zoomTap:)];
+    tap.delegate = bar;
+    tap.cancelsTouchesInView = NO;
+    tap.delaysTouchesBegan = NO;
+    tap.numberOfTapsRequired = 2;
+    [host.view addGestureRecognizer:tap];
+    // The gestures' target is not kept by the view, so the bar keeps itself there.
+    objc_setAssociatedObject(host.view, @"BloodBar", bar, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [NSNotificationCenter.defaultCenter addObserver:bar selector:@selector(enteredFullScreen) name:@"NSWindowDidEnterFullScreenNotification" object:kite];
+    [NSNotificationCenter.defaultCenter addObserver:bar selector:@selector(leftFullScreen) name:@"NSWindowDidExitFullScreenNotification" object:kite];
+}
+#endif
+
 @implementation SceneDelegate
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
     self.window.rootViewController =
         [[BloodViewController alloc] initWithSnapshotURL:BloodStateURL()];
 #if TARGET_OS_MACCATALYST
-    // The app draws up to the top edge of the window, behind the three buttons.
     UIWindowScene *pane = (UIWindowScene *)scene;
-    pane.titlebar.titleVisibility = UITitlebarTitleVisibilityHidden;
-    pane.titlebar.toolbar = nil;
+    // A clear title bar, when app.json asks for one: the app draws up to the top edge, behind the three buttons.
+    NSDictionary *first = [NSBundle.mainBundle objectForInfoDictionaryKey:@"BloodWindow"];
+    if ([first[@"bar"] isKindOfClass:[NSString class]] && [first[@"bar"] isEqualToString:@"clear"]) {
+        BloodClearBar(pane, self.window.rootViewController);
+    }
     pane.sizeRestrictions.minimumSize = CGSizeMake(340, 480);
 #endif
     [self.window makeKeyAndVisible];
