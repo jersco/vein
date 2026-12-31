@@ -132,6 +132,10 @@ digits and `-`, 24 at most; any other is refused, and nothing is done in the win
 Pictures and films of a seat show their place empty, and to type into one is refused. A field of one line is drawn by the app,
 and takes what is typed.
 
+**The person can take your seat in hand.** Where an app shows it, they watch it as it goes on, and that changes nothing for you. When they
+take control, their mouse and keys go to your seat. Until they give it back `see`, `find` and `picture` are answered as ever, and every other
+call waits. After three quarters of a minute it is refused and says why: ask again, or go on in a seat of another name.
+
 **What is shared with the window.** What the app keeps through `App.save` is each seat's own. All the rest is the one app's: its
 documents and other files, the Keychain, notifications and the number on the icon, permissions, what it reads from the
 clipboard, sound, and the servers it speaks to under the same account. A seat that deletes a document deletes the person's. What would come up
@@ -156,7 +160,7 @@ goes, and comes back at its address when it is named again.
 An agent that starts `vein dev APP mac` itself says `VEIN_BEHIND=1` before it: the app then opens behind the windows that are
 there.
 
-An app can list the seats and show what each sees, with the plugin `seats`: `seats.watch` and `seats.live`. The app in a seat
+An app can list the seats and show what each sees, with the plugin `seats`: `seats.watch` and `seats.live`, with `held: true` while the person has it in hand. The app in a seat
 knows it by `system.look.seat`, and can leave out what only a person needs. It is not in the menu bar, but what it plays
 is heard: leave sound out in a seat, and whatever else should not be done twice in the person's name.
 

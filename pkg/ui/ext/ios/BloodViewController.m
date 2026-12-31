@@ -59,6 +59,13 @@ static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, bloo
 // Of a seat (BloodSeats.inc): it is in no window, and most of its frames are not drawn.
 - (BOOL)apart;
 - (BOOL)skips;
+- (void)hears;
+- (void)listen;
+- (uint64_t)heard:(NSTimeInterval)time;
+#if TARGET_OS_MACCATALYST
+- (void)hearModifiers;
+- (void)leaveModifiers;
+#endif
 @property(nonatomic) uint64_t handle;
 // The focused Blood field after the last frame, and the field the input session mirrors.
 @property(nonatomic) uint64_t field, mirrored;
@@ -173,7 +180,7 @@ uint64_t blood_ui_present_frame(uint64_t h, const QuadInst *q, uint64_t nq, cons
     // screen the two go up together.
     bool sync_tx = ((flags & UI_PRESENT_SYNC_TX) != 0uLL || s.together) && [NSThread isMainThread];
     // Extend a solid root behind the safe area.
-    if (!offscreen && nq && q[0].fill[3] == 1 && q[0].rect[2] >= s.size.width && q[0].rect[3] >= s.size.height) {
+    if (!offscreen && !s.apart && nq && q[0].fill[3] == 1 && q[0].rect[2] >= s.size.width && q[0].rect[3] >= s.size.height) {
         CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         CGFloat rgba[] = {q[0].fill[0], q[0].fill[1], q[0].fill[2], 1};
         CGColorRef color = CGColorCreate(space, rgba);
@@ -439,27 +446,12 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     if (!(self = [super initWithFrame:frame]) || self.apart) return self;
     // While the phone turns the view changes size, and the last frame would be stretched to fit.
     self.contentMode = UIViewContentModeTopLeft;
-    self.multipleTouchEnabled = YES;
-    // Only the system input session lives here. Blood paints the entire field.
-    _form = [[BloodForm alloc] initIn:self edited:@selector(edited:)];
-    _input = _form.spare;
-    [self addSubview:_ear = [BloodEar new]];
+    [self hears];
     [self registerForTraitChanges:@[UITraitUserInterfaceStyle.class, UITraitPreferredContentSizeCategory.class]
                        withAction:@selector(sendTraits)];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sendTraits) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sendTraits) name:UIAccessibilityVoiceOverStatusDidChangeNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(sendTraits) name:UIAccessibilitySwitchControlStatusDidChangeNotification object:nil];
-    [self addGestureRecognizer:[[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(hover:)]];
-    // Trackpads scroll in small steps and mouse wheels in jumps. Neither is a touch.
-    for (int wheel = 0; wheel < 2; wheel++) {
-        UIPanGestureRecognizer *g = [[UIPanGestureRecognizer alloc] initWithTarget:self action:wheel ? @selector(wheel:) : @selector(trackpad:)];
-        g.allowedScrollTypesMask = wheel ? UIScrollTypeMaskDiscrete : UIScrollTypeMaskContinuous;
-        g.allowedTouchTypes = @[];
-        [self addGestureRecognizer:g];
-    }
-    UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(trackpadPinch:)];
-    pinch.allowedTouchTypes = @[];
-    [self addGestureRecognizer:pinch];
     [self addInteraction:[[UIDropInteraction alloc] initWithDelegate:(id<UIDropInteractionDelegate>)self]];
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserver:self selector:@selector(keyboardMoves:) name:UIKeyboardWillChangeFrameNotification object:nil];

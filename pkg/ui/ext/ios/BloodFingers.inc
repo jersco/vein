@@ -3,9 +3,31 @@
 
 static uint32_t modsOf(UIKeyModifierFlags held); // in `BloodKeys.inc`
 
+// Fingers, the mouse, the trackpad and the keyboard: the window's view from the start, a seat's when its person takes it in hand.
+- (void)hears {
+    self.multipleTouchEnabled = YES;
+    // Only the system input session lives here. Blood paints the entire field.
+    _form = [[BloodForm alloc] initIn:self edited:@selector(edited:)];
+    _input = _form.spare;
+    [self addSubview:_ear = [BloodEar new]];
+    [self addGestureRecognizer:[[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(hover:)]];
+    // Trackpads scroll in small steps and mouse wheels in jumps. Neither is a touch.
+    for (int wheel = 0; wheel < 2; wheel++) {
+        UIPanGestureRecognizer *g = [[UIPanGestureRecognizer alloc] initWithTarget:self action:wheel ? @selector(wheel:) : @selector(trackpad:)];
+        g.allowedScrollTypesMask = wheel ? UIScrollTypeMaskDiscrete : UIScrollTypeMaskContinuous;
+        g.allowedTouchTypes = @[];
+        [self addGestureRecognizer:g];
+    }
+    UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(trackpadPinch:)];
+    pinch.allowedTouchTypes = @[];
+    [self addGestureRecognizer:pinch];
+}
+
+// A moment of the Mac's or the phone's clock on the app's own: a seat has another (BloodSeats.inc).
+- (uint64_t)heard:(NSTimeInterval)time { return (uint64_t)(time * 1e9); }
 // Where a finger or the pointer is and when, and no more: what that means is decided in Blood.
 - (void)touch:(uint32_t)phase at:(CGPoint)p time:(NSTimeInterval)time {
-    _own = (uint64_t)(time * 1e9);
+    _own = [self heard:time];
     [self send:RawTouch mods:phase | (_mouse ? MouseBit : 0) | _keys a:fixed(p.x) b:fixed(p.y) text:nil];
     _own = 0;
 }
@@ -20,7 +42,7 @@ static uint32_t modsOf(UIKeyModifierFlags held); // in `BloodKeys.inc`
     CGPoint at = [g locationInView:self];
     uint32_t x = (uint32_t)MAX(0, MIN(at.x, 0x1FFF)), y = (uint32_t)MAX(0, MIN(at.y, 0x1FFF));
     uint32_t held = g.modifierFlags & (UIKeyModifierCommand | UIKeyModifierControl) ? Held : 0;
-    _own = (uint64_t)(CACurrentMediaTime() * 1e9);
+    _own = [self heard:CACurrentMediaTime()];
     [self send:Wheel mods:flags << 28 | held | x << 14 | y a:fixed(by.x) b:fixed(by.y) text:nil];
     _own = 0;
 }
@@ -45,7 +67,7 @@ static uint32_t modsOf(UIKeyModifierFlags held); // in `BloodKeys.inc`
     uint32_t phase = g.state == UIGestureRecognizerStateBegan ? 0 : g.state == UIGestureRecognizerStateChanged ? 1 : g.state == UIGestureRecognizerStateEnded ? 2 : 3;
     CGPoint p = [g locationInView:self];
     uint32_t x = (uint32_t)MAX(0, MIN(fixed(p.x), 0xFFFF)), y = (uint32_t)MAX(0, MIN(fixed(p.y), 0xFFFF));
-    _own = (uint64_t)(CACurrentMediaTime() * 1e9);
+    _own = [self heard:CACurrentMediaTime()];
     [self send:Pinch mods:phase << 28 | (uint32_t)MIN(g.scale * 4096, 0x0FFFFFFF) a:0 b:(int32_t)(x << 16 | y) text:nil];
     _own = 0;
 }

@@ -34,6 +34,10 @@ enum { PressesTellModifiers = !TARGET_OS_MACCATALYST };
         return event;
     }];
 }
+- (void)leaveModifiers {
+    [(Class<BloodEvents>)NSClassFromString(@"NSEvent") removeMonitor:_modifiers];
+    _modifiers = nil;
+}
 #endif
 // The modifier a key is, so that it can be said to be held, or no longer held, on its own.
 static uint32_t modOf(UIKey *key) {

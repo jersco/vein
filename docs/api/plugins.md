@@ -5711,6 +5711,10 @@ pub struct Live {
     /// there, which is what whoever has that seat counts on: a fight they stopped to look at does not go on by itself.
     pub runs: bool = false
     pub fit: ui.Fit = .Contain
+    /// Whoever looks has it in hand: the mouse, the wheel and the keys over the picture go to the seat, and its time goes on. What
+    /// `vein do` asks to do there waits meanwhile and is done when this is false again; to look at it (`see`, `picture`) is answered
+    /// as ever. Not for a small one, and with `.Contain`.
+    pub held: bool = false
 }
 ```
 

@@ -28,9 +28,10 @@ typedef struct {
 @property(nonatomic, copy) int (^shapes)(NSString *lines);
 // `vein do restore`: opens the app anew with what was kept. Nil, or why it could not.
 @property(nonatomic, copy) NSString *(^reopen)(uint32_t number, NSData *saved);
-// The same for a seat (BloodSeats.inc), which `head` names: nil, or why it cannot take the request. `over` says that a
+// The same for a seat (BloodSeats.inc), which `head` names: nil, or why it cannot take the request. `kind` is "seat"; "looks" when
+// it changes nothing there; "paced" when it waits for something from outside, so that the seat's seconds are real ones. `over` says that a
 // request was answered, and `picture` takes one of a seat: NO when request `number` is not a seat's.
-@property(nonatomic, copy) NSString *(^seat)(NSString *head, uint32_t number, NSData *line, BOOL paced);
+@property(nonatomic, copy) NSString *(^seat)(NSString *head, uint32_t number, NSData *line, NSString *kind);
 @property(nonatomic, copy) void (^over)(uint32_t number);
 // A film of a seat, so many seconds of its clock: answered with the file's path.
 @property(nonatomic, copy) void (^film)(NSString *head, double secs, int fps, void (^answer)(NSString *));

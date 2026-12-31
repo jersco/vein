@@ -198,8 +198,8 @@ static BOOL put(int fd, NSString *words) {
 - (void)ended:(NSNumber *)number { if (self.over) self.over(number.unsignedIntValue); }
 
 // One request, from a connection's own thread: into the app on the main thread, and back with its answer. For a seat,
-// a line with its name and size comes first. `paced`: it waits for something from outside, so the seat's seconds are real ones.
-- (NSString *)ask:(NSData *)line seat:(BOOL)seat paced:(BOOL)paced {
+// a line with its name and size comes first. `kind` is as in the header, or "do" for the window.
+- (NSString *)ask:(NSData *)line kind:(NSString *)kind {
 #if !TARGET_OS_SIMULATOR && !TARGET_OS_MACCATALYST
     return @"no|`vein do` does not reach a real iPhone yet.";
 #endif
@@ -207,7 +207,7 @@ static BOOL put(int fd, NSString *words) {
     __block NSString *said = nil;
     __block NSNumber *number = nil;
     NSString *head = nil;
-    if (seat) {
+    if (![kind isEqualToString:@"do"]) {
         NSRange end = [line rangeOfData:[NSData dataWithBytes:"\n" length:1] options:0 range:NSMakeRange(0, line.length)];
         if (end.location == NSNotFound || !self.seat) return @"no|There are no seats here: a Mac app of `vein dev` has them.";
         head = [[NSString alloc] initWithData:[line subdataWithRange:NSMakeRange(0, end.location)] encoding:NSUTF8StringEncoding] ?: @"";
@@ -216,7 +216,7 @@ static BOOL put(int fd, NSString *words) {
     dispatch_sync(dispatch_get_main_queue(), ^{
         number = @(++self->_asked);
         self->_waiting[number] = ^(NSString *words) { said = words; dispatch_semaphore_signal(done); };
-        NSString *why = head ? self.seat(head, number.unsignedIntValue, line, paced) : self.drive && self.drive(number.unsignedIntValue, line) ? nil : @"The app cannot take a request now. Is it in front?";
+        NSString *why = head ? self.seat(head, number.unsignedIntValue, line, kind) : self.drive && self.drive(number.unsignedIntValue, line) ? nil : @"The app cannot take a request now. Is it in front?";
         if (why) {
             [self->_waiting removeObjectForKey:number];
             said = [@"no|" stringByAppendingString:why];
@@ -258,12 +258,11 @@ static void talk(BloodReload *__weak weak, int fd, NSString *token) {
     size_t size;
     while (known && fgets(line, sizeof line, in) && sscanf(line, "%ld %7s %zu", &number, kind, &size) == 3 && (me = weak)) {
         // A request of `vein do` is words, not a file, and its answer is a line as it is.
-        if (strcmp(kind, "do") == 0 || strcmp(kind, "seat") == 0 || strcmp(kind, "paced") == 0 || strcmp(kind, "film") == 0) {
+        if (strcmp(kind, "do") == 0 || strcmp(kind, "seat") == 0 || strcmp(kind, "looks") == 0 || strcmp(kind, "paced") == 0 || strcmp(kind, "film") == 0) {
             // What `restore` brings may be large.
             NSMutableData *request = size <= 32 << 20 ? [NSMutableData dataWithLength:size] : nil;
             if (!request || fread(request.mutableBytes, 1, size, in) != size) break;
-            const BOOL paced = strcmp(kind, "paced") == 0;
-            [me answer:strcmp(kind, "film") == 0 ? [me film:request] : [me ask:request seat:paced || strcmp(kind, "seat") == 0 paced:paced] on:fd];
+            [me answer:strcmp(kind, "film") == 0 ? [me film:request] : [me ask:request kind:@(kind)] on:fd];
             me = nil;
             continue;
         }

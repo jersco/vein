@@ -54,6 +54,10 @@ NSArray<NSDictionary<NSString *, id> *> *_Nonnull blood_seats(void);
 // there, or a `small` picture after it. With `runs` its clock goes on by itself meanwhile.
 id _Nonnull blood_seat_watch(NSString *_Nonnull name, bool small, bool runs, void (^_Nonnull frame)(CVPixelBufferRef _Nonnull));
 void blood_seat_unwatch(id _Nonnull watching);
+// The person takes the seat in hand: its own view, as large as the seat is, to be put into the window over the picture of it.
+// It draws nothing and hears the mouse and the keys. Its clock goes on, and what others ask to do there waits, until it is given back.
+UIView *_Nullable blood_seat_take(NSString *_Nonnull name);
+void blood_seat_give(NSString *_Nonnull name);
 
 #if BLOOD_GUEST
 // Vein Go: another app's library in place of this app's code, which goes on unseen. See pkg/ui/ext/ios/BloodGuest.inc.

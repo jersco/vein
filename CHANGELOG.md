@@ -17,6 +17,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 - Several can work in one Mac app that `vein dev` runs, each with a view of their own that nothing in the window shows:
   `vein do ... --seat NAME`, with `--size 1280x800`. `vein do film --seat NAME --out FILE.mp4 --secs 5` films one, in even steps
   of its own clock. The system's own views, such as maps, web pages and long text fields, are not in its pictures. The plugin `seats` lets an app list them and show what each sees ([agents.md](docs/agents.md#a-seat-of-your-own)).
+- `seats.live` with `held: true` puts a seat into the hand of whoever looks at it: mouse, wheel and keys go there, and what `vein do` asks to do
+  in it waits until it is given back.
 - `vein dev` tells macOS that a Mac app changed before it opens it, so that the Dock shows a new icon and not the first it ever saw.
 - On newer versions of macOS a window with `"bar": "clear"` takes clicks in its top row again: the system's empty title bar lay
   over it and kept them all.

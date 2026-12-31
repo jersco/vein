@@ -8,7 +8,9 @@
 // something from outside, a server or a picture, they come no faster than real time: `waits`.
 //
 // Watching one (`seats.live`) shows what is done there as it is done. It does not move its clock, unless whoever watches
-// asks for that. A film of one (`vein do film`) is its clock in even steps, however long each takes to draw.
+// asks for that. The person can take it in hand (`blood_seat_take`): its own view then lies in the window, clear, over the
+// picture of it, and hears the mouse and the keys as the window's does. Until it is given back, what `vein do` asks to do there
+// waits for that, and what only looks is answered. A film of one (`vein do film`) is its clock in even steps, however long each takes to draw.
 
 #if BLOOD_RELOAD && TARGET_OS_MACCATALYST && !BLOOD_GUEST
 #import <AVFoundation/AVFoundation.h>
@@ -33,6 +35,9 @@ static const double SeatStays = 30 * 60; // seconds after its last request; what
 @property(nonatomic) NSMutableArray<NSArray *> *later;
 @property(nonatomic) CFTimeInterval next; // when its next step is due, by the clock of the Mac
 @property(nonatomic) BOOL turning, draws, drawn, films, resting;
+@property(nonatomic) BOOL handed;    // its person has it in hand
+@property(nonatomic) NSMutableArray<NSArray *> *wants; // the requests that wait until it is given back: number, head, line and kind
+@property(nonatomic) int64_t lag;    // how far its clock is behind the Mac's while it goes on
 @property(nonatomic, copy) NSString *at; // the address it opened last
 @property(nonatomic) int back;            // the steps it still takes to get back there, when it has started again
 @property(nonatomic) NSData *opens;       // that address, until the app has taken it
@@ -57,6 +62,11 @@ static NSMutableDictionary<NSString *, NSString *> *seat_left; // the addresses 
 @implementation BloodWatch
 @end
 static NSMutableArray<BloodWatch *> *watches;
+static NSString *seat_ask(NSString *head, uint32_t number, NSData *line, NSString *kind);
+// The answer to a request, from here and not from the app.
+static void seat_says(NSNumber *number, NSString *words) {
+    [NSNotificationCenter.defaultCenter postNotificationName:@"BloodDrive" object:nil userInfo:@{ @"id": number, @"name": @"@drive", @"args": [words dataUsingEncoding:NSUTF8StringEncoding] }];
+}
 static BOOL seat_watched(NSString *name, BOOL small) {
     for (BloodWatch *w in watches) if (w.small == small && [w.name isEqualToString:name]) return YES;
     return NO;
@@ -75,6 +85,70 @@ static void seats_news(void) {
 - (uint64_t)seenAt { return self.stamp; }
 - (void)wakeAfter:(uint32_t)ms {}
 - (void)told:(NSData *)tree words:(NSData *)words {}
+// In the window it is as large as ever, and its place there shows it smaller or larger.
+- (void)didMoveToWindow { if (self.window) [self listen]; }
+- (void)layoutSubviews {}
+- (void)safeAreaInsetsDidChange {}
+- (UIEdgeInsets)safeAreaInsets { return UIEdgeInsetsZero; }
+- (BOOL)pointInside:(CGPoint)p withEvent:(UIEvent *)event { return CGRectContainsPoint(self.bounds, p); }
+- (uint64_t)heard:(NSTimeInterval)time { return (uint64_t)MAX((int64_t)(time * 1e9) - _lag, 0); }
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesEnded:touches withEvent:event];
+    if (_handed) [self listen];
+}
+// The keys that are down are up, for what comes up elsewhere is never said.
+- (void)letsGo {
+    [self send:Mods mods:0 a:0 b:0 text:nil];
+    [self send:KeyUp mods:0 a:0 b:0 text:nil];
+}
+- (void)take {
+    if (_handed) return;
+    _handed = YES;
+    if (!self.form) [self hears];
+    self.layer.opaque = NO;
+    self.bounds = (CGRect){ .size = self.size };
+    [self hearModifiers];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(letsGo) name:@"BloodLeft" object:nil];
+}
+// Whoever works here goes on with what they asked for meanwhile.
+- (void)give {
+    if (!_handed) return;
+    if (self.finger) [self touchesCancelled:[NSSet setWithObject:self.finger] withEvent:nil];
+    [self touch:HoverPhase at:CGPointMake(-1, -1) time:CACurrentMediaTime()];
+    [self letsGo];
+    _handed = NO;
+    [self leaveModifiers];
+    [NSNotificationCenter.defaultCenter removeObserver:self name:@"BloodLeft" object:nil];
+    [self removeFromSuperview];
+    [shown listen];
+    NSArray<NSArray *> *wants = _wants;
+    _wants = nil;
+    for (NSArray *one in wants) {
+        NSString *why = seat_ask(one[1], [one[0] unsignedIntValue], one[2], one[3]);
+        if (why) seat_says(one[0], [@"no|" stringByAppendingString:why]);
+    }
+}
+// A request that waits until it is given back. The command that asked waits a minute, so it hears before that why.
+- (void)wants:(uint32_t)number head:(NSString *)head line:(NSData *)line kind:(NSString *)kind {
+    if (!_wants) _wants = [NSMutableArray new];
+    [_wants addObject:@[@(number), head, line, kind]];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 45 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (![self forgets:@(number)]) return;
+        seat_says(@(number), @"no|The person beside you has this seat in hand. It can be looked at (see, find, picture), and does what you ask once it is given back: ask again, or go on in a seat of another name.");
+    });
+}
+- (BOOL)forgets:(NSNumber *)number {
+    for (NSArray *one in _wants) if ([one[0] isEqual:number]) { [_wants removeObjectIdenticalTo:one]; return YES; }
+    return NO;
+}
+// One refresh of the screen while its clock goes on. By the Mac's clock, so that a late refresh makes one longer step and
+// not a slower world; what it was asked meanwhile may have taken it further, and it goes on from there.
+- (void)flows:(CFTimeInterval)to {
+    int64_t ns = (int64_t)(to * 1e9) - _lag - (int64_t)self.stamp;
+    const int64_t most = NSEC_PER_SEC / 20, step = MIN(MAX(ns, 0), most);
+    _lag += ns - step;
+    [self stepDrawn:(uint64_t)step];
+}
 - (UITraitCollection *)traitCollection { return shown.traitCollection ?: [super traitCollection]; }
 - (void)started { blood_native_seat(_host, self.handle); _host = self.handle; }
 - (void)begin:(BOOL)fresh {
@@ -229,7 +303,7 @@ static void seats_news(void) {
         NSArray *first = _later.firstObject;
         [_later removeObjectAtIndex:0];
         if (![self takes:first[0] line:first[1]])
-            [NSNotificationCenter.defaultCenter postNotificationName:@"BloodDrive" object:nil userInfo:@{ @"id": first[0], @"name": @"@drive", @"args": [@"no|The seat cannot take a request now." dataUsingEncoding:NSUTF8StringEncoding] }];
+            seat_says(first[0], @"no|The seat cannot take a request now.");
     }
     if (!_asks.count && !_back) { _turning = NO; [self rests]; return; }
     if (seat_watched(_name, NO)) [self stepDrawn:SeatStep]; else [self step:SeatStep];
@@ -258,6 +332,7 @@ static void seats_news(void) {
 }
 // A request was answered, or nobody waits for its answer any more.
 - (void)over:(NSNumber *)number {
+    [self forgets:number];
     [_asks removeObject:number];
     [_paced removeObject:number];
     [_later filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSArray *one, NSDictionary *_) { return ![one[0] isEqual:number]; }]];
@@ -431,15 +506,20 @@ static BloodSeat *seat_named(NSString *head, NSString **why) {
     if (parts.count > 2) s.at = [[parts subarrayWithRange:NSMakeRange(2, parts.count - 2)] componentsJoinedByString:@" "];
     return s;
 }
-static NSString *seat_ask(NSString *head, uint32_t number, NSData *line, BOOL paced) {
+static NSString *seat_ask(NSString *head, uint32_t number, NSData *line, NSString *kind) {
     NSString *why = nil;
+    BloodSeat *in = seats[[head componentsSeparatedByString:@" "].firstObject];
+    // Its size and its address too are the business of whoever has it in hand.
+    if (in.handed && ![kind isEqualToString:@"looks"]) { [in wants:number head:head line:line kind:kind]; return nil; }
+    if (in.handed) return [in asked:number line:line paced:NO] ? nil : @"The seat cannot take a request now.";
     BloodSeat *s = seat_named(head, &why);
-    return !s ? why : [s asked:number line:line paced:paced] ? nil : @"The seat cannot take a request now.";
+    return !s ? why : [s asked:number line:line paced:[kind isEqualToString:@"paced"]] ? nil : @"The seat cannot take a request now.";
 }
 static void seat_film(NSString *head, double secs, int fps, void (^answer)(NSString *)) {
     NSString *why = nil;
     BloodSeat *s = seat_named(head, &why);
-    if (!s) answer([@"no|" stringByAppendingString:why]);
+    if (s.handed) answer(@"no|The person beside you has this seat in hand. Film a seat of another name, or ask again.");
+    else if (!s) answer([@"no|" stringByAppendingString:why]);
     else if (s.back) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ seat_film(head, secs, fps, answer); });
     else if (s.asks.count) answer(@"no|The seat is still doing something else.");
     else if ((int)s.size.width % 2 || (int)s.size.height % 2) answer(@"no|A film is an even number of points wide and high.");
@@ -460,14 +540,15 @@ NSArray<NSDictionary<NSString *, id> *> *blood_seats(void) {
 static CADisplayLink *seat_clock;
 + (void)tick:(CADisplayLink *)link {
     for (BloodSeat *s in seats.allValues) {
-        BOOL runs = NO;
+        BOOL runs = s.handed;
         for (BloodWatch *w in watches) runs = runs || (w.runs && [w.name isEqualToString:s.name]);
-        if (runs && !s.asks.count && !s.back && !s.films) [s stepDrawn:(uint64_t)(MIN(link.targetTimestamp - link.timestamp, 0.05) * 1e9)];
+        if (runs && !s.asks.count && !s.back && !s.films) [s flows:link.targetTimestamp];
     }
 }
 + (void)look {
     BOOL runs = NO;
     for (BloodWatch *w in watches) runs = runs || w.runs;
+    for (BloodSeat *s in seats.allValues) runs = runs || s.handed;
     if (runs && !seat_clock) {
         seat_clock = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
         seat_clock.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 60);
@@ -492,6 +573,18 @@ id blood_seat_watch(NSString *name, bool small, bool runs, void (^frame)(CVPixel
 }
 void blood_seat_unwatch(id watching) {
     [watches removeObjectIdenticalTo:watching];
+    [BloodSeatClock look];
+}
+
+UIView *blood_seat_take(NSString *name) {
+    BloodSeat *s = seats[name];
+    if (!s || [s opened:s.size.width > 0 ? s.size : CGSizeMake(1280, 800)]) return nil;
+    [s take];
+    [BloodSeatClock look];
+    return s;
+}
+void blood_seat_give(NSString *name) {
+    [seats[name] give];
     [BloodSeatClock look];
 }
 
@@ -524,9 +617,9 @@ static int seats_shapes(NSString *lines) {
 
 static void seats_join(BloodReload *reload) {
     reload.shapes = ^int(NSString *lines) { return seats_shapes(lines); };
-    reload.seat = ^NSString *(NSString *head, uint32_t number, NSData *line, BOOL paced) { return seat_ask(head, number, line, paced); };
+    reload.seat = ^NSString *(NSString *head, uint32_t number, NSData *line, NSString *kind) { return seat_ask(head, number, line, kind); };
     reload.film = ^(NSString *head, double secs, int fps, void (^answer)(NSString *)) { seat_film(head, secs, fps, answer); };
-    reload.over = ^(uint32_t number) { [seat_asked(number) over:@(number)]; };
+    reload.over = ^(uint32_t number) { for (BloodSeat *s in seats.allValues) [s over:@(number)]; };
     reload.picture = ^BOOL(uint32_t number, CGRect box, void (^answer)(NSString *)) {
         BloodSeat *s = seat_asked(number);
         [s picture:box answer:answer];
@@ -542,6 +635,8 @@ static BloodSurface *seen_by(uint64_t host) {
 NSArray<NSDictionary<NSString *, id> *> *blood_seats(void) { return @[]; }
 id blood_seat_watch(NSString *name, bool small, bool runs, void (^frame)(CVPixelBufferRef)) { return frame; }
 void blood_seat_unwatch(id watching) {}
+UIView *blood_seat_take(NSString *name) { return nil; }
+void blood_seat_give(NSString *name) {}
 static BloodSurface *seen_by(uint64_t host) { return host && shown.handle == host ? shown : nil; }
 static NSArray<BloodSurface *> *seats_open(void) { return @[]; }
 #if BLOOD_RELOAD && !BLOOD_GUEST
