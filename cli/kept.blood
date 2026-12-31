@@ -1,0 +1,148 @@
+/// `vein do keep`, `restore` and `kept`: all that an app saves, kept in the project under a name, with a picture of it and
+/// the versions of the code it was made with. It is files that git takes, so a state goes where the code goes.
+///
+///     kept/APP/NAME.kept/about.json     what it shows, when, and which commits
+///                        state          what `App.save` gave, its secrets emptied
+///                        picture.jpg    (.png where there is nothing to make it small with)
+namespace tool
+
+/// How the folder of one ends. What `vein dev` watches leaves such a folder alone.
+const KEPT_ENDS: str = ".kept"
+
+/// What an app held before something else was restored. It is one machine's own, so git does not take it.
+const BEFORE: str = "before"
+
+fn Project.kept_folder(p: Project, app: str, name: str) -> str { p.path("${if name == BEFORE { ".vein/" } else { "" }}kept/$app/$name$KEPT_ENDS") }
+
+/// One version of one repository: its name, where it is on the net, and the commit. `changed` says that files there
+/// were not committed, so that the commit is not all of it.
+@derive(Eq)
+pub struct Version { name: str, url: str, commit: str, changed: bool }
+
+/// An address of a repository without a name or password in it.
+pub fn open_url(url: str) -> str {
+    let .Some(cut) = (try url.split_once("://")).ok() else { return url.clone() }
+    let (scheme, rest) = (cut.before.clone(), cut.after.clone())
+    let host = (try rest.split_once("/")).ok().map({ move s => s.before.clone() }) ?? rest.clone()
+    let at = (try host.rsplit_once("@")).ok().map({ move s => s.before.len() + 1 }) ?? 0u64
+    "$scheme://${rest[at..]}"
+}
+
+/// The version of the repository that `folder` is in, if it is in one.
+fn version_at(folder: str) -> Option<Version> needs { Mac } {
+    let commit = run(["git", "-C", folder.clone(), "rev-parse", "HEAD"])
+    if !commit.ok { return .None }
+    let url = run(["git", "-C", folder.clone(), "remote", "get-url", "origin"])
+    let at = if url.ok { open_url(url.out.trim()) } else { "" }
+    let top = run(["git", "-C", folder.clone(), "rev-parse", "--show-toplevel"]).out.trim()
+    let name = name_of(if at != "" { at.clone() } else { top.clone() })
+    if name.ends_with(".git") { name = name[0..name.len() - 4].clone() }
+    // What is kept is no code: keeping one state does not make the next one's commit a lie.
+    let more = run(["git", "-C", top, "status", "--porcelain", "--", ".", ":(exclude)kept"])
+    .Some(Version { name, url: at, commit: commit.out.trim(), changed: more.out.trim() != "" })
+}
+
+/// The versions of all the code in play: the project's own, that of the plugins of its apps that lie outside it, and vein's.
+fn Project.versions(p: Project) -> Vec<Version> needs { Mac } {
+    let folders: Vec<str> = [p.root.clone()]
+    for a in p.apps {
+        for f in a.config.at("plugins").fields() {
+            let at = f.value.str_or("")
+            folders.push(full(if at.starts_with("/") || at.starts_with("~") { at.clone() } else { join(p.path(a.folder), at) }))
+        }
+    }
+    folders.push(p.home.clone())
+    let out: Vec<Version> = []
+    for f in folders { if version_at(f) is .Some(v) && !out.any({ o => o.name == v.name }) { out.push(v) } }
+    // An installed vein is no repository.
+    if !out.any({ o => o.name == "vein" }) { out.push(Version { name: "vein", url: "", commit: VERSION.clone(), changed: false }) }
+    out
+}
+
+fn version_data(v: Version) -> Data { make([("name", text(v.name)), ("url", text(v.url)), ("commit", text(v.commit)), ("changed", .Flag(v.changed))]) }
+fn version_from(d: Data) -> Version { Version { name: d.word("name", ""), url: d.word("url", ""), commit: d.word("commit", ""), changed: d.flag("changed") } }
+
+/// What stands beside what was kept, where the code is another now.
+pub fn other_code(then: Vec<Version>, now: Vec<Version>) -> str {
+    let out: Vec<str> = []
+    for a in then { for b in now { if a.name == b.name && a.commit != b.commit { out.push("${a.name} was at ${short_commit(a.commit)} and is at ${short_commit(b.commit)}") } } }
+    if out.len() == 0 { return "" }
+    "\nThe code is another than it was kept with: ${std.text.join(out, ", ")}."
+}
+
+/// Keeps all that the app saves under `name`.
+fn Link.keep(l: Link, p: Project, name: str, words: str) -> Answer needs { Mac, Wires } fails { Stop } {
+    let .Kept { state, emptied, read } = l.get(.Keep { name: name.clone(), words: words.clone() })? else { fail Stop { words: OTHER } }
+    let folder = p.kept_folder(l.app, name)
+    let versions = p.versions()
+    // The picture first: a state without one is still whole.
+    let picture = match l.get(.Picture { at: .None, out: "" })? {
+        .Png { base64 } => try { std.enc.base64_decode_vec(std.bytes.of_str(base64), .Standard)? } catch { std.Malformed { .. } => [] },
+        _ => [],
+    }
+    write("$folder/state", std.bytes.of_str(state))?
+    for old in ["picture.png", "picture.jpg"] { remove("$folder/$old") }
+    if picture.len() > 0 {
+        write("$folder/picture.png", as_taken(picture))?
+        // A picture of a whole window as a PNG is megabytes, and git never forgets one. A Mac can make it small.
+        let small = run(["sips", "-Z", "1200", "-s", "format", "jpeg", "-s", "formatOptions", "75", "$folder/picture.png", "--out", "$folder/picture.jpg"])
+        if small.ok && exists("$folder/picture.jpg") { remove("$folder/picture.png") }
+    }
+    let about = make([
+        ("app", text(l.app))
+        ("name", text(name))
+        ("words", text(words))
+        ("at", text(run(["date", "+%Y-%m-%d %H:%M"]).out.trim()))
+        ("on", text(l.place))
+        ("emptied", texts(emptied))
+        ("code", .List(versions.map { v => version_data(v) }))
+    ])
+    write("$folder/about.json", about.pretty())?
+    let said = "kept \"$name\" of ${l.app}, ${state.len()} bytes, in ${p.short(folder)}"
+    if emptied.len() > 0 { said.push("\nEmptied, as their names say they are secret: ${std.text.join(emptied, ", ")}.") }
+    if !read { said.push("\nWhat this app saves is not JSON, so nothing in it could be looked at for secrets.") }
+    let loose = versions.filter { v => v.changed }.map { v => v.name.clone() }
+    if loose.len() > 0 { said.push("\nNot all code is committed in ${std.text.join(loose, ", ")}: only a commit can be found again.") }
+    Answer { words: said, data: about }
+}
+
+/// Opens the app anew with what was kept under `name`.
+fn Link.restore(l: Link, p: Project, name: str) -> Answer needs { Mac, Wires } fails { Stop } {
+    let folder = p.kept_folder(l.app, name)
+    if !exists("$folder/state") {
+        let there = p.kept_of(l.app).map { d => d.word("name", "") }
+        fail Stop { words: "Nothing of ${l.app} is kept as \"$name\". ${if there.len() == 0 { "Keep something with: vein do keep NAME" } else { "There is: ${std.text.join(there, ", ")}" }}" }
+    }
+    let state = read_text("$folder/state")?
+    let about = parse(read_text("$folder/about.json")?, "$folder/about.json")?
+    let _ = l.keep(p, BEFORE, "before \"$name\" was restored")?
+    let _ = l.get(.Restore { name: name.clone(), state })?
+    let said = "restored \"$name\" of ${l.app}. What it held before is kept: vein do restore $BEFORE"
+    said.push(other_code(about.at("code").items().map { d => version_from(d) }, p.versions()))
+    Answer { words: said, data: about }
+}
+
+/// What is kept of an app, by name.
+fn Project.kept_of(p: Project, app: str) -> Vec<Data> needs { Mac } {
+    let out: Vec<Data> = []
+    for top in ["kept", ".vein/kept"] {
+        let names = list(p.path("$top/$app")).filter { f => f.name.ends_with(KEPT_ENDS) }.map { f => f.name.clone() }
+        names.sort()
+        for n in names {
+            let folder = p.path("$top/$app/$n")
+            let d = try { parse(read_text("$folder/about.json")?, n)? } catch { Stop { .. } => continue }
+            d.set("folder", text(folder))
+            out.push(d)
+        }
+    }
+    out
+}
+
+/// `kept`: of one app, or of all.
+fn Project.kept(p: Project, app: str) -> Answer needs { Mac } {
+    let all: Vec<Data> = []
+    for a in p.apps { if app == "" || a.name == app { for d in p.kept_of(a.name) { all.push(d.clone()) } } }
+    if all.len() == 0 { return Answer { words: "Nothing is kept yet. With the app running: vein do keep NAME \"what it shows\"", data: .List([]) } }
+    let lines = all.map { d => "${d.word("app", "")}  ${d.word("name", "")}  ${d.word("at", "")}  ${d.word("words", "")}" }
+    Answer { words: std.text.join(lines, "\n"), data: .List(all) }
+}

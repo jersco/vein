@@ -140,6 +140,7 @@ function drive(view, own) {
         if (name === '@drive') return done(id, new TextDecoder().decode(args))
         // A mistake of the app's: on the page and in the terminal, as a compile error is.
         if (name === '@drive.note') return view.tell(new TextDecoder().decode(args))
+        if (name === '@drive.open') return done(id, reopen(view, args.slice()))
         const box = new Reader(args), [x, y, w, h] = [box.num(), box.num(), box.num(), box.num()]
         // Drawn and read in one turn of the page, or the browser has already thrown the drawing away.
         view.redraw()
@@ -151,4 +152,21 @@ function drive(view, own) {
         paint.drawImage(view.canvas, x * scale, y * scale, w * scale, h * scale, 0, 0, out.width, out.height)
         done(id, `png|${out.toDataURL('image/png').split(',')[1]}`)
     }
+}
+
+/** `vein do restore`: opens the app anew with what was kept, and goes on with what it held when it cannot be. */
+function reopen(view, data) {
+    if (view.broken || !view.handle) return 'no|The app does not run now.'
+    const before = view.saved()
+    let said = 'ok|opened'
+    view.code.blood_ios_close(view.handle)
+    try { view.open(data) } catch (error) { said = `no|The app could not open it: ${error.message}`; view.open(before) }
+    view.native.start()
+    view.letGo()
+    view.sendTraits(0)
+    view.redraw()
+    view.bar?.tell(1)
+    // It is what the app holds from now on, so it is what is on the disk.
+    view.store.changed()
+    return said
 }

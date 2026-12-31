@@ -78,6 +78,10 @@ pub struct Step {
     /// A request's number and the path into the app's state it asks for, which only the bridge can read: see
     /// `drive.wire.state_reply`.
     pub states: Vec<(u64, str)>
+    /// The numbers of the requests for all that the app saves, which only the bridge can read: see `drive.wire.keep_reply`.
+    pub keeps: Vec<u64>
+    /// A request's number and what the app is to be opened anew with, which the host does.
+    pub restores: Vec<(u64, str)>
     /// A request's number, the key of one of the system's own text views, and what the host does to it, with its words:
     /// `focus`, `type` (all it holds), `write` (at the caret) or `enter` (Return). The player's taps and typing do not
     /// reach such a view, so the host does them, the same on every system.
@@ -435,7 +439,7 @@ priv fn Job.act<Msg>(mut j: Job, w: ui.Scene<Msg>, thing: Option<drive.Found>, x
         },
         .Picture { .. } => { out.pictures.push((j.id, ui.Rect { x: 0.0, y: 0.0, w: wide, h: high })); return .Handed },
         // These are answered without touching anything.
-        .See { .. } | .Find { .. } | .Wait { .. } | .Why | .Timings | .Logs { .. } | .Record { .. } | .State { .. } | .Requests { .. } => return refused("The app cannot do that here."),
+        .See { .. } | .Find { .. } | .Wait { .. } | .Why | .Timings | .Logs { .. } | .Record { .. } | .State { .. } | .Requests { .. } | .Keep { .. } | .Restore { .. } => return refused("The app cannot do that here."),
     }
     j.phase = .Settle
     j.still = 0
@@ -571,6 +575,8 @@ priv fn Job.advance<Msg>(mut j: Job, w: ui.Scene<Msg>, log: drive.Exchanges, dar
     // What is kept is said at once: nothing on the screen has to rest for it.
     match j.action.clone() {
         .State { path } => { out.states.push((j.id, path.clone())); return .Handed },
+        .Keep { .. } => { out.keeps.push(j.id); return .Handed },
+        .Restore { state, .. } => { out.restores.push((j.id, state.clone())); return .Handed },
         .Requests { n, matching, failed } => return match log.told(n, matching, failed, now) { .Ok(words) => .Answered(.App { words: drive.wire.struck(words, ui.engine.private_values(w)) }), .Err(why) => refused(why) },
         .Wait { until: .Answered { part }, .. } => {
             if log.answered(part) { return done("a request with \"$part\" was answered") }
@@ -656,7 +662,7 @@ pub fn note(mut kept: ui.ios.Kept, sent: Vec<drive.Sent>, heard: Vec<str>, now: 
 /// Gives the player an event the app loop has had, with the calls the app made in it, or a request
 /// (`drive.wire.EV_DRIVE`, with the line in `text`). `state` reads what the app holds, as JSON, or "".
 pub fn step<Msg>(w: ui.Scene<Msg>, mut kept: ui.ios.Kept, ev: ui.engine.HostEvent, text: [u8], sent: Vec<drive.Sent>, state: || -> str) -> Step {
-    let out = Step { feed: [], replies: [], pictures: [], states: [], fields: [] }
+    let out = Step { feed: [], replies: [], pictures: [], states: [], keeps: [], restores: [], fields: [] }
     let asked = ev.kind == drive.wire.EV_DRIVE
     if kept.tool == 0 && !asked && sent.len() == 0 { return out }
     let p = taken(mut kept)

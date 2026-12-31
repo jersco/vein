@@ -246,6 +246,64 @@ pub fn state_reply(json: str, path: str) -> str {
     match state_at(json, path) { .Ok(said) => Answer.App { words: said }.line(), .Err(why) => no(why) }
 }
 
+/// What stands for a secret value when an app is to load it: none when there is nothing to hide, "" to leave the field out.
+fn emptied(v: std.json.Value) -> Option<str> {
+    match v {
+        .Null | .Bool(_) => .None,
+        .Str(s) => if s == "" { .None } else { .Some("\"\"") },
+        .Number(_) => .Some("0"),
+        .List { .. } => if v.len() == 0 { .None } else { .Some("[]") },
+        .Object { .. } => .Some(""),
+    }
+}
+
+/// `v` with what is secret in it emptied and not marked, as an app is to load it again: a text is "", a number 0, a
+/// list has nothing in it, and a field that is anything else is left out.
+fn put_emptied(v: std.json.Value, mut out: str, mut names: Vec<str>) {
+    match v {
+        .Null | .Bool(_) | .Number(_) => out.push(v.encode()),
+        .Str(s) => if secret_value(s) { names.push("a text that is a key"); out.push("\"\"") } else { out.push(v.encode()) },
+        .List { .. } => {
+            out.push("[")
+            for i in 0..v.len() {
+                if i > 0 { out.push(",") }
+                if v.at_view(i) is .Some(x) { put_emptied(x, mut out, mut names) }
+            }
+            out.push("]")
+        },
+        .Object { keys, values } => {
+            out.push("{")
+            let first = true
+            for i in 0..keys.len() {
+                // A name that only ends like a secret's is most often something else: a key of a piece of music, a
+                // country's code. What it holds is looked at.
+                let empty: Option<str> = if strong_name(keys[i].clone()) { emptied(values[i]) } else { .None }
+                if empty is .Some(_) { names.push(keys[i].clone()) }
+                if empty is .Some("") { continue }
+                if !first { out.push(",") }
+                first = false
+                out.push(std.json.Value.Str { value: keys[i].clone() }.encode())
+                out.push(":")
+                if empty is .Some(e) { out.push(e) } else { put_emptied(values[i], mut out, mut names) }
+            }
+            out.push("}")
+        },
+    }
+}
+
+/// What `keep` answers: all that the app saves, with its secrets emptied, as it goes into a file that others may get.
+/// `private` is what `ui.engine.private_values` says. `saves` is whether the app has an `App.save`.
+pub fn keep_reply(saved: str, private: str, saves: bool) -> str {
+    if !saves { return no("This app saves nothing. Give its App `pub fn App.save(s: App) -> str` and `pub fn App.load(saved: str) -> App`.") }
+    let gone: Vec<str> = []
+    try {
+        let v = std.json.Value.parse(saved)?
+        let out = ""
+        put_emptied(v, mut out, mut gone)
+        Answer.Kept { state: struck(out, private), emptied: gone, read: true }.line()
+    } catch { std.json.Bad { .. } => Answer.Kept { state: saved.clone(), emptied: [], read: false }.line() }
+}
+
 /// One way a private value may stand in what is said, and the fewest bytes of its start that count.
 struct Sought { text: str, least: u64 }
 

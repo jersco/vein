@@ -14,6 +14,10 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 **New**
 
+- `vein do keep NAME "what it shows"` keeps all that a running app saves, in `kept/` of the project, with a small picture and
+  the commits of its code. `vein do restore NAME` opens the app anew with it, and `vein do restore before` goes back. `vein do
+  kept` lists them. Secrets are emptied first. Over MCP too
+  ([agents.md](docs/agents.md#keeping-a-state-and-coming-back-to-it)).
 - On iPhone, iPad and Mac a plugin can do an app's long work on a thread of its own: the app says `pub fn aside(ticket: u64)`
   ([plugins.md](docs/plugins.md#work-beside-the-drawing)). An app without it has the bridge it had.
 - Tests of an app whose doors name many files run up to three times quicker: the test phone looked each name up one by one in every frame.

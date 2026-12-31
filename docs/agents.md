@@ -47,6 +47,7 @@ alone prints the tools.
 | `back`, `key KEYS`, `open_link URL`, `open_address /PATH` | what closes the top or goes back; a shortcut such as `cmd+n`; a deep link; an address, as in a browser, which says so when the app has no page there | yes |
 | `why` | what the last action did: the `Msg`s sent, what changed in the state, how often the view was drawn, requests made | yes |
 | `state [PATH]` | what the app holds, or a part of it such as `kept.tasks.0` | yes |
+| `keep NAME [WORDS]`, `restore NAME`, `kept` | all the app saves, kept in the project with a picture and the commits of its code; the app opened anew with it; what there is: see below | yes (Mac and web; simulator and Android not yet tried) |
 | `requests [N]`, `wait --request PART` | the requests made and their answers, headers and bodies of one | yes |
 | `logs [N]` | the last lines the app and its host logged, secrets hidden | yes (web and Android; simulator and Mac not yet tried) |
 | `timings` | how long the last action took to come to rest, the frames in it and the longest wait between two | yes |
@@ -75,6 +76,26 @@ vein do requests --failed    # then: vein do requests 3
 `state` reads what the app says of itself: `pub fn App.state(s: App) -> str { std.json.encode(s.kept) }`, or what it
 saves when it has `App.save`. `why` needs no code: it names the messages of your `enum Msg` (names only, not what they
 carry) and compares the state before and after.
+
+## Keeping a state, and coming back to it
+
+```sh
+vein do keep full-list "Two hundred tasks, three of them late"
+vein do kept                 # what there is, with the words
+vein do restore full-list    # the app stands there again, on the Mac or in the browser
+vein do restore before       # and back to what it held until then
+```
+
+A state is what the app saves: `App.save`, which `App.load` opens again. It works for any app that has the two. It lies in
+`kept/APP/NAME.kept/`, which is for git: `state`, a small picture, and `about.json` with the words, the day and the
+commit of the project, of vein and of every plugin that lies outside the project. So a state goes to another machine with
+the code it was made with, and `restore` says when the code is another now. Saving a file there does not open the app
+again. `restore` keeps what the app held as `before` first, in `.vein`, which git does not take. On the web it needs no
+reload.
+
+Since others may get the file, what goes by a secret's name is **emptied** in it, and `keep` says which: a text is "", a
+number 0, a list empty, and an object is left out, so give it a default. A name that only ends in `code`, `key`,
+`session`, `sid`, `sig` or `pin` stays as it is. A state that is not JSON cannot be looked into, and `keep` says so.
 
 **Secrets are hidden inside the app**, before anything leaves it: passwords, tokens, cookies, `Authorization`, keys in an
 address or its path, and anything under a name that says so. To mark a field of your own, name it so: `card_secret`,

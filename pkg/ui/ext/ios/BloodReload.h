@@ -23,6 +23,8 @@ typedef struct {
 @property(nonatomic, copy) BOOL (^drive)(uint32_t number, NSData *line);
 // Literals changed since this code was built, for `ui.EV_TELL`. NO when the app cannot take them.
 @property(nonatomic, copy) BOOL (^tell)(NSData *words);
+// `vein do restore`: opens the app anew with what was kept. Nil, or why it could not.
+@property(nonatomic, copy) NSString *(^reopen)(NSData *saved);
 - (void)stop;
 // Shows words over the app, or takes them away.
 - (void)note:(NSString *)words;

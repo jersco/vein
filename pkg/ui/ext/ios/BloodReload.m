@@ -124,6 +124,11 @@ static BOOL take(FILE *in, NSString *path, size_t size) {
     NSData *args = note.userInfo[@"args"];
     if (!answer) return;
     [_waiting removeObjectForKey:number];
+    if ([note.userInfo[@"name"] isEqualToString:@"@drive.open"]) {
+        NSString *why = self.reopen ? self.reopen(args ?: NSData.data) : @"This screen cannot be opened anew.";
+        answer(why ? [@"no|" stringByAppendingString:why] : @"ok|opened");
+        return;
+    }
     if (![note.userInfo[@"name"] isEqualToString:@"@drive.picture"]) {
         answer([[NSString alloc] initWithData:args encoding:NSUTF8StringEncoding] ?: @"no|The app's answer cannot be read.");
         return;
@@ -211,7 +216,8 @@ static void talk(BloodReload *__weak weak, int fd, NSString *token) {
     while (known && fgets(line, sizeof line, in) && sscanf(line, "%ld %7s %zu", &number, kind, &size) == 3 && (me = weak)) {
         // A request of `vein do` is words, not a file, and its answer is a line as it is.
         if (strcmp(kind, "do") == 0) {
-            NSMutableData *request = size <= 1 << 20 ? [NSMutableData dataWithLength:size] : nil;
+            // What `restore` brings may be large.
+            NSMutableData *request = size <= 32 << 20 ? [NSMutableData dataWithLength:size] : nil;
             if (!request || fread(request.mutableBytes, 1, size, in) != size) break;
             [me answer:[me ask:request] on:fd];
             me = nil;

@@ -127,6 +127,7 @@ internal class Dev(private val view: BloodView) {
     private fun driven(id: Long, name: String, args: ByteArray) {
         if (name == "@drive.note") { val words = String(args); Log.w("Blood", words); say(words); synchronized(unsaid) { unsaid.add(words); tell() }; return }
         val answer = asked.remove(id) ?: return
+        if (name == "@drive.open") return answer(view.reopen(args)?.let { "no|$it" } ?: "ok|opened")
         if (name != "@drive.picture") return answer(String(args))
         val box = ByteBuffer.wrap(args).order(ByteOrder.LITTLE_ENDIAN)
         if (args.size < 32) return answer("no|There is no screen to take a picture of.")

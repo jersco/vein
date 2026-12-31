@@ -706,29 +706,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 }
 
 #if BLOOD_RELOAD
-// Runs new code on the state the old code left behind.
-- (NSString *)swap:(BloodCode)next {
-    // What waits is written by the code that made it.
-    flushSaved();
-    BloodExchange(code, next);
-    uint32_t kept = _handle ? next.adopt(_handle) : 0;
-    if (_handle && !kept) {
-        // The app's fields changed shape: save with the old code and open with the new.
-        BloodExchange(code, next);
-        NSMutableData *data = [NSMutableData dataWithLength:1 << 20];
-        uint64_t n = code.snapshot(_handle, data.mutableBytes, data.length);
-        code.close(_handle);
-        _handle = next.open(data.bytes, n <= data.length ? n : 0);
-        if (!_handle) NSLog(@"Blood reload: cannot open: %s", next.trap());
-    }
-    code = next;
-    if (kept != 2) blood_native_start(_handle);
-    [self touch:CancelPhase at:CGPointZero time:CACurrentMediaTime()];
-    _finger = _other = nil;
-    [self sendTraits];
-    [self send:Resize mods:0 a:fixed(_size.width) b:fixed(_size.height) text:nil];
-    return kept == 2 ? @"state kept" : kept == 1 ? @"data kept, view state reset" : @"restarted from saved data";
-}
+#include "BloodSwap.inc"
 #endif
 
 - (void)sendTraits { [self sendTraits:0]; }
@@ -1101,6 +1079,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     __weak BloodSurface *weak = _surface;
     BloodReload *reload = _reload = [[BloodReload alloc] initWithView:self.view swap:^(BloodCode next) { return [weak swap:next] ?: @"no view"; }];
     _surface.trapped = ^(NSString *words) { [reload note:words]; };
+    reload.reopen = ^NSString *(NSData *saved) { BloodSurface *on = weak; return on ? [on reopen:saved] : @"There is no screen."; };
     // 280 is `drive.wire.EV_DRIVE`.
     reload.drive = ^BOOL(uint32_t number, NSData *line) { return [weak send:280 mods:0 a:(int32_t)number b:0 text:line]; };
     // 272 is `ui.EV_TELL`.

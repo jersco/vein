@@ -200,6 +200,29 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
         if (Host.view === this) Host.view = null
     }
     /** Runs newer code in place of the old. Says what became of the app's state. */
+    /** What an app is told that has just come to stand on this screen. `fresh`: it has not started yet. */
+    private fun begin(fresh: Boolean) {
+        if (fresh) native.start()
+        // One picture, the last: what is said before it only says that there is more.
+        letGo(Later)
+        sendTraits(4)
+        redraw()
+    }
+    /** `vein do restore`: opens the app anew with what was kept, and goes on with what it held when it cannot be. Null, or
+     * why it could not. */
+    fun reopen(kept: ByteArray): String? {
+        if (broken || handle == 0L) return "The app does not run now."
+        Saved.flush()
+        val before = Host.snapshot(handle)
+        Host.close(handle)
+        handle = Host.open(kept)
+        val why = if (handle != 0L) null else "The app could not open it: ${Host.trap() ?: "it stopped"}"
+        if (handle == 0L) handle = open(before)
+        begin(true)
+        // It is what the app holds from now on, so it is what is on the disk.
+        Saved.changed(activity, copy)
+        return why
+    }
     fun swap(code: Long): String {
         // What waits is written by the code that made it.
         Saved.flush()
@@ -213,11 +236,7 @@ internal class BloodView(val activity: Activity, val config: JSONObject) : Frame
             Host.use(code)
             handle = open(saved)
         }
-        if (kept != 2) native.start()
-        // One picture, the last: what is said before it only says that there is more.
-        letGo(Later)
-        sendTraits(4)
-        redraw()
+        begin(kept != 2)
         return if (kept == 2) "state kept" else if (kept == 1) "data kept, view state reset" else "restarted from saved data"
     }
     fun saved(): ByteArray? = Saved.read(activity)
