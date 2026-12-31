@@ -20,7 +20,7 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
   outside the app's folder, on iPhone and Android alike. `vein upgrade` fetches only over https, and an app's
   `"bundle"` in `app.json` is refused unless each part begins with a letter and holds only letters, digits, `_` and `-`.
 - A finger that lands just beside a small button presses it again, also inside scrolling and turned views; this had been lost
-  in a merge. A new app made with `vein new` builds at once: the toolbox is only fetched for an app that names it.
+  in a merge. A new app made with `vein new` builds at once: the toolbox is only fetched for an app that names it, itself or by a plugin.
   On Android the painter now counts the time it waits for the screen apart from the time it works.
 - One table of tools (`toolbox`, in `pkg/toolbox`) now reads as the command line, its help and MCP at once, on Blood's own
   `mcp` package, which speaks the protocol of 2025-06-18, 2025-11-25 and 2026-07-28 alike. `vein mcp` serves through it, and
