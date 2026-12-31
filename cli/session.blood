@@ -17,6 +17,8 @@ pub struct Session {
     web: Vec<Web> = []
     /// Files saved that no place has been given yet.
     pending: Vec<str> = []
+    /// Files of assets/ are among `pending`: since when, and when something was last written (`Session.settle`).
+    held: Held = Held {}
     /// How many fast builds in a row were stopped for a newer save.
     restarts: u64 = 0
     /// The number of the code made last, the same for every app.
@@ -210,7 +212,7 @@ fn Session.ahead(mut s: Session, places: Vec<Place>, files: Vec<str>, start: u64
     let saved = s.relative(files)
     if saved.len() == 0 || !saved.all({ f => s.shadow[0].draws(f) }) { return told }
     let now = s.shadow[0].written()
-    let names = s.renamed(names_of(files))
+    let names = s.renamed(names_of(files, s.p.root))
     for i in 0..places.len() {
         if s.shadow[0].since(s.base(places[i]), now) is .Some(words) {
             // Told already, while the build before this one ran or right after it: it has its line.
@@ -335,7 +337,11 @@ fn noticed(files: Vec<str>) -> u64 needs { std.sys.Fs, std.sys.Clock } {
 /// Waits and takes turns until someone says q.
 pub fn Session.run(mut s: Session) needs { Mac, Wires } fails { Stop } {
     loop {
-        if s.pending.len() == 0 { let ms = s.patience(); s.pending = s.watch.wait(ms) }
+        let left = s.settle()
+        if s.pending.len() == 0 || left > 0 {
+            let ms = if left > 0 { std.num.min(left, s.patience()) } else { s.patience() }
+            for f in s.watch.wait(ms) { if !has(s.pending, f) { s.pending.push(f.clone()) }; s.held.last = std.sys.Clock.now() }
+        }
         let key = s.watch.key()
         if (key == 'q' && s.asking.len() == 0) || key == 3 || key == 4 { s.close(); return }
         s.asked_turn()?
@@ -351,10 +357,36 @@ pub fn Session.run(mut s: Session) needs { Mac, Wires } fails { Stop } {
             s.optimize()?
             continue
         }
+        if s.settle() > 0 { continue }
+        s.held = Held {}
         let files = s.pending.clone()
         s.pending = []
         s.saved(files)?
     }
+}
+
+/// What makes files of assets/ writes many, for seconds: how many milliseconds what is open waits until nothing more has
+/// come for one second, or ten have gone by. 0: it need not wait.
+pub fn settles(files: Vec<str>, waited: u64, still: u64, root: str = "") -> u64 {
+    if !files.any({ f => is_asset(f, root) }) || waited >= 10_000 || still >= 1000 { return 0 }
+    std.num.min<u64>(1000 - still, 10_000 - waited)
+}
+
+/// Since when files of assets/ are waited for, and when the last save came. 0: nothing is.
+pub struct Held { pub from: u64 = 0, pub last: u64 = 0 }
+
+/// How many milliseconds are left to wait for `files` at `now`. Without a file of assets/ among them it begins anew.
+pub fn Held.left(mut h: Held, files: Vec<str>, now: u64, root: str = "") -> u64 {
+    if !files.any({ f => is_asset(f, root) }) { h.from = 0; return 0 }
+    if h.from == 0 { h.from = now; h.last = now }
+    settles(files, (now - h.from) / 1_000_000, (now - std.num.max(h.last, h.from)) / 1_000_000, root)
+}
+
+/// Only a Mac app that takes shapes in place is worth it: it then takes a whole bake at once, and what else is open beside
+/// it takes the save with it. Where there is none a save goes on at once, as code always does.
+fn Session.settle(mut s: Session) -> u64 needs { std.sys.Clock } {
+    if !s.natives.any({ d => d.takes_shapes() }) { s.held.from = 0; return 0 }
+    s.held.left(s.pending, std.sys.Clock.now(), s.p.root)
 }
 
 /// How long to wait for something to happen: until an app's code is due to be optimized, and a second at most.
@@ -536,7 +568,7 @@ fn Session.rebuild_all(mut s: Session) -> bool needs { Mac, Wires } fails { Stop
     s.ready()?
     let had = false
     for at in s.places() { if s.rebuild(at)? { had = true } }
-    if had { s.pending = [] }
+    if had { s.pending = []; s.held = Held {} }
     had
 }
 

@@ -16,18 +16,35 @@ pub fn built_for(kind: Kind, file: str) -> bool {
     if kind == .Android { k != ".swift" && k != ".m" } else { k != ".kt" && k != ".cpp" }
 }
 
-fn names_of(files: Vec<str>) -> str {
+/// Whether a saved file is one of the app's `assets/`: a picture, a shape, a sound. Code never is, and the folders the
+/// project at `root` lies in say nothing.
+pub fn is_asset(file: str, root: str = "") -> bool {
+    let at = if root != "" && file.starts_with("$root/") { file[root.len()..].clone() } else { file.clone() }
+    at.contains("/assets/") && kind_of(file) != ".blood"
+}
+
+/// Whether a saved file is a shape a door draws from (`ui.Kept.asset`): its corners, or the indices into them.
+pub fn is_shape(file: str, root: str = "") -> bool { is_asset(file, root) && has([".v", ".i", ".vertices", ".indices"], kind_of(file)) }
+
+/// The saved files, for the line that says what became of them. Of many, the first few and how many more; and always how many
+/// files of assets/ were among them, for those are what an app may have to be built again for.
+pub fn names_of(files: Vec<str>, root: str = "") -> str {
     let names: Vec<str> = []
     for f in files { if !has(names, name_of(f)) { names.push(name_of(f)) } }
     names.sort()
+    if names.len() <= 6 { return std.text.join(names, ", ") }
+    let assets = files.filter { f => is_asset(f, root) }.len()
+    let rest: Vec<str> = []
+    for f in files { if !is_asset(f, root) && !has(rest, name_of(f)) { rest.push(name_of(f)) } }
+    rest.sort()
     // The code is what someone wants to read about; of a folder of pictures its number is enough.
-    if names.len() > 6 {
-        let code = names.filter { n => kind_of(n) == ".blood" }
-        let first = if code.len() > 0 { code } else { names.clone() }
-        let shown = [first[i].clone() for i in 0..std.num.min<u64>(first.len(), 4)]
-        return "${std.text.join(shown, ", ")} and ${names.len() - shown.len()} more"
-    }
-    std.text.join(names, ", ")
+    let code = rest.filter { n => kind_of(n) == ".blood" }
+    let first = if code.len() > 0 { code } else { rest.clone() }
+    let said = [first[i].clone() for i in 0..std.num.min<u64>(first.len(), 4)]
+    if rest.len() > said.len() { said.push("${rest.len() - said.len()} more") }
+    if assets > 0 { said.push("$assets file${if assets == 1 { "" } else { "s" }} of assets/") }
+    let last = said.pop() ?? ""
+    if said.len() == 0 { last } else { "${std.text.join(said, ", ")} and $last" }
 }
 
 /// Milliseconds without a save before the optimized build.
@@ -64,6 +81,11 @@ struct Dev {
     /// The drawing files the code the app runs was built from, and what it has been told since (`shadow.blood`).
     base: Vec<(str, str)> = []
     said: str = ""
+    /// Shapes that were changed since the app was built, as (name in assets/, path): those it has still to be told of, and all.
+    fresh: Vec<(str, str)> = []
+    changed: Vec<(str, str)> = []
+    /// Where the files of assets/ were that the app was built with.
+    had: Vec<str> = []
 }
 
 /// Code for a native app, and the drawing files it was built from.
@@ -126,6 +148,8 @@ fn Dev.make(mut s: Dev, mut w: Watch) -> bool needs { Mac, Wires } fails { Stop 
     // The app that opens has the code as written, which nothing can be told to.
     s.base = []
     s.said = ""
+    s.fresh = []
+    s.changed = []
     let first = s.app == ""
     try {
         s.p.look()?
@@ -134,9 +158,10 @@ fn Dev.make(mut s: Dev, mut w: Watch) -> bool needs { Mac, Wires } fails { Stop 
             s.p.generate()?
             s.p.xcode(s.a, s.d, false, s.p.work("dev/xcode"), s.settings)?
         }
+        s.had = s.p.assets(s.a)?.map { one => s.p.path(one.file) }
         s.wire.close()
         s.app = app.clone()
-        s.d.start(app, s.a.bundle(), s.args())?
+        s.d.start(app, s.a.bundle(), s.args(), !first)?
     } catch { Stop { words, code } => {
         // With --no-wait there is no session for a phone that was not there.
         if first && code == NOT_THERE { fail Stop { words, code } }
@@ -173,8 +198,68 @@ fn clean(folder: str, kinds: Vec<str>, but: str) needs { Mac } {
     for f in list(folder) { if has(kinds, kind_of(f.name)) && f.name != but { remove("$folder/${f.name}") } }
 }
 
+/// What an app says to the shapes it was told of: how many of them the window or a seat has drawn from.
+pub fn drawn_of(words: str) -> Option<u64> { if words.starts_with("told ") { (try std.num.parse_u64(words[5..])).ok() } else { .None } }
+
+/// Tells the app of the shapes that were changed, which it then reads where they are written: it is on this Mac too. How many
+/// of them it draws from, or nothing when it did not take them. The app goes on as it is: nothing is built, and nothing of
+/// its state is touched.
+fn Dev.hand(mut s: Dev, mut w: Watch) -> Option<u64> needs { Mac, Wires } {
+    if s.fresh.len() == 0 { return .Some(0) }
+    let note = "${s.out}/shapes.txt"
+    try { write(note, std.bytes.of_str(std.text.join(s.fresh.map { f => "${f.0}\t${f.1}" }, "\n")))? } catch { Stop { .. } => return .None }
+    let .Some(drawn) = drawn_of(s.send(mut w, note, 0, "shapes")) else { return .None }
+    s.fresh = []
+    .Some(drawn)
+}
+
+/// The line about shapes alone. Not every one is on the screen: the app may be on another page.
+pub fn shapes_said(many: u64, drawn: u64, ms: u64, place: str) -> str {
+    if drawn == 0 { return "taken in $ms ms$place, and nothing drawn so far uses ${if many == 1 { "it" } else { "them" }}: state kept" }
+    "on screen in $ms ms$place: ${if drawn < many { "$drawn of $many are in use, " } else { "" }}state kept"
+}
+
+/// What was saved, told apart: the shapes a running app can be told of, as (name in assets/, path), and what is left, which
+/// takes a build or a compile.
+pub struct Apart { pub shapes: Vec<(str, str)> = [], pub rest: Vec<str> = [] }
+
+/// `all`: the files of assets/ there are, as (path, name). `had`: the paths of those the app has. A shape it has and that is
+/// gone takes a build: the app goes on drawing it. One that came and went between two saves was never there.
+pub fn told_apart(files: Vec<str>, root: str, all: Vec<(str, str)>, had: Vec<str>) -> Apart {
+    let out = Apart {}
+    for f in files {
+        if !is_shape(f, root) { out.rest.push(f.clone()); continue }
+        let name: Option<str> = .None
+        for one in all { if one.0 == f { name = .Some(one.1.clone()); break } }
+        if name is .Some(n) { out.shapes.push((n.clone(), f.clone())) } else if has(had, f) { out.rest.push(f.clone()) }
+    }
+    out
+}
+
+/// Whether the app reads shapes anew where it runs. Nothing else is worth waiting for a bake to end.
+fn Dev.takes_shapes(s: Dev) -> bool { s.d.kind == .Mac && !s.behind }
+
+/// Remembers which of `files` are shapes the app can be told of. The others it has to be built again for.
+fn Dev.shapes(mut s: Dev, files: Vec<str>) -> Vec<str> needs { Mac } fails { Stop } {
+    let root = s.p.root.clone()
+    if !s.takes_shapes() || !files.any({ f => is_shape(f, root) }) { return files.clone() }
+    let had = s.had.clone()
+    for x in s.changed { had.push(x.1.clone()) }
+    let all = s.p.assets(s.a)?.map { one => (s.p.path(one.file), one.name.clone()) }
+    let apart = told_apart(files, root, all, had)
+    for one in apart.shapes {
+        s.fresh = s.fresh.filter { x => x.0 != one.0 }
+        s.changed = s.changed.filter { x => x.0 != one.0 }
+        s.fresh.push((one.0.clone(), one.1.clone()))
+        s.changed.push((one.0.clone(), one.1.clone()))
+    }
+    apart.rest.clone()
+}
+
 /// Sends the newest code. `base` is what the app runs, so it moves only when the app says it took it. Its answer.
 fn Dev.give(mut s: Dev, mut w: Watch) -> str needs { Mac, Wires } {
+    // What the code counts on is there before it.
+    let _ = s.hand(mut w)
     let file = ""
     let number: u64 = 0
     let from: Vec<(str, str)> = []
@@ -238,6 +323,8 @@ fn Dev.idle(mut s: Dev, mut w: Watch) -> bool needs { Mac, Wires } fails { Stop 
     let runs = s.wire.open(s.d, 0)
     s.listen(mut w)
     let .Some(n) = runs else { return false }
+    // An app that was closed and opened again has the shapes it was built with.
+    if n == 0 && s.changed.len() > 0 { s.fresh = s.changed.clone(); let _ = s.hand(mut w) }
     if s.latest is .Some(l) {
         if n == l.number { s.base = l.from.clone(); s.said = ""; return true }
         if n < l.number {
@@ -263,12 +350,13 @@ fn Dev.rebuild(mut s: Dev, mut w: Watch) needs { Mac, Wires } fails { Stop } {
 fn Dev.afresh(mut s: Dev, mut w: Watch) needs { Mac, Wires } fails { Stop } {
     if s.app == "" || s.behind { s.rebuild(mut w)?; return }
     s.wire.close()
-    try { s.d.start(s.app, s.a.bundle(), s.args())? } catch { Stop { words } => { say(red(words)); return } }
+    try { s.d.start(s.app, s.a.bundle(), s.args(), true)? } catch { Stop { words } => { say(red(words)); return } }
     let _ = s.wire.open(s.d, 10_000)
     s.listen(mut w)
     // What runs now is the app as built, until it takes what was made since.
     s.base = []
     s.said = ""
+    s.fresh = s.changed.clone()
     let _ = s.give(mut w)
     say(green("Started again${s.where()}."))
 }
@@ -277,25 +365,33 @@ fn Dev.afresh(mut s: Dev, mut w: Watch) needs { Mac, Wires } fails { Stop } {
 struct Plan { names: str, build: bool }
 
 /// Looks at what was saved. Nothing when none of it is for this place.
-fn Dev.plan(mut s: Dev, all: Vec<str>) -> Option<Plan> needs { Mac } fails { Stop } {
+fn Dev.plan(mut s: Dev, all: Vec<str>, mut w: Watch) -> Option<Plan> needs { Mac, Wires } fails { Stop } {
     let watched = all.filter { f => counted(f, native_kinds()) }
     if watched.len() == 0 { return .None }
     let on = s.d.kind
     let theirs = watched.filter { f => !built_for(on, f) }
     let files = watched.filter { f => built_for(on, f) }
     if files.len() == 0 {
-        say(dim("${names_of(theirs)}  is no part of what runs on ${s.d.name}."))
+        say(dim("${names_of(theirs, s.p.root)}  is no part of what runs on ${s.d.name}."))
         return .None
     }
-    let names = names_of(files)
+    let names = names_of(files, s.p.root)
     if files.any({ f => is_words(f) }) {
         // A file saved halfway says what is wrong with it, and the next save is tried again.
         try { s.p.write_words()? } catch { Stop { words } => { say("${red(names)}\n$words"); return .None } }
     }
     // A language more or less is in what the system reads of the app, which only a build writes.
     let now = std.text.join(s.p.languages(s.a), " ")
-    let native = now != s.languages || files.any { f => !swaps(s.p, f) && !is_words(f) }
+    let start = std.sys.Clock.now()
+    let others = s.shapes(files)?
+    let native = now != s.languages || others.any { f => !swaps(s.p, f) && !is_words(f) }
     s.languages = now
+    // Nothing but shapes: the running code draws them. With code they go ahead of it (`give`).
+    if others.len() == 0 && !native && !s.behind {
+        let many = s.fresh.len()
+        if many == 0 { return .None }
+        if s.hand(mut w) is .Some(drawn) { say("${green(names)}  ${shapes_said(many, drawn, ms_since(start), s.where())}"); return .None }
+    }
     .Some(Plan { names, build: s.behind || native })
 }
 

@@ -1,0 +1,45 @@
+/// `vein do film`: some seconds of what a seat sees, as a video file. The seat's own clock takes even steps, one for each
+/// picture, so a film is as smooth as it was asked for however long each picture took, and the same again from the same start.
+namespace tool
+
+pub struct Film { pub out: str = "", pub secs: f64 = 5.0, pub fps: u64 = 30 }
+
+pub const FILM_HELP: str = "\n\n  film  Films a seat, so many seconds of its own clock: vein do film --seat NAME --out FILE.mp4\n      --secs 5            How many seconds, at most 120.\n      --fps 30            How many pictures a second."
+
+/// What follows `vein do film`.
+pub fn film_asked(words: Vec<str>) -> Film fails { Stop } {
+    let out = Film {}
+    let i: u64 = 0
+    while i + 1 < words.len() {
+        let value = words[i + 1].clone()
+        match words[i].clone() {
+            "--out" => out.out = value,
+            "--secs" => out.secs = (try std.num.parse_f64(value)).ok() ?? 0.0,
+            "--fps" => out.fps = (try std.num.parse_u64(value)).ok() ?? 0u64,
+            _ => break,
+        }
+        i += 2
+    }
+    if i < words.len() { fail Stop { words: "film does not know \"${words[i]}\". It takes --seat NAME --out FILE.mp4, --secs and --fps.", code: 2 } }
+    if !out.out.ends_with(".mp4") { fail Stop { words: "Say where the film goes: --out FILE.mp4", code: 2 } }
+    if !(out.secs > 0.0 && out.secs <= 120.0) { fail Stop { words: "--secs is more than 0 and at most 120.", code: 2 } }
+    if out.fps < 1 || out.fps > 120 { fail Stop { words: "--fps is 1 to 120.", code: 2 } }
+    out
+}
+
+fn Link.film(l: Link, words: Vec<str>) -> Answer needs { Mac, Wires } fails { Stop } {
+    let how = film_asked(words)?
+    if l.seat.name == "" { fail Stop { words: "A film is of a seat, so that nothing in the window moves for it: add --seat NAME.", code: 2 } }
+    // Known before a minute of filming, not after.
+    let folder = (try std.path.parent(how.out)).ok() ?? ""
+    if folder != "" && !exists(folder) { fail Stop { words: "There is no folder $folder for the film.", code: 2 } }
+    let pictures = (how.secs * how.fps.to_f64()).to_u64()
+    let said = l.ask("${how.secs} ${how.fps}", "", "film", PATIENCE + pictures * 100)?
+    if said.starts_with("no|") { fail Stop { words: said[3..].clone() } }
+    if !said.starts_with("ok|") { fail Stop { words: OTHER } }
+    // The app writes among its own files, and whoever asked may write where it is to be.
+    let moved = run(["mv", "-f", said[3..].clone(), how.out.clone()])
+    if !moved.ok { remove(said[3..]) }
+    let _ = or_stop(moved)?
+    Answer { words: how.out.clone(), data: make([("file", text(how.out)), ("seconds", .Number("${how.secs}")), ("fps", .Number("${how.fps}"))]) }
+}

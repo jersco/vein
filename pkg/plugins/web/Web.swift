@@ -8,6 +8,7 @@ final class WebPlugin: Plugin, WebCalls, SFSafariViewControllerDelegate, ASWebAu
 
     func open(url: String) async throws -> WebEvent {
         guard let link = URL(string: url), isWeb(link) else { throw Failure(.failed, "\"\(url)\" is not a web address.") }
+        try needsWindow()
         guard let screen else { throw Failure(.unavailable, "The app is not on screen.") }
         let sheet = SFSafariViewController(url: link)
         sheet.delegate = self
@@ -21,6 +22,7 @@ final class WebPlugin: Plugin, WebCalls, SFSafariViewControllerDelegate, ASWebAu
     }
 
     func signIn(url: String, scheme: String, `private`: Bool) async throws -> WebEvent {
+        try needsWindow()
         guard let link = URL(string: url) else { throw Failure(.failed, "\"\(url)\" is not a web address.") }
         return try await withCheckedThrowingContinuation { continuation in
             let done = SigningIn(continuation)

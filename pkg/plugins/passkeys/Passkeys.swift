@@ -48,6 +48,7 @@ final class PasskeysPlugin: Plugin, PasskeysCalls, ASAuthorizationControllerDele
     }
 
     private func start(_ request: ASAuthorizationRequest) async throws -> PasskeysEvent {
+        try needsWindow()
         guard waiting == nil else { throw Failure(.failed, "A passkey sheet is already up.") }
         let controller = ASAuthorizationController(authorizationRequests: [request])
         controller.delegate = self

@@ -23,6 +23,7 @@ final class ContactsPlugin: Plugin, ContactsCalls, CNContactPickerDelegate {
     }
 
     func pick() async throws -> ContactsEvent {
+        try needsWindow()
         guard let screen else { throw Failure(.unavailable, "The app is not on screen.") }
         picking?.resume(throwing: Failure(.cancelled, "Nobody was picked."))
         return try await withCheckedThrowingContinuation { waiting in

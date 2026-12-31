@@ -39,6 +39,7 @@ final class ComposePlugin: Plugin, ComposeCalls, MFMailComposeViewControllerDele
     }
 
     private func show(_ sheet: UIViewController) async throws -> ComposeEvent {
+        try needsWindow()
         guard let screen else { throw Failure(.unavailable, "The app is not on screen.") }
         waiting?.resume(returning: .done(.cancelled))
         return try await withCheckedThrowingContinuation {

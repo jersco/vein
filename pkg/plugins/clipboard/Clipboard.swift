@@ -1,12 +1,13 @@
 import UIKit
 
 final class ClipboardPlugin: Plugin, ClipboardCalls {
-    func copy(words: String) async throws { UIPasteboard.general.string = words }
+    func copy(words: String) async throws { try needsWindow(); UIPasteboard.general.string = words }
     func paste() async throws -> ClipboardEvent {
         guard let words = UIPasteboard.general.string else { throw Failure(.missing, "There is no text on the clipboard.") }
         return .text(words)
     }
     func copyPicture(path: String) async throws {
+        try needsWindow()
         guard let picture = UIImage(contentsOfFile: BloodFiles.url(path).path) else { throw Failure(.missing, "There is no picture at \(path).") }
         UIPasteboard.general.image = picture
     }

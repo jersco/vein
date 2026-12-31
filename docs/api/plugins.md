@@ -49,6 +49,7 @@ What each plugin offers. Every one also has `heard`, which turns a reply into it
 - [scanner](#scanner): `here`, `pages`, `Event`, `here`, `scan`
 - [screen](#screen): `here`, `screenshot`, `recording`, `brightness`, `Turn`, `Ink`, `Here`, `Event`, `ready`, `here`, `lock`, `brightness`, `set_brightness`, `restore_brightness`, `protect`, `watch_capture`, `status_bar`, `bottom_bar`, `unwatch`
 - [search](#search): `Item`, `Event`, `item`, `here`, `add`, `remove`, `clear`
+- [seats](#seats): `all`, `Seat`, `Those`, `Event`, `watch`, `unwatch`, `Live`, `live`
 - [secure](#secure): `Event`, `put`, `get`, `put_locked`, `get_locked`, `remove`, `seed`, `Dice`, `Dice.new`, `Dice.unset`, `Dice.ready`, `Dice.roll`, `Dice.secret`, `Dice.uuid`, `challenge`
 - [sensors](#sensors): `here`, `reading`, `attitude`, `Sensor`, `Here`, `Event`, `watch`, `watch_attitude`, `watch_steps`, `sense`, `steps_between`, `here`, `access`, `ask`, `unwatch`
 - [share](#share): `Event`, `text`, `link`, `file`, `files`
@@ -5637,6 +5638,88 @@ Takes away everything the app put there, as when the person signs out.
 
 ```blood
 pub fn clear<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+## seats
+
+### seats.all
+
+These seats are there, each by its name and the address it opened last.
+
+```blood
+pub fn all(those: Vec<(str, str)>) -> seats.Event
+```
+
+### Seat
+
+One of them.
+
+```blood
+pub struct Seat {
+    pub name: str
+    /// The address it opened last (`vein do open_address --seat NAME`), or "".
+    pub at: str
+    /// How large its view is, in points.
+    pub width: i64 = 1280
+    pub height: i64 = 800
+    /// Something is being asked of it at this moment.
+    pub busy: bool = false
+}
+```
+
+### Those
+
+All that are there, in the order they came.
+
+```blood
+pub struct Those { pub seats: Vec<seats.Seat> }
+```
+
+### Event
+
+```blood
+pub enum Event {
+    @native.Events(newest: true)
+    All(seats.Those)
+    Failed(native.Error)
+}
+```
+
+### seats.watch
+
+Sends `All` now and at every change, until `unwatch`.
+
+```blood
+pub fn watch<Msg>(mut c: ui.Cmds<Msg>) -> u64
+```
+
+### seats.unwatch
+
+Ends the `watch` that gave this number.
+
+```blood
+pub fn unwatch<Msg>(mut c: ui.Cmds<Msg>, id: u64)
+```
+
+### Live
+
+```blood
+pub struct Live {
+    /// A small picture of it, drawn anew each time something was done there, for a list of them.
+    pub small: bool = false
+    /// Its time goes on while it is looked at, as the window's does. Without this it stands still between what is done
+    /// there, which is what whoever has that seat counts on: a fight they stopped to look at does not go on by itself.
+    pub runs: bool = false
+    pub fit: ui.Fit = .Contain
+}
+```
+
+### seats.live
+
+What the seat `name` sees, `size` points large. Every step of what is done there is drawn as it is done.
+
+```blood
+pub fn live<Msg>(mut v: ui.View<Msg>, key: str, size: ui.Size, name: str, spec: Live = Live {})
 ```
 
 ## secure

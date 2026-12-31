@@ -8,6 +8,7 @@ final class LivephotoPlugin: Plugin, LivephotoCalls, LivephotoViews, PHPickerVie
     func photo() -> any LivephotoPhotoView { MovingPicture() }
     func here() async throws -> LivephotoEvent { .here(.yes) }
     func pick() async throws -> LivephotoEvent {
+        try needsWindow()
         guard let screen else { throw Failure(.unavailable, "The app is not on screen.") }
         finish(.failure(Failure(.cancelled, "Another pick began.")))
         var setup = PHPickerConfiguration()

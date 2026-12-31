@@ -39,7 +39,7 @@ static void mark_image_used(UiMetal *m, uint32_t img, id<MTLTexture> tex) {
 @interface UiDoorFile : NSObject
 @property(nonatomic, copy) NSString *name;
 @property(nonatomic) NSUInteger last;
-@property(nonatomic) BOOL said;
+@property(nonatomic) BOOL said, indices;
 @end
 @implementation UiDoorFile
 @end
@@ -315,8 +315,7 @@ static void ui_door_read(UiDoors *d, const uint8_t *data, uint64_t len) {
     }
 }
 
-// The names of records that a frame writes anew (`written_name` in door_engine.blood) have this bit.
-#define UI_DOOR_WRITTEN (1ull << 63)
+#define UI_DOOR_WRITTEN (1ull << 63) // in the names of records that a frame writes anew (`written_name` in door_engine.blood)
 
 // Room for the records of one draw that every frame writes: a few buffers in turn, one more than frames can be on the
 // GPU, so that none is written into while it is read. Each has some to spare, for a few more records make no new one.
@@ -365,6 +364,7 @@ uint64_t ui_metal_door_file(UiMetal *m, uint32_t op, uint64_t id, const char *na
     uint64_t generation = ui_metal_door(m, op == 5 ? 3 : 1, id, data, len);
     UiDoorFile *file = [UiDoorFile new];
     file.name = @(name);
+    file.indices = op == 5;
     if (!len) NSLog(@"A door cannot read assets/%@: it is missing or empty.", file.name);
     else if (op == 5) for (uint64_t i = 0; i + 1 < len; i += 2) file.last = MAX(file.last, (NSUInteger)(data[i] | data[i + 1] << 8));
     ui_doors(m).files[@(id)] = file;

@@ -17,6 +17,7 @@ final class ScannerPlugin: Plugin, ScannerCalls {
         #if targetEnvironment(macCatalyst)
         throw Failure(.unavailable, "A Mac has no document scanner.")
         #else
+        try needsWindow()
         guard VNDocumentCameraViewController.isSupported, let screen else { throw Failure(.unavailable, "This device cannot scan.") }
         guard keeper == nil else { throw Failure(.failed, "The scanner is open already.") }
         let camera = VNDocumentCameraViewController()

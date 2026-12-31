@@ -27,7 +27,7 @@ enum { Woken = 270 };
 // `ui.EV_AWAY`.
 enum { Away = 272 };
 // `ui.EV_ADDRESS`, and `ui.AT_LINK` for what kind it is.
-enum { Address = 267, AtLink = 4 };
+enum { Address = 267, AtLink = 4, AtPath = 8 };
 
 #if BLOOD_SHARE
 // The share screen is an extension, which has no UIApplication and is on screen for as long as it runs.
@@ -56,6 +56,9 @@ static BloodCode code = { blood_ios_open, blood_ios_close, blood_ios_event, bloo
 - (void)drew;
 - (void)taken:(uint32_t)phase at:(CGPoint)p;
 - (uint64_t)seenAt;
+// Of a seat (BloodSeats.inc): it is in no window, and most of its frames are not drawn.
+- (BOOL)apart;
+- (BOOL)skips;
 @property(nonatomic) uint64_t handle;
 // The focused Blood field after the last frame, and the field the input session mirrors.
 @property(nonatomic) uint64_t field, mirrored;
@@ -179,9 +182,10 @@ uint64_t blood_ui_present_frame(uint64_t h, const QuadInst *q, uint64_t nq, cons
         CGColorSpaceRelease(space);
     }
     [s drew];
+    if ([s skips]) return 1;
     if (!offscreen) { blood_shown++; BENCH_WORK(flags); }
     uint64_t dropped = ui_metal_dropped_frames(s.renderer), us = 0;
-    if ((flags & 0x1000uLL) && !offscreen && !sync_tx && ui_metal_again(s.renderer, &us)) {
+    if ((flags & 0x1000uLL) && !offscreen && !sync_tx && !s.apart && ui_metal_again(s.renderer, &us)) {
         blood_drawing += us / 1000.0;
         s.retry = ui_metal_dropped_frames(s.renderer) != dropped;
         return us;
@@ -205,9 +209,11 @@ uint64_t blood_ui_door(uint64_t h, uint64_t op, uint64_t id, const uint8_t *data
     uint64_t saving = (NSProcessInfo.processInfo.lowPowerModeEnabled ? 1uLL << 63 : 0uLL) |
         (NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious ? 1uLL << 62 : 0uLL);
     if (op != 4 && op != 5) return ui_metal_door(s.renderer, (uint32_t)op, id, data, len) | saving;
-    // A file of assets/ is read here, in the frame that first names it, and mapped rather than copied where it can be.
+    // A file of assets/ is read here, in the frame that first names it, and mapped rather than copied where it can be. One
+    // of the project, which `vein dev` has the app read as it is written, may be cut short at any time: it is copied.
     NSString *name = [[NSString alloc] initWithBytes:data length:len encoding:NSUTF8StringEncoding] ?: @"";
-    NSData *file = [NSData dataWithContentsOfURL:blood_asset_url(name) options:NSDataReadingMappedIfSafe error:nil];
+    NSURL *at = blood_asset_url(name);
+    NSData *file = [NSData dataWithContentsOfURL:at options:[at.path hasPrefix:NSBundle.mainBundle.bundlePath] ? NSDataReadingMappedIfSafe : 0 error:nil];
     return ui_metal_door_file(s.renderer, (uint32_t)op, id, name.UTF8String, file.bytes, file.length) | saving;
 }
 
@@ -270,40 +276,44 @@ extern double blood_waited_for_screen;
 static int blood_refreshes, blood_missed;
 extern void blood_native_start(uint64_t host);
 
-double blood_native_now(void) { return NSDate.date.timeIntervalSince1970; }
+static double blood_wall; // A seat's own clock while its code runs, or 0.
+double blood_native_now(void) { return blood_wall > 0 ? blood_wall : NSDate.date.timeIntervalSince1970; }
 double blood_native_zone(void) { return NSTimeZone.localTimeZone.secondsFromGMT; }
 uint32_t blood_native_over(void) { return 1; }
 
 static BloodSurface *__weak shown;
 #include "BloodLocale.inc"
 
+// The view of this handle: the window's, or a seat's.
+static BloodSurface *seen_by(uint64_t host);
+static NSArray<BloodSurface *> *seats_open(void);
 UIView *blood_native_surface(void) { return shown; }
 void blood_native_drag(uint32_t phase, CGPoint at) { [shown taken:phase at:at]; }
 extern bool blood_native_covers(double x, double y);
 extern bool blood_native_shows(void);
 
 bool blood_native_deliver(uint64_t host, uint64_t id, const uint8_t *packet, size_t size) {
-    BloodSurface *s = shown;
-    if (!s || s.handle != host) return false;
+    BloodSurface *s = seen_by(host);
+    if (!s) return false;
     return [s send:Native mods:Later a:(int32_t)id b:(int32_t)(id >> 32) text:[NSData dataWithBytesNoCopy:(void *)packet length:size freeWhenDone:NO]];
 }
 
 bool blood_native_picture(uint64_t host, uint32_t slot, uint32_t width, uint32_t height, const uint8_t *pixels) {
-    BloodSurface *s = shown;
-    if (!s || s.handle != host || !s.renderer) return false;
+    BloodSurface *s = seen_by(host);
+    if (!s.renderer) return false;
     [s forget:slot];
     if (!pixels) { ui_metal_release_image(s.renderer, slot); return true; }
     return ui_metal_upload_image(s.renderer, slot, pixels, (uint64_t)width * height * 4, width, height) == slot;
 }
 
 bool blood_native_pictured(uint64_t host, uint32_t slot, int32_t width, int32_t height) {
-    BloodSurface *s = shown;
-    return s && s.handle == host && [s send:Picture mods:slot a:width b:height text:nil];
+    BloodSurface *s = seen_by(host);
+    return s && [s send:Picture mods:slot a:width b:height text:nil];
 }
 
 bool blood_native_frame(uint64_t host, uint32_t slot, CVPixelBufferRef frame) {
-    BloodSurface *s = shown;
-    if (!s || s.handle != host || !s.renderer || !ui_metal_set_frame(s.renderer, slot, frame)) return false;
+    BloodSurface *s = seen_by(host);
+    if (!s.renderer || !ui_metal_set_frame(s.renderer, slot, frame)) return false;
     [s fresh:slot width:(uint32_t)CVPixelBufferGetWidth(frame) height:(uint32_t)CVPixelBufferGetHeight(frame)];
     return true;
 }
@@ -400,6 +410,8 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     BloodMeter *_meter;
 }
 + (Class)layerClass { return CAMetalLayer.class; }
+- (BOOL)apart { return NO; }
+- (BOOL)skips { return NO; }
 // A touch on a native view goes through the hole to it.
 // What lies on top comes last (a tab bar covers the list below it), except what says it is on top and is read first.
 - (id)accessibilityHitTest:(CGPoint)p withEvent:(UIEvent *)event {
@@ -424,7 +436,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 - (BOOL)pointInside:(CGPoint)p withEvent:(UIEvent *)event { return [super pointInside:p withEvent:event] && !blood_native_covers(p.x, p.y); }
 
 - (instancetype)initWithFrame:(CGRect)frame {
-    if (!(self = [super initWithFrame:frame])) return nil;
+    if (!(self = [super initWithFrame:frame]) || self.apart) return self;
     // While the phone turns the view changes size, and the last frame would be stretched to fit.
     self.contentMode = UIViewContentModeTopLeft;
     self.multipleTouchEnabled = YES;
@@ -503,7 +515,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 
 - (void)dealloc {
 #if TARGET_OS_MACCATALYST
-    [mac_workspace() removeObserver:self forKeyPath:@"voiceOverEnabled"];
+    if (!self.apart) [mac_workspace() removeObserver:self forKeyPath:@"voiceOverEnabled"];
     [(Class<BloodEvents>)NSClassFromString(@"NSEvent") removeMonitor:_modifiers];
 #endif
     [_link invalidate];
@@ -743,7 +755,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     BOOL voiceOver = UIAccessibilityIsVoiceOverRunning();
 #endif
     uint32_t reader = voiceOver || UIAccessibilityIsSwitchControlRunning() ? 32 : 0;
-    [self send:Traits mods:(uint32_t)dark | (uint32_t)keyboard << 1 | (uint32_t)UIAccessibilityIsReduceMotionEnabled() << 3 | mouse | reader | (uint32_t)_behind << 7 | more | left << 8 | right << 16
+    [self send:Traits mods:(uint32_t)dark | (uint32_t)keyboard << 1 | (uint32_t)UIAccessibilityIsReduceMotionEnabled() << 3 | mouse | reader | (uint32_t)_behind << 7 | more | left << 8 | right << 16 | (uint32_t)self.apart << 24
              a:(int32_t)lrint(scale * 1000) b:(int32_t)(bottom << 16 | top) text:nil];
 }
 
@@ -869,7 +881,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     [active setObject:self forKey:key];
     CFTimeInterval began = CACurrentMediaTime(), waited = blood_waited_for_screen;
     BENCH_BEGIN();
-    _together = blood_native_shows();
+    _together = !self.apart && blood_native_shows();
     if (_together) [CATransaction begin];
     uint64_t answer = code.event(handle, kind, mods, a, b, _own ?: [self seenAt],
                                  UIAccessibilityIsReduceMotionEnabled(), text.bytes, text.length);
@@ -1034,6 +1046,7 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
 @end
 
 #include "BloodDrop.inc"
+#include "BloodSeats.inc"
 
 @implementation BloodViewController {
     NSURL *_url;
@@ -1079,7 +1092,8 @@ static id mac_workspace(void) { return [NSClassFromString(@"NSWorkspace") valueF
     __weak BloodSurface *weak = _surface;
     BloodReload *reload = _reload = [[BloodReload alloc] initWithView:self.view swap:^(BloodCode next) { return [weak swap:next] ?: @"no view"; }];
     _surface.trapped = ^(NSString *words) { [reload note:words]; };
-    reload.reopen = ^NSString *(NSData *saved) { BloodSurface *on = weak; return on ? [on reopen:saved] : @"There is no screen."; };
+    seats_join(reload);
+    reload.reopen = ^NSString *(uint32_t number, NSData *saved) { BloodSurface *on = (BloodSurface *)seat_asked(number) ?: weak; return on ? [on reopen:saved] : @"There is no screen."; };
     // 280 is `drive.wire.EV_DRIVE`.
     reload.drive = ^BOOL(uint32_t number, NSData *line) { return [weak send:280 mods:0 a:(int32_t)number b:0 text:line]; };
     // 272 is `ui.EV_TELL`.

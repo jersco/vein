@@ -47,6 +47,7 @@ final class RevenuecatPlugin: Plugin, RevenuecatCalls {
         return .offerings(RevenuecatOfferings(current: all.current.map(offering), all: all.all.values.sorted { $0.identifier < $1.identifier }.map(offering)))
     }
     func purchase(offering: String, package: String) async throws -> RevenuecatEvent {
+        try needsWindow()
         var all = found
         if all == nil { all = try await fetch() }
         guard let one = all?.all[offering]?.package(identifier: package) else { throw Failure(.missing, "RevenueCat offers no package \(package) in \(offering).") }
@@ -61,7 +62,7 @@ final class RevenuecatPlugin: Plugin, RevenuecatCalls {
     func setAttributes(attributes: [RevenuecatAttribute]) async throws {
         try kit().attribution.setAttributes(Dictionary(attributes.map { ($0.key, $0.value) }) { _, last in last })
     }
-    func manageSubscriptions() async throws { try await asked { try await $0.showManageSubscriptions() } }
+    func manageSubscriptions() async throws { try needsWindow(); try await asked { try await $0.showManageSubscriptions() } }
 
     private func read(_ package: Package, in offering: Offering, _ eligible: Bool) -> RevenuecatPackage {
         let store = package.storeProduct

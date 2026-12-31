@@ -7,6 +7,7 @@ final class PhotosPlugin: Plugin, PhotosCalls, PHPickerViewControllerDelegate {
     private var waiting: CheckedContinuation<PhotosEvent, any Error>?
 
     func pick(limit: Int, what: PhotosMedia) async throws -> PhotosEvent {
+        try needsWindow()
         guard let screen else { throw Failure(.unavailable, "The app is not on screen.") }
         var setup = PHPickerConfiguration()
         // 0 is as many as the person likes.

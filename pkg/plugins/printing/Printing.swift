@@ -102,6 +102,7 @@ final class PrintingPlugin: Plugin, PrintingCalls {
     }
 
     private func dialog() throws -> UIPrintInteractionController {
+        try needsWindow()
         guard UIPrintInteractionController.isPrintingAvailable else { throw Failure(.unavailable, "This device cannot print.") }
         let controller = UIPrintInteractionController.shared
         controller.printingItem = nil

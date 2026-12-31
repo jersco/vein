@@ -81,8 +81,18 @@ import UIKit
     final func hold() -> Int { native.hold() }
     final func finish(_ job: Int) { native.finish(job, true) }
 
-    /// The screen on top, to present system sheets from.
+    /// Whether this is the plugin of a seat of `vein dev`: what is one for the whole app, such as staying awake, is the window's.
+    final var isSeat: Bool { native.apart }
+
+    /// For a call that shows something outside the app or changes what the person has at hand, where `screen` is not asked:
+    /// a seat of `vein dev` (docs/agents.md) is refused, for it would be done to the person beside it.
+    final func needsWindow() throws {
+        if isSeat { throw Failure(.unavailable, "This is a seat, which has no window of its own: only the app's window can do that.") }
+    }
+
+    /// The screen on top, to present system sheets from. A seat has none: its sheet would lie over the person's window.
     final var screen: UIViewController? {
+        if native.apart { return nil }
         #if BLOOD_SHARE
         var top: UIViewController? = BloodShareScreen.current
         #else
@@ -156,7 +166,10 @@ extension PluginEvent { var newest: Bool { false } }
     /// Runs code that waits. What it throws is the answer.
     func run(_ body: @escaping @MainActor () async throws -> Void) {
         Task { @MainActor in
-            do { try await body() } catch {
+            do {
+                try await body()
+                if onStop == nil { native.open[id] = nil }
+            } catch {
                 // A call that stays open is over when it could not be begun.
                 let stop = onStop
                 onStop = nil
@@ -191,6 +204,34 @@ private let corePlugins: [String: Plugin.Type] = ["text": TextPlugin.self]
     /// The side on screen.
     static var shared = BloodNative()
     fileprivate static var making: BloodNative?
+    /// Those of the seats of a `vein dev` build (BloodSeats.inc), by their handles. The screen's own views, its menu bar
+    /// and what only an app in front is told are not a seat's.
+    fileprivate static var seats: [UInt64: BloodNative] = [:]
+    /// The side of the app that `host` is.
+    static func of(_ host: UInt64) -> BloodNative { seats[host] ?? shared }
+    static func isSeat(_ host: UInt64) -> Bool { seats[host] != nil }
+    fileprivate var apart = false
+    /// A seat's calls that nothing has come back for yet, and since when: its clock keeps to real time for them.
+    fileprivate var open: [UInt64: CFTimeInterval] = [:]
+    /// How many things from outside the app that `host` is waits for. A call that says nothing for ten seconds may never.
+    static func waits(_ host: UInt64) -> Int {
+        Pictures.loading(host) + of(host).open.values.filter { CACurrentMediaTime() - $0 < 10 }.count
+    }
+
+    /// A seat's handle was `was`, or 0, and is `host` now. 0: the seat goes.
+    fileprivate static func seat(was: UInt64, host: UInt64) {
+        let one = seats.removeValue(forKey: was) ?? BloodNative()
+        one.apart = true
+        for call in Array(one.running.values) { call.onStop?() }
+        one.running = [:]
+        one.open = [:]
+        one.waiting = []
+        Pictures.stop(of: was)
+        one.host = host
+        if host != 0 { seats[host] = one; return one.deliver(id: 0, plugin: "@app", event: "started") }
+        for plugin in one.plugins.values { plugin.end() }
+        one.clock?.cancel()
+    }
     #if BLOOD_GUEST
     /// Vein Go's own side while a project is on screen: it goes on hearing its answers, and draws nothing.
     fileprivate static var parked: BloodNative?
@@ -385,6 +426,7 @@ private let corePlugins: [String: Plugin.Type] = ["text": TextPlugin.self]
         if closed { return }
         #endif
         guard host == self.host else { return }
+        if apart, name == "view.place" || name == "@menu.set" { return }
         if name == "picture.load" { return Pictures.load(host: host, args: PacketReader(args)) }
         if name == "view.place" { return NativeViews.shared.place(PacketReader(args)) }
         if name == "@clock.wake" { return remind(after: PacketReader(args).num()) }
@@ -408,10 +450,12 @@ private let corePlugins: [String: Plugin.Type] = ["text": TextPlugin.self]
             return call.fail(.missing, "This app has no plugin \"\(parts[0])\". Add it to deps in package.blood and build again.")
         }
         guard let function = plugin.functions[parts[1]] else { return call.fail(.missing, "\(name) does not exist.") }
+        if apart { open[id] = CACurrentMediaTime() }
         do { try function(call) } catch { call.fail(error) }
     }
 
     func deliver(id: UInt64, plugin: String, event: String, failure: Failure? = nil, job: Int = 0, newest: Bool = false, _ fill: (inout PacketWriter) -> Void = { _ in }) {
+        open[id] = nil
         var w = PacketWriter()
         w.text(plugin)
         w.text(event)
@@ -474,7 +518,16 @@ public func blood_native_call(_ host: UInt64, _ id: UInt64, _ name: UnsafePointe
     let args = args.map { Data(bytes: $0, count: size) } ?? Data()
     // What the player does to one of the system's own views.
     if name == "@drive.field" {
-        DispatchQueue.main.async { NativeViews.shared.drive(PacketReader(args)) }
+        DispatchQueue.main.async {
+            if !BloodNative.isSeat(host) { return NativeViews.shared.drive(PacketReader(args)) }
+            // Whether the screen turns the player asks the screen.
+            var r = PacketReader(args)
+            _ = r.int()
+            if r.text() == "turn" { return }
+            // The views there are the window's. The same page has the same keys, so the person's own field would be typed into.
+            let why = "no|A seat has none of the system's own views, such as a field of several lines, a map or a web page. Only the window has them."
+            NotificationCenter.default.post(name: Notification.Name("BloodDrive"), object: nil, userInfo: ["id": NSNumber(value: id), "name": "@drive", "args": Data(why.utf8)])
+        }
         return
     }
     // `vein do`'s answers, which only the app of a `vein dev` build gives: BloodReload.m takes them.
@@ -490,7 +543,7 @@ public func blood_native_call(_ host: UInt64, _ id: UInt64, _ name: UnsafePointe
         DispatchQueue.main.async { side.run(host: host, id: id, name: name, args: args) }
     }
     #else
-    DispatchQueue.main.async { BloodNative.shared.run(host: host, id: id, name: name, args: args) }
+    DispatchQueue.main.async { BloodNative.of(host).run(host: host, id: id, name: name, args: args) }
     #endif
 }
 
@@ -498,6 +551,14 @@ public func blood_native_call(_ host: UInt64, _ id: UInt64, _ name: UnsafePointe
 @_cdecl("blood_asset_url")
 public func bloodAssetURL(_ name: NSString) -> Unmanaged<NSURL> {
     Unmanaged.passRetained(MainActor.assumeIsolated { BloodFiles.url("asset:\(name)") as NSURL }).autorelease()
+}
+
+/// The file `name` of assets/ is from now on read at `path`.
+@_cdecl("blood_asset_fresh")
+public func bloodAssetFresh(_ name: NSString, _ path: NSString) {
+    #if DEBUG && targetEnvironment(macCatalyst)
+    MainActor.assumeIsolated { BloodFiles.fresh[name as String] = URL(fileURLWithPath: path as String) }
+    #endif
 }
 
 @_cdecl("blood_native_adopt")
@@ -509,6 +570,18 @@ public func blood_native_adopt(_ host: UInt64) {
 public func blood_native_launched() {
     MainActor.assumeIsolated { BloodNative.shared.launched() }
 }
+
+/// A seat opened, started over or goes: see BloodSeats.inc.
+@_cdecl("blood_native_seat")
+public func blood_native_seat(_ was: UInt64, _ host: UInt64) {
+    DispatchQueue.main.async { BloodNative.seat(was: was, host: host) }
+}
+/// How many pictures the app that `host` is still waits for.
+@_cdecl("blood_native_loading")
+public func blood_native_loading(_ host: UInt64) -> Int32 { MainActor.assumeIsolated { Int32(Pictures.loading(host)) } }
+/// The same with what it asked a server or the system for.
+@_cdecl("blood_native_waits")
+public func blood_native_waits(_ host: UInt64) -> Int32 { MainActor.assumeIsolated { Int32(BloodNative.waits(host)) } }
 
 /// A view opened, or started over after a reload.
 @_cdecl("blood_native_start")

@@ -56,6 +56,7 @@ final class CameraPlugin: Plugin, CameraCalls, CameraViews, UIImagePickerControl
     private func app(_ set: (UIImagePickerController) -> Void) async throws -> CameraEvent {
         guard UIImagePickerController.isSourceTypeAvailable(.camera) else { throw Failure(.unavailable, "This device has no camera.") }
         guard await AVCaptureDevice.requestAccess(for: .video) else { throw Failure(.denied, "The app may not use the camera.") }
+        try needsWindow()
         guard let screen else { throw Failure(.unavailable, "The app is not on screen.") }
         let camera = UIImagePickerController()
         camera.sourceType = .camera

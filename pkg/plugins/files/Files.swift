@@ -76,6 +76,7 @@ final class FilesPlugin: Plugin, FilesCalls, UIDocumentPickerDelegate {
         do { try files.copyItem(at: old, to: part); try files.moveItem(at: part, to: new) } catch { try? files.removeItem(at: part); throw error }
     }
     func pick(kinds: [String], many: Bool) async throws -> FilesEvent {
+        try needsWindow()
         guard let screen else { throw Failure(.unavailable, "The app is not on screen.") }
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: FilesRules.types(kinds), asCopy: true)
         picker.allowsMultipleSelection = many

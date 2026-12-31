@@ -7,6 +7,7 @@ final class AppleidPlugin: Plugin, AppleidCalls, ASAuthorizationControllerDelega
     func here() async throws -> AppleidEvent { .here(.yes) }
 
     func signIn(wanted: AppleidWanted) async throws -> AppleidEvent {
+        try needsWindow()
         guard waiting == nil else { throw Failure(.failed, "A sign-in is already under way.") }
         let request = ASAuthorizationAppleIDProvider().createRequest()
         request.requestedScopes = (wanted.name ? [.fullName] : []) + (wanted.email ? [.email] : [])

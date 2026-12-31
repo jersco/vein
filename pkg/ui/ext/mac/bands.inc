@@ -12,6 +12,7 @@ static inline void bind_target_px(id<MTLRenderCommandEncoder> enc, id<MTLTexture
 }
 
 #include "soften.inc"
+#include "door_again.inc"
 
 // The encoder a frame is drawn with, which a softening box ends and begins again, and what a new one needs.
 typedef struct {

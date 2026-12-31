@@ -1,0 +1,65 @@
+/// A seat's requests, and the words of `vein do film`.
+namespace tool
+
+test "a request for a seat says whose it is ahead of itself, and one for the window is as it was" {
+    let (kind, body) = addressed(Seat {}, "see")
+    assert kind == "do" && body == "see"
+    let (kind, body) = addressed(Seat { name: "ann", size: "640x400" }, "see")
+    assert kind == "seat" && body == "ann 640x400\nsee"
+    let (_, body) = addressed(Seat { name: "ann" }, "go", "/a?b=1")
+    assert body == "ann 0x0 /a?b=1\ngo"
+}
+
+fn whom_no(args: Vec<str>) -> str { match (try whom(args)) { .Ok(_) => "", .Err(Stop { words, .. }) => words.clone() } }
+
+test "a seat that is not named rightly ends the line, and is never the window" {
+    for bad in ["", "my seat", "Ann", "a/b", "--size", "abcdefghijklmnopqrstuvwxy"] { assert whom_no(["see".clone(), "--seat".clone(), bad.clone()]).contains("--seat takes a name") }
+    assert whom_no(["see".clone(), "--seat".clone()]).contains("--seat takes a name")
+    assert whom_no(["--seat".clone(), "".clone()]).contains("--seat takes a name")
+    assert whom_no(["see".clone(), "--size".clone(), "640x400".clone()]).contains("--size goes with --seat")
+    assert whom_no(["--seat".clone(), "ann".clone(), "--size".clone()]).contains("1280x800")
+}
+
+test "whom a line is for is read wherever it stands, for record and the prompt too" {
+    try {
+        let w = whom(["record".clone(), "a fight".clone(), "--seat".clone(), "ann-2".clone(), "--on".clone(), "mac".clone()])?
+        assert w.seat.name == "ann-2" && w.place == "mac" && w.rest == ["record", "a fight"]
+        let w = whom(["--seat".clone(), "ann".clone(), "--size".clone(), "640x400".clone()])?
+        assert w.seat.name == "ann" && w.seat.size == "640x400" && w.rest.len() == 0
+        assert prompted("notes", "mac", w.seat).contains("seat ann") && prompted("notes", "mac", Seat {}) == "notes on mac"
+        let w = whom(["see".clone(), "--json".clone()])?
+        assert w.seat.name == "" && w.json && w.rest == ["see"]
+    } catch { Stop { .. } => assert false }
+}
+
+test "waiting for what is to come takes real seconds, and the app's own do not" {
+    assert pace(.Wait { until: .Later, seconds: 2.0 }) == "seat" && pace(.Wait { until: .Still, seconds: 2.0 }) == "paced"
+    assert pace(.See { all: false }) == "seat"
+    let (kind, _) = addressed(Seat { name: "ann" }, "wait", "", "paced")
+    assert kind == "paced"
+}
+
+test "what a seat held before is its own" {
+    assert before_of("") == "before" && before_of("ann") == "before.ann" && !drive.wire.kept_name(before_of("ann"))
+}
+
+test "a size is two numbers a picture can have" {
+    assert is_size("1280x800") && is_size("64x4096")
+    assert !is_size("1280") && !is_size("10x10") && !is_size("1280x8000") && !is_size("axb")
+}
+
+fn film_no(words: Vec<str>) -> str { match (try film_asked(words)) { .Ok(_) => "", .Err(Stop { words, .. }) => words.clone() } }
+
+test "a film says where it goes, how long it is and how even" {
+    try {
+        let f = film_asked(["--out".clone(), "a.mp4".clone(), "--secs".clone(), "2.5".clone(), "--fps".clone(), "24".clone()])?
+        assert f.out == "a.mp4" && f.secs == 2.5 && f.fps == 24
+        let f = film_asked(["--out".clone(), "a.mp4".clone()])?
+        assert f.secs == 5.0 && f.fps == 30
+    } catch { Stop { .. } => assert false }
+    assert film_no([]).contains("--out")
+    assert film_no(["--out".clone(), "a.gif".clone()]).contains("--out")
+    assert film_no(["--out".clone(), "a.mp4".clone(), "--secs".clone(), "900".clone()]).contains("--secs")
+    assert film_no(["--out".clone(), "a.mp4".clone(), "--fast".clone(), "1".clone()]).contains("--fast")
+    assert drive_help().contains("vein do film")
+}

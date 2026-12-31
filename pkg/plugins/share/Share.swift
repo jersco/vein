@@ -15,6 +15,7 @@ final class SharePlugin: Plugin, ShareCalls {
         return url
     }
     private func share(_ items: [Any]) async throws -> ShareEvent {
+        try needsWindow()
         guard let screen else { throw Failure(.unavailable, "The app is not on screen.") }
         let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
         // Where the arrow points on iPad.

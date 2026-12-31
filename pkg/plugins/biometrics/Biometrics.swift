@@ -2,6 +2,7 @@ import LocalAuthentication
 
 final class BiometricsPlugin: Plugin, BiometricsCalls {
     func confirm(prompt: BiometricsPrompt) async throws -> BiometricsEvent {
+        try needsWindow()
         let context = LAContext()
         // Without a title of its own the button that leads to the code is not shown.
         if !prompt.passcode { context.localizedFallbackTitle = "" }

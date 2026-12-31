@@ -47,6 +47,14 @@ bool blood_native_frame(uint64_t host, uint32_t slot, CVPixelBufferRef frame);
 // Tells Blood the picture is there, or with 0 by 0 that it cannot be loaded. False like `blood_native_deliver`.
 bool blood_native_pictured(uint64_t host, uint32_t slot, int32_t width, int32_t height);
 
+// The seats of a `vein dev` build (pkg/ui/ext/ios/BloodSeats.inc), for the `seats` plugin: the name of each, the address it
+// opened last (`at`), its `width` and `height`, and whether it is `busy`. "BloodSeats" is posted when any of that changes.
+NSArray<NSDictionary<NSString *, id> *> *_Nonnull blood_seats(void);
+// Gives `frame` what the seat `name` draws until `blood_seat_unwatch` with what this returns: every step that is done
+// there, or a `small` picture after it. With `runs` its clock goes on by itself meanwhile.
+id _Nonnull blood_seat_watch(NSString *_Nonnull name, bool small, bool runs, void (^_Nonnull frame)(CVPixelBufferRef _Nonnull));
+void blood_seat_unwatch(id _Nonnull watching);
+
 #if BLOOD_GUEST
 // Vein Go: another app's library in place of this app's code, which goes on unseen. See pkg/ui/ext/ios/BloodGuest.inc.
 // The library's path, where its state is kept, and who is told what its menu chose. Returns what went wrong, or "".

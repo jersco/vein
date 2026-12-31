@@ -69,12 +69,14 @@ static void BloodFirstSize(UIWindowScene *pane) {
 #endif
 
 #if TARGET_OS_MACCATALYST
+#import <objc/message.h>
 #import <objc/runtime.h>
 
 // The AppKit window behind a Catalyst scene answers to these, which UIKit's headers do not declare.
 @interface NSObject (BloodKitWindow)
 - (void)setTitlebarAppearsTransparent:(BOOL)clear;
 - (void)performZoom:(id)sender;
+- (id)standardWindowButton:(NSUInteger)which;
 @end
 
 // A clear title bar: app.json's "mac" window with `"bar": "clear"`. No title, and the window's three buttons over
@@ -100,7 +102,16 @@ static void BloodFirstSize(UIWindowScene *pane) {
     if (!kite) {
         @try { kite = [self.host.view.window valueForKey:@"nsWindow"]; } @catch (NSException *e) { kite = nil; }
     }
-    return [kite isKindOfClass:[NSObject class]] && kite != self.pane ? kite : nil;
+    if ([kite isKindOfClass:[NSObject class]] && kite != self.pane) return kite;
+    // Newer systems do not answer to that name: there it is the window that says it holds ours.
+    UIWindow *ours = self.host.viewIfLoaded.window;
+    if (!ours) return nil;
+    @try {
+        for (id one in [[NSClassFromString(@"NSApplication") valueForKey:@"sharedApplication"] valueForKey:@"windows"]) {
+            if ([one respondsToSelector:NSSelectorFromString(@"uiWindows")] && [[one valueForKey:@"uiWindows"] containsObject:ours]) return one;
+        }
+    } @catch (NSException *e) { (void)e; }
+    return nil;
 }
 
 - (BOOL)fullScreen {
@@ -167,6 +178,43 @@ static void BloodFirstSize(UIWindowScene *pane) {
 }
 @end
 
+// The system's own title bar and its empty toolbar lie over the app's top row and would take every click there. Of all
+// that is in them only the window's buttons are to be pressed, so anywhere else they say that nothing of theirs is hit,
+// and the click goes on to the app below. It is this window's bar alone that answers so, by a class made for it.
+static id BloodBarHit(id bar, SEL ask, CGPoint at) {
+    struct objc_super above = { bar, class_getSuperclass(object_getClass(bar)) };
+    id hit = ((id (*)(struct objc_super *, SEL, CGPoint))objc_msgSendSuper)(&above, ask, at);
+    Class control = NSClassFromString(@"NSControl");
+    for (id on = hit; on && on != bar; on = [on valueForKey:@"superview"]) if ([on isKindOfClass:control]) return hit;
+    return nil;
+}
+
+static void BloodBarLetsThrough(BloodBar *bar, int tries) {
+    id top = nil;
+    @try {
+        id kite = [bar appKitWindow], root = [[kite valueForKey:@"contentView"] valueForKey:@"superview"];
+        // From the close button up to the part of the window's frame that holds the whole bar.
+        id on = [kite respondsToSelector:@selector(standardWindowButton:)] ? [kite standardWindowButton:0] : nil;
+        while (on && on != root) { top = on; on = [on valueForKey:@"superview"]; }
+        if (!on) top = nil;
+    } @catch (NSException *e) { top = nil; }
+    if (!top) {
+        // The window is not there yet: asked again shortly.
+        if (tries > 0) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ BloodBarLetsThrough(bar, tries - 1); });
+        return;
+    }
+    Class was = object_getClass(top);
+    NSString *name = [@"BloodThrough_" stringByAppendingString:NSStringFromClass(was)];
+    if ([NSStringFromClass(was) hasPrefix:@"BloodThrough_"]) return;
+    Class through = NSClassFromString(name);
+    if (!through && (through = objc_allocateClassPair(was, name.UTF8String, 0))) {
+        SEL ask = NSSelectorFromString(@"hitTest:");
+        class_addMethod(through, ask, (IMP)BloodBarHit, method_getTypeEncoding(class_getInstanceMethod(was, ask)));
+        objc_registerClassPair(through);
+    }
+    if (through) object_setClass(top, through);
+}
+
 // The clear bar itself, on the scene that is about to show. AppKit's window is asked by name, and every ask that
 // fails is left alone: the bar still hides its title and keeps its strip.
 static void BloodClearBar(UIWindowScene *pane, UIViewController *host) {
@@ -188,6 +236,7 @@ static void BloodClearBar(UIWindowScene *pane, UIViewController *host) {
             [kite setValue:@(mask | (1u << 15)) forKey:@"styleMask"];
         }
     } @catch (NSException *e) { (void)e; }
+    BloodBarLetsThrough(bar, 100);
     // The room the three buttons take, told through the safe insets: 70 points at the left. The strip at the top
     // is the safe area's own, which the system already counts.
     bar.extra = UIEdgeInsetsMake(0, 70, 0, 0);

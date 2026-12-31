@@ -31,6 +31,10 @@ func bloodLost(_ error: Error) -> String? {
 /// How plugins name files. A path is relative to the app's Documents, `tmp:` paths are temporary, and
 /// `asset:` paths are files in the app's `assets` folder.
 enum BloodFiles {
+    #if DEBUG && targetEnvironment(macCatalyst)
+    /// Files of `assets` that were changed since the app was built, by name: `vein dev` has them read where they are written.
+    static var fresh: [String: URL] = [:]
+    #endif
     #if BLOOD_GUEST
     /// Vein Go: the folder of the project on screen. What it keeps is in there, apart from Go's own and other projects'.
     static var guest: URL?
@@ -55,6 +59,9 @@ enum BloodFiles {
         }
         #endif
         if path.hasPrefix("tmp:") { return inside(temporary, String(path.dropFirst(4))) }
+        #if DEBUG && targetEnvironment(macCatalyst)
+        if path.hasPrefix("asset:"), let now = fresh[String(path.dropFirst(6))] { return now }
+        #endif
         if path.hasPrefix("asset:") { return inside(BloodResources().appending(path: "assets"), String(path.dropFirst(6))) }
         return inside(documents, path)
     }

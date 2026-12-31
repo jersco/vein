@@ -53,6 +53,7 @@ final class LibraryPlugin: Plugin, LibraryCalls {
     func choose() async throws -> LibraryEvent {
         try await read()
         guard may == .partly else { return .access(may) }
+        try needsWindow()
         guard let screen else { throw Failure(.unavailable, "The app is not on screen.") }
         #if targetEnvironment(macCatalyst)
         throw Failure(.unavailable, "On a Mac this is chosen in System Settings.")

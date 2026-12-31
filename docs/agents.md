@@ -112,6 +112,56 @@ rely on it for what you log: a secret in the middle of a plain sentence (`passwo
 that nothing names, is not found. In a recording the rule is
 stricter: a field called by one of those six words is secret, and a link that was opened loses what is secret in it.
 
+## A seat of your own
+
+Several can work in one Mac app at the same time. With `--seat NAME` every call goes to a view of its own in the app that
+`vein dev APP mac` runs, and never to the window:
+
+```sh
+vein do --seat ann open_address "/?house=3"      # this seat goes there; the window stays where it is
+vein do --seat ann --size 1280x800 see           # how large it is, 1280 by 800 points when nobody says
+vein do --seat ann picture --out ann.png         # a dot to a point, about a fifth of a second
+vein do film --seat ann --out ann.mp4 --secs 5   # --fps 30 when nobody says
+```
+
+A seat is there as soon as it is named. It has the whole app to itself: state, page, scroll positions, what it saves, and a
+clock. The code and the files are there once, so a save changes every seat and the window alike. Its name is small letters,
+digits and `-`, 24 at most; any other is refused, and nothing is done in the window instead.
+
+**The system's own views are not in a seat**: a map, a web page, a camera, a video and a text field of several lines belong to the window.
+Pictures and films of a seat show their place empty, and to type into one is refused. A field of one line is drawn by the app,
+and takes what is typed.
+
+**What is shared with the window.** What the app keeps through `App.save` is each seat's own. All the rest is the one app's: its
+documents and other files, the Keychain, notifications and the number on the icon, permissions, what it reads from the
+clipboard, sound, and the servers it speaks to under the same account. A seat that deletes a document deletes the person's. What would come up
+over the window or change what the person has at hand is refused, with words that say so: sheets for sharing, choosing files,
+photos and contacts, the camera, scanning, signing in, a face or a finger, buying, asking for a review, printing, opening another app or page, and writing to the clipboard.
+
+**Its clock stands between calls**, and goes in even steps of a thirtieth of a second while one is answered. So what moves is
+where you left it, and `wait --seconds 2` is two seconds of the app however busy the Mac is, over in a moment when nothing is on its way. While
+a seat waits for a server, the system or a picture, and in every other `wait`, its seconds are real ones, so `wait "Saved" --seconds 5`
+gives the server five. Something that has not answered for ten seconds no longer holds the clock. A film takes one step for each
+picture: it is smooth when drawing is slow. For the same film again take a seat of a new name, whose clock begins at the same
+moment: in one that was used before, what always moves, such as wind, is further on. Two such films look the same, but are not
+the same to the last bit, and an app that uses chance or the wall clock may still differ.
+
+When the fields of `App` change, a seat starts over from what it saved, as the window does, and opens again the address it was
+sent to last. A call that was on its way then is refused, and says to ask once more. A seat nobody has used for half an hour
+goes, and comes back at its address when it is named again.
+
+`restore` in a seat keeps what that seat held as a `before` of its own: `vein do --seat ann restore before` brings it back, and
+`restore before` without a seat is the window's.
+
+An agent that starts `vein dev APP mac` itself says `VEIN_BEHIND=1` before it: the app then opens behind the windows that are
+there.
+
+An app can list the seats and show what each sees, with the plugin `seats`: `seats.watch` and `seats.live`. The app in a seat
+knows it by `system.look.seat`, and can leave out what only a person needs. It is not in the menu bar, but what it plays
+is heard: leave sound out in a seat, and whatever else should not be done twice in the person's name.
+
+Seats are in the Mac apps of `vein dev` alone: not in a browser, on a phone, in a simulator or in what you release.
+
 ## A test from what you do
 
 ```sh

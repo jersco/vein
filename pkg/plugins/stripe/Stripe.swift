@@ -37,6 +37,7 @@ final class StripePlugin: Plugin, StripeCalls {
         }
         if let scheme = ownScheme() { setup.returnURL = "\(scheme)://stripe-redirect" }
         setup.appearance = appearance(look)
+        try needsWindow()
         guard let screen else { throw Failure(.unavailable, "The app is not on screen.") }
         let shown: PaymentSheet
         switch intent {

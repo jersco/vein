@@ -2,12 +2,17 @@
 
 // What an app is told that has just come to stand on this screen. `fresh`: it has not started yet.
 - (void)begin:(BOOL)fresh {
-    if (fresh) blood_native_start(_handle);
+    if (fresh) [self started];
+    // An app that started again has not been told how large its moving pictures are.
+    if (fresh) { [_live removeAllObjects]; [_grew removeAllObjects]; }
     [self touch:CancelPhase at:CGPointZero time:CACurrentMediaTime()];
     _finger = _other = nil;
     [self sendTraits];
     [self send:Resize mods:0 a:fixed(_size.width) b:fixed(_size.height) text:nil];
 }
+- (void)started { blood_native_start(_handle); }
+// Whether it is opened with what it saved only once it is needed. The window is always.
+- (BOOL)waitsWith:(NSData *)saved { return NO; }
 // What the app saves, as it is now.
 - (NSData *)snapshot {
     NSMutableData *data = [NSMutableData dataWithLength:1 << 20];
@@ -30,21 +35,29 @@
     changedSaved(_handle, _snapshotURL, ^{});
     return why;
 }
-// Runs new code on the state the old code left behind.
+// Runs new code on the state the old code left behind: this one's and that of every seat, which are of one kind.
 - (NSString *)swap:(BloodCode)next {
     // What waits is written by the code that made it.
     flushSaved();
+    NSArray<BloodSurface *> *all = [@[self] arrayByAddingObjectsFromArray:seats_open()];
     BloodExchange(code, next);
-    uint32_t kept = _handle ? next.adopt(_handle) : 0;
-    if (_handle && !kept) {
+    uint32_t kept = 2;
+    BOOL any = NO;
+    for (BloodSurface *s in all) if (s.handle) { kept = MIN(kept, next.adopt(s.handle)); any = YES; }
+    if (!any) kept = 0;
+    else if (!kept) {
         // The app's fields changed shape: save with the old code and open with the new.
         BloodExchange(code, next);
-        NSData *data = [self snapshot];
-        code.close(_handle);
-        _handle = next.open(data.bytes, data.length);
-        if (!_handle) NSLog(@"Blood reload: cannot open: %s", next.trap());
+        NSMutableArray<NSData *> *held = [NSMutableArray new];
+        for (BloodSurface *s in all) [held addObject:s.handle ? [s snapshot] : NSData.data];
+        for (BloodSurface *s in all) if (s.handle) code.close(s.handle);
+        for (NSUInteger i = 0; i < all.count; i++) {
+            if (all[i].handle && [all[i] waitsWith:held[i]]) { all[i].handle = 0; continue; }
+            if (all[i].handle) all[i].handle = next.open(held[i].bytes, held[i].length);
+            if (!all[i].handle) NSLog(@"Blood reload: cannot open: %s", next.trap());
+        }
     }
     code = next;
-    [self begin:kept != 2];
+    for (BloodSurface *s in all) if (s.handle || s == self) [s begin:kept != 2];
     return kept == 2 ? @"state kept" : kept == 1 ? @"data kept, view state reset" : @"restarted from saved data";
 }

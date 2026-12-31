@@ -23,8 +23,18 @@ typedef struct {
 @property(nonatomic, copy) BOOL (^drive)(uint32_t number, NSData *line);
 // Literals changed since this code was built, for `ui.EV_TELL`. NO when the app cannot take them.
 @property(nonatomic, copy) BOOL (^tell)(NSData *words);
+// Shapes of assets/ that were changed, a line each with its name, a tab and where it is now. How many of them the window or
+// a seat has drawn from.
+@property(nonatomic, copy) int (^shapes)(NSString *lines);
 // `vein do restore`: opens the app anew with what was kept. Nil, or why it could not.
-@property(nonatomic, copy) NSString *(^reopen)(NSData *saved);
+@property(nonatomic, copy) NSString *(^reopen)(uint32_t number, NSData *saved);
+// The same for a seat (BloodSeats.inc), which `head` names: nil, or why it cannot take the request. `over` says that a
+// request was answered, and `picture` takes one of a seat: NO when request `number` is not a seat's.
+@property(nonatomic, copy) NSString *(^seat)(NSString *head, uint32_t number, NSData *line, BOOL paced);
+@property(nonatomic, copy) void (^over)(uint32_t number);
+// A film of a seat, so many seconds of its clock: answered with the file's path.
+@property(nonatomic, copy) void (^film)(NSString *head, double secs, int fps, void (^answer)(NSString *));
+@property(nonatomic, copy) BOOL (^picture)(uint32_t number, CGRect box, void (^answer)(NSString *));
 - (void)stop;
 // Shows words over the app, or takes them away.
 - (void)note:(NSString *)words;

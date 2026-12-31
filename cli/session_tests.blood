@@ -172,3 +172,69 @@ test "the copy draws a package added from a folder as it draws the app, so that 
         assert tool.read_text(copy)?.contains("ui.View.said(v, ")
     }
 }
+
+test "files of assets/ are waited for until a second has gone by without one, ten at the most, and code is not" {
+    let bake: Vec<str> = ["/p/art.blood", "/p/assets/hull.v"]
+    assert tool.settles(["/p/art.blood"], 0, 0) == 0u64
+    assert tool.settles(bake, 0, 0) == 1000u64 && tool.settles(bake, 4300, 300) == 700u64
+    assert tool.settles(bake, 1200, 1000) == 0u64
+    assert tool.settles(bake, 9800, 0) == 200u64 && tool.settles(bake, 10_000, 0) == 0u64
+}
+
+test "a bake after another waits its own second, and code between them does not wait" {
+    let bake: Vec<str> = ["/p/assets/hull.v"]
+    let ms = 1_000_000u64
+    let h = tool.Held {}
+    assert h.left(bake, 5000 * ms) == 1000u64
+    h.last = 5400 * ms
+    assert h.left(bake, 5500 * ms) == 900u64
+    // `r` builds with what was there, and nothing is left to wait for.
+    assert h.left([], 5600 * ms) == 0u64
+    assert h.left(["/p/art.blood"], 60_000 * ms) == 0u64
+    assert h.left(bake, 90_000 * ms) == 1000u64
+}
+
+test "a folder the project lies in says nothing about its files, and code is no asset" {
+    assert tool.is_asset("/home/assets/game/assets/hull.v", "/home/assets/game")
+    assert !tool.is_asset("/home/assets/game/art.swift", "/home/assets/game")
+    assert !tool.is_shape("/home/assets/game/art.v", "/home/assets/game")
+    assert !tool.is_asset("/p/assets/names.blood") && !tool.is_asset("/home/assets/game/art.blood")
+    assert tool.settles(["/home/assets/game/art.blood"], 0, 0, "/home/assets/game") == 0u64
+}
+
+test "a shape that is gone takes a build, and one that never was in the app takes nothing" {
+    let all: Vec<(str, str)> = [("/p/assets/hull.v", "hull.v")]
+    let had: Vec<str> = ["/p/assets/hull.v", "/p/assets/mast.v"]
+    let a = tool.told_apart(["/p/assets/hull.v", "/p/assets/mast.v", "/p/assets/half.v", "/p/art.blood"], "/p", all, had)
+    assert a.shapes.len() == 1 && a.shapes[0].0 == "hull.v" && a.shapes[0].1 == "/p/assets/hull.v"
+    assert a.rest == ["/p/assets/mast.v", "/p/art.blood"]
+}
+
+test "the line about shapes says how many of them are in use" {
+    assert tool.drawn_of("told 3") == .Some(3u64) && tool.drawn_of("told") is .None && tool.drawn_of("the app cannot take it now") is .None
+    assert tool.shapes_said(2, 2, 30, "") == "on screen in 30 ms: state kept"
+    assert tool.shapes_said(48, 5, 30, ", Mac") == "on screen in 30 ms, Mac: 5 of 48 are in use, state kept"
+    assert tool.shapes_said(1, 0, 30, "") == "taken in 30 ms, and nothing drawn so far uses it: state kept"
+}
+
+test "the line of a save says how many files of assets/ were in it" {
+    let few: Vec<str> = ["/p/b.blood", "/p/assets/hull.v"]
+    assert tool.names_of(few) == "b.blood, hull.v"
+    let many: Vec<str> = ["/p/earth.blood"]
+    for i in 0..186 { many.push("/p/assets/hull.$i.v") }
+    assert tool.names_of(many) == "earth.blood and 186 files of assets/"
+    for n in ["a", "b", "c", "d"] { many.push("/p/$n.blood") }
+    assert tool.names_of(many) == "a.blood, b.blood, c.blood, d.blood, 1 more and 186 files of assets/"
+}
+
+test "a shape of assets/ is told from every other file" {
+    assert tool.is_shape("/a/assets/solids/rock.v") && tool.is_shape("/a/assets/solids/rock.i")
+    assert !tool.is_shape("/a/assets/rock.png") && !tool.is_shape("/a/rock.v") && !tool.is_shape("/a/assets/v")
+}
+
+test "the line of a save names a shader once" {
+    let said = "folk.blood (translated in 50 ms)"
+    assert tool.with_translated("a.blood, folk.blood, shaders.gen.blood", said) == "a.blood, folk.blood (translated in 50 ms)"
+    assert tool.with_translated("a.blood, folk.blood", said) == "a.blood, folk.blood"
+    assert tool.with_translated("a.blood", "") == "a.blood"
+}

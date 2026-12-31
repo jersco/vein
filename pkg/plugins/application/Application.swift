@@ -78,6 +78,7 @@ final class ApplicationPlugin: Plugin, ApplicationCalls {
     }
 
     func open(link: String) async throws {
+        try needsWindow()
         guard let url = URL(string: link), await UIApplication.shared.open(url) else { throw Failure(.unavailable, "Nothing on this device opens \(link).") }
     }
     func bare(link: String) async throws {
@@ -88,15 +89,15 @@ final class ApplicationPlugin: Plugin, ApplicationCalls {
     func canOpen(link: String) async throws -> ApplicationEvent {
         .canOpen(link: link, can: URL(string: link).map(UIApplication.shared.canOpenURL) ?? false)
     }
-    func settings() async throws { _ = await UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!) }
+    func settings() async throws { try needsWindow(); _ = await UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!) }
     func hideKeyboard() async throws { screen?.view.window?.endEditing(true) }
     func dragHidesKeyboard(on: Bool) async throws {
         drag.view?.removeGestureRecognizer(drag)
         if on { screen?.view.window?.addGestureRecognizer(drag) }
     }
     private var kept = false
-    func awake(on: Bool) async throws { kept = on; UIApplication.shared.isIdleTimerDisabled = on }
-    func frameMeter(on: Bool) async throws { NotificationCenter.default.post(name: Notification.Name("BloodMeter"), object: on) }
+    func awake(on: Bool) async throws { if !isSeat { kept = on; UIApplication.shared.isIdleTimerDisabled = on } }
+    func frameMeter(on: Bool) async throws { if !isSeat { NotificationCenter.default.post(name: Notification.Name("BloodMeter"), object: on) } }
     override func end() { if kept { UIApplication.shared.isIdleTimerDisabled = false } }
     /// Where this copy came from. A simulator was given it by nobody.
     private static func source() async -> String {

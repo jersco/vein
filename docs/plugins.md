@@ -130,7 +130,8 @@ next build.
 
 `Confetti.swift`: the class is the plugin's name and `Plugin`, with one function for each call and each view. What it
 returns answers the call, `emit` tells the app something it did not ask for, `say` speaks for a view, and `screen` is
-the screen on top. The names `Confetti…` are made from your enums; to read them, open
+the screen on top. A call that shows something over the app begins with `try needsWindow()`, which refuses it in a
+[seat](agents.md#a-seat-of-your-own). The names `Confetti…` are made from your enums; to read them, open
 `.vein/made/confetti_example/Plugins.swift` after a build.
 
 <!-- file: Confetti.swift -->

@@ -41,6 +41,7 @@ final class StorePlugin: Plugin, StoreCalls {
         return .products(ids.compactMap { all[$0] })
     }
     func buy(id: String) async throws -> StoreEvent {
+        try needsWindow()
         if let p = Practice.all[id] {
             if let why = rules.refusal(id, consumable: p.used) { throw Failure(.failed, why) }
             // As at the App Store: a payment that was never finished is what there is to have.
@@ -69,6 +70,7 @@ final class StorePlugin: Plugin, StoreCalls {
     }
     func owned() async throws -> StoreEvent { .owned(await mine()) }
     func restore() async throws -> StoreEvent {
+        try needsWindow()
         // Practice products need no account, and asking for one would only be in the way.
         if Practice.all.isEmpty { try await AppStore.sync() }
         return .owned(await mine())

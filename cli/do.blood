@@ -11,9 +11,61 @@ const PATIENCE: u64 = 65_000u64
 /// The most characters `see` lists without `--all`: about 2,000 tokens.
 const MOST: u64 = 7_000u64
 
-struct Link { app: str, place: str, port: u16, token: str, device: str = "", adb: str = "", bundle: str = "", process: str = "", pid: str = "" }
+struct Link { app: str, place: str, port: u16, token: str, device: str = "", adb: str = "", bundle: str = "", process: str = "", pid: str = "", seat: Seat = Seat {} }
 
-fn Link.duplicate(l: Link) -> Link { Link { app: l.app.clone(), place: l.place.clone(), port: l.port, token: l.token.clone(), device: l.device.clone(), adb: l.adb.clone(), bundle: l.bundle.clone(), process: l.process.clone(), pid: l.pid.clone() } }
+fn Link.duplicate(l: Link) -> Link { Link { app: l.app.clone(), place: l.place.clone(), port: l.port, token: l.token.clone(), device: l.device.clone(), adb: l.adb.clone(), bundle: l.bundle.clone(), process: l.process.clone(), pid: l.pid.clone(), seat: l.seat.duplicate() } }
+
+/// Which view of the app is asked: the person's, or a seat of this name and size ("1280x800", "" for the one it has).
+/// See `pkg/ui/ext/ios/BloodSeats.inc`.
+pub struct Seat { pub name: str = "", pub size: str = "" }
+
+fn Seat.duplicate(s: Seat) -> Seat { Seat { name: s.name.clone(), size: s.size.clone() } }
+
+/// A size as somebody writes it, and whether it is one.
+pub fn is_size(words: str) -> bool {
+    let parts = words.split("x")
+    parts.len() == 2 && parts.all { p => (try std.num.parse_u64(p)).ok() is .Some(n) && n >= 64 && n <= 4096 }
+}
+
+/// Whether somebody can call a seat this.
+pub fn is_seat_name(name: str) -> bool { name.len() >= 1 && !name.starts_with("-") && name.len() <= 24 && std.bytes.of_str(name).all { c => (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' } }
+
+/// Whom a line of `vein do` is for, and the rest of the line.
+pub struct Whom { pub app: str = "", pub place: str = "", pub json: bool = false, pub seat: Seat = Seat {}, pub rest: Vec<str> = [] }
+
+/// Reads that. What was meant for a seat never goes to the window: a seat that is not named rightly ends it.
+pub fn whom(args: Vec<str>) -> Whom fails { Stop } {
+    let out = Whom {}
+    let named = false
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if a == "--json" { out.json = true; continue }
+        let given: Option<str> = if i < args.len() { .Some(args[i].clone()) } else { .None }
+        match a {
+            "--app" | "--on" if given is .Some(_) => { if a == "--app" { out.app = given ?? "" } else { out.place = given ?? "" }; i += 1 },
+            "--seat" => { named = true; out.seat.name = given ?? ""; i += 1 },
+            "--size" => { out.seat.size = given ?? "?"; i += 1 },
+            _ => out.rest.push(a.clone()),
+        }
+    }
+    if named && !is_seat_name(out.seat.name) { fail Stop { words: "--seat takes a name of small letters, digits and -, 24 at most and no - in front: --seat ann", code: 2 } }
+    if out.seat.size != "" && !is_size(out.seat.size) { fail Stop { words: "A size is written as 1280x800, 64 to 4096 each.", code: 2 } }
+    if out.seat.size != "" && !named { fail Stop { words: "--size goes with --seat: the window is as large as its person made it.", code: 2 } }
+    out
+}
+
+/// The kind of a request of a seat. Its clock runs ahead of the world's unless it waits for something: `wait` for what is to
+/// come gives a server its seconds, and `wait --seconds` alone is about the app's own.
+pub fn pace(a: drive.wire.Action) -> str { match a { .Wait { until: .Later, .. } => "seat", .Wait { .. } => "paced", _ => "seat" } }
+
+/// What goes ahead of a request, and its kind: for a seat, its name and size on a line of their own.
+/// With `at` when it is to open that address, which the app tells whoever watches it.
+pub fn addressed(s: Seat, line: str, at: str = "", kind: str = "seat") -> (str, str) {
+    if s.name == "" { return ("do", line.clone()) }
+    (kind.clone(), "${s.name} ${if s.size == "" { "0x0" } else { s.size.clone() }}${if at == "" { "" } else { " $at" }}\n$line")
+}
 
 /// Writes down how to reach the app `vein dev` runs at `place`.
 pub fn Project.drive_open(p: Project, a: App, place: str, port: u16, token: str, device: str = "", adb: str = "") needs { Mac } fails { Stop } {
@@ -68,11 +120,14 @@ fn Project.links(p: Project) -> Vec<Link> needs { Mac } {
 }
 
 /// The one app meant: the only one running, or the one `--app` and `--on` say.
-fn Project.link_for(p: Project, app: str, place: str) -> Link needs { Mac } fails { Stop } {
+fn Project.link_for(p: Project, app: str, place: str, seat: Seat) -> Link needs { Mac } fails { Stop } {
     let all = p.links().filter { l => (app == "" || l.app == app) && (place == "" || l.place == place) }
     if all.len() == 0 { fail Stop { words: "No app is running to do that with. Start it in the app's folder with `vein dev web` (or `vein dev sim`, `vein dev mac`, `vein dev android`) and leave it running." } }
     if all.len() > 1 { fail Stop { words: "Several apps run. Say which with --app and --on: ${std.text.join(all.map { l => "${l.app} on ${l.place}" }, ", ")}." } }
-    all[0].duplicate()
+    let one = all[0].duplicate()
+    if seat.name != "" && one.place != "mac" { fail Stop { words: "Only a Mac app that `vein dev` runs has seats; this one is on ${one.place}.", code: 2 } }
+    one.seat = seat.duplicate()
+    one
 }
 
 // The line there and back
@@ -112,11 +167,11 @@ priv fn http_whole(b: std.bytes.Bytes) -> bool {
 /// Reads until the answer is whole: an HTTP answer when its length is all there, a line answer when its second
 /// line has ended. Only what arrived since the last look is counted, so a picture of megabytes is not looked
 /// over again for every piece of it. The other side closing, or too long passing, ends it too.
-priv fn hear(fd: i32, mut heard: std.bytes.Bytes, http: bool) needs { Wires, std.sys.Clock } {
+priv fn hear(fd: i32, mut heard: std.bytes.Bytes, http: bool, patience: u64 = PATIENCE) needs { Wires, std.sys.Clock } {
     let start = std.sys.Clock.now()
     let scanned: u64 = 0
     let lines: u64 = 0
-    while ms_since(start) < PATIENCE {
+    while ms_since(start) < patience {
         if http { if http_whole(heard) { break } }
         else if lines >= 2u64 { break }
         // Nothing yet is waited out. A closed or broken line ends it.
@@ -148,7 +203,7 @@ pub fn line_of(words: str) -> Option<str> {
 
 /// Sends a request and gives the answer's line. The web goes through the server of `vein dev`; the others listen
 /// themselves, the same way they take new code. No answer, or a part of one, ends the command as failed.
-fn Link.ask(l: Link, line: str) -> str needs { Mac, Wires } fails { Stop } {
+fn Link.ask(l: Link, line: str, at: str = "", kind: str = "seat", patience: u64 = PATIENCE) -> str needs { Mac, Wires } fails { Stop } {
     let fd = connect(l.port)?
     let heard = std.bytes.Bytes.new()
     let out = std.bytes.Bytes.new()
@@ -161,9 +216,10 @@ fn Link.ask(l: Link, line: str) -> str needs { Mac, Wires } fails { Stop } {
         if words != "" && !words.starts_with("HTTP/1.1 200") { shut(fd); fail Stop { words: "The server of `vein dev` did not take the request. Start `vein dev` again." } }
         answer = body_of(words)
     } else {
-        out.push_str("${l.token}\n0 do ${line.len()}\n$line")
+        let (kind, body) = addressed(l.seat, line, at.replace("\n", " "), kind)
+        out.push_str("${l.token}\n0 $kind ${body.len()}\n$body")
         send_all(fd, out)?
-        hear(fd, mut heard, false)
+        hear(fd, mut heard, false, patience)
         answer = line_of(std.text.from_utf8_lossy(heard.view_of()))
     }
     shut(fd)
@@ -175,14 +231,14 @@ fn Link.ask(l: Link, line: str) -> str needs { Mac, Wires } fails { Stop } {
 const OTHER: str = "The app speaks another version. Start `vein dev` again with this vein."
 
 /// Sends a line and reads the answer. A no ends the command with the app's words for it.
-fn Link.answered(l: Link, line: str) -> drive.wire.Answer needs { Mac, Wires } fails { Stop } {
-    let .Some(answer) = drive.wire.Answer.read(l.ask(line)?) else { fail Stop { words: OTHER } }
+fn Link.answered(l: Link, line: str, at: str = "", kind: str = "seat") -> drive.wire.Answer needs { Mac, Wires } fails { Stop } {
+    let .Some(answer) = drive.wire.Answer.read(l.ask(line, at, kind)?) else { fail Stop { words: OTHER } }
     if answer is .No { why } { fail Stop { words: why.clone() } }
     answer
 }
 
 /// Asks the running app for one action.
-fn Link.get(l: Link, a: drive.wire.Action) -> drive.wire.Answer needs { Mac, Wires } fails { Stop } { l.answered(drive.wire.request(a))? }
+fn Link.get(l: Link, a: drive.wire.Action) -> drive.wire.Answer needs { Mac, Wires } fails { Stop } { l.answered(drive.wire.request(a), match a { .Open { url } => url.clone(), _ => "" }, pace(a))? }
 
 // Words about the screen
 
@@ -428,7 +484,7 @@ fn steps_of(lines: Vec<str>) -> Vec<DoStep> fails { Stop } {
 
 /// `vein help do`, from the table.
 pub fn drive_help() -> str {
-    let out = "vein do TOOL [TARGET] [--name value]\nvein do            in a terminal: a prompt that lists the screen with numbers\n\nSees and uses the app that `vein dev` runs. Say which app and where with --app and --on web|sim|mac|android when\nseveral run. --json answers in JSON.\n"
+    let out = "vein do TOOL [TARGET] [--name value]\nvein do            in a terminal: a prompt that lists the screen with numbers\n\nSees and uses the app that `vein dev` runs. Say which app and where with --app and --on web|sim|mac|android when\nseveral run. --json answers in JSON.\n\n--seat NAME asks a view of your own in a Mac app that `vein dev` runs, and never the window: every session that works in\nthe app has its page, state and clock to itself. It is there as soon as it is named; --size 1280x800 says how large it is.\n"
     for t in drive.wire.tools() {
         out.push("\n  ${t.name}  ${t.about}")
         for a in t.args {
@@ -436,6 +492,7 @@ pub fn drive_help() -> str {
             out.push("\n      ${padded(how, 20)}${a.about}")
         }
     }
+    out.push(FILM_HELP)
     out
 }
 
@@ -476,20 +533,9 @@ fn called(name: str, words: Vec<str>) -> (drive.wire.Tool, toolbox.Call) fails {
 
 /// `vein do`: finds the running app, asks it one thing and prints the answer.
 pub fn Project.drive_do(p: Project, args: Vec<str>) -> u8 needs { Mac, Wires } fails { Stop } {
-    let app = ""
-    let place = ""
-    let json = false
-    let rest: Vec<str> = []
-    let i: u64 = 0
-    while i < args.len() {
-        let a = args[i].clone()
-        i += 1
-        if a == "--json" { json = true }
-        else if (a == "--app" || a == "--on") && i < args.len() { if a == "--app" { app = args[i].clone() } else { place = args[i].clone() }; i += 1 }
-        else { rest.push(a) }
-    }
+    let Whom { app, place, json, seat, rest } = whom(args)?
     // Alone, a person gets a prompt, and anything else the list of tools.
-    if rest.len() == 0 && !json && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) { return p.drive_prompt(app, place)? }
+    if rest.len() == 0 && !json && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) { return p.drive_prompt(app, place, seat)? }
     if rest.len() == 0 { say(drive_help()); return 0 }
     let name = rest[0].clone()
     let words: Vec<str> = [rest[i].clone() for i in 1..rest.len()]
@@ -498,12 +544,14 @@ pub fn Project.drive_do(p: Project, args: Vec<str>) -> u8 needs { Mac, Wires } f
     let answer = if name == "run" {
         let steps = steps_of(words)?
         for i in 0..steps.len() { steps[i].action = to_file(steps[i].action.clone(), "$picture-${i + 1}.png") }
-        p.link_for(app, place)?.steps(p, steps)
+        p.link_for(app, place, seat)?.steps(p, steps)
+    } else if name == "film" {
+        p.link_for(app, place, seat)?.film(words)?
     } else if name == "record" && words.len() == 1 && !(words[0] == "start" || words[0] == "check" || words[0] == "stop") {
-        p.link_for(app, place)?.record_live(p, words[0].clone())?
+        p.link_for(app, place, seat)?.record_live(p, words[0].clone())?
     } else {
         let (_, call) = called(name, words)?
-        doing(p, call, app, place.clone(), "$picture.png")?
+        doing(p, call, app, place.clone(), "$picture${if seat.name == "" { "" } else { "-${seat.name}" }}.png", seat)?
     }
     say(if json { answer.data.json() } else { answer.words.clone() })
     if answer.failed { 1 } else { 0 }

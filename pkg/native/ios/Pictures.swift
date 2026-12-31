@@ -17,8 +17,13 @@ import UIKit
 
 /// Loads the pictures `View.picture` names, away from the main thread, no larger than the screen needs.
 @MainActor enum Pictures {
-    private static var running: [UInt32: Task<Void, Never>] = [:]
-    private static var live: [UInt32: LivePicture] = [:]
+    /// A slot of the app that `host` is: a seat (BloodSeats.inc) has slots of its own.
+    private struct Place: Hashable { let host: UInt64, slot: UInt32 }
+    private static var running: [Place: Task<Void, Never>] = [:]
+    private static var live: [Place: LivePicture] = [:]
+
+    /// How many pictures `host` waits for.
+    static func loading(_ host: UInt64) -> Int { running.keys.filter { $0.host == host }.count }
 
     /// Web pictures stay on disk between launches, for as long as their server allows.
     private static let web: URLSession = {
@@ -33,47 +38,49 @@ import UIKit
         return URLSession(configuration: c)
     }()
 
-    static func stop() {
-        for task in running.values { task.cancel() }
-        running = [:]
-        for slot in live.keys { end(slot) }
+    /// Of `host` alone, or of all but the seats.
+    static func stop(of host: UInt64? = nil) {
+        let goes = { (p: Place) in host.map { $0 == p.host } ?? !BloodNative.isSeat(p.host) }
+        for (place, task) in running where goes(place) { task.cancel(); running[place] = nil }
+        for place in Array(live.keys) where goes(place) { end(place) }
         #if BLOOD_GUEST
         web.configuration.urlCache?.removeAllCachedResponses()
         #endif
     }
 
-    private static func end(_ slot: UInt32) {
-        guard let p = live.removeValue(forKey: slot) else { return }
+    private static func end(_ place: Place) {
+        guard let p = live.removeValue(forKey: place) else { return }
         p.open = false
         p.stop()
-        _ = blood_native_picture(p.host, slot, 0, 0, nil)
+        _ = blood_native_picture(p.host, p.slot, 0, 0, nil)
     }
 
     /// `rest` is `plugin` or `plugin?words,with,commas`.
-    private static func start(host: UInt64, slot: UInt32, _ rest: Substring) -> Bool {
+    private static func start(_ place: Place, _ rest: Substring) -> Bool {
         let parts = rest.split(separator: "?", maxSplits: 1), name = String(parts.first ?? "")
         let options = parts.count > 1 ? parts[1].split(separator: ",").map(String.init) : []
-        if let p = live[slot], p.name == name { p.update(options); return true }
-        end(slot)
-        guard let p = BloodNative.shared.plugin(name)?.live() else { return false }
-        (p.slot, p.host, p.name) = (slot, host, name)
-        live[slot] = p
+        if let p = live[place], p.name == name { p.update(options); return true }
+        end(place)
+        guard let p = BloodNative.of(place.host).plugin(name)?.live() else { return false }
+        (p.slot, p.host, p.name) = (place.slot, place.host, name)
+        live[place] = p
         p.update(options)
         return true
     }
 
     static func load(host: UInt64, args: PacketReader) {
         let slot = UInt32(args.int()), source = args.text(), w = args.num(), h = args.num()
-        running.removeValue(forKey: slot)?.cancel()
-        if source.hasPrefix("live:"), start(host: host, slot: slot, source.dropFirst(5)) { return }
-        end(slot)
+        let place = Place(host: host, slot: slot)
+        running.removeValue(forKey: place)?.cancel()
+        if source.hasPrefix("live:"), start(place, source.dropFirst(5)) { return }
+        end(place)
         if source.isEmpty { _ = blood_native_picture(host, slot, 0, 0, nil); return }
         let scale = UIScreen.main.scale
-        running[slot] = Task {
+        running[place] = Task {
             // Off the main thread, and told when this task is cancelled, so that the download stops with it.
             let work = Task.detached(priority: .userInitiated) { () -> (Pixels?, unreached: Bool) in
                 let size = CGSize(width: w * scale, height: h * scale)
-                let (data, unreached) = await bytes(source, covering: size)
+                let (data, unreached) = await bytes(source, of: host, covering: size)
                 guard let data, !Task.isCancelled else { return (nil, unreached) }
                 return (Pixels(data, covering: size), false)
             }
@@ -86,14 +93,14 @@ import UIKit
                 try? await Task.sleep(for: .milliseconds(200))
                 if Task.isCancelled { return }
             }
-            running[slot] = nil
+            running[place] = nil
         }
     }
 
-    private nonisolated static func bytes(_ source: String, covering size: CGSize) async -> (Data?, unreached: Bool) {
+    private nonisolated static func bytes(_ source: String, of host: UInt64, covering size: CGSize) async -> (Data?, unreached: Bool) {
         if source.hasPrefix("plugin:") {
             let parts = source.dropFirst(7).split(separator: ":", maxSplits: 1).map(String.init)
-            return (parts.count == 2 ? await BloodNative.shared.plugin(parts[0])?.picture(parts[1], covering: size) : nil, false)
+            return (parts.count == 2 ? await BloodNative.of(host).plugin(parts[0])?.picture(parts[1], covering: size) : nil, false)
         }
         if source.hasPrefix("https:") || source.hasPrefix("http:") {
             guard let url = URL(string: source) else { return (nil, false) }

@@ -22,3 +22,5 @@ bool ui_metal_set_frame(UiMetal *m, uint32_t image, CVPixelBufferRef frame) {
     m->image_writes[image - 1u]++;
     return true;
 }
+
+#include "seen_apart.inc"

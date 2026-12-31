@@ -12,7 +12,11 @@ const KEPT_ENDS: str = ".kept"
 /// What an app held before something else was restored. It is one machine's own, so git does not take it.
 const BEFORE: str = "before"
 
-fn Project.kept_folder(p: Project, app: str, name: str) -> str { p.path("${if name == BEFORE { ".vein/" } else { "" }}kept/$app/$name$KEPT_ENDS") }
+/// A seat has a `before` of its own, so that no one puts back what another held. No name somebody gives has a point in it.
+pub fn before_of(seat: str) -> str { if seat == "" { BEFORE.clone() } else { "$BEFORE.$seat" } }
+fn Link.own_name(l: Link, name: str) -> str { if name == BEFORE { before_of(l.seat.name) } else { name.clone() } }
+
+fn Project.kept_folder(p: Project, app: str, name: str) -> str { p.path("${if name == BEFORE || name.starts_with("$BEFORE.") { ".vein/" } else { "" }}kept/$app/$name$KEPT_ENDS") }
 
 /// One version of one repository: its name, where it is on the net, and the commit. `changed` says that files there
 /// were not committed, so that the commit is not all of it.
@@ -73,7 +77,7 @@ pub fn other_code(then: Vec<Version>, now: Vec<Version>) -> str {
 /// Keeps all that the app saves under `name`.
 fn Link.keep(l: Link, p: Project, name: str, words: str) -> Answer needs { Mac, Wires } fails { Stop } {
     let .Kept { state, emptied, read } = l.get(.Keep { name: name.clone(), words: words.clone() })? else { fail Stop { words: OTHER } }
-    let folder = p.kept_folder(l.app, name)
+    let folder = p.kept_folder(l.app, l.own_name(name))
     let versions = p.versions()
     // The picture first: a state without one is still whole.
     let picture = match l.get(.Picture { at: .None, out: "" })? {
@@ -90,7 +94,7 @@ fn Link.keep(l: Link, p: Project, name: str, words: str) -> Answer needs { Mac, 
     }
     let about = make([
         ("app", text(l.app))
-        ("name", text(name))
+        ("name", text(l.own_name(name)))
         ("words", text(words))
         ("at", text(run(["date", "+%Y-%m-%d %H:%M"]).out.trim()))
         ("on", text(l.place))
@@ -108,16 +112,16 @@ fn Link.keep(l: Link, p: Project, name: str, words: str) -> Answer needs { Mac, 
 
 /// Opens the app anew with what was kept under `name`.
 fn Link.restore(l: Link, p: Project, name: str) -> Answer needs { Mac, Wires } fails { Stop } {
-    let folder = p.kept_folder(l.app, name)
+    let folder = p.kept_folder(l.app, l.own_name(name))
     if !exists("$folder/state") {
-        let there = p.kept_of(l.app).map { d => d.word("name", "") }
+        let there = p.kept_of(l.app).map { d => d.word("name", "") }.filter { n => !n.starts_with("$BEFORE.") }
         fail Stop { words: "Nothing of ${l.app} is kept as \"$name\". ${if there.len() == 0 { "Keep something with: vein do keep NAME" } else { "There is: ${std.text.join(there, ", ")}" }}" }
     }
     let state = read_text("$folder/state")?
     let about = parse(read_text("$folder/about.json")?, "$folder/about.json")?
     let _ = l.keep(p, BEFORE, "before \"$name\" was restored")?
     let _ = l.get(.Restore { name: name.clone(), state })?
-    let said = "restored \"$name\" of ${l.app}. What it held before is kept: vein do restore $BEFORE"
+    let said = "restored \"$name\" of ${l.app}. What it held before is kept: vein do ${if l.seat.name == "" { "" } else { "--seat ${l.seat.name} " }}restore $BEFORE"
     said.push(other_code(about.at("code").items().map { d => version_from(d) }, p.versions()))
     Answer { words: said, data: about }
 }

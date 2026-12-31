@@ -52,6 +52,10 @@ static void hear_stderr(void) {
     _Atomic NSInteger _runs;
     NSInteger _last;
     _Atomic BOOL _stopped;
+    // What was said to the last code, how large its file was and when: `load:number:`.
+    NSString *_said;
+    unsigned long long _bytes;
+    CFTimeInterval _swapped;
     UILabel *_note;
     // The connection on which `vein dev` takes words the app says unasked, or -1, and those not yet sent. Every write on a
     // connection, and both of these, are under @synchronized(_unsaid).
@@ -122,10 +126,17 @@ static BOOL take(FILE *in, NSString *path, size_t size) {
     NSNumber *number = note.userInfo[@"id"];
     void (^answer)(NSString *) = _waiting[number];
     NSData *args = note.userInfo[@"args"];
-    if (!answer) return;
+    if (!answer) { [self ended:number]; return; }
     [_waiting removeObjectForKey:number];
+    if ([note.userInfo[@"name"] isEqualToString:@"@drive.picture"] && args.length >= 32) {
+        double n[4];
+        memcpy(n, args.bytes, 32);
+        if (self.picture && self.picture(number.unsignedIntValue, CGRectMake(n[0], n[1], n[2], n[3]), answer)) { [self ended:number]; return; }
+    }
+    void (^own)(NSString *) = answer;
+    answer = ^(NSString *words) { [self ended:number]; own(words); };
     if ([note.userInfo[@"name"] isEqualToString:@"@drive.open"]) {
-        NSString *why = self.reopen ? self.reopen(args ?: NSData.data) : @"This screen cannot be opened anew.";
+        NSString *why = self.reopen ? self.reopen(number.unsignedIntValue, args ?: NSData.data) : @"This screen cannot be opened anew.";
         answer(why ? [@"no|" stringByAppendingString:why] : @"ok|opened");
         return;
     }
@@ -178,27 +189,59 @@ static BOOL put(int fd, NSString *words) {
     @synchronized (_unsaid) { if (_ear == fd) _ear = -1; }
 }
 
-// One request, from a connection's own thread: into the app on the main thread, and back with its answer.
-- (NSString *)ask:(NSData *)line {
+// The app started again, and what it was asked before went with what it was.
+- (void)lost {
+    NSDictionary<NSNumber *, void (^)(NSString *)> *all = [_waiting copy];
+    [_waiting removeAllObjects];
+    for (NSNumber *number in all) { [self ended:number]; all[number](@"no|The app started again with new code meanwhile. Ask once more."); }
+}
+- (void)ended:(NSNumber *)number { if (self.over) self.over(number.unsignedIntValue); }
+
+// One request, from a connection's own thread: into the app on the main thread, and back with its answer. For a seat,
+// a line with its name and size comes first. `paced`: it waits for something from outside, so the seat's seconds are real ones.
+- (NSString *)ask:(NSData *)line seat:(BOOL)seat paced:(BOOL)paced {
 #if !TARGET_OS_SIMULATOR && !TARGET_OS_MACCATALYST
     return @"no|`vein do` does not reach a real iPhone yet.";
 #endif
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     __block NSString *said = nil;
     __block NSNumber *number = nil;
+    NSString *head = nil;
+    if (seat) {
+        NSRange end = [line rangeOfData:[NSData dataWithBytes:"\n" length:1] options:0 range:NSMakeRange(0, line.length)];
+        if (end.location == NSNotFound || !self.seat) return @"no|There are no seats here: a Mac app of `vein dev` has them.";
+        head = [[NSString alloc] initWithData:[line subdataWithRange:NSMakeRange(0, end.location)] encoding:NSUTF8StringEncoding] ?: @"";
+        line = [line subdataWithRange:NSMakeRange(NSMaxRange(end), line.length - NSMaxRange(end))];
+    }
     dispatch_sync(dispatch_get_main_queue(), ^{
         number = @(++self->_asked);
         self->_waiting[number] = ^(NSString *words) { said = words; dispatch_semaphore_signal(done); };
-        if (!self.drive || !self.drive(number.unsignedIntValue, line)) {
+        NSString *why = head ? self.seat(head, number.unsignedIntValue, line, paced) : self.drive && self.drive(number.unsignedIntValue, line) ? nil : @"The app cannot take a request now. Is it in front?";
+        if (why) {
             [self->_waiting removeObjectForKey:number];
-            said = @"no|The app cannot take a request now. Is it in front?";
+            said = [@"no|" stringByAppendingString:why];
             dispatch_semaphore_signal(done);
         }
     });
     if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 62 * NSEC_PER_SEC))) {
-        dispatch_sync(dispatch_get_main_queue(), ^{ [self->_waiting removeObjectForKey:number]; });
+        dispatch_sync(dispatch_get_main_queue(), ^{ [self->_waiting removeObjectForKey:number]; [self ended:number]; });
         return @"no|The app did not answer. It may be in the background.";
     }
+    return said;
+}
+
+// `vein do film`: a line with the seat's name and size, then the seconds and how many pictures each has. One that is
+// long takes its time: a tenth of a second for each picture and a minute is far more than it needs.
+- (NSString *)film:(NSData *)request {
+    NSArray<NSString *> *lines = [[[NSString alloc] initWithData:request encoding:NSUTF8StringEncoding] componentsSeparatedByString:@"\n"];
+    double secs = 0;
+    int fps = 0;
+    if (!self.film || lines.count < 2 || sscanf(lines[1].UTF8String, "%lf %d", &secs, &fps) != 2) return @"no|There are no seats here to film: a Mac app of `vein dev` has them.";
+    if (!(secs > 0 && secs <= 120) || fps < 1 || fps > 120) return @"no|A film is up to 120 seconds long, with 1 to 120 pictures a second.";
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block NSString *said = nil;
+    dispatch_sync(dispatch_get_main_queue(), ^{ self.film(lines[0], secs, fps, ^(NSString *words) { said = words; dispatch_semaphore_signal(done); }); });
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t)((60 + secs * fps / 10) * NSEC_PER_SEC)))) return @"no|The film took too long.";
     return said;
 }
 
@@ -215,11 +258,12 @@ static void talk(BloodReload *__weak weak, int fd, NSString *token) {
     size_t size;
     while (known && fgets(line, sizeof line, in) && sscanf(line, "%ld %7s %zu", &number, kind, &size) == 3 && (me = weak)) {
         // A request of `vein do` is words, not a file, and its answer is a line as it is.
-        if (strcmp(kind, "do") == 0) {
+        if (strcmp(kind, "do") == 0 || strcmp(kind, "seat") == 0 || strcmp(kind, "paced") == 0 || strcmp(kind, "film") == 0) {
             // What `restore` brings may be large.
             NSMutableData *request = size <= 32 << 20 ? [NSMutableData dataWithLength:size] : nil;
             if (!request || fread(request.mutableBytes, 1, size, in) != size) break;
-            [me answer:[me ask:request] on:fd];
+            const BOOL paced = strcmp(kind, "paced") == 0;
+            [me answer:strcmp(kind, "film") == 0 ? [me film:request] : [me ask:request seat:paced || strcmp(kind, "seat") == 0 paced:paced] on:fd];
             me = nil;
             continue;
         }
@@ -228,12 +272,17 @@ static void talk(BloodReload *__weak weak, int fd, NSString *token) {
             me = nil;
             continue;
         }
-        if (strcmp(kind, "tell") == 0) {
+        if (strcmp(kind, "tell") == 0 || strcmp(kind, "shapes") == 0) {
+            const BOOL shapes = strcmp(kind, "shapes") == 0;
             NSMutableData *words = size <= 1 << 20 ? [NSMutableData dataWithLength:size] : nil;
             if (!words || fread(words.mutableBytes, 1, size, in) != size) break;
             __block BOOL took = NO;
-            dispatch_sync(dispatch_get_main_queue(), ^{ took = me.tell && me.tell(words); });
-            [me answer:took ? @"told" : @"the app cannot take it now" on:fd];
+            __block int drawn = 0;
+            dispatch_sync(dispatch_get_main_queue(), ^{
+                if (shapes) { took = me.shapes != nil; drawn = took ? me.shapes([[NSString alloc] initWithData:words encoding:NSUTF8StringEncoding] ?: @"") : 0; }
+                else took = me.tell && me.tell(words);
+            });
+            [me answer:!took ? @"the app cannot take it now" : shapes ? [NSString stringWithFormat:@"told %d", drawn] : @"told" on:fd];
             me = nil;
             continue;
         }
@@ -312,6 +361,8 @@ static void serve(BloodReload *__weak weak, uint16_t port, NSString *token) {
 // Not on the main thread: loading takes a while, and the app goes on moving meanwhile.
 - (NSString *)load:(NSString *)path number:(NSInteger)number {
     NSString *words = nil, *__block said = nil;
+    const CFTimeInterval came = CACurrentMediaTime();
+    const unsigned long long bytes = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil].fileSize;
     BloodCode code = { 0 };
     if ([path.pathExtension isEqualToString:@"txt"]) {
         words = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
@@ -330,7 +381,16 @@ static void serve(BloodReload *__weak weak, uint16_t port, NSString *token) {
     unlink(path.fileSystemRepresentation);
     dispatch_sync(dispatch_get_main_queue(), ^{
         [self note:words];
-        if (!words) { said = self->_swap(code); self->_runs = number; }
+        if (words) return;
+        // `vein dev` sends code again that got no answer in five seconds. When an app takes longer to start over, it is there
+        // twice: the second is no news, and the answer is the one to the first.
+        if (number == self->_runs && bytes == self->_bytes && came < self->_swapped) { said = self->_said; return; }
+        said = self->_swap(code);
+        self->_runs = number;
+        self->_said = said;
+        self->_bytes = bytes;
+        self->_swapped = CACurrentMediaTime();
+        if ([said hasPrefix:@"restarted"]) [self lost];
     });
     return said ?: words;
 }

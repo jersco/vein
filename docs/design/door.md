@@ -93,7 +93,9 @@ writeFileSync('assets/hull.indices', new Uint16Array([0, 1, 2]))
   not told.
 - A name with no file in `assets/` fails `vein test` of the app. A file that does not fit (not a whole number of corners
   or records, an odd number of index bytes, an index past the last corner) is not drawn, and the log says why once.
-- `vein dev` takes a file you save like a picture you save.
+- `vein dev` takes a file you save like a picture you save: it builds the app again. On a Mac a file called `.vertices`,
+  `.indices`, `.v` or `.i` is read anew by the running app instead, a second after the last one was written, and its state stays. One that is deleted takes a build. What
+  your code made of the old file, such as its height, is your code's to make again.
 
 ## Three dimensions
 

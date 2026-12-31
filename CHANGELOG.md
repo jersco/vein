@@ -14,6 +14,18 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 **New**
 
+- Several can work in one Mac app that `vein dev` runs, each with a view of their own that nothing in the window shows:
+  `vein do ... --seat NAME`, with `--size 1280x800`. `vein do film --seat NAME --out FILE.mp4 --secs 5` films one, in even steps
+  of its own clock. The system's own views, such as maps, web pages and long text fields, are not in its pictures. The plugin `seats` lets an app list them and show what each sees ([agents.md](docs/agents.md#a-seat-of-your-own)).
+- On newer versions of macOS a window with `"bar": "clear"` takes clicks in its top row again: the system's empty title bar lay
+  over it and kept them all.
+- `VEIN_BEHIND=1 vein dev APP mac` opens the app behind the windows that are there. An app that is opened again after a
+  change to Swift stays behind too, when it was not the one in front.
+- A Mac app that `vein dev` runs reads the shapes of its doors anew when they are saved, a second after the last of them was written and without a
+  build ([door.md](docs/design/door.md)).
+- Beside such an app `vein dev` waits until shapes that are written one after another are all there, and takes them at once.
+- After a restart by `vein dev`, a Mac or iOS app with several moving pictures (`live:`) shows all of them again. Before, only the
+  last one came back when its size was as before.
 - `vein do keep NAME "what it shows"` keeps all that a running app saves, in `kept/` of the project, with a small picture and
   the commits of its code. `vein do restore NAME` opens the app anew with it, and `vein do restore before` goes back. `vein do
   kept` lists them. Secrets are emptied first. Over MCP too

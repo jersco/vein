@@ -285,6 +285,7 @@ older one, the app comes out a quarter larger, and vein says so.
 | `nfc` | No | Chrome on Android |
 | `ble` | Not tried | Chrome and Edge, where the person picks from the browser's list. No signal strength |
 | `livephoto` | Yes | Shows and plays one. No picking |
+| `seats` | Only under `vein dev` | No |
 | `player` | Yes | Yes, with the browser's media buttons |
 | `application` | Yes | No currency, install date or store |
 | `device` | Yes | No network address or maker, a model only in some browsers, and the battery only in Chrome and Edge |

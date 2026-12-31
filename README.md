@@ -105,7 +105,7 @@ From saving to seeing it, in the simulator on this Mac:
 |---|---|
 | A screen of the app | 0.2 to 0.5 s |
 | A component in `pkg/vein`, or the fields of `App` | 0.5 to 2.8 s |
-| Swift, Objective-C or shaders: builds and opens again | 6 to 8 s |
+| Swift or Objective-C: builds and opens again | 6 to 8 s |
 
 A Mac app takes 0.5 to 1 s, a browser 0.6 to 1 s, or about 2.5 s when the fields of `App` change.
 
@@ -122,7 +122,8 @@ same way.
 | Something that does not compile | The compiler's message shows on the phone, and the app keeps running |
 
 Make the theme inside `draw`. A theme stored in `App` is state, so an edit to it would not show. A change to
-Swift, shaders, widgets, `app.json` or `deps` builds and opens the app again. Release builds contain none of this. If
+Swift, Objective-C, widgets, `app.json` or `deps` builds and opens the app again. A shader of your own, in a folder called
+`shader`, is code like any other and stays in the running app; one of the framework's builds. Release builds contain none of this. If
 you have several signing teams, set `BLOOD_TEAM`.
 
 ## Working on the framework

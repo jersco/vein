@@ -13,6 +13,7 @@ final class RevenuecatUiPlugin: Plugin, RevenuecatUiCalls, PaywallViewController
         return Purchases.shared
     }
     private func show(_ controller: UIViewController) async throws -> RevenuecatUiEvent {
+        try needsWindow()
         guard waiting == nil, let screen else { throw Failure(.unavailable, "The app is not on screen, or shows this already.") }
         result = .cancelled
         failed = nil
