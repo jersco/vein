@@ -13,7 +13,7 @@ if [ "${2:-$system}" != "$system" ]; then
   # `vein` has laid out the sources and the compiler for its own build. Without them it had nothing to build.
   [ -d .toolchain/tool-src ] && [ -x .toolchain/zig-cc/clang ] || { rm -rf .toolchain/bin; VEIN_ZIG=1 ./vein version; }
   system=$2; tool=.toolchain/vein-$system; here=$PWD; blood=$here/.toolchain/blood-$(sed -n 's/^version=//p' vein)
-  (cd .toolchain/tool-src && VEIN_ZIG_FOR=Darwin BLOOD_CC="$here/.toolchain/zig-cc/clang" "$blood/blood" build tool.main --target aarch64-apple-darwin -o "$here/$tool")
+  (cd .toolchain/tool-src && VEIN_ZIG_FOR=Darwin BLOOD_CC="$here/.toolchain/zig-cc/clang" "$blood/blood" build tool.start.main --target aarch64-apple-darwin -o "$here/$tool")
 fi
 version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"/\1/p' cli/project.blood)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT

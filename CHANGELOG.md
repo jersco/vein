@@ -17,6 +17,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 - Every package now says in its `package.blood` what it may use of the system: `caps: []` for the framework's packages,
   checked by the compiler, and the tool and apps name theirs. A component or plugin that reaches for files, the network, the
   clock or the environment is refused when the workspace is checked.
+- The tool holds no power of the system itself: `cli/start` is its beginning and hands on files, network, programs and clock,
+  and each function of `cli` says in `needs` which of them it was given.
 - `ui.Door.clock` gives the shaders of a door a clock of your own: a world that is stopped, slowed or wound back.
 - `cmds.hand(mut s.shop, m, wrap)` has an app inside yours take its message, as `View.scope` draws it.
 - `View.scope` keeps what Vein adds to a view: plates and crosses painted by hand, doors and sheets were missing in an app drawn inside another.
