@@ -238,7 +238,11 @@ the test does.
 
 ## MCP
 
-`vein mcp` offers the same table to an agent's client, on standard input and output; it opens no port. `run` takes
+`vein mcp` offers the same table to an agent's client, on standard input and output; it opens no port. Four more
+tools are MCP-only: `ps` (everything that runs, its starts, the devices and Vein Desktop's panes), `session`
+(start, stop, restart, reload, open, code, wait and the tail of an app), `devices` (list, boot, shutdown, install,
+a device's own picture and its home screen) and `desktop` (the Vein Desktop window itself: its panes, layout and
+focus). Every call may also carry `seat`, `device` and `project`, copied from a `reach` in `ps`. `run` takes
 objects (`{"tool":"tap","target":"Save"}`), and `picture` returns the image itself. It finds the app at each call, so
 it can start before `vein dev` does. `vein mcp --install` says how to set each client up; `--install claude` or
 `cursor` shows what it will change in the project's file and then writes it, leaving everything else byte for byte
@@ -257,7 +261,7 @@ for an image:
 | `picture` (one pixel to a point) | about 470 tokens | about 470 tokens |
 | a phone's own screenshot (1206×2622, scaled to 721×1568) | about 1,500 tokens | about 1,500 tokens |
 
-The list of tools an MCP client reads once is under 2,150 tokens, and a test holds it there. And `see` says where things are by name, so a tap needs
+The list of tools an MCP client reads once is about 3,000 tokens (14,207 characters), and a test holds it there. And `see` says where things are by name, so a tap needs
 no second guess at coordinates.
 
 ## How it works

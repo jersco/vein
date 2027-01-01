@@ -9424,10 +9424,11 @@ pub fn ticking<Msg>(mut v: ui.View<Msg>, e: Env, key: str, t: ui.Ticking, style:
 
 ### vein.image
 
-SwiftUI's `Image(systemName:)`: any SF Symbol, `size` points high.
+SwiftUI's `Image(systemName:)`: any SF Symbol, `size` points high. Its box is a whole number of
+points, so at 1x and 2x the raster the host draws is exactly the size it is drawn at.
 
 ```blood
-pub fn image<Msg>(mut v: ui.View<Msg>, e: Env, key: str, symbol: str, size: f32, ink: Ink)
+pub fn image<Msg>(mut v: ui.View<Msg>, e: Env, key: str, symbol: str, size: f32, ink: Ink, weight: u8 = ui.FACE_REGULAR)
 ```
 
 ### vein.image_in

@@ -14,6 +14,12 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 **New**
 
+- An agent's MCP client can do everything without touching the window: the tools `ps`, `session`, `devices` and
+  `desktop` list what runs, start and stop apps (joining a build already going, and waiting for it), boot, shut down,
+  install on and photograph devices, and drive Vein Desktop's own panes (focus, layout, add, put away, start,
+  restart, size, device). Every door call may also carry `seat`, `device` and `project`, copied from the `reach`
+  `ps` answers with, so an unseen app and one device among several are told apart. When several apps could be
+  meant, the refusal now lists them ("Several apps run. Say which with app, on and device ...") instead of guessing.
 - A door with many draws whose records are written every frame (people, beasts, effects) is prepared faster on Apple
   devices: the names of those all had one hash, so that each look-up went through all of them (8.8 µs for 600 of them, now 0.1).
 - Vein Desktop's panes come in sizes (Fit, iPhone, Android, iPad, Desktop), and a project can put its app on the stage as a
