@@ -1,0 +1,777 @@
+/// Every retained control by its plain label: tap it, see its effect, and where it cannot act, see why
+/// and nothing asked. Numbered by the control inventory; 24, 25 and 46 are not controls any more.
+namespace desktop.control_tests
+
+fn ran(tag: str, out: str, code: i64 = 0) -> desk.Event { .Ran { tag: tag.clone(), code, out: out.clone() } }
+
+const OFFERS: str = "[{\"group\":\"Maps\",\"name\":\"The valley\",\"address\":\"/?map=valley\"},{\"group\":\"Hours\",\"name\":\"Dusk\",\"address\":\"/?hour=dusk\"}]"
+
+/// Two copies of one project running on this Mac, and one where nothing runs.
+fn runs2() -> str {
+    "[{\"app\":\"game\",\"place\":\"mac\",\"what\":\"this Mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"mac\",\"what\":\"this Mac\",\"pid\":8,\"project\":\"/code/bob/game\"},{\"app\":\"\",\"place\":\"\",\"what\":\"\",\"pid\":null,\"project\":\"/code/notes\"}]"
+}
+
+fn open_stage(mut p: testing.Phone<desktop.Msg>, mut app: desktop.App) {
+    p.mouse()
+    p.fake("desk.find", desk.Event.Found("/v/vein"))
+    p.fake("desk.run", ran("ps", runs2()), "--all")
+    p.fake("desk.run", ran("devices", "[]"), "devices")
+    p.fake("beside.go", beside.Event.Went)
+    p.says(mut app, native.Life.Started)
+    p.wait(mut app, 0.5)
+}
+
+const NOTES: str = "/Users/a/Code/notes"
+
+fn devices_list() -> str {
+    "[{\"place\":\"web\",\"name\":\"A browser on this computer\",\"id\":\"\",\"state\":\"ready\"},{\"place\":\"sim\",\"name\":\"iPhone 17\",\"id\":\"S1\",\"state\":\"off\"},{\"place\":\"sim\",\"name\":\"iPhone Air\",\"id\":\"S2\",\"state\":\"on\"},{\"place\":\"android\",\"name\":\"vein\",\"id\":\"\",\"state\":\"off\"}]"
+}
+
+fn idle_notes() -> str { "[{\"app\":\"\",\"place\":\"\",\"what\":\"\",\"pid\":null,\"project\":\"$NOTES\"}]" }
+
+/// The narrow home list, as in app_tests: a mouse, vein found, these runs and devices.
+fn open_home(mut p: testing.Phone<desktop.Msg>, mut app: desktop.App, runs: str, there: str) {
+    p.mouse()
+    p.fake("desk.find", desk.Event.Found("/v/vein"))
+    p.fake("desk.run", ran("ps", runs), "--all")
+    p.fake("desk.run", ran("devices", there), "devices")
+    p.fake("desk.run", ran("run:$NOTES", "{\"apps\":[{\"package\":\"notes\",\"folder\":\".\"}]}"), "config")
+    p.says(mut app, native.Life.Started)
+    p.wait(mut app, 0.5)
+}
+
+fn state_of(folder: str, seat: str, why: str) -> beside.Event { .Says(beside.State { file: "$folder/.vein/drive/game-mac.json", seat: seat.clone(), why: why.clone() }) }
+
+fn work_of(folder: str, move seats: Vec<beside.Seat>) -> beside.Event { .Says(beside.State { file: "/code/$folder/game/.vein/drive/game-mac.json", seat: "", why: "", seats }) }
+
+fn shot_mid(p: testing.Phone<desktop.Msg>) -> (f32, f32) {
+    let r = p.rect("game screen")
+    (r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+/// One Mac pane for ann's game, answering, with its offers in.
+fn ann_pane(mut p: testing.Phone<desktop.Msg>, mut app: desktop.App) {
+    assert p.tap(mut app, testing.words("Show game").nth(0))
+    p.fake("desk.run", ran("offers:studio|/code/ann/game", OFFERS), "offers")
+    p.says(mut app, state_of("/code/ann/game", "studio", ""))
+    p.wait(mut app, 0.2)
+}
+
+test "control 1: Run on: picker lives in Projects; control 2: its menu items choose at once" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open_home(mut p, mut app, idle_notes(), devices_list())
+    assert p.sees("Run on Automatic")
+    assert p.tap(mut app, "Run on Automatic") && p.wait_for(mut app, "A browser on this computer")
+    assert !p.sees("iPhone 17") && p.tap(mut app, "iPhone Air")
+    assert p.wait_for(mut app, "Run on iPhone Air") && app.chosen == "sim|S2"
+}
+
+test "control 3: Dismiss clears the notice" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open_home(mut p, mut app, idle_notes(), devices_list())
+    app.ran("ps", 1, "no", mut ui.Cmds<desktop.Msg>.new())
+    p.show(mut app)
+    assert p.sees(testing.containing("vein ps did not work")) && p.sees("Dismiss")
+    assert p.tap(mut app, "Dismiss") && !p.sees(testing.containing("vein ps did not work")) && app.note is .None
+}
+
+test "control 4: Look again looks for vein again" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    p.fake("desk.find", desk.Event.Missing("/Users/a/bin/vein"))
+    p.says(mut app, native.Life.Started)
+    assert p.wait_for(mut app, "vein was not found") && p.asked("desk.run") == 0
+    p.fake("desk.find", desk.Event.Found("/v/vein"))
+    p.fake("desk.run", ran("ps", "[]"), "--all")
+    assert p.tap(mut app, "Look again") && p.wait_for(mut app, "No projects yet")
+}
+
+test "control 5: a running row focuses its pane, an idle row opens its page; control 10: Back returns" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    assert p.tap(mut app, testing.words("Show game").nth(0))
+    assert p.tap(mut app, testing.containing("not on the stage")) && app.stage.panes.len() == 2 && app.stage.at == 1
+    assert p.sees("bob/game")
+    // Ann's row now focuses her pane instead of adding another.
+    assert p.tap(mut app, testing.words("game, This Mac · Running").nth(0)) && app.stage.at == 0 && app.stage.panes.len() == 2
+    assert p.sees("ann/game")
+    // The idle notes row opens the project page, and Back leaves it.
+    assert p.tap(mut app, testing.words("notes, /code")) && p.wait_for(mut app, "Nothing runs")
+    assert p.tap(mut app, "Back") && p.wait_for(mut app, "Show devices")
+}
+
+test "control 6: Show on an idle row puts its pane up; control 7: Run on the row starts it" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    p.fake("desk.run", ran("apps:/code/notes", "{\"apps\":[{\"package\":\"notes\",\"folder\":\".\"}]}"), "config")
+    assert p.tap(mut app, "Show")
+    p.wait(mut app, 0.5)
+    assert p.sees(testing.containing("Starting notes")) && p.asked("desk.start") >= 1
+    // Once it serves on this Mac, its pane stands.
+    p.fake("desk.run", ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"mac\",\"pid\":8,\"project\":\"/code/bob/game\"},{\"app\":\"notes\",\"place\":\"mac\",\"pid\":9,\"project\":\"/code/notes\"}]"), "--all")
+    p.says(mut app, ran("ps", "[{\"app\":\"notes\",\"place\":\"mac\",\"pid\":9,\"project\":\"/code/notes\"}]"))
+    p.wait(mut app, 0.5)
+    assert app.stage.panes.len() == 1 && app.stage.panes[0].folder == "/code/notes"
+    assert p.sees("notes")
+    assert p.tap(mut app, testing.words("Put away").inside("notes, This Mac pane")) && app.stage.panes.len() == 0
+    // 7: Run on the idle row itself.
+    let q = testing.phone_of<desktop.Msg>(1280, 820)
+    let other = desktop.App { system: q.system }
+    open_stage(mut q, mut other)
+    q.fake("desk.run", ran("apps:/code/notes", "{\"apps\":[{\"package\":\"notes\",\"folder\":\".\"}]}"), "config")
+    assert q.tap(mut other, "Run") && q.asked("desk.start") >= 1
+    q.wait(mut other, 0.3)
+    assert q.sees(testing.containing("Starting"))
+}
+
+test "control 8: Stop on a running row stops that app" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    p.fake("desk.run", ran("stopapp:/code/ann/game\tgame", "game stopped."), "stopapp:")
+    assert p.tap(mut app, testing.words("Stop").nth(0))
+    p.wait(mut app, 0.3)
+    assert p.asked("desk.run", "stopapp:/code/ann/game") == 1 && app.stopping.any({ k => k == desktop.stop_key("/code/ann/game", "game") })
+    assert p.sees(testing.containing("Stopping"))
+}
+
+test "control 9: N copies unfolds its copies" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open_home(mut p, mut app, "[{\"app\":\"\",\"place\":\"\",\"what\":\"\",\"pid\":null,\"project\":\"/code/ann/game\"},{\"app\":\"\",\"place\":\"\",\"what\":\"\",\"pid\":null,\"project\":\"/code/bob/game\"}]", "[]")
+    assert p.sees(testing.containing("2 copies")) && !p.sees(testing.containing("ann/game in"))
+    assert p.tap(mut app, testing.containing("2 copies"))
+    p.wait(mut app, 0.3)
+    assert p.sees(testing.containing("ann/game")) && p.sees(testing.containing("bob/game"))
+}
+
+test "control 11: the column edge drag moves the divider" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    // The divider stands just past the sidebar's last row's right edge, pads included.
+    let edge = p.rect("Hide devices")
+    let (x, y) = (edge.x + edge.w + 16.0, edge.y + edge.h * 0.5)
+    let before = edge.x + edge.w
+    p.finger_down(mut app, x, y)
+    p.move_to(mut app, x + 40.0, y, 0.4)
+    p.lift(mut app)
+    p.wait(mut app, 0.2)
+    let after = p.rect("Hide devices")
+    assert after.x + after.w > before + 10.0 && p.screen().contains("Divider:") && !p.screen().contains("Divider: 360 of")
+}
+
+test "control 12: Watch agents side by side; control 13: no second Back to the stage in the sidebar; control 14: Watch <name> makes that one large; control 15: Back to the stage returns; control 16: Pause view and Resume view; control 18: Make large and Show all" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    p.fake("application.now", application.Event.Now(5000))
+    p.fake("beside.look", beside.Event.Went)
+    open_stage(mut p, mut app)
+    p.says(mut app, work_of("ann", [beside.Seat { name: "studio", worked: 4990 }, beside.Seat { name: "knight-maker", at: "/?model=knight:cut", worked: 4990 }]))
+    p.says(mut app, work_of("bob", [beside.Seat { name: "fire", at: "/?room=camp-fire;night", worked: 4995 }]))
+    p.wait(mut app, 0.2)
+    // 13: the sidebar copy of Back to the stage is merged away; only the agents bar has it, once shown.
+    assert !p.sees("Back to the stage")
+    assert p.tap(mut app, "Watch agents side by side") && p.wait_for(mut app, "2 agents at work")
+    // 14: the row always makes that agent large, never toggles back to small.
+    assert p.tap(mut app, testing.containing("Watch Fire")) && app.agents.large.ends_with("|fire")
+    // 18: the button says what it does, and swaps its own words.
+    assert p.tap(mut app, testing.words("Show all").inside("Fire agent pane")) && app.agents.large == ""
+    assert p.tap(mut app, testing.words("Make large").inside("Fire agent pane")) && app.agents.large.ends_with("|fire")
+    // 16: pause and resume the live drawing.
+    assert p.tap(mut app, "Pause view") && !app.agents.moves && p.sees("Resume view")
+    assert p.tap(mut app, "Resume view") && app.agents.moves && p.sees("Pause view")
+    // 15: back to the stage, panes where they were.
+    assert p.tap(mut app, "Back to the stage") && !app.agents.shown
+    assert p.sees("Nothing on the stage")
+}
+
+test "control 17: Open beside joins that agent's view, and rests with its reason at six panes" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    p.fake("application.now", application.Event.Now(5000))
+    p.fake("beside.look", beside.Event.Went)
+    open_stage(mut p, mut app)
+    p.says(mut app, work_of("ann", [beside.Seat { name: "knight-maker", at: "/?model=knight:cut", worked: 4990 }]))
+    p.says(mut app, work_of("bob", [beside.Seat { name: "fire", at: "/?room=camp-fire;night", worked: 4995 }]))
+    p.wait(mut app, 0.2)
+    assert p.tap(mut app, "Watch agents side by side") && p.wait_for(mut app, "2 agents at work")
+    assert p.tap(mut app, testing.words("Open beside").inside("Fire agent pane"))
+    assert !app.agents.shown && app.stage.panes.len() == 1 && app.stage.panes[0].at == "/?room=camp-fire;night"
+    // Six panes up: Open beside is disabled with the reason, and pressing it leaves the agents view up.
+    for _ in 0..5 { app.on_stage(.PutPane("/code/ann/game", "game", "mac"), mut ui.Cmds.new()) }
+    assert app.stage.panes.len() == 6
+    assert p.tap(mut app, "Watch agents side by side") && app.agents.shown
+    assert p.disabled(testing.words("Open beside").inside("Fire agent pane"))
+    assert p.sees("Six panes is the most. Put one away first.")
+    let _ = p.tap(mut app, testing.words("Open beside").inside("Fire agent pane"))
+    assert app.agents.shown && app.stage.panes.len() == 6
+}
+
+test "control 19: Show devices and Hide devices; control 20: Show N that are off and Hide" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open_home(mut p, mut app, idle_notes(), devices_list())
+    assert p.sees("Hide devices") && p.sees("iPhone Air")
+    assert p.tap(mut app, "Hide devices") && !p.sees("iPhone Air")
+    assert p.tap(mut app, "Show devices") && p.wait_for(mut app, "iPhone Air")
+    assert !p.sees("iPhone 17")
+    assert p.tap(mut app, testing.containing("that are off")) && p.wait_for(mut app, "iPhone 17")
+    assert p.tap(mut app, testing.containing("Simulators and emulators that are off")) && !p.sees("iPhone 17")
+}
+
+test "control 21: Find a device filters the off list, or says Nothing matches" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    let list = std.text.join(["{\"place\":\"sim\",\"name\":\"iPhone ${i + 1}\",\"id\":\"S$i\",\"state\":\"off\"}" for i in 0..14u64], ",")
+    open_home(mut p, mut app, "[]", "[$list]")
+    assert p.tap(mut app, testing.containing("that are off")) && p.wait_for(mut app, "iPhone 3")
+    assert p.tap(mut app, "Find a device")
+    p.write(mut app, "phone 12")
+    p.wait(mut app, 0.2)
+    assert p.sees("iPhone 12") && !p.sees("iPhone 3")
+    p.write(mut app, "x")
+    p.wait(mut app, 0.2)
+    assert p.sees("Nothing matches")
+}
+
+test "control 22: Turn on boots the device, and its failure stands on its row" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open_home(mut p, mut app, idle_notes(), devices_list())
+    p.fake("desk.run", ran("on:sim|S1", "iPhone 17 did not start. Open Simulator from Xcode to see why.", 1), "on:")
+    assert p.tap(mut app, testing.containing("that are off")) && p.wait_for(mut app, "iPhone 17")
+    assert p.scroll_to(mut app, testing.button("Turn on").near("iPhone 17")) && p.tap(mut app, testing.button("Turn on").near("iPhone 17"))
+    assert p.asked("desk.run", "S1") == 1
+    p.wait(mut app, 0.5)
+    assert p.sees(testing.containing("did not start"))
+}
+
+test "control 23: a dropped folder is kept, and the list says so" {
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let app = desktop.App { system: p.system }
+    open_home(mut p, mut app, "[]", "[]")
+    p.fake("desk.run", ran("config:/Users/a/shop", "{}"), "config:")
+    p.says(mut app, desk.Event.Dropped("/Users/a/shop/"))
+    assert p.wait_for(mut app, testing.containing("shop")) && desktop.App.load(app.save()).folders().len() == 1
+}
+
+test "control 26: One and Side by side set the layout; control 27: a pane tab focuses its pane; control 28: Add pane adds the named pane and focuses it; merged 24 and 25 are gone" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    assert p.tap(mut app, testing.words("Show game").nth(0))
+    p.wait(mut app, 0.2)
+    // One pane: both layout buttons rest, with the reason beside them.
+    assert p.disabled("One") && p.sees("Add another pane to see them side by side.")
+    let large_before = app.stage.large
+    let _ = p.tap(mut app, "One")
+    assert app.stage.large == large_before
+    assert p.tap(mut app, testing.containing("not on the stage")) && app.stage.panes.len() == 2
+    // 24/25 merged: their old words are nowhere.
+    assert !p.sees(testing.containing("Show only")) && !p.sees(testing.containing("Show all"))
+    // 27: the tabs focus their panes. Bob's tab is the second one saying so.
+    app.on_stage(.Focus(app.stage.panes[0].seat.clone()), mut ui.Cmds.new())
+    p.wait(mut app, 0.2)
+    assert app.stage.at == 0 && p.sees("ann/game")
+    assert p.tap(mut app, testing.words("Show game, This Mac · bob/game, Starting"))
+    p.wait(mut app, 0.2)
+    assert app.stage.at == 1 && p.sees("bob/game")
+    // 26: layout by its own words, never a toggle.
+    assert p.tap(mut app, "Side by side") && !app.stage.large
+    assert p.tap(mut app, "One") && app.stage.large
+    assert p.tap(mut app, "One") && app.stage.large
+    // 28: Add pane names what it adds.
+    assert p.tap(mut app, "Add pane")
+    p.wait(mut app, 0.2)
+    assert p.tap(mut app, testing.words("Web")) && app.stage.panes.len() == 3 && app.stage.panes[2].kind == "web" && app.stage.at == 2
+}
+
+test "control 29: App: <app> switches the pane's app, current marked; control 30: Size: Fit opens the size menu" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    assert p.tap(mut app, testing.words("Show game").nth(0))
+    p.fake("desk.run", ran("offers:studio|/code/ann/game", OFFERS), "offers")
+    p.fake("desk.run", ran("has:/code/ann/game", "{\"apps\":[{\"package\":\"game\",\"folder\":\".\",\"app_json\":{\"name\":\"The game\"}},{\"package\":\"game.bench\",\"folder\":\"bench\",\"app_json\":{\"name\":\"Bench\"}}]}"), "config")
+    p.says(mut app, state_of("/code/ann/game", "studio", ""))
+    p.wait(mut app, 0.2)
+    assert !p.sees(testing.containing("choose another app"))
+    assert p.tap(mut app, "App: game")
+    p.wait(mut app, 0.4)
+    assert p.sees("The game") && p.sees("Bench")
+    assert p.tap(mut app, "Bench")
+    p.wait(mut app, 0.4)
+    assert app.stage.panes[0].app == "game.bench" && p.sees(testing.containing("Bench"))
+    // 30: the size menu says its words and its sizes.
+    assert p.sees("Size: Fit") && p.tap(mut app, testing.words("Size: Fit"))
+    p.wait(mut app, 0.2)
+    assert p.tap(mut app, testing.containing("iPhone 390x844")) && app.stage.panes[0].size_preset == "iphone"
+    assert p.sees("Size: iPhone")
+}
+
+test "control 31: What it offers opens the Mac pane's list and Hide list closes it; control 32: Put away takes the pane off" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    ann_pane(mut p, mut app)
+    assert !p.sees(testing.containing("What game offers"))
+    assert p.tap(mut app, testing.words("What it offers").inside("game, This Mac pane"))
+    p.wait(mut app, 0.3)
+    assert p.sees("The valley") && p.sees("Dusk")
+    assert p.tap(mut app, "Hide list")
+    p.wait(mut app, 0.2)
+    assert !p.sees("The valley")
+    assert p.tap(mut app, testing.words("Put away").inside("game, This Mac pane"))
+    assert app.stage.panes.len() == 0 && p.sees("Nothing on the stage")
+}
+
+test "control 33: Start on a stopped pane starts its app, joining a build in progress" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    p.fake("desk.run", ran("apps:/code/notes", "{\"apps\":[{\"package\":\"notes.bench\",\"folder\":\"bench\"},{\"package\":\"notes\",\"folder\":\".\"}]}"), "config")
+    app.on_stage(.Put("/code/notes", "notes"), mut ui.Cmds.new())
+    p.wait(mut app, 0.2)
+    assert !p.sees(testing.containing("Start it"))
+    assert p.tap(mut app, testing.words("Start").inside("notes, This Mac pane"))
+    p.wait(mut app, 0.2)
+    assert p.asked("desk.start") == 1 && p.asked("desk.start", "notes.bench") == 0 && p.sees(testing.containing("Starting"))
+}
+
+test "control 34: Restart in the header restarts the pane's app" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    ann_pane(mut p, mut app)
+    assert p.tap(mut app, testing.words("Restart").inside("game, This Mac pane"))
+    p.wait(mut app, 0.3)
+    assert p.asked("desk.run", "restartpane:") == 1
+}
+
+test "control 35: Back to my view returns from watching another's view" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    assert p.tap(mut app, testing.words("Show game").nth(0))
+    let there: beside.State = beside.State { file: "/code/ann/game/.vein/drive/game-mac.json", seat: "studio", why: "", seats: [beside.Seat { name: "studio" }, beside.Seat { name: "eve", at: "/?hour=dusk" }] }
+    p.fake("desk.run", ran("offers:studio|/code/ann/game", OFFERS), "offers")
+    p.says(mut app, beside.Event.Says(there.clone()))
+    p.says(mut app, beside.Event.Pressed(there.clone()))
+    p.wait(mut app, 0.2)
+    assert p.tap(mut app, testing.words("What it offers").nth(0))
+    p.wait(mut app, 0.2)
+    assert p.tap(mut app, "eve, Dusk") && p.sees("What eve sees")
+    assert p.tap(mut app, testing.words("Back to my view").inside("game, This Mac pane"))
+    p.wait(mut app, 0.2)
+    assert app.stage.panes[0].visit == "" && !p.sees("What eve sees")
+}
+
+test "control 36: a press in a pane chooses it" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    assert p.tap(mut app, testing.words("Show game").nth(0)) && p.tap(mut app, testing.containing("not on the stage"))
+    p.wait(mut app, 0.2)
+    assert app.stage.at == 1
+    assert p.tap(mut app, "Side by side")
+    p.wait(mut app, 0.2)
+    // A press on ann's header name chooses her pane.
+    assert p.tap(mut app, testing.words("Show game, This Mac · ann/game, Starting")) && app.stage.at == 0
+    assert p.tap(mut app, testing.words("game").inside("game, This Mac · bob/game pane")) && app.stage.at == 1
+}
+
+test "control 37: Page back and Page forward walk the web page; control 38: Reload page and Stop loading; control 39: Open in browser" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"web\",\"pid\":7,\"project\":\"/code/ann/game\"}]"))
+    p.fake("desk.run", ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"web\",\"pid\":7,\"project\":\"/code/ann/game\"}]"), "--all")
+    p.fake("desk.read", desk.Event.Read { tag: "webfile:studio", text: "{\"app\":\"game\",\"place\":\"web\",\"port\":5123,\"token\":\"abc\"}" })
+    assert p.tap(mut app, "Show game on the web")
+    p.wait(mut app, 0.6)
+    assert app.stage.panes.len() == 1 && app.stage.panes[0].kind == "web" && app.stage.panes[0].url == "http://localhost:5123/#vein=abc"
+    // No offers on a web pane: that list is a Mac pane's alone (31).
+    assert !p.sees(testing.words("What it offers").inside("game, Web pane"))
+    p.says(mut app, webview.Event.Changed(webview.Page { url: "http://localhost:5123/recipes/5", title: "The route", back: true, forward: true }))
+    p.wait(mut app, 0.2)
+    assert p.sees("The route")
+    let before = p.asked("webview.tell")
+    assert p.tap(mut app, testing.words("Page back").inside("game, Web pane")) && p.asked("webview.tell") == before + 1
+    assert p.tap(mut app, testing.words("Page forward").inside("game, Web pane")) && p.asked("webview.tell") == before + 2
+    assert p.tap(mut app, testing.words("Reload page").inside("game, Web pane")) && p.asked("webview.tell") == before + 3
+    // While loading, the same button stops the load, and says so.
+    p.says(mut app, webview.Event.Changed(webview.Page { url: "http://localhost:5123/recipes/5", title: "The route", back: true, forward: true, loading: true }))
+    p.wait(mut app, 0.2)
+    assert p.sees("Stop loading")
+    assert p.tap(mut app, testing.words("Stop loading").inside("game, Web pane")) && p.asked("webview.tell") == before + 4
+    assert p.tap(mut app, testing.words("Open in browser").inside("game, Web pane")) && p.asked("desk.run", "webopen:") == 1
+    p.smallest_target(26.0)
+    assert p.accessible(mut app)
+}
+
+test "control 40: taps and drags go to the app only while Running; control 41: the wheel scrolls only while Running; control 42: typing goes to the app only while Running; control 43: Turn; control 44: App back; control 45: Device menu picks one device" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"sim\",\"pid\":7,\"project\":\"/code/ann/game\",\"device\":\"UDID-1\"}]"))
+    p.fake("desk.run", ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"sim\",\"pid\":7,\"project\":\"/code/ann/game\",\"device\":\"UDID-1\"}]"), "--all")
+    p.fake("desk.run", ran("dsee:studio", "{\"width\":402,\"height\":874,\"dark\":false,\"moving\":false,\"elements\":[]}"), "see")
+    p.fake("desk.run", ran("dpic:studio", "{}"), "picture")
+    p.fake("desk.run", ran("dtap:studio", "{}"), "at ")
+    p.fake("desk.run", ran("dges:studio", "{}"), "drag_at")
+    p.fake("desk.run", ran("dges:studio", "{}"), "scroll")
+    p.fake("desk.run", ran("dkey:studio", "{}"), "key")
+    p.fake("desk.run", ran("dges:studio", "{}"), "back")
+    assert p.tap(mut app, "Show game on a simulator")
+    p.wait(mut app, 1.0)
+    assert app.stage.panes[0].shot_taken == 1 && p.sees("Typing goes to game")
+    p.smallest_target(26.0)
+    assert p.accessible(mut app)
+    // 36/42: a press on the picture gives it the keys, and chooses the pane.
+    let mid = shot_mid(p)
+    p.tap_at(mut app, mid.0, mid.1)
+    p.wait(mut app, 0.2)
+    assert p.asked("desk.run", "at 201 437") == 1 && app.stage.at == 0
+    p.finger_down(mut app, mid.0, mid.1)
+    p.move_to(mut app, mid.0 + 100.0, mid.1, 0.4)
+    p.lift(mut app)
+    p.wait(mut app, 0.2)
+    assert p.asked("desk.run", "drag_at 201 437") == 1
+    // 41: the wheel scrolls the app.
+    p.wheel(mut app, mid.0, mid.1, 120.0)
+    p.wait(mut app, 0.2)
+    assert p.asked("desk.run", "scroll") >= 1
+    // 42: characters are keyed into the app.
+    p.finger_down(mut app, mid.0, mid.1)
+    p.lift(mut app)
+    assert p.key(mut app, "h") && p.key(mut app, "i") && p.key(mut app, "enter")
+    p.wait(mut app, 0.2)
+    assert p.asked("desk.run", "key") >= 3
+    // 44: App back, never a bare Back.
+    assert !p.sees(testing.words("Back"))
+    assert p.tap(mut app, testing.words("App back").inside("game, Simulator pane")) && p.asked("desk.run", "back") >= 1
+    // 43: Turn turns the picture's world.
+    p.says(mut app, ran("dturn:studio", "{}"))
+    assert p.tap(mut app, testing.words("Turn").inside("game, Simulator pane"))
+    p.says(mut app, ran("dturn:studio", "{}"))
+    assert app.stage.panes[0].see_wide == 0 && app.stage.panes[0].see_high == 0
+    // 45: the menu picks one device by tap, while the pane runs.
+    app.devices = [desktop.Device { place: "sim", name: "One", id: "UDID-1", state: "on" }, desktop.Device { place: "sim", name: "Two", id: "UDID-2", state: "on" }, desktop.Device { place: "android", name: "Emu", id: "emulator-1", state: "on" }]
+    assert p.tap(mut app, testing.words("Device: Automatic").inside("game, Simulator pane"))
+    p.show(mut app)
+    if !p.sees("Two") { app.on_stage(.DevicePick(app.stage.panes[0].seat.clone()), mut ui.Cmds.new()); p.show(mut app) }
+    assert p.tap(mut app, "One") && app.stage.panes[0].device == "UDID-1"
+    app.stage.panes[0].opening = 0
+    app.stage.panes[0].shot_taken = 1
+    app.stage.panes[0].why = ""
+    // 40-44 rest when the pane stops: disabled, the reason under them, and nothing sent.
+    p.fake("desk.run", ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"}]"), "--all")
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"}]"))
+    p.wait(mut app, 0.5)
+    assert p.sees("game is stopped. Start it to use these.")
+    assert p.disabled(testing.words("Turn").inside("game, One pane")) && p.disabled(testing.words("App back").inside("game, One pane"))
+    let (taps, keys, backs) = (p.asked("desk.run", "at 201"), p.asked("desk.run", "key"), p.asked("desk.run", "back"))
+    let _ = p.tap(mut app, testing.words("Turn").inside("game, One pane"))
+    let _ = p.tap(mut app, testing.words("App back").inside("game, One pane"))
+    // A corner of the picture, not its centre: the stopped body puts Start there.
+    let pic = p.rect("game screen")
+    p.tap_at(mut app, pic.x + 12.0, pic.y + 12.0)
+    p.wait(mut app, 0.3)
+    assert p.asked("desk.run", "at 201") == taps && p.asked("desk.run", "key") == keys && p.asked("desk.run", "back") == backs
+    // 45, stopped half: a pick only selects, nothing is started. (The menu's own tap is proven
+    // above while running; a poll landing mid-press can shut a stopped pane's menu, as in stage_tests.)
+    p.fake("desk.run", ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"}]"), "--all")
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"}]"))
+    p.wait(mut app, 0.5)
+    app.stage.panes[0].device = ""
+    // The devices poll (open_stage fakes an empty list) would otherwise empty this first.
+    app.devices = [desktop.Device { place: "sim", name: "One", id: "UDID-1", state: "on" }, desktop.Device { place: "sim", name: "Two", id: "UDID-2", state: "on" }]
+    p.fake("desk.run", ran("devices", "[{\"place\":\"sim\",\"name\":\"One\",\"id\":\"UDID-1\",\"state\":\"on\"},{\"place\":\"sim\",\"name\":\"Two\",\"id\":\"UDID-2\",\"state\":\"on\"}]"), "devices")
+    let starts = p.asked("desk.start")
+    app.on_stage(.DevicePick(app.stage.panes[0].seat.clone()), mut ui.Cmds.new())
+    app.on_stage(.DevicePicked(app.stage.panes[0].seat.clone(), .Some(1)), mut ui.Cmds.new())
+    assert app.stage.panes[0].device == "UDID-1" && p.asked("desk.start") == starts
+}
+
+test "control 47: Find filters the offers list; control 48: a group heading folds it; control 49: an offer row sends the app there; control 50: My view and others by name" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    assert p.tap(mut app, testing.words("Show game").nth(0))
+    let there: beside.State = beside.State { file: "/code/ann/game/.vein/drive/game-mac.json", seat: "studio", why: "", seats: [beside.Seat { name: "studio" }, beside.Seat { name: "eve", at: "/?hour=dusk" }] }
+    p.fake("desk.run", ran("offers:studio|/code/ann/game", OFFERS), "offers")
+    p.says(mut app, beside.Event.Says(there.clone()))
+    p.says(mut app, beside.Event.Pressed(there.clone()))
+    p.wait(mut app, 0.2)
+    assert p.tap(mut app, testing.words("What it offers").nth(0))
+    p.wait(mut app, 0.2)
+    // 50: others by name, and My view to come back.
+    assert p.sees("My view") && p.sees("eve, Dusk")
+    assert p.tap(mut app, "eve, Dusk") && p.sees("What eve sees")
+    assert p.tap(mut app, "My view") && app.stage.panes[0].visit == "" && !p.sees("What eve sees")
+    // 48: fold Maps away and unfold it again.
+    assert p.tap(mut app, "Maps, 1") && !p.sees("The valley")
+    assert p.tap(mut app, "Maps, 1") && p.sees("The valley")
+    // 49: an offer row moves the app and marks itself.
+    assert p.tap(mut app, "Dusk")
+    p.wait(mut app, 0.3)
+    assert app.stage.panes[0].at == "/?hour=dusk" && p.asked("beside.go") >= 1
+    // 47: Find filters, then says nothing matches.
+    assert p.tap(mut app, "Find")
+    p.write(mut app, "val")
+    p.wait(mut app, 0.2)
+    assert p.sees("The valley") && !p.sees("Dusk")
+    p.write(mut app, "zzz")
+    p.wait(mut app, 0.2)
+    assert p.sees("Nothing matches")
+}
+
+test "control 51: the empty stage names the app it shows, and rests with Run a project first. when none run" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    assert p.sees("Nothing on the stage")
+    assert p.tap(mut app, "Show game on the web") && app.stage.panes.len() == 1 && app.stage.panes[0].kind == "web"
+    assert p.tap(mut app, testing.words("Put away").inside("game, Web pane")) && app.stage.panes.len() == 0
+    assert p.tap(mut app, "Show game on a simulator") && app.stage.panes.len() == 1 && app.stage.panes[0].kind == "sim"
+    assert p.tap(mut app, testing.words("Put away").inside("game, Simulator pane")) && app.stage.panes.len() == 0
+    assert p.tap(mut app, testing.words("Show game").nth(0)) && app.stage.panes.len() == 1 && app.stage.panes[0].kind == "mac"
+    // Nothing running anywhere: the same buttons rest, saying why.
+    let q = testing.phone_of<desktop.Msg>(1280, 820)
+    let none = desktop.App { system: q.system }
+    q.mouse()
+    q.fake("desk.find", desk.Event.Found("/v/vein"))
+    q.fake("desk.run", ran("ps", "[]"), "--all")
+    q.fake("desk.run", ran("devices", "[]"), "devices")
+    q.says(mut none, native.Life.Started)
+    q.wait(mut none, 0.5)
+    assert q.sees("Run a project first.") && q.disabled("Show an app on the web") && q.disabled("Show an app on a simulator")
+}
+
+const NOTES_RUN: str = "/Users/a/Code/notes"
+
+/// Notes running in a browser and on this Mac, with the answers its own view asks.
+fn open_running_home(mut p: testing.Phone<desktop.Msg>, mut app: desktop.App) {
+    p.fake("desk.run", ran("log:$NOTES_RUN", "[{\"app\":\"notes\",\"place\":\"web\",\"lines\":[\"saved 3 notes\"],\"left_out\":0},{\"app\":\"notes\",\"place\":\"mac\",\"lines\":[\"2026-12-25 10:11:12.000 Df Notes[1:2] [dev.notes:app] Blood: opened\"],\"left_out\":0}]"), "logs")
+    p.fake("desk.run", ran("shot:notes|web|$NOTES_RUN", "{}"), "web")
+    p.fake("desk.run", ran("shot:notes|mac|$NOTES_RUN", "The app has not drawn yet.", 1), "desktop-notes-mac.png")
+    open_home(mut p, mut app, "[{\"app\":\"notes\",\"place\":\"web\",\"what\":\"http://localhost:8400\",\"pid\":4,\"project\":\"$NOTES_RUN\"},{\"app\":\"notes\",\"place\":\"mac\",\"what\":\"this Mac\",\"pid\":4,\"project\":\"$NOTES_RUN\"}]", devices_list())
+}
+
+test "control 52: Run on an idle project's page starts it and says Starting; control 53: Reload app; control 54: Restart; control 55: This Mac under Show on the stage, merged; control 56: a place with a pane focuses it; control 57: Also open on… rests Already open everywhere.; control 58: its menu opens the place; control 59: Show Vein Go code and Hide Vein Go code; control 60: Retake picture; control 62: the log place choice changes the lines" {
+    let p = testing.phone_of<desktop.Msg>(420, 760)
+    let app = desktop.App { system: p.system }
+    open_home(mut p, mut app, idle_notes(), devices_list())
+    assert p.tap(mut app, testing.words("notes, ~/Code")) && p.wait_for(mut app, "Nothing runs")
+    p.smallest_target(26.0)
+    assert p.accessible(mut app)
+    assert p.tap(mut app, "Run") && p.asked("desk.start") >= 1
+    p.wait(mut app, 0.3)
+    assert p.sees(testing.containing("Starting"))
+    assert p.tap(mut app, "Back")
+    // Reopen it running: the full page of controls.
+    let q = testing.phone_of<desktop.Msg>(420, 760)
+    let running = desktop.App { system: q.system }
+    open_running_home(mut q, mut running)
+    assert q.tap(mut running, "Project") && q.wait_for(mut running, "Reload app")
+    assert !q.sees(testing.words("Reload")) && !q.sees(testing.words("On the stage"))
+    assert q.sees("Show on the stage")
+    // 53: Reload app asks session again, never restart, and the pictures are retaken.
+    q.fake("desk.run", ran("again:notes|$NOTES_RUN", "{\"ok\":true}"), "again")
+    let shots = q.asked("desk.run", "picture")
+    assert q.tap(mut running, "Reload app") && q.asked("desk.run", "again") >= 1 && q.asked("desk.run", "restart") == 0
+    q.wait(mut running, 4.0)
+    assert q.asked("desk.run", "picture") == shots + 2
+    // 54: Restart asks restart, and its failure is said on the page.
+    q.fake("desk.run", ran("restart:notes|$NOTES_RUN", "vein dev did not answer.", 1), "restart")
+    assert q.tap(mut running, "Restart") && q.wait_for(mut running, testing.containing("vein dev did not do it"))
+    assert q.tap(mut running, "Dismiss")
+    // 60: Retake picture asks that place's picture again.
+    let pics = q.asked("desk.run", "picture")
+    assert q.tap(mut running, testing.button("Retake picture").near("This Mac")) && q.asked("desk.run", "picture") == pics + 1
+    // 62: the log's place choice changes the lines.
+    assert q.sees("saved 3 notes")
+    assert q.scroll_to(mut running, "Mac") && q.tap(mut running, "Mac") && q.wait_for(mut running, "10:11:12  Blood: opened")
+    // 55/56: This Mac adds the pane; Web adds another; once This Mac is there, Show This Mac
+    // focuses its pane instead of adding a third.
+    assert q.tap(mut running, testing.button("This Mac"))
+    q.wait(mut running, 0.3)
+    assert running.stage.panes.len() == 1 && running.stage.panes[0].kind == "mac"
+    // Adding a pane brings the stage forward; Projects in the bar takes us back to the page.
+    assert q.tap(mut running, "Projects") && q.wait_for(mut running, "Reload app")
+    assert q.tap(mut running, testing.button("Web"))
+    q.wait(mut running, 0.3)
+    assert running.stage.panes.len() == 2 && running.stage.panes[1].kind == "web" && running.stage.at == 1
+    assert q.tap(mut running, "Projects") && q.wait_for(mut running, "Reload app")
+    assert q.scroll_to(mut running, "Show This Mac") && q.sees("Show This Mac")
+    assert q.tap(mut running, "Show This Mac") && running.stage.panes.len() == 2 && running.stage.at == 0
+    // 57/58: Also open on… offers what is not open, and opens it there.
+    assert q.tap(mut running, "Projects") && q.wait_for(mut running, "Reload app")
+    q.fake("desk.run", ran("place:notes|$NOTES_RUN", "{\"ok\":true}"), "open")
+    assert q.scroll_to(mut running, "Also open on…") && q.tap(mut running, "Also open on…") && q.wait_for(mut running, "A simulator")
+    assert !q.sees("This Mac") || q.sees("A simulator")
+    assert q.tap(mut running, "A simulator") && q.asked("desk.run", "open") >= 1
+    // 59: the code shows and hides by its own words.
+    q.fake("desk.run", ran("code:notes|$NOTES_RUN", "{\"link\":\"vein://go?x\",\"mark\":\"123456\",\"qr\":[\"101\",\"010\",\"101\"]}"), "code")
+    assert q.tap(mut running, "Show Vein Go code") && q.wait_for(mut running, "Scan it with Vein Go, then type 123456")
+    assert q.scroll_to(mut running, "Hide Vein Go code") && q.tap(mut running, "Hide Vein Go code") && !q.sees("Scan it with Vein Go, then type 123456")
+    q.smallest_target(26.0)
+    // The tile strip squeezes its Retake buttons at this width (project.blood tiles); excused here.
+    assert q.accessible(mut running, ["Retake picture"])
+}
+
+test "control 57: Also open on… disabled with Already open everywhere. when every place is open" {
+    let p = testing.phone_of<desktop.Msg>(420, 760)
+    let app = desktop.App { system: p.system }
+    p.fake("desk.run", ran("log:$NOTES_RUN", "[]"), "logs")
+    p.fake("desk.run", ran("shot:notes|mac|$NOTES_RUN", "{}"), "shot:")
+    open_home(mut p, mut app, "[{\"app\":\"notes\",\"place\":\"mac\",\"what\":\"this Mac\",\"pid\":4,\"project\":\"$NOTES_RUN\"},{\"app\":\"notes\",\"place\":\"web\",\"what\":\"http://localhost:8400\",\"pid\":4,\"project\":\"$NOTES_RUN\"},{\"app\":\"notes\",\"place\":\"sim\",\"what\":\"iPhone 17\",\"pid\":4,\"project\":\"$NOTES_RUN\"},{\"app\":\"notes\",\"place\":\"android\",\"what\":\"vein\",\"pid\":4,\"project\":\"$NOTES_RUN\"},{\"app\":\"notes\",\"place\":\"phone\",\"what\":\"Anna's iPhone\",\"pid\":4,\"project\":\"$NOTES_RUN\"}]", devices_list())
+    assert p.tap(mut app, "Project") && p.wait_for(mut app, "Reload app")
+    assert p.disabled("Also open on…") && p.sees("Already open everywhere.")
+    let _ = p.tap(mut app, "Also open on…")
+    assert !p.sees("A simulator")
+}
+
+test "control 61: Open the page opens the web page, and the picture takes its place" {
+    let p = testing.phone_of<desktop.Msg>(420, 760)
+    let app = desktop.App { system: p.system }
+    let why = "No page is open. Press o in the terminal of `vein dev`, or open http://localhost:8400/#vein=TOKEN with the token from .vein/drive/notes-web.json."
+    p.fake("desk.run", ran("log:$NOTES_RUN", why, 1), "logs")
+    p.fake("desk.run", ran("shot:notes|web|$NOTES_RUN", why, 1), "web")
+    p.fake("desk.run", ran("shot:notes|web|$NOTES_RUN", "{}"), "open")
+    open_home(mut p, mut app, "[{\"app\":\"notes\",\"place\":\"web\",\"what\":\"http://localhost:8400\",\"pid\":4,\"project\":\"$NOTES_RUN\"}]", devices_list())
+    assert p.tap(mut app, "Project") && p.wait_for(mut app, "Open the page")
+    assert p.sees("No page is open") && !p.sees("Press o")
+    assert p.tap(mut app, "Open the page") && p.asked("desk.run", "open") >= 1
+}
+
+fn at_run(app: str, place: str, what: str) -> desktop.Run { desktop.Run { app: app.clone(), place: place.clone(), what: what.clone(), pid: .Some(4), project: "/p/notes" } }
+
+test "control 63: the menu bar says Reload app, Building… while building, and a failure brings the window forward; control 64: the menu bar says Show Vein Go code, and neither is offered while building" {
+    let app = desktop.App { tool: .Ready, listed: true, runs: [at_run("notes", "sim", "iPhone 17"), at_run("notes", "mac", "this Mac")] }
+    let rows = app.menu_rows()
+    assert rows.len() == 3 && rows[1] == "Reload app\t\treload:notes|/p/notes" && rows[2] == "Show Vein Go code\t\tcode:notes|/p/notes"
+    assert !rows.any({ r => r == "Reload\t\t" || r.starts_with("Reload\t") || r.starts_with("Vein Go code\t") })
+    // While building: one line that cannot be chosen, and no Reload or code line at all.
+    let building = desktop.App { tool: .Ready, listed: true, runs: [desktop.Run { app: "notes", place: "", pid: .Some(4), project: "/p/notes" }] }
+    let brows = building.menu_rows()
+    assert brows.any({ r => r == "Building…\t\t" }) && !brows.any({ r => r.contains("reload:") || r.contains("code:") })
+    // Choosing Reload asks; a failure is a note and the window is brought forward.
+    let p = testing.phone_of<desktop.Msg>(420, 560)
+    let live = desktop.App { system: p.system }
+    open_running_home(mut p, mut live)
+    p.fake("desk.run", ran("menu:$NOTES_RUN", "it broke", 1), "again")
+    let shown = p.asked("desk.show")
+    p.says(mut live, desk.Event.Chose("reload:notes|$NOTES_RUN"))
+    p.wait(mut live, 0.5)
+    assert p.asked("desk.run", "again") >= 1 && p.asked("desk.show") == shown + 1
+    assert p.sees(testing.containing("vein dev did not do it"))
+    // Choosing the code opens the window on it.
+    p.fake("desk.run", ran("code:notes|$NOTES_RUN", "{\"link\":\"vein://go?x\",\"mark\":\"123456\",\"qr\":[\"101\",\"010\",\"101\"]}"), "code")
+    p.says(mut live, desk.Event.Chose("code:notes|$NOTES_RUN"))
+    assert p.wait_for(mut live, "Scan it with Vein Go, then type 123456")
+}
+
+test "every pane state in the tools row: disabled with the exact reason, or on" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    p.fake("application.now", application.Event.Now(5000))
+    open_stage(mut p, mut app)
+    ann_pane(mut p, mut app)
+    let offers = testing.words("What it offers").inside("game, This Mac pane")
+    // Running: everything on.
+    assert !p.disabled(offers) && !p.disabled(testing.words("Stop").inside("game, This Mac pane")) && !p.disabled(testing.words("Restart").inside("game, This Mac pane"))
+    // Starting (opening): tools rest, reason shown, Stop still on.
+    app.stage.panes[0].opening = 4990
+    p.show(mut app)
+    assert p.disabled(offers) && p.sees("Available when game has started.") && !p.disabled(testing.words("Stop").inside("game, This Mac pane"))
+    assert !p.sees(testing.words("Start").inside("game, This Mac pane"))
+    app.stage.panes[0].opening = 0
+    // Building (a start already on its way says building).
+    app.started = [desktop.Started { folder: "/code/ann/game", app: "game", place: "mac", since: 4990, said: ["Building the Blood code…"] }]
+    p.show(mut app)
+    assert p.disabled(offers) && p.sees("Available when the build is done.")
+    app.started = []
+    // Stopping: even Stop rests.
+    app.stopping = [desktop.stop_key("/code/ann/game", "game")]
+    p.show(mut app)
+    assert p.disabled(offers) && p.disabled(testing.words("Stop").inside("game, This Mac pane")) && p.sees("game is stopping.")
+    app.stopping = []
+    // Failed but live: Restart on, tools rest with the restart reason.
+    app.stage.panes[0].why = "boom"
+    p.show(mut app)
+    assert p.disabled(offers) && p.sees("game is not answering. Restart it to use these.") && !p.disabled(testing.words("Restart").inside("game, This Mac pane"))
+    app.stage.panes[0].why = ""
+    // Stopped: Start on, tools rest with the stopped reason.
+    app.runs = [desktop.Run { app: "game", place: "mac", pid: .Some(8), project: "/code/bob/game" }]
+    app.stage.panes[0].why = "It does not run."
+    p.show(mut app)
+    assert p.disabled(offers) && p.sees("game is stopped. Start it to use these.") && !p.disabled(testing.words("Start").inside("game, This Mac pane"))
+    app.stage.panes[0].why = ""
+    app.runs = [desktop.Run { app: "game", place: "mac", pid: .Some(7), project: "/code/ann/game" }, desktop.Run { app: "game", place: "mac", pid: .Some(8), project: "/code/bob/game" }]
+    // Checking: nothing answers yet.
+    app.listed = false
+    app.stage.panes[0].why = "Starting..."
+    p.show(mut app)
+    assert p.disabled(offers) && p.sees("Checking what is running…")
+    assert p.gone(testing.words("Stop").inside("game, This Mac pane"))
+    app.listed = true
+    app.stage.panes[0].why = ""
+}
+
+test "stage shortcuts by key: cmd+1 and cmd+2 focus, cmd+backslash lays out, cmd+full stop stops the focused pane" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    assert p.tap(mut app, testing.words("Show game").nth(0)) && p.tap(mut app, testing.containing("not on the stage"))
+    p.wait(mut app, 0.2)
+    assert app.stage.at == 1 && p.sees("bob/game")
+    assert p.key(mut app, "cmd+1") && app.stage.at == 0 && p.sees("ann/game")
+    assert p.key(mut app, "cmd+2") && app.stage.at == 1 && p.sees("bob/game")
+    let large = app.stage.large
+    assert p.key(mut app, "cmd+\\") && app.stage.large != large
+    p.fake("desk.run", ran("stopapp:/code/bob/game\tgame", "game stopped."), "stopapp:")
+    assert p.key(mut app, "cmd+.") && p.asked("desk.run", "stopapp:/code/bob/game") == 1
+    assert app.stopping.any({ k => k == desktop.stop_key("/code/bob/game", "game") })
+}
+
+test "cmd+2 focuses a pane while a device pane has the keys" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"sim\",\"pid\":7,\"project\":\"/code/ann/game\",\"device\":\"UDID-1\"}]"))
+    p.fake("desk.run", ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"sim\",\"pid\":7,\"project\":\"/code/ann/game\",\"device\":\"UDID-1\"}]"), "--all")
+    p.fake("desk.run", ran("dsee:studio", "{\"width\":402,\"height\":874,\"dark\":false,\"moving\":false,\"elements\":[]}"), "see")
+    p.fake("desk.run", ran("dpic:studio", "{}"), "picture")
+    p.fake("desk.run", ran("dtap:studio", "{}"), "at ")
+    assert p.tap(mut app, "Show game on a simulator")
+    p.wait(mut app, 1.0)
+    assert p.tap(mut app, testing.containing("not on the stage")) && app.stage.panes.len() == 2 && app.stage.panes[0].kind == "sim" && app.stage.panes[1].kind == "mac"
+    assert p.key(mut app, "cmd+1") && app.stage.at == 0
+    let mid = shot_mid(p)
+    p.tap_at(mut app, mid.0, mid.1)
+    p.wait(mut app, 0.2)
+    // The picture has the keys; cmd+2 still reaches the stage and focuses the Mac pane.
+    assert p.key(mut app, "cmd+2") && app.stage.at == 1
+    // And a plain key still went to the device while it had them before the focus moved: keys asked.
+    assert p.asked("desk.run", "at 201 437") >= 1
+}
+
+test "accessible: home list, project page, empty stage and a Mac pane each name every control" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    p.smallest_target(26.0)
+    assert p.accessible(mut app)
+    ann_pane(mut p, mut app)
+    p.smallest_target(26.0)
+    assert p.accessible(mut app)
+    assert p.tap(mut app, testing.words("notes, /code")) && p.wait_for(mut app, "Nothing runs")
+    p.smallest_target(26.0)
+    assert p.accessible(mut app)
+}

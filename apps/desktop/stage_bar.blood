@@ -1,0 +1,105 @@
+/// The stage bar: where the panes are, one tab apiece, beside adding another and choosing how they stand.
+/// It is the stage's first child whenever a pane stands, and holds the way back to the projects when the
+/// sidebar is out of sight.
+namespace desktop
+
+/// A tab's width: its name and place measured, never wider than 220.
+fn App.tab_width(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Pane) -> f32 {
+    let name = s.pane_name(p.clone())
+    let place = s.pane_place_full(p.clone())
+    let w = v.measure_text(name, e.font(.Subheadline)) + v.measure_text(place, e.font(.Footnote)) + 44.0
+    std.num.min<f32>(w, 220.0)
+}
+
+/// What an add-a-pane menu item says: a place of the focused pane's app, or a running app and its place.
+fn App.pane_menu_label(s: App, at: u64, enc: str) -> str {
+    let parts: Vec<str> = [p.clone() for p in enc.split("\t")]
+    if parts.len() < 3 { return enc.clone() }
+    let kind = kind_of(parts[2].clone())
+    if at < 4 {
+        return if kind == "mac" { "This Mac" } else if kind == "web" { "Web" } else if kind == "sim" { "Simulator" } else { "Android" }
+    }
+    let device = if parts.len() > 3 { parts[3].clone() } else { "" }
+    let place = if kind == "mac" { "This Mac" }
+        else if kind == "web" { "Web" }
+        else if device != "" { device_words_of(Pane { folder: parts[0].clone(), app: parts[1].clone(), seat: "", kind: kind.clone(), device: device.clone() }, s.devices.clone()) }
+        else if kind == "sim" { "Simulator" } else { "Android" }
+    let name = if parts[1] == "" { name_of(parts[0].clone()) } else { parts[1].clone() }
+    "$name · $place"
+}
+
+fn App.stage_bar(s: App, mut v: ui.View<Msg>, e: vein.Env, sidebar_gone: bool) {
+    let n = s.stage.panes.len()
+    // The stage's shortcuts: a number focuses its pane, backslash switches the layout, full stop stops
+    // the focused pane's app. A device pane lets them pass (see `app_shortcut` in pane_view).
+    for i in 0..std.num.min<u64>(n, 6) {
+        let seat = s.stage.panes[i].seat.clone()
+        v.key(.Char { ch: 49u32 + i.to_u32() }, ui.Mods { cmd: true }, .Stage(.Focus(seat)))
+    }
+    if n > 0 {
+        let seat = s.stage.panes[s.stage.at].seat.clone()
+        v.key(.Char { ch: 92u32 }, ui.Mods { cmd: true }, .Stage(.Layout(s.stage.large)))
+        v.key(.Char { ch: 46u32 }, ui.Mods { cmd: true }, .Stage(.StopPane(seat)))
+    }
+    v.col("stagebar", ui.Box { w: .Fill, h: .Fixed(44.0) }) { mut v =>
+        v.row("bar", ui.Box { w: .Fill, h: .Fixed(43.0), align: .Center, gap: e.space(.Near), pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+            if sidebar_gone {
+                vein.button(mut v, e, "projects", "Projects", .Stage(.Split(.Back)), vein.ButtonSpec { style: .Bordered, size: .Small })
+            }
+            if n > 0 {
+                // Room for the tabs: what is left of the bar once the buttons at its ends are kept.
+                let whole = v.room_in("barzone", ui.Size { w: v.width(), h: 44.0 }).w
+                let reserve = 330.0 + (if sidebar_gone { 100.0 } else { 0.0 }) + (if s.cannot(.LayoutOne) != "" { 270.0 } else { 0.0 })
+                let tabs_w = std.num.max<f32>(whole - reserve, 120.0)
+                let wide = 0.0
+                for p in s.stage.panes.clone() { wide += s.tab_width(mut v, e, p) + e.space(.Near) }
+                vein.side_scroll(mut v, e, "tabs", wide, 43.0, { mut v =>
+                    for i in 0..n {
+                        let p = s.stage.panes[i].clone()
+                        let st = s.pane_state(p.clone())
+                        let name = s.pane_name(p.clone())
+                        let place = s.pane_place_full(p.clone())
+                        let chosen = s.stage.at == i
+                        let look = v.style(ui.Style {
+                            bg: if chosen { .Some(e.of(e.theme.colors.card)) } else { .None },
+                            border_w: if chosen { 1.0 } else { 0.0 },
+                            border: .Some(e.color(.Tint)),
+                            radius: 6.0, pad: ui.Insets.zero()
+                        })
+                        let dot = v.style(ui.Style { bg: .Some(e.color(kind_ink(st.kind.clone()))), radius: 4.0, pad: ui.Insets.zero() })
+                        vein.tooltip(mut v, e, "tabtip$i", "Show $name", vein.TipSpec { keys: "cmd+${i + 1}" }) { mut v =>
+                            vein.pressable(mut v, e, "tab$i", "Show $name, $place, ${kind_words(st.kind.clone())}", ui.Box { w: .Fixed(s.tab_width(mut v, e, p.clone())), h: .Fixed(32.0), style: look }, .Stage(.Focus(p.seat.clone()))) { mut v, _press =>
+                                v.row("in", ui.Box { w: .Fill, h: .Fixed(32.0), align: .Center, gap: e.space(.Near), pad: ui.Insets { left: e.space(.Item), top: 0.0, right: e.space(.Item), bottom: 0.0 } }) { mut v =>
+                                    v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot })
+                                    vein.span(mut v, e, "name", name.clone(), .Subheadline, .Primary, 0.8)
+                                    vein.span(mut v, e, "place", place.clone(), .Footnote, .Secondary, 0.8)
+                                }
+                            }
+                        }
+                    }
+                }, tabs_w, e.space(.Near))
+                let no_room = s.cannot(.AddPane("", ""))
+                vein.button(mut v, e, "addpane", "Add pane", .Stage(.AddPaneMenu), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: no_room != "" }, "plus")
+                if no_room != "" { vein.span(mut v, e, "full", no_room.clone(), .Footnote, .Secondary, 0.8) }
+                if s.stage.pane_menu.is_some() {
+                    let actions: Vec<vein.Action> = []
+                    for k in 0..s.stage.pane_items.len() { actions.push(vein.Action { words: s.pane_menu_label(k, s.stage.pane_items[k].clone()) }) }
+                    vein.menu(mut v, e, "pane-menu", actions.view_of(), s.stage.pane_menu, { k => .Stage(.PaneMenuPicked(k)) })
+                }
+            }
+            v.spacer("room", .Fill, .Fixed(0.0))
+            if n > 0 {
+                let one_off = s.cannot(.LayoutOne) != ""
+                vein.tooltip(mut v, e, "onetip", "One pane", vein.TipSpec { keys: "cmd+\\" }) { mut v =>
+                    vein.button(mut v, e, "one", "One", .Stage(.Layout(false)), vein.ButtonSpec { style: if s.stage.large { .Prominent } else { .Bordered }, size: .Small, disabled: one_off }, "rectangle")
+                }
+                vein.tooltip(mut v, e, "sidetip", "Side by side", vein.TipSpec { keys: "cmd+\\" }) { mut v =>
+                    vein.button(mut v, e, "beside", "Side by side", .Stage(.Layout(true)), vein.ButtonSpec { style: if s.stage.large { .Bordered } else { .Prominent }, size: .Small, disabled: one_off }, "rectangle.split.2x1")
+                }
+                if one_off { vein.span(mut v, e, "layoutwhy", s.cannot(.LayoutSide), .Footnote, .Secondary, 0.8) }
+            }
+        }
+        let line = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.line)), pad: ui.Insets.zero() })
+        v.rect("rule", ui.Box { w: .Fill, h: .Fixed(1.0), style: line })
+    }
+}

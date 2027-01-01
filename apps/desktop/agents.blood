@@ -77,10 +77,12 @@ pub fn App.at_work(s: App) -> Vec<Agent> {
 
 fn App.on_agents(mut s: App, msg: AgentsMsg, mut cmds: ui.Cmds<Msg>) {
     match msg {
-        .Show(key) => { s.agents.shown = true; s.agents.large = if s.agents.large == key { "" } else { key.clone() }; s.stage.split.show(1, 0) }
+        .Show(key) => { s.agents.shown = true; s.agents.large = key.clone(); s.stage.split.show(1, 0) }
         .Leave => { s.agents.shown = false; s.agents.large = "" }
         .Moves(on) => s.agents.moves = on
         .Join(a) => {
+            // A full stage refuses the pane without closing the agents view.
+            if s.cannot(.AddPane(a.folder.clone(), a.app.clone())) != "" { return }
             s.agents.shown = false
             s.agents.large = ""
             let had = s.stage.panes.len()
@@ -141,13 +143,14 @@ fn App.agents_list(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     let all = s.at_work()
     if all.len() == 0 && !s.agents.shown { return }
     vein.section(mut v, e, "agents", "Agents at work", "") { mut v =>
-        if s.agents.shown { vein.row(mut v, e, "all", vein.Row { title: "Back to the stage", picture: .Symbol("rectangle"), tap: .Some(.Agents(.Leave)) }) }
-        else { vein.row(mut v, e, "all", vein.Row { title: "Watch them side by side", picture: .Symbol("square.grid.2x2"), tap: .Some(.Agents(.Show(""))) }) }
+        if !s.agents.shown { vein.row(mut v, e, "all", vein.Row { title: "Watch agents side by side", picture: .Symbol("square.grid.2x2"), tap: .Some(.Agents(.Show(""))) }) }
         for a in all {
             let saved = s.saved_words(a)
             let about = s.about(a)
-            let caption = if saved == "" { s.copy_words(a.folder) } else { "${s.copy_words(a.folder)}\n$saved" }
-            vein.row(mut v, e, "a:${a.key()}", vein.Row { title: if about == "" { a_name(a.seat) } else { "${a_name(a.seat)}: $about" }, caption, tap: .Some(.Agents(.Show(a.key()))) })
+            let name = a_name(a.seat)
+            let caption = if about == "" { s.copy_words(a.folder.clone()) } else { "$about\n${s.copy_words(a.folder.clone())}" }
+            if saved != "" { caption = "$caption\n$saved" }
+            vein.row(mut v, e, "a:${a.key()}", vein.Row { title: "Watch $name", caption, tap: .Some(.Agents(.Show(a.key()))) })
         }
     }
 }
@@ -158,7 +161,7 @@ fn App.agents_view(s: App, mut v: ui.View<Msg>, e: vein.Env, room: ui.Size) {
         v.row("bar", ui.Box { w: .Fill, h: .Fixed(HEAD), align: .Center, gap: e.space(.Near), pad: ui.Insets { left: 14.0, top: 4.0, right: 8.0, bottom: 0.0 } }) { mut v =>
             vein.span(mut v, e, "t", if all.len() == 1 { "1 agent at work" } else { "${all.len()} agents at work" }, .Subheadline, .Primary)
             v.spacer("room", .Fill, .Fixed(0.0))
-            vein.button(mut v, e, "moves", if s.agents.moves { "Hold still" } else { "Let it move" }, .Agents(.Moves(!s.agents.moves)), vein.ButtonSpec { style: .Bordered, size: .Small })
+            vein.button(mut v, e, "moves", if s.agents.moves { "Pause view" } else { "Resume view" }, .Agents(.Moves(!s.agents.moves)), vein.ButtonSpec { style: .Bordered, size: .Small })
             vein.button(mut v, e, "leave", "Back to the stage", .Agents(.Leave), vein.ButtonSpec { style: .Bordered, size: .Small })
         }
         if all.len() == 0 {
@@ -201,23 +204,25 @@ fn App.agent(s: App, mut v: ui.View<Msg>, e: vein.Env, a: Agent, size: ui.Size, 
     let about = s.about(a)
     let edge = v.style(ui.Style { border_w: 1.0, border: .Some(e.of(e.theme.colors.line)), radius: 8.0, clip_children: true, pad: ui.Insets.zero() })
     v.col("agent:${a.key()}", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: edge }) { mut v =>
+        v.describe_label("$name agent pane")
         v.row("head", ui.Box { w: .Fill, h: .Fixed(HEAD), align: .Center, gap: e.space(.Near), pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
             vein.span(mut v, e, "who", name, .Subheadline, .Primary)
             if about != "" { vein.span(mut v, e, "about", about, .Subheadline, .Secondary, 0.8) }
             let saved = s.saved_words(a)
             if size.w > 360.0 { vein.span(mut v, e, "saved", if saved != "" { saved } else { s.copy_words(a.folder) }, .Footnote, .Tertiary, 0.8) }
             v.spacer("room", .Fill, .Fixed(0.0))
-            if size.w > 240.0 { vein.icon_button(mut v, e, "join", "Open it beside $name's", "plus.rectangle.on.rectangle", .Agents(.Join(Agent { ..a.clone() })), vein.IconSpec { points: .Some(13.0), color: .Some(e.color(.Secondary)) }) }
+            vein.button(mut v, e, "large", if large { "Show all" } else { "Make large" }, .Agents(.Show(if large { "" } else { a.key() })), vein.ButtonSpec { style: .Bordered, size: .Small })
+            let full = s.cannot(.AddPane(a.folder.clone(), a.app.clone()))
+            vein.button(mut v, e, "join", "Open beside", .Agents(.Join(Agent { ..a.clone() })), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: full != "" }, "plus")
+            if full != "" { vein.span(mut v, e, "why", full.clone(), .Footnote, .Secondary, 0.8) }
         }
         let seen = ui.Size { w: size.w - 2.0, h: size.h - HEAD - 2.0 }
-        vein.pressable(mut v, e, "body", if large { "Show all side by side" } else { "Make what $name sees large" }, ui.Box.fixed(seen.w, seen.h), .Agents(.Show(a.key()))) { mut v, _press =>
-            v.stack("in", ui.Box.fixed(seen.w, seen.h)) { mut v =>
-                beside.live(mut v, "live", seen, beside.App { file: mac_file(a.folder, a.app), seat: a.seat.clone() }, beside.Live { runs: s.agents.moves, visits: true })
-                let wrong = s.wrong_at(a)
-                if wrong != "" {
-                    v.col("old", ui.Box { w: .Fill, pad: ui.Insets.all(10.0) }) { mut v =>
-                        vein.callout(mut v, e, "wrong", wrong, vein.CalloutSpec { kind: .Error, title: s.old_words(a.folder, a.app) }) { mut _v => }
-                    }
+        v.stack("in", ui.Box.fixed(seen.w, seen.h)) { mut v =>
+            beside.live(mut v, "live", seen, beside.App { file: mac_file(a.folder, a.app), seat: a.seat.clone() }, beside.Live { runs: s.agents.moves, visits: true })
+            let wrong = s.wrong_at(a)
+            if wrong != "" {
+                v.col("old", ui.Box { w: .Fill, pad: ui.Insets.all(10.0) }) { mut v =>
+                    vein.callout(mut v, e, "wrong", wrong, vein.CalloutSpec { kind: .Error, title: s.old_words(a.folder, a.app) }) { mut _v => }
                 }
             }
         }

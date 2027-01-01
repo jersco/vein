@@ -1,0 +1,177 @@
+/// What one pane is doing, said in one place: every view and every guard reads `pane_state` and `cannot`
+/// here, and nothing else. A pane's `why` is what the app or the last ask said, `fault` is what failed on
+/// that pane, and `hint` is an action that failed while the app runs: the state table lays them out in
+/// the order they win, so a pane never looks frozen-healthy or starting forever.
+namespace desktop
+
+/// The one state of a pane, for its pill, its buttons and its body.
+pub enum PaneKind { Checking, Starting, Building, Running, Stopping, Stopped, Failed }
+
+/// `kind`, since when (0 when it does not matter), why it failed, and the last lines of a start.
+pub struct PaneState { pub kind: PaneKind, pub since: i64 = 0, pub reason: str = "", pub tail: Vec<str> = [] }
+
+/// One action a person can ask of a pane (by its seat), of an app (by folder and name), or of the stage.
+pub enum Act {
+    Start(str)
+    Stop(str)
+    Restart(str)
+    PutAway(str)
+    Size(str)
+    Input(str)
+    BackDevice(str)
+    TurnDevice(str)
+    DeviceMenu(str)
+    WebBack(str)
+    WebForward(str)
+    ReloadWeb(str)
+    OpenBrowser(str)
+    Offers(str)
+    ShowOutput(str)
+    ClearHint(str)
+    FocusPane(str)
+    StopApp(str, str)
+    AddPane(str, str)
+    LayoutOne
+    LayoutSide
+}
+
+/// The key a stopping app is kept by: folder and app, tab between them.
+pub fn stop_key(folder: str, app: str) -> str { "$folder\t$app" }
+
+/// The tag of a `vein dev` start: folder, app, place and device, tab between them.
+pub fn dev_tag(folder: str, app: str, place: str, device: str) -> str { "dev:$folder\t$app\t$place\t$device" }
+
+/// A `dev:` tag as its pieces. Fields a bare `dev:<folder>` tag never had come back "", and "" matches
+/// anything, so a start asked for before its app or place was known still ends and lines only its own.
+pub fn parse_dev_tag(tag: str) -> (str, str, str, str) {
+    let rest = if tag.starts_with("dev:") { tag[4..].clone() } else { tag.clone() }
+    let parts: Vec<str> = [p.clone() for p in rest.split("\t")]
+    let folder = if parts.len() > 0 { parts[0].clone() } else { "" }
+    let app = if parts.len() > 1 { parts[1].clone() } else { "" }
+    let place = if parts.len() > 2 { parts[2].clone() } else { "" }
+    let device = if parts.len() > 3 { parts[3].clone() } else { "" }
+    (folder, app, place, device)
+}
+
+/// Whether a started entry is this pane's start: folder always, app/place/device when the entry named
+/// them, and a pane that named no device matches a start for the device that was picked.
+pub fn started_matches_pane(x: Started, p: Pane) -> bool {
+    x.folder == p.folder && (x.app == "" || x.app == p.app) && (x.place == "" || x.place == p.kind) && (x.device == "" || p.device == "" || x.device == p.device)
+}
+
+/// Whether a pane is one a parsed `dev:` tag was for, the same way `started_matches_pane` matches.
+pub fn pane_matches_tag(p: Pane, folder: str, app: str, place: str, device: str) -> bool {
+    p.folder == folder && (app == "" || p.app == app) && (place == "" || p.kind == place) && (device == "" || p.device == "" || p.device == device)
+}
+
+/// Where the pane with `seat` stands, .None when it was put away.
+pub fn App.pane_index_of(s: App, seat: str) -> Option<u64> {
+    for i in 0..s.stage.panes.len() { if s.stage.panes[i].seat == seat { return .Some(i) } }
+    .None
+}
+
+/// The one derived state of `p`: the first match of the table wins, so views never guess.
+pub fn App.pane_state(s: App, p: Pane) -> PaneState {
+    if s.stopping.any({ k => k == stop_key(p.folder.clone(), p.app.clone()) }) { return PaneState { kind: .Stopping } }
+    for x in s.started {
+        if !started_matches_pane(x.clone(), p) { continue }
+        let building = x.said.any({ l => l.starts_with("Building") || l.starts_with("Waiting for") })
+        return PaneState { kind: if building { .Building } else { .Starting }, since: x.since, tail: x.said.clone() }
+    }
+    if p.opening > 0 { return PaneState { kind: .Starting, since: p.opening } }
+    for r in s.runs {
+        if r.project == p.folder && r.app == p.app && r.pid is .Some(_) && r.place == "" {
+            return PaneState { kind: .Building, since: r.started_at }
+        }
+    }
+    if p.fault != "" { return PaneState { kind: .Failed, reason: p.fault.clone() } }
+    if p.kind == "mac" && p.why == "" { return PaneState { kind: .Running } }
+    if !s.listed { return PaneState { kind: .Checking } }
+    let serves = s.runs.any({ r => run_serves(r.clone(), p.folder.clone(), p.app.clone(), p.kind.clone(), p.device.clone()) })
+    if serves {
+        let device = p.kind == "sim" || p.kind == "android"
+        if (p.kind == "mac" && p.why == "Starting...") || (p.kind == "web" && p.url == "") || (device && p.shot_taken == 0 && p.misses < 2) {
+            return PaneState { kind: .Starting }
+        }
+        if (p.kind == "mac" && p.why != "") || (device && p.misses >= 2) {
+            return PaneState { kind: .Failed, reason: p.why.clone() }
+        }
+        return PaneState { kind: .Running }
+    }
+    PaneState { kind: .Stopped, since: p.last_live }
+}
+
+/// Why this pane in state `st` cannot be acted on, in the words the person is shown.
+fn state_reason(p: Pane, st: PaneState, live: bool) -> str {
+    match st.kind {
+        .Checking => "Checking what is running…",
+        .Starting => "Available when ${p.app} has started.",
+        .Building => "Available when the build is done.",
+        .Stopping => "${p.app} is stopping.",
+        .Stopped => "${p.app} is stopped. Start it to use these.",
+        .Failed => if live { "${p.app} is not answering. Restart it to use these." } else { "${p.app} is not answering. Start it to use these." },
+        .Running => "",
+    }
+}
+
+/// Why this cannot be done now, "" when it can. Views disable by this and updates check it again before
+/// acting, so a press that arrives late, or a shortcut, can never act on a pane that cannot.
+pub fn App.cannot(s: App, act: Act) -> str {
+    match act.clone() {
+        .LayoutOne => { return if s.stage.panes.len() < 2 { "Add another pane to see them side by side." } else { "" } },
+        .LayoutSide => { return if s.stage.panes.len() < 2 { "Add another pane to see them side by side." } else { "" } },
+        .AddPane(folder, app) => {
+            if s.stage.panes.len() >= MOST { return "Six panes is the most. Put one away first." }
+            if app != "" && !s.runs.any({ r => r.project == folder && r.app == app && r.pid is .Some(_) }) && !s.started.any({ x => x.folder == folder && (x.app == "" || x.app == app) }) {
+                return "Run a project first."
+            }
+            return ""
+        },
+        .StopApp(folder, app) => {
+            if s.stopping.any({ k => k == stop_key(folder.clone(), app.clone()) }) { return "$app is stopping." }
+            if s.runs.any({ r => r.project == folder && r.app == app && r.pid is .Some(_) }) || s.started.any({ x => x.folder == folder && (x.app == "" || x.app == app) }) { return "" }
+            return "Run a project first."
+        },
+        _ => {}
+    }
+    let (seat, which): (str, str) = match act {
+        .Start(seat) => (seat.clone(), "start"),
+        .Stop(seat) => (seat.clone(), "stop"),
+        .Restart(seat) => (seat.clone(), "restart"),
+        .PutAway(seat) => (seat.clone(), "putaway"),
+        .Size(seat) => (seat.clone(), "size"),
+        .Input(seat) => (seat.clone(), "input"),
+        .BackDevice(seat) => (seat.clone(), "input"),
+        .TurnDevice(seat) => (seat.clone(), "input"),
+        .DeviceMenu(seat) => (seat.clone(), "device_menu"),
+        .WebBack(seat) => (seat.clone(), "input"),
+        .WebForward(seat) => (seat.clone(), "input"),
+        .ReloadWeb(seat) => (seat.clone(), "input"),
+        .OpenBrowser(seat) => (seat.clone(), "input"),
+        .Offers(seat) => (seat.clone(), "offers"),
+        .ShowOutput(seat) => (seat.clone(), "show_output"),
+        .ClearHint(seat) => (seat.clone(), "clear_hint"),
+        .FocusPane(seat) => (seat.clone(), "focus"),
+        .StopApp(_, _) => ("", ""),
+        .AddPane(_, _) => ("", ""),
+        .LayoutOne => ("", ""),
+        .LayoutSide => ("", ""),
+    }
+    let i = s.pane_index_of(seat.clone()) ?? u64.MAX
+    if i == u64.MAX { return "That pane is gone." }
+    let p = s.stage.panes[i].clone()
+    if which == "putaway" || which == "size" || which == "focus" || which == "clear_hint" { return "" }
+    let st = s.pane_state(p.clone())
+    let live = s.runs.any({ r => run_serves(r.clone(), p.folder.clone(), p.app.clone(), p.kind.clone(), p.device.clone()) })
+    let reason = state_reason(p.clone(), st.clone(), live)
+    let failed_live = st.kind is .Failed && live
+    match which {
+        "start" => if st.kind is .Stopped || (st.kind is .Failed && !live) { "" } else { reason },
+        "stop" => if st.kind is .Running || st.kind is .Starting || st.kind is .Building || failed_live { "" } else { reason },
+        "restart" => if st.kind is .Running || failed_live { "" } else { reason },
+        "device_menu" => if st.kind is .Running || st.kind is .Stopped || st.kind is .Failed { "" } else { reason },
+        "offers" => if st.kind is .Running { if p.kind == "mac" { "" } else { "Available on This Mac." } } else { reason },
+        "show_output" => if st.kind is .Starting || st.kind is .Building || st.kind is .Failed { "" } else { reason },
+        _ => if st.kind is .Running { "" } else { reason },
+    }
+}

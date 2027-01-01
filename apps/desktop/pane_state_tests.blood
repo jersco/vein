@@ -1,0 +1,204 @@
+/// The derived pane state and the one `cannot` rule: logic only, no phone and nothing asked.
+namespace desktop.pane_state_tests
+
+fn kind_name(st: desktop.PaneState) -> str {
+    match st.kind {
+        .Checking => "Checking",
+        .Starting => "Starting",
+        .Building => "Building",
+        .Running => "Running",
+        .Stopping => "Stopping",
+        .Stopped => "Stopped",
+        .Failed => "Failed",
+    }
+}
+
+fn live(place: str) -> desktop.Run {
+    desktop.Run { app: "game", place: place.clone(), pid: .Some(7), project: "/f" }
+}
+
+fn pane(kind: str) -> desktop.Pane {
+    desktop.Pane { folder: "/f", app: "game", seat: "studio", kind: kind.clone() }
+}
+
+test "every row of the pane state table, first match wins" {
+    // 1. Stopping beats a start already on its way.
+    let app = desktop.App { listed: true, runs: [live("mac")], stopping: [desktop.stop_key("/f", "game")], started: [desktop.Started { folder: "/f", app: "game", place: "mac", since: 10, said: ["Building..."] }] }
+    let p = pane("mac")
+    assert kind_name(app.pane_state(p.clone())) == "Stopping"
+    // 2. A matching start: Building when a line says building or waiting, else Starting, with its tail.
+    app.stopping = []
+    let st = app.pane_state(p.clone())
+    assert kind_name(st) == "Building" && st.since == 10 && st.tail == ["Building..."]
+    app.started = [desktop.Started { folder: "/f", app: "game", place: "mac", since: 11, said: ["Opening..."] }]
+    st = app.pane_state(p.clone())
+    assert kind_name(st) == "Starting" && st.since == 11 && st.tail == ["Opening..."]
+    // A start for another app of the folder is not this pane's.
+    app.started = [desktop.Started { folder: "/f", app: "bench", place: "mac", since: 12 }]
+    p.why = ""
+    assert kind_name(app.pane_state(p.clone())) == "Running"
+    // 3. Opening (a live session asked for this place) is Starting since then.
+    app.started = []
+    p.opening = 20
+    st = app.pane_state(p.clone())
+    assert kind_name(st) == "Starting" && st.since == 20
+    p.opening = 0
+    // 4. `ps` shows this app building (no place yet): Building since its start, ahead of a fault.
+    app.runs = [desktop.Run { app: "game", place: "", pid: .Some(7), project: "/f", started_at: 42 }]
+    p.fault = "boom"
+    st = app.pane_state(p.clone())
+    assert kind_name(st) == "Building" && st.since == 42
+    // 5. A fault is Failed with its reason.
+    app.runs = []
+    st = app.pane_state(p.clone())
+    assert kind_name(st) == "Failed" && st.reason == "boom"
+    // 6. A Mac pane that answers is Running, even before the first `ps`.
+    p.fault = ""
+    p.why = ""
+    app.listed = false
+    assert kind_name(app.pane_state(p.clone())) == "Running"
+    // 7. Before the first `ps`, a pane that is not answered to is Checking.
+    p.kind = "web"
+    p.why = "Starting..."
+    assert kind_name(app.pane_state(p.clone())) == "Checking"
+    // 8. Served but not there yet is Starting, for each kind.
+    app.listed = true
+    app.runs = [live("web")]
+    assert kind_name(app.pane_state(p.clone())) == "Starting"
+    app.runs = [live("mac")]
+    p.kind = "mac"
+    assert kind_name(app.pane_state(p.clone())) == "Starting"
+    p.kind = "sim"
+    p.url = ""
+    app.runs = [live("sim")]
+    p.misses = 1
+    assert kind_name(app.pane_state(p.clone())) == "Starting"
+    // 9. Served and failing is Failed with its reason: a Mac why, or a device's second miss.
+    p.kind = "mac"
+    p.why = "It does not run."
+    app.runs = [live("mac")]
+    st = app.pane_state(p.clone())
+    assert kind_name(st) == "Failed" && st.reason == "It does not run."
+    p.kind = "sim"
+    p.why = "no picture"
+    p.misses = 2
+    app.runs = [live("sim")]
+    st = app.pane_state(p.clone())
+    assert kind_name(st) == "Failed" && st.reason == "no picture"
+    // 10. Served and there is Running.
+    p.kind = "web"
+    p.url = "http://localhost:5123/#vein=abc"
+    p.misses = 0
+    app.runs = [live("web")]
+    assert kind_name(app.pane_state(p.clone())) == "Running"
+    p.kind = "sim"
+    p.shot_taken = 1
+    app.runs = [live("sim")]
+    assert kind_name(app.pane_state(p.clone())) == "Running"
+    // 11. Not served is Stopped since it was last live.
+    app.runs = []
+    p.last_live = 99
+    st = app.pane_state(p.clone())
+    assert kind_name(st) == "Stopped" && st.since == 99
+}
+
+fn app_in(state: str) -> desktop.App {
+    let app = desktop.App { listed: true }
+    let p = pane("mac")
+    if state == "checking" {
+        app.listed = false
+        p.kind = "web"
+    } else if state == "starting" {
+        app.runs = [live("mac")]
+    } else if state == "building" {
+        app.started = [desktop.Started { folder: "/f", app: "game", place: "mac", since: 10, said: ["Building the Blood code…"] }]
+    } else if state == "stopping" {
+        app.runs = [live("mac")]
+        app.stopping = [desktop.stop_key("/f", "game")]
+        p.why = ""
+    } else if state == "stopped" {
+        p.kind = "web"
+        p.why = "gone"
+    } else if state == "failed_live" {
+        app.runs = [live("mac")]
+        p.why = "boom"
+    } else if state == "failed_dead" {
+        p.fault = "boom"
+        p.why = "boom"
+    }
+    app.stage.panes = [p]
+    app
+}
+
+fn cannots(app: desktop.App) -> Vec<str> {
+    let seat = "studio"
+    [
+        app.cannot(.Start(seat.clone())), app.cannot(.Stop(seat.clone())), app.cannot(.Restart(seat.clone())),
+        app.cannot(.PutAway(seat.clone())), app.cannot(.Size(seat.clone())), app.cannot(.Input(seat.clone())),
+        app.cannot(.BackDevice(seat.clone())), app.cannot(.TurnDevice(seat.clone())), app.cannot(.DeviceMenu(seat.clone())),
+        app.cannot(.WebBack(seat.clone())), app.cannot(.ReloadWeb(seat.clone())), app.cannot(.OpenBrowser(seat.clone())),
+        app.cannot(.Offers(seat.clone())),
+    ]
+}
+
+test "cannot for every act in every state, with the exact reason" {
+    let checking = "Checking what is running…"
+    let starting = "Available when game has started."
+    let building = "Available when the build is done."
+    let stopping = "game is stopping."
+    let stopped = "game is stopped. Start it to use these."
+    let failed_live = "game is not answering. Restart it to use these."
+    let failed_dead = "game is not answering. Start it to use these."
+    // Start, Stop, Restart, Put away, Size, Input, Back, Turn, Device menu, Web back, Reload, Open, Offers.
+    assert cannots(app_in("checking")) == [checking.clone(), checking.clone(), checking.clone(), "", "", checking.clone(), checking.clone(), checking.clone(), checking.clone(), checking.clone(), checking.clone(), checking.clone(), checking.clone()]
+    assert cannots(app_in("starting")) == [starting.clone(), "", starting.clone(), "", "", starting.clone(), starting.clone(), starting.clone(), starting.clone(), starting.clone(), starting.clone(), starting.clone(), starting.clone()]
+    assert cannots(app_in("building")) == [building.clone(), "", building.clone(), "", "", building.clone(), building.clone(), building.clone(), building.clone(), building.clone(), building.clone(), building.clone(), building.clone()]
+    assert cannots(app_in("stopping")) == [stopping.clone(), stopping.clone(), stopping.clone(), "", "", stopping.clone(), stopping.clone(), stopping.clone(), stopping.clone(), stopping.clone(), stopping.clone(), stopping.clone(), stopping.clone()]
+    assert cannots(app_in("stopped")) == ["", stopped.clone(), stopped.clone(), "", "", stopped.clone(), stopped.clone(), stopped.clone(), "", stopped.clone(), stopped.clone(), stopped.clone(), stopped.clone()]
+    assert cannots(app_in("failed_live")) == [failed_live.clone(), "", "", "", "", failed_live.clone(), failed_live.clone(), failed_live.clone(), "", failed_live.clone(), failed_live.clone(), failed_live.clone(), failed_live.clone()]
+    assert cannots(app_in("failed_dead")) == ["", failed_dead.clone(), failed_dead.clone(), "", "", failed_dead.clone(), failed_dead.clone(), failed_dead.clone(), "", failed_dead.clone(), failed_dead.clone(), failed_dead.clone(), failed_dead.clone()]
+    // Running lets the running acts act, and a web/device pane has no offers to give.
+    let running = app_in("starting")
+    running.stage.panes[0].why = ""
+    let got = cannots(running)
+    assert got[0] == "" && got[1] == "" && got[2] == "" && got[5] == "" && got[8] == "" && got[12] == ""
+    running.stage.panes[0].kind = "web"
+    running.stage.panes[0].url = "http://localhost:5123/#vein=abc"
+    running.runs = [live("web")]
+    assert running.cannot(.Offers("studio")) == "Available on This Mac."
+    // Stage-level acts: one pane cannot stand side by side, six panes is the most, nothing running.
+    let one = app_in("starting")
+    assert one.cannot(.LayoutSide) == "Add another pane to see them side by side."
+    assert one.cannot(.AddPane("/f", "game")) == ""
+    assert one.cannot(.AddPane("/f", "gone")) == "Run a project first."
+    let six = app_in("starting")
+    six.stage.panes = [pane("mac"), pane("mac"), pane("mac"), pane("mac"), pane("mac"), pane("mac")]
+    assert six.cannot(.AddPane("/f", "game")) == "Six panes is the most. Put one away first."
+    assert six.cannot(.LayoutSide) == ""
+    assert six.cannot(.StopApp("/f", "gone")) == "Run a project first."
+    assert six.cannot(.StopApp("/f", "game")) == ""
+    six.stopping = [desktop.stop_key("/f", "game")]
+    assert six.cannot(.StopApp("/f", "game")) == "game is stopping."
+}
+
+test "a dev tag names its start exactly, and a bare one matches anything" {
+    assert desktop.dev_tag("/f", "game", "sim", "UDID-1") == "dev:/f\tgame\tsim\tUDID-1"
+    let (folder, app, place, device) = desktop.parse_dev_tag("dev:/f\tgame\tsim\tUDID-1")
+    assert folder == "/f" && app == "game" && place == "sim" && device == "UDID-1"
+    let (folder, app, place, device) = desktop.parse_dev_tag("dev:/f")
+    assert folder == "/f" && app == "" && place == "" && device == ""
+    let p = desktop.Pane { folder: "/f", app: "game", seat: "studio", kind: "sim", device: "UDID-1" }
+    assert desktop.pane_matches_tag(p.clone(), "/f", "game", "sim", "UDID-1")
+    assert desktop.pane_matches_tag(p.clone(), "/f", "", "", "")
+    assert !desktop.pane_matches_tag(p.clone(), "/f", "bench", "sim", "UDID-1")
+    assert !desktop.pane_matches_tag(p.clone(), "/g", "game", "sim", "UDID-1")
+    assert !desktop.pane_matches_tag(p, "/f", "game", "mac", "")
+    // How long each kind of ask may run, at the one place every ask goes through.
+    assert desktop.ask_secs_of(["session", "open", "web"]) == 600
+    assert desktop.ask_secs_of(["session", "again", "restart"]) == 600
+    assert desktop.ask_secs_of(["do", "see", "--json"]) == 180
+    assert desktop.ask_secs_of(["devices", "start", "S1"]) == 180
+    assert desktop.ask_secs_of(["devices", "--json"]) == 60
+    assert desktop.ask_secs_of(["ps", "--all", "--json"]) == 60
+    assert desktop.ask_secs_of([]) == 60
+}

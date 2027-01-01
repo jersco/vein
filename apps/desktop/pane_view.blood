@@ -1,0 +1,678 @@
+/// One pane as it is seen: its header, its tools row, and the body its state asks for. Every view here reads
+/// `pane_state` and `cannot` and nothing else, so a pane's buttons, pill and body always agree.
+namespace desktop
+
+const SIDE: f32 = 250.0
+const HEAD: f32 = 40.0
+const TOOLS: f32 = 36.0
+const GAP: f32 = 6.0
+
+/// Under what a copy goes: the branch it is on, or its folder, where two of one name are told apart by where they are.
+fn App.copy_words(s: App, folder: str) -> str {
+    let branch = s.branch_of(folder)
+    let at = "${near_of(folder)}/${name_of(folder)}"
+    if branch == "" { at } else { "$branch, in $at" }
+}
+
+/// What people call an app on the stage.
+fn App.pane_name(_s: App, p: Pane) -> str { if p.name != "" { p.name.clone() } else { p.app.clone() } }
+
+/// Another version of an app is there: it says again what it offers.
+fn App.offers_anew(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    for i in 0..s.stage.panes.len() {
+        let p = s.stage.panes[i].clone()
+        for r in s.runs {
+            if r.project != p.folder || r.app != p.app || r.shown_at == 0 || r.shown_at == p.shown_at || p.why != "" { continue }
+            s.stage.panes[i].shown_at = r.shown_at
+            s.ask_offers(i, mut cmds)
+        }
+    }
+}
+
+/// What runs says what it is called.
+fn App.name_panes(mut s: App) {
+    for i in 0..s.stage.panes.len() {
+        let now = ""
+        for r in s.runs { if r.project == s.stage.panes[i].folder && r.app == s.stage.panes[i].app && r.name != "" { now = r.name.clone() } }
+        if now != "" && now != s.stage.panes[i].name { s.stage.panes[i].name = now; s.keep_panes() }
+    }
+}
+
+/// Where somebody is in it, by what the app itself calls that place.
+fn seat_words(p: Pane, at: str) -> str {
+    for o in p.offers { if o.address == at { return o.name.clone() } }
+    if at == "" { "" } else { at.clone() }
+}
+
+/// A pane's place in a person's words: This Mac, Web, or the device it is on.
+pub fn App.pane_place(s: App, p: Pane) -> str {
+    if p.kind == "mac" { return "This Mac" }
+    if p.kind == "web" { return "Web" }
+    if p.device != "" { return device_words_of(p.clone(), s.devices.clone()) }
+    for r in s.runs {
+        if r.project == p.folder && r.app == p.app && r.place == p.kind && r.pid is .Some(_) && r.what != "" { return r.what.clone() }
+    }
+    if p.kind == "android" { "Android" } else { "Simulator" }
+}
+
+/// A pane's place, with its copy's name added when another pane shares its name and place.
+fn App.pane_place_full(s: App, p: Pane) -> str {
+    let place = s.pane_place(p.clone())
+    let name = s.pane_name(p.clone())
+    for q in s.stage.panes {
+        if q.seat != p.seat && s.pane_name(q.clone()) == name && s.pane_place(q.clone()) == place { return "$place · ${s.copy_words(p.folder.clone())}" }
+    }
+    place.clone()
+}
+
+/// The pane as a screen reader finds it: "<app>, <place> pane".
+fn App.pane_label(s: App, p: Pane) -> str { "${s.pane_name(p.clone())}, ${s.pane_place_full(p.clone())} pane" }
+
+/// A kind in its pill's words.
+pub fn kind_words(kind: PaneKind) -> str {
+    match kind {
+        .Checking => "Checking",
+        .Starting => "Starting",
+        .Building => "Building",
+        .Running => "Running",
+        .Stopping => "Stopping",
+        .Stopped => "Stopped",
+        .Failed => "Failed",
+    }
+}
+
+fn kind_ink(kind: PaneKind) -> vein.Ink {
+    match kind {
+        .Checking => .Secondary,
+        .Running => .Green,
+        .Starting | .Building | .Stopping => .Orange,
+        .Stopped => .Secondary,
+        .Failed => .Red,
+    }
+}
+
+/// Whether `key` with these modifiers is one of the stage's own shortcuts, which a device pane must let pass.
+pub fn app_shortcut(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if !mods.cmd { return false }
+    match key {
+        .Char { ch } => (ch >= 49u32 && ch <= 54u32) || ch == 92u32 || ch == 46u32,
+        _ => false,
+    }
+}
+
+/// The items of a pane's "more" menu, as codes, for its width bucket: 1 under 560 pt, 2 under 380 pt.
+pub fn more_codes_for(p: Pane, st: PaneState, live: bool, bucket: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if bucket == 0 { return out }
+    if st.kind is .Running || (st.kind is .Failed && live) { out.push("restart") }
+    out.push("away")
+    if bucket >= 2 {
+        if p.kind == "web" { out.push("webback"); out.push("webfwd"); out.push("webreload"); out.push("openweb") }
+        else if p.kind == "sim" || p.kind == "android" { out.push("backdev"); out.push("turndev"); out.push("device") }
+        else { out.push("offers") }
+    }
+    out
+}
+
+/// What a "more" menu item says.
+fn App.more_label(s: App, p: Pane, code: str) -> str {
+    if code == "restart" { "Restart" }
+    else if code == "away" { "Put away" }
+    else if code == "offers" { if s.stage.side && s.stage.at == (s.pane_index_of(p.seat.clone()) ?? u64.MAX) { "Hide list" } else { "What it offers" } }
+    else if code == "webback" { "Page back" }
+    else if code == "webfwd" { "Page forward" }
+    else if code == "webreload" { if p.web_loading { "Stop loading" } else { "Reload page" } }
+    else if code == "openweb" { "Open in browser" }
+    else if code == "backdev" { "App back" }
+    else if code == "turndev" { "Turn" }
+    else { "Device: ${device_words_of(p.clone(), s.devices.clone())}" }
+}
+
+fn App.stage_view(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let ground = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background)), pad: ui.Insets.zero() })
+    v.col("stage", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
+        let n = s.stage.panes.len()
+        let room = v.room_in("all")
+        let sidebar_gone = !e.beside()
+        let bar = n > 0 || sidebar_gone
+        let bar_h = if bar { 44.0 } else { 0.0 }
+        if bar { s.stage_bar(mut v, e, sidebar_gone) }
+        let body_room = ui.Size { w: room.w, h: room.h - bar_h }
+        if s.agents.shown { s.agents_view(mut v, e, body_room); return }
+        let beside_offers = s.stage.side && n > 0 && room.w > SIDE * 2.5
+        v.row("all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if n == 0 { s.empty_stage(mut v, e) }
+            else if beside_offers {
+                s.panes(mut v, e, ui.Size { w: room.w - SIDE, h: body_room.h })
+                s.offers_side(mut v, e, false)
+            } else if s.stage.side {
+                // Narrow: the list covers the panes, so it is there to be used, not pushed off.
+                v.stack("covered", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    s.panes(mut v, e, body_room)
+                    s.offers_side(mut v, e, true)
+                }
+            } else { s.panes(mut v, e, body_room) }
+        }
+    }
+}
+
+fn App.empty_stage(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: e.space(.Near) }) { mut v =>
+        if s.stage.wants.len() > 0 {
+            vein.activity(mut v, e, "wait")
+            vein.span(mut v, e, "starting", "Starting ${name_of(s.stage.wants[0])}...", .Subheadline, .Secondary)
+            return
+        }
+        vein.span(mut v, e, "none", "Nothing on the stage", .Headline, .Primary)
+        vein.span(mut v, e, "how", "Choose a running app, or press Show beside a project.", .Subheadline, .Secondary)
+        // Up to three running apps, each shown at its first place.
+        let shown: Vec<str> = []
+        v.row("running", ui.Box { w: .Hug, gap: e.space(.Near) }) { mut v =>
+            for r in s.runs.clone() {
+                if shown.len() >= 3 { break }
+                if r.pid is .None || r.place == "" || r.project == "" || r.app == "" { continue }
+                let key = "${r.project}\t${r.app}"
+                if shown.any({ x => x == key }) { continue }
+                shown.push(key.clone())
+                let name = if r.name != "" { r.name.clone() } else { r.app.clone() }
+                vein.button(mut v, e, "show:$key", "Show $name", .ShowRun(r.project.clone(), r.app.clone(), r.place.clone(), r.device.clone()), vein.ButtonSpec { style: .Bordered, size: .Small })
+            }
+        }
+        if s.first_runnable() is .Some((folder, app)) {
+            v.row("add", ui.Box { w: .Hug, gap: e.space(.Near) }) { mut v =>
+                vein.button(mut v, e, "addweb", "Show $app on the web", .Stage(.PutPane(folder.clone(), app.clone(), "web")), vein.ButtonSpec { style: .Bordered, size: .Small })
+                vein.button(mut v, e, "addsim", "Show $app on a simulator", .Stage(.PutPane(folder.clone(), app.clone(), "sim")), vein.ButtonSpec { style: .Bordered, size: .Small })
+                vein.button(mut v, e, "addandroid", "Show $app on Android", .Stage(.PutPane(folder.clone(), app.clone(), "android")), vein.ButtonSpec { style: .Bordered, size: .Small })
+            }
+        } else {
+            v.row("add", ui.Box { w: .Hug, gap: e.space(.Near) }) { mut v =>
+                vein.button(mut v, e, "addweb", "Show an app on the web", .Stage(.PutPane("", "", "web")), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: true })
+                vein.button(mut v, e, "addsim", "Show an app on a simulator", .Stage(.PutPane("", "", "sim")), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: true })
+                vein.button(mut v, e, "addandroid", "Show an app on Android", .Stage(.PutPane("", "", "android")), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: true })
+            }
+            vein.span(mut v, e, "norun", "Run a project first.", .Footnote, .Secondary)
+        }
+    }
+}
+
+fn App.panes(s: App, mut v: ui.View<Msg>, e: vein.Env, room: ui.Size) {
+    let n = s.stage.panes.len()
+    let gap = GAP
+    if s.stage.large && n > 1 {
+        v.col("panes", ui.Box { w: .Fixed(room.w), h: .Fill, pad: ui.Insets.all(gap) }) { mut v => s.pane(mut v, e, s.stage.at, ui.Size { w: room.w - gap * 2.0, h: room.h - gap * 2.0 }) }
+        return
+    }
+    let across = columns_of(n, room.w)
+    let down = (n + across - 1) / across
+    let h = ((room.h - gap * (down + 1).to_f32()) / down.to_f32()).floor()
+    v.col("panes", ui.Box { w: .Fixed(room.w), h: .Fill, gap, pad: ui.Insets.all(gap) }) { mut v =>
+        for y in 0..down {
+            // The last line may hold fewer, and they are wider then.
+            let here = std.num.min<u64>(n - y * across, across)
+            let w = ((room.w - gap * (here + 1).to_f32()) / here.to_f32()).floor()
+            v.row("line$y", ui.Box { w: .Fill, h: .Fixed(h), gap }) { mut v =>
+                for x in 0..here { s.pane(mut v, e, y * across + x, ui.Size { w, h }) }
+            }
+        }
+    }
+}
+
+/// Why the latest save of it did not build, "" when it did.
+fn App.wrong_of(s: App, p: Pane) -> str {
+    for r in s.runs { if r.project == p.folder && r.app == p.app && r.wrong != "" { return r.wrong.clone() } }
+    ""
+}
+
+/// What is being done about one that cannot be seen, "" when nothing is.
+fn App.coming(s: App, p: Pane) -> str {
+    for x in s.started {
+        if x.folder == p.folder && (x.app == "" || x.app == p.app) && (x.place == "" || x.place == p.kind) && (x.device == "" || p.device == "" || x.device == p.device) {
+            return if x.said.len() > 0 { x.said[x.said.len() - 1].clone() } else { "Starting..." }
+        }
+    }
+    for r in s.runs { if r.project == p.folder && r.app == p.app && r.place == "" && r.pid is .Some(_) { return "Building..." } }
+    if p.why == "Starting..." && !s.listed { "Starting..." } else { "" }
+}
+
+/// Mono lines of a start or a failure, footnote and secondary, most `most` of them from the end.
+fn tail_lines(mut v: ui.View<Msg>, e: vein.Env, key: str, lines: Vec<str>, most: u64) {
+    let st = v.style(ui.Style { font: ui.Font.sized(e.pt(e.theme.text.footnote), ui.FACE_MONO), color: .Some(e.color(.Secondary)), pad: ui.Insets.zero() })
+    let from = if lines.len() > most { lines.len() - most } else { 0u64 }
+    v.col(key, ui.Box { w: .Fill, align: .Start, gap: 2.0 }) { mut v =>
+        for i in from..lines.len() { v.text_box("l$i", lines[i].clone(), .Fill, .Hug, st, 1) }
+    }
+}
+
+fn App.pane(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, size: ui.Size) {
+    let p = s.stage.panes[i]
+    let st = s.pane_state(p.clone())
+    let live = s.runs.any({ r => run_serves(r.clone(), p.folder.clone(), p.app.clone(), p.kind.clone(), p.device.clone()) })
+    let name = s.pane_name(p.clone())
+    let several = s.stage.panes.len() > 1
+    let narrow = size.w < 560.0
+    let very = size.w < 380.0
+    let show_start = st.kind is .Stopped || (st.kind is .Failed && !live)
+    let show_restart = st.kind is .Running || (st.kind is .Failed && live)
+    let show_stop = st.kind is .Running || st.kind is .Starting || st.kind is .Building || st.kind is .Stopping || (st.kind is .Failed && live)
+    let edge = v.style(ui.Style { border_w: 1.0, border: .Some(if several && s.stage.at == i { e.color(.Tint) } else { e.of(e.theme.colors.line) }), radius: 8.0, clip_children: true, pad: ui.Insets.zero() })
+    v.col("pane:${p.seat}", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: edge }) { mut v =>
+        v.describe_label(s.pane_label(p.clone()))
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(HEAD), align: .Center, gap: e.space(.Near), pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+            if p.visit != "" {
+                vein.span(mut v, e, "name", "What ${p.visit} sees", .Subheadline, .Primary)
+            } else if p.kind == "mac" && p.apps.len() > 1 {
+                vein.pressable(mut v, e, "name", "App: $name", ui.Box { w: .Hug, h: .Fixed(HEAD) }, .Stage(.Pick(p.seat.clone()))) { mut v, _press =>
+                    v.row("in", ui.Box { w: .Hug, h: .Fixed(HEAD), align: .Center, gap: 4.0 }) { mut v =>
+                        vein.span(mut v, e, "t", "App: $name", .Subheadline, .Primary, 0.8)
+                        vein.image(mut v, e, "open", "chevron.down", 12.0, .Primary, ui.FACE_SEMIBOLD)
+                    }
+                }
+                if s.stage.at == i {
+                    let actions: Vec<vein.Action> = [vein.Action { words: if a.app_json.name != "" { a.app_json.name.clone() } else { a.package.clone() } } for a in p.apps]
+                    let checked: Option<u64> = .None
+                    for k in 0..p.apps.len() { if p.apps[k].package == p.app { checked = .Some(k) } }
+                    vein.menu(mut v, e, "apps", actions.view_of(), s.stage.picking, { k => .Stage(.Picked(k)) }, vein.MenuSpec { checked })
+                }
+            } else {
+                // A press on the name chooses the pane, as any press in its header does.
+                vein.pressable(mut v, e, "name", name.clone(), ui.Box { w: .Hug, h: .Fixed(HEAD) }, .Stage(.Focus(p.seat.clone()))) { mut v, _press =>
+                    vein.span(mut v, e, "t", name.clone(), .Subheadline, .Primary, 0.8)
+                }
+            }
+            if !narrow { vein.span(mut v, e, "place", s.pane_place_full(p.clone()), .Footnote, .Secondary, 0.8) }
+            // The pill: the state's word with its dot, and its elapsed time while it starts or builds.
+            vein.status(mut v, e, "pill", kind_words(st.kind.clone()), kind_ink(st.kind.clone()), .Footnote)
+            if st.since > 0 && (st.kind is .Starting || st.kind is .Building) {
+                vein.ticking(mut v, e, "since", .Up(st.since.to_f64()), .Footnote, kind_ink(st.kind.clone()))
+            }
+            if (p.kind == "sim" || p.kind == "android") && p.shot_taken > 0 && p.why != "" && st.kind is .Running {
+                vein.span(mut v, e, "devwhy", p.why.clone(), .Footnote, .Red, 0.8)
+            }
+            v.spacer("room", .Fill, .Fixed(0.0))
+            if narrow {
+                vein.button(mut v, e, "more", "More", .Stage(.MoreMenu(p.seat.clone(), if very { 2 } else { 1 })), vein.ButtonSpec { style: .Bordered, size: .Small })
+                if s.stage.at == i && s.stage.more_seat == p.seat && s.stage.more_menu.is_some() {
+                    let actions: Vec<vein.Action> = [vein.Action { words: s.more_label(p.clone(), c.clone()) } for c in s.stage.more_codes.clone()]
+                    vein.menu(mut v, e, "more-menu", actions.view_of(), s.stage.more_menu, { k => .Stage(.MorePicked(p.seat.clone(), k)) })
+                }
+            }
+            if show_restart && !narrow {
+                vein.button(mut v, e, "restart", "Restart", .Stage(.RestartPane(p.seat.clone())), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: s.cannot(.Restart(p.seat.clone())) != "" }, "arrow.clockwise")
+            }
+            if show_stop {
+                vein.button(mut v, e, "stop", "Stop", .Stage(.StopPane(p.seat.clone())), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: s.cannot(.Stop(p.seat.clone())) != "" }, "stop.fill")
+            }
+            if show_start {
+                vein.button(mut v, e, "start", "Start", .Stage(.StartPane(p.seat.clone())), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: s.cannot(.Start(p.seat.clone())) != "" }, "play.fill")
+            }
+            if !narrow {
+                vein.tooltip(mut v, e, "awaytip", "Takes the pane off the stage. The app keeps running.", vein.TipSpec {}) { mut v =>
+                    vein.button(mut v, e, "away", "Put away", .Stage(.Away(p.seat.clone())), vein.ButtonSpec { style: .Bordered, size: .Small }, "xmark")
+                }
+            }
+        }
+        s.tools_row(mut v, e, i, p.clone(), st.clone(), size)
+        if p.hint != "" {
+            v.row("hint", ui.Box { w: .Fill, h: .Fixed(28.0), align: .Center, gap: e.space(.Near), pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+                vein.span(mut v, e, "words", p.hint.clone(), .Footnote, .Secondary, 0.8)
+                v.spacer("room", .Fill, .Fixed(0.0))
+                vein.button(mut v, e, "dismiss", "Dismiss", .Stage(.ClearHint(p.seat.clone())), vein.ButtonSpec { style: .Bordered, size: .Small })
+            }
+        }
+        let extra = HEAD + TOOLS + (if p.hint != "" { 28.0 } else { 0.0 })
+        let seen = ui.Size { w: size.w - 2.0, h: size.h - extra - 2.0 }
+        v.stack("body", ui.Box.fixed(seen.w, seen.h)) { mut v =>
+            if st.kind is .Starting || st.kind is .Building { s.starting_body(mut v, e, p.clone(), st.clone(), seen) }
+            else if st.kind is .Failed { s.failed_body(mut v, e, p.clone(), st.clone(), live, seen) }
+            else if st.kind is .Stopped { s.stopped_body(mut v, e, p.clone(), st.clone(), seen) }
+            else if p.kind == "web" { s.web_body(mut v, e, i, p.clone(), seen) }
+            else if p.kind == "sim" || p.kind == "android" { s.device_body(mut v, e, i, p.clone(), seen) }
+            else { s.mac_body(mut v, e, i, p.clone(), seen) }
+        }
+    }
+}
+
+/// The tools row, shown in every state at one height, its buttons disabled with the reason beside them
+/// when they cannot act, so the picture under it never jumps.
+fn App.tools_row(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, p: Pane, st: PaneState, size: ui.Size) {
+    let very = size.w < 380.0
+    let reason = if p.kind == "mac" { s.cannot(.Offers(p.seat.clone())) } else { s.cannot(.Input(p.seat.clone())) }
+    v.row("tools", ui.Box { w: .Fill, h: .Fixed(TOOLS), align: .Center, gap: e.space(.Near), pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+        if !very {
+            if p.kind == "web" {
+                vein.button(mut v, e, "webback", "Page back", .Stage(.WebNav(p.seat.clone(), "back")), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: !p.web_back || s.cannot(.WebBack(p.seat.clone())) != "" })
+                vein.button(mut v, e, "webfwd", "Page forward", .Stage(.WebNav(p.seat.clone(), "forward")), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: !p.web_forward || s.cannot(.WebForward(p.seat.clone())) != "" })
+                vein.button(mut v, e, if p.web_loading { "webstop" } else { "webreload" }, if p.web_loading { "Stop loading" } else { "Reload page" }, .Stage(.WebNav(p.seat.clone(), if p.web_loading { "stop" } else { "reload" })), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: s.cannot(.ReloadWeb(p.seat.clone())) != "" })
+                s.size_choice(mut v, e, i, p.clone())
+                if p.web_title != "" { vein.span(mut v, e, "webtitle", p.web_title.clone(), .Footnote, .Secondary, 0.8) }
+                v.spacer("room", .Fill, .Fixed(0.0))
+                vein.button(mut v, e, "openweb", "Open in browser", .Stage(.OpenBrowser(p.seat.clone())), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: s.cannot(.OpenBrowser(p.seat.clone())) != "" }, "safari")
+            } else if p.kind == "sim" || p.kind == "android" {
+                vein.button(mut v, e, "backdev", "App back", .Stage(.BackDevice(p.seat.clone())), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: s.cannot(.BackDevice(p.seat.clone())) != "" }, "chevron.backward")
+                vein.button(mut v, e, "turndev", "Turn", .Stage(.TurnDevice(p.seat.clone())), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: s.cannot(.TurnDevice(p.seat.clone())) != "" }, "rotate.right")
+                vein.button(mut v, e, "devpick", "Device: ${device_words_of(p.clone(), s.devices.clone())}", .Stage(.DevicePick(p.seat.clone())), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: s.cannot(.DeviceMenu(p.seat.clone())) != "" })
+                if s.stage.at == i && s.stage.device_seat == p.seat && s.stage.device_menu.is_some() {
+                    let actions: Vec<vein.Action> = [vein.Action { words: "Automatic" }]
+                    for id in s.stage.device_choices.clone() {
+                        let words = device_words_of(Pane { device: id.clone(), ..p.clone() }, s.devices.clone())
+                        let off = s.devices.any({ d => d.id == id && is_off(d.clone()) })
+                        actions.push(vein.Action { words: if off { "$words (off)" } else { words.clone() }, symbol: symbol_of(Device { place: p.kind.clone(), name: words.clone(), id: id.clone() }), disabled: off })
+                    }
+                    let checked = if p.device == "" { 0u64 } else {
+                        let at = 0u64
+                        for k in 0..s.stage.device_choices.len() { if s.stage.device_choices[k] == p.device { at = k + 1 } }
+                        at
+                    }
+                    vein.menu(mut v, e, "devices-menu", actions.view_of(), s.stage.device_menu, { k => .Stage(.DevicePicked(p.seat.clone(), k)) }, vein.MenuSpec { checked: .Some(checked) })
+                }
+                if st.kind is .Running { vein.span(mut v, e, "typing", "Typing goes to ${p.app}", .Footnote, .Secondary, 0.8) }
+                else { vein.span(mut v, e, "typing", "Click the screen to type", .Footnote, .Secondary, 0.8) }
+                v.spacer("room", .Fill, .Fixed(0.0))
+            } else {
+                s.size_choice(mut v, e, i, p.clone())
+                if p.visit != "" {
+                    vein.button(mut v, e, "myview", "Back to my view", .Stage(.Visit(p.seat.clone(), "")), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: s.cannot(.Offers(p.seat.clone())) != "" })
+                } else {
+                    let open = s.stage.side && s.stage.at == i
+                    vein.button(mut v, e, "offers", if open { "Hide list" } else { "What it offers" }, .Stage(.Side(p.seat.clone())), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: s.cannot(.Offers(p.seat.clone())) != "" }, "list.bullet")
+                }
+                v.spacer("room", .Fill, .Fixed(0.0))
+            }
+        } else {
+            v.spacer("room", .Fill, .Fixed(0.0))
+        }
+        if reason != "" { vein.span(mut v, e, "reason", reason.clone(), .Footnote, .Secondary, 0.8) }
+        vein.span(mut v, e, "copy", s.copy_words(p.folder.clone()), .Footnote, .Secondary, 0.8)
+    }
+}
+
+/// The size choice of a Mac or web pane: "Size: Fit" and its menu.
+fn App.size_choice(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, p: Pane) {
+    vein.pressable(mut v, e, "size", "Size: ${preset_words(p.size_preset.clone())}", ui.Box { w: .Hug, h: .Fixed(TOOLS) }, .Stage(.SizePick(p.seat.clone()))) { mut v, _press =>
+        v.row("in", ui.Box { w: .Hug, h: .Fixed(TOOLS), align: .Center, gap: 4.0 }) { mut v =>
+            vein.span(mut v, e, "t", "Size: ${preset_words(p.size_preset.clone())}", .Footnote, .Secondary, 0.8)
+            vein.image(mut v, e, "open", "chevron.down", 12.0, .Secondary, ui.FACE_SEMIBOLD)
+        }
+    }
+    if s.stage.at == i {
+        let actions: Vec<vein.Action> = [vein.Action { words: if preset_dims(one) == "" { preset_words(one) } else { "${preset_words(one)} ${preset_dims(one)}" } } for one in presets()]
+        vein.menu(mut v, e, "sizes", actions.view_of(), s.stage.sizing, { k => .Stage(.Sized(k)) }, vein.MenuSpec { checked: .Some(preset_index(p.size_preset.clone())) })
+    }
+}
+
+/// Starting or building: the spinner, the elapsed time, and the last lines of the start.
+fn App.starting_body(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Pane, st: PaneState, seen: ui.Size) {
+    let name = s.pane_name(p.clone())
+    let dim = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background)), pad: ui.Insets.zero() })
+    v.col("starting", ui.Box { w: .Fixed(seen.w), h: .Fixed(seen.h), align: .Center, justify: .Center, style: dim }) { mut v =>
+        v.col("mid", ui.Box { w: .Fixed(std.num.min<f32>(seen.w, 560.0)), align: .Center, gap: e.space(.Near) }) { mut v =>
+            vein.activity(mut v, e, "comes")
+            vein.span(mut v, e, "title", "${kind_words(st.kind.clone())} $name", .Headline, .Primary)
+            if st.since > 0 { vein.ticking(mut v, e, "since", .Up(st.since.to_f64()), .Footnote, .Secondary) }
+            if st.tail.len() > 0 {
+                tail_lines(mut v, e, "tail", st.tail.clone(), 8)
+                if st.since > 0 && s.now > 0 && s.now - st.since >= 20 {
+                    vein.span(mut v, e, "still", "Still working. The first build of an app can take a few minutes.", .Footnote, .Secondary)
+                }
+            } else if p.why != "" && p.why != "Starting..." {
+                vein.span(mut v, e, "why", p.why.clone(), .Footnote, .Secondary)
+            } else if !s.started.any({ x => started_matches_pane(x.clone(), p.clone()) }) {
+                vein.span(mut v, e, "outside", "Started outside Vein Desktop, so its output is in that terminal.", .Footnote, .Secondary)
+            }
+            vein.button(mut v, e, "stop", "Stop", .Stage(.StopPane(p.seat.clone())), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: s.cannot(.Stop(p.seat.clone())) != "" }, "stop.fill")
+        }
+    }
+}
+
+/// Failed: why, its start buttons, and its output when there is any.
+fn App.failed_body(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Pane, st: PaneState, live: bool, seen: ui.Size) {
+    let name = s.pane_name(p.clone())
+    let dim = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background)), pad: ui.Insets.zero() })
+    let reason = if st.reason != "" { st.reason.clone() } else { p.why.clone() }
+    v.col("failed", ui.Box { w: .Fixed(seen.w), h: .Fixed(seen.h), align: .Center, justify: .Center, style: dim }) { mut v =>
+        v.col("mid", ui.Box { w: .Fixed(std.num.min<f32>(seen.w, 560.0)), align: .Center, gap: e.space(.Near) }) { mut v =>
+            vein.span(mut v, e, "title", if p.last_live == 0 && p.shot_taken == 0 { "$name did not start" } else { "$name stopped working" }, .Headline, .Primary)
+            if reason != "" { vein.text(mut v, e, "reason", reason.clone(), .Body, .Primary, 8) }
+            v.row("acts", ui.Box { w: .Hug, gap: e.space(.Near) }) { mut v =>
+                if live {
+                    vein.button(mut v, e, "restart", "Restart", .Stage(.RestartPane(p.seat.clone())), vein.ButtonSpec { style: .Bordered, size: .Small }, "arrow.clockwise")
+                } else {
+                    vein.button(mut v, e, "start", "Start", .Stage(.StartPane(p.seat.clone())), vein.ButtonSpec { style: .Bordered, size: .Small }, "play.fill")
+                }
+                if st.tail.len() > 0 {
+                    vein.button(mut v, e, "output", if p.output_open { "Hide output" } else { "Show output" }, .Stage(.ShowOutput(p.seat.clone())), vein.ButtonSpec { style: .Bordered, size: .Small })
+                }
+            }
+            if p.output_open && st.tail.len() > 0 { tail_lines(mut v, e, "outputlines", st.tail.clone(), 200) }
+        }
+    }
+}
+
+/// Stopped: the last picture dimmed on a device pane, or a plain panel, with its word and Start.
+fn App.stopped_body(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Pane, st: PaneState, seen: ui.Size) {
+    let device = p.kind == "sim" || p.kind == "android"
+    if device && p.shot_taken > 0 { s.device_body(mut v, e, 0, p.clone(), seen) }
+    let scrim = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background).with_alpha(if device && p.shot_taken > 0 { 0.72 } else { 1.0 })), pad: ui.Insets.zero() })
+    v.col("stopped", ui.Box { w: .Fixed(seen.w), h: .Fixed(seen.h), align: .Center, justify: .Center, style: scrim }) { mut v =>
+        v.col("mid", ui.Box { w: .Fixed(std.num.min<f32>(seen.w, 560.0)), align: .Center, gap: e.space(.Near) }) { mut v =>
+            let elsewhere = ""
+            for r in s.runs {
+                if r.project == p.folder && r.app == p.app && r.pid is .Some(_) && r.place != "" && r.place != p.kind && elsewhere == "" {
+                    let words = if r.place == "mac" { "This Mac" } else if r.place == "web" { "Web" } else if r.what != "" { r.what.clone() } else { r.place.clone() }
+                    elsewhere = "Running on $words, not here"
+                }
+            }
+            if elsewhere != "" {
+                vein.span(mut v, e, "words", elsewhere.clone(), .Headline, .Primary)
+                if p.why != "" { vein.span(mut v, e, "why", p.why.clone(), .Footnote, .Red) }
+                vein.button(mut v, e, "openhere", "Open here", .Stage(.StartPane(p.seat.clone())), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: s.cannot(.Start(p.seat.clone())) != "" })
+            } else if st.since > 0 {
+                v.row("when", ui.Box { w: .Hug, gap: e.space(.Near) }) { mut v =>
+                    vein.span(mut v, e, "word", "Stopped", .Headline, .Primary)
+                    vein.ticking(mut v, e, "ago", .Ago(st.since.to_f64()), .Headline, .Primary)
+                }
+                vein.button(mut v, e, "start", "Start", .Stage(.StartPane(p.seat.clone())), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: s.cannot(.Start(p.seat.clone())) != "" }, "play.fill")
+            } else {
+                vein.span(mut v, e, "words", if p.why != "" { p.why.clone() } else { "Not running" }, .Headline, .Primary)
+                vein.button(mut v, e, "start", "Start", .Stage(.StartPane(p.seat.clone())), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: s.cannot(.Start(p.seat.clone())) != "" }, "play.fill")
+            }
+        }
+    }
+}
+
+/// A running Mac pane: its live view, with what stands between it and being seen, or a build that did not take.
+fn App.mac_body(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, p: Pane, seen: ui.Size) {
+    let mine = p.visit == ""
+    let shown_size = display_size(p.clone(), seen)
+    v.col("macbox", ui.Box { w: .Fixed(seen.w), h: .Fixed(seen.h), align: .Center, justify: .Center }) { mut v =>
+        beside.live(mut v, "live", shown_size, p.shown(), beside.Live { runs: mine, held: mine && p.why == "", visits: !mine })
+    }
+    let wrong = s.wrong_of(p.clone())
+    if p.why != "" {
+        let dim = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background)), pad: ui.Insets.zero() })
+        v.col("why", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: e.space(.Near), style: dim }) { mut v =>
+            if wrong != "" { vein.text(mut v, e, "wrong", wrong.clone(), .Footnote, .Red, 6) }
+            let coming = s.coming(p.clone())
+            if coming != "" { vein.activity(mut v, e, "comes") }
+            vein.span(mut v, e, "words", if coming != "" { coming.clone() } else { p.why.clone() }, .Subheadline, .Secondary, 0.7)
+        }
+    } else if wrong != "" {
+        // The picture goes on, and is of the code before.
+        v.col("old", ui.Box { w: .Fill, pad: ui.Insets.all(10.0) }) { mut v =>
+            vein.callout(mut v, e, "wrong", wrong.clone(), vein.CalloutSpec { kind: .Error, title: "The last save did not build. You are seeing the version before it.", symbol: "exclamationmark.triangle.fill" }) { mut _v => }
+        }
+    }
+    let _ = i
+}
+
+/// A web pane's body: its page in a native web view at the pane's size, centered in its cell.
+fn App.web_body(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, p: Pane, seen: ui.Size) {
+    let box = display_size(p.clone(), seen)
+    v.col("webbox", ui.Box { w: .Fixed(seen.w), h: .Fixed(seen.h), align: .Center, justify: .Center }) { mut v =>
+        if p.url == "" {
+            let coming = s.coming(p.clone())
+            let words = if coming != "" { coming.clone() } else if p.why != "" { p.why.clone() } else { "Starting..." }
+            let dim = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background)), pad: ui.Insets.zero() })
+            v.col("why", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: e.space(.Near), style: dim }) { mut v =>
+                if coming != "" || p.why == "" || p.why == "Starting..." { vein.activity(mut v, e, "comes") }
+                vein.span(mut v, e, "words", words, .Subheadline, .Secondary, 0.7)
+            }
+        } else {
+            let seat = p.seat.clone()
+            let what: webview.View = .Page { name: "page:${p.seat}", url: p.url.clone(), rules: webview.Rules { hosts: ["localhost"] }, refused: native.never_opened_schemes() }
+            native.show(mut v, "page:${p.seat}", what, .Fixed(box.w), .Fixed(box.h), 0.0) { ev => .Some(.WebAt(seat.clone(), ev)) }
+        }
+    }
+    let _ = i
+}
+
+/// A simulator or Android pane's body: the latest picture `vein do picture` took, tapped through to the app,
+/// in a frame with the device's own outline. Touch, keys and typing go to the app only while it stands
+/// Running; the stage's own shortcuts always pass through to the stage.
+fn App.device_body(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, p: Pane, seen: ui.Size) {
+    let source = "plugin:desk:${p.shot_taken}:${pane_picture_file(p.clone())}"
+    let content: ui.Size = device_content_size(p.clone(), if p.shot_taken > 0 { v.picture_shape(source.clone()) } else { .None })
+    let (box, bezel, corner) = device_fit(seen, content, p.kind.clone())
+    let frame = v.style(ui.Style { bg: .Some(e.of(vein.same(0x17181au32))), radius: corner + bezel, squircle: true, border_w: 1.0, border: .Some(e.of(e.theme.colors.line)), clip_children: true, pad: ui.Insets.zero() })
+    let screen = v.style(ui.Style { radius: corner, squircle: true, clip_children: true, pad: ui.Insets.zero() })
+    let dim = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background)), radius: corner, squircle: true, clip_children: true, pad: ui.Insets.zero() })
+    let live = s.pane_state(p.clone()).kind is .Running
+    v.col("devbox", ui.Box { w: .Fixed(seen.w), h: .Fixed(seen.h), align: .Center, justify: .Center }) { mut v =>
+        v.col("frame", ui.Box { w: .Fixed(box.w + bezel * 2.0), h: .Fixed(box.h + bezel * 2.0), pad: ui.Insets.all(bezel), style: frame }) { mut v =>
+        if p.shot_taken > 0 {
+            v.col("tapbox", ui.Box { w: .Fixed(box.w), h: .Fixed(box.h), style: screen }) { mut v =>
+                v.takes_focus()
+                v.picture("shot", box, source.clone(), .Contain)
+                v.describe_image("${p.app} screen")
+                v.on_input({ move ev =>
+                    match ev.kind.clone() {
+                        .Down { clicks, .. } => if !live { .Take } else {
+                            match map_contain(box, content, ev.x, ev.y) {
+                                .Some((ax, ay)) => .Send(.Stage(.DownDevice(p.seat.clone(), ax, ay, clicks, ev.time_ns))),
+                                .None => .Take,
+                            }
+                        },
+                        .Move => if !live { .Take } else {
+                            match map_contain(box, content, ev.x, ev.y) {
+                                .Some((ax, ay)) => .Send(.Stage(.MoveDevice(p.seat.clone(), ax, ay))),
+                                .None => {
+                                    if p.touch is .Some(_) {
+                                        let (ax, ay) = clamp_contain(box, content, ev.x, ev.y)
+                                        .Send(.Stage(.MoveDevice(p.seat.clone(), ax, ay)))
+                                    } else { .Take }
+                                },
+                            }
+                        },
+                        .Up { .. } => if !live { .Take } else {
+                            match map_contain(box, content, ev.x, ev.y) {
+                                .Some((ax, ay)) => .Send(.Stage(.UpDevice(p.seat.clone(), ax, ay, ev.time_ns))),
+                                .None => {
+                                    if p.touch is .Some(_) {
+                                        let (ax, ay) = clamp_contain(box, content, ev.x, ev.y)
+                                        .Send(.Stage(.UpDevice(p.seat.clone(), ax, ay, ev.time_ns)))
+                                    } else { .Take }
+                                },
+                            }
+                        },
+                        .Wheel { dy, .. } => if !live { .Take } else {
+                            match map_contain(box, content, ev.x, ev.y) {
+                                .Some((ax, ay)) => .Send(.Stage(.WheelDevice(p.seat.clone(), ax, ay, dy * content.h / box.h))),
+                                .None => .Send(.Stage(.WheelDevice(p.seat.clone(), content.w * 0.5, content.h * 0.5, dy * content.h / box.h))),
+                            }
+                        },
+                        .Key { key, .. } => {
+                            if app_shortcut(key, ev.mods) { .Pass } else {
+                                let words = door_key(key, ev.mods)
+                                if !live || words == "" { .Take } else { .Send(.Stage(.KeyDevice(p.seat.clone(), words))) }
+                            }
+                        },
+                        .Text { text } => {
+                            if !live || text == "" { .Take } else { .Send(.Stage(.TextDevice(p.seat.clone(), text.clone()))) }
+                        },
+                        _ => .Pass,
+                    }
+                })
+            }
+        } else {
+            v.col("why", ui.Box { w: .Fixed(box.w), h: .Fixed(box.h), align: .Center, justify: .Center, gap: e.space(.Near), style: dim }) { mut v =>
+                let coming = s.coming(p.clone())
+                if coming != "" || p.why == "" || p.why == "Starting..." { vein.activity(mut v, e, "comes") }
+                vein.span(mut v, e, "words", if coming != "" { coming.clone() } else if p.why == "" { "Starting..." } else { p.why.clone() }, .Subheadline, .Secondary, 0.7)
+            }
+        }
+        }
+    }
+    let _ = i
+}
+
+/// The groups of what is offered, in the order the app says them, with only what `typed` is in.
+pub fn grouped(all: Vec<vein.Offer>, typed: str) -> Vec<(str, Vec<vein.Offer>)> {
+    let out: Vec<(str, Vec<vein.Offer>)> = []
+    let low = std.text.ascii_lower_str(typed)
+    for o in all {
+        if !std.text.ascii_lower_str("${o.group} ${o.name}").contains(low) { continue }
+        let at: Option<u64> = .None
+        for i in 0..out.len() { if out[i].0 == o.group { at = .Some(i) } }
+        if at is .Some(i) { out[i].1.push(o.clone()) } else { out.push((o.group.clone(), [o.clone()])) }
+    }
+    out
+}
+
+/// A line of the list beside the stage, over its whole width.
+fn side_row(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, more: str, on: bool, move msg: Msg) {
+    let look = v.style(ui.Style { bg: if on { .Some(e.of(e.theme.colors.pressed)) } else { .None }, radius: 6.0, pad: ui.Insets.zero() })
+    vein.pressable(mut v, e, key, if more == "" { words.clone() } else { "$words, $more" }, ui.Box { w: .Fill, style: look }, move msg) { mut v, _press =>
+        v.row("in", ui.Box { w: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { left: 8.0, top: 5.0, right: 8.0, bottom: 5.0 } }) { mut v =>
+            vein.span(mut v, e, "t", words, .Subheadline, .Primary)
+            if more != "" { vein.span(mut v, e, "more", more, .Footnote, .Secondary, 0.8) }
+        }
+    }
+}
+
+/// More than this in one group come folded.
+const LONG: u64 = 14
+
+/// The head of a group that can be folded.
+fn fold_head(mut v: ui.View<Msg>, e: vein.Env, group: str, n: u64, open: bool) {
+    vein.pressable(mut v, e, "f:$group", "$group, $n", ui.Box { w: .Fill }, .Stage(.Fold(group.clone()))) { mut v, _press =>
+        v.row("in", ui.Box { w: .Fill, align: .Center, gap: 6.0, pad: ui.Insets { left: 8.0, top: 12.0, right: 8.0, bottom: 4.0 } }) { mut v =>
+            vein.span(mut v, e, "t", group, .Footnote, .Secondary)
+            if !open { vein.span(mut v, e, "n", "$n", .Footnote, .Tertiary) }
+            v.spacer("room", .Fill, .Fixed(0.0))
+            vein.image(mut v, e, "open", if open { "chevron.down" } else { "chevron.right" }, 12.0, .Secondary, ui.FACE_SEMIBOLD)
+        }
+    }
+}
+fn side_head(mut v: ui.View<Msg>, e: vein.Env, words: str) {
+    v.row("g:$words", ui.Box { w: .Fill, pad: ui.Insets { left: 8.0, top: 12.0, right: 8.0, bottom: 4.0 } }) { mut v => vein.span(mut v, e, "t", words, .Footnote, .Secondary) }
+}
+
+/// Who else works in the app that was pressed last, and what it can show. `cover` stands over the panes.
+fn App.offers_side(s: App, mut v: ui.View<Msg>, e: vein.Env, cover: bool) {
+    let i = s.stage.at
+    let p = s.stage.panes[i]
+    let side = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.card)), pad: ui.Insets.zero() })
+    let wide: ui.Sizing = if cover { .Fill } else { .Fixed(SIDE) }
+    v.col("offers:${p.seat}", ui.Box { w: wide, h: .Fill, gap: e.space(.Near), style: side, pad: ui.Insets { left: 6.0, top: 6.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(HEAD), align: .Center, gap: e.space(.Near) }) { mut v =>
+            vein.span(mut v, e, "name", s.pane_name(p.clone()), .Subheadline, .Primary)
+            vein.span(mut v, e, "copy", s.copy_words(p.folder.clone()), .Footnote, .Secondary, 0.7)
+        }
+        if p.offers.len() > 0 { vein.find_field(mut v, e, "find", "Find", s.stage.find, 0, { move x => .Stage(.Find(x)) }) }
+        v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 1.0 }) { mut v =>
+            if p.others.len() > 0 && s.stage.find == "" {
+                side_head(mut v, e, "At work here")
+                side_row(mut v, e, "me", "My view", seat_words(p.clone(), p.at.clone()), p.visit == "", .Stage(.Visit(p.seat.clone(), "")))
+                for o in p.others.clone() { side_row(mut v, e, "who:${o.name}", o.name.clone(), seat_words(p.clone(), o.at.clone()), p.visit == o.name, .Stage(.Visit(p.seat.clone(), o.name.clone()))) }
+            }
+            if p.offers.len() == 0 { vein.text(mut v, e, "none", if p.why != "" { "What it can show is listed here once it runs." } else { p.no_offers.clone() }, .Footnote, .Secondary) }
+            let groups = grouped(p.offers.clone(), s.stage.find.clone())
+            if p.offers.len() > 0 && s.stage.find != "" && groups.len() == 0 { vein.text(mut v, e, "nothing", "Nothing matches", .Footnote, .Secondary) }
+            for (group, those) in groups {
+                let open = s.stage.find != "" || (those.len() <= LONG) != s.stage.turned.any({ x => x == group.clone() })
+                fold_head(mut v, e, group.clone(), those.len(), open)
+                if open { for o in those { side_row(mut v, e, "o:$group:${o.name}", o.name.clone(), "", p.visit == "" && o.address == p.at, .Stage(.Go(p.seat.clone(), o.address.clone()))) } }
+            }
+        }
+    }
+}

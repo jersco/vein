@@ -9,13 +9,13 @@ pub struct Device { pub place: str = "", pub name: str = "", pub id: str = "", p
 /// A line of `vein ps --all --json`: one app at one place, or with no process, a project where nothing runs.
 /// `device` is the simulator or emulator it runs on, "" where it has none (or where an older `ps` said none).
 @derive(std.Json)
-pub struct Run { pub app: str = "", pub place: str = "", pub what: str = "", pub pid: Option<u64> = .None, pub project: str = "", pub wrong: str = "", pub name: str = "", pub title: str = "", pub branch: str = "", pub saved: str = "", pub saved_at: i64 = 0, pub shown_at: i64 = 0, pub device: str = "" }
+pub struct Run { pub app: str = "", pub place: str = "", pub what: str = "", pub pid: Option<u64> = .None, pub project: str = "", pub wrong: str = "", pub name: str = "", pub title: str = "", pub branch: str = "", pub saved: str = "", pub saved_at: i64 = 0, pub shown_at: i64 = 0, pub device: str = "", pub started_at: i64 = 0 }
 
 /// A `vein dev` this app started, until it ends or `ps` shows it running: the folder and the last lines it said.
 /// What it was started for is keyed exactly — folder, app, place and device — so one pane's start never blocks
 /// another place or device of the same project. "" in `app`, `place` or `device` is a start asked for before
 /// `vein config` said which app it would be, and matches any of that field.
-pub struct Started { pub folder: str, pub app: str = "", pub said: Vec<str> = [], pub place: str = "", pub device: str = "" }
+pub struct Started { pub folder: str, pub app: str = "", pub said: Vec<str> = [], pub place: str = "", pub device: str = "", pub since: i64 = 0 }
 
 /// Something to tell the person, until they close it.
 pub struct Note { pub good: bool, pub title: str, pub words: str }
@@ -91,6 +91,10 @@ pub enum Msg {
     Copies(str)
     /// What is typed to find one of them.
     Find(str)
+    /// Stops one app of a folder everywhere it runs, by folder and app.
+    StopApp(str, str)
+    /// Shows one app at one place on one device: focuses its pane, or puts one up.
+    ShowRun(str, str, str, str)
     Dismiss
     None
 }
@@ -109,6 +113,10 @@ pub struct App {
     started: Vec<Started> = []
     /// Devices being turned on, by `key_of`.
     turning: Vec<str> = []
+    /// When each of those was asked for, by `key_of`, for its ticking time.
+    turning_at: Vec<(str, i64)> = []
+    /// The devices list was put away while no pane stood on the stage.
+    devices_closed: bool = false
     note: Option<Note> = .None
     /// A `ps` or a `devices` that has not answered yet is not asked again.
     asking_runs: bool = false
@@ -127,6 +135,22 @@ pub struct App {
     inside: Inside = Inside {}
     stage: Stage = Stage {}
     agents: Agents = Agents {}
+    /// Apps being stopped (`stop_key` of each), until `ps` no longer shows them or the stop fails.
+    stopping: Vec<str> = []
+    /// Panes whose Start waits for the first `ps`, by seat.
+    start_when_listed: Vec<str> = []
+    /// Folders whose Run or unseen start waits for the first `ps`.
+    run_when_listed: Vec<str> = []
+    /// A failure with no pane to lay it on: the folder (or folder|app) it belongs to, and its words.
+    row_faults: Vec<(str, str)> = []
+    /// Why a device did not turn on, by `key_of`, until it is turned on or off the list.
+    device_faults: Vec<(str, str)> = []
+    /// The moment last told, for `since` fills and waiting stamps.
+    now: i64 = 0
+    /// Which `ps` is being waited for (`ps`, then `ps:1`, ...): a stale answer is ignored.
+    ps_n: u64 = 0
+    /// Ticks the current `ps` has gone unanswered.
+    ps_wait: u64 = 0
     /// The menu of the menu bar is open and has not been told what runs now.
     menu_waits: bool = false
     system: vein.System = vein.System {}
@@ -164,14 +188,36 @@ pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
 
 // What is asked of vein
 
+/// How long a `desk.run` of these words may run: a build can take minutes (`session` 600, `do` and a
+/// device start 180, the rest 60), said at the one place every ask goes through.
+pub fn ask_secs_of(args: Vec<str>) -> u64 {
+    if args.len() > 0 && args[0] == "session" { return 600 }
+    if args.len() > 0 && args[0] == "do" { return 180 }
+    if args.len() > 1 && args[0] == "devices" && args[1] == "start" { return 180 }
+    60
+}
+
 fn ask<Msg>(mut cmds: ui.Cmds<Msg>, tag: str, move args: Vec<str>, folder: str = "") {
-    let _ = native.send(mut cmds, desk.Call.Run { tag: tag.clone(), args, folder: folder.clone() })
+    let secs = ask_secs_of(args.clone())
+    let _ = native.send(mut cmds, desk.Call.Run { tag: tag.clone(), args, folder: folder.clone(), secs })
 }
 
 fn App.ask_runs(mut s: App, mut cmds: ui.Cmds<Msg>) {
     if s.asking_runs { return }
     s.asking_runs = true
-    ask(mut cmds, "ps", ["ps", "--all", "--json"])
+    s.ps_wait = 0
+    ask(mut cmds, if s.ps_n == 0 { "ps" } else { "ps:${s.ps_n}" }, ["ps", "--all", "--json"])
+}
+
+/// Whether `tag` is the `ps` being waited for: `ps` first, then `ps:<n>` after a re-ask. An older
+/// answer still on its way is stale and dropped, so an unanswered `ps` cannot stick for a minute.
+fn App.ps_current(s: App, tag: str) -> bool {
+    if tag == "ps" { return s.ps_n == 0 }
+    if tag.starts_with("ps:") {
+        let n = std.num.parse_u64(tag[3..].clone()) ?? u64.MAX
+        return n == s.ps_n && s.ps_n > 0
+    }
+    false
 }
 
 fn App.ask_devices(mut s: App, mut cmds: ui.Cmds<Msg>) {
@@ -293,18 +339,133 @@ priv const NO_DEVICES: str = "vein devices did not work"
 /// What went wrong by itself, and went right the next time, is no news any more.
 fn App.mended(mut s: App, title: str) { if s.note is .Some(n) && n.title == title { s.note = .None } }
 
+/// Lays `words` as the row fault of `key`, replacing an older one for the same row.
+fn App.row_fault(mut s: App, key: str, words: str) {
+    if words == "" { return }
+    for i in 0..s.row_faults.len() { if s.row_faults[i].0 == key { s.row_faults[i].1 = words.clone(); return } }
+    s.row_faults.push((key.clone(), words.clone()))
+}
+
+fn App.row_mended(mut s: App, key: str) { s.row_faults.retain { f => f.0 != key } }
+
+/// A failure of this app: `fault` on every pane of it that matches (`app` "" matches any app of the
+/// folder), or the project row when no pane is there to say it.
+fn App.fault_app(mut s: App, folder: str, app: str, words: str) {
+    if words == "" { return }
+    let said = false
+    for i in 0..s.stage.panes.len() {
+        if s.stage.panes[i].folder != folder || (app != "" && s.stage.panes[i].app != app) { continue }
+        s.stage.panes[i].fault = words.clone()
+        if s.stage.panes[i].why == "" || s.stage.panes[i].why == "Starting..." { s.stage.panes[i].why = words.clone() }
+        said = true
+    }
+    if !said { s.row_fault(if app == "" { folder.clone() } else { stop_key(folder.clone(), app.clone()) }, words) }
+}
+
+/// An action that failed while the app runs: `hint` on the panes of this app that match, else the row.
+fn App.hint_app(mut s: App, folder: str, app: str, words: str) {
+    if words == "" { return }
+    let said = false
+    for i in 0..s.stage.panes.len() {
+        if s.stage.panes[i].folder != folder || (app != "" && s.stage.panes[i].app != app) { continue }
+        s.stage.panes[i].hint = words.clone()
+        said = true
+    }
+    if !said { s.row_fault(if app == "" { folder.clone() } else { stop_key(folder.clone(), app.clone()) }, words) }
+}
+
+/// A hint on the pane with `seat`.
+fn App.hint_seat(mut s: App, seat: str, words: str) {
+    if words == "" { return }
+    for i in 0..s.stage.panes.len() { if s.stage.panes[i].seat == seat { s.stage.panes[i].hint = words.clone(); return } }
+}
+
+/// A device that did not turn on, by `key_of`: its row says it (red), not the notice.
+fn App.device_fault(mut s: App, key: str, words: str) {
+    if words == "" { return }
+    for i in 0..s.device_faults.len() { if s.device_faults[i].0 == key { s.device_faults[i].1 = words.clone(); return } }
+    s.device_faults.push((key.clone(), words.clone()))
+}
+
+/// The moment for a new `since`: what is known, or 1 while `application.now` is asked, filled by `.Now`.
+fn App.stamp(mut s: App, mut cmds: ui.Cmds<Msg>) -> i64 {
+    if s.now > 0 { return s.now }
+    let _ = application.now(mut cmds)
+    1
+}
+
+/// What queued for the first `ps` runs now: each queued pane starts (or joins) once, each queued folder
+/// is run. With `force` (the `ps` failed) the starts go ahead without what `ps` would have said.
+fn App.release_starts(mut s: App, force: bool, mut cmds: ui.Cmds<Msg>) {
+    let seats = s.start_when_listed.clone()
+    s.start_when_listed = []
+    for seat in seats {
+        let i = s.pane_index_of(seat.clone()) ?? u64.MAX
+        if i == u64.MAX { continue }
+        let p = s.stage.panes[i].clone()
+        let outcome = s.begin_place_force(p.folder.clone(), p.app.clone(), p.kind.clone(), p.device.clone(), p.seat.clone(), p.kind == "mac", force, mut cmds)
+        if outcome == "live" && p.kind != "mac" { s.stage.panes[i].why = "Opening ${p.app} on ${kind_words_of(p.kind.clone())}…" }
+        else if outcome == "starting" || outcome == "building" { s.stage.panes[i].why = "${p.app} is starting ${kind_words_of(p.kind.clone())}; this pane shows it when it is up." }
+        else if outcome == "spawned" { s.stage.panes[i].why = "Starting..." }
+        if p.kind != "mac" { s.poll_on(mut cmds) }
+    }
+    let folders = s.run_when_listed.clone()
+    s.run_when_listed = []
+    for queued in folders {
+        let parts: Vec<str> = [p.clone() for p in queued.split("\t")]
+        let folder = if parts.len() > 0 { parts[0].clone() } else { "" }
+        let app = if parts.len() > 1 { parts[1].clone() } else { "" }
+        let unseen = parts.len() > 2 && parts[2] == "1"
+        s.start_folder(folder.clone(), app.clone(), unseen, mut cmds)
+    }
+}
+
+/// Queues a folder start for the first `ps`, as `folder\tapp\tunseen`, once.
+fn App.queue_folder(mut s: App, folder: str, app: str, unseen: bool) {
+    let queued = "$folder\t$app\t${if unseen { "1" } else { "0" }}"
+    if !s.run_when_listed.any({ q => q == queued }) { s.run_when_listed.push(queued) }
+}
+
+/// Runs a folder's app, as `.Run` and `.Unseen` ask, once the first `ps` has been answered or has
+/// failed: nothing is started twice for one asking.
+fn App.start_folder(mut s: App, folder: str, app: str, unseen: bool, mut cmds: ui.Cmds<Msg>) {
+    if s.started.any({ x => x.folder == folder && (x.app == "" || x.app == app) }) { return }
+    s.note = .None
+    s.started.push(Started { folder: folder.clone(), app: app.clone(), since: s.stamp(mut cmds) })
+    s.tick_on(mut cmds)
+    ask(mut cmds, if unseen { "apps:$folder" } else { "run:$folder" }, ["config", "--json"], folder.clone())
+}
+
 fn App.ran(mut s: App, tag: str, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
-    if tag == "ps" {
+    if tag == "ps" || tag.starts_with("ps:") {
+        if !s.ps_current(tag.clone()) { return }
         s.asking_runs = false
+        s.ps_wait = 0
         // `ps` of an older vein does not know `--all`, and says so as a wrong word: code 2.
-        if code == 2 { s.tool = .Old; return }
-        if code != 0 { s.note = .Some(Note { good: false, title: NO_RUNS, words: last_lines(out) }); return }
+        if code == 2 { s.tool = .Old; s.release_starts(true, mut cmds); return }
+        if code != 0 {
+            s.note = .Some(Note { good: false, title: NO_RUNS, words: last_lines(out) })
+            s.release_starts(true, mut cmds)
+            return
+        }
         s.mended(NO_RUNS)
         s.runs = std.json.decode<Vec<Run>>(listed_line(out)) ?? []
         // What `ps` shows running is no longer starting: its entry goes, so a later pane for that exact
         // place and device asks the live session instead of being told something is still starting.
         s.started.retain { x => !started_done(x, s.runs.clone()) }
+        // A pane now served at its own place is live, not opening; a stop whose app `ps` no longer
+        // shows is done; and a row fault for an app that runs again is mended.
+        for i in 0..s.stage.panes.len() {
+            let p = s.stage.panes[i].clone()
+            if s.runs.any({ r => run_serves(r.clone(), p.folder.clone(), p.app.clone(), p.kind.clone(), p.device.clone()) }) {
+                s.stage.panes[i].opening = 0
+                if s.now > 0 { s.stage.panes[i].last_live = s.now }
+                s.row_mended(stop_key(p.folder.clone(), p.app.clone()))
+            }
+        }
+        s.stopping.retain { k => s.runs.any({ r => r.project == k.split("\t")[0] && r.app == k.split("\t")[1].clone() && r.pid is .Some(_) }) }
         s.listed = true
+        s.release_starts(false, mut cmds)
         s.put_wanted()
         s.name_panes()
         s.offers_anew(mut cmds)
@@ -318,13 +479,26 @@ fn App.ran(mut s: App, tag: str, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
         s.devices = std.json.decode<Vec<Device>>(listed_line(out)) ?? []
         s.looked = true
         if s.chosen != "" && s.device(s.chosen) is .None { s.chosen = "" }
+    } else if tag.starts_with("stopapp:") {
+        let rest = tag[8..].clone()
+        let parts: Vec<str> = [p.clone() for p in rest.split("\t")]
+        let folder = if parts.len() > 0 { parts[0].clone() } else { "" }
+        let app = if parts.len() > 1 { parts[1].clone() } else { "" }
+        if code != 0 {
+            s.stopping.retain { k => k != stop_key(folder.clone(), app.clone()) }
+            s.hint_app(folder.clone(), app.clone(), last_lines(out, 2))
+        }
+        s.ask_runs(mut cmds)
     } else if tag.starts_with("stop:") {
-        if code != 0 { s.note = .Some(Note { good: false, title: "Not stopped", words: last_lines(out) }) }
+        let folder = tag[5..].clone()
+        if code != 0 { s.hint_app(folder.clone(), "", last_lines(out, 2)) }
         s.ask_runs(mut cmds)
     } else if tag.starts_with("on:") {
         let key = tag[3..].clone()
         s.turning.retain { k => k != key }
-        if code != 0 { s.note = .Some(Note { good: false, title: "It did not start", words: last_lines(out) }) }
+        s.turning_at.retain { t => t.0 != key }
+        if code == 0 { s.device_faults.retain { f => f.0 != key } }
+        else { s.device_fault(key.clone(), last_lines(out)) }
         s.ask_devices(mut cmds)
     } else if tag.starts_with("open:") {
         let name = name_of(tag[5..].clone())
@@ -338,15 +512,30 @@ fn App.ran(mut s: App, tag: str, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
     } else if tag.starts_with("offers:") {
         s.heard_offers(tag[7..].clone(), code, out)
     } else if tag.starts_with("stageopen:") {
-        // A pane asked a live session for its place and was refused: that pane says so, and can be started.
+        // A pane asked a live session for its place and was refused: that pane is faulted, and can be started.
         if code != 0 {
             let seat = tag[10..].clone()
             let words = last_lines(out, 2)
-            for i in 0..s.stage.panes.len() { if s.stage.panes[i].seat == seat && words != "" { s.stage.panes[i].why = words.clone() } }
-            s.note = .Some(Note { good: false, title: "That place did not open", words: last_lines(out) })
+            for i in 0..s.stage.panes.len() {
+                if s.stage.panes[i].seat != seat || words == "" { continue }
+                s.stage.panes[i].fault = words.clone()
+                s.stage.panes[i].opening = 0
+                s.stage.panes[i].why = words.clone()
+            }
         }
+        s.ask_runs(mut cmds)
+    } else if tag.starts_with("restartpane:") {
+        let seat = tag[12..].clone()
+        let words = last_lines(out, 2)
+        for i in 0..s.stage.panes.len() {
+            if s.stage.panes[i].seat != seat { continue }
+            s.stage.panes[i].fault = ""
+            if code != 0 && words != "" { s.stage.panes[i].hint = words.clone() }
+            if code == 0 { s.stage.panes[i].hint = "" }
+        }
+        s.ask_runs(mut cmds)
     } else if tag.starts_with("stage:") {
-        if code != 0 { s.stage.wants = []; s.note = .Some(Note { good: false, title: "Not on this Mac", words: last_lines(out) }) }
+        if code != 0 { s.stage.wants = []; s.fault_app(tag[6..].clone(), "", last_lines(out, 2)) }
         s.ask_runs(mut cmds)
     } else if tag.starts_with("menu:") {
         s.reloaded(tag[5..].clone(), code, out, mut cmds)
@@ -364,20 +553,34 @@ fn App.ran(mut s: App, tag: str, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
         s.heard_inside("code", tag[5..].clone(), code, out, mut cmds)
     } else if tag.starts_with("dpic:") {
         let seat = tag[5..].clone()
+        let folder = ""
         for i in 0..s.stage.panes.len() {
             if s.stage.panes[i].seat != seat { continue }
             s.stage.panes[i].shot_asking = false
-            if code == 0 { s.stage.panes[i].shot_taken += 1; s.stage.panes[i].why = "" }
+            s.stage.panes[i].shot_waiting_since = 0
+            folder = s.stage.panes[i].folder.clone()
+            if code == 0 {
+                s.stage.panes[i].shot_taken += 1
+                s.stage.panes[i].why = ""
+                s.stage.panes[i].misses = 0
+                s.stage.panes[i].fault = ""
+                if s.now > 0 { s.stage.panes[i].last_live = s.now }
+            }
             else {
                 // The `see` answer that asked for this picture is forgotten with it, so the next
                 // identical `see` asks again instead of resting on a picture that never came. And
                 // what `vein do picture` said is shown even over an older picture: it is the only
-                // word a device pane has, and a dead app must not look frozen-healthy.
+                // word a device pane has, and a dead app must not look frozen-healthy. The first
+                // miss in a row only shows the reason; the second lays the fault.
                 s.stage.panes[i].see_sig = ""
                 let said = last_lines(out, 2)
-                s.stage.panes[i].why = if said == "" { "No picture yet" } else { said }
+                let words = if said == "" { "No picture yet" } else { said }
+                s.stage.panes[i].why = words.clone()
+                s.stage.panes[i].misses += 1
+                if s.stage.panes[i].misses >= 2 { s.stage.panes[i].fault = words.clone() }
             }
         }
+        if folder != "" { s.next_picture(folder.clone(), mut cmds) }
     } else if tag.starts_with("dsee:") {
         s.heard_see(tag[5..].clone(), code, out.clone(), mut cmds)
     } else if tag.starts_with("dturn:") {
@@ -385,20 +588,20 @@ fn App.ran(mut s: App, tag: str, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
         for i in 0..s.stage.panes.len() {
             if s.stage.panes[i].seat != seat { continue }
             if code == 0 { s.stage.panes[i].see_wide = 0; s.stage.panes[i].see_high = 0; s.stage.panes[i].see_sig = ""; s.stage.panes[i].still = 0 }
-            else { s.note = .Some(Note { good: false, title: "It did not turn", words: last_lines(out, 2) }) }
+            else { s.hint_seat(seat, last_lines(out, 2)) }
         }
         s.pump_input(seat, mut cmds)
     } else if tag.starts_with("dtap:") {
-        if code != 0 { s.note = .Some(Note { good: false, title: "The tap did not arrive", words: last_lines(out, 2) }) }
+        if code != 0 { s.hint_seat(tag[5..].clone(), last_lines(out, 2)) }
         s.pump_input(tag[5..], mut cmds)
     } else if tag.starts_with("dges:") {
-        if code != 0 { s.note = .Some(Note { good: false, title: "That did not arrive", words: last_lines(out, 2) }) }
+        if code != 0 { s.hint_seat(tag[5..].clone(), last_lines(out, 2)) }
         s.pump_input(tag[5..], mut cmds)
     } else if tag.starts_with("dkey:") {
-        if code != 0 { s.note = .Some(Note { good: false, title: "The keys did not arrive", words: last_lines(out, 2) }) }
+        if code != 0 { s.hint_seat(tag[5..].clone(), last_lines(out, 2)) }
         s.pump_input(tag[5..], mut cmds)
     } else if tag.starts_with("webopen:") {
-        if code != 0 { s.note = .Some(Note { good: false, title: "The page did not open", words: last_lines(out, 2) }) }
+        if code != 0 { s.hint_seat(tag[8..].clone(), last_lines(out, 2)) }
     } else if tag.starts_with("config:") {
         let folder = tag[7..].clone()
         if code != 0 { s.note = .Some(Note { good: false, title: "Not a project", words: last_lines(out) }); return }
@@ -428,38 +631,93 @@ fn App.failed(mut s: App, e: native.Error, mut cmds: ui.Cmds<Msg>) {
         s.note = .Some(Note { good: false, title: "That did not work", words: e.words.clone() })
         return
     }
-    if tag == "ps" { s.asking_runs = false }
+    // A failure laid on a pane, a hint or a row is not also a notice; the notice is for failures with
+    // no pane to lay them on (`ps`, `devices`, the open project's asks, and untagged ones above).
+    let note_it = true
+    if tag == "ps" || tag.starts_with("ps:") {
+        if !s.ps_current(tag.clone()) { return }
+        s.asking_runs = false
+        s.release_starts(true, mut cmds)
+    }
     else if tag == "devices" { s.asking_devices = false }
     else if tag.starts_with("dev:") {
-        // The start itself could not be made: let those folders start again, and say why on their panes.
-        let folder = tag[4..].clone()
-        s.started.retain { x => x.folder != folder }
+        // The start itself could not be made: let exactly that start go, and fault its panes (or its row).
+        note_it = false
+        let (folder, app, place, device) = parse_dev_tag(tag.clone())
+        s.started.retain { x => !(x.folder == folder && (app == "" || x.app == app || x.app == "") && (place == "" || x.place == place || x.place == "") && (device == "" || x.device == device || x.device == "")) }
         s.stage.wants.retain { w => w != folder }
+        let said = false
         for i in 0..s.stage.panes.len() {
-            if s.stage.panes[i].folder == folder && (s.stage.panes[i].why == "" || s.stage.panes[i].why == "Starting...") && e.words != "" { s.stage.panes[i].why = e.words.clone() }
+            if !pane_matches_tag(s.stage.panes[i].clone(), folder, app, place, device) || e.words == "" { continue }
+            s.stage.panes[i].fault = e.words.clone()
+            s.stage.panes[i].why = e.words.clone()
+            s.stage.panes[i].opening = 0
+            said = true
         }
+        if !said { s.row_fault(if app == "" { folder.clone() } else { stop_key(folder.clone(), app.clone()) }, e.words.clone()) }
     } else if tag.starts_with("apps:") || tag.starts_with("run:") {
+        note_it = false
         let folder = if tag.starts_with("apps:") { tag[5..].clone() } else { tag[4..].clone() }
+        let preferred = ""
+        for x in s.started { if x.folder == folder && x.app != "" { preferred = x.app.clone() } }
         s.started.retain { x => x.folder != folder }
+        s.fault_app(folder.clone(), preferred.clone(), e.words.clone())
     } else if tag.starts_with("webfile:") {
+        note_it = false
         let seat = tag[8..].clone()
         for i in 0..s.stage.panes.len() { if s.stage.panes[i].seat == seat { s.stage.panes[i].web_asking = false } }
-    } else if tag.starts_with("dsee:") {
+    } else if tag.starts_with("dsee:") || tag.starts_with("dpic:") {
+        note_it = false
         let seat = tag[5..].clone()
-        for i in 0..s.stage.panes.len() { if s.stage.panes[i].seat == seat { s.stage.panes[i].see_asking = false } }
-    } else if tag.starts_with("dpic:") {
-        let seat = tag[5..].clone()
-        for i in 0..s.stage.panes.len() { if s.stage.panes[i].seat == seat { s.stage.panes[i].shot_asking = false } }
+        let folder = ""
+        for i in 0..s.stage.panes.len() {
+            if s.stage.panes[i].seat != seat { continue }
+            s.stage.panes[i].see_asking = false
+            s.stage.panes[i].shot_asking = false
+            s.stage.panes[i].shot_waiting_since = 0
+            folder = s.stage.panes[i].folder.clone()
+            if e.words != "" {
+                s.stage.panes[i].why = e.words.clone()
+                s.stage.panes[i].misses += 1
+                if s.stage.panes[i].misses >= 2 { s.stage.panes[i].fault = e.words.clone() }
+            }
+        }
+        if folder != "" { s.next_picture(folder.clone(), mut cmds) }
+    } else if tag.starts_with("webopen:") {
+        note_it = false
+        s.hint_seat(tag[8..].clone(), e.words.clone())
+    } else if tag.starts_with("stopapp:") {
+        note_it = false
+        let rest = tag[8..].clone()
+        let parts: Vec<str> = [p.clone() for p in rest.split("\t")]
+        let folder = if parts.len() > 0 { parts[0].clone() } else { "" }
+        let app = if parts.len() > 1 { parts[1].clone() } else { "" }
+        s.stopping.retain { k => k != stop_key(folder.clone(), app.clone()) }
+        s.hint_app(folder.clone(), app.clone(), e.words.clone())
+    } else if tag.starts_with("restartpane:") {
+        note_it = false
+        s.hint_seat(tag[12..].clone(), e.words.clone())
     } else if tag.starts_with("dtap:") || tag.starts_with("dges:") || tag.starts_with("dkey:") || tag.starts_with("dturn:") {
-        // That input ask completed (by failing to be made): the pane's next queued input goes now.
+        // That input ask completed (by failing to be made): hint its pane, and its next queued input goes now.
+        note_it = false
         let cut = if tag.starts_with("dturn:") { 6 } else { 5 }
-        s.pump_input(tag[cut..].clone(), mut cmds)
+        let seat = tag[cut..].clone()
+        s.hint_seat(seat.clone(), e.words.clone())
+        s.pump_input(seat.clone(), mut cmds)
     } else if tag.starts_with("stageopen:") {
+        note_it = false
         let seat = tag[10..].clone()
-        for i in 0..s.stage.panes.len() { if s.stage.panes[i].seat == seat && e.words != "" { s.stage.panes[i].why = e.words.clone() } }
+        for i in 0..s.stage.panes.len() {
+            if s.stage.panes[i].seat != seat || e.words == "" { continue }
+            s.stage.panes[i].fault = e.words.clone()
+            s.stage.panes[i].why = e.words.clone()
+            s.stage.panes[i].opening = 0
+        }
     } else if tag.starts_with("stage:") {
+        note_it = false
         let folder = tag[6..].clone()
         s.stage.wants.retain { w => w != folder }
+        s.fault_app(folder.clone(), "", e.words.clone())
     } else if tag.starts_with("log:") {
         if tag[4..].clone() == s.inside.folder { s.inside.asking_log = false }
     } else if tag.starts_with("shot:") {
@@ -472,8 +730,11 @@ fn App.failed(mut s: App, e: native.Error, mut cmds: ui.Cmds<Msg>) {
             }
         }
     } else if tag.starts_with("on:") {
+        note_it = false
         let key = tag[3..].clone()
         s.turning.retain { k => k != key }
+        s.turning_at.retain { t => t.0 != key }
+        s.device_fault(key.clone(), e.words.clone())
     } else if tag.starts_with("place:") || tag.starts_with("again:") || tag.starts_with("restart:") || tag.starts_with("code:") {
         let busy = tag.split("|")[0].clone()
         s.inside.busy.retain { b => b != busy }
@@ -488,24 +749,50 @@ fn App.failed(mut s: App, e: native.Error, mut cmds: ui.Cmds<Msg>) {
             }
         }
     }
-    s.note = .Some(Note { good: false, title: "That did not work", words: e.words.clone() })
+    if note_it { s.note = .Some(Note { good: false, title: "That did not work", words: e.words.clone() }) }
 }
 
-fn App.ended(mut s: App, folder: str, code: i64, mut cmds: ui.Cmds<Msg>) {
+/// Whether started entry `x` is one a parsed `dev:` tag ends or lines: the tag's fields, with ""
+/// matching anything, against what the entry was started for.
+fn started_matches_tag(x: Started, folder: str, app: str, place: str, device: str) -> bool {
+    x.folder == folder && (app == "" || x.app == "" || x.app == app) && (place == "" || x.place == "" || x.place == place) && (device == "" || x.device == "" || x.device == device)
+}
+
+fn App.ended(mut s: App, tag: str, code: i64, mut cmds: ui.Cmds<Msg>) {
+    let (folder, app, place, device) = parse_dev_tag(tag.clone())
     let said = ""
-    for x in s.started { if x.folder == folder { said = std.text.join(x.said, "\n") } }
-    s.started.retain { x => x.folder != folder }
+    let ended_app = app.clone()
+    for x in s.started {
+        if !started_matches_tag(x.clone(), folder, app, place, device) { continue }
+        said = if said == "" { std.text.join(x.said.clone(), "\n") } else { "$said\n${std.text.join(x.said.clone(), "\n")}" }
+        if ended_app == "" && x.app != "" { ended_app = x.app.clone() }
+    }
+    s.started.retain { x => !started_matches_tag(x.clone(), folder.clone(), app.clone(), place.clone(), device.clone()) }
     s.stage.wants.retain { w => w != folder }
-    if code != 0 { s.note = .Some(Note { good: false, title: "vein dev stopped", words: said }) }
+    if code != 0 {
+        let words = last_lines(if said == "" { "vein dev stopped" } else { said.clone() }, 6)
+        let laid = false
+        for i in 0..s.stage.panes.len() {
+            if !pane_matches_tag(s.stage.panes[i].clone(), folder, app, place, device) { continue }
+            s.stage.panes[i].fault = words.clone()
+            s.stage.panes[i].why = words.clone()
+            s.stage.panes[i].opening = 0
+            laid = true
+        }
+        if !laid { s.row_fault(if ended_app == "" { folder.clone() } else { stop_key(folder.clone(), ended_app.clone()) }, words) }
+    } else {
+        s.stopping.retain { k => !(k.split("\t")[0].clone() == folder && (ended_app == "" || k.split("\t")[1].clone() == ended_app)) }
+    }
     s.ask_runs(mut cmds)
 }
 
-fn App.line(mut s: App, folder: str, words: str) {
+fn App.line(mut s: App, tag: str, words: str) {
     if words.trim() == "" { return }
+    let (folder, app, place, device) = parse_dev_tag(tag.clone())
     for i in 0..s.started.len() {
-        if s.started[i].folder != folder { continue }
+        if !started_matches_tag(s.started[i].clone(), folder, app, place, device) { continue }
         s.started[i].said.push(words.trim_end().clone())
-        if s.started[i].said.len() > 6 { let _ = (try s.started[i].said.remove(0)).ok() }
+        if s.started[i].said.len() > 200 { let _ = (try s.started[i].said.remove(0)).ok() }
     }
 }
 
@@ -547,7 +834,16 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Desk(.Front(now)) => {
             let back = now && !s.front
             s.front = now
-            if back && s.tool is .Ready { s.ask_runs(mut cmds); s.ask_devices(mut cmds); s.look_inside(mut cmds); s.tick_on(mut cmds) }
+            if back && s.tool is .Ready {
+                s.ask_runs(mut cmds); s.ask_devices(mut cmds); s.look_inside(mut cmds); s.tick_on(mut cmds)
+                // Back in front, visible panes are looked at at once, not after a rest.
+                for i in 0..s.stage.panes.len() {
+                    if pane_visible(s.stage.large, s.stage.panes.len(), s.stage.at, i) { s.stage.panes[i].still = 0 }
+                }
+                s.stage.polling = false
+                s.poll_once(mut cmds)
+                s.poll_on(mut cmds)
+            }
         }
         .Tick => {
             s.ticking = false
@@ -556,9 +852,15 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if !s.front && !s.starting() && s.stage.panes.len() == 0 && !s.agents.shown { return }
             s.ticks += 1
             if s.tool is .Ready {
+                // A `ps` unanswered for ten seconds is asked again (a fresh tag, stale answers dropped).
+                if s.asking_runs {
+                    s.ps_wait += 1
+                    if s.ps_wait >= 4 { s.ps_n += 1; s.asking_runs = false }
+                }
                 s.ask_runs(mut cmds)
-                // Xcode takes seconds to say what there is: less often.
-                if s.ticks % 6 == 0 { s.ask_devices(mut cmds) }
+                // Xcode takes seconds to say what there is: once a minute, plus at launch, on return
+                // to front, when the devices or a device menu opens, and after a device is turned on.
+                if s.ticks % 20 == 0 { s.ask_devices(mut cmds) }
                 s.look_inside(mut cmds)
                 s.poll_on(mut cmds)
             }
@@ -572,48 +874,86 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Web(_) => ()
         .WebAt(seat, .Changed(page)) => s.web_changed_at(seat.clone(), page.clone())
         .WebAt(seat, .Broke(trouble)) => s.web_broke_at(seat.clone(), trouble.clone())
-        .WebAt(_, .Left(url)) => s.web_left(url.clone())
+        .WebAt(seat, .Left(url)) => s.web_left_at(seat.clone(), url.clone())
         .WebAt(_, _) => ()
-        .Desk(.Line { tag, words }) => { if tag.starts_with("dev:") { s.line(tag[4..].clone(), words) } }
-        .Desk(.Ended { tag, code }) => { if tag.starts_with("dev:") { s.ended(tag[4..].clone(), code, mut cmds) } }
+        .Desk(.Line { tag, words }) => { if tag.starts_with("dev:") { s.line(tag.clone(), words) } }
+        .Desk(.Ended { tag, code }) => { if tag.starts_with("dev:") { s.ended(tag.clone(), code, mut cmds) } }
         .Desk(.Dropped(path)) => { if s.tool is .Ready { s.dropped(path, mut cmds) } }
-        .Desk(.MenuOpened) => s.menu_opened(mut cmds)
+        .Desk(.MenuOpened) => { s.menu_opened(mut cmds); if s.tool is .Ready { s.ask_devices(mut cmds) } }
         .Desk(.Chose(tag)) => s.chose(tag, mut cmds)
         .Desk(.Done) => ()
         .Desk(.Failed(e)) => s.failed(e.clone(), mut cmds)
         .Beside(.Says(x)) => { s.agents.hears(x); if x.seat != "" { s.pane_says(x, mut cmds) } else { s.others_at(x) } }
         .Agents(x) => s.on_agents(x, mut cmds)
-        .Now(at) => s.agents.now = at
+        .Now(at) => {
+            s.agents.now = at
+            s.now = at
+            for i in 0..s.started.len() { if s.started[i].since == 0 || s.started[i].since == 1 { s.started[i].since = at } }
+            for i in 0..s.turning_at.len() { if s.turning_at[i].1 == 0 || s.turning_at[i].1 == 1 { s.turning_at[i].1 = at } }
+            for i in 0..s.stage.panes.len() { if s.stage.panes[i].opening == 1 { s.stage.panes[i].opening = at } }
+        }
         .Beside(.Pressed(x)) => s.pane_pressed(x, mut cmds)
         .Beside(_) => ()
         .Stage(x) => s.on_stage(x, mut cmds)
         .Unseen(folder, app) => {
             if s.started.any({ x => x.folder == folder && x.app == app }) { return }
-            s.note = .None
-            s.started.push(Started { folder: folder.clone(), app: app.clone() })
-            s.tick_on(mut cmds)
-            // A project may hold several apps, and `vein dev` wants to know which.
-            ask(mut cmds, "apps:$folder", ["config", "--json"], folder.clone())
+            // Until the first `ps` has answered, nothing is started: a build already going is joined
+            // instead of duplicated, and the queue runs once `ps` has spoken (or failed).
+            if !s.listed { s.queue_folder(folder.clone(), app.clone(), true); s.tick_on(mut cmds); s.ask_runs(mut cmds); return }
+            s.start_folder(folder.clone(), app.clone(), true, mut cmds)
         }
-        .PickWhere => s.menu = .Some(s.system.pressed)
+        .PickWhere => { s.menu = .Some(s.system.pressed); if s.tool is .Ready { s.ask_devices(mut cmds) } }
         .CloseMenu => s.menu = .None
         .Choose(key) => { s.chosen = key.clone(); s.menu = .None }
         .More => { s.more = !s.more; s.find = "" }
-        .Devices => s.devices_open = !s.devices_open
+        .Devices => {
+            let open = s.devices_open || (s.stage.panes.len() == 0 && !s.devices_closed)
+            if open { s.devices_closed = true; s.devices_open = false } else { s.devices_open = true; s.devices_closed = false }
+            if s.devices_open && s.tool is .Ready { s.ask_devices(mut cmds) }
+        }
         .Copies(name) => { if s.copies_open.any({ x => x == name }) { s.copies_open.retain { x => x != name } } else { s.copies_open.push(name.clone()) } }
         .Find(typed) => s.find = typed.clone()
         .Run(folder) => {
             if s.started.any({ x => x.folder == folder }) { return }
-            s.note = .None
-            s.started.push(Started { folder: folder.clone() })
-            s.tick_on(mut cmds)
-            ask(mut cmds, "run:$folder", ["config", "--json"], folder.clone())
+            if !s.listed { s.queue_folder(folder.clone(), "", false); s.tick_on(mut cmds); s.ask_runs(mut cmds); return }
+            s.start_folder(folder.clone(), "", false, mut cmds)
         }
         .Stop(folder) => { s.note = .None; ask(mut cmds, "stop:$folder", ["stop"], folder.clone()) }
+        .StopApp(folder, app) => {
+            if s.cannot(.StopApp(folder.clone(), app.clone())) != "" { return }
+            s.note = .None
+            let key = stop_key(folder.clone(), app.clone())
+            if !s.stopping.any({ k => k == key }) { s.stopping.push(key) }
+            ask(mut cmds, "stopapp:$folder\t$app", ["stop", app.clone()], folder.clone())
+            s.tick_on(mut cmds)
+        }
+        .ShowRun(folder, app, place, device) => {
+            for i in 0..s.stage.panes.len() {
+                let p = s.stage.panes[i].clone()
+                if p.folder == folder && p.app == app && p.kind == kind_of(place) && (device == "" || p.device == "" || p.device == device) {
+                    s.choose(i)
+                    s.agents.shown = false
+                    s.stage.split.show(1, 0)
+                    return
+                }
+            }
+            if s.cannot(.AddPane(folder.clone(), app.clone())) != "" { return }
+            s.put(folder.clone(), app.clone(), kind_of(place.clone()))
+            let last = s.stage.panes.len() - 1
+            if s.stage.panes[last].device == "" && device != "" { s.stage.panes[last].device = device.clone(); s.keep_panes() }
+            let seat = s.stage.panes[last].seat.clone()
+            let outcome = s.begin_place(folder.clone(), app.clone(), kind_of(place.clone()), s.stage.panes[last].device.clone(), seat, kind_of(place.clone()) == "mac", mut cmds)
+            if outcome == "live" && kind_of(place.clone()) != "mac" { s.stage.panes[last].why = "Opening $app on ${kind_words_of(kind_of(place.clone()))}…" }
+            else if outcome == "starting" || outcome == "building" { s.stage.panes[last].why = "$app is starting ${kind_words_of(kind_of(place.clone()))}; this pane shows it when it is up." }
+            else if outcome == "spawned" { s.stage.panes[last].why = "Starting..." }
+            if kind_of(place.clone()) != "mac" { s.poll_on(mut cmds) }
+        }
         .TurnOn(key) => {
             if s.turning.any({ k => k == key }) { return }
             if s.device(key) is .Some(d) {
+                s.device_faults.retain { f => f.0 != key }
                 s.turning.push(key.clone())
+                s.turning_at.push((key.clone(), s.stamp(mut cmds)))
                 s.tick_on(mut cmds)
                 ask(mut cmds, "on:$key", ["devices", "start", if d.id == "" { d.name.clone() } else { d.id.clone() }])
             }

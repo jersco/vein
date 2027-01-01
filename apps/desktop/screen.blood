@@ -93,8 +93,20 @@ pub fn App.choices(s: App) -> Vec<Device> {
 pub fn symbol_of(d: Device) -> str {
     if d.place == "mac" { return "desktopcomputer" }
     if d.place == "web" { return "globe" }
+    if d.place == "android" { return "candybarphone" }
     if d.name.starts_with("iPad") || d.name.ends_with("Tablet") { return "ipad" }
     "iphone"
+}
+
+/// Where one run is, in a person's words: This Mac, Web, or its device.
+pub fn run_place_words(r: Run) -> str {
+    if r.place == "mac" { return "This Mac" }
+    if r.place == "web" { return "Web" }
+    if r.place == "" { return "building" }
+    if r.what != "" { return r.what.clone() }
+    if r.place == "sim" { return "Simulator" }
+    if r.place == "android" { return "Android" }
+    r.place.clone()
 }
 
 /// The window.
@@ -112,9 +124,8 @@ fn App.home(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     let inside = s.tool is .Ready && folder != ""
     let bar = if inside { vein.Bar { title: name_of(folder), large: false, back: true } } else { vein.Bar { title: "Vein", large: false } }
     vein.navigation(mut v, e, if inside { "project:$folder" } else { "home" }, bar, { _t => .Leave }) { mut v =>
-        if s.tool is .Ready { vein.trailing(mut v) { mut v => s.where_run_goes(mut v, e) } }
         if s.note is .Some(n) {
-            vein.callout(mut v, e, "note", n.words, vein.CalloutSpec { kind: if n.good { .Good } else { .Error }, title: n.title.clone(), close: .Some(.Dismiss) }) { mut _v => }
+            vein.callout(mut v, e, "note", n.words, vein.CalloutSpec { kind: if n.good { .Good } else { .Error }, title: "Vein Desktop: ${n.title}", close: .Some(.Dismiss) }) { mut _v => }
         }
         match s.tool {
             .Looking => vein.text(mut v, e, "looking", "Looking for vein...", .Subheadline, .Secondary)
@@ -129,14 +140,14 @@ fn App.home(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     }
 }
 
-/// The choice beside the title, and its menu.
+/// The choice of where Run goes: the first row of Projects, and its menu.
 fn App.where_run_goes(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     let choices = s.choices()
     let automatic = automatic_words(s.devices)
     let words: str = automatic.clone()
-    let symbol: str = "wand.and.stars"
+    let symbol = ""
     let checked = 0u64
-    let actions: Vec<vein.Action> = [vein.Action { words: automatic, symbol: "wand.and.stars" }]
+    let actions: Vec<vein.Action> = [vein.Action { words: automatic }]
     let keys: Vec<str> = [""]
     for i in 0..choices.len() {
         let d = choices[i].clone()
@@ -145,23 +156,30 @@ fn App.where_run_goes(s: App, mut v: ui.View<Msg>, e: vein.Env) {
         actions.push(vein.Action { words: d.name.clone(), symbol: symbol_of(d), divider: i == 0 })
         keys.push(key)
     }
-    vein.bar_chip(mut v, e, "where", "Run on $words", .PickWhere) { mut v, move e =>
-        vein.image(mut v, e, "symbol", symbol, 13.0, .Secondary)
-        vein.span(mut v, e, "name", words, .Subheadline, .Primary, 0.8)
-        vein.image(mut v, e, "open", "chevron.down", 9.0, .Tertiary)
+    vein.cell(mut v, e, "where", vein.Cell {}) { mut v =>
+        v.col("col", ui.Box { w: .Fill, gap: e.space(.Lines) }) { mut v =>
+            vein.bar_chip(mut v, e, "where", "Run on $words", .PickWhere) { mut v, move e =>
+                if symbol != "" { vein.image(mut v, e, "symbol", symbol.clone(), 16.0, .Secondary, ui.FACE_MEDIUM) }
+                vein.span(mut v, e, "name", "Run on: $words", .Subheadline, .Primary, 0.8)
+                vein.image(mut v, e, "open", "chevron.down", 12.0, .Secondary, ui.FACE_SEMIBOLD)
+            }
+            vein.span(mut v, e, "hint", "Used by Run, and for apps you drop here.", .Footnote, .Secondary, 0.8)
+        }
     }
     vein.menu(mut v, e, "where-menu", actions.view_of(), s.menu, { i => if i is .Some(k) && k < keys.len() { .Choose(keys[k].clone()) } else { .CloseMenu } }, vein.MenuSpec { checked: .Some(checked) })
 }
 
 fn App.projects(s: App, mut v: ui.View<Msg>, e: vein.Env) {
-    let busy: Vec<str> = []
+    s.where_run_goes(mut v, e)
+    s.running_rows(mut v, e)
     let idle: Vec<str> = []
-    for f in s.folders() { if s.runs_in(f) != "" || s.started.any({ x => x.folder == f }) { busy.push(f.clone()) } else { idle.push(f.clone()) } }
-    if busy.len() > 0 { vein.section(mut v, e, "running", "Running", "") { mut v => for f in busy { s.project(mut v, e, "p:$f", f) } } }
-    if busy.len() > 0 && idle.len() == 0 { return }
+    for f in s.folders() {
+        let placed = s.runs.any({ r => r.project == f && r.pid is .Some(_) && r.place != "" })
+        if !placed { idle.push(f.clone()) }
+    }
     vein.section(mut v, e, "projects", "Projects", "") { mut v =>
         if !s.listed { vein.row(mut v, e, "reading", vein.Row { title: "Reading..." }) }
-        else if idle.len() == 0 { vein.row(mut v, e, "none", vein.Row { title: "No projects yet", caption: "Run vein dev in one once, or drop its folder here." }) }
+        else if idle.len() == 0 && s.folders().len() == 0 { vein.row(mut v, e, "none", vein.Row { title: "No projects yet", caption: "Run vein dev in one once, or drop its folder here." }) }
         let done: Vec<str> = []
         for f in idle {
             let name = s.called(f)
@@ -177,13 +195,67 @@ fn App.projects(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     }
 }
 
-/// A project's row. Its button is quiet until the mouse is over the row; Stop is always there while it runs.
+/// What runs, one row per app and place: press one to show it on the stage, Stop its app, or open its project.
+fn App.running_rows(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let shown: Vec<Run> = []
+    for r in s.runs.clone() { if r.pid is .Some(_) && r.project != "" && r.app != "" { shown.push(r.clone()) } }
+    if shown.len() == 0 { return }
+    vein.section(mut v, e, "running", "Running", "") { mut v =>
+        let stopped_apps: Vec<str> = []
+        for idx in 0..shown.len() {
+            let r = shown[idx].clone()
+            let name = if r.name != "" { r.name.clone() } else { r.app.clone() }
+            let place = run_place_words(r.clone())
+            let building = r.place == ""
+            let stopping = s.stopping.any({ k => k == stop_key(r.project.clone(), r.app.clone()) })
+            let on_stage = s.stage.panes.any({ p => p.folder == r.project && p.app == r.app && p.kind == r.place })
+            let dup = s.folders().any({ f => f != r.project && s.called(f) == s.called(r.project.clone()) })
+            let branch = if dup { s.branch_of(r.project.clone()) } else { "" }
+            let tap: Msg = if building { .Enter(r.project.clone()) } else { .ShowRun(r.project.clone(), r.app.clone(), r.place.clone(), r.device.clone()) }
+            let hint = if building { "Opens the project" } else { "Show $name on $place" }
+            vein.cell(mut v, e, "r:$idx:${r.project}|${r.app}|${r.place}|${r.device}", vein.Cell { tap: .Some(move tap), ends: .Button, hint: hint.clone() }) { mut v =>
+                v.row("row", ui.Box { w: .Fill, align: .Center, gap: e.space(.Item) }) { mut v =>
+                    let dot_ink: vein.Ink = if stopping { .Orange } else if building { .Orange } else { .Green }
+                    let dot = v.style(ui.Style { bg: .Some(e.color(dot_ink)), radius: 4.0, pad: ui.Insets.zero() })
+                    v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot })
+                    v.col("words", ui.Box { w: .Fill, gap: e.space(.Lines) }) { mut v =>
+                        vein.span(mut v, e, "name", name.clone(), .Body, .Primary, 0.8)
+                        if building {
+                            v.row("caption", ui.Box { w: .Hug, gap: e.space(.Near) }) { mut v =>
+                                if branch != "" { vein.span(mut v, e, "branch", "$branch · ", .Footnote, .Secondary) }
+                                vein.span(mut v, e, "status", "Building", .Footnote, .Secondary)
+                                if r.started_at > 0 { vein.ticking(mut v, e, "since", .Up(r.started_at.to_f64()), .Footnote, .Secondary) }
+                            }
+                        } else {
+                            let status = if stopping { "Stopping" } else { "Running" }
+                            let caption = "${if branch == "" { "" } else { "$branch · " }}$place · $status${if on_stage { "" } else { " · not on the stage" }}"
+                            vein.span(mut v, e, "caption", caption, .Footnote, .Secondary, 0.8)
+                        }
+                        if s.cannot(.StopApp(r.project.clone(), r.app.clone())) != "" && !building {
+                            vein.span(mut v, e, "why", s.cannot(.StopApp(r.project.clone(), r.app.clone())), .Footnote, .Secondary, 0.8)
+                        }
+                    }
+                    let key = stop_key(r.project.clone(), r.app.clone())
+                    if !stopped_apps.any({ k => k == key }) {
+                        vein.tooltip(mut v, e, "stoptip$idx", "Stops ${r.app} everywhere it runs", vein.TipSpec {}) { mut v =>
+                            vein.button(mut v, e, "stop", "Stop", .StopApp(r.project.clone(), r.app.clone()), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: s.cannot(.StopApp(r.project.clone(), r.app.clone())) != "" })
+                        }
+                    }
+                    stopped_apps.push(key.clone())
+                    vein.button(mut v, e, "project", "Project", .Enter(r.project.clone()), vein.ButtonSpec { style: .Plain, size: .Small }, "chevron.right")
+                }
+            }
+        }
+    }
+}
+
+/// An idle or building project's row: press it for its page, Run it, or Show it on the stage.
 fn App.project(s: App, mut v: ui.View<Msg>, e: vein.Env, key: str, folder: str) {
-    let runs = s.runs_in(folder)
+    let building = s.runs.any({ r => r.project == folder && r.pid is .Some(_) && r.place == "" })
     let said: Option<str> = .None
     for x in s.started { if x.folder == folder { said = .Some(if x.said.len() > 0 { x.said[x.said.len() - 1].clone() } else { "Starting..." }) } }
-    // Started here and not listed yet: it says what it is doing.
-    let caption = if runs != "" { runs.clone() } else if said is .Some(words) { words.clone() } else { where_of(folder) }
+    let starting = building || said is .Some(_)
+    let caption = if said is .Some(words) { words.clone() } else if building { "Building..." } else { where_of(folder) }
     let name = s.called(folder)
     let shown: str = name.clone()
     // Copies of one project have one name: then the folder says which it is.
@@ -192,68 +264,58 @@ fn App.project(s: App, mut v: ui.View<Msg>, e: vein.Env, key: str, folder: str) 
         let near = near_of(folder)
         let alone = !s.folders().any({ f => f != folder && near_of(f) == near && s.called(f) == name })
         name = if alone { "$name in $near" } else { "$name in $near/$own" }
-        // Those that run stand among others, and the rest under their name already.
-        if runs == "" && said is .None { shown = s.copy_words(folder); caption = "" } else { caption = "${s.copy_words(folder)}\n$caption" }
+        if !starting { shown = s.copy_words(folder); caption = "" }
     }
     vein.cell(mut v, e, key, vein.Cell { tap: .Some(.Enter(folder.clone())), ends: .Button, hint: "Opens the project" }) { mut v =>
-        v.row("row", ui.Box { w: .Fill, align: .Center, gap: e.space(.Item) }) { mut v =>
-            let over = v.slide("over", 0.0)
-            if v.hover() is .Some(ev) {
-                v.slide_set(over, if ev.kind is .End { 0.0 } else { 1.0 })
-                v.quiet_within(ui.Rect { x: 0.0, y: 0.0, w: ev.rect.w, h: ev.rect.h })
+        let wide = v.room_in("btns", ui.Size { w: v.width(), h: 0.0 }).w
+        v.col("col", ui.Box { w: .Fill, gap: e.space(.Lines) }) { mut v =>
+            v.row("row", ui.Box { w: .Fill, align: .Center, gap: e.space(.Item) }) { mut v =>
+                let side = e.pt(e.theme.text.body * 1.75)
+                v.row("picture", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center }) { mut v =>
+                    vein.image(mut v, e, "folder", "folder", 16.0, .Secondary, ui.FACE_MEDIUM)
+                }
+                v.col("words", ui.Box { w: .Fill, gap: e.space(.Lines) }) { mut v =>
+                    vein.span(mut v, e, "name", shown.clone(), .Body, .Primary, 0.8)
+                    if caption != "" { vein.text(mut v, e, "caption", caption.clone(), .Footnote, .Secondary, 3) }
+                    if starting { vein.span(mut v, e, "why", "Available when the build is done.", .Footnote, .Secondary, 0.8) }
+                }
+                if starting { vein.activity(mut v, e, "wait") }
+                else if wide >= 300.0 { s.project_buttons(mut v, e, folder.clone(), false) }
             }
-            let side = e.pt(e.theme.text.body * 1.75)
-            v.row("picture", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center }) { mut v =>
-                if runs != "" { live_mark(mut v, e) } else { vein.image(mut v, e, "folder", "folder", 16.0, .Secondary) }
-            }
-            v.col("words", ui.Box { w: .Fill, gap: e.space(.Lines) }) { mut v =>
-                vein.span(mut v, e, "name", shown, .Body, .Primary, 0.8)
-                if caption != "" { vein.text(mut v, e, "caption", caption, .Footnote, .Secondary, 3) }
-            }
-            if s.stage.wants.any({ x => x == folder }) { vein.activity(mut v, e, "comes") }
-            else if !s.stage.panes.any({ p => p.folder == folder }) { vein.icon_button(mut v, e, "see", "Show $name on the stage", "eye", .Stage(.Put(folder.clone(), "")), vein.IconSpec { color: .Some(e.color(.Secondary)) }) }
-            if runs != "" { vein.icon_button(mut v, e, "stop", "Stop $name", "stop.fill", .Stop(folder.clone())) }
-            else if said is .Some(_) { vein.activity(mut v, e, "wait") }
-            else {
-                let ink: vein.Ink = if e.look.mouse && over.x < 0.5 { .Tertiary } else { .Primary }
-                vein.icon_button(mut v, e, "run", "Run $name", "play.fill", .Run(folder.clone()), vein.IconSpec { color: .Some(e.color(ink)) })
+            if wide < 300.0 {
+                v.row("acts2", ui.Box { w: .Fill, gap: e.space(.Near) }) { mut v => s.project_buttons(mut v, e, folder.clone(), starting) }
             }
         }
     }
 }
 
-/// Vein's pulse line at rest, in the signal colour: what runs. It does not move, so it costs nothing to look at.
-fn live_mark(mut v: ui.View<Msg>, e: vein.Env) {
-    let ink = e.color(.Tint)
-    let k = e.pt(1.0)
-    v.canvas_static("live", ui.Size { w: 16.0 * k, h: 16.0 * k }) { mut g =>
-        let high: [f32; 4] = [6.0, 14.0, 10.0, 4.0]
-        for i in 0..4u64 {
-            let x = (2.0 + i.to_f32() * 4.0) * k
-            let half = high[i] * k * 0.5
-            g.line(ui.canvas.Pt.new(x, 8.0 * k - half), ui.canvas.Pt.new(x, 8.0 * k + half), ui.canvas.StrokeStyle { width: 2.0 * k, ink, caps: ui.CAP_ROUND })
-        }
+/// A project's Run and Show buttons, always with their words.
+fn App.project_buttons(s: App, mut v: ui.View<Msg>, e: vein.Env, folder: str, off: bool) {
+    vein.button(mut v, e, "run", "Run", .Run(folder.clone()), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: off }, "play.fill")
+    vein.tooltip(mut v, e, "showtip", "Runs it here on the stage, with no window of its own", vein.TipSpec {}) { mut v =>
+        vein.button(mut v, e, "see", "Show", .Stage(.Put(folder.clone(), "")), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: off }, "eye")
     }
-    v.describe(0u8, "Running")
 }
 
 fn App.places(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     let near: Vec<u64> = []
     let off: Vec<u64> = []
+    let on = 0u64
     for i in 0..s.devices.len() {
         let d = s.devices[i]
         if !is_off(d) || s.turning.any({ k => k == key_of(d) }) { near.push(i) } else { off.push(i) }
+        if !is_off(d) { on += 1 }
     }
-    if s.stage.panes.len() > 0 && !s.devices_open {
-        vein.section(mut v, e, "devices", "", "") { mut v => vein.row(mut v, e, "open", vein.Row { title: "Devices", tap: .Some(.Devices), ends: .Open(false) }) }
-        return
-    }
-    vein.section(mut v, e, "devices", "Devices", "Drop an .apk, .app or .ipa to install it, or a project's folder to add it.") { mut v =>
-        if !s.looked { vein.row(mut v, e, "reading", vein.Row { title: "Reading..." }) }
-        for i in near { s.device_row(mut v, e, i) }
-        if off.len() > 0 {
-            vein.row(mut v, e, "more", vein.Row { title: "${off.len()} more", caption: "Simulators and emulators that are off", tap: .Some(.More), ends: .Open(s.more) })
-            vein.unfold(mut v, e, "off", s.more) { mut v => s.the_rest(mut v, e, off) }
+    let open = s.devices_open || (s.stage.panes.len() == 0 && !s.devices_closed)
+    vein.section(mut v, e, "devices", "Devices · $on on", "Drop an .apk, .app or .ipa to install it, or a project's folder to add it.") { mut v =>
+        vein.row(mut v, e, "open", vein.Row { title: if open { "Hide devices" } else { "Show devices" }, tap: .Some(.Devices), ends: .Open(open) })
+        if open {
+            if !s.looked { vein.row(mut v, e, "reading", vein.Row { title: "Reading..." }) }
+            for i in near { s.device_row(mut v, e, i) }
+            if off.len() > 0 {
+                vein.row(mut v, e, "more", vein.Row { title: if s.more { "Hide" } else { "Show ${off.len()} that are off" }, caption: "Simulators and emulators that are off", tap: .Some(.More), ends: .Open(s.more) })
+                vein.unfold(mut v, e, "off", s.more) { mut v => s.the_rest(mut v, e, off) }
+            }
         }
     }
 }
@@ -271,20 +333,38 @@ fn App.the_rest(s: App, mut v: ui.View<Msg>, e: vein.Env, off: Vec<u64>) {
         found += 1
         s.device_row(mut v, e, i)
     }
-    if found == 0 { vein.row(mut v, e, "nothing", vein.Row { title: "Nothing off is called that." }) }
+    if found == 0 { vein.row(mut v, e, "nothing", vein.Row { title: "Nothing matches" }) }
 }
 
-/// A device: what it is, and for one that is off, the button that turns it on.
+/// A device: what it is, and for one that is off, the button that turns it on. Starting and a failure say so here.
 fn App.device_row(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64) {
     let d = s.devices[i]
     let key = key_of(d)
     let kind = if d.place == "sim" { "Simulator" } else if d.place == "phone" { "On the cable or the network" } else if d.place == "mac" { "Mac" } else if d.place == "web" { "Web" } else { "Android" }
     let state = if d.state == "ready" || d.place == "phone" { "" } else { ", ${d.state}" }
     let off = is_off(d)
-    vein.row_with(mut v, e, "d$i", vein.Row { title: d.name.clone(), caption: "$kind$state", picture: .Symbol(symbol_of(d)), ends: if off { .Button } else { .None } }) { mut v =>
-        if off {
-            if s.turning.any({ k => k == key }) { vein.activity(mut v, e, "wait") }
-            else { vein.icon_button(mut v, e, "on", "Turn on ${d.name}", "power", .TurnOn(key.clone()), vein.IconSpec { color: .Some(e.color(.Secondary)) }) }
+    let turning = s.turning.any({ k => k == key })
+    let fault = ""
+    for f in s.device_faults { if f.0 == key { fault = f.1.clone() } }
+    vein.cell(mut v, e, "d$i", vein.Cell {}) { mut v =>
+        v.col("col", ui.Box { w: .Fill, gap: e.space(.Lines) }) { mut v =>
+            v.row("row", ui.Box { w: .Fill, align: .Center, gap: e.space(.Item) }) { mut v =>
+                vein.image(mut v, e, "pic", symbol_of(d.clone()), 16.0, .Secondary, ui.FACE_MEDIUM)
+                v.col("words", ui.Box { w: .Fill, gap: e.space(.Lines) }) { mut v =>
+                    vein.span(mut v, e, "name", d.name.clone(), .Body, .Primary, 0.8)
+                    vein.span(mut v, e, "caption", "$kind$state", .Footnote, .Secondary, 0.8)
+                }
+                if turning {
+                    vein.activity(mut v, e, "wait")
+                    vein.span(mut v, e, "starting", "Starting", .Footnote, .Secondary)
+                    let since = 0i64
+                    for t in s.turning_at { if t.0 == key { since = t.1 } }
+                    if since > 1 { vein.ticking(mut v, e, "since", .Up(since.to_f64()), .Footnote, .Secondary) }
+                } else if off {
+                    vein.button(mut v, e, "on", "Turn on", .TurnOn(key.clone()), vein.ButtonSpec { style: .Bordered, size: .Small })
+                }
+            }
+            if fault != "" { vein.span(mut v, e, "fault", fault.clone(), .Footnote, .Red, 0.8) }
         }
     }
 }
