@@ -37,6 +37,7 @@ static void mark_image_used(UiMetal *m, uint32_t img, id<MTLTexture> tex) {
 // A buffer that was read from a file of assets/ (`ui.Kept.asset`): its name, the highest corner it points at when it
 // holds indices, and whether it has been said that it does not fit.
 @interface UiDoorFile : NSObject
+@property(nonatomic) uint64_t under; // the number it was asked for by
 @property(nonatomic, copy) NSString *name;
 @property(nonatomic) NSUInteger last;
 @property(nonatomic) BOOL said, indices;
@@ -124,6 +125,10 @@ static uint32_t ui_door_end(uint64_t id) { return (uint32_t)((id ^ id >> 21 ^ id
 - (void)dealloc { free(_quick); free(_painted); }
 @end
 
+// What a name is called in the dictionaries. Names differ in their last bits alone, and a number that large is hashed as
+// the double next to it, by which they would all be one: its last bits are carried to the front.
+static NSNumber *ui_door_key(uint64_t name) { return @(name * 0x9FB21C651E98DF25uLL); }
+
 static void ui_door_changed(UiDoors *d, uint64_t name) {
     UiDoorHeld *held = &d.quick->held[ui_door_end(name) % UI_DOOR_QUICK];
     if (held->id == name) *held = (UiDoorHeld){ 0 };
@@ -135,7 +140,7 @@ static id<MTLBuffer> ui_door_held(UiDoors *d, uint64_t name) {
     if (!name) return nil;
     UiDoorHeld *held = &d.quick->held[ui_door_end(name) % UI_DOOR_QUICK];
     if (held->id == name) return held->buffer;
-    id<MTLBuffer> buffer = d.kept[@(name)];
+    id<MTLBuffer> buffer = d.kept[ui_door_key(name)];
     if (buffer) { held->id = name; held->buffer = buffer; }
     return buffer;
 }
@@ -143,7 +148,7 @@ static id<MTLBuffer> ui_door_held(UiDoors *d, uint64_t name) {
 static UiDoorProgram *ui_door_shader(UiDoors *d, uint64_t name) {
     UiDoorShader *shader = &d.quick->shaders[ui_door_end(name) % 64u];
     if (shader->id == name && shader->program) return shader->program;
-    UiDoorProgram *program = d.programs[@(name)];
+    UiDoorProgram *program = d.programs[ui_door_key(name)];
     if (program) { shader->id = name; shader->program = program; }
     return program;
 }
@@ -343,7 +348,7 @@ static id<MTLBuffer> ui_door_again(UiMetal *m, UiDoors *d, NSNumber *key, const 
 uint64_t ui_metal_door(UiMetal *m, uint32_t op, uint64_t id, const uint8_t *data, uint64_t len) {
     if (!m || !m->device) return 0;
     UiDoors *d = ui_doors(m);
-    NSNumber *key = @(id);
+    NSNumber *key = ui_door_key(id);
     if (op != 2) ui_door_changed(d, id);
     // What is written anew counts itself, where it is not the same again.
     if (op != 2 && !(op == 1 && len && id & UI_DOOR_WRITTEN)) d.changes++;
@@ -364,10 +369,11 @@ uint64_t ui_metal_door_file(UiMetal *m, uint32_t op, uint64_t id, const char *na
     uint64_t generation = ui_metal_door(m, op == 5 ? 3 : 1, id, data, len);
     UiDoorFile *file = [UiDoorFile new];
     file.name = @(name);
+    file.under = id;
     file.indices = op == 5;
     if (!len) NSLog(@"A door cannot read assets/%@: it is missing or empty.", file.name);
     else if (op == 5) for (uint64_t i = 0; i + 1 < len; i += 2) file.last = MAX(file.last, (NSUInteger)(data[i] | data[i + 1] << 8));
-    ui_doors(m).files[@(id)] = file;
+    ui_doors(m).files[ui_door_key(id)] = file;
     return generation;
 }
 
@@ -384,7 +390,7 @@ static bool ui_door_counts(UiDoors *d, const UiDoorProgram *p, const UiDoorDraw 
     *instances = draw->instances;
     *corners = draw->corners;
     if (!d.files.count) return true;
-    UiDoorFile *of_records = d.files[@(draw->records)], *of_vertices = d.files[@(draw->vertices)], *of_indices = d.files[@(draw->indices)];
+    UiDoorFile *of_records = d.files[ui_door_key(draw->records)], *of_vertices = d.files[ui_door_key(draw->vertices)], *of_indices = d.files[ui_door_key(draw->indices)];
     if (of_records && p.record && records.length % p.record)
         return ui_door_wrong(of_records, records, [NSString stringWithFormat:@"not a whole number of records of %lu.", (unsigned long)p.record]);
     if (of_vertices && p.shape && vertices.length % p.shape)

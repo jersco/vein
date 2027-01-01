@@ -14,6 +14,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 **New**
 
+- A door with many draws whose records are written every frame (people, beasts, effects) is prepared faster on Apple
+  devices: the names of those all had one hash, so that each look-up went through all of them (8.8 µs for 600 of them, now 0.1).
 - Vein Desktop's panes come in sizes (Fit, iPhone, Android, iPad, Desktop), and a project can put its app on the stage as a
   web page, on a simulator or on Android. A device pane shows the latest picture `vein do picture` takes through the drive
   door, in a frame with the device's outline, and a tap, drag, scroll or key typed into it reaches the app as the door's own

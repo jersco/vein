@@ -28,7 +28,7 @@ static uint64_t ui_door_mix_draw(UiMetal *m, UiDoors *d, uint64_t h, UiDoorDraw 
             (uint64_t)(uintptr_t)(__bridge void *)image_texture(m, texture.slot, &unused), texture.slot >= 1 && texture.slot <= MAX_IMAGES ? m->image_writes[texture.slot - 1] : 0 };
         h = ui_door_mix(h, of, sizeof(of));
     }
-    if (draw.records & UI_DOOR_WRITTEN) { const uint64_t times = d.turns[@(draw.records)].times; h = ui_door_mix(h, &times, sizeof(times)); }
+    if (draw.records & UI_DOOR_WRITTEN) { const uint64_t times = d.turns[ui_door_key(draw.records)].times; h = ui_door_mix(h, &times, sizeof(times)); }
     // Where in the frame its numbers and pictures were is nothing of it.
     draw.numbers_at = draw.textures_at = 0;
     return ui_door_mix(h, &draw, sizeof(draw));

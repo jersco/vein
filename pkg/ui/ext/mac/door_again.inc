@@ -10,7 +10,7 @@ bool ui_metal_door_again(UiMetal *m, const char *name, const uint8_t *data, uint
     for (NSNumber *key in d.files.allKeys) {
         UiDoorFile *file = d.files[key];
         if (![file.name isEqualToString:of]) continue;
-        ui_metal_door_file(m, file.indices ? 5 : 4, key.unsignedLongLongValue, name, data, len);
+        ui_metal_door_file(m, file.indices ? 5 : 4, file.under, name, data, len);
         any = true;
     }
     return any;
