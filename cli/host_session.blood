@@ -350,10 +350,20 @@ fn session_start_locked(p: Project, app_given: str, on: str, device: str, projec
 /// client asked for it, and the last of the output beside the verdict.
 fn session_wait(p: Project, mut call: toolbox.Call, app_given: str, on: str, device_given: str, seconds_given: i64) -> toolbox.Answer needs { Mac, Wires } {
     let seconds: u64 = if seconds_given < 1 { 1 } else if seconds_given > 600 { 600 } else { seconds_given.to_u64() }
+    let start = std.sys.Clock.now()
+    // A start through Vein Desktop spawns its build after answering, so the child's record may
+    // not exist yet: poll for a candidate to appear within the wait, instead of failing at once.
     let runs0 = p.running()
     let candidates: Vec<str> = []
     for r in runs0.clone() { candidates.push(r.app.clone()) }
     for s in starts_in(p.clone()) { candidates.push(s.app.clone()) }
+    while app_given == "" && uniq_names(candidates.clone()).len() == 0u64 && ms_since(start) < seconds * 1000 {
+        std.sys.Clock.sleep(std.time.millis(500))
+        runs0 = p.running()
+        candidates = []
+        for r in runs0.clone() { candidates.push(r.app.clone()) }
+        for s in starts_in(p.clone()) { candidates.push(s.app.clone()) }
+    }
     let app = match choose_app(app_given.clone(), uniq_names(candidates.clone())) {
         .Ok(a) => a.clone(),
         .Err(why) => return host_fail(why.clone()),
@@ -364,7 +374,6 @@ fn session_wait(p: Project, mut call: toolbox.Call, app_given: str, on: str, dev
     }
     let record = start_record(p.clone(), app.clone(), on.clone(), device.clone())
     let start_pid = match record.clone() { .Some(s) => s.pid, .None => 0u64 }
-    let start = std.sys.Clock.now()
     let last_desktop: u64 = 0
     let last_progress: u64 = 0
     while true {
