@@ -54,7 +54,7 @@ Vein is new, and so is Blood: expect changes. [What is missing](docs/compared.md
 | `vein go [phone, sim]` | Puts Vein Go there and runs your project in it, without building your app |
 | `vein run WHERE` | The finished app, there |
 | `vein open FILE\|ADDRESS` | Hands an address, `.app`, `.apk` or `.ipa` to a simulator, a phone, Android or the Mac |
-| `vein desktop` | A small Mac app for your projects and devices: start and stop `vein dev`, drop a build on it |
+| `vein desktop` | A small Mac app for your projects and devices: start and stop `vein dev`, see several apps live side by side, drop a build on it |
 | `vein devices`, `vein config` | What can run an app here (`vein devices start NAME` turns a simulator or emulator on), and what vein reads of the project. `--json` for scripts |
 | `vein test`, `vein check`, `vein lint` | Tests, mistakes in the code, and what could be better in it |
 | `vein build [mac, web, ios, android]` | What to give to people |

@@ -164,15 +164,21 @@ fn Project.pkg(p: Project, folder: str, move args: Vec<str>) -> Ran needs { Mac 
 pub fn Project.fetch(p: Project, locked: Vec<Locked>) needs { Mac } fails { Stop } {
     let missing = locked.filter { l => !exists(p.path("${l.folder()}/package.blood")) }
     if missing.len() == 0 { return }
+    // Every package here that wants something from outside says what it grants it. One wanted by two is asked for once, by the
+    // longer words, which grant more.
     let from = ""
-    let asked: Vec<str> = []
-    for a in p.apps {
-        let text = read_text(p.path(a.path("package.blood")))?
+    let asked: Vec<(str, str)> = []
+    for k in p.packs {
+        let file = p.path(join(k.folder, "package.blood"))
+        if !exists(file) { continue }
+        let text = read_text(file)?
         for w in wishes(text) {
-            if w.url == "" { continue }
-            if from == "" { from = a.folder.clone() }
             let dep = text[w.start..w.end].clone()
-            if !has(asked, dep) { asked.push(dep) }
+            if !dep.contains("source:") { continue }
+            if from == "" { from = k.folder.clone() }
+            let at: Option<u64> = .None
+            for i in 0..asked.len() { if asked[i].0 == w.name { at = .Some(i) } }
+            if at is .Some(i) { if dep.len() > asked[i].1.len() { asked[i] = (w.name.clone(), dep) } } else { asked.push((w.name.clone(), dep)) }
         }
     }
     // Blood reads the whole workspace before it fetches, and in a fresh clone some of that is not made yet: the folders
@@ -180,7 +186,7 @@ pub fn Project.fetch(p: Project, locked: Vec<Locked>) needs { Mac } fails { Stop
     let alone = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/vein-fetch-${std.sys.Process.pid()}"
     defer remove(alone)
     write("$alone/workspace.blood", "Workspace { members: [\".\"] }\n")?
-    write("$alone/package.blood", "Package { name: \"fetched\", version: \"0.0.0\", deps: [${std.text.join(asked, ", ")}] }\n")?
+    write("$alone/package.blood", "Package { name: \"fetched\", version: \"0.0.0\", deps: [${std.text.join(asked.map { x => x.1.clone() }, ", ")}] }\n")?
     write("$alone/package.lock", read_text(p.path("package.lock"))?)?
     let at = alone.clone()
     let r = p.pkg(at, ["fetch"])

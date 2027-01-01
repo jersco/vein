@@ -44,10 +44,10 @@ final class DeskPlugin: Plugin, DeskCalls {
         return .ran(tag: tag, code: code, out: String(decoding: said.suffix(200_000), as: UTF8.self))
     }
 
-    func start(tag: String, args: [String], folder: String, answers: Answers<DeskEvent>) async throws {
+    func start(tag: String, args: [String], folder: String, unseen: Bool, answers: Answers<DeskEvent>) async throws {
         // To a file and no pipe: it goes on writing when the app has quit.
         let file = try output("start-\(UUID().uuidString)")
-        let pid = try spawn(args, in: folder, to: file)
+        let pid = try spawn(args, in: folder, to: file, unseen: unseen)
         guard let read = FileHandle(forReadingAtPath: file) else { throw Failure(.failed, "What vein says cannot be read.") }
         Task { @MainActor in
             var rest = Data()
@@ -127,7 +127,7 @@ final class DeskPlugin: Plugin, DeskCalls {
 
     /// Starts `vein` in `folder`. Catalyst cannot say which folder a program starts in, so the app goes there itself just
     /// before: everything here is on the main thread, one program at a time.
-    private func spawn(_ args: [String], in folder: String, to file: String) throws -> pid_t {
+    private func spawn(_ args: [String], in folder: String, to file: String, unseen: Bool = false) throws -> pid_t {
         guard !vein.isEmpty else { throw Failure(.missing, "vein has not been found.") }
         let at = folder.isEmpty ? NSHomeDirectory() : folder
         guard chdir(at) == 0 else { throw Failure(.failed, "There is no folder \(at).") }
@@ -145,6 +145,9 @@ final class DeskPlugin: Plugin, DeskCalls {
         posix_spawnattr_setpgroup(&attributes, 0)
         let words: [UnsafeMutablePointer<CChar>?] = ([vein] + args).map { strdup($0) } + [nil]
         defer { words.forEach { free($0) } }
+        // The program takes this app's own environment, and the app is on the main thread meanwhile.
+        if unseen { setenv("VEIN_UNSEEN", "1", 1) }
+        defer { if unseen { unsetenv("VEIN_UNSEEN") } }
         var pid: pid_t = 0
         let code = posix_spawn(&pid, vein, &actions, &attributes, words, environ)
         guard code == 0 else { throw Failure(.failed, "vein did not start: \(String(cString: strerror(code)))") }

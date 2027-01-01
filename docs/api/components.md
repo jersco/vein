@@ -57,6 +57,7 @@ What `vein` offers, by part. [Components](../components.md) shows how they are u
 - [Motion](#motion): `glide`, `unfold`
 - [Navigation](#navigation): `Path`, `Path.push`, `Path.pop`, `Path.clear`, `Path.at`, `Path.len`, `navigation_stack`
 - [Numbers](#numbers): `DateStyle`, `Env.whole`, `Env.decimal`, `Env.percent`, `Env.short`, `Env.amount`, `Env.parse_decimal`, `Env.date`, `Env.day`, `Env.today`, `Env.date_of`, `Env.clock`, `Env.first_weekday`, `Env.month_name`, `Env.weekday_name`
+- [Offer](#offer): `Offer`
 - [Pages](#pages): `CrumbTap`, `Breadcrumb`, `Breadcrumb.follow`, `breadcrumb`, `pagination`
 - [Palette](#palette): `Command`, `PalettePage`, `Palette`, `PaletteTap`, `Palette.follow`, `Palette.into`, `commands`, `palette`
 - [Panes](#panes): `Panes`, `PaneTap`, `Panes.follow`, `PanesSpec`, `panes`
@@ -6921,6 +6922,31 @@ The name of weekday `d`, 0 Sunday to 6 Saturday.
 
 ```blood
 pub fn Env.weekday_name(e: Env, d: u64, short: bool) -> str
+```
+
+## Offer
+
+### Offer
+
+One thing of an app that somebody may want to see alone: a scene, a model, a page in some state. `App.offers` lists them, for
+a studio (the plugin `beside`) and for `vein do offers`, so that neither has to know the app. Who picks one opens its address.
+
+```blood
+pub fn App.offers(_s: App) -> Vec<vein.Offer> {
+    [vein.Offer { group: "Pages", name: "An empty list", address: "/list?show=empty" }]
+}
+```
+
+Only a `vein dev` build is asked. It is part of no build for people unless something else in the app uses it.
+
+```blood
+pub struct Offer {
+    /// Under which head it stands.
+    pub group: str = ""
+    pub name: str
+    /// As in a link into the app, from its first `/`.
+    pub address: str
+}
 ```
 
 ## Pages

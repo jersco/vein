@@ -1,0 +1,76 @@
+/// The stage with what `vein` and the other apps say faked: nothing is run and nothing is shown.
+namespace desktop.stage_tests
+
+fn ran(tag: str, out: str, code: i64 = 0) -> desk.Event { .Ran { tag: tag.clone(), code, out: out.clone() } }
+
+const OFFERS: str = "[{\"group\":\"Maps\",\"name\":\"The valley\",\"address\":\"/?map=valley\"},{\"group\":\"Hours\",\"name\":\"Dusk\",\"address\":\"/?hour=dusk\"}]"
+
+/// Two copies of one project that run on this Mac, and one where nothing runs.
+fn runs() -> str {
+    "[{\"app\":\"game\",\"place\":\"mac\",\"what\":\"this Mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"mac\",\"what\":\"this Mac\",\"pid\":8,\"project\":\"/code/bob/game\"},{\"app\":\"\",\"place\":\"\",\"what\":\"\",\"pid\":null,\"project\":\"/code/notes\"}]"
+}
+
+fn open(mut p: testing.Phone<desktop.Msg>, mut app: desktop.App) {
+    p.mouse()
+    p.fake("desk.find", desk.Event.Found("/v/vein"))
+    p.fake("desk.run", ran("ps", runs()), "--all")
+    p.fake("desk.run", ran("devices", "[]"), "devices")
+    p.fake("beside.go", beside.Event.Went)
+    p.says(mut app, native.Life.Started)
+    p.wait(mut app, 0.5)
+}
+
+fn state(folder: str, seat: str, why: str) -> beside.Event { .Says(beside.State { file: "$folder/.vein/drive/game-mac.json", seat: seat.clone(), why: why.clone() }) }
+
+test "two copies stand beside each other, each with what it offers" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    assert p.sees("Nothing on the stage")
+    assert p.tap(mut app, "Show game in ann on the stage") && p.tap(mut app, "Show game in bob on the stage")
+    assert app.stage.panes.len() == 2 && app.stage.panes[0].seat != app.stage.panes[1].seat && app.dirty
+    p.wait(mut app, 0.1)
+    // Which copy it is, by the folder it is in.
+    assert p.sees("ann") && p.sees("bob")
+    p.fake("desk.run", ran("offers:studio-2|/code/bob/game", OFFERS), "offers")
+    p.says(mut app, state("/code/bob/game", "studio-2", ""))
+    p.wait(mut app, 0.2)
+    assert app.stage.panes[1].offers.len() == 2 && app.stage.panes[0].offers.len() == 0
+    assert p.tap(mut app, "Dusk") && p.asked("beside.go") == 1
+    assert app.stage.panes[1].at == "/?hour=dusk" && app.stage.panes[0].at == ""
+    // It stops and comes again: what it offers is asked anew, and nothing else is done to it.
+    let asked = p.asked("desk.run", "offers")
+    p.says(mut app, state("/code/bob/game", "studio-2", "It does not run."))
+    p.wait(mut app, 0.1)
+    assert p.sees("It does not run.")
+    p.says(mut app, state("/code/bob/game", "studio-2", ""))
+    p.wait(mut app, 0.2)
+    assert p.asked("beside.go") == 1 && p.asked("desk.run", "offers") == asked + 1
+}
+
+test "what stood on the stage stands there again" {
+    let app = desktop.App {}
+    app.on_stage(.Put("/code/ann/game", "game"), mut ui.Cmds.new())
+    let again = desktop.App.load(app.save())
+    assert again.stage.panes.len() == 1 && again.stage.panes[0].folder == "/code/ann/game" && again.stage.panes[0].seat == "studio"
+    app.on_stage(.Away(0), mut ui.Cmds.new())
+    assert app.stage.panes.len() == 0 && desktop.App.load(app.save()).stage.panes.len() == 0
+}
+
+test "a project that does not run is started without a window, by its main app" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    p.fake("desk.run", ran("apps:/code/notes", "{\"apps\":[{\"package\":\"notes.bench\",\"folder\":\"bench\"},{\"package\":\"notes\",\"folder\":\".\"}]}"), "config")
+    assert p.tap(mut app, "Show notes on the stage")
+    p.wait(mut app, 0.2)
+    assert p.asked("desk.start") == 1 && p.sees("Starting notes...")
+}
+
+test "how many stand in a row, and what is found among the offers" {
+    assert desktop.columns_of(1, 900.0) == 1 && desktop.columns_of(2, 900.0) == 2 && desktop.columns_of(4, 900.0) == 2 && desktop.columns_of(5, 900.0) == 3 && desktop.columns_of(2, 400.0) == 1
+    let all: Vec<vein.Offer> = [vein.Offer { group: "Maps", name: "The valley", address: "/a" }, vein.Offer { group: "Hours", name: "Dusk", address: "/b" }, vein.Offer { group: "Maps", name: "The coast", address: "/c" }]
+    let whole = desktop.grouped(all, "")
+    assert whole.len() == 2 && whole[0].0 == "Maps" && whole[0].1.len() == 2
+    assert desktop.grouped(all, "vale").len() == 1 && desktop.grouped(all, "x").len() == 0
+}

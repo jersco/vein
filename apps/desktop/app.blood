@@ -26,13 +26,17 @@ pub enum Tool {
     Old
 }
 
-/// What is kept: folders that were dropped here, which `vein` may not know yet.
+/// What is kept: folders that were dropped here, which `vein` may not know yet, and what stood on the stage.
 @derive(std.Json)
-pub struct Kept { folders: Vec<str> = [] }
+pub struct Kept { folders: Vec<str> = [], panes: Vec<KeptPane> = [] }
 
 /// What happens: the plugin's words, and what the person presses.
 pub enum Msg {
     Desk(desk.Event)
+    Beside(beside.Event)
+    Stage(StageMsg)
+    /// `Run` on this Mac without a window of its own: it is on the stage.
+    Unseen(str)
     /// The app opened.
     Booted
     Tick
@@ -99,6 +103,7 @@ pub struct App {
     more: bool = false
     find: str = ""
     inside: Inside = Inside {}
+    stage: Stage = Stage {}
     /// The menu of the menu bar is open and has not been told what runs now.
     menu_waits: bool = false
     system: vein.System = vein.System {}
@@ -108,7 +113,11 @@ pub struct App {
 /// `save` writes what is kept.
 pub fn App.save(s: App) -> str { std.json.encode(s.kept) }
 /// `load` reads what `save` wrote when the app starts.
-pub fn App.load(data: str) -> App { App { kept: std.json.decode<Kept>(data) ?? Kept {} } }
+pub fn App.load(data: str) -> App {
+    let kept = std.json.decode<Kept>(data) ?? Kept {}
+    let stage = stage_of(kept.panes)
+    App { kept, stage }
+}
 
 impl ui.App<Msg> for App {
     fn draw(s: Self, mut v: ui.View<Msg>) { s.screen(mut v) }
@@ -123,6 +132,7 @@ impl ui.App<Msg> for App {
 /// The plugin's words and the app's start, as messages.
 pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
     if desk.heard(mut r) is .Some(e) { return .Some(.Desk(e)) }
+    if beside.heard(mut r) is .Some(e) { return .Some(.Beside(e)) }
     if native.life(mut r) is .Some(.Started) { return .Some(.Booted) }
     .None
 }
@@ -233,6 +243,7 @@ fn App.ran(mut s: App, tag: str, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
         if code != 0 { s.note = .Some(Note { good: false, title: "vein ps did not work", words: last_lines(out) }); return }
         s.runs = std.json.decode<Vec<Run>>(listed_line(out)) ?? []
         s.listed = true
+        s.put_wanted()
         if s.inside.folder != "" && s.front { s.match_shots(); s.take_shots(mut cmds) }
         if s.menu_waits { s.menu_waits = false; s.tell_menu(mut cmds) }
     } else if tag == "devices" {
@@ -252,6 +263,13 @@ fn App.ran(mut s: App, tag: str, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
     } else if tag.starts_with("open:") {
         let name = name_of(tag[5..].clone())
         s.note = .Some(if code == 0 { Note { good: true, title: "Opened", words: name } } else { Note { good: false, title: "$name did not open", words: last_lines(out) } })
+    } else if tag.starts_with("apps:") {
+        s.start_unseen(tag[5..].clone(), code, out, mut cmds)
+    } else if tag.starts_with("offers:") {
+        s.heard_offers(tag[7..].clone(), code, out)
+    } else if tag.starts_with("stage:") {
+        if code != 0 { s.stage.wants = []; s.note = .Some(Note { good: false, title: "Not on this Mac", words: last_lines(out) }) }
+        s.ask_runs(mut cmds)
     } else if tag.starts_with("menu:") {
         s.reloaded(tag[5..].clone(), code, out, mut cmds)
     } else if tag.starts_with("log:") {
@@ -277,6 +295,7 @@ fn App.ended(mut s: App, folder: str, code: i64, mut cmds: ui.Cmds<Msg>) {
     let said = ""
     for x in s.started { if x.folder == folder { said = std.text.join(x.said, "\n") } }
     s.started.retain { x => x.folder != folder }
+    s.stage.wants.retain { w => w != folder }
     if code != 0 { s.note = .Some(Note { good: false, title: "vein dev stopped", words: said }) }
     s.ask_runs(mut cmds)
 }
@@ -309,6 +328,8 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let _ = native.send(mut cmds, desk.Call.Drops)
             let _ = native.send(mut cmds, desk.Call.Front)
             let _ = native.send(mut cmds, desk.Call.Bar)
+            let _ = beside.watch(mut cmds)
+            if s.stage.panes.len() > 0 { s.stage.split.show(1, 0) }
         }
         .Look => { s.tool = .Looking; let _ = native.send(mut cmds, desk.Call.Find) }
         .Desk(.Found(_)) => {
@@ -318,6 +339,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.ask_runs(mut cmds)
             s.ask_devices(mut cmds)
             s.tick_on(mut cmds)
+            for i in 0..s.stage.panes.len() { if s.stage.panes[i].why == "" { s.ask_offers(i, mut cmds) } }
         }
         .Desk(.Missing(places)) => s.tool = .Missing(places.clone())
         .Desk(.Front(now)) => {
@@ -354,6 +376,17 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             for i in 0..s.inside.shots.len() { s.inside.shots[i].asking = false }
             s.note = .Some(Note { good: false, title: "That did not work", words: e.words.clone() })
         }
+        .Beside(.Says(x)) => s.pane_says(x, mut cmds)
+        .Beside(_) => ()
+        .Stage(x) => s.on_stage(x, mut cmds)
+        .Unseen(folder) => {
+            if s.started.any({ x => x.folder == folder }) { return }
+            s.note = .None
+            s.started.push(Started { folder: folder.clone() })
+            s.tick_on(mut cmds)
+            // A project may hold several apps, and `vein dev` wants to know which.
+            ask(mut cmds, "apps:$folder", ["config", "--json"], folder.clone())
+        }
         .PickWhere => s.menu = .Some(s.system.pressed)
         .CloseMenu => s.menu = .None
         .Choose(key) => { s.chosen = key.clone(); s.menu = .None }
@@ -364,7 +397,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.note = .None
             s.started.push(Started { folder: folder.clone() })
             s.tick_on(mut cmds)
-            let _ = native.send(mut cmds, desk.Call.Start { tag: "dev:$folder", args: dev_words(s.takes()), folder: folder.clone() })
+            let _ = native.send(mut cmds, desk.Call.Start { tag: "dev:$folder", args: dev_words(s.takes()), folder: folder.clone(), unseen: false })
         }
         .Stop(folder) => { s.note = .None; ask(mut cmds, "stop:$folder", ["stop"], folder.clone()) }
         .TurnOn(key) => {

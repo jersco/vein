@@ -1,0 +1,322 @@
+/// The stage: apps that run, live beside each other, with the mouse and the keys (the plugin `beside`). Each is a program of its
+/// own, also several copies of one project, each in a folder of its own. What an app is stays unknown here: what it can show it
+/// says itself (`App.offers`, asked with `vein do offers`), and choosing one of those opens its address there.
+namespace desktop
+
+/// One app on the stage: `app` of `folder`, by a seat of its own there.
+pub struct Pane {
+    pub folder: str
+    pub app: str
+    pub seat: str
+    /// The address it was sent to last.
+    pub at: str = ""
+    /// Why it cannot be seen, "" while it can.
+    pub why: str = "Starting..."
+    pub offers: Vec<vein.Offer> = []
+    /// What stands in place of its offers, when there are none.
+    pub no_offers: str = "Reading..."
+}
+
+/// What is kept of one.
+@derive(std.Json)
+pub struct KeptPane { pub folder: str, pub app: str, pub seat: str, pub at: str = "" }
+
+pub enum StageMsg {
+    /// This app of a folder is put on the stage. With "" for the app it is started first, without a window of its own.
+    Put(str, str)
+    Away(u64)
+    /// The mouse and the keys go to this one.
+    Hold(u64)
+    LetGo
+    /// One that stopped while its `vein dev` goes on is opened again.
+    Again(u64)
+    Go(u64, str)
+    /// The list of what it offers opens, or is put away.
+    Side
+    Find(str)
+    Split(vein.SplitTap)
+}
+
+pub struct Stage {
+    pub panes: Vec<Pane> = []
+    /// Which of them was taken in hand last, and whether it still is.
+    pub at: u64 = 0
+    pub held: bool = false
+    pub side: bool = true
+    pub find: str = ""
+    /// Folders of which the first Mac app that runs goes on the stage.
+    pub wants: Vec<str> = []
+    /// The projects beside the stage, or under it in a narrow window.
+    pub split: vein.Split<u64> = vein.Split {}
+}
+
+/// As many as can still be made out.
+const MOST: u64 = 6
+
+/// How many stand beside each other of `n`.
+pub fn columns_of(n: u64, wide: f32) -> u64 { if n <= 1 || wide < 560.0 { 1 } else if n <= 4 { 2 } else { 3 } }
+
+fn Pane.shown(p: Pane) -> beside.App { beside.App { file: "${p.folder}/.vein/drive/${p.app}-mac.json", seat: p.seat.clone() } }
+
+/// The app of a folder that runs on this Mac and is not on the stage yet, or else the first.
+fn App.mac_app(s: App, folder: str) -> Option<str> {
+    let first: Option<str> = .None
+    for r in s.runs {
+        if r.project != folder || r.place != "mac" || r.pid is .None { continue }
+        if !s.stage.panes.any({ p => p.folder == folder && p.app == r.app }) { return .Some(r.app.clone()) }
+        if first is .None { first = .Some(r.app.clone()) }
+    }
+    first
+}
+
+/// A seat no other pane has. The names are the same after a restart, so that each finds what it left there.
+fn App.free_seat(s: App) -> str {
+    let n: u64 = 1
+    while s.stage.panes.any({ p => p.seat == seat_name(n) }) { n += 1 }
+    seat_name(n)
+}
+fn seat_name(n: u64) -> str { if n == 1 { "studio" } else { "studio-$n" } }
+
+fn App.put(mut s: App, folder: str, app: str) {
+    if s.stage.panes.len() >= MOST { s.note = .Some(Note { good: false, title: "The stage is full", words: "Put one away first: it holds $MOST." }); return }
+    let seat = s.free_seat()
+    s.stage.panes.push(Pane { folder: folder.clone(), app: app.clone(), seat })
+    s.stage.at = s.stage.panes.len() - 1
+    s.stage.held = false
+    s.stage.split.show(1, 0)
+    s.keep_panes()
+}
+
+fn App.keep_panes(mut s: App) {
+    s.kept.panes = [KeptPane { folder: p.folder.clone(), app: p.app.clone(), seat: p.seat.clone(), at: p.at.clone() } for p in s.stage.panes]
+    s.dirty = true
+}
+
+/// What stood there when the app was left stands there again. What does not run says so, and is not started by itself.
+fn stage_of(kept: Vec<KeptPane>) -> Stage {
+    let out = Stage {}
+    for k in kept { if out.panes.len() < MOST { out.panes.push(Pane { folder: k.folder.clone(), app: k.app.clone(), seat: k.seat.clone(), at: k.at.clone() }) } }
+    out
+}
+
+/// What was waited for runs now.
+fn App.put_wanted(mut s: App) {
+    for folder in s.stage.wants.clone() {
+        if s.mac_app(folder) is .Some(app) { s.stage.wants.retain { w => w != folder }; s.put(folder, app) }
+    }
+}
+
+/// What `vein config --json` says of a project's apps.
+@derive(std.Json)
+struct Apps { apps: Vec<AppAt> = [] }
+@derive(std.Json)
+struct AppAt { package: str = "", folder: str = "" }
+
+/// The app a project is about: the one in its own folder, or the first.
+pub fn main_app(config: str) -> str {
+    let all = (std.json.decode<Apps>(config) ?? Apps {}).apps
+    for a in all { if a.folder == "." { return a.package.clone() } }
+    if all.len() > 0 { all[0].package.clone() } else { "" }
+}
+
+fn App.start_unseen(mut s: App, folder: str, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
+    let app = if code == 0 { main_app(object_line(out)) } else { "" }
+    if app == "" { s.ended(folder, 1, mut cmds); s.note = .Some(Note { good: false, title: "It does not start", words: last_lines(out) }); return }
+    let _ = native.send(mut cmds, desk.Call.Start { tag: "dev:$folder", args: ["dev", app, "mac"], folder: folder.clone(), unseen: true })
+}
+
+fn App.ask_offers(s: App, i: u64, mut cmds: ui.Cmds<Msg>) {
+    // Before there is a `vein` to ask: all are asked when it is found.
+    if !(s.tool is .Ready) { return }
+    let p = s.stage.panes[i]
+    ask(mut cmds, "offers:${p.seat}|${p.folder}", ["do", "offers", "--app", p.app.clone(), "--on", "mac", "--seat", p.seat.clone(), "--json"], p.folder)
+}
+
+/// The answer to `ask_offers`.
+fn App.heard_offers(mut s: App, rest: str, code: i64, out: str) {
+    for i in 0..s.stage.panes.len() {
+        if rest != "${s.stage.panes[i].seat}|${s.stage.panes[i].folder}" { continue }
+        s.stage.panes[i].offers = if code == 0 { std.json.decode<Vec<vein.Offer>>(listed_line(out)) ?? [] } else { [] }
+        s.stage.panes[i].no_offers = if out.contains("App.offers") { "It does not say what it can show: App.offers in its code does." } else if code == 0 { "Nothing" } else { last_lines(out, 2) }
+    }
+}
+
+/// How one of them stands now, from the plugin.
+fn App.pane_says(mut s: App, x: beside.State, mut cmds: ui.Cmds<Msg>) {
+    for i in 0..s.stage.panes.len() {
+        let p = s.stage.panes[i]
+        if p.shown() != (beside.App { file: x.file.clone(), seat: x.seat.clone() }) || p.why == x.why { continue }
+        s.stage.panes[i].why = x.why.clone()
+        if x.why == "" {
+            // It has only just come, or again with other code: it says what it has. The plugin sends it back to where it was.
+            s.ask_offers(i, mut cmds)
+        }
+    }
+}
+
+fn App.on_stage(mut s: App, msg: StageMsg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Put(folder, app) => {
+            if app != "" { s.put(folder, app); return }
+            if s.mac_app(folder) is .Some(found) { s.put(folder, found); return }
+            if !s.stage.wants.any({ w => w == folder }) { s.stage.wants.push(folder.clone()) }
+            s.tick_on(mut cmds)
+            // One that is still building comes by itself. One that runs elsewhere is opened here too.
+            let on = [r.place.clone() for r in s.runs if r.project == folder && r.pid is .Some(_)]
+            if on.any({ x => x == "" }) { return }
+            if on.len() > 0 { ask(mut cmds, "stage:$folder", ["session", "open", "mac", "--json"], folder.clone()); return }
+            s.update(.Unseen(folder.clone()), mut cmds)
+        }
+        .Away(i) => {
+            if i >= s.stage.panes.len() { return }
+            let _ = (try s.stage.panes.remove(i)).ok()
+            s.stage.held = s.stage.held && s.stage.at != i
+            if s.stage.at > 0 && s.stage.at >= i { s.stage.at -= 1 }
+            s.keep_panes()
+        }
+        .Hold(i) => { s.stage.at = i; s.stage.held = true; s.stage.find = "" }
+        .Again(i) => { let p = s.stage.panes[i]; ask(mut cmds, "stage:${p.folder}", ["session", "again", "restart", "--app", p.app.clone(), "--json"], p.folder) }
+        .LetGo => s.stage.held = false
+        .Go(i, address) => {
+            if i >= s.stage.panes.len() { return }
+            s.stage.panes[i].at = address.clone()
+            beside.go(mut cmds, s.stage.panes[i].shown(), address)
+            s.keep_panes()
+        }
+        .Side => s.stage.side = !s.stage.side
+        .Find(typed) => s.stage.find = typed.clone()
+        .Split(t) => s.stage.split.follow(t)
+    }
+}
+
+// How it looks
+
+const SIDE: f32 = 250.0
+const HEAD: f32 = 34.0
+
+/// The name of the folder around a project's.
+pub fn near_of(folder: str) -> str {
+    let parts = folder.split("/")
+    if parts.len() > 1 { parts[parts.len() - 2].clone() } else { "" }
+}
+
+/// Under what a copy goes: two folders of one name are told apart by where they are.
+fn copy_words(p: Pane) -> str {
+    let near = near_of(p.folder)
+    let name = name_of(p.folder)
+    if std.text.ascii_lower_str(name) == std.text.ascii_lower_str(p.app) { near } else { "$near/$name" }
+}
+
+fn App.stage_view(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let ground = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background)), pad: ui.Insets.zero() })
+    v.col("stage", ui.Box { w: .Fill, h: .Fill, style: ground }) { mut v =>
+        let n = s.stage.panes.len()
+        let room = v.room_in("all")
+        let listed = s.stage.side && n > 0 && room.w > SIDE * 2.5
+        v.row("all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if n == 0 { s.empty_stage(mut v, e) } else { s.panes(mut v, e, ui.Size { w: room.w - (if listed { SIDE } else { 0.0 }), h: room.h }) }
+            if listed { s.offers_side(mut v, e) }
+        }
+    }
+}
+
+fn App.empty_stage(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: e.space(.Near) }) { mut v =>
+        if s.stage.wants.len() > 0 {
+            vein.activity(mut v, e, "wait")
+            vein.span(mut v, e, "starting", "Starting ${name_of(s.stage.wants[0])}...", .Subheadline, .Secondary)
+        } else {
+            vein.span(mut v, e, "none", "Nothing on the stage", .Headline, .Primary)
+            vein.span(mut v, e, "how", "Press the eye beside a project to see it here, live.", .Subheadline, .Secondary)
+        }
+    }
+}
+
+fn App.panes(s: App, mut v: ui.View<Msg>, e: vein.Env, room: ui.Size) {
+    let n = s.stage.panes.len()
+    let across = columns_of(n, room.w)
+    let down = (n + across - 1) / across
+    let gap = 6f32
+    let h = ((room.h - gap * (down + 1).to_f32()) / down.to_f32()).floor()
+    v.col("panes", ui.Box { w: .Fixed(room.w), h: .Fill, gap, pad: ui.Insets.all(gap) }) { mut v =>
+        for y in 0..down {
+            // The last line may hold fewer, and they are wider then.
+            let here = std.num.min<u64>(n - y * across, across)
+            let w = ((room.w - gap * (here + 1).to_f32()) / here.to_f32()).floor()
+            v.row("line$y", ui.Box { w: .Fill, h: .Fixed(h), gap }) { mut v =>
+                for x in 0..here { s.pane(mut v, e, y * across + x, ui.Size { w, h }) }
+            }
+        }
+    }
+}
+
+fn App.pane(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, size: ui.Size) {
+    let p = s.stage.panes[i]
+    let held = s.stage.held && s.stage.at == i
+    let edge = v.style(ui.Style { border_w: 1.0, border: .Some(if held { e.color(.Tint) } else { e.of(e.theme.colors.line) }), radius: 8.0, clip_children: true, pad: ui.Insets.zero() })
+    v.col("pane:${p.seat}", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: edge }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(HEAD), align: .Center, gap: e.space(.Near), pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+            vein.span(mut v, e, "name", p.app, .Subheadline, .Primary)
+            vein.span(mut v, e, "copy", copy_words(p), .Footnote, .Secondary)
+            v.spacer("room", .Fill, .Fixed(0.0))
+            let quiet = vein.IconSpec { color: .Some(e.color(.Secondary)) }
+            if held { vein.button(mut v, e, "hand", "Let go", .Stage(.LetGo), vein.ButtonSpec { style: .Bordered, size: .Small }) }
+            vein.icon_button(mut v, e, "side", "What ${p.app} offers", "list.bullet", .Stage(.Side), quiet)
+            vein.icon_button(mut v, e, "away", "Put ${p.app} away", "xmark", .Stage(.Away(i)), quiet)
+        }
+        let seen = ui.Size { w: size.w - 2.0, h: size.h - HEAD - 2.0 }
+        v.stack("body", ui.Box.fixed(seen.w, seen.h)) { mut v =>
+            beside.live(mut v, "live", seen, p.shown(), beside.Live { held })
+            if p.why != "" {
+                let dim = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background)), pad: ui.Insets.zero() })
+                v.col("why", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: e.space(.Near), style: dim }) { mut v =>
+                    vein.span(mut v, e, "words", p.why, .Subheadline, .Secondary)
+                    if s.runs_in(p.folder) == "" && !s.started.any({ x => x.folder == p.folder }) { vein.button(mut v, e, "start", "Start it", .Unseen(p.folder.clone()), vein.ButtonSpec { style: .Bordered, size: .Small }) }
+                    else if s.places_of(p.folder, p.app).any({ r => r.place == "mac" }) && p.why != "Starting..." { vein.button(mut v, e, "again", "Start it again", .Stage(.Again(i)), vein.ButtonSpec { style: .Bordered, size: .Small }) }
+                }
+            } else if !held {
+                vein.pressable(mut v, e, "take", "Take ${p.app} in hand", ui.Box { w: .Fill, h: .Fill, style: v.style(e.unseen()) }, .Stage(.Hold(i))) { mut _v, _press => }
+            }
+        }
+    }
+}
+
+/// The groups of what is offered, in the order the app says them, with only what `typed` is in.
+pub fn grouped(all: Vec<vein.Offer>, typed: str) -> Vec<(str, Vec<vein.Offer>)> {
+    let out: Vec<(str, Vec<vein.Offer>)> = []
+    let low = std.text.ascii_lower_str(typed)
+    for o in all {
+        if !std.text.ascii_lower_str("${o.group} ${o.name}").contains(low) { continue }
+        let at: Option<u64> = .None
+        for i in 0..out.len() { if out[i].0 == o.group { at = .Some(i) } }
+        if at is .Some(i) { out[i].1.push(o.clone()) } else { out.push((o.group.clone(), [o.clone()])) }
+    }
+    out
+}
+
+/// What the app that was taken in hand last can show.
+fn App.offers_side(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let i = s.stage.at
+    let p = s.stage.panes[i]
+    let side = v.style(ui.Style { pad: ui.Insets.zero() })
+    v.col("offers:${p.seat}", ui.Box { w: .Fixed(SIDE), h: .Fill, gap: e.space(.Near), style: side, pad: ui.Insets { left: 6.0, top: 6.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(HEAD), align: .Center, gap: e.space(.Near) }) { mut v =>
+            vein.span(mut v, e, "name", "${p.app} offers", .Subheadline, .Primary)
+            vein.span(mut v, e, "copy", copy_words(p), .Footnote, .Secondary, 0.7)
+        }
+        if p.offers.len() == 0 { vein.text(mut v, e, "none", p.no_offers, .Footnote, .Secondary); return }
+        vein.find_field(mut v, e, "find", "Find", s.stage.find, 0, { move x => .Stage(.Find(x)) })
+        v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 1.0 }) { mut v =>
+            for (group, those) in grouped(p.offers, s.stage.find) {
+                v.row("g:$group", ui.Box { w: .Fill, pad: ui.Insets { left: 8.0, top: 12.0, right: 8.0, bottom: 4.0 } }) { mut v => vein.span(mut v, e, "t", group, .Footnote, .Secondary) }
+                for o in those {
+                    let on = o.address == p.at
+                    let look = v.style(ui.Style { bg: if on { .Some(e.of(e.theme.colors.pressed)) } else { .None }, radius: 6.0, pad: ui.Insets.zero() })
+                    vein.pressable(mut v, e, "o:$group:${o.name}", o.name, ui.Box { w: .Fill, style: look }, .Stage(.Go(i, o.address.clone()))) { mut v, _press =>
+                        v.row("in", ui.Box { w: .Fill, pad: ui.Insets { left: 8.0, top: 5.0, right: 8.0, bottom: 5.0 } }) { mut v => vein.span(mut v, e, "t", o.name, .Subheadline, .Primary) }
+                    }
+                }
+            }
+        }
+    }
+}

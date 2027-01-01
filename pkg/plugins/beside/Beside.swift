@@ -9,6 +9,10 @@ final class BesidePlugin: Plugin, BesideCalls {
         answers.onStop { NotificationCenter.default.removeObserver(news) }
         for one in blood_besides() { answers.send(.says(Self.state(one))) }
     }
+    func go(file: String, seat: String, address: String) async throws -> BesideEvent {
+        guard blood_beside_go(file, seat, address) else { throw Failure(.failed, "That app is not shown here.") }
+        return .went
+    }
     private nonisolated static func state(_ of: [String: String]) -> BesideState { BesideState(file: of["file"] ?? "", seat: of["seat"] ?? "", why: of["why"] ?? "") }
     override func live() -> LivePicture? { BesidePicture() }
     override func view(_ kind: String) -> NativeView? { kind == "hand" ? BesideHand() : nil }

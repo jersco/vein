@@ -7,7 +7,11 @@
 // IOSurfaces, so nothing is copied by the processor: BloodSeats.inc draws into one, and the port of it goes across. One that
 // cannot be taken at once is left out, so a slow studio never holds up a game. When either side goes, the system says so.
 
-#if BLOOD_RELOAD && TARGET_OS_MACCATALYST && !BLOOD_GUEST
+//
+// Whoever is shown is always an app of `vein dev`. Whoever shows one may be a finished app too, when it says so
+// ("shows_apps": true in app.json, BLOOD_BESIDE here), as Vein Desktop does.
+
+#if (BLOOD_RELOAD || BLOOD_BESIDE) && TARGET_OS_MACCATALYST && !BLOOD_GUEST
 #import <CommonCrypto/CommonDigest.h>
 #include <mach/mach.h>
 
@@ -93,6 +97,8 @@ static dispatch_source_t beside_until(mach_port_t port, void (^gone)(void)) {
 
 // MARK: The app that is shown
 
+#if BLOOD_RELOAD
+
 @implementation BloodSeat (Beside)
 // What a key says, "É" for one, goes into the field that is typed in. NO when there is none, and the key is only a key.
 - (BOOL)types:(NSData *)text {
@@ -167,6 +173,7 @@ static void beside_comes(BesideWords *m) {
     }
     NSString *head = [[NSString alloc] initWithBytes:m->text length:m->size encoding:NSUTF8StringEncoding] ?: @"", *why = nil;
     NSString *name = [head componentsSeparatedByString:@" "].firstObject;
+    const BOOL there = seats[name].handle && !seats[name].back;
     BloodSeat *s = seat_named(head, &why);
     if (!s) { beside_refuse(g.to, g.who, why); beside_leaves(g); return; }
     const BOOL held = m->flags & BesideHeld, had = g.held;
@@ -174,6 +181,8 @@ static void beside_comes(BesideWords *m) {
     g.seat = name;
     g.held = held;
     if (had && !beside_hands(before)) beside_hand(before, NO);
+    // It is asked to go somewhere. One that has only just begun puts back what it saved before that.
+    if ([head componentsSeparatedByString:@" "].count > 2 && !(there && [s send:Address mods:0 a:0 b:[s.at hasPrefix:@"/"] ? AtPath : AtLink text:[s.at dataUsingEncoding:NSUTF8StringEncoding]])) [s returns];
     if (held) beside_hand(name, YES);
     if (g.watching) blood_seat_unwatch(g.watching);
     __weak BesideGuest *weak = g;
@@ -220,11 +229,13 @@ static void beside_open(void) {
     });
 }
 
+#endif
+
 // MARK: The app that shows it
 
 @class BesideView;
 @interface BesideShow : NSObject
-@property(nonatomic, copy) NSString *file, *head, *token, *said;
+@property(nonatomic, copy) NSString *file, *head, *token, *said, *asked; // `asked`: the address in what was asked last
 @property(nonatomic) uint32_t flags;
 @property(nonatomic) uint64_t who;
 @property(nonatomic) mach_port_t to;
@@ -235,6 +246,8 @@ static void beside_open(void) {
 @end
 
 static NSHashTable<BesideShow *> *besides;
+// Where each was asked to go, and in which run of it: only a new one is sent there again, and one that went on is left as it is.
+static NSMutableDictionary<NSString *, NSArray<NSString *> *> *beside_went;
 
 @implementation BesideShow {
     uint64_t _since, _last;
@@ -265,19 +278,34 @@ static NSHashTable<BesideShow *> *besides;
         _to = to;
         __weak BesideShow *weak = self;
         _end = beside_until(to, ^{ [weak lost]; });
-        [self asks];
+        [self asks:[self anew]];
         return;
     }
     [self says:@"It does not run."];
     [self again];
 }
+- (NSString *)place { return [NSString stringWithFormat:@"%@ %@", [_head componentsSeparatedByString:@" "].firstObject, _file]; }
+- (void)goes:(NSString *)address {
+    if (!beside_went) beside_went = [NSMutableDictionary new];
+    beside_went[self.place] = @[address, _token ?: @""];
+    if (_to) [self asks:address];
+}
+// The address this run of the app has not heard of yet.
+- (NSString *)anew {
+    NSArray<NSString *> *went = beside_went[self.place];
+    if (!went || [went[1] isEqualToString:_token]) return nil;
+    beside_went[self.place] = @[went[0], _token];
+    return went[0];
+}
 - (void)again {
     __weak BesideShow *weak = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{ [weak opens]; });
 }
-- (void)asks {
+// With the address it is to go to, when that is what is asked.
+- (void)asks:(NSString *)at {
+    _asked = at;
     BesideWords m = { .verb = BesideOpen, .flags = _flags };
-    NSData *head = [_head dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *head = [at.length ? [NSString stringWithFormat:@"%@ %@", _head, at] : _head dataUsingEncoding:NSUTF8StringEncoding];
     m.size = (uint32_t)MIN(head.length, BesideText);
     memcpy(m.text, head.bytes, m.size);
     [self send:&m port:_back how:MACH_MSG_TYPE_MAKE_SEND];
@@ -287,6 +315,9 @@ static NSHashTable<BesideShow *> *besides;
     dispatch_source_cancel(_end);
     _end = nil;
     _to = MACH_PORT_NULL;
+    // What comes next is a new run, also when `vein dev` gives it the same token.
+    NSArray<NSString *> *went = beside_went[self.place];
+    if (went) beside_went[self.place] = @[went[0], @""];
     [self says:@"It does not run."];
     if (!_over) [self again];
 }
@@ -303,7 +334,7 @@ static NSHashTable<BesideShow *> *besides;
         if (m->verb == BesideRefused) {
             [on says:[[NSString alloc] initWithBytes:m->text length:m->size encoding:NSUTF8StringEncoding] ?: @"It cannot be shown."];
             // Its window may be about to open.
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ if (weak.to && !weak.over) [weak asks]; });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ if (weak.to && !weak.over) [weak asks:weak.asked]; });
             return;
         }
         IOSurfaceRef of = m->verb == BesideFrame && m->port.name ? IOSurfaceLookupFromMachPort(m->port.name) : NULL;
@@ -347,7 +378,7 @@ static NSHashTable<BesideShow *> *besides;
     const uint32_t flags = held ? _flags | BesideHeld | BesideRuns : _flags & ~BesideHeld;
     if (flags == _flags) return;
     _flags = flags;
-    if (_to) [self asks];
+    if (_to) [self asks:nil];
 }
 @end
 
@@ -412,6 +443,12 @@ static BesideShow *beside_shown(NSString *file, NSString *seat) {
     for (BesideShow *s in besides) if (!s.over && !(s.flags & BesideSmall) && [s.file isEqualToString:file] && [s.head hasPrefix:[seat stringByAppendingString:@" "]]) return s;
     return nil;
 }
+bool blood_beside_go(NSString *file, NSString *seat, NSString *address) {
+    BesideShow *s = beside_shown(file, seat);
+    if (!s || address.length > 1024) return false;
+    [s goes:address];
+    return true;
+}
 UIView *blood_beside_take(NSString *file, NSString *seat) {
     BesideShow *s = beside_shown(file, seat);
     if (!s) return nil;
@@ -439,6 +476,7 @@ void blood_beside_give(UIView *view) {
 id blood_beside_watch(NSString *file, NSString *seat, CGSize size, bool small, bool runs, void (^frame)(CVPixelBufferRef)) { return frame; }
 void blood_beside_unwatch(id watching) {}
 NSArray<NSDictionary<NSString *, NSString *> *> *blood_besides(void) { return @[]; }
+bool blood_beside_go(NSString *file, NSString *seat, NSString *address) { return false; }
 UIView *blood_beside_take(NSString *file, NSString *seat) { return nil; }
 void blood_beside_give(UIView *view) {}
 #endif

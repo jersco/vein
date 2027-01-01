@@ -47,6 +47,7 @@ alone prints the tools.
 | `back`, `key KEYS`, `open_link URL`, `open_address /PATH` | what closes the top or goes back; a shortcut such as `cmd+n`; a deep link; an address, as in a browser, which says so when the app has no page there | yes |
 | `why` | what the last action did: the `Msg`s sent, what changed in the state, how often the view was drawn, requests made | yes |
 | `state [PATH]` | what the app holds, or a part of it such as `kept.tasks.0` | yes |
+| `offers` | what the app says it can show by itself, such as its scenes, each with the address that goes there: see below | yes |
 | `keep NAME [WORDS]`, `restore NAME`, `kept` | all the app saves, kept in the project with a picture and the commits of its code; the app opened anew with it; what there is: see below | yes (Mac and web; simulator and Android not yet tried) |
 | `requests [N]`, `wait --request PART` | the requests made and their answers, headers and bodies of one | yes |
 | `logs [N]` | the last lines the app and its host logged, secrets hidden | yes (web and Android; simulator and Mac not yet tried) |
@@ -76,6 +77,15 @@ vein do requests --failed    # then: vein do requests 3
 `state` reads what the app says of itself: `pub fn App.state(s: App) -> str { std.json.encode(s.kept) }`, or what it
 saves when it has `App.save`. `why` needs no code: it names the messages of your `enum Msg` (names only, not what they
 carry) and compares the state before and after.
+
+An app can also say what there is to see in it, so that nobody has to know it to look around: a studio lists it beside the app, and
+`vein do offers` prints it. Each thing is an address of the app's own.
+
+```blood
+pub fn App.offers(_s: App) -> Vec<vein.Offer> {
+    [vein.Offer { group: "Pages", name: "An empty list", address: "/list?show=empty" }]
+}
+```
 
 ## Keeping a state, and coming back to it
 
@@ -168,6 +178,11 @@ it runs again. The app that shows it only needs the file `.vein/drive/APP-mac.js
 ```blood
 beside.live(mut v, "notes", ui.Size { w: 900.0, h: 600.0 }, beside.App { file: s.file.clone(), seat: "left" }, beside.Live { held: true })
 ```
+
+`beside.go(mut cmds, app, "/list/7")` sends it to an address of its own. Vein Desktop is such an app (`vein desktop`): in a wide
+window it has a stage beside the list of projects, with up to six apps live on it and what each offers. The eye beside a project
+starts it without a window and puts it there. Each checkout an agent works in is a project of its own, listed as soon as
+`vein dev` has run in it. An app of yours that is to show others after it is built, too, has `"shows_apps": true` in its app.json.
 
 Text typed there goes one key at a time: no paste, and no input methods for Chinese or Japanese yet.
 

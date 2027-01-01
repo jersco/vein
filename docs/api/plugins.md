@@ -10,7 +10,7 @@ What each plugin offers. Every one also has `heard`, which turns a reply into it
 - [attest](#attest): `Event`, `here`, `new_key`, `prove`, `sign`, `check`
 - [background](#background): `Schedule`, `Event`, `here`, `schedule`, `unschedule`, `hold`, `finish`, `due`
 - [barcodes](#barcodes): `Event`, `read`
-- [beside](#beside): `App`, `State`, `Event`, `watch`, `unwatch`, `Live`, `live`
+- [beside](#beside): `App`, `State`, `Event`, `watch`, `unwatch`, `go`, `Live`, `live`
 - [betterauth](#betterauth): `Auth.heard`, `Auth.take`, `User`, `Factor`, `Event`, `Step`, `Auth`, `client`, `Auth.user`, `Auth.loading`, `Auth.start`, `Auth.refresh`, `Auth.sign_up`, `Auth.sign_in`, `Auth.sign_out`, `Auth.social`, `Auth.id_token`, `Auth.magic_link`, `Auth.send_email_otp`, `Auth.email_otp`, `Auth.request_password_reset`, `Auth.reset_password`, `Auth.verify_two_factor`, `Auth.send_two_factor_otp`, `Auth.passkey_options`, `Auth.passkey`, `Auth.fetch`, `Auth.post`, `Auth.send_to_server`, `user`, `signed_in`, `session`, `ended`, `two_factor`, `error`, `done`, `signed_out`, `kept`
 - [biometrics](#biometrics): `Prompt`, `Event`, `confirm`, `confirm_with`, `here`, `kind`
 - [ble](#ble): `Device`, `Characteristic`, `Event`, `here`, `access`, `ask`, `scan`, `connect`, `disconnect`, `read`, `write`, `watch`, `uuid`, `unwatch`
@@ -689,6 +689,8 @@ pub struct State { pub file: str, pub seat: str, pub why: str = "" }
 ```blood
 pub enum Event {
     Says(beside.State)
+    /// `go` was passed on.
+    Went
     Failed(native.Error)
 }
 ```
@@ -707,6 +709,14 @@ Ends the `watch` that gave this number.
 
 ```blood
 pub fn unwatch<Msg>(mut c: ui.Cmds<Msg>, id: u64)
+```
+
+### beside.go
+
+Has an app that is shown open an address of its own, such as `/list/7`. It goes there again when it was stopped and starts anew.
+
+```blood
+pub fn go<Msg>(mut c: ui.Cmds<Msg>, app: beside.App, address: str)
 ```
 
 ### Live
