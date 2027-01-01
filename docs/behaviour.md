@@ -614,6 +614,8 @@ about the place between them, once they have turned 7 degrees and farther round 
 quite straight only zooms, and stays where it is left. A flick of two fingers goes
 on a little, unless motion is reduced or power saved, and a flick of one stops sooner than a list does. A double tap
 brings the ground closer step by step, and from as close as it gets takes it back.
+Ground with hills says in every `draw` how high the place in the middle stands, `v.ground_stands(z, up)` in points at its own size:
+it is turned about that place, by whatever turns it, and not about the level under it.
 [door.md](design/door.md#ground-seen-at-a-tilt) has how it is drawn.
 
 The block is told in a `vein.bare.Zoom`: `z.at` is how many times as large it is, 1 at rest, and moves with the fingers

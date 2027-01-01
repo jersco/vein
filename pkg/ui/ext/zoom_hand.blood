@@ -15,6 +15,14 @@ priv const OF_A_NOTCH: f32 = 0.28
 /// Points an arrow moves it.
 priv const STEP: f32 = 60.0
 
+/// Seconds in which a clicking wheel's step sideways is mostly done: each comes all at once, as its zoom's do.
+priv const ROLLS_OUT: f32 = 0.055
+
+/// How far a clicking wheel still has to move the zoomed thing whose live `x` is `of`, in points of its content, as of
+/// `t_ns`. Beside a zoom under way it only adds to it, so that two wheels at once, or one that tilts, are one movement.
+@derive(Copy)
+struct Rolls { of: ui.Id = ui.Id.none(), x: f32 = 0.0, y: f32 = 0.0, t_ns: u64 = 0u64 }
+
 /// What is on its way to be: where the wheel and the keys go on from, so that their steps add up.
 priv fn Scene.zoom_going<Msg>(w: ui.Scene<Msg>, of: ui.Zoomed) -> ui.Zooming {
     let now = w.zooming(of)
@@ -83,7 +91,13 @@ pub fn zoom_roll<Msg>(mut w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32, fl
         let fresh = (flags & ui.touch.BEGINS) != 0
         // As one finger: as large as at first, with no more to see than its place shows, a page has the wheel.
         if fresh && std.f32.abs(now.scale - 1.0) < 0.01 && !w.has_room(of, i) && w.on_a_scrolling_page(i) { return false }
-        if ((flags & ui.touch.NOTCHED) != 0 || ticks) && dy != 0.0 {
+        let clicks = (flags & ui.touch.NOTCHED) != 0 || ticks
+        if clicks && dx != 0.0 {
+            // Sideways it moves, whatever it zooms by in the same step.
+            let moved = w.rolls_on(of, rect, dx)
+            if dy == 0.0 { return moved }
+        }
+        if clicks && dy != 0.0 {
             // A wheel that clicks turns by whole notches, a Mac's by parts of one.
             let turned = std.f32.abs(dy) / NOTCH_POINTS
             let turned = if (flags & ui.touch.NOTCHED) != 0 { std.num.max<f32>(std.f32.floor(turned + 0.5), 1.0) } else { OF_A_NOTCH * std.f32.sqrt(std.f32.abs(dy) / TICK_POINTS) }
@@ -98,13 +112,49 @@ pub fn zoom_roll<Msg>(mut w: ui.Scene<Msg>, x: f32, y: f32, dx: f32, dy: f32, fl
             // A trackpad may say that two fingers came down before they have gone anywhere.
             let still = fresh && dx == 0.0 && dy == 0.0 && w.has_room(of, i)
             if std.f32.abs(to_x - now.x) < 0.5 && std.f32.abs(to_y - now.y) < 0.5 && !still { return false }
-            w.put_slide(of.x, to_x)
-            w.put_slide(of.y, to_y)
+            // Fingers that come to rest on it hold it; moving, they add to a zoom that still goes.
+            if still { w.put_slide(of.x, to_x); w.put_slide(of.y, to_y) } else { w.shift_slide(of.x, to_x - now.x); w.shift_slide(of.y, to_y - now.y) }
         }
         w.zoom_moved()
         return true
     }
     false
+}
+
+/// A clicking wheel turned `dx` points sideways over `of`. False when its edges let it no further.
+priv fn Scene.rolls_on<Msg>(mut w: ui.Scene<Msg>, of: ui.Zoomed, rect: ui.Rect, dx: f32) -> bool {
+    let now = w.zoom_going(of)
+    let r = if w.ground.rolls.of == of.x { w.ground.rolls } else { ui.Rolls { of: of.x } }
+    let (gx, gy) = of.back(dx, 0.0, now.turn)
+    let (x, y) = held(of, now.scale, rect, now.x + r.x + gx, now.y + r.y + gy)
+    let (to_x, to_y) = (x - now.x, y - now.y)
+    if std.f32.abs(to_x) + std.f32.abs(to_y) < 0.5 { w.ground.rolls = ui.Rolls {}; return false }
+    if w.calm() { w.shift_slide(of.x, to_x); w.shift_slide(of.y, to_y); w.ground.rolls = ui.Rolls {} }
+    else { w.ground.rolls = ui.Rolls { of: of.x, x: to_x, y: to_y, t_ns: if r.t_ns == 0u64 { w.now_ns } else { r.t_ns } } }
+    w.zoom_moved()
+    true
+}
+
+/// A refresh: what a clicking wheel still has to move goes on.
+fn roll_tick<Msg>(mut w: ui.Scene<Msg>, t_ns: u64) {
+    let r = w.ground.rolls
+    if r.t_ns == 0u64 { return }
+    for p in w.slab.v.pans {
+        let .Some(of) = p.zoom else { continue }
+        if of.x != r.of || p.node.to_u64() >= w.slab.v.decl.len() { continue }
+        // A finger that has it comes first.
+        if w.pan is .Some(now) && now.zoom is .Some(_) { break }
+        let dt = std.num.min<f32>(t_ns.saturating_sub(r.t_ns).to_f32() / 1.0e9, 0.05)
+        let part = if std.f32.abs(r.x) + std.f32.abs(r.y) < 0.3 { 1.0f32 } else { 1.0 - std.f32.exp(0.0 - dt / ROLLS_OUT) }
+        let now = w.zoom_going(of)
+        let (x, y) = held(of, now.scale, w.slab.shown.presented[p.node.to_u64()], now.x + r.x * part, now.y + r.y * part)
+        w.shift_slide(of.x, x - now.x)
+        w.shift_slide(of.y, y - now.y)
+        w.ground.rolls = if part == 1.0 { ui.Rolls {} } else { ui.Rolls { x: r.x * (1.0 - part), y: r.y * (1.0 - part), t_ns, ..r } }
+        w.zoom_moved()
+        return
+    }
+    w.ground.rolls = ui.Rolls {}
 }
 
 /// Gives the screen reader's tree what the frame shows, with how large what zooms is on its way to be.

@@ -18,6 +18,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
   web page, on a simulator or on Android. A device pane shows the latest picture `vein do picture` takes through the drive
   door, in a frame with the device's outline, and a tap, drag, scroll or key typed into it reaches the app as the door's own
   words at the device's true points. Booting a simulator slims it first, in Blood (`VEIN_SIMSLIM=0` opts out).
+- `v.ground_stands(z, up)` says how high what is in the middle of tilted ground stands. Turned by fingers, a mouse, keys or the app, the
+  ground goes round that place, and a town on a hill no longer swings away from the middle.
 - Several can work in one Mac app that `vein dev` runs, each with a view of their own that nothing in the window shows:
   `vein do ... --seat NAME`, with `--size 1280x800`. `vein do film --seat NAME --out FILE.mp4 --secs 5` films one, in even steps
   of its own clock. The system's own views, such as maps, web pages and long text fields, are not in its pictures. The plugin `seats` lets an app list them and show what each sees ([agents.md](docs/agents.md#a-seat-of-your-own)).
@@ -2186,6 +2188,9 @@ to try. Controls and overlays take their words in one order: read "To change" be
 
 **Fixed**
 
+- Two wheels of a mouse turned at once zoom and move tilted ground in one smooth movement. The sideways one put the ground where
+  the zoom was going to end, so that it jumped. By itself a clicking wheel now glides sideways, where it went in steps, and two fingers
+  that move the ground while it still zooms no longer cut the zoom short.
 - On Android the app died when the camera was taken from it just as it opened, as with two camera views on one screen.
   It answers `Failed` now.
 - On Android `haptics` buzzed with the phone's touch feedback turned off.
