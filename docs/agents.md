@@ -199,8 +199,8 @@ pressed last. `beside.watch` also says who else works in that app, each by the n
 them sees, at the size they gave it and without doing anything there.
 
 Vein Desktop is such an app (`vein desktop`): in a wide
-window it has a stage beside the list of projects, with up to six apps live on it and what each offers. The mouse works in all of them,
-and one can be made large with the others small under it. The eye beside a project
+window it has a stage beside the list of projects, with up to six apps live on it and what each offers. The one used last fills it, and one
+press shows all side by side, where the mouse works in each. The eye beside a project
 starts it without a window and puts it there. A save that does not build is said over the picture of the version before, and who works in
 an app with `--seat` is listed beside it, to be looked at. Each checkout an agent works in is a project of its own, found through
 git's list of them (`git worktree`) as soon as `vein dev` has run in one. When the app it should open is not the one in the project's own folder, such as a game with an app beside it for

@@ -56,9 +56,9 @@ pub struct Stage {
     pub panes: Vec<Pane> = []
     /// Which of them was pressed last: it has the keys, and what it offers is listed.
     pub at: u64 = 0
-    /// That one is large.
-    pub large: bool = false
-    pub side: bool = true
+    /// That one has the stage to itself, with the others out of sight until they are wanted side by side.
+    pub large: bool = true
+    pub side: bool = false
     pub find: str = ""
     /// Groups that are the other way than they come: a long one comes folded.
     pub turned: Vec<str> = []
@@ -111,12 +111,14 @@ fn App.put(mut s: App, folder: str, app: str) {
 
 fn App.keep_panes(mut s: App) {
     s.kept.panes = [KeptPane { folder: p.folder.clone(), app: p.app.clone(), seat: p.seat.clone(), at: p.at.clone(), name: p.name.clone() } for p in s.stage.panes]
+    s.kept.at = s.stage.at
+    s.kept.beside = !s.stage.large
     s.dirty = true
 }
 
 /// What stood there when the app was left stands there again. What does not run says so, and is not started by itself.
-fn stage_of(kept: Vec<KeptPane>) -> Stage {
-    let out = Stage {}
+fn stage_of(kept: Vec<KeptPane>, at: u64, several: bool) -> Stage {
+    let out = Stage { at: if at < kept.len() && at < MOST { at } else { 0 }, large: !several }
     for k in kept { if out.panes.len() < MOST { out.panes.push(Pane { folder: k.folder.clone(), app: k.app.clone(), seat: k.seat.clone(), at: k.at.clone(), name: k.name.clone() }) } }
     out
 }
@@ -235,10 +237,9 @@ fn App.on_stage(mut s: App, msg: StageMsg, mut cmds: ui.Cmds<Msg>) {
             if i >= s.stage.panes.len() { return }
             let _ = (try s.stage.panes.remove(i)).ok()
             if s.stage.at > 0 && s.stage.at >= i { s.stage.at -= 1 }
-            if s.stage.panes.len() < 2 { s.stage.large = false }
             s.keep_panes()
         }
-        .Large(i) => { s.stage.large = !(s.stage.large && s.stage.at == i); s.choose(i) }
+        .Large(i) => { s.stage.large = !(s.stage.large && s.stage.at == i); s.choose(i); s.keep_panes() }
         .Visit(i, name) => { if i < s.stage.panes.len() { s.stage.panes[i].visit = name.clone() } }
         .Again(i) => { let p = s.stage.panes[i]; ask(mut cmds, "stage:${p.folder}", ["session", "again", "restart", "--app", p.app.clone(), "--json"], p.folder) }
         .Go(i, address) => {
@@ -271,6 +272,7 @@ fn App.choose(mut s: App, i: u64) {
     if s.stage.at == i || i >= s.stage.panes.len() { return }
     s.stage.at = i
     s.stage.find = ""
+    s.keep_panes()
 }
 
 /// The mouse was pressed over one of them: the plugin gave it the keys.
@@ -357,7 +359,10 @@ fn App.empty_stage(s: App, mut v: ui.View<Msg>, e: vein.Env) {
 fn App.panes(s: App, mut v: ui.View<Msg>, e: vein.Env, room: ui.Size) {
     let n = s.stage.panes.len()
     let gap = GAP
-    if s.stage.large && n > 1 { s.one_large(mut v, e, room); return }
+    if s.stage.large && n > 1 {
+        v.col("panes", ui.Box { w: .Fixed(room.w), h: .Fill, pad: ui.Insets.all(gap) }) { mut v => s.pane(mut v, e, s.stage.at, ui.Size { w: room.w - gap * 2.0, h: room.h - gap * 2.0 }) }
+        return
+    }
     let across = columns_of(n, room.w)
     let down = (n + across - 1) / across
     let h = ((room.h - gap * (down + 1).to_f32()) / down.to_f32()).floor()
@@ -369,37 +374,6 @@ fn App.panes(s: App, mut v: ui.View<Msg>, e: vein.Env, room: ui.Size) {
             v.row("line$y", ui.Box { w: .Fill, h: .Fixed(h), gap }) { mut v =>
                 for x in 0..here { s.pane(mut v, e, y * across + x, ui.Size { w, h }) }
             }
-        }
-    }
-}
-
-/// The one that was pressed last as large as can be, and the others in a line under it. Those keep the size they had for
-/// themselves, so that none is laid out anew for the size of a stamp.
-fn App.one_large(s: App, mut v: ui.View<Msg>, e: vein.Env, room: ui.Size) {
-    let n = s.stage.panes.len()
-    let low = std.num.clamp<f32>(room.h * 0.2, 110.0, 180.0)
-    let w = std.num.min<f32>((low * 1.5).floor(), ((room.w - GAP * n.to_f32()) / (n - 1).to_f32()).floor())
-    v.col("panes", ui.Box { w: .Fixed(room.w), h: .Fill, gap: GAP, pad: ui.Insets.all(GAP) }) { mut v =>
-        s.pane(mut v, e, s.stage.at, ui.Size { w: room.w - GAP * 2.0, h: room.h - low - GAP * 3.0 })
-        v.row("small", ui.Box { w: .Fill, h: .Fixed(low), gap: GAP }) { mut v =>
-            for i in 0..n { if i != s.stage.at { s.small(mut v, e, i, ui.Size { w, h: low }) } }
-        }
-    }
-}
-
-/// A small one: pressed, it is the large one.
-fn App.small(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, size: ui.Size) {
-    let p = s.stage.panes[i]
-    let name = s.pane_name(p)
-    let edge = v.style(ui.Style { border_w: 1.0, border: .Some(e.of(e.theme.colors.line)), radius: 8.0, clip_children: true, pad: ui.Insets.zero() })
-    vein.pressable(mut v, e, "small:${p.seat}", "Make $name in ${s.copy_words(p.folder)} large", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: edge }, .Stage(.Large(i))) { mut v, _press =>
-        v.col("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            v.row("head", ui.Box { w: .Fill, h: .Fixed(24.0), align: .Center, gap: 6.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
-                if s.wrong_of(p) != "" { vein.image(mut v, e, "wrong", "exclamationmark.triangle.fill", 11.0, .Red) }
-                vein.span(mut v, e, "copy", s.copy_words(p.folder), .Footnote, .Secondary, 0.8)
-            }
-            if p.why == "" { beside.live(mut v, "live", ui.Size { w: size.w - 2.0, h: size.h - 26.0 }, p.shown(), beside.Live { runs: p.visit == "", visits: true }) }
-            else { v.row("why", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => vein.span(mut v, e, "words", p.why, .Footnote, .Secondary) } }
         }
     }
 }
@@ -444,8 +418,8 @@ fn App.pane(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, size: ui.Size) {
             if p.visit != "" { vein.button(mut v, e, "back", "Back", .Stage(.Visit(i, "")), vein.ButtonSpec { style: .Bordered, size: .Small }) }
             vein.icon_button(mut v, e, "side", "What $name offers", "list.bullet", .Stage(.Side(i)), quiet)
             if several {
-                if s.stage.large { vein.icon_button(mut v, e, "large", "Show all side by side", "square.grid.2x2", .Stage(.Large(i)), quiet) }
-                else { vein.icon_button(mut v, e, "large", "Make $name large", "arrow.up.left.and.arrow.down.right", .Stage(.Large(i)), quiet) }
+                if s.stage.large { vein.button(mut v, e, "beside", "Show all ${s.stage.panes.len()} side by side", .Stage(.Large(i)), vein.ButtonSpec { style: .Bordered, size: .Small }) }
+                else { vein.icon_button(mut v, e, "large", "Show only $name", "arrow.up.left.and.arrow.down.right", .Stage(.Large(i)), quiet) }
             }
             vein.icon_button(mut v, e, "away", "Put $name away", "xmark", .Stage(.Away(i)), quiet)
         }
