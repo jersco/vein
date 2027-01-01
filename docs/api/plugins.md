@@ -258,6 +258,9 @@ pub struct About {
     /// says, `false` unless asked (`application.fake.about("store", true)`). For what should not count while you work, such
     /// as analytics.
     pub dev: bool = false
+    /// The folder of the project on this machine, for a Mac app that `vein dev` opened, and "" for every other. Several
+    /// checkouts of one project may run at once: by this an app finds the helper that serves its own.
+    pub project: str = ""
 }
 ```
 

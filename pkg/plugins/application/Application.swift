@@ -25,7 +25,15 @@ final class ApplicationPlugin: Plugin, ApplicationCalls {
         return .about(ApplicationAbout(
             name: info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String ?? "", id: Bundle.main.bundleIdentifier ?? "",
             version: info["CFBundleShortVersionString"] as? String ?? "", build: info["CFBundleVersion"] as? String ?? "",
-            installed: Int(installed?.timeIntervalSince1970 ?? 0), source: await Self.source(), dev: Self.dev))
+            installed: Int(installed?.timeIntervalSince1970 ?? 0), source: await Self.source(), dev: Self.dev,
+            project: Self.project))
+    }
+
+    /// What `vein dev` says on the command line of a Mac app.
+    private static var project: String {
+        let words = ProcessInfo.processInfo.arguments
+        guard dev, let at = words.firstIndex(of: "-VEIN_PROJECT"), at + 1 < words.count else { return "" }
+        return words[at + 1]
     }
 
     /// A build made for development, or a project that Vein Go shows.

@@ -23,6 +23,9 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 - Vein Desktop has a stage: up to six apps that `vein dev` runs, live beside each other in one window, with the mouse and the keys, also
   several checkouts of one project. One that crashes leaves the others standing and is started again with a button. One can be made
   large. Where a project has several apps, each can take the other's place there by its name. Who else works in an app with `vein do --seat` is listed beside it, and what they see can be looked at.
+- `application.About.project` is the folder that `vein dev` opened a Mac app from, so that each checkout finds its own helper.
+- Two apps of one project can be opened at the same moment: the second waits for the first one's build, where Xcode refused it with
+  "database is locked".
 - `vein ps --all` finds the other git checkouts of a project by itself, and with `--json` says each project's `title` and `branch` and
   each app's `name`.
 - `vein do` without `--seat` says that it needs one when the app runs without a window, where it said only that it takes no request.
