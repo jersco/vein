@@ -3,6 +3,8 @@ namespace testing.held_tests
 
 priv enum Inner { More, Later }
 priv struct Counter { count: i64 = 0 }
+/// No message of its own does this.
+priv fn Counter.rings(mut s: Counter, mut cmds: ui.Cmds<Inner>) { s.count = 100; cmds.after(std.time.millis(100), .Later); let _ = cmds.native("bell.ring", []) }
 impl ui.App<Inner> for Counter {
     fn draw(s: Self, mut v: ui.View<Inner>) {
         v.button("more", "More ${s.count}", .More)
@@ -14,18 +16,25 @@ impl ui.App<Inner> for Counter {
     }
 }
 
-priv enum Msg { Counter(Inner), Own }
+priv enum Msg { Counter(Inner), Own, Rung }
 priv struct Holder { inner: Counter = Counter {}, own: i64 = 0 }
 impl ui.App<Msg> for Holder {
     fn draw(s: Self, mut v: ui.View<Msg>) {
         v.col("both", ui.Box.fill()) { mut v =>
             v.button("own", "Own ${s.own}", .Own)
+            v.button("rung", "Ring it", .Rung)
             v.scope("inner", |move m: Inner| -> Msg { .Counter(m) }) { mut v => ui.App.draw(s.inner, mut v) }
         }
     }
     fn paint(s: Self, mut g: ui.canvas.Ctx, p: ui.Painted) -> bool { ui.App.paint(s.inner, mut g, p) }
     fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
-        match msg { .Counter(m) => cmds.hand(mut s.inner, m, |move m: Inner| -> Msg { .Counter(m) }), .Own => s.own += 1 }
+        match msg { .Counter(m) => cmds.hand(mut s.inner, m, |move m: Inner| -> Msg { .Counter(m) }), .Own => s.own += 1
+            .Rung => {
+                let asked = cmds.for_inside<Msg, Inner>()
+                s.inner.rings(mut asked)
+                cmds.takes_over(move asked, |move m: Inner| -> Msg { .Counter(m) })
+            }
+        }
     }
 }
 
@@ -41,4 +50,8 @@ test "an app inside another gets its taps and its timers, and its calls go out" 
     assert app.own == 0 && p.asked("bell.ring") == 1u64
     p.tap(mut app, "Own 0")
     assert app.own == 1 && app.inner.count == 11
+    // What is done to it from outside asks for its timers and its calls in the same way.
+    p.tap(mut app, "Ring it")
+    p.wait(mut app, 0.3)
+    assert app.inner.count == 110 && p.asked("bell.ring") == 2u64
 }

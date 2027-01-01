@@ -182,7 +182,8 @@ beside.live(mut v, "notes", ui.Size { w: 900.0, h: 600.0 }, beside.App { file: s
 `beside.go(mut cmds, app, "/list/7")` sends it to an address of its own. Vein Desktop is such an app (`vein desktop`): in a wide
 window it has a stage beside the list of projects, with up to six apps live on it and what each offers. The eye beside a project
 starts it without a window and puts it there. Each checkout an agent works in is a project of its own, listed as soon as
-`vein dev` has run in it. An app of yours that is to show others after it is built, too, has `"shows_apps": true` in its app.json.
+`vein dev` has run in it. When the app it should open is not the one in the project's own folder, such as a game with an app beside it for
+its makers, that one's app.json says which: `"stage": "game.bench"`. An app of yours that is to show others after it is built, too, has `"shows_apps": true` in its app.json.
 
 Text typed there goes one key at a time: no paste, and no input methods for Chinese or Japanese yet.
 

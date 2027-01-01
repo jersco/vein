@@ -25,6 +25,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 - `pub fn App.offers` says what an app can show by itself, each with its address. `vein do offers` lists it, and Vein Desktop beside the app.
 - A fresh checkout whose plugins or other packages fetch from git builds at once. Only what an app itself asked for was asked for, and
   the fetch was refused.
+- `Cmds.for_inside` and `Cmds.takes_over`: an app that holds another calls a function of that one, which may ask for timers and calls
+  as its `on` does. `"stage"` in app.json names the app of a project that Vein Desktop puts on its stage.
 - `seats.live` with `held: true` puts a seat into the hand of whoever looks at it: mouse, wheel and keys go there, and what `vein do` asks to do
   in it waits until it is given back.
 - A tool of `toolbox` that a client calls with a flag the command line writes as `--name` gets it so in `Call.argv`. It was

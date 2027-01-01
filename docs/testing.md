@@ -497,4 +497,5 @@ fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 ```
 
-`paint`, `frame` and `reply` are handed on the same way, and `vein do` works on both.
+`paint`, `frame` and `reply` are handed on the same way, and `vein do` works on both. To call a function of the one inside that is no
+message of its own, give it commands from `cmds.for_inside()` and have them go out with `cmds.takes_over(...)`.
