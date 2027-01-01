@@ -5332,8 +5332,11 @@ static void shape_icons_to_insts(
         GlyphInst *inst = &out_insts[(*out_count)++];
         inst->pos[0] = zoom == 1.0f && !turned ? roundf(ir->rect[0] * m->scale) : ir->rect[0] * m->scale;
         inst->pos[1] = zoom == 1.0f && !turned ? roundf(ir->rect[1] * m->scale) : ir->rect[1] * m->scale;
-        inst->size[0] = (_Float16)(zoom == 1.0f && !turned ? quad_wf : -quad_wf);
-        inst->size[1] = (_Float16)quad_hf;
+        // At rest the raster is rounded to whole pixels (dst_w/dst_h): draw it at exactly that
+        // size, not stretched into the fractional quad, or icon_fs's linear sampling blurs it.
+        // Zoomed and turned icons keep the fractional quad (negative width marks zoomed).
+        inst->size[0] = (_Float16)(zoom == 1.0f && !turned ? (float)dst_w : -quad_wf);
+        inst->size[1] = (_Float16)(zoom == 1.0f && !turned ? (float)dst_h : quad_hf);
         inst->uv_pos[0] = (_Float16)((float)e->ax * inv_atlas);
         inst->uv_pos[1] = (_Float16)((float)e->ay * inv_atlas);
         inst->uv_size[0] = (_Float16)((float)e->w * inv_atlas);
