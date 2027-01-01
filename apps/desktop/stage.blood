@@ -20,6 +20,8 @@ pub struct Pane {
     pub visit: str = ""
     /// What people call it, as it was known last.
     pub name: str = ""
+    /// The apps of that project.
+    pub apps: Vec<AppAt> = []
 }
 
 /// What is kept of one.
@@ -40,6 +42,11 @@ pub enum StageMsg {
     /// The list of what this one offers opens, or is put away.
     Side(u64)
     Find(str)
+    /// A group of what is offered, which is folded or not.
+    Fold(str)
+    /// The choice among the apps of that project opens, and another of them takes this one's place.
+    Pick(u64)
+    Picked(Option<u64>)
     Split(vein.SplitTap)
 }
 
@@ -51,6 +58,10 @@ pub struct Stage {
     pub large: bool = false
     pub side: bool = true
     pub find: str = ""
+    /// Groups that are the other way than they come: a long one comes folded.
+    pub turned: Vec<str> = []
+    /// Where the choice of apps hangs while it is open, for the one that was pressed last.
+    pub picking: Option<ui.Rect> = .None
     /// Folders of which the first Mac app that runs goes on the stage.
     pub wants: Vec<str> = []
     /// The projects beside the stage, or under it in a narrow window.
@@ -119,10 +130,10 @@ fn App.put_wanted(mut s: App) {
 @derive(std.Json)
 struct Apps { apps: Vec<AppAt> = [] }
 @derive(std.Json)
-struct AppAt { package: str = "", folder: str = "", app_json: Asks = Asks {} }
-/// Of its app.json: which app of the project is the one to be worked on here, when that is not this one.
+pub struct AppAt { pub package: str = "", pub folder: str = "", pub app_json: Asks = Asks {} }
+/// Of its app.json: its name, and which app of the project is the one to be worked on here, when that is not this one.
 @derive(std.Json)
-struct Asks { stage: str = "" }
+pub struct Asks { pub name: str = "", pub stage: str = "" }
 
 /// The app a project puts on the stage: the one that its own app names there ("stage" in app.json), that one itself, or the first.
 pub fn main_app(config: str) -> str {
@@ -141,8 +152,27 @@ pub fn own_app(config: str) -> str {
 fn App.start_app(mut s: App, folder: str, unseen: bool, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
     let app = if code != 0 { "" } else if unseen { main_app(object_line(out)) } else { own_app(object_line(out)) }
     if app == "" { s.ended(folder, 1, mut cmds); s.note = .Some(Note { good: false, title: "It does not start", words: last_lines(out) }); return }
+    for i in 0..s.stage.panes.len() { if s.stage.panes[i].folder == folder { s.stage.panes[i].apps = apps_of(object_line(out)) } }
     let args: Vec<str> = if unseen { ["dev", app, "mac"] } else { dev_words(s.takes(), app) }
     let _ = native.send(mut cmds, desk.Call.Start { tag: "dev:$folder", args, folder: folder.clone(), unseen })
+}
+
+/// The apps of a project, each of which can stand on the stage.
+pub fn apps_of(config: str) -> Vec<AppAt> { (std.json.decode<Apps>(config) ?? Apps {}).apps }
+
+/// Another app of the same project comes in place of one, and is started when it does not run.
+fn App.swap(mut s: App, i: u64, app: str, mut cmds: ui.Cmds<Msg>) {
+    if i >= s.stage.panes.len() || s.stage.panes[i].app == app { return }
+    let was = s.stage.panes[i].clone()
+    let name = ""
+    for a in was.apps { if a.package == app { name = a.app_json.name.clone() } }
+    s.stage.panes[i] = Pane { folder: was.folder.clone(), app: app.clone(), seat: was.seat.clone(), name, apps: was.apps.clone() }
+    s.stage.find = ""
+    s.keep_panes()
+    if s.runs.any({ r => r.project == was.folder && r.app == app && r.pid is .Some(_) }) { return }
+    s.started.push(Started { folder: was.folder.clone() })
+    s.tick_on(mut cmds)
+    let _ = native.send(mut cmds, desk.Call.Start { tag: "dev:${was.folder}", args: ["dev", app.clone(), "mac"], folder: was.folder.clone(), unseen: true })
 }
 
 fn App.ask_offers(s: App, i: u64, mut cmds: ui.Cmds<Msg>) {
@@ -150,6 +180,7 @@ fn App.ask_offers(s: App, i: u64, mut cmds: ui.Cmds<Msg>) {
     if !(s.tool is .Ready) { return }
     let p = s.stage.panes[i]
     ask(mut cmds, "offers:${p.seat}|${p.folder}", ["do", "offers", "--app", p.app.clone(), "--on", "mac", "--seat", p.seat.clone(), "--json"], p.folder)
+    if p.apps.len() == 0 { ask(mut cmds, "has:${p.folder}", ["config", "--json"], p.folder) }
 }
 
 /// The answer to `ask_offers`.
@@ -218,6 +249,13 @@ fn App.on_stage(mut s: App, msg: StageMsg, mut cmds: ui.Cmds<Msg>) {
         }
         .Side(i) => { s.stage.side = !(s.stage.side && s.stage.at == i); s.choose(i) }
         .Find(typed) => s.stage.find = typed.clone()
+        .Fold(group) => { if s.stage.turned.any({ x => x == group }) { s.stage.turned.retain { x => x != group } } else { s.stage.turned.push(group.clone()) } }
+        .Pick(i) => { s.choose(i); s.stage.picking = .Some(s.system.pressed) }
+        .Picked(which) => {
+            s.stage.picking = .None
+            let i = s.stage.at
+            if which is .Some(k) && i < s.stage.panes.len() && k < s.stage.panes[i].apps.len() { let app = s.stage.panes[i].apps[k].package.clone(); s.swap(i, app, mut cmds) }
+        }
         .Split(t) => s.stage.split.follow(t)
     }
 }
@@ -367,7 +405,20 @@ fn App.pane(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, size: ui.Size) {
     let edge = v.style(ui.Style { border_w: 1.0, border: .Some(if several && s.stage.at == i { e.color(.Tint) } else { e.of(e.theme.colors.line) }), radius: 8.0, clip_children: true, pad: ui.Insets.zero() })
     v.col("pane:${p.seat}", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: edge }) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Fixed(HEAD), align: .Center, gap: e.space(.Near), pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
-            vein.span(mut v, e, "name", if p.visit != "" { "What ${p.visit} sees" } else { name.clone() }, .Subheadline, .Primary)
+            if p.visit == "" && p.apps.len() > 1 {
+                vein.pressable(mut v, e, "name", "$name, choose another app", ui.Box { w: .Hug, h: .Fixed(HEAD) }, .Stage(.Pick(i))) { mut v, _press =>
+                    v.row("in", ui.Box { w: .Hug, h: .Fixed(HEAD), align: .Center, gap: 4.0 }) { mut v =>
+                        vein.span(mut v, e, "t", name, .Subheadline, .Primary, 0.8)
+                        vein.image(mut v, e, "open", "chevron.down", 8.0, .Secondary)
+                    }
+                }
+                if s.stage.at == i {
+                    let actions: Vec<vein.Action> = [vein.Action { words: if a.app_json.name != "" { a.app_json.name.clone() } else { a.package.clone() } } for a in p.apps]
+                    let checked: Option<u64> = .None
+                    for k in 0..p.apps.len() { if p.apps[k].package == p.app { checked = .Some(k) } }
+                    vein.menu(mut v, e, "apps", actions.view_of(), s.stage.picking, { k => .Stage(.Picked(k)) }, vein.MenuSpec { checked })
+                }
+            } else { vein.span(mut v, e, "name", if p.visit != "" { "What ${p.visit} sees" } else { name.clone() }, .Subheadline, .Primary) }
             if p.visit == "" { vein.span(mut v, e, "copy", s.copy_words(p.folder), .Footnote, .Secondary, 0.8) }
             v.spacer("room", .Fill, .Fixed(0.0))
             let quiet = vein.IconSpec { points: .Some(13.0), color: .Some(e.color(.Secondary)) }
@@ -428,6 +479,20 @@ fn side_row(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, more: str, o
         }
     }
 }
+/// More than this in one group come folded.
+const LONG: u64 = 14
+
+/// The head of a group that can be folded.
+fn fold_head(mut v: ui.View<Msg>, e: vein.Env, group: str, n: u64, open: bool) {
+    vein.pressable(mut v, e, "f:$group", "$group, $n", ui.Box { w: .Fill }, .Stage(.Fold(group.clone()))) { mut v, _press =>
+        v.row("in", ui.Box { w: .Fill, align: .Center, gap: 6.0, pad: ui.Insets { left: 8.0, top: 12.0, right: 8.0, bottom: 4.0 } }) { mut v =>
+            vein.span(mut v, e, "t", group, .Footnote, .Secondary)
+            if !open { vein.span(mut v, e, "n", "$n", .Footnote, .Tertiary) }
+            v.spacer("room", .Fill, .Fixed(0.0))
+            vein.image(mut v, e, "open", if open { "chevron.down" } else { "chevron.right" }, 8.0, .Tertiary)
+        }
+    }
+}
 fn side_head(mut v: ui.View<Msg>, e: vein.Env, words: str) {
     v.row("g:$words", ui.Box { w: .Fill, pad: ui.Insets { left: 8.0, top: 12.0, right: 8.0, bottom: 4.0 } }) { mut v => vein.span(mut v, e, "t", words, .Footnote, .Secondary) }
 }
@@ -451,8 +516,10 @@ fn App.offers_side(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             }
             if p.offers.len() == 0 { vein.text(mut v, e, "none", if p.why != "" { "What it can show is listed here once it runs." } else { p.no_offers.clone() }, .Footnote, .Secondary) }
             for (group, those) in grouped(p.offers, s.stage.find) {
-                side_head(mut v, e, group)
-                for o in those { side_row(mut v, e, "o:$group:${o.name}", o.name, "", p.visit == "" && o.address == p.at, .Stage(.Go(i, o.address.clone()))) }
+                // What is looked for is shown wherever it is.
+                let open = s.stage.find != "" || (those.len() <= LONG) != s.stage.turned.any({ x => x == group })
+                fold_head(mut v, e, group, those.len(), open)
+                if open { for o in those { side_row(mut v, e, "o:$group:${o.name}", o.name, "", p.visit == "" && o.address == p.at, .Stage(.Go(i, o.address.clone()))) } }
             }
         }
     }
