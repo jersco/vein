@@ -556,7 +556,10 @@ static CADisplayLink *seat_clock;
     for (BloodSeat *s in seats.allValues) runs = runs || s.handed;
     if (runs && !seat_clock) {
         seat_clock = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
-        seat_clock.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 60);
+        // 30 a second: watched seats are pictures in another app, and every one is rendered
+        // whole, on this thread, waiting for the GPU. At 60, several seats saturate the app
+        // and each picture comes late and unevenly; 30 is smooth to watch and leaves the app its thread.
+        seat_clock.preferredFrameRateRange = CAFrameRateRangeMake(30, 30, 30);
         [seat_clock addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     }
     seat_clock.paused = !runs;
