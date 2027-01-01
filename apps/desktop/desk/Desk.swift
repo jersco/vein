@@ -44,7 +44,7 @@ final class DeskPlugin: Plugin, DeskCalls {
             // stale check on every call; the wrapper stays for the first call and for `dev` and `session`. A
             // compiled one that ends with 2 is asked again through the wrapper.
             let compiled = Self.polls(args) ? compiledVein() : nil
-            var result = try await runOnce(compiled ?? vein, tag: tag, args: args, folder: folder, secs: Self.limit(secs, args))
+            var result = try await runOnce(compiled?.path ?? vein, tag: tag, args: args, folder: folder, secs: Self.limit(secs, args), home: compiled?.home ?? "")
             if compiled != nil && result.code == 2 {
                 result = try await runOnce(vein, tag: tag, args: args, folder: folder, secs: Self.limit(secs, args))
             }
@@ -55,10 +55,10 @@ final class DeskPlugin: Plugin, DeskCalls {
         }
     }
 
-    private func runOnce(_ program: String, tag: String, args: [String], folder: String, secs: Int) async throws -> (code: Int, out: String) {
+    private func runOnce(_ program: String, tag: String, args: [String], folder: String, secs: Int, home: String = "") async throws -> (code: Int, out: String) {
         let file = try output("run-\(UUID().uuidString)")
         defer { unlink(file) }
-        let pid = try spawn(args, in: folder, to: file, program: program)
+        let pid = try spawn(args, in: folder, to: file, program: program, veinHome: home)
         let code = try await Self.wait(pid, tag: tag, secs: secs)
         let said = (try? Data(contentsOf: URL(fileURLWithPath: file))) ?? Data()
         return (code, String(decoding: said.suffix(200_000), as: UTF8.self))
@@ -80,12 +80,20 @@ final class DeskPlugin: Plugin, DeskCalls {
     }
 
     /// The compiled `vein` beside the wrapper that was found, where the wrapper keeps it (`.toolchain/bin/vein`
-    /// in a checkout, `bin/vein` in an install). Nothing when there is none: the wrapper is asked instead.
-    private func compiledVein() -> String? {
+    /// in a checkout, `bin/vein` in an install), with the folder the wrapper would call `VEIN_HOME`: the compiled
+    /// tool refuses to run without it, which the wrapper exports before it execs. Nothing when there is none:
+    /// the wrapper is asked instead.
+    private func compiledVein() -> (path: String, home: String)? {
         guard !vein.isEmpty else { return nil }
         let dir = (vein as NSString).deletingLastPathComponent
-        return ["\(dir)/.toolchain/bin/vein", "\(dir)/bin/vein"]
-            .first { $0 != vein && FileManager.default.isExecutableFile(atPath: $0) }
+        for path in ["\(dir)/.toolchain/bin/vein", "\(dir)/bin/vein"] where path != vein && FileManager.default.isExecutableFile(atPath: path) {
+            let bin = (path as NSString).deletingLastPathComponent
+            let home = path.hasSuffix("/.toolchain/bin/vein")
+                ? ((bin as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
+                : (bin as NSString).deletingLastPathComponent
+            return (path, home)
+        }
+        return nil
     }
 
     /// Waits for a program that was run, but not forever: `vein` asks slow things of Xcode and the simulator,
@@ -212,7 +220,7 @@ final class DeskPlugin: Plugin, DeskCalls {
 
     /// Starts `vein` in `folder`. Catalyst cannot say which folder a program starts in, so the app goes there itself just
     /// before: everything here is on the main thread, one program at a time.
-    private func spawn(_ args: [String], in folder: String, to file: String, unseen: Bool = false, program: String = "") throws -> pid_t {
+    private func spawn(_ args: [String], in folder: String, to file: String, unseen: Bool = false, program: String = "", veinHome: String = "") throws -> pid_t {
         let program = program.isEmpty ? vein : program
         guard !program.isEmpty, FileManager.default.isExecutableFile(atPath: program) else { throw Failure(.missing, "vein has not been found.") }
         let at = folder.isEmpty ? NSHomeDirectory() : folder
@@ -234,6 +242,13 @@ final class DeskPlugin: Plugin, DeskCalls {
         // The program takes this app's own environment, and the app is on the main thread meanwhile.
         if unseen { setenv("VEIN_UNSEEN", "1", 1) }
         defer { if unseen { unsetenv("VEIN_UNSEEN") } }
+        let oldHome = getenv("VEIN_HOME").map { String(cString: $0) }
+        if !veinHome.isEmpty { setenv("VEIN_HOME", veinHome, 1) }
+        defer {
+            if !veinHome.isEmpty {
+                if let oldHome { setenv("VEIN_HOME", oldHome, 1) } else { unsetenv("VEIN_HOME") }
+            }
+        }
         var pid: pid_t = 0
         let code = posix_spawn(&pid, program, &actions, &attributes, words, environ)
         guard code == 0 else { throw Failure(.failed, "vein did not start: \(String(cString: strerror(code)))") }
