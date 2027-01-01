@@ -20,8 +20,8 @@ NSURL *BloodResources(void) {
 
 bool blood_unseen(void) {
     // Any Catalyst build: `vein dev` alone passes `-BLOOD_UNSEEN`, for the copies that stand on Vein Desktop's
-    // stage with no window. The Debug configuration such a build uses defines no BLOOD_RELOAD, and gating on it
-    // compiled this to `false` there — the copy opened its window anyway, beside the pane that showed it.
+    // stage with no window. Not gated on BLOOD_RELOAD: an unseen copy is owed by every build vein dev starts
+    // that way, hot-reloading or not, and the answer is read once, from the command line that started it.
 #if TARGET_OS_MACCATALYST && !BLOOD_SHARE
     static bool is;
     static dispatch_once_t once;
@@ -235,6 +235,20 @@ static void BloodBarLetsThrough(BloodBar *bar, int tries) {
     if (through) object_setClass(top, through);
 }
 
+// An unseen copy's window never stands on screen: Catalyst orders the scene's AppKit window in when the scene
+// connects, made key or not, so skipping `makeKeyAndVisible` alone left a blank window over the desktop. Order
+// it out, asking again shortly while it is not there yet, as with the clear bar below.
+static void BloodUnseenWindow(UIWindowScene *pane, int tries) {
+    id kite = nil;
+    @try { kite = [pane valueForKey:@"nsWindow"]; } @catch (NSException *e) { kite = nil; }
+    if (kite && [kite respondsToSelector:@selector(orderOut:)]) {
+        BOOL shown = YES;
+        @try { shown = [[kite valueForKey:@"isVisible"] boolValue]; } @catch (NSException *e) { shown = YES; }
+        if (shown) [kite performSelector:@selector(orderOut:) withObject:nil];
+    }
+    if (tries > 0) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ BloodUnseenWindow(pane, tries - 1); });
+}
+
 // The clear bar itself, on the scene that is about to show. AppKit's window is asked by name, and every ask that
 // fails is left alone: the bar still hides its title and keeps its strip.
 static void BloodClearBar(UIWindowScene *pane, UIViewController *host) {
@@ -296,9 +310,10 @@ static void BloodClearBar(UIWindowScene *pane, UIViewController *host) {
 #endif
 #if TARGET_OS_MACCATALYST
     if (blood_unseen()) {
-        // Its code runs from here, and no window is ever put on screen. It is in neither the Dock nor the list of apps.
+        // Its code runs from here, and no window stands on screen. It is in neither the Dock nor the list of apps.
         [self.window.rootViewController loadViewIfNeeded];
         [[NSClassFromString(@"NSApplication") valueForKey:@"sharedApplication"] setValue:@2 forKey:@"activationPolicy"];
+        BloodUnseenWindow(pane, 100);
         return;
     }
 #endif
