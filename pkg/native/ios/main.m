@@ -19,10 +19,11 @@ NSURL *BloodResources(void) {
 }
 
 bool blood_unseen(void) {
-    // Any Catalyst build: `vein dev` alone passes `-BLOOD_UNSEEN`, for the copies that stand on Vein Desktop's
-    // stage with no window. Not gated on BLOOD_RELOAD: an unseen copy is owed by every build vein dev starts
-    // that way, hot-reloading or not, and the answer is read once, from the command line that started it.
-#if TARGET_OS_MACCATALYST && !BLOOD_SHARE
+    // `vein dev` alone passes `-BLOOD_UNSEEN`, for the copies that stand on Vein Desktop's stage with no
+    // window. Gated on BLOOD_RELOAD, which the Debug configuration vein dev builds with defines: a finished
+    // build must never start windowless (and with its state redirected) on a stray launch argument or a
+    // defaults key. The answer is read once, from the command line that started it.
+#if BLOOD_RELOAD && TARGET_OS_MACCATALYST && !BLOOD_SHARE
     static bool is;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ is = [NSUserDefaults.standardUserDefaults stringForKey:@"BLOOD_UNSEEN"].length > 0; });

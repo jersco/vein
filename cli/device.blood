@@ -6,7 +6,7 @@ pub enum Kind { Phone, Simulator, Mac, Android }
 
 /// `id` is what Xcode or adb calls it. `signer` is the certificate its apps are signed with, for an iPhone, and where adb is, for Android.
 /// `away`: a phone this Mac knows and cannot reach now.
-pub struct Device { kind: Kind, id: str, name: str, signer: str = "", on: bool = false, unpaired: bool = false, away: bool = false, wait: Wait = .Unlock, unopened: bool = false }
+pub struct Device { kind: Kind, id: str, name: str, signer: str = "", on: bool = false, unpaired: bool = false, away: bool = false, wait: Wait = .Unlock, unopened: bool = false, slim_except: Vec<str> = [] }
 
 /// What is done when an iPhone is locked or away: `.Unlock` waits only to open an app it already has, `.Phone` waits for it
 /// (`vein run`, `vein dev`), `.No` ends with `NOT_THERE` (`--no-wait`).
@@ -223,12 +223,28 @@ pub fn Project.xcode(p: Project, a: App, d: Device, release: bool, out: str, mor
 /// unless VEIN_SIMSLIM=0 — the opt-out: with it set, this boots stock with the Simulator window shown, as
 /// before slim existed. On a failure before any change was written or applied, the plain `simctl boot`
 /// below is the fallback; a failure after that is said in simslim.blood as partly slimmed, not plain.
+///
+/// A simulator somebody (or some other app) has already booted is left entirely alone: no slimming under its
+/// running apps, and no window opened over it. The whole boot — slim or plain — runs under a per-simulator
+/// lock (`$TMPDIR/vein-simslim-<udid>.lock`, `slim_lock_path`), so two vein processes starting one simulator
+/// at once boot it once, between them. When slimming happens it is said in one line.
 fn Device.boot(d: Device) needs { Mac } {
-    if (std.sys.Env.var("VEIN_SIMSLIM") ?? "") != "0" && slim_boot(d.id.clone()) { return }
+    if sim_booted(d.id.clone()) { return }
+    let turn = slim_turn(d.id.clone())
+    if sim_booted(d.id.clone()) { slim_release(turn); return }
+    if (std.sys.Env.var("VEIN_SIMSLIM") ?? "") != "0" && slim_boot_except(d.id.clone(), d.slim_except.clone()) {
+        let except = slim_except_of(std.sys.Env.var("VEIN_SIMSLIM_EXCEPT") ?? "")
+        for x in d.slim_except.clone() { if !has(except, x.clone()) { except.push(x.clone()) } }
+        let categories = slim_categories_off(except.clone())
+        say("Slimmed the ${d.name} simulator ($categories categories of daemons off; VEIN_SIMSLIM=0 skips slimming next boot).")
+        slim_release(turn)
+        return
+    }
     let _ = run(["xcrun", "simctl", "boot", d.id.clone()])
     // Shown without taking the keyboard from whoever is at the Mac. Xcode 27 renamed the app.
     if !run(["open", "-g", "-a", "Simulator"]).ok { let _ = run(["open", "-g", "-a", "DeviceHub"]) }
     let _ = run(["xcrun", "simctl", "bootstatus", d.id.clone()])
+    slim_release(turn)
 }
 
 // Host verbs: one spawn each against simctl/adb, for what a pane or a test needs from the device itself —

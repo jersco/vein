@@ -21,8 +21,8 @@ fn Session.served(s: Session) -> Vec<Served> {
                 let address = s.web[0].address.clone()
                 Served { place: "web", what: if address.ends_with("/") { address[0..address.len() - 1].clone() } else { address } }
             },
-            .Native(i) => Served { place: place(s.natives[i].d), what: if s.natives[i].d.kind == .Mac { "this Mac" } else { s.natives[i].d.name.clone() } },
-            .Phone(i) => Served { place: "go", what: s.phones[i].build.d.name.clone() },
+            .Native(i) => Served { place: place(s.natives[i].d), what: if s.natives[i].d.kind == .Mac { "this Mac" } else { s.natives[i].d.name.clone() }, device: s.natives[i].d.id.clone() },
+            .Phone(i) => Served { place: "go", what: s.phones[i].build.d.name.clone(), device: s.phones[i].build.d.id.clone() },
         })
     }
     all
@@ -32,7 +32,7 @@ fn Session.served(s: Session) -> Vec<Served> {
 fn Session.note(mut s: Session) needs { Mac } {
     if s.own.len() == 0 { return }
     let served = s.served()
-    let now = "=${std.text.join(served.map { x => "${x.place}|${x.what}" }, "\n")}|${s.wrong}|${s.saved}|${s.saved_at}|${s.shown_at}"
+    let now = "=${std.text.join(served.map { x => "${x.place}|${x.what}|${x.device}" }, "\n")}|${s.wrong}|${s.saved}|${s.saved_at}|${s.shown_at}"
     if now == s.noted { return }
     s.noted = now
     try { s.p.tell_session(s.a.name, s.own[0].port, s.own[0].token, served, s.wrong, s.a.config.word("name", ""), s.saved, s.saved_at, s.shown_at)? } catch { Stop { words } => say(yellow(words)) }
@@ -45,16 +45,23 @@ fn Session.asked_turn(mut s: Session) needs { Mac, Wires } fails { Stop } {
     s.asks = []
     for a in s.own[0].turn(mut s.watch) { asked.push(a.clone()) }
     for a in asked {
-        if a.1 == ["settled"] { let _ = s.to_settle(a.0); continue }
+        if a.1.len() > 0 && a.1[0] == "settled" { let _ = s.to_settle(a.0, settled_key(a.1.clone())); continue }
         let said = try { s.answer(a.1)? } catch { Stop { words } => { say(red(words)); drive.wire.no(words) } }
         say_back(a.0, said)
     }
 }
 
-/// Somebody wants to know when all that is saved by now has been dealt with. The files are looked at here and now: the
-/// system may not have told of the newest yet. Whether something was saved.
-fn Session.to_settle(mut s: Session, fd: i32) -> bool needs { Mac, Wires } {
-    s.waiting.push(fd)
+/// The place a `settled` ask is for, as its key (`place_key`): `settled` alone is every place (""), `settled
+/// PLACE` that place on any device, and `settled PLACE DEVICE` that one device — what `vein do` asks.
+pub fn settled_key(words: Vec<str>) -> str {
+    if words.len() >= 3 { "${words[1]}|${words[2]}" } else if words.len() == 2 { "${words[1]}|" } else { "" }
+}
+
+/// Somebody wants to know when all that is saved by now has been dealt with — for every place, or for the one
+/// place they named. The files are looked at here and now: the system may not have told of the newest yet.
+/// Whether something was saved.
+fn Session.to_settle(mut s: Session, fd: i32, key: str) -> bool needs { Mac, Wires } {
+    s.waiting.push((fd, key.clone()))
     let new = s.watch.look()
     for f in new { if !has(s.pending, f) { s.pending.push(f.clone()) } }
     new.len() > 0
@@ -66,17 +73,31 @@ fn Session.asked_meanwhile(mut s: Session, fast: bool) -> bool needs { Mac, Wire
     if s.own.len() == 0 { return false }
     let saved = false
     for a in s.own[0].turn(mut s.watch) {
-        if a.1 == ["settled"] { if s.to_settle(a.0) { saved = true } } else { s.asks.push(a.clone()) }
+        if a.1.len() > 0 && a.1[0] == "settled" { if s.to_settle(a.0, settled_key(a.1.clone())) { saved = true } } else { s.asks.push(a.clone()) }
     }
-    if !fast && s.pending.len() == 0 { s.say_settled() }
+    // Answered here too, while a build runs: an ask for a place this build is not for is due already, and
+    // `say_settled` says only those that are (`settled_due`). `fast` no longer keeps the door waiting.
+    let _ = fast
+    s.say_settled()
     saved
 }
 
-/// Nothing that was saved is left to show: who waits for that is told what became of it: `ok`, the number of the code, why
-/// the newest save did not build ("" when it did), and since when what is on screen is there.
+/// What was saved is dealt with, for whoever is due to be told: `ok`, the number of the code, why the newest
+/// save did not build there ("" when it did), and since when what is on screen there is there. An ask for
+/// every place waits for all of them; an ask for one place is answered when that place is dealt with, though
+/// a build for another place is still running.
 fn Session.say_settled(mut s: Session) needs { Mac, Wires } {
-    for fd in s.waiting { say_back(fd, drive.wire.pack(["ok", "${s.number}", s.wrong_words.clone(), "${s.shown_at}"])) }
+    let waiters = s.waiting.clone()
     s.waiting = []
+    for (fd, key) in waiters {
+        if settled_due(key.clone(), s.dirty.clone(), s.pending.len()) {
+            let wrong = if key == "" { s.wrong_words.clone() } else { s.place_wrong.lookup(key.clone()) ?? "" }
+            let shown = if key == "" { s.shown_at } else { s.place_shown.lookup(key.clone()) ?? s.shown_at }
+            say_back(fd, drive.wire.pack(["ok", "${s.number}", wrong, "${shown}"]))
+        } else {
+            s.waiting.push((fd, key.clone()))
+        }
+    }
 }
 
 /// The line a word is answered with.
@@ -118,7 +139,7 @@ pub fn code_answer(link: str, mark: str) -> str {
 
 fn Session.close_own(mut s: Session) needs { Mac, Wires } {
     if s.own.len() == 0 { return }
-    for fd in s.waiting { shut(fd) }
+    for w in s.waiting { shut(w.0) }
     for a in s.asks { shut(a.0) }
     s.waiting = []
     s.asks = []

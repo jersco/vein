@@ -37,10 +37,15 @@ pub struct Whom { pub app: str = "", pub place: str = "", pub device: str = "", 
 pub fn whom(args: Vec<str>) -> Whom fails { Stop } {
     let out = Whom {}
     let named = false
+    // `--` ends the options of `vein do` itself: everything after it is the tool and its positional words,
+    // verbatim — text that starts with `-` (what `vein do insert -- -x` types) is never read as a flag here.
+    let ended = false
     let i: u64 = 0
     while i < args.len() {
         let a = args[i].clone()
         i += 1
+        if ended { out.rest.push(a.clone()); continue }
+        if a == "--" { ended = true; continue }
         if a == "--json" { out.json = true; continue }
         if a == "--old" { out.old = true; continue }
         let given: Option<str> = if i < args.len() { .Some(args[i].clone()) } else { .None }
@@ -69,18 +74,33 @@ pub fn addressed(s: Seat, line: str, at: str = "", kind: str = "seat") -> (str, 
     (kind.clone(), "${s.name} ${if s.size == "" { "0x0" } else { s.size.clone() }}${if at == "" { "" } else { " $at" }}\n$line")
 }
 
+/// The name of the file how to reach an app is written in: `"<app>-<place>.json"` on no device (the legacy
+/// name, unchanged), and `"<app>-<place>-<device>.json"` with one, so two devices running one place at once
+/// never take each other's place.
+pub fn link_name(app: str, place: str, device: str = "") -> str {
+    if device == "" { "${app}-$place.json" } else { "${app}-$place-$device.json" }
+}
+
 /// Writes down how to reach the app `vein dev` runs at `place`.
 pub fn Project.drive_open(p: Project, a: App, place: str, port: u16, token: str, device: str = "", adb: str = "") needs { Mac } fails { Stop } {
     let folder = p.path(LINKS)
     make_dir(folder)?
     let _ = run(["chmod", "700", folder.clone()])
-    let file = "$folder/${a.name}-$place.json"
+    let file = "$folder/${link_name(a.name.clone(), place.clone(), device.clone())}"
     write(file, std.bytes.of_str(make([("app", text(a.name)), ("place", text(place)), ("port", .Number("$port")), ("token", text(token)), ("device", text(device)), ("adb", text(adb)), ("bundle", text(a.bundle())), ("process", text(a.target())), ("pid", .Number("${std.sys.Process.pid()}"))]).json()))?
     let _ = run(["chmod", "600", file])
 }
 
-/// Forgets how to reach it, when `vein dev` ends.
-pub fn Project.drive_close(p: Project, a: App, place: str) needs { Mac } { remove(p.path("$LINKS/${a.name}-$place.json")) }
+/// Forgets how to reach it, when `vein dev` ends. Only the run that wrote the file takes it away: the token
+/// stored in it must be the closer's, or a second session on the same app, place and device keeps its link
+/// when the first one ends. An empty closer's token matches nothing and deletes nothing.
+pub fn Project.drive_close(p: Project, a: App, place: str, token: str = "", device: str = "") needs { Mac } {
+    if token == "" { return }
+    let file = p.path("$LINKS/${link_name(a.name.clone(), place.clone(), device.clone())}")
+    try {
+        if parse(read_text(file)?, file.clone())?.word("token", "") == token { remove(file) }
+    } catch { Stop { .. } => () }
+}
 
 /// Asks the Mac app that a `vein dev` opened to quit, as ⌘Q does. It is found by the run's own words on its command
 /// line, so no other copy of the app is touched.
@@ -123,7 +143,10 @@ fn Project.links(p: Project) -> Vec<Link> needs { Mac } {
 
 /// The one app meant: the only one running, or the one `--app`, `--on` and `--device` say.
 /// `--device` is the device id `vein dev ... --device NAME` resolved to and `drive_open` stored
-/// (a simulator's UDID, an emulator's serial): that, not the place alone, tells two sims apart.
+/// (a simulator's UDID, an emulator's serial): that, not the place alone, tells two sims apart, and a named
+/// device matches only its own link. With no device named, a single candidate is the one meant — the legacy
+/// single-link fallback, which cannot cross devices because there is only the one — but with several
+/// candidates it refuses and names them, rather than fall back to another device's link.
 fn Project.link_for_device(p: Project, app: str, place: str, device: str, seat: Seat) -> Link needs { Mac } fails { Stop } {
     let all = p.links().filter { l => (app == "" || l.app == app) && (place == "" || l.place == place) && (device == "" || l.device == device) }
     if all.len() == 0 {
@@ -149,10 +172,13 @@ pub struct Stood { pub wrong: str = "", pub at: i64 = 0 }
 const SETTLE_MS: u64 = 100_000
 
 /// Waits until the session of this app has dealt with everything that is saved by now, and says what came of it.
+/// The ask names this link's place and device: a build for another place of the same session does not hold
+/// this one up (the session answers it for the place alone, `asked.blood`). A session of an older vein takes
+/// only the bare word and answers something else, which falls through to no word, as before.
 fn Project.stood(p: Project, l: Link) -> Stood needs { Mac, Wires } fails { Stop } {
     for t in p.sessions() {
         if t.pid != l.pid { continue }
-        match ask_session(t.port, t.token, ["settled"], SETTLE_MS) {
+        match ask_session(t.port, t.token, ["settled", l.place.clone(), l.device.clone()], SETTLE_MS) {
             .Said(line) => {
                 // A session of an older vein does not know the word.
                 let f = drive.wire.unpack(line)
@@ -586,10 +612,14 @@ fn called(name: str, words: Vec<str>) -> (drive.wire.Tool, toolbox.Call) fails {
     if drive.wire.tool(name) is .Some(t) { for a in t.args { if a.takes == .Flag { flags.push(a.name.clone()) } } }
     let bare: Vec<str> = []
     let named: Vec<(str, str)> = []
+    // `--` ends the options here too: what follows is positional text, even a word starting with `-`.
+    let ended = false
     let i: u64 = 0
     while i < words.len() {
         let w = words[i].clone()
         i += 1
+        if ended { bare.push(w); continue }
+        if w == "--" { ended = true; continue }
         if !w.starts_with("--") { bare.push(w) }
         else if flags.contains(w[2..]) { named.push((w[2..].clone(), "1")) }
         else if i < words.len() { named.push((w[2..].clone(), words[i].clone())); i += 1 }

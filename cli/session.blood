@@ -52,9 +52,16 @@ pub struct Session {
     /// All of those words, and since when the version that is on screen is there, in seconds since 1970.
     wrong_words: str = ""
     shown_at: i64 = 0
-    /// Who asked to be told when nothing saved is left to show (`settled`), by the connection they wait on, and what else
-    /// was asked while a build ran.
-    waiting: Vec<i32> = []
+    /// Who asked to be told when nothing saved is left to show (`settled`), by the connection they wait on and the
+    /// place key they asked for ("" for every place, as older callers ask), and what else was asked while a build ran.
+    waiting: Vec<(i32, str)> = []
+    /// The places a save is still being dealt with, by place key (`place_key` in `place.blood`): a `settled` ask
+    /// for one place is answered when its own key leaves here, without waiting for a build for another place.
+    dirty: Vec<str> = []
+    /// What came of the newest save, per place key: why it did not build, and since when what is on screen there
+    /// is there (seconds since 1970). The globals below remain what `vein ps` and older callers read.
+    place_wrong: Map<str, str> = Map.new()
+    place_shown: Map<str, i64> = Map.new()
     asks: Vec<(i32, Vec<str>)> = []
     /// The files saved last, as `names_of` says them, and when, in seconds since 1970.
     saved: str = ""
@@ -284,14 +291,15 @@ fn Session.compile_here(mut s: Session, at: Place, number: u64, fast: bool) -> M
     try { s.linked(at, number, r)? } catch { Stop { words } => .Wrong(words) }
 }
 
-/// Runs the compiler. A fast build with nobody else to serve is waited for. Otherwise it is watched: browsers are heard
-/// meanwhile, and an optimized build is stopped by a save that matters, which waits in `pending`. Nothing when it was
-/// stopped.
+/// Runs the compiler, always as spawned child work the loop watches (`watched`): browsers and the session's
+/// own door are heard meanwhile — a `settled` ask for a place this build is not for is answered while it runs,
+/// and other words are taken when it is done. An optimized build is stopped by a save that matters, which
+/// waits in `pending`. Nothing when it was stopped. (The blocking shortcut this replaced ran a fast native
+/// build to its end with the door unheard, so one build stalled every `vein do` for its whole length.)
 ///
 /// While literals are told ahead a fast build is watched too. A save that only changed literals is told at once and the
 /// build goes on. Any other starts it again, but not a third time in a row, so that saving often never holds it off.
 fn Session.wait_for(mut s: Session, c: std.sys.Command, fast: bool, copy: bool) -> Option<Ran> needs { Mac, Wires } {
-    if fast && s.web.len() == 0 && !copy { return .Some(run_blood(c)) }
     // As `run_blood` does: a compiler that gave way to another build of these files is asked again, or what the other
     // build did would pass for a fault in the code, or in the copy.
     let waits: Vec<i64> = [200, 500, 1000, 2000, 4000]
@@ -449,6 +457,11 @@ fn Session.saved(mut s: Session, files: Vec<str>) needs { Mac, Wires } fails { S
     costs.sort_by { a, b => a.0.cmp(b.0) }
     if plans.any({ p => p is .Some(_) }) { s.number += 1 }
     let number = s.number
+    // Every place this save asks something of is dirty until its part below is done: a `settled` ask for
+    // another place is answered meanwhile, and one for a place still being built is not (`place.blood`).
+    for i in 0..places.len() {
+        if plans[i] is .Some(_) { let key = s.place_key(places[i]); if !has(s.dirty, key.clone()) { s.dirty.push(key) } }
+    }
     // The same mistake is in every target; it is said once.
     let wrong = ""
     if costs.len() > 0 { s.ready()? }
@@ -474,6 +487,7 @@ fn Session.saved(mut s: Session, files: Vec<str>) needs { Mac, Wires } fails { S
                 for i in those {
                     if places[i] is .Native(n) { s.natives[n].wrong(words, number, mut s.watch)? }
                     if places[i] is .Phone(n) { s.phones[n].say("txt", std.bytes.of_str(words)) }
+                    s.place_done(places[i], words.clone(), false)
                 }
             },
             .Code(file) => {
@@ -484,17 +498,26 @@ fn Session.saved(mut s: Session, files: Vec<str>) needs { Mac, Wires } fails { S
                         .Phone(n) => s.phone_show(n, made, names, start),
                         .Web => (),
                     }
+                    s.place_done(places[i], "", true)
                 }
                 if first is .Native(n) { s.natives[n].tidy(file) }
                 if first is .Phone(n) { s.phones[n].build.tidy(file) }
             },
-            .Shown => for i in those { s.has_now(places[i], now); s.retell(places[i]) },
-            .Kept => (),
+            .Shown => for i in those { s.has_now(places[i], now); s.retell(places[i]); s.place_done(places[i], "", true) },
+            .Kept => { for i in those { s.place_done(places[i], "", false) } },
         }
     }
     for i in 0..places.len() {
         if plans[i] is .Some(plan) {
-            if plan.build { if places[i] is .Native(n) { s.natives[n].again(plan.names, start, mut s.watch)?; s.prime(places[i])? } }
+            if plan.build {
+                if places[i] is .Native(n) {
+                    s.natives[n].again(plan.names, start, mut s.watch)?
+                    s.prime(places[i])?
+                    let wrong = if s.natives[n].behind { s.natives[n].refused.clone() } else { "" }
+                    let shown = !s.natives[n].behind
+                    s.place_done(places[i], wrong, shown)
+                }
+            }
         }
     }
     if plans.any({ p => p is .Some(_) }) || s.natives.any({ d => d.refused != "" }) { s.judged(wrong); s.note() }

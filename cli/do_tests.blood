@@ -10,6 +10,49 @@ test "the words after a tool are read by its table" {
     } catch { Stop { words } => assert words.contains("tap needs target") }
 }
 
+test "-- ends the options: words after it are the tool's own, even starting with -" {
+    try {
+        let w = whom(["insert", "--", "--not-a-flag", "-x"])?
+        assert w.rest == ["insert", "--not-a-flag", "-x"] && w.device == "" && w.place == ""
+        let w2 = whom(["--app", "tasks", "--", "insert", "--fast"])?
+        assert w2.app == "tasks" && w2.rest == ["insert", "--fast"]
+        let (_, inserted) = called("insert", ["--", "--hello"])?
+        assert inserted.flat()[0] == "--hello"
+        let (_, typed) = called("write", ["--", "--help-me", "now"])?
+        assert typed.flat()[0] == "--help-me now"
+        // Without the terminator a flag is still an option, as before.
+        let (_, flagged) = called("tap", ["Save", "--nth", "1"])?
+        assert flagged.flat()[0] == "Save" && flagged.flat()[4] == "1"
+    } catch { Stop { words } => std.test.assert_msg(false, words.clone()) }
+}
+
+test "a link file is named for its device, and only its own run takes it away" {
+    assert link_name("notes", "web", "") == "notes-web.json"
+    assert link_name("notes", "sim", "UDID-1") == "notes-sim-UDID-1.json"
+    provide { std.sys.Host } {
+        let root = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}vein-link-test-${std.sys.Process.pid()}"
+        let _ = run(["rm", "-rf", root.clone()])
+        let p = Project { home: root.clone(), root: root.clone(), pkg: ".vein/pkg", apps: [], packs: [] }
+        let a = App { name: "notes", folder: "", config: .Null }
+        try {
+            p.drive_open(a.clone(), "sim", 8400, "mine", "UDID-1")?
+            p.drive_open(a.clone(), "web", 8401, "webtok")?
+            assert exists("$root/.vein/drive/notes-sim-UDID-1.json") && exists("$root/.vein/drive/notes-web.json")
+            // A foreign token, and no token at all, delete nothing.
+            p.drive_close(a.clone(), "sim", "foreign", "UDID-1")
+            assert exists("$root/.vein/drive/notes-sim-UDID-1.json")
+            p.drive_close(a.clone(), "sim", "", "UDID-1")
+            assert exists("$root/.vein/drive/notes-sim-UDID-1.json")
+            // The run that wrote it takes it away; the other device's link stands.
+            p.drive_close(a.clone(), "sim", "mine", "UDID-1")
+            assert !exists("$root/.vein/drive/notes-sim-UDID-1.json") && exists("$root/.vein/drive/notes-web.json")
+            p.drive_close(a.clone(), "web", "webtok")
+            assert !exists("$root/.vein/drive/notes-web.json")
+        } catch { Stop { words } => std.test.assert_msg(false, words.clone()) }
+        let _ = run(["rm", "-rf", root])
+    }
+}
+
 test "--device names the one device, wherever it stands on the line" {
     try {
         let w = whom(["see", "--app", "tasks", "--on", "sim", "--device", "UDID-1", "--json"])?

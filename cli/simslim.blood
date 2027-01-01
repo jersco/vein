@@ -4,13 +4,16 @@
 /// No `simslim` binary is run from here.
 ///
 /// The mechanism is upstream's `ensure`, adapted to Vein's hook (`Device.boot` must not reboot a simulator out
-/// from under its apps, so an already-booted simulator is slimmed live, upstream's `--no-reboot` procedure):
+/// from under its apps — and must not stop its daemons live either: a simulator already booted by anyone is
+/// skipped entirely when slimming is wanted, and only an explicit restore (`slim_off`, `vein simslim off`)
+/// enables daemons on one, which stops nothing):
 /// - Desired set: every slimmable label, minus every label of every excepted category (a label shared with a
 ///   non-excepted category stays enabled), minus `keep` labels. See `slim_desired`.
-/// - Booted: read the live overrides (`launchctl print-disabled system`), disable+bootout what should be off
-///   (disable alone never stops a running job; bootout does, and disable-first means it cannot respawn), enable
-///   what should be on, then read back and verify. No reboot. On a runtime that cannot persist overrides this
-///   still slims this boot session (upstream's only route there) and says so.
+/// - Booted, restoring only (desired empty): read the live overrides (`launchctl print-disabled system`) and
+///   enable what slimming switched off, then read back and verify. No reboot, and nothing is stopped. A booted
+///   simulator asked to slim (desired non-empty) is refused here — `Device.boot` never calls this on one —
+///   rather than disable+bootout daemons under whoever runs there. On a runtime that cannot persist
+///   overrides a live restore still holds for this boot session and says so.
 /// - Shutdown, runtime persists overrides (iOS/tvOS 18.5+, watchOS 11.5+, visionOS 2.5+): merge the transitions
 ///   into the per-UDID host store at `/private/var/tmp/com.apple.CoreSimulator.SimDevice.<UDID>/disabled.plist`
 ///   (launchd_sim reads it at boot and rewrites it on every live transition, so the merge must preserve entries
@@ -35,8 +38,8 @@
 /// Deliberately not ported: `auto` (on-demand gated daemons, needs a C library injected into sim daemons),
 /// `watch`, `clone` profile carry (a raw `simctl clone` is a stock clone — its overrides live per original
 /// UDID), the batch `launchctl unload -w` pre-pass (an optimisation; the per-label disable+bootout path is
-/// correct without it), profile files and `doctor` features. CLI wiring for `verify`/`off`/`measure` belongs
-/// to the command table, not here.
+/// correct without it), profile files and `doctor` features. The command table wires `off` (`vein simslim
+/// off NAME`, which locks per simulator like a boot does) and `profiles`; `verify`/`measure` stay unwired.
 namespace tool
 
 /// One category of daemons a slim boot leaves off, by the name `VEIN_SIMSLIM_EXCEPT` takes.
@@ -115,6 +118,16 @@ pub fn slim_labels(except: Vec<str>) -> Vec<str> { slim_desired(except, []) }
 
 /// The labels to disable, with `keep` labels left on whatever their category.
 pub fn slim_pick(except: Vec<str>, keep: Vec<str>) -> Vec<str> { slim_desired(except, keep) }
+
+/// How many categories a slimming with `except` categories left on switches off: every category there is,
+/// minus the ones named (unknown names name none — they are refused loudly at boot, never counted here).
+pub fn slim_categories_off(except: Vec<str>) -> u64 {
+    let kept: Vec<str> = []
+    for x in except.clone() {
+        if slim_profiles().any({ p => p.category == x }) && !has(kept, x.clone()) { kept.push(x.clone()) }
+    }
+    slim_profiles().len() - kept.len()
+}
 
 /// A comma-separated word list as written ("siri, icloud,"), trimmed, blanks dropped, each word once, in order.
 /// Splitting only: whether the words are known is `slim_selection_problems`' question, answered loudly there.
@@ -419,6 +432,27 @@ fn slim_find(udid: str) -> Option<SlimDevice> needs { Mac } {
     slim_find_in(parse(r.out.clone(), "simctl") ?? .Null, udid.clone())
 }
 
+/// Whether `udid` is booted right now, by anyone. A simulator already booted is never slimmed live and never
+/// gets a Simulator window opened over it (`Device.boot`).
+pub fn sim_booted(udid: str) -> bool needs { Mac } {
+    if slim_find(udid.clone()) is .Some(dev) { dev.state == "Booted" } else { false }
+}
+
+/// The lock one simulator's boot and slimming take turns under, keyed by its UDID in `$TMPDIR`:
+/// `vein-simslim-<udid>.lock`. Two vein processes starting the same simulator at once queue here instead of
+/// booting and slimming it twice over each other.
+pub fn slim_lock_path(udid: str) -> str needs { std.sys.Env } { "${std.sys.Env.var("TMPDIR") ?? "/tmp/"}vein-simslim-$udid.lock" }
+
+/// Takes that lock, or none when it cannot be taken (the caller then goes on unlocked, as `lock` allows on
+/// file systems that know no locks). Released with `slim_release`; the system gives it back when a command ends.
+pub fn slim_turn(udid: str) -> Option<std.os.Fd> needs { Mac } {
+    try { .Some(lock(slim_lock_path(udid))?) } catch { Stop { .. } => .None }
+}
+
+pub fn slim_release(move turn: Option<std.os.Fd>) needs { std.sys.Fs } {
+    match turn { .Some(file) => unlock(file), .None => () }
+}
+
 /// Boots `udid` (tolerating already-booted) and waits until its services are ready (`bootstatus -b`).
 fn slim_boot_and_wait(udid: str) -> bool needs { Mac } {
     let r = slim_run(["xcrun", "simctl", "boot", udid.clone()], slim_boot_seconds())
@@ -556,10 +590,13 @@ fn slim_say_failed(udid: str, failed: Vec<str>) needs { std.sys.Stdio } {
 }
 
 /// The engine: bring `udid` to exactly `desired` disabled. True only when read back from launchd itself.
-/// Booted: live disable+bootout/enable, no reboot. Shutdown: gated on persistence, offline store merge, one
-/// boot, readback; a lost transition falls through to the supported path (apply live, shutdown+wait, boot,
-/// read back) — never a silent stock simulator believed slim. A failure after changes took says the
-/// simulator is partly slimmed instead of plain, and rolls nothing back.
+/// Booted with something desired: refused — a booted simulator is not slimmed live. Booted with nothing
+/// desired (a restore): live enable only, no reboot, nothing stopped. Shutdown: gated on persistence,
+/// offline store merge, one boot, readback; a lost transition falls through to the supported path (apply
+/// live, shutdown+wait, boot, read back) — that shutdown only ever runs against the simulator this call
+/// itself just booted, re-checked before it shuts anything down — never a silent stock simulator believed
+/// slim. A failure after changes took says the simulator is partly slimmed instead of plain, and rolls
+/// nothing back.
 pub fn slim_ensure(udid: str, desired: Vec<str>) -> bool needs { Mac } {
     if udid == "" { return false }
     let .Some(dev) = slim_find(udid.clone()) else {
@@ -568,6 +605,12 @@ pub fn slim_ensure(udid: str, desired: Vec<str>) -> bool needs { Mac } {
     }
     let managed = slim_managed()
     if dev.state == "Booted" {
+        // Already booted, by anyone: slimming would stop daemons under the apps running there, so it is
+        // skipped entirely. Restoring (nothing desired) only enables daemons and stops nothing, so it goes on.
+        if desired.len() > 0 {
+            say(yellow("vein: $udid is already booted, so it is not slimmed live; shut it down first, or boot it stock with VEIN_SIMSLIM=0"))
+            return false
+        }
         let .Some(current) = slim_read_disabled(udid.clone()) else {
             say(yellow("vein: could not read the disabled daemons of $udid; booting it plainly instead"))
             return false
@@ -621,6 +664,18 @@ pub fn slim_ensure(udid: str, desired: Vec<str>) -> bool needs { Mac } {
     let delta2 = slim_delta(current.clone(), desired.clone(), managed.clone())
     let failed = slim_apply(udid.clone(), delta2.disable.clone(), delta2.enable.clone(), true)
     if failed.len() > 0 { slim_say_failed(udid.clone(), failed.clone()); return false }
+    // The shutdown-and-reboot fallback, guarded: it runs only against the simulator this very call booted
+    // above (the offline path, before any app was launched on it), and only when a fresh look still says
+    // booted. Against a simulator booted by anyone else it would shut a live session down, so there the
+    // applied changes are simply left and said partly slimmed.
+    let .Some(again) = slim_find(udid.clone()) else {
+        say(yellow("vein: $udid is not found any more; the applied changes are left in place, so it may be partly slimmed, not stock"))
+        return false
+    }
+    if again.state != "Booted" {
+        say(yellow("vein: $udid is not booted any more, so it is not shut down and rebooted for the slimming; the applied changes are left in place, so it may be partly slimmed, not stock"))
+        return false
+    }
     if !slim_shutdown_and_wait(udid.clone()) {
         say(yellow("vein: $udid did not shut down; the applied changes are left in place and its store kept, so it is partly slimmed, not stock"))
         return false
@@ -640,8 +695,16 @@ pub fn slim_ensure(udid: str, desired: Vec<str>) -> bool needs { Mac } {
 }
 
 /// Restores stock: every managed override cleared (`slim_ensure` with nothing desired), always-on repairs
-/// included. `VEIN_SIMSLIM=0` alone only skips slimming next boot; this is what un-slims a simulator.
-pub fn slim_off(udid: str) -> bool needs { Mac } { slim_ensure(udid.clone(), []) }
+/// included, under the same per-simulator lock a boot takes. On a booted simulator this only enables daemons
+/// again; on one that is off it rewrites its store for its next boot. `VEIN_SIMSLIM=0` alone only skips
+/// slimming next boot; this is what un-slims a simulator.
+pub fn slim_off(udid: str) -> bool needs { Mac } {
+    if udid == "" { return false }
+    let turn = slim_turn(udid.clone())
+    let restored = slim_ensure(udid.clone(), [])
+    slim_release(turn)
+    restored
+}
 
 /// How a booted `udid` stands against `desired`, read live: none when the simulator is not booted (state is
 /// read from the device, not guessed) or its overrides cannot be read. Exit-code-shaped verdicts for a CLI
@@ -656,9 +719,15 @@ pub fn slim_verify(udid: str, desired: Vec<str>) -> Option<SlimVerdict> needs { 
 /// False — always said, with the reason — when the selection is unknown or the slimming does not verify;
 /// the caller then boots without slimming further, with the Simulator window: plainly only when nothing was
 /// written or applied yet, and partly slimmed (said so) when it was. Opting out (`VEIN_SIMSLIM=0`) is the caller's.
-pub fn slim_boot(udid: str) -> bool needs { Mac } {
+pub fn slim_boot(udid: str) -> bool needs { Mac } { slim_boot_except(udid, []) }
+
+/// `slim_boot` with categories the caller knows the app needs left on (`extra_except`, as `vein dev` derives
+/// from a widget target or a push/health/contacts plugin): they join the environment's `VEIN_SIMSLIM_EXCEPT`
+/// selection, each once.
+pub fn slim_boot_except(udid: str, extra_except: Vec<str>) -> bool needs { Mac } {
     if udid == "" { return false }
     let except = slim_except_of(std.sys.Env.var("VEIN_SIMSLIM_EXCEPT") ?? "")
+    for x in extra_except.clone() { if !has(except, x.clone()) { except.push(x.clone()) } }
     let keep = slim_keep_of(std.sys.Env.var("VEIN_SIMSLIM_KEEP") ?? "")
     let problems = slim_selection_problems(except.clone(), keep.clone())
     if problems.len() > 0 {

@@ -179,7 +179,7 @@ fn Dev.make(mut s: Dev, mut w: Watch) -> bool needs { Mac, Wires } fails { Stop 
     s.refused = ""
     let runs = s.wire.open(s.d, 10_000)
     // `vein do` comes in through the same door as new code.
-    if let_in(s.d) { s.p.drive_open(s.a, place(s.d), s.wire.port, s.wire.token, s.d.id, s.d.signer)? } else { s.p.drive_close(s.a, place(s.d)) }
+    if let_in(s.d) { s.p.drive_open(s.a, place(s.d), s.wire.port, s.wire.token, s.d.id, s.d.signer)? } else { s.p.drive_close(s.a, place(s.d), s.wire.token.clone(), s.d.id.clone()) }
     if runs is .None && s.d.kind == .Phone { say(yellow("No direct connection to the phone. Changes take a second or two longer.")) }
     s.listen(mut w)
     true
@@ -279,9 +279,32 @@ fn Dev.give(mut s: Dev, mut w: Watch) -> str needs { Mac, Wires } {
     words
 }
 
+/// Where a session's code for a platform is built: `.vein/dev/<platform>/<app>-<pid>`. The pid is this
+/// session's own, so two sessions (or two apps) on one platform never share numbered dylibs, and one
+/// session's first-build clearing and `tidy` touch only its own folder. Places of one session on one
+/// platform share it, as they share a build. The side files written there (`error.txt`, `tell.txt`,
+/// `shapes.txt`) are this session's alone with it.
+pub fn dev_folder_name(platform: str, app: str, pid: u64) -> str { "dev/$platform/$app-$pid" }
+
+fn Project.dev_out(p: Project, a: App, d: Device) -> str needs { std.sys.Process } { p.work(dev_folder_name(d.platform(), a.name.clone(), std.sys.Process.pid().to_u64())) }
+
+/// The slim-boot categories an app asks to keep on, from what it is: a widget target keeps `widgets` (its
+/// live activities and timelines are theirs), and a plugin whose name suggests push, health or contacts
+/// keeps the category that carries those daemons (`store` for push, `health`, `pim` for contacts).
+pub fn slim_except_for_names(widgets: bool, plugins: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    if widgets { out.push("widgets") }
+    for name in plugins {
+        let lower = std.text.ascii_lower_str(name.clone())
+        let wanted = if lower.contains("push") { "store" } else if lower.contains("health") { "health" } else if lower.contains("contact") { "pim" } else { "" }
+        if wanted != "" && !has(out, wanted.clone()) { out.push(wanted.clone()) }
+    }
+    out
+}
+
 /// Builds the app, opens it there and gets ready to send it new code. `first`: no other place has the same target.
 fn Project.native(p: Project, a: App, d: Device, register: bool, first: bool, slot: u64, mut w: Watch) -> Dev needs { Mac, Wires } fails { Stop } {
-    let out = p.work("dev/${d.platform()}")
+    let out = p.dev_out(a, d.clone())
     make_dir(out)?
     if first { clean(out, [".txt", ".dylib", ".so", ".o"], "") }
     let droid = d.kind == .Android
@@ -290,6 +313,12 @@ fn Project.native(p: Project, a: App, d: Device, register: bool, first: bool, sl
     // Xcode hands this on to `vein for-xcode`, its build step, which writes the bridge.
     if p.drive { settings.push("VEIN_DRIVE=1") }
     if p.sharing is .Some(_) { settings.push("VEIN_SCREEN=share") }
+    // What this app needs a slim boot to leave on (widgets, push, health, contacts): carried on the device
+    // into `Device.boot`, where the environment's own VEIN_SIMSLIM_EXCEPT joins it.
+    let d = d.clone()
+    let plugin_names: Vec<str> = []
+    try { for m in p.plugins(a.name.clone())? { plugin_names.push(m.name.clone()) } } catch { Stop { .. } => () }
+    d.slim_except = slim_except_for_names(a.config.has("widgets"), plugin_names.clone())
     let wire = Wire.new(a.bundle())?
     wire.hears = true
     let s = Dev { p: p.clone(), a: a.clone(), d: d.clone(), wire, slot, out, settings, languages: std.text.join(p.languages(a), " ") }
@@ -466,5 +495,5 @@ fn Dev.tidy(s: Dev, file: str) needs { Mac } { clean(s.out, [".dylib", ".so"], n
 /// Quits the app this run opened on the Mac, whose window would stay, and forgets how `vein do` reaches it.
 fn Dev.close(s: Dev) needs { Mac } {
     if s.d.kind == .Mac { quit_mac(s.wire.port, s.wire.token) }
-    s.p.drive_close(s.a, place(s.d))
+    s.p.drive_close(s.a, place(s.d), s.wire.token.clone(), s.d.id.clone())
 }

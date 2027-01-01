@@ -55,3 +55,57 @@ test "a project has the toolbox, which needs a package from outside, only when i
         assert brought("theirs", "", "Dep { name: \"toolbox\" }")? == (true, true)
     }
 }
+
+/// A project already brought once, with what its copy and its home hold, for the swap tests below.
+priv fn bring_setup(at: str, deps: str) -> (str, tool.Project) needs { tool.Mac } fails { tool.Stop } {
+    let root = "${tool.here()}/.vein/test-bring/$at"
+    tool.remove(root)
+    for (file, text) in [
+        ("home/pkg/ui/package.blood", "Package { name: \"ui\" }\n")
+        ("home/pkg/toolbox/package.blood", "Package { name: \"toolbox\", deps: [Dep { name: \"mcp\", source: .Blood }] }\n")
+        ("notes/cli/package.blood", "Package { name: \"notes_cli\", deps: [$deps] }\n")
+    ] { tool.write("$root/$file", std.bytes.of_str(text).view_of())? }
+    let p = tool.Project { home: "$root/home", root: "$root/notes", pkg: ".vein/pkg", apps: [], packs: [] }
+    p.bring()?
+    (root, p)
+}
+
+test "bring without swap leaves a copy untouched even when home is newer, and with swap refreshes it" {
+    provide { std.sys.Host } {
+        let (root, p) = bring_setup("swap", "")?
+        let copy = "$root/notes/.vein/pkg/ui/package.blood"
+        tool.write(copy, std.bytes.of_str("STALE\n").view_of())?
+        tool.write("$root/home/pkg/ui/package.blood", std.bytes.of_str("NEW\n").view_of())?
+        p.bring(false)?
+        assert tool.read_text(copy)? == "STALE\n"
+        p.bring(true)?
+        assert tool.read_text(copy)? == "NEW\n"
+        tool.remove(root)
+    }
+}
+
+test "a version file without its pkg folder is rehealed even without swap" {
+    provide { std.sys.Host } {
+        let (root, p) = bring_setup("reheal", "")?
+        tool.remove("$root/notes/.vein/pkg")
+        assert tool.exists("$root/notes/.vein/version") && !tool.exists("$root/notes/.vein/pkg")
+        p.bring(false)?
+        assert tool.exists("$root/notes/.vein/pkg/ui/package.blood")
+        tool.remove(root)
+    }
+}
+
+test "a missing toolbox is brought even without swap" {
+    provide { std.sys.Host } {
+        let (root, p) = bring_setup("toolbox", "Dep { name: \"toolbox\" }")?
+        assert tool.exists("$root/notes/.vein/pkg/toolbox/package.blood")
+        tool.remove("$root/notes/.vein/pkg/toolbox")
+        p.bring(false)?
+        assert tool.exists("$root/notes/.vein/pkg/toolbox/package.blood")
+        tool.remove(root)
+    }
+}
+
+test "gitignored top-level folders are named plainly, and globs and negations name none" {
+    assert tool.ignored_tops("tools/\n# a comment\n/lib/\nscratch\n!kept/\n*.log\nbuild?.out\n\n.tools/\n") == ["tools", "lib", "scratch", ".tools"]
+}

@@ -10,6 +10,29 @@ test "what one vein dev serves is one line, with how to stop it" {
     assert said == "notes on sim (iPhone 17), notes on mac\n  stop it with q in its terminal, or: vein stop notes\nshop on web (http://localhost:8080)\n  stop it with q in its terminal, or: vein stop shop"
 }
 
+test "ps --json carries the device of each running entry, \"\" when there is none" {
+    let said = tool.running_data([
+        tool.Running { app: "notes", place: "sim", what: "iPhone 17", pid: "12", device: "UDID-1" },
+        tool.Running { app: "notes", place: "web", what: "http://localhost:8080", pid: "12" },
+    ], []).json()
+    assert said.contains("\"device\":\"UDID-1\"") && said.contains("\"device\":\"\"")
+    let kept = tool.running_data([], [("99", 12u64)]).json()
+    assert kept.contains("\"device\":\"\"") && kept.contains("\"place\":\"compiler\"")
+}
+
+test "open PLACE DEVICE picks the one session serving that device" {
+    let one = tool.Told { file: "a", app: "notes", port: 1, token: "t", pid: "1", places: [tool.Served { place: "sim", what: "iPhone 17", device: "UDID-1" }] }
+    let two = tool.Told { file: "b", app: "notes", port: 2, token: "t", pid: "2", places: [tool.Served { place: "sim", what: "iPhone 16", device: "UDID-2" }] }
+    let all: Vec<tool.Told> = [one.clone(), two.clone()]
+    let by_id = tool.sessions_serving(all.clone(), "sim", "UDID-2")
+    assert by_id.len() == 1 && by_id[0].pid == "2"
+    // The name ps shows picks it too.
+    let by_name = tool.sessions_serving(all.clone(), "sim", "iPhone 17")
+    assert by_name.len() == 1 && by_name[0].pid == "1"
+    assert tool.sessions_serving(all.clone(), "sim", "UDID-9").len() == 0
+    assert tool.sessions_serving(all.clone(), "android", "UDID-1").len() == 0
+}
+
 test "a project's other checkouts are found, and what each is on" {
     provide { std.sys.Host } {
         let at = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/vein-copies-${std.sys.Process.pid()}"

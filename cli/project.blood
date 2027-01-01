@@ -198,8 +198,9 @@ pub fn root_above(folder: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 /// The project around the folder the person is in. `swap`: this command may put its own framework in place of
-/// the copy there — only `vein dev` says so, for swapping a copy under a running `vein dev` is what sets it
-/// rebuilding itself, and Vein Desktop's polls with another checkout's vein did exactly that every few seconds.
+/// the copy there. Every open defaults to no swap: read-only polls (logs, devices, links, do) never swap a copy
+/// under a running `vein dev`, which set it rebuilding itself. Commands that build or serve refresh explicitly
+/// (`refresh_for_dev` / `refresh_for_build` below), and only when no other session is live in the folder.
 pub fn open_project(swap: bool = false) -> Project needs { Mac } fails { Stop } {
     let found = root_above(here()) ?? fail Stop { words: "There is no app here. Make one with: vein new notes", code: 3 }
     open_at(found, swap)?
@@ -211,19 +212,90 @@ pub fn open_at(root: str, swap: bool = false) -> Project needs { Mac } fails { S
     let p = Project { home, root: root.clone(), pkg: if own { "pkg" } else { ".vein/pkg" }, apps: [], packs: [] }
     if !own { p.bring(swap)? }
     p.look()?
-    // A plugin that has only now been copied in may name what was left out before. Only a swapping open does
-    // this: that bring is a swap, and a poll must not make one.
-    if !own && swap && p.asks_for_toolbox()? && !exists(p.path(join(p.pkg, TOOLBOX))) { p.bring(true)?; p.look()? }
+    // A plugin that has only now been copied in may name what was left out before. This bring is need-based,
+    // not a swap: the copy lacks a toolbox the project asks for, so it is brought in even on a swapping=false
+    // open — a poll that needs it to read the project rightly may do that much, and nothing more.
+    if !own && p.asks_for_toolbox()? && !exists(p.path(join(p.pkg, TOOLBOX))) { p.bring(true)?; p.look()? }
     if p.apps.len() == 0 { fail Stop { words: "There is no app.json in ${p.root}." } }
     p
 }
+
+/// The pid of a live `vein dev` session serving this folder, other than one this process was started by (a
+/// session's own `t` key runs `vein test` as its child, and that child is not a stranger). None when there is none.
+fn Project.live_other(p: Project) -> Option<str> needs { Mac } {
+    let own = "${std.sys.Process.pid()}"
+    for t in p.sessions() {
+        if t.pid != own && !is_ancestor(t.pid.clone(), own.clone()) { return .Some(t.pid.clone()) }
+    }
+    .None
+}
+
+/// Whether `ancestor` is above `pid` in the process tree, walked with `ps`. False when it cannot be asked.
+fn is_ancestor(ancestor: str, pid: str) -> bool needs { Mac } {
+    let at = pid.clone()
+    for _ in 0..16 {
+        let up = ppid_of(run(["ps", "-o", "ppid=", "-p", at.clone()]).out)
+        if up == "" || up == "0" || up == "1" { return false }
+        if up == ancestor { return true }
+        at = up.clone()
+    }
+    false
+}
+
+fn ppid_of(words: str) -> str { words.trim().clone() }
+
+/// How `vein dev` opens a project: never swap a copy a live session serves — say so once and go on with the copy
+/// that is there — and swap (then look again, so new packs are seen) when none does.
+pub fn Project.refresh_for_dev(mut p: Project) -> Project needs { Mac } fails { Stop } {
+    if p.home == p.root { return p.clone() }
+    if p.live_other() is .Some(pid) {
+        say("A vein dev session (process $pid) is running here: its framework copy in .vein is left as-is.")
+        return p.clone()
+    }
+    p.bring(true)?
+    p.look()?
+    p.clone()
+}
+
+/// How a command that builds opens a project: swap (then look again) only when no other session is live in the
+/// folder; under a live session its copy is that session's, so refuse and name it rather than swap beneath it.
+pub fn Project.refresh_for_build(mut p: Project) -> Project needs { Mac } fails { Stop } {
+    if p.home == p.root { return p.clone() }
+    if p.live_other() is .Some(pid) {
+        fail Stop { words: "A vein dev session (process $pid) is live in this folder, so its framework copy in .vein cannot be refreshed under it. End it first (vein stop), then run this again." }
+    }
+    p.bring(true)?
+    p.look()?
+    p.clone()
+}
+
+/// The top-level folders a `.gitignore` keeps out, from its simple entries: `tools/` names the folder `tools`
+/// at the top, `/lib/` the same, and a bare `scratch` too. Comments, negations and entries with globs name no
+/// one folder plainly and are left out — simple entries only, by design.
+pub fn ignored_tops(gitignore: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in gitignore.lines() {
+        let line = line.trim().clone()
+        if line == "" || line.starts_with("#") || line.starts_with("!") || line.contains("*") || line.contains("?") { continue }
+        let entry = if line.starts_with("/") { line[1..].clone() } else { line.clone() }
+        let first = before(entry, "/")
+        if first != "" && first != "." && !has(out, first.clone()) { out.push(first.clone()) }
+    }
+    out
+}
+
+/// Whether `file` (from the project's root) lies in one of `tops`.
+fn ignored_in(file: str, tops: Vec<str>) -> bool { tops.any({ t => file == t.clone() || file.starts_with("$t/") }) }
 
 /// Reads which apps and packages there are.
 pub fn Project.look(mut p: Project) needs { Mac } fails { Stop } {
     p.apps = []
     p.packs = []
     // Vein's own tool lives in cli/ and is named as a member below; another project's cli/ is an ordinary package there.
-    let files = walk(p.root).filter { f => name_of(f) == "package.blood" && !f.starts_with("build/") && !(p.own() && (f == "cli/package.blood" || f == "cli/start/package.blood" || f == "cli/live/package.blood")) }
+    // Folders the project's .gitignore keeps out never enter workspace.blood: an ignored experiment folder
+    // with its own package.blood would otherwise be a member, and churn the file at every look.
+    let ignored = ignored_tops(try { read_text(p.path(".gitignore"))? } catch { Stop { .. } => "" })
+    let files = walk(p.root).filter { f => name_of(f) == "package.blood" && !f.starts_with("build/") && !ignored_in(f, ignored.clone()) && !(p.own() && (f == "cli/package.blood" || f == "cli/start/package.blood" || f == "cli/live/package.blood")) }
     if !p.own() { for f in walk(p.path(p.pkg)) { if name_of(f) == "package.blood" { files.push(join(p.pkg, f)) } } }
     for f in files {
         let pack = read_pack(read_text(p.path(f))?, folder_of(f))
@@ -239,7 +311,9 @@ pub fn Project.look(mut p: Project) needs { Mac } fails { Stop } {
     for k in p.copies()? { p.packs.push(k.clone()) }
     p.add_inside()
     p.tell_apart()?
-    write(p.path("workspace.blood"), "Workspace { members: [${std.text.join(p.members().map { m => "\"$m\"" }, ", ")}] }\n")?
+    // Written only when it changed: an unchanged workspace.blood keeps its time, and git sees nothing new.
+    let workspace = "Workspace { members: [${std.text.join(p.members().map { m => "\"$m\"" }, ", ")}] }\n"
+    if (try { read_text(p.path("workspace.blood"))? } catch { Stop { .. } => "" }) != workspace { write(p.path("workspace.blood"), workspace)? }
     // What package.lock holds, fetched.
     let locked = p.locked()
     p.fetch(locked)?
@@ -374,21 +448,35 @@ pub fn Project.app(p: Project, name: str) -> App needs { std.sys.Fs } fails { St
 }
 
 /// Puts this version of the framework into the project. The Mac copies files without using more room on the disk.
-/// With `swap` false — every command but `vein dev` — a copy already there is left exactly as it is, whatever
-/// checkout brought it and however its files' times compare: the copy under a running `vein dev` is that
-/// session's to refresh, and read-only polls (logs, devices, links, do) never swap it. No copy at all is
-/// brought either way, so a project's first command of any kind sets it up.
+/// With `swap` false — every command but those that refresh (`refresh_for_dev`, `refresh_for_build`) — a copy
+/// already there is left exactly as it is, whatever checkout brought it and however its files' times compare:
+/// the copy under a running `vein dev` is that session's to refresh, and read-only polls (logs, devices, links,
+/// do) never swap it. No copy at all is brought either way, so a project's first command of any kind sets it up;
+/// a copy the project has come to need a toolbox in brings that much even with `swap` false. A copy counts as
+/// present only when its version file is there and the pkg folder is: a version file without the folder is
+/// rehealed either way.
 pub fn Project.bring(p: Project, swap: bool = false) needs { Mac } fails { Stop } {
-    if !swap && p.brought()? != "" { return }
     let tools = p.asks_for_toolbox()?
     let now = "$VERSION ${newest(join(p.home, "pkg"))}${if tools { " toolbox" } else { "" }}"
-    if p.brought()? == now { return }
+    if p.copy_is(now.clone(), tools, swap)? { return }
     make_dir(p.path(".vein"))?
-    // Two commands can start at once in a new project. One brings it, and the other finds it there.
+    // Two commands can start at once in a new project. One brings it, and the other finds it there: the
+    // eligibility is checked again inside the lock (`bring_now`), or two first brings would both copy.
     let turn = lock(p.path(".vein/bring.lock"))?
-    let done = try { p.bring_now(now, tools)?; "" } catch { Stop { words, .. } => words }
+    let done = try { p.bring_now(now, tools, swap)?; "" } catch { Stop { words, .. } => words }
     unlock(turn)
     if done != "" { fail Stop { words: done } }
+}
+
+/// Whether the copy there already serves this bring: its version file and its pkg folder are both present, it
+/// has the toolbox when the project asks for one, and either it is what this vein would bring (`now`) or this
+/// bring may not swap (`swap` false) — in which case what is there is left exactly as it is.
+fn Project.copy_is(p: Project, now: str, tools: bool, swap: bool) -> bool needs { std.sys.Fs } fails { Stop } {
+    let had = p.brought()?
+    if had == "" || !exists(p.path(p.pkg)) { return false }
+    if tools && !exists(p.path(join(p.pkg, TOOLBOX))) { return false }
+    if had == now { return true }
+    !swap
 }
 
 /// The one package of the framework that needs a package from outside. Blood asks for that in package.lock wherever the
@@ -410,9 +498,10 @@ fn Project.brought(p: Project) -> str needs { std.sys.Fs } fails { Stop } {
     if exists(mark) { read_text(mark)? } else { "" }
 }
 
-fn Project.bring_now(p: Project, now: str, tools: bool) needs { Mac } fails { Stop } {
+fn Project.bring_now(p: Project, now: str, tools: bool, swap: bool) needs { Mac } fails { Stop } {
+    // Inside `bring.lock`, checked again: another command may have brought it while this one waited.
+    if p.copy_is(now.clone(), tools, swap)? { return }
     let had = p.brought()?
-    if had == now { return }
     let next = p.path(".vein/pkg.new")
     remove(next)
     or_stop(run(["cp", if std.os.target() is .MacOs { "-Rc" } else { "-R" }, join(p.home, "pkg"), next.clone()]))?
