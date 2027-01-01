@@ -328,3 +328,62 @@ test "the versions a kept state names hold no name or password, and say where th
     let now: Vec<Version> = [Version { name: "shop", url: "", commit: "2222222222222222222222222222222222222222", changed: true }]
     assert other_code(then, then) == "" && other_code(then, now).contains("shop was at 1111111111 and is at 2222222222")
 }
+
+fn a_link(app: str, place: str, device: str) -> Link { Link { app: app.clone(), place: place.clone(), port: 8400, token: "t", device: device.clone() } }
+fn a_spot(place: str, name: str, id: str) -> Spot { Spot { place: place.clone(), name: name.clone(), id: id.clone(), state: "on" } }
+
+/// What `link_picked` picked, or why not, in one line: app/place/device/seat.
+fn picked(links: Vec<Link>, spots: Vec<Spot>, app: str, place: str, device: str, seat: Seat) -> str {
+    try { let l = link_picked(links, spots, app, place, device, seat)?; "${l.app}/${l.place}/${l.device}/${l.seat.name}" } catch { Stop { words } => words.clone() }
+}
+
+fn two_sim_links() -> Vec<Link> {
+    let out: Vec<Link> = []
+    out.push(a_link("game", "sim", "9F17BB06-C35A-4101-8FC5-CDD45DB0E425"))
+    out.push(a_link("game", "sim", "AAAA1111-2222-3333-4444-555555555555"))
+    out
+}
+
+fn sim_mac_links() -> Vec<Link> {
+    let out: Vec<Link> = []
+    out.push(a_link("game", "sim", "9F17BB06-C35A-4101-8FC5-CDD45DB0E425"))
+    out.push(a_link("game", "mac", ""))
+    out
+}
+
+fn two_spots() -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    out.push(a_spot("sim", "Vein lead iPhone", "9F17BB06-C35A-4101-8FC5-CDD45DB0E425"))
+    out.push(a_spot("sim", "Other iPhone", "AAAA1111-2222-3333-4444-555555555555"))
+    out
+}
+
+test "several apps are named in the ambiguity words, device name and short id included" {
+    assert picked(two_sim_links(), two_spots(), "", "", "", Seat {}) == "Several apps run. Say which with app, on and device (--app, --on, --device): game on sim (Vein lead iPhone, 9F17…); game on sim (Other iPhone, AAAA…)."
+    // The form the words take when one candidate runs on no device.
+    assert picked(sim_mac_links(), two_spots(), "", "", "", Seat {}) == "Several apps run. Say which with app, on and device (--app, --on, --device): game on sim (Vein lead iPhone, 9F17…); game on mac."
+    // Picking by app or place alone still leaves two: the words are the same.
+    assert picked(two_sim_links(), two_spots(), "game", "sim", "", Seat {}).starts_with("Several apps run.")
+    assert picked(two_sim_links(), two_spots(), "other", "", "", Seat {}).starts_with("No app is running to do that with.")
+    assert picked([], [], "", "", "UDID-X", Seat {}) == "No app is running on device UDID-X to do that with. Start it there in the app's folder with `vein dev sim --device UDID-X` (or `vein dev android --device UDID-X`) and leave it running."
+}
+
+test "a device by id or by its one name picks its app; a name two devices bear is refused" {
+    let lead = "9F17BB06-C35A-4101-8FC5-CDD45DB0E425"
+    assert picked(sim_mac_links(), two_spots(), "", "", lead, Seat {}) == "game/sim/$lead/"
+    assert picked(sim_mac_links(), two_spots(), "", "", "Vein lead iPhone", Seat {}) == "game/sim/$lead/"
+    assert picked(two_sim_links(), two_spots(), "", "", "No such phone", Seat {}).starts_with("No app is running on device No such phone")
+    let same_name: Vec<Spot> = []
+    same_name.push(a_spot("sim", "iPhone 17", "S1"))
+    same_name.push(a_spot("sim", "iPhone 17", "S2"))
+    assert picked(sim_mac_links(), same_name, "", "", "iPhone 17", Seat {}) == "Several devices are called \"iPhone 17\": S1, S2. Say which with its id (--device)."
+}
+
+test "a seat without a place means mac, with another place it keeps today's refusal" {
+    let seat = Seat { name: "ann", size: "" }
+    assert picked(sim_mac_links(), [], "", "", "", seat.clone()) == "game/mac//ann"
+    assert picked(sim_mac_links(), [], "", "mac", "", seat.clone()) == "game/mac//ann"
+    assert picked(sim_mac_links(), [], "", "sim", "", seat.clone()) == "Only a Mac app that `vein dev` runs has seats; this one is on sim."
+    // A seat somebody may not call is refused by the one validator `whom` uses.
+    assert picked(sim_mac_links(), [], "", "", "", Seat { name: "Ann!", size: "" }).starts_with("--seat takes a name")
+}

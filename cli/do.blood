@@ -141,23 +141,91 @@ fn Project.links(p: Project) -> Vec<Link> needs { Mac } {
     out
 }
 
-/// The one app meant: the only one running, or the one `--app`, `--on` and `--device` say.
-/// `--device` is the device id `vein dev ... --device NAME` resolved to and `drive_open` stored
-/// (a simulator's UDID, an emulator's serial): that, not the place alone, tells two sims apart, and a named
-/// device matches only its own link. With no device named, a single candidate is the one meant — the legacy
-/// single-link fallback, which cannot cross devices because there is only the one — but with several
-/// candidates it refuses and names them, rather than fall back to another device's link.
-fn Project.link_for_device(p: Project, app: str, place: str, device: str, seat: Seat) -> Link needs { Mac } fails { Stop } {
-    let all = p.links().filter { l => (app == "" || l.app == app) && (place == "" || l.place == place) && (device == "" || l.device == device) }
+/// The place a seat is on: a seat given without `--on` means mac; any other place stands as given.
+fn seat_place(place: str, seat: Seat) -> str { if seat.name != "" && place == "" { "mac" } else { place.clone() } }
+
+/// The links for that app, that place and (empty for any) that device, by exact words.
+fn matching_links(links: Vec<Link>, app: str, place: str, device: str) -> Vec<Link> {
+    let out: Vec<Link> = []
+    for l in links {
+        if (app == "" || l.app == app) && (place == "" || l.place == place) && (device == "" || l.device == device) { out.push(l.duplicate()) }
+    }
+    out
+}
+
+/// `--device` as the id stored in a link: the id itself where it is one, else the id of the one spot of
+/// that name. A name more than one spot bears is refused, naming the ids; a name no spot bears stands
+/// as given, and matches nothing, as an unknown id does.
+fn device_id_for(spots: Vec<Spot>, device: str) -> Result<str, str> {
+    if device == "" { return .Ok("") }
+    for d in spots.clone() {
+        if d.id != "" && d.id == device { return .Ok(device.clone()) }
+    }
+    let ids: Vec<str> = []
+    for d in spots {
+        if d.name == device && d.id != "" { ids.push(d.id.clone()) }
+    }
+    if ids.len() == 1u64 { return .Ok(ids[0].clone()) }
+    if ids.len() > 1u64 { return .Err("Several devices are called \"$device\": ${std.text.join(ids, ", ")}. Say which with its id (--device).") }
+    .Ok(device.clone())
+}
+
+/// One candidate, as the ambiguity words name it: app and place, and its device's name and short id
+/// where it runs on one — `game on sim (Vein lead iPhone, 9F17…)`; a mac or web candidate has neither.
+fn candidate_words(l: Link, spots: Vec<Spot>) -> str {
+    let out = "${l.app} on ${l.place}"
+    if l.device == "" { return out }
+    let short = if l.device.len() > 4u64 { "${l.device[0..4]}…" } else { l.device.clone() }
+    let named = ""
+    for d in spots {
+        if d.id == l.device && d.name != "" { named = d.name.clone() }
+    }
+    if named == "" { out.push(" ($short)") } else { out.push(" ($named, $short)") }
+    out
+}
+
+/// The one link meant among `links`, said through the spots `devices` knows: the only one running, or
+/// the one `app`, `place`, `device` and (a seat, which means mac without a place) say. A single candidate
+/// is used as it always was; several are never guessed at, and are named in the refusal.
+fn link_picked(links: Vec<Link>, spots: Vec<Spot>, app: str, place: str, device: str, seat: Seat) -> Link fails { Stop } {
+    if seat.name != "" && !is_seat_name(seat.name.clone()) { fail Stop { words: "--seat takes a name of small letters, digits and -, 24 at most and no - in front: --seat ann", code: 2 } }
+    let place = seat_place(place.clone(), seat.clone())
+    let device_id = match device_id_for(spots.clone(), device.clone()) {
+        .Ok(id) => id.clone(),
+        .Err(why) => fail Stop { words: why.clone(), code: 2 },
+    }
+    let all = matching_links(links, app.clone(), place.clone(), device_id.clone())
     if all.len() == 0 {
         if device != "" { fail Stop { words: "No app is running on device $device to do that with. Start it there in the app's folder with `vein dev sim --device $device` (or `vein dev android --device $device`) and leave it running." } }
         fail Stop { words: "No app is running to do that with. Start it in the app's folder with `vein dev web` (or `vein dev sim`, `vein dev mac`, `vein dev android`) and leave it running." }
     }
-    if all.len() > 1 { fail Stop { words: "Several apps run. Say which with --app, --on and --device: ${std.text.join(all.map { l => "${l.app} on ${l.place} (${l.device})" }, ", ")}." } }
+    if all.len() > 1 { fail Stop { words: "Several apps run. Say which with app, on and device (--app, --on, --device): ${std.text.join(all.map { l => candidate_words(l.duplicate(), spots.clone()) }, "; ")}." } }
     let one = all[0].duplicate()
     if seat.name != "" && one.place != "mac" { fail Stop { words: "Only a Mac app that `vein dev` runs has seats; this one is on ${one.place}.", code: 2 } }
     one.seat = seat.duplicate()
     one
+}
+
+/// The one app meant: the only one running, or the one `--app`, `--on` and `--device` say.
+/// `--device` is the device id `vein dev ... --device NAME` resolved to and `drive_open` stored
+/// (a simulator's UDID, an emulator's serial), or the name of the one device so called: that, not the
+/// place alone, tells two sims apart, and a named device matches only its own link. With no device named,
+/// a single candidate is the one meant — the legacy single-link fallback, which cannot cross devices
+/// because there is only the one — but with several candidates it refuses and names them, rather than
+/// fall back to another device's link. `devices` is asked only where it can change the answer: to turn
+/// a name into an id, or to name the candidates in that refusal.
+fn Project.link_for_device(p: Project, app: str, place: str, device: str, seat: Seat) -> Link needs { Mac } fails { Stop } {
+    let links = p.links()
+    let place = seat_place(place.clone(), seat.clone())
+    let ask = device != ""
+    let several = 0u64
+    for i in 0..links.len() {
+        let l = links[i].duplicate()
+        if l.device == device && device != "" { ask = false }
+        if (app == "" || l.app == app) && (place == "" || l.place == place) { several += 1 }
+    }
+    let spots: Vec<Spot> = if ask || several > 1u64 { devices(p.home.clone()) } else { [] }
+    link_picked(links, spots, app, place, device, seat)?
 }
 
 /// The one app meant, with no device named: what the prompt and `vein mcp` ask for.
@@ -426,6 +494,7 @@ fn action_for(t: drive.wire.Tool, given: Vec<str>) -> drive.wire.Action fails { 
 }
 
 fn step(t: drive.wire.Tool, given: Vec<str>) -> DoStep fails { Stop } {
+    if toolbox.tool_named(toolbox_tools(), t.name.clone()) is .Some(bt) && bt.alone { fail Stop { words: "\"${t.name}\" cannot be a step. Call it by itself." } }
     let action = action_for(t, given)?
     match action { .Record { way: .Stop { .. } } => fail Stop { words: "\"record stop NAME\" is a call of its own, not a step of run." }, _ => {} }
     DoStep { tool: t.name.clone(), given: given.clone(), action }

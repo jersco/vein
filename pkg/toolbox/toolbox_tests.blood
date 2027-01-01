@@ -21,6 +21,9 @@ priv fn fake_table() -> Vec<Tool> {
             Arg { name: "text", about: "what to say", bare: true, needed: true }
             Arg { name: "times", about: "how many times", takes: .Number, default: "1" }
         ] }
+        Tool { name: "session", about: "run an app", alone: true, reads: false, destroys: true, args: [
+            Arg { name: "do", about: "what to do with it", bare: true, needed: true }
+        ] }
         Tool { name: "run", about: "several tools in one call", reads: false, args: [
             Arg { name: "steps", about: "the tools to run", takes: .Steps, bare: true, needed: true }
         ] }
@@ -219,6 +222,25 @@ test "steps are read whole, as objects and as lines" {
         .Err(why) => assert why.contains("cannot be \"run\" itself"),
         .Ok(_) => assert false,
     }
+}
+
+test "an alone tool is left out of the steps and refused as one, by itself it runs" {
+    let run_schema = schema_of(tool_named(fake_table(), "run") ?? Tool { name: "x", about: "x" }, fake_table())
+    assert run_schema.contains("\"enum\":[\"see\",\"tap\",\"judge\",\"echo\"]") && !run_schema.contains("session")
+    // By itself, the alone tool is an ordinary call, read as words and as JSON.
+    let .Ok(alone) = parse_words(fake_table(), "session", ["start".clone()]) else { assert false; return }
+    assert alone.text("do") == "start" && alone.tool.alone
+    // As a step: refused in the word form and in the JSON form, in the same words.
+    match parse_words(fake_table(), "run", ["session start".clone()]) {
+        .Err(why) => assert why == "\"session\" cannot be a step. Call it by itself.",
+        .Ok(_) => assert false,
+    }
+    let server = fake_server()?
+    let _hello = ready(mut server)
+    let heard = server.feed("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"run\",\"arguments\":{\"steps\":[{\"tool\":\"session\",\"do\":\"start\"}]}}}")
+    assert heard is .None
+    let said = std.text.join(server.take_lines(), "\n")
+    assert said.contains("\"isError\":true") && said.contains("session") && said.contains("cannot be a step. Call it by itself.")
 }
 
 test "setting up a client says what changes and writes nothing on a dry run" {
