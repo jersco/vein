@@ -122,6 +122,8 @@ pub enum StageMsg {
     NextDevicePane(u64)
     /// A web pane's page is told to go back, forward, reload or stop.
     WebNav(u64, str)
+    /// A pane that cannot be seen is started: asked of its live session when it has one, started here when not.
+    StartPane(u64)
 }
 
 pub struct Stage {
@@ -428,34 +430,54 @@ pub fn web_matches(pane_url: str, url: str) -> bool {
     pane_url != "" && url != "" && web_origin(pane_url) != "" && web_origin(pane_url) == web_origin(url)
 }
 
-/// A web pane's page could not be shown: forget its address, so the poll reads the drive file anew — a
-/// `vein dev web` that restarted listens on a new port with a new token. Only the pane whose page broke is
-/// forgotten: the event names no pane, so it is matched by address, and an empty one matches none.
-fn App.web_broke(mut s: App, trouble: webview.Trouble) {
-    let cleared = false
+/// One web pane's page could not be shown: forget its address, so the poll reads the drive file anew — a
+/// `vein dev web` that restarted listens on a new port with a new token — and say why on that pane, so its
+/// Start button stands there. Two web panes of one app share an address and an origin, never this state.
+fn App.web_broke_at(mut s: App, seat: str, trouble: webview.Trouble) {
     for i in 0..s.stage.panes.len() {
-        let p = s.stage.panes[i]
-        if p.kind != "web" || !web_matches(p.url, trouble.url) { continue }
+        if s.stage.panes[i].seat != seat || s.stage.panes[i].kind != "web" { continue }
         s.stage.panes[i].url = ""
         s.stage.panes[i].web_title = ""
         s.stage.panes[i].web_loading = false
         s.stage.panes[i].web_back = false
         s.stage.panes[i].web_forward = false
-        cleared = true
+        if trouble.words != "" { s.stage.panes[i].why = trouble.words.clone() }
+        else if trouble.url != "" { s.stage.panes[i].why = trouble.url.clone() }
+        s.note = .Some(Note { good: false, title: "The page did not load", words: if trouble.words == "" { trouble.url.clone() } else { trouble.words.clone() } })
+        return
     }
-    if cleared { s.note = .Some(Note { good: false, title: "The page did not load", words: if trouble.words == "" { trouble.url.clone() } else { trouble.words.clone() } }) }
 }
 
-/// What a web pane's page says of itself: where it is now, its title, and its back/forward. The event names
-/// no pane either: it is laid at the pane opened at that base, and an unmatched one is left alone.
-fn App.web_changed(mut s: App, page: webview.Page) {
+/// A page that broke without saying which pane it was: matched by address, and laid at the one pane opened
+/// there — never at every pane of that app, whose pages only happen to share the address.
+fn App.web_broke(mut s: App, trouble: webview.Trouble) {
     for i in 0..s.stage.panes.len() {
         let p = s.stage.panes[i]
-        if p.kind != "web" || !web_matches(p.url, page.url) { continue }
+        if p.kind != "web" || !web_matches(p.url, trouble.url) { continue }
+        s.web_broke_at(p.seat.clone(), trouble.clone())
+        return
+    }
+}
+
+/// What one web pane's page says of itself: its title, and its back/forward, kept on that pane alone.
+fn App.web_changed_at(mut s: App, seat: str, page: webview.Page) {
+    for i in 0..s.stage.panes.len() {
+        if s.stage.panes[i].seat != seat || s.stage.panes[i].kind != "web" { continue }
         s.stage.panes[i].web_title = page.title.clone()
         s.stage.panes[i].web_loading = page.loading
         s.stage.panes[i].web_back = page.back
         s.stage.panes[i].web_forward = page.forward
+    }
+}
+
+/// What a web pane's page says without naming its pane: laid at the one pane opened at that address, and
+/// at no other — a sibling pane of the same app keeps its own title and navigation.
+fn App.web_changed(mut s: App, page: webview.Page) {
+    for i in 0..s.stage.panes.len() {
+        let p = s.stage.panes[i]
+        if p.kind != "web" || !web_matches(p.url, page.url) { continue }
+        s.web_changed_at(p.seat.clone(), page.clone())
+        return
     }
 }
 
@@ -505,6 +527,14 @@ pub fn device_do_args(p: Pane, tool: Vec<str>) -> Vec<str> {
     out
 }
 
+/// A `vein do` argument list inserting `text` at a device pane's caret: every word of `vein do` itself
+/// first, then `insert`, then `--`, then the text — so text starting with `-` is never read as a flag.
+pub fn insert_do_args(p: Pane, text: str) -> Vec<str> {
+    let out = device_do_args(p, [])
+    out.push("insert"); out.push("--"); out.push(text.clone())
+    out
+}
+
 /// Whether pane `i` is on show: in large mode only the one that has the stage, in a grid every one stands.
 pub fn pane_visible(large: bool, panes: u64, at: u64, i: u64) -> bool { !(large && panes > 1 && at != i) }
 
@@ -519,7 +549,7 @@ fn App.poll_once(mut s: App, mut cmds: ui.Cmds<Msg>) {
         let p = s.stage.panes[i].clone()
         // A web pane's drive file is re-read while its page stands (every 6th poll): a `vein dev web` that
         // restarted on a new port is found that way even before the old page breaks.
-        if p.kind == "web" && !p.web_asking && (p.url == "" || polls % 6 == 0) && s.runs.any({ r => r.project == p.folder && r.app == p.app && r.place == "web" && r.pid is .Some(_) }) {
+        if p.kind == "web" && !p.web_asking && (p.url == "" || polls % 6 == 0) && s.runs.any({ r => run_serves(r.clone(), p.folder.clone(), p.app.clone(), "web", p.device.clone()) }) {
             s.stage.panes[i].web_asking = true
             let _ = native.send(mut cmds, desk.Call.Read { tag: "webfile:${p.seat}", path: web_file(p.folder, p.app) })
         }
@@ -532,27 +562,40 @@ fn App.poll_once(mut s: App, mut cmds: ui.Cmds<Msg>) {
     }
 }
 
-/// The answer to `vein do see` for a device pane: its true size is kept, and a changed screen is pictured
-/// now (at most two pictures on their way at once; the rest are asked at the next poll).
+/// How many still polls of one unchanged screen go by before a picture is taken anyway: a screen that
+/// changed in a way `see` does not say (a picture, a colour) must not rest forever on its old picture.
+pub const STILL_PICTURE: u64 = 12
+
+/// The answer to `vein do see` for a device pane: its true size is kept, any stale reason is cleared, and
+/// a changed screen is pictured now (at most two pictures of one folder on their way at once, so one
+/// project's builds cannot freeze another's panes; the rest are asked at the next poll). An unchanged
+/// screen rests — until it has rested `STILL_PICTURE` polls, when a picture is taken anyway.
 fn App.heard_see(mut s: App, seat: str, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
     for i in 0..s.stage.panes.len() {
         if s.stage.panes[i].seat != seat || (s.stage.panes[i].kind != "sim" && s.stage.panes[i].kind != "android") { continue }
         s.stage.panes[i].see_asking = false
         if code != 0 {
             s.stage.panes[i].still += 1
-            if s.stage.panes[i].why == "" { s.stage.panes[i].why = if last_lines(out, 2) == "" { "No picture yet" } else { last_lines(out, 2) } }
+            // The reason replaces whatever stood there, the default "Starting..." included: a pane that
+            // cannot be pictured must say why, and offer its Start button.
+            s.stage.panes[i].why = if last_lines(out, 2) == "" { "No picture yet" } else { last_lines(out, 2) }
             return
         }
+        // It answered: no stale reason stands, even when the screen itself did not change.
+        s.stage.panes[i].why = ""
         let seen = std.json.decode<SeeScreen>(object_line(out)) ?? SeeScreen {}
         if seen.width > 0 && seen.height > 0 { s.stage.panes[i].see_wide = seen.width; s.stage.panes[i].see_high = seen.height }
-        if out == s.stage.panes[i].see_sig && s.stage.panes[i].shot_taken > 0 { s.stage.panes[i].still += 1; return }
-        let picturing = s.stage.panes.filter({ x => x.shot_asking }).len()
-        if picturing >= 2 { return }
+        if out == s.stage.panes[i].see_sig && s.stage.panes[i].shot_taken > 0 {
+            s.stage.panes[i].still += 1
+            if s.stage.panes[i].still < STILL_PICTURE { return }
+        }
         let p = s.stage.panes[i].clone()
+        let picturing = s.stage.panes.filter({ x => x.folder == p.folder && x.shot_asking }).len()
+        if picturing >= 2 { return }
         s.stage.panes[i].see_sig = out.clone()
         s.stage.panes[i].still = 0
         s.stage.panes[i].shot_asking = true
-        ask(mut cmds, "dpic:${p.seat}", device_do_args(p, ["picture", "--out", picture_file(p.folder, p.app, p.kind)]), p.folder)
+        ask(mut cmds, "dpic:${p.seat}", device_do_args(p.clone(), ["picture", "--out", pane_picture_file(p.clone())]), p.folder)
     }
 }
 
@@ -593,15 +636,23 @@ fn App.pump_input_at(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) {
     s.stage.panes[i].input_asking = true
     let p = s.stage.panes[i].clone()
     let words = if e.verb == "run" && e.words == "" { scroll_step(e.dy) } else { e.words.clone() }
+    if e.verb == "insert" {
+        ask(mut cmds, "${e.tag}:${p.seat}", insert_do_args(p.clone(), words.clone()), p.folder)
+        return
+    }
     let tool: Vec<str> = if e.also == "" { [e.verb.clone(), words] } else { [e.verb.clone(), words, e.also.clone()] }
     ask(mut cmds, "${e.tag}:${p.seat}", device_do_args(p, tool), p.folder)
 }
 
-/// An input ask of the pane with `seat` has answered (or could not run): the next one goes.
+/// An input ask of the pane with `seat` has answered (or could not run): the screen it acted on is
+/// forgotten, so the next poll looks and pictures at once — clearing it when the input was queued was
+/// not enough, since the screen only changes once the input lands. Then the next queued input goes.
 fn App.pump_input(mut s: App, seat: str, mut cmds: ui.Cmds<Msg>) {
     for i in 0..s.stage.panes.len() {
         if s.stage.panes[i].seat != seat { continue }
         s.stage.panes[i].input_asking = false
+        s.stage.panes[i].see_sig = ""
+        s.stage.panes[i].still = 0
         s.pump_input_at(i, mut cmds)
         return
     }
@@ -694,11 +745,14 @@ pub fn own_app(config: str) -> str {
 }
 
 /// The app an unseen start opens: `preferred` — the app a pane of it asks for — when the project has that
-/// app, else the app the stage shows for the project (`main_app`). A pane for one app of a project must not
-/// be handed another of its apps to run: Blood Studio's pane started the bench that shares its project.
+/// app, else "" (no app: the start fails and says so, rather than silently running another of the project's
+/// apps in its place). Only with no preference at all does the app the stage shows for the project
+/// (`main_app`) open. A pane for one app of a project must not be handed another of its apps to run:
+/// Blood Studio's pane started the bench that shares its project.
 pub fn unseen_app_of(config: str, preferred: str) -> str {
     if preferred != "" {
         for a in apps_of(config) { if a.package == preferred { return preferred.clone() } }
+        return ""
     }
     main_app(config)
 }
@@ -708,28 +762,82 @@ fn App.start_app(mut s: App, folder: str, unseen: bool, code: i64, out: str, mut
     let preferred = ""
     for x in s.started { if x.folder == folder && x.app != "" { preferred = x.app.clone() } }
     let app = if code != 0 { "" } else if unseen { unseen_app_of(object_line(out), preferred) } else { own_app(object_line(out)) }
-    if app == "" { s.ended(folder, 1, mut cmds); s.note = .Some(Note { good: false, title: "It does not start", words: last_lines(out) }); return }
+    if app == "" {
+        // That start is over: only its own entry goes, so another app of this folder starting beside it
+        // still stands — and this one can be asked for again.
+        s.started.retain { x => !(x.folder == folder && (x.app == preferred || x.app == "")) }
+        s.stage.wants.retain { w => w != folder }
+        s.note = .Some(if preferred != "" && code == 0 {
+            Note { good: false, title: "No such app here", words: "$preferred is not one of this project's apps." }
+        } else { Note { good: false, title: "It does not start", words: last_lines(out) } })
+        s.ask_runs(mut cmds)
+        return
+    }
     for i in 0..s.stage.panes.len() { if s.stage.panes[i].folder == folder { s.stage.panes[i].apps = apps_of(object_line(out)) } }
-    let args: Vec<str> = if unseen { ["dev", app, "mac"] } else { dev_words(s.takes(), app) }
+    let args: Vec<str> = if unseen { ["dev", app.clone(), "mac"] } else { dev_words(s.takes(), app.clone()) }
+    // The entry this start was asked for under now says what it is for, exactly.
+    let start_place = if args.len() > 2 { args[2].clone() } else { "" }
+    let start_device = ""
+    for k in 0..args.len() { if args[k] == "--device" && k + 1 < args.len() { start_device = args[k + 1].clone() } }
+    let filled = false
+    for i in 0..s.started.len() {
+        if filled || s.started[i].folder != folder || s.started[i].app != "" { continue }
+        s.started[i].app = app.clone(); s.started[i].place = start_place.clone(); s.started[i].device = start_device.clone()
+        filled = true
+    }
     let _ = native.send(mut cmds, desk.Call.Start { tag: "dev:$folder", args, folder: folder.clone(), unseen })
 }
 
 /// The apps of a project, each of which can stand on the stage.
 pub fn apps_of(config: str) -> Vec<AppAt> { (std.json.decode<Apps>(config) ?? Apps {}).apps }
 
-/// Another app of the same project comes in place of one, and is started when it does not run.
+/// The words that ask a live session for one of its places: `session open <place>`, with the device as one
+/// more positional word when the pane has one — the shape `add_place` already sends, through the same ask.
+pub fn session_open_words(place: str, device: str, app: str) -> Vec<str> {
+    let words: Vec<str> = ["session", "open", kind_of(place)]
+    if device != "" { words.push(device.clone()) }
+    words.push("--app"); words.push(app.clone()); words.push("--json")
+    words
+}
+
+/// Gets this app live at this place on this device for the pane with `seat`, and says how: "live" when a
+/// session of it already runs (asked, through the desk, for this place and device — no second `vein dev`,
+/// whoever started the first one), "starting" when a start for exactly this folder, app, place and device
+/// is already on its way (nothing more is asked), and "spawned" when a `vein dev` for it was started here.
+fn App.begin_place(mut s: App, folder: str, app: str, place: str, device: str, seat: str, unseen: bool, mut cmds: ui.Cmds<Msg>) -> str {
+    let place = kind_of(place)
+    if s.serving_live(folder.clone(), app.clone()) {
+        let tag = if seat == "" { "stage:$folder".clone() } else { "stageopen:$seat".clone() }
+        ask(mut cmds, tag, session_open_words(place.clone(), device.clone(), app.clone()), folder.clone())
+        return "live"
+    }
+    if s.starting_exact(folder.clone(), app.clone(), place.clone(), device.clone()) { return "starting" }
+    s.started.push(Started { folder: folder.clone(), app: app.clone(), place: place.clone(), device: device.clone() })
+    s.tick_on(mut cmds)
+    let args: Vec<str> = ["dev", app.clone(), place.clone()]
+    if device != "" { args.push("--device"); args.push(device.clone()) }
+    // A web place this pane spawns itself opens no browser tab of its own: the pane is the browser.
+    if place == "web" { args.push("--quiet") }
+    let _ = native.send(mut cmds, desk.Call.Start { tag: "dev:$folder", args, folder: folder.clone(), unseen })
+    "spawned"
+}
+
+/// Another app of the same project comes in place of one, at the pane's own place and device, and is
+/// started or asked for there when it does not run there yet.
 fn App.swap(mut s: App, i: u64, app: str, mut cmds: ui.Cmds<Msg>) {
     if i >= s.stage.panes.len() || s.stage.panes[i].app == app { return }
     let was = s.stage.panes[i].clone()
     let name = ""
     for a in was.apps { if a.package == app { name = a.app_json.name.clone() } }
-    s.stage.panes[i] = Pane { folder: was.folder.clone(), app: app.clone(), seat: was.seat.clone(), name, apps: was.apps.clone(), kind: was.kind.clone(), size_preset: was.size_preset.clone() }
+    s.stage.panes[i] = Pane { folder: was.folder.clone(), app: app.clone(), seat: was.seat.clone(), name, apps: was.apps.clone(), kind: was.kind.clone(), size_preset: was.size_preset.clone(), device: was.device.clone() }
     s.stage.find = ""
     s.keep_panes()
-    if s.runs.any({ r => r.project == was.folder && r.app == app && r.pid is .Some(_) }) { return }
-    s.started.push(Started { folder: was.folder.clone() })
-    s.tick_on(mut cmds)
-    let _ = native.send(mut cmds, desk.Call.Start { tag: "dev:${was.folder}", args: ["dev", app.clone(), "mac"], folder: was.folder.clone(), unseen: true })
+    let outcome = s.begin_place(was.folder.clone(), app.clone(), was.kind.clone(), was.device.clone(), was.seat.clone(), was.kind == "mac", mut cmds)
+    if outcome == "live" {
+        s.stage.panes[i].why = if was.kind == "mac" { "" } else { "Opening $app on ${kind_words_of(was.kind.clone())}…" }
+    } else if outcome == "starting" {
+        s.stage.panes[i].why = "$app is starting ${kind_words_of(was.kind.clone())}; this pane shows it when it is up."
+    }
 }
 
 fn App.ask_offers(s: App, i: u64, mut cmds: ui.Cmds<Msg>) {
@@ -826,18 +934,17 @@ fn App.on_stage(mut s: App, msg: StageMsg, mut cmds: ui.Cmds<Msg>) {
             if s.stage.panes.len() >= MOST { s.note = .Some(Note { good: false, title: "The stage is full", words: "Put one away first: it holds $MOST." }); return }
             s.put(folder.clone(), app.clone(), kind.clone())
             if kind != "mac" {
-                let running = s.runs.any({ r => r.project == folder && r.app == app && r.place == kind && r.pid is .Some(_) })
-                if !running && !s.started.any({ x => x.folder == folder }) {
-                    s.started.push(Started { folder: folder.clone() })
-                    s.tick_on(mut cmds)
-                    let dev = s.stage.panes[s.stage.panes.len() - 1].device.clone()
-                    let args: Vec<str> = if dev == "" { ["dev", app.clone(), kind.clone()] } else { ["dev", app.clone(), kind.clone(), "--device", dev] }
-                    let _ = native.send(mut cmds, desk.Call.Start { tag: "dev:$folder", args, folder: folder.clone(), unseen: false })
-                } else if !running {
-                    // This folder is already starting (another pane asked first): say so on this pane
-                    // rather than leave it starting in silence.
-                    let last = s.stage.panes.len() - 1
-                    s.stage.panes[last].why = "$app is starting ${kind_words_of(kind)}; this pane pictures it when it is up."
+                let last = s.stage.panes.len() - 1
+                let dev = s.stage.panes[last].device.clone()
+                let seat = s.stage.panes[last].seat.clone()
+                let outcome = s.begin_place(folder.clone(), app.clone(), kind.clone(), dev, seat, false, mut cmds)
+                if outcome == "live" {
+                    // Its session is already up: this pane is opening there, not starting — say so plainly.
+                    s.stage.panes[last].why = "Opening $app on ${kind_words_of(kind.clone())}…"
+                } else if outcome == "starting" {
+                    // A start for exactly this folder, app, place and device is already on its way
+                    // (another pane asked first): say so on this pane rather than leave it in silence.
+                    s.stage.panes[last].why = "$app is starting ${kind_words_of(kind.clone())}; this pane shows it when it is up."
                 }
                 s.poll_on(mut cmds)
             }
@@ -930,22 +1037,30 @@ fn App.on_stage(mut s: App, msg: StageMsg, mut cmds: ui.Cmds<Msg>) {
                 s.stage.panes[i].see_high = 0
                 s.stage.panes[i].still = 0
                 if picked != "" {
-                    // Picking a device the app is not running on says so on the pane, and starts it
-                    // there when nothing of this folder is starting already.
-                    let running = s.runs.any({ r => r.project == folder && r.app == app && r.place == kind && r.pid is .Some(_) })
-                    if !running {
-                        let words = device_words_of(s.stage.panes[i].clone(), s.devices.clone())
-                        s.stage.panes[i].why = if s.started.any({ x => x.folder == folder }) { "No $app running on $words yet. Start it there, and this pane will picture it." } else { "Starting $app on $words…" }
-                        if !s.started.any({ x => x.folder == folder }) {
-                            s.started.push(Started { folder: folder.clone() })
-                            s.tick_on(mut cmds)
-                            let _ = native.send(mut cmds, desk.Call.Start { tag: "dev:$folder", args: ["dev", app.clone(), kind.clone(), "--device", picked.clone()], folder: folder.clone(), unseen: false })
-                        }
-                    }
-                } else if s.stage.panes[i].why.starts_with("No $app running on") || s.stage.panes[i].why.starts_with("Starting $app on") {
+                    // Picking a device says so on the pane, for that device: its live session is asked
+                    // for it, or it is started there — never a second start for a key already starting.
+                    let words = device_words_of(s.stage.panes[i].clone(), s.devices.clone())
+                    let seat = s.stage.panes[i].seat.clone()
+                    let outcome = s.begin_place(folder, app, kind, picked.clone(), seat, false, mut cmds)
+                    if outcome == "live" { s.stage.panes[i].why = "Opening $app on $words…" }
+                    else if outcome == "starting" { s.stage.panes[i].why = "No $app running on $words yet. Start it there, and this pane will picture it." }
+                    else { s.stage.panes[i].why = "Starting $app on $words…" }
+                } else if s.stage.panes[i].why.starts_with("No $app running on") || s.stage.panes[i].why.starts_with("Starting $app on") || s.stage.panes[i].why.starts_with("Opening $app on") {
                     s.stage.panes[i].why = ""
                 }
                 s.keep_panes()
+            }
+        }
+        .StartPane(i) => {
+            if i < s.stage.panes.len() {
+                let p = s.stage.panes[i].clone()
+                let outcome = s.begin_place(p.folder.clone(), p.app.clone(), p.kind.clone(), p.device.clone(), p.seat.clone(), p.kind == "mac", mut cmds)
+                if outcome == "live" {
+                    s.stage.panes[i].why = if p.kind == "mac" { "" } else { "Opening ${p.app} on ${kind_words_of(p.kind.clone())}…" }
+                } else if outcome == "starting" {
+                    s.stage.panes[i].why = "${p.app} is starting ${kind_words_of(p.kind.clone())}; this pane shows it when it is up."
+                } else { s.stage.panes[i].why = "Starting..." }
+                if p.kind != "mac" { s.poll_on(mut cmds) }
             }
         }
         .WebNav(i, what) => {
@@ -1096,7 +1211,11 @@ fn App.wrong_of(s: App, p: Pane) -> str {
 
 /// What is being done about one that cannot be seen, "" when nothing is.
 fn App.coming(s: App, p: Pane) -> str {
-    for x in s.started { if x.folder == p.folder { return if x.said.len() > 0 { x.said[x.said.len() - 1].clone() } else { "Starting..." } } }
+    for x in s.started {
+        if x.folder == p.folder && (x.app == "" || x.app == p.app) && (x.place == "" || x.place == p.kind) && (x.device == "" || p.device == "" || x.device == p.device) {
+            return if x.said.len() > 0 { x.said[x.said.len() - 1].clone() } else { "Starting..." }
+        }
+    }
     for r in s.runs { if r.project == p.folder && r.app == p.app && r.place == "" && r.pid is .Some(_) { return "Building..." } }
     if p.why == "Starting..." && !s.listed { "Starting..." } else { "" }
 }
@@ -1127,15 +1246,18 @@ fn App.pane(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, size: ui.Size) {
             // A device pane whose last picture ask failed says so in its header even while an older
             // picture stands, so a dead app does not look frozen-healthy.
             if (p.kind == "sim" || p.kind == "android") && p.shot_taken > 0 && p.why != "" { vein.span(mut v, e, "devwhy", p.why.clone(), .Footnote, .Red, 0.8) }
-            vein.pressable(mut v, e, "size", "$name, size ${preset_words(p.size_preset.clone())}, choose another size", ui.Box { w: .Hug, h: .Fixed(HEAD) }, .Stage(.SizePick(i))) { mut v, _press =>
-                v.row("in", ui.Box { w: .Hug, h: .Fixed(HEAD), align: .Center, gap: 4.0 }) { mut v =>
-                    vein.span(mut v, e, "t", preset_words(p.size_preset.clone()), .Footnote, .Secondary, 0.8)
-                    vein.image(mut v, e, "open", "chevron.down", 8.0, .Secondary)
+            // A device pane is laid out at its device's own size: the size choice would do nothing there.
+            if p.kind != "sim" && p.kind != "android" {
+                vein.pressable(mut v, e, "size", "$name, size ${preset_words(p.size_preset.clone())}, choose another size", ui.Box { w: .Hug, h: .Fixed(HEAD) }, .Stage(.SizePick(i))) { mut v, _press =>
+                    v.row("in", ui.Box { w: .Hug, h: .Fixed(HEAD), align: .Center, gap: 4.0 }) { mut v =>
+                        vein.span(mut v, e, "t", preset_words(p.size_preset.clone()), .Footnote, .Secondary, 0.8)
+                        vein.image(mut v, e, "open", "chevron.down", 8.0, .Secondary)
+                    }
                 }
-            }
-            if s.stage.at == i {
-                let actions: Vec<vein.Action> = [vein.Action { words: if preset_dims(one) == "" { preset_words(one) } else { "${preset_words(one)} ${preset_dims(one)}" } } for one in presets()]
-                vein.menu(mut v, e, "sizes", actions.view_of(), s.stage.sizing, { k => .Stage(.Sized(k)) }, vein.MenuSpec { checked: .Some(preset_index(p.size_preset.clone())) })
+                if s.stage.at == i {
+                    let actions: Vec<vein.Action> = [vein.Action { words: if preset_dims(one) == "" { preset_words(one) } else { "${preset_words(one)} ${preset_dims(one)}" } } for one in presets()]
+                    vein.menu(mut v, e, "sizes", actions.view_of(), s.stage.sizing, { k => .Stage(.Sized(k)) }, vein.MenuSpec { checked: .Some(preset_index(p.size_preset.clone())) })
+                }
             }
             v.spacer("room", .Fill, .Fixed(0.0))
             let quiet = vein.IconSpec { points: .Some(13.0), color: .Some(e.color(.Secondary)) }
@@ -1162,7 +1284,7 @@ fn App.pane(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, size: ui.Size) {
         }
         let seen = ui.Size { w: size.w - 2.0, h: size.h - HEAD - 2.0 }
         v.stack("body", ui.Box.fixed(seen.w, seen.h)) { mut v =>
-            if p.kind == "web" { s.web_body(mut v, e, p, seen) }
+            if p.kind == "web" { s.web_body(mut v, e, i, p, seen) }
             else if p.kind == "sim" || p.kind == "android" { s.device_body(mut v, e, i, p, seen) }
             else {
             let mine = p.visit == ""
@@ -1179,7 +1301,7 @@ fn App.pane(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, size: ui.Size) {
                     if coming != "" { vein.activity(mut v, e, "comes") }
                     vein.span(mut v, e, "words", if coming != "" { coming.clone() } else { p.why.clone() }, .Subheadline, .Secondary, 0.7)
                     if coming != "" { return }
-                    if s.runs_in(p.folder) == "" { vein.button(mut v, e, "start", "Start it", .Unseen(p.folder.clone(), p.app.clone()), vein.ButtonSpec { style: .Bordered, size: .Small }) }
+                    if !s.app_running(p.folder.clone(), p.app.clone()) { vein.button(mut v, e, "start", "Start it", .Stage(.StartPane(i)), vein.ButtonSpec { style: .Bordered, size: .Small }) }
                     else if s.places_of(p.folder, p.app).any({ r => r.place == "mac" }) && p.why != "Starting..." { vein.button(mut v, e, "again", "Start it again", .Stage(.Again(i)), vein.ButtonSpec { style: .Bordered, size: .Small }) }
                 }
             } else if wrong != "" {
@@ -1193,21 +1315,28 @@ fn App.pane(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, size: ui.Size) {
     }
 }
 
-/// A web pane's body: its page in a native web view at the pane's size, centered in its cell.
-fn App.web_body(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Pane, seen: ui.Size) {
+/// A web pane's body: its page in a native web view at the pane's size, centered in its cell. With no
+/// page, its real reason stands there (never a blanket "Starting..."), with a Start button that asks its
+/// live session for the web place or starts it here, without opening a browser tab of its own.
+fn App.web_body(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, p: Pane, seen: ui.Size) {
     let box = display_size(p, seen)
     v.col("webbox", ui.Box { w: .Fixed(seen.w), h: .Fixed(seen.h), align: .Center, justify: .Center }) { mut v =>
         if p.url == "" {
+            let coming = s.coming(p.clone())
+            let words = if coming != "" { coming.clone() } else if p.why != "" { p.why.clone() } else { "Starting..." }
             let dim = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background)), pad: ui.Insets.zero() })
             v.col("why", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: e.space(.Near), style: dim }) { mut v =>
-                vein.activity(mut v, e, "comes")
-                vein.span(mut v, e, "words", "Starting...", .Subheadline, .Secondary, 0.7)
+                if coming != "" || p.why == "" || p.why == "Starting..." { vein.activity(mut v, e, "comes") }
+                vein.span(mut v, e, "words", words, .Subheadline, .Secondary, 0.7)
+                if coming == "" && p.why != "" && p.why != "Starting..." { vein.button(mut v, e, "start", "Start it", .Stage(.StartPane(i)), vein.ButtonSpec { style: .Bordered, size: .Small }) }
             }
         } else {
             // The direct form, not the `webview.page` helper: its rules cannot be localhost-only, and a link
             // to another host must not wander off inside the pane (it opens in the system's browser instead).
+            // What its page says is this pane's own: the seat travels with the event.
+            let seat = p.seat.clone()
             let what: webview.View = .Page { name: "page:${p.seat}", url: p.url.clone(), rules: webview.Rules { hosts: ["localhost"] }, refused: native.never_opened_schemes() }
-            native.show(mut v, "page:${p.seat}", what, .Fixed(box.w), .Fixed(box.h), 0.0) { ev => .Some(.Web(ev)) }
+            native.show(mut v, "page:${p.seat}", what, .Fixed(box.w), .Fixed(box.h), 0.0) { ev => .Some(.WebAt(seat.clone(), ev)) }
         }
     }
 }
@@ -1217,7 +1346,7 @@ fn App.web_body(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Pane, seen: ui.Size
 /// the device's are, so the pane reads as the phone it pictures. The frame stands while the app starts too:
 /// an unlit screen with the words of what is happening on it.
 fn App.device_body(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, p: Pane, seen: ui.Size) {
-    let source = "plugin:desk:${p.shot_taken}:${picture_file(p.folder, p.app, p.kind)}"
+    let source = "plugin:desk:${p.shot_taken}:${pane_picture_file(p.clone())}"
     // The true size, best first: what `see` last said the screen is (points, either platform, any
     // rotation), else the loaded picture's shape (a door picture is the app's surface in points on both
     // platforms, never device pixels), else this Mac's known device.
@@ -1283,8 +1412,10 @@ fn App.device_body(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, p: Pane, se
             }
         } else {
             v.col("why", ui.Box { w: .Fixed(box.w), h: .Fixed(box.h), align: .Center, justify: .Center, gap: e.space(.Near), style: dim }) { mut v =>
-                vein.activity(mut v, e, "comes")
-                vein.span(mut v, e, "words", if p.why == "" { "Starting..." } else { p.why.clone() }, .Subheadline, .Secondary, 0.7)
+                let coming = s.coming(p.clone())
+                if coming != "" || p.why == "" || p.why == "Starting..." { vein.activity(mut v, e, "comes") }
+                vein.span(mut v, e, "words", if coming != "" { coming.clone() } else if p.why == "" { "Starting..." } else { p.why.clone() }, .Subheadline, .Secondary, 0.7)
+                if coming == "" && p.why != "" && p.why != "Starting..." { vein.button(mut v, e, "start", "Start it", .Stage(.StartPane(i)), vein.ButtonSpec { style: .Bordered, size: .Small }) }
             }
         }
         }

@@ -180,9 +180,10 @@ test "a project says which of its apps is worked on here" {
     let said = "{\"apps\":[{\"package\":\"game.bench\",\"folder\":\"bench\",\"app_json\":{\"name\":\"Bench\"}},{\"package\":\"game\",\"folder\":\".\",\"app_json\":{\"name\":\"Game\",\"stage\":\"game.bench\"}}]}"
     assert desktop.main_app(said) == "game.bench" && desktop.main_app(said.replace("stage", "stge")) == "game" && desktop.main_app("{}") == ""
     // An unseen start for a pane's own app opens that app, not the project's stage app; a name the
-    // project does not have, and none at all, fall back to the stage app.
+    // project no longer has opens nothing (the start fails and says so), and only no preference at all
+    // falls back to the stage app.
     assert desktop.unseen_app_of(said, "game") == "game" && desktop.unseen_app_of(said, "game.bench") == "game.bench"
-    assert desktop.unseen_app_of(said, "gone") == "game.bench" && desktop.unseen_app_of(said, "") == "game.bench"
+    assert desktop.unseen_app_of(said, "gone") == "" && desktop.unseen_app_of(said, "") == "game.bench"
 }
 
 test "Start it on a pane starts the pane's app, without a window" {
@@ -588,7 +589,7 @@ test "picking a device the app is not running on says so, and starts it there wh
     assert p.tap(mut app, "Device: One") && app.stage.panes[0].device == "" && app.stage.panes[0].why == ""
 }
 
-test "picking a device while its app is already starting says plainly that it is not running there yet" {
+test "picking a device while its app is live elsewhere asks that session for the device, and starts nothing" {
     let p = testing.phone_of<desktop.Msg>(1280, 820)
     let app = desktop.App { system: p.system }
     open(mut p, mut app)
@@ -597,12 +598,223 @@ test "picking a device while its app is already starting says plainly that it is
     p.fake("desk.run", ran("dpic:studio", "{}"), "picture")
     assert p.tap(mut app, "Add a simulator pane")
     p.wait(mut app, 0.2)
-    // Adding the pane started `vein dev ... sim` (automatic device) for this folder already.
-    assert p.asked("desk.start") == 1
+    // The session is already live on this Mac: adding the pane asked it for the simulator place, and
+    // started no second `vein dev` — and the pane does not claim anything is starting.
+    assert p.asked("desk.start") == 0 && p.asked("desk.run", "session") >= 1
+    assert app.stage.panes[0].why.starts_with("Opening game")
     app.devices = [desktop.Device { place: "sim", name: "One", id: "UDID-1", state: "on" }]
     assert p.tap(mut app, "Device: Automatic") && app.stage.panes[0].device == "UDID-1"
-    assert app.stage.panes[0].why == "No game running on One yet. Start it there, and this pane will picture it."
-    assert p.asked("desk.start", "--device") == 0
+    assert app.stage.panes[0].why == "Opening game on One…"
+    assert p.asked("desk.start", "--device") == 0 && p.asked("desk.run", "UDID-1") >= 1
+}
+
+test "a pane for a place a live session already serves asks that session, and starts nothing" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"sim\",\"pid\":7,\"project\":\"/code/ann/game\",\"device\":\"UDID-1\"}]"))
+    assert p.tap(mut app, "Add a simulator pane")
+    p.wait(mut app, 0.2)
+    // The session is up and serving this simulator: the pane asks it (session open) and no `vein dev`
+    // is started beside it — and what stands on the pane is opening, never a false "starting".
+    assert app.stage.panes.len() == 1 && p.asked("desk.start") == 0 && p.asked("desk.run", "session") == 1
+    assert app.stage.panes[0].why.starts_with("Opening game") && !app.stage.panes[0].why.contains("starting")
+}
+
+test "a second pane while its exact start is already on its way starts nothing, and says so" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    // The app is building (a run with no place yet): no live session, so the first pane starts one.
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"\",\"what\":\"\",\"pid\":7,\"project\":\"/code/ann/game\"}]"))
+    assert p.tap(mut app, "Add a simulator pane")
+    p.wait(mut app, 0.2)
+    assert p.asked("desk.start") == 1 && app.started.len() == 1
+    // A second pane for the same folder, app, place and device, from the project's own view: the exact
+    // start is already on its way, so nothing more is started and this pane says that plainly.
+    assert p.tap(mut app, "game, building") && p.wait_for(mut app, "Simulator pane")
+    assert p.tap(mut app, "Simulator pane")
+    p.wait(mut app, 0.2)
+    assert app.stage.panes.len() == 2 && p.asked("desk.start") == 1 && app.started.len() == 1
+    assert app.stage.panes[1].why.contains("is starting") && app.stage.panes[0].why == "Starting..."
+}
+
+test "picking a second device while running on the first asks the session for that device" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"sim\",\"pid\":7,\"project\":\"/code/ann/game\",\"device\":\"UDID-1\"}]"))
+    p.fake("desk.run", ran("dsee:studio", "{\"width\":402,\"height\":874,\"dark\":false,\"moving\":false,\"elements\":[]}"), "see")
+    p.fake("desk.run", ran("dpic:studio", "{}"), "picture")
+    assert p.tap(mut app, "Add a simulator pane")
+    p.wait(mut app, 1.0)
+    assert app.stage.panes[0].shot_taken == 1 && p.asked("desk.start") == 0
+    app.devices = [desktop.Device { place: "sim", name: "One", id: "UDID-1", state: "on" }, desktop.Device { place: "sim", name: "Two", id: "UDID-2", state: "on" }]
+    assert p.tap(mut app, "Device: Automatic") && app.stage.panes[0].device == "UDID-1"
+    assert p.tap(mut app, "Device: One") && app.stage.panes[0].device == "UDID-2"
+    // Running on UDID-1 is not running on UDID-2: the live session is asked for UDID-2 specifically,
+    // no second `vein dev` is started, and the pane says it is opening on Two.
+    assert app.stage.panes[0].why.starts_with("Opening game on Two")
+    assert p.asked("desk.start") == 0 && p.asked("desk.run", "session") >= 1 && p.asked("desk.run", "UDID-2") >= 1
+}
+
+test "a web pane that cannot be shown says why, and its Start button asks the live session" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"web\",\"pid\":7,\"project\":\"/code/ann/game\"}]"))
+    assert p.tap(mut app, "Add a web pane")
+    p.wait(mut app, 0.2)
+    app.stage.panes[0].why = "the page is gone"
+    p.show(mut app)
+    assert p.sees("the page is gone") && !p.sees("Starting...") && p.sees("Start it")
+    assert p.tap(mut app, "Start it")
+    p.wait(mut app, 0.2)
+    assert p.asked("desk.start") == 0 && p.asked("desk.run", "session") >= 1 && app.stage.panes[0].why.starts_with("Opening game")
+}
+
+test "a device pane that cannot be pictured says why, and its Start button asks the live session" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"sim\",\"pid\":7,\"project\":\"/code/ann/game\",\"device\":\"UDID-1\"}]"))
+    p.fake("desk.run", ran("dsee:studio", "no simulator there", 1), "see")
+    assert p.tap(mut app, "Add a simulator pane")
+    p.wait(mut app, 1.0)
+    // The failed `see` replaced the default "Starting..." with its reason, and Start stands beside it.
+    assert app.stage.panes[0].why == "no simulator there" && p.sees("no simulator there") && p.sees("Start it")
+    assert p.tap(mut app, "Start it")
+    p.wait(mut app, 0.2)
+    assert p.asked("desk.start") == 0 && p.asked("desk.run", "session") >= 1 && app.stage.panes[0].why.starts_with("Opening game")
+}
+
+test "a successful see clears a stale why even when nothing changed, and a long-still screen is pictured anyway" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"sim\",\"pid\":7,\"project\":\"/code/ann/game\"}]"))
+    let screen = "{\"width\":402,\"height\":874,\"dark\":false,\"moving\":false,\"elements\":[]}"
+    p.fake("desk.run", ran("dsee:studio", screen), "see")
+    p.fake("desk.run", ran("dpic:studio", "{}"), "picture")
+    assert p.tap(mut app, "Add a simulator pane")
+    p.wait(mut app, 1.0)
+    assert app.stage.panes[0].shot_taken == 1 && app.stage.panes[0].see_sig == screen
+    // The same screen answers again: success clears the stale reason even though nothing changed.
+    app.stage.panes[0].why = "stale reason"
+    p.says(mut app, ran("dsee:studio", screen))
+    assert app.stage.panes[0].why == ""
+    // After twelve still polls with no change, a picture is taken anyway and the rest counter resets.
+    app.stage.panes[0].still = 11
+    let before = p.asked("desk.run", "picture")
+    p.says(mut app, ran("dsee:studio", screen))
+    assert p.asked("desk.run", "picture") == before + 1 && app.stage.panes[0].still == 0
+}
+
+test "input completing clears the pane signature, so the next poll pictures at once" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"sim\",\"pid\":7,\"project\":\"/code/ann/game\"}]"))
+    p.fake("desk.run", ran("dsee:studio", "{\"width\":402,\"height\":874,\"dark\":false,\"moving\":false,\"elements\":[]}"), "see")
+    p.fake("desk.run", ran("dpic:studio", "{}"), "picture")
+    assert p.tap(mut app, "Add a simulator pane")
+    p.wait(mut app, 1.0)
+    assert app.stage.panes[0].shot_taken == 1 && app.stage.panes[0].see_sig != ""
+    app.stage.panes[0].still = 5
+    // The tap's answer is its completion: the signature is forgotten then, not only when it was queued.
+    p.says(mut app, ran("dtap:studio", "{}"))
+    assert app.stage.panes[0].see_sig == "" && app.stage.panes[0].still == 0 && !app.stage.panes[0].input_asking
+}
+
+test "Start it stands on a pane whose app is down even while a sibling app runs in its folder" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    app.on_stage(.Put("/code/ann/game", "game"), mut ui.Cmds.new())
+    app.runs = [desktop.Run { app: "game.bench", place: "mac", pid: .Some(9), project: "/code/ann/game" }]
+    app.stage.panes[0].why = "It does not run."
+    p.show(mut app)
+    assert p.sees("It does not run.") && p.sees("Start it")
+    assert p.tap(mut app, "Start it")
+    p.wait(mut app, 0.2)
+    // This pane's own app is started, not the sibling that happens to run in the folder.
+    assert p.asked("desk.start", "game.bench") == 0 && app.started.len() == 1 && app.started[0].app == "game"
+}
+
+test "a dev start that could not be made lets the folder start again" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"\",\"what\":\"\",\"pid\":7,\"project\":\"/code/ann/game\"}]"))
+    assert p.tap(mut app, "Add a simulator pane")
+    p.wait(mut app, 0.2)
+    assert p.asked("desk.start") == 1 && app.started.len() == 1
+    // The desk could not make the call at all, and says which call it was by its tag.
+    p.says(mut app, desk.Event.Failed(native.Error { code: "failed", words: "vein did not start", their_code: "dev:/code/ann/game" }))
+    assert app.started.len() == 0 && app.stage.panes[0].why == "vein did not start"
+    // `ps` no longer lists the building run that died with it.
+    app.runs = []
+    p.show(mut app)
+    assert p.sees("Start it")
+    assert p.tap(mut app, "Start it")
+    p.wait(mut app, 0.2)
+    assert p.asked("desk.start") == 2 && app.started.len() == 1
+}
+
+test "two web panes of one app keep their own page state" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"web\",\"pid\":7,\"project\":\"/code/ann/game\"}]"))
+    assert p.tap(mut app, "Add a web pane")
+    app.on_stage(.PutPane("/code/ann/game", "game", "web"), mut ui.Cmds.new())
+    assert app.stage.panes.len() == 2
+    app.stage.panes[0].url = "http://localhost:5123/#vein=abc"
+    app.stage.panes[1].url = "http://localhost:5123/#vein=abc"
+    // What the second pane's page says is laid at the second pane alone.
+    app.update(desktop.Msg.WebAt("studio-2", webview.Event.Changed(webview.Page { url: "http://localhost:5123/recipes/5", title: "Second", back: true })), mut ui.Cmds.new())
+    assert app.stage.panes[1].web_title == "Second" && app.stage.panes[1].web_back && app.stage.panes[0].web_title == "" && !app.stage.panes[0].web_back
+    // A word naming no pane is laid at one pane opened there, never shared between the two.
+    app.update(desktop.Msg.Web(webview.Event.Changed(webview.Page { url: "http://localhost:5123/recipes/9", title: "First" })), mut ui.Cmds.new())
+    assert app.stage.panes[0].web_title == "First" && app.stage.panes[1].web_title == "Second"
+}
+
+test "an unseen start for an app the project no longer has fails with a note, and starts nothing" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    app.started.push(desktop.Started { folder: "/code/notes", app: "gone" })
+    app.ran("apps:/code/notes", 0, "{\"apps\":[{\"package\":\"notes\",\"folder\":\".\"},{\"package\":\"notes.bench\",\"folder\":\"bench\"}]}", mut ui.Cmds.new())
+    assert app.started.len() == 0
+    p.show(mut app)
+    assert p.sees("gone is not one of this project's apps.")
+}
+
+test "swapping a device pane to another app keeps its place and device, and starts that app there" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"sim\",\"pid\":7,\"project\":\"/code/ann/game\",\"device\":\"UDID-1\"}]"))
+    assert p.tap(mut app, "Add a simulator pane")
+    p.wait(mut app, 0.2)
+    app.stage.panes[0].device = "UDID-1"
+    app.stage.panes[0].apps = [desktop.AppAt { package: "game.bench", folder: "bench", app_json: desktop.Asks { name: "Bench" } }]
+    app.swap(0, "game.bench", mut ui.Cmds.new())
+    assert app.stage.panes[0].app == "game.bench" && app.stage.panes[0].kind == "sim" && app.stage.panes[0].device == "UDID-1" && app.stage.panes[0].seat == "studio"
+    assert app.started.len() == 1 && app.started[0].app == "game.bench" && app.started[0].place == "sim" && app.started[0].device == "UDID-1"
+}
+
+test "session open words, insert words, a run's device and a pane's picture file name their pieces" {
+    assert desktop.session_open_words("sim", "UDID-9", "game") == ["session", "open", "sim", "UDID-9", "--app", "game", "--json"]
+    assert desktop.session_open_words("web", "", "game") == ["session", "open", "web", "--app", "game", "--json"]
+    let p = desktop.Pane { folder: "/f", app: "game", seat: "studio-2", kind: "sim", device: "UDID-9" }
+    assert desktop.insert_do_args(p.clone(), "-hi") == ["do", "--app", "game", "--on", "sim", "--device", "UDID-9", "--json", "insert", "--", "-hi"]
+    assert desktop.pane_picture_file(p.clone()) == "/f/.vein/drive/desktop-game-sim-UDID-9-studio-2.png"
+    let q = desktop.Pane { folder: "/f", app: "game", seat: "studio", kind: "web" }
+    assert desktop.pane_picture_file(q) == "/f/.vein/drive/desktop-game-web-studio.png"
+    // A pane's device is compared against a run's: another device does not serve it, none matches any.
+    let r = desktop.Run { project: "/f", app: "game", place: "sim", pid: .Some(3), device: "UDID-1" }
+    assert desktop.run_serves(r.clone(), "/f", "game", "sim", "UDID-1") && !desktop.run_serves(r.clone(), "/f", "game", "sim", "UDID-2") && desktop.run_serves(r, "/f", "game", "sim", "")
 }
 
 test "how many stand in a row, and what is found among the offers" {

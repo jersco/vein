@@ -36,19 +36,56 @@ final class DeskPlugin: Plugin, DeskCalls {
     }
 
     func run(tag: String, args: [String], folder: String) async throws -> DeskEvent {
-        let file = try output("run-\(UUID().uuidString)")
-        defer { unlink(file) }
-        let pid = try spawn(args, in: folder, to: file)
-        let code = await Task.detached { Self.wait(pid) }.value
-        let said = (try? Data(contentsOf: URL(fileURLWithPath: file))) ?? Data()
-        return .ran(tag: tag, code: code, out: String(decoding: said.suffix(200_000), as: UTF8.self))
+        do {
+            let file = try output("run-\(UUID().uuidString)")
+            defer { unlink(file) }
+            let pid = try spawn(args, in: folder, to: file)
+            let code = try await Self.wait(pid, tag: tag)
+            let said = (try? Data(contentsOf: URL(fileURLWithPath: file))) ?? Data()
+            return .ran(tag: tag, code: code, out: String(decoding: said.suffix(200_000), as: UTF8.self))
+        } catch let failure as Failure {
+            // The failure says which call it was, by its tag, in `theirCode`.
+            throw Failure(failure.code, failure.words, theirCode: tag)
+        }
+    }
+
+    /// Waits for a program that was run, but not forever: `vein` asks slow things of Xcode and the
+    /// simulator, so the wait is generous — a minute — and a program still running then is killed and
+    /// its call fails with its tag, rather than leaving every later ask queued behind it. The blocking
+    /// wait itself is unchanged; the timeout only stops waiting on it.
+    private static func wait(_ pid: pid_t, tag: String) async throws -> Int {
+        try await withThrowingTaskGroup(of: Int?.self) { group in
+            group.addTask { .some(waitBlocking(pid)) }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(60))
+                return nil
+            }
+            guard let first = try await group.next() else { return 1 }
+            guard let code = first else {
+                kill(pid, SIGKILL)
+                throw Failure(.failed, "vein did not answer in time.", theirCode: tag)
+            }
+            return code
+        }
+    }
+
+    private nonisolated static func waitBlocking(_ pid: pid_t) -> Int {
+        var status: Int32 = 0
+        while waitpid(pid, &status, 0) == -1 { if errno != EINTR { return 1 } }
+        return code(status)
     }
 
     func start(tag: String, args: [String], folder: String, unseen: Bool, answers: Answers<DeskEvent>) async throws {
         // To a file and no pipe: it goes on writing when the app has quit.
-        let file = try output("start-\(UUID().uuidString)")
-        let pid = try spawn(args, in: folder, to: file, unseen: unseen)
-        guard let read = FileHandle(forReadingAtPath: file) else { throw Failure(.failed, "What vein says cannot be read.") }
+        let file: String
+        let pid: pid_t
+        do {
+            file = try output("start-\(UUID().uuidString)")
+            pid = try spawn(args, in: folder, to: file, unseen: unseen)
+        } catch let failure as Failure {
+            throw Failure(failure.code, failure.words, theirCode: tag)
+        }
+        guard let read = FileHandle(forReadingAtPath: file) else { throw Failure(.failed, "What vein says cannot be read.", theirCode: tag) }
         Task { @MainActor in
             var rest = Data()
             var ended: Int?
@@ -165,12 +202,6 @@ final class DeskPlugin: Plugin, DeskCalls {
         let code = posix_spawn(&pid, vein, &actions, &attributes, words, environ)
         guard code == 0 else { throw Failure(.failed, "vein did not start: \(String(cString: strerror(code)))") }
         return pid
-    }
-
-    nonisolated private static func wait(_ pid: pid_t) -> Int {
-        var status: Int32 = 0
-        while waitpid(pid, &status, 0) == -1 { if errno != EINTR { return 1 } }
-        return code(status)
     }
 
     /// The number a program ended with, or 128 and the signal that ended it.

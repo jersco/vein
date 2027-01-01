@@ -7,11 +7,15 @@ namespace desktop
 pub struct Device { pub place: str = "", pub name: str = "", pub id: str = "", pub state: str = "", pub automatic: bool = false }
 
 /// A line of `vein ps --all --json`: one app at one place, or with no process, a project where nothing runs.
+/// `device` is the simulator or emulator it runs on, "" where it has none (or where an older `ps` said none).
 @derive(std.Json)
-pub struct Run { pub app: str = "", pub place: str = "", pub what: str = "", pub pid: Option<u64> = .None, pub project: str = "", pub wrong: str = "", pub name: str = "", pub title: str = "", pub branch: str = "", pub saved: str = "", pub saved_at: i64 = 0, pub shown_at: i64 = 0 }
+pub struct Run { pub app: str = "", pub place: str = "", pub what: str = "", pub pid: Option<u64> = .None, pub project: str = "", pub wrong: str = "", pub name: str = "", pub title: str = "", pub branch: str = "", pub saved: str = "", pub saved_at: i64 = 0, pub shown_at: i64 = 0, pub device: str = "" }
 
-/// A `vein dev` this app started, until it ends: the folder and the last lines it said.
-pub struct Started { pub folder: str, pub app: str = "", pub said: Vec<str> = [] }
+/// A `vein dev` this app started, until it ends or `ps` shows it running: the folder and the last lines it said.
+/// What it was started for is keyed exactly — folder, app, place and device — so one pane's start never blocks
+/// another place or device of the same project. "" in `app`, `place` or `device` is a start asked for before
+/// `vein config` said which app it would be, and matches any of that field.
+pub struct Started { pub folder: str, pub app: str = "", pub said: Vec<str> = [], pub place: str = "", pub device: str = "" }
 
 /// Something to tell the person, until they close it.
 pub struct Note { pub good: bool, pub title: str, pub words: str }
@@ -40,6 +44,8 @@ pub enum Msg {
     Beside(beside.Event)
     /// What a web pane's page says.
     Web(webview.Event)
+    /// What the web pane with this seat's page says: its title, back and forward are its own, not its app's.
+    WebAt(str, webview.Event)
     Stage(StageMsg)
     Agents(AgentsMsg)
     /// The moment, in seconds since 1970.
@@ -178,8 +184,35 @@ fn App.ask_devices(mut s: App, mut cmds: ui.Cmds<Msg>) {
 /// identifier.
 pub fn key_of(d: Device) -> str { "${d.place}|${if d.id == "" { d.name.clone() } else { d.id.clone() }}" }
 
+/// Whether `r` is this app live at this place on this device: a pane with no device named matches a run on
+/// any device (and a legacy run with none named), a pane with one matches only that device.
+pub fn run_serves(r: Run, folder: str, app: str, place: str, device: str) -> bool {
+    r.project == folder && r.app == app && r.place == place && r.pid is .Some(_) && (device == "" || r.device == device)
+}
+
+/// Whether this app of this folder runs live anywhere (a building entry, with no place yet, is not live).
+fn App.serving_live(s: App, folder: str, app: str) -> bool {
+    s.runs.any({ r => r.project == folder && r.app == app && r.place != "" && r.pid is .Some(_) })
+}
+
+/// Whether this app of this folder runs live at all, for the pane's Start button: a sibling app running in
+/// the same folder does not count.
+fn App.app_running(s: App, folder: str, app: str) -> bool { s.serving_live(folder, app) }
+
+/// Whether `ps` already shows what `x` was started for, so it is no longer starting.
+pub fn started_done(x: Started, runs: Vec<Run>) -> bool {
+    runs.any({ r => r.project == x.folder && r.pid is .Some(_) && r.place != "" && (x.app == "" || r.app == x.app) && (x.place == "" || r.place == x.place) && (x.device == "" || r.device == x.device) })
+}
+
+/// Whether a start for exactly this folder, app, place and device is already on its way. A start asked for
+/// before its app or place was known (""), and a device neither side named, match any — they were asked for
+/// this project, and a second `vein dev` beside them would only collide.
+fn App.starting_exact(s: App, folder: str, app: str, place: str, device: str) -> bool {
+    s.started.any({ x => x.folder == folder && (x.app == "" || x.app == app) && (x.place == "" || x.place == place) && (device == "" || x.device == "" || x.device == device) })
+}
+
 /// Whether something was asked for here and is not there yet.
-fn App.starting(s: App) -> bool { s.turning.len() > 0 || s.started.any({ x => s.runs_in(x.folder) == "" }) }
+fn App.starting(s: App) -> bool { s.turning.len() > 0 || s.started.any({ x => !started_done(x, s.runs.clone()) }) }
 
 /// Asks again in a while, if it was not going to.
 fn App.tick_on(mut s: App, mut cmds: ui.Cmds<Msg>) {
@@ -268,6 +301,9 @@ fn App.ran(mut s: App, tag: str, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
         if code != 0 { s.note = .Some(Note { good: false, title: NO_RUNS, words: last_lines(out) }); return }
         s.mended(NO_RUNS)
         s.runs = std.json.decode<Vec<Run>>(listed_line(out)) ?? []
+        // What `ps` shows running is no longer starting: its entry goes, so a later pane for that exact
+        // place and device asks the live session instead of being told something is still starting.
+        s.started.retain { x => !started_done(x, s.runs.clone()) }
         s.listed = true
         s.put_wanted()
         s.name_panes()
@@ -301,6 +337,14 @@ fn App.ran(mut s: App, tag: str, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
         if code == 0 { for i in 0..s.stage.panes.len() { if s.stage.panes[i].folder == tag[4..] { s.stage.panes[i].apps = apps_of(object_line(out)) } } }
     } else if tag.starts_with("offers:") {
         s.heard_offers(tag[7..].clone(), code, out)
+    } else if tag.starts_with("stageopen:") {
+        // A pane asked a live session for its place and was refused: that pane says so, and can be started.
+        if code != 0 {
+            let seat = tag[10..].clone()
+            let words = last_lines(out, 2)
+            for i in 0..s.stage.panes.len() { if s.stage.panes[i].seat == seat && words != "" { s.stage.panes[i].why = words.clone() } }
+            s.note = .Some(Note { good: false, title: "That place did not open", words: last_lines(out) })
+        }
     } else if tag.starts_with("stage:") {
         if code != 0 { s.stage.wants = []; s.note = .Some(Note { good: false, title: "Not on this Mac", words: last_lines(out) }) }
         s.ask_runs(mut cmds)
@@ -360,6 +404,91 @@ fn App.ran(mut s: App, tag: str, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
         if code != 0 { s.note = .Some(Note { good: false, title: "Not a project", words: last_lines(out) }); return }
         if !s.kept.folders.any({ f => f == folder }) { s.kept.folders.push(folder); s.dirty = true }
     }
+}
+
+/// A call that could not be made at all. The desk plugin carries the call's tag in the failure's
+/// `their_code` ("" where the call had none, or an older plugin said none), so only what that call was
+/// holding is let go — every other pane's asks go on as they were. With no tag, everything is let go.
+fn App.failed(mut s: App, e: native.Error, mut cmds: ui.Cmds<Msg>) {
+    let tag = e.their_code.clone()
+    if tag == "" {
+        s.asking_runs = false
+        s.asking_devices = false
+        s.inside.asking_log = false
+        s.inside.busy = []
+        for i in 0..s.inside.shots.len() { s.inside.shots[i].asking = false }
+        // A pane whose picture or drive file was being asked for asks again on the next poll.
+        // Input asks that never ran are simply no longer on their way: each pane's next queued
+        // input goes now, in its order.
+        for i in 0..s.stage.panes.len() {
+            s.stage.panes[i].shot_asking = false; s.stage.panes[i].web_asking = false; s.stage.panes[i].see_asking = false
+            s.stage.panes[i].input_asking = false
+            s.pump_input_at(i, mut cmds)
+        }
+        s.note = .Some(Note { good: false, title: "That did not work", words: e.words.clone() })
+        return
+    }
+    if tag == "ps" { s.asking_runs = false }
+    else if tag == "devices" { s.asking_devices = false }
+    else if tag.starts_with("dev:") {
+        // The start itself could not be made: let those folders start again, and say why on their panes.
+        let folder = tag[4..].clone()
+        s.started.retain { x => x.folder != folder }
+        s.stage.wants.retain { w => w != folder }
+        for i in 0..s.stage.panes.len() {
+            if s.stage.panes[i].folder == folder && (s.stage.panes[i].why == "" || s.stage.panes[i].why == "Starting...") && e.words != "" { s.stage.panes[i].why = e.words.clone() }
+        }
+    } else if tag.starts_with("apps:") || tag.starts_with("run:") {
+        let folder = if tag.starts_with("apps:") { tag[5..].clone() } else { tag[4..].clone() }
+        s.started.retain { x => x.folder != folder }
+    } else if tag.starts_with("webfile:") {
+        let seat = tag[8..].clone()
+        for i in 0..s.stage.panes.len() { if s.stage.panes[i].seat == seat { s.stage.panes[i].web_asking = false } }
+    } else if tag.starts_with("dsee:") {
+        let seat = tag[5..].clone()
+        for i in 0..s.stage.panes.len() { if s.stage.panes[i].seat == seat { s.stage.panes[i].see_asking = false } }
+    } else if tag.starts_with("dpic:") {
+        let seat = tag[5..].clone()
+        for i in 0..s.stage.panes.len() { if s.stage.panes[i].seat == seat { s.stage.panes[i].shot_asking = false } }
+    } else if tag.starts_with("dtap:") || tag.starts_with("dges:") || tag.starts_with("dkey:") || tag.starts_with("dturn:") {
+        // That input ask completed (by failing to be made): the pane's next queued input goes now.
+        let cut = if tag.starts_with("dturn:") { 6 } else { 5 }
+        s.pump_input(tag[cut..].clone(), mut cmds)
+    } else if tag.starts_with("stageopen:") {
+        let seat = tag[10..].clone()
+        for i in 0..s.stage.panes.len() { if s.stage.panes[i].seat == seat && e.words != "" { s.stage.panes[i].why = e.words.clone() } }
+    } else if tag.starts_with("stage:") {
+        let folder = tag[6..].clone()
+        s.stage.wants.retain { w => w != folder }
+    } else if tag.starts_with("log:") {
+        if tag[4..].clone() == s.inside.folder { s.inside.asking_log = false }
+    } else if tag.starts_with("shot:") {
+        let rest = tag[5..].clone()
+        let parts: Vec<str> = [p.clone() for p in rest.split("|")]
+        if parts.len() >= 3 {
+            let folder = std.text.join([parts[i].clone() for i in 2..parts.len()], "|")
+            if folder == s.inside.folder {
+                for i in 0..s.inside.shots.len() { if s.inside.shots[i].app == parts[0] && s.inside.shots[i].place == parts[1] { s.inside.shots[i].asking = false } }
+            }
+        }
+    } else if tag.starts_with("on:") {
+        let key = tag[3..].clone()
+        s.turning.retain { k => k != key }
+    } else if tag.starts_with("place:") || tag.starts_with("again:") || tag.starts_with("restart:") || tag.starts_with("code:") {
+        let busy = tag.split("|")[0].clone()
+        s.inside.busy.retain { b => b != busy }
+    } else {
+        // Any other ask naming a pane by its seat lets only that pane's asks go.
+        let parts: Vec<str> = [p.clone() for p in tag.split(":")]
+        if parts.len() >= 2 {
+            let seat = parts[1].clone()
+            for i in 0..s.stage.panes.len() {
+                if s.stage.panes[i].seat != seat { continue }
+                s.stage.panes[i].shot_asking = false; s.stage.panes[i].web_asking = false; s.stage.panes[i].see_asking = false
+            }
+        }
+    }
+    s.note = .Some(Note { good: false, title: "That did not work", words: e.words.clone() })
 }
 
 fn App.ended(mut s: App, folder: str, code: i64, mut cmds: ui.Cmds<Msg>) {
@@ -441,29 +570,17 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Web(.Changed(page)) => s.web_changed(page.clone())
         .Web(.Left(url)) => s.web_left(url.clone())
         .Web(_) => ()
+        .WebAt(seat, .Changed(page)) => s.web_changed_at(seat.clone(), page.clone())
+        .WebAt(seat, .Broke(trouble)) => s.web_broke_at(seat.clone(), trouble.clone())
+        .WebAt(_, .Left(url)) => s.web_left(url.clone())
+        .WebAt(_, _) => ()
         .Desk(.Line { tag, words }) => { if tag.starts_with("dev:") { s.line(tag[4..].clone(), words) } }
         .Desk(.Ended { tag, code }) => { if tag.starts_with("dev:") { s.ended(tag[4..].clone(), code, mut cmds) } }
         .Desk(.Dropped(path)) => { if s.tool is .Ready { s.dropped(path, mut cmds) } }
         .Desk(.MenuOpened) => s.menu_opened(mut cmds)
         .Desk(.Chose(tag)) => s.chose(tag, mut cmds)
         .Desk(.Done) => ()
-        .Desk(.Failed(e)) => {
-            // Which asking it was is not said: each may be asked again.
-            s.asking_runs = false
-            s.asking_devices = false
-            s.inside.asking_log = false
-            s.inside.busy = []
-            for i in 0..s.inside.shots.len() { s.inside.shots[i].asking = false }
-            // A pane whose picture or drive file was being asked for asks again on the next poll.
-            // Input asks that never ran are simply no longer on their way: each pane's next queued
-            // input goes now, in its order.
-            for i in 0..s.stage.panes.len() {
-                s.stage.panes[i].shot_asking = false; s.stage.panes[i].web_asking = false; s.stage.panes[i].see_asking = false
-                s.stage.panes[i].input_asking = false
-                s.pump_input_at(i, mut cmds)
-            }
-            s.note = .Some(Note { good: false, title: "That did not work", words: e.words.clone() })
-        }
+        .Desk(.Failed(e)) => s.failed(e.clone(), mut cmds)
         .Beside(.Says(x)) => { s.agents.hears(x); if x.seat != "" { s.pane_says(x, mut cmds) } else { s.others_at(x) } }
         .Agents(x) => s.on_agents(x, mut cmds)
         .Now(at) => s.agents.now = at
@@ -471,7 +588,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Beside(_) => ()
         .Stage(x) => s.on_stage(x, mut cmds)
         .Unseen(folder, app) => {
-            if s.started.any({ x => x.folder == folder }) { return }
+            if s.started.any({ x => x.folder == folder && x.app == app }) { return }
             s.note = .None
             s.started.push(Started { folder: folder.clone(), app: app.clone() })
             s.tick_on(mut cmds)
