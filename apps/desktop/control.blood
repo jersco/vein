@@ -1,0 +1,717 @@
+/// Vein Desktop over its control channel: `vein`'s other tools ask (through the desk plugin's listener, by a token)
+/// and this says what is on the stage. Every asking becomes the same `Act` guards and the same messages a press
+/// makes, so what is refused here is refused on screen, in the same words. Nothing here runs a command of the
+/// asker's choosing: the actions are a fixed list, and what they name goes into the handlers that are already there.
+namespace desktop
+
+/// The control channel's version: it changes only when the wire itself breaks.
+pub const CONTROL_V: i64 = 1
+
+/// One asking over the channel, as the asker sent it. `do` says which action; the rest say on what. "" names nothing.
+@derive(std.Json)
+pub struct ControlAsk {
+    pub v: i64 = 0
+    pub id: str = ""
+    pub do: str = ""
+    pub pane: str = ""
+    pub to: str = ""
+    pub app: str = ""
+    pub on: str = ""
+    pub device: str = ""
+    pub project: str = ""
+    pub unseen: bool = false
+}
+
+/// The answer: `ok` means the action was accepted, not that it has finished (a start finishes later, in `state`).
+/// `code` is "", `refused` (the guard's own words), `bad`, `missing`, `ambiguous` or `not_ready`; on a version
+/// mismatch it is `version` and there is no `state`.
+@derive(std.Json)
+pub struct ControlSaid {
+    pub v: i64 = CONTROL_V
+    pub id: str = ""
+    pub ok: bool = false
+    pub code: str = ""
+    pub words: str = ""
+    @std.Json(omit_empty)
+    pub state: Option<ControlState> = .None
+}
+
+/// What is on the stage now, in the shape the other tools pass on.
+@derive(std.Json)
+pub struct ControlState {
+    pub version: i64 = CONTROL_V
+    pub pid: i64 = 0
+    pub front: bool = false
+    pub listed: bool = false
+    pub layout: str = "side"
+    pub focused: str = ""
+    pub offers_open: bool = false
+    pub devices_open: bool = false
+    pub showing: str = "stage"
+    pub project_open: str = ""
+    pub run_on: str = ""
+    pub note: Option<ControlNote> = .None
+    pub panes: Vec<ControlPane> = []
+    pub agents: Vec<ControlAgent> = []
+    pub watching: str = ""
+    pub starts: Vec<ControlStart> = []
+    pub stopping: Vec<ControlStopping> = []
+    pub faults: Vec<ControlFault> = []
+}
+
+/// A notice standing on the window, until it is dismissed.
+@derive(std.Json)
+pub struct ControlNote { pub good: bool, pub title: str, pub words: str }
+
+/// One pane. `refuses` says, for each thing that could be asked of it, why it cannot be done now ("" when it can),
+/// in the words the window shows.
+@derive(std.Json)
+pub struct ControlPane {
+    pub seat: str = ""
+    pub project: str = ""
+    pub app: str = ""
+    pub name: str = ""
+    pub kind: str = "mac"
+    pub device: str = ""
+    pub size: str = "fit"
+    pub focused: bool = false
+    pub visible: bool = false
+    pub state: str = ""
+    pub since: i64 = 0
+    pub reason: str = ""
+    pub tail: Vec<str> = []
+    pub hint: str = ""
+    pub at: str = ""
+    pub visit: str = ""
+    pub url: str = ""
+    pub title: str = ""
+    pub apps: Vec<ControlApp> = []
+    pub others: Vec<ControlOther> = []
+    pub refuses: ControlRefuses = ControlRefuses {}
+    pub reach: ControlReach = ControlReach {}
+}
+
+/// Why each action on one pane cannot be done now, "" when it can.
+@derive(std.Json)
+pub struct ControlRefuses {
+    pub start: str = ""
+    pub stop: str = ""
+    pub restart: str = ""
+    pub offers: str = ""
+    pub input: str = ""
+    pub device: str = ""
+    pub page: str = ""
+    pub output: str = ""
+}
+
+/// How the other tools reach this pane's app: `seat` is set only for a pane on this Mac, where a seat names a view.
+@derive(std.Json)
+pub struct ControlReach { pub project: str = "", pub app: str = "", pub on: str = "", pub device: str = "", pub seat: str = "" }
+
+/// One app of a pane's project, by its package name and what people call it.
+@derive(std.Json)
+pub struct ControlApp { pub app: str = "", pub name: str = "" }
+
+/// Somebody else at work in a pane's app.
+@derive(std.Json)
+pub struct ControlOther { pub name: str = "", pub at: str = "", pub worked: i64 = 0 }
+
+/// Somebody at work in an app on this Mac.
+@derive(std.Json)
+pub struct ControlAgent { pub key: str = "", pub project: str = "", pub app: str = "", pub seat: str = "", pub at: str = "", pub worked: i64 = 0 }
+
+/// A start this app made that has not come up yet: what it is for, since when, and the last lines of its output.
+@derive(std.Json)
+pub struct ControlStart { pub project: str = "", pub app: str = "", pub on: str = "", pub device: str = "", pub since: i64 = 0, pub by: str = "desktop", pub tail: Vec<str> = [] }
+
+/// An app being stopped, until `ps` no longer shows it.
+@derive(std.Json)
+pub struct ControlStopping { pub project: str = "", pub app: str = "" }
+
+/// A failure with no pane to lay it on: what it was for, and its words.
+@derive(std.Json)
+pub struct ControlFault { pub r#for: str = "", pub words: str = "" }
+
+/// An asking as it was sent, or a blank one (whose `v` is wrong) when it was not JSON at all.
+fn ask_of(text: str) -> ControlAsk { std.json.decode<ControlAsk>(text) ?? ControlAsk {} }
+
+/// Sends the answer to the asking the plugin keyed `key`, in its own `id`.
+fn App.control_answer(mut s: App, key: str, client: str, ok: bool, code: str, words: str, with_state: bool, mut cmds: ui.Cmds<Msg>) {
+    let said = ControlSaid { id: client.clone(), ok, code: code.clone(), words: words.clone(), state: if with_state { .Some(s.control_state()) } else { .None } }
+    let _ = native.send(mut cmds, desk.Call.Answer { id: key.clone(), text: std.json.encode(said) })
+}
+
+/// What is refused, in the guard's exact words, or nothing when it can be done.
+fn App.control_guard(mut s: App, key: str, client: str, act: Act, mut cmds: ui.Cmds<Msg>) -> bool {
+    let words = s.cannot(act)
+    if words == "" { return false }
+    s.control_answer(key.clone(), client.clone(), false, "refused", words, true, mut cmds)
+    true
+}
+
+/// The seats there are, to say with a pane that is gone.
+fn App.control_gone(s: App) -> str {
+    if s.stage.panes.len() == 0 { return "That pane is gone. There are no panes." }
+    let seats: Vec<str> = [p.seat.clone() for p in s.stage.panes]
+    "That pane is gone. Panes: ${std.text.join(seats, ", ")}."
+}
+
+/// The pane an asking is about: the one it names, or the focused one. The second value says why there is none.
+fn App.control_seat(s: App, ask: ControlAsk) -> (str, str) {
+    if ask.pane != "" {
+        if s.pane_index_of(ask.pane.clone()) is .Some(_) { return (ask.pane.clone(), "") }
+        return ("", s.control_gone())
+    }
+    if s.stage.panes.len() > 0 && s.stage.at < s.stage.panes.len() { return (s.stage.panes[s.stage.at].seat.clone(), "") }
+    ("", s.control_gone())
+}
+
+/// An asking over the channel. A wrong version is answered before anything else is read, and changes nothing.
+/// What is not fresh — this window has not been listed by `ps`, or it stands behind another app — waits for a
+/// `ps` asked now, and runs when that answers; what waits too long is dropped by the plugin (`AskedOver`), so it
+/// can never run late.
+pub fn App.control(mut s: App, id: str, text: str, mut cmds: ui.Cmds<Msg>) {
+    let ask = ask_of(text.clone())
+    if ask.v != CONTROL_V {
+        s.control_answer(id.clone(), ask.id.clone(), false, "version", "This Vein Desktop speaks control $CONTROL_V.", false, mut cmds)
+        return
+    }
+    if ask.do == "refresh" && s.tool is .Missing(_) {
+        s.update(.Look, mut cmds)
+        s.control_answer(id.clone(), ask.id.clone(), true, "", "Looking for vein again.", true, mut cmds)
+        return
+    }
+    if s.tool is .Missing(_) {
+        s.control_answer(id.clone(), ask.id.clone(), false, "not_ready", "vein has not been found", true, mut cmds)
+        return
+    }
+    if !s.listed || !s.front {
+        if !s.control_waits.any({ w => w.0 == id }) { s.control_waits.push((id.clone(), text.clone())) }
+        s.ps_n += 1
+        s.asking_runs = false
+        s.ask_runs(mut cmds)
+        return
+    }
+    s.control_run(id, ask, mut cmds)
+}
+
+/// The asking with this key timed out in the plugin: dropped, so it never runs when its `ps` at last answers.
+fn App.control_over(mut s: App, id: str) { s.control_waits.retain { w => w.0 != id } }
+
+/// What waited for a `ps` runs now that it has answered; when it failed instead, each waiting asking is answered
+/// `not_ready` with what `ps` said.
+pub fn App.release_controls(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    let waits = s.control_waits.clone()
+    s.control_waits = []
+    for (id, text) in waits {
+        let ask = ask_of(text.clone())
+        if ask.v != CONTROL_V {
+            s.control_answer(id.clone(), ask.id.clone(), false, "version", "This Vein Desktop speaks control $CONTROL_V.", false, mut cmds)
+            continue
+        }
+        if s.listed { s.control_run(id.clone(), ask, mut cmds); continue }
+        let words = NO_RUNS.clone()
+        if s.note is .Some(n) && n.words != "" { words = n.words.clone() }
+        s.control_answer(id.clone(), ask.id.clone(), false, "not_ready", words, true, mut cmds)
+    }
+}
+
+/// What is on the stage now, for the answer. `pid` is filled in by the plugin (the app's own process), which alone
+/// knows it; `version` is the control channel's.
+pub fn App.control_state(s: App) -> ControlState {
+    let focused = if s.stage.panes.len() > 0 && s.stage.at < s.stage.panes.len() { s.stage.panes[s.stage.at].seat.clone() } else { "" }
+    let devices_open = s.devices_open || (s.stage.panes.len() == 0 && !s.devices_closed)
+    let note: Option<ControlNote> = .None
+    if s.note is .Some(n) { note = .Some(ControlNote { good: n.good, title: n.title.clone(), words: n.words.clone() }) }
+    let panes: Vec<ControlPane> = []
+    for i in 0..s.stage.panes.len() {
+        let p = s.stage.panes[i].clone()
+        let st = s.pane_state(p.clone())
+        let apps: Vec<ControlApp> = [ControlApp { app: a.package.clone(), name: if a.app_json.name != "" { a.app_json.name.clone() } else { a.package.clone() } } for a in p.apps]
+        let others: Vec<ControlOther> = [ControlOther { name: o.name.clone(), at: o.at.clone(), worked: o.worked } for o in p.others]
+        panes.push(ControlPane {
+            seat: p.seat.clone(),
+            project: p.folder.clone(),
+            app: p.app.clone(),
+            name: if p.name != "" { p.name.clone() } else { p.app.clone() },
+            kind: p.kind.clone(),
+            device: p.device.clone(),
+            size: p.size_preset.clone(),
+            focused: i == s.stage.at,
+            visible: pane_visible(s.stage.large, s.stage.panes.len(), s.stage.at, i),
+            state: kind_words(st.kind.clone()),
+            since: st.since,
+            reason: st.reason.clone(),
+            tail: st.tail.clone(),
+            hint: p.hint.clone(),
+            at: p.at.clone(),
+            visit: p.visit.clone(),
+            url: p.url.clone(),
+            title: p.web_title.clone(),
+            apps,
+            others,
+            refuses: ControlRefuses {
+                start: s.cannot(.Start(p.seat.clone())),
+                stop: s.cannot(.Stop(p.seat.clone())),
+                restart: s.cannot(.Restart(p.seat.clone())),
+                offers: s.cannot(.Offers(p.seat.clone())),
+                input: s.cannot(.Input(p.seat.clone())),
+                device: s.cannot(.DeviceMenu(p.seat.clone())),
+                page: s.cannot(.WebBack(p.seat.clone())),
+                output: s.cannot(.ShowOutput(p.seat.clone())),
+            },
+            reach: ControlReach { project: p.folder.clone(), app: p.app.clone(), on: p.kind.clone(), device: p.device.clone(), seat: if p.kind == "mac" { p.seat.clone() } else { "" } },
+        })
+    }
+    let agents: Vec<ControlAgent> = [ControlAgent { key: a.key(), project: a.folder.clone(), app: a.app.clone(), seat: a.seat.clone(), at: a.at.clone(), worked: a.worked } for a in s.at_work()]
+    let starts: Vec<ControlStart> = [ControlStart { project: x.folder.clone(), app: x.app.clone(), on: x.place.clone(), device: x.device.clone(), since: x.since, tail: x.said.clone() } for x in s.started]
+    let stopping: Vec<ControlStopping> = []
+    for k in s.stopping {
+        let parts: Vec<str> = [q.clone() for q in k.split("\t")]
+        if parts.len() >= 2 { stopping.push(ControlStopping { project: parts[0].clone(), app: parts[1].clone() }) }
+    }
+    let faults: Vec<ControlFault> = [ControlFault { r#for: f.0.clone(), words: f.1.clone() } for f in s.row_faults]
+    ControlState {
+        front: s.front,
+        listed: s.listed,
+        layout: if s.stage.large { "one" } else { "side" },
+        focused,
+        offers_open: s.stage.side,
+        devices_open,
+        showing: if s.agents.shown { "agents" } else { "stage" },
+        project_open: s.inside.folder.clone(),
+        run_on: s.chosen.clone(),
+        note,
+        panes,
+        agents,
+        watching: s.agents.large.clone(),
+        starts,
+        stopping,
+        faults,
+    }
+}
+
+/// The agent an asking names, by its key from `state` or by its seat when only one has it.
+fn App.control_agent(s: App, to: str) -> Option<Agent> {
+    let found: Option<Agent> = .None
+    for a in s.at_work() {
+        if a.key() == to { return .Some(a.clone()) }
+        if a.seat == to { found = .Some(a.clone()) }
+    }
+    found
+}
+
+/// Does one asking: the guards first (one path, the window's own words), then the same message a press sends,
+/// then the answer with the new state. Only called on fresh state: listed, and asked for now.
+fn App.control_run(mut s: App, id: str, ask: ControlAsk, mut cmds: ui.Cmds<Msg>) {
+    let key = id.clone()
+    let client = ask.id.clone()
+    let what = ask.do.clone()
+    if what == "state" {
+        let words = if s.stage.panes.len() == 0 { "No panes on the stage." } else if s.stage.panes.len() == 1 { "1 pane on the stage." } else { "${s.stage.panes.len()} panes on the stage." }
+        s.control_answer(key, client, true, "", words, true, mut cmds)
+        return
+    }
+    if what == "add" {
+        s.control_add(key, ask, mut cmds)
+        return
+    }
+    if what == "refresh" {
+        if s.tool is .Missing(_) {
+            s.update(.Look, mut cmds)
+            s.control_answer(key, client, true, "", "Looking for vein again.", true, mut cmds)
+            return
+        }
+        s.asking_runs = false
+        s.ask_runs(mut cmds)
+        s.asking_devices = false
+        s.ask_devices(mut cmds)
+        s.tick_on(mut cmds)
+        s.control_answer(key, client, true, "", "Asked vein what runs and what devices there are.", true, mut cmds)
+        return
+    }
+    if what == "run" {
+        s.control_start(key, ask, mut cmds)
+        return
+    }
+    if what == "layout" {
+        if ask.to != "side" && ask.to != "one" {
+            s.control_answer(key, client, false, "bad", "Layout is side or one: to=side or to=one.", true, mut cmds)
+            return
+        }
+        let side = ask.to == "side"
+        if s.control_guard(key.clone(), client.clone(), if side { .LayoutSide } else { .LayoutOne }, mut cmds) { return }
+        s.update(.Stage(.Layout(side)), mut cmds)
+        s.control_answer(key, client, true, "", if side { "The stage is laid out side by side." } else { "One pane fills the stage." }, true, mut cmds)
+        return
+    }
+    if what == "show" {
+        s.control_show(key, ask, mut cmds)
+        return
+    }
+    if what == "watch" {
+        if ask.to == "pause" {
+            s.update(.Agents(.Moves(false)), mut cmds)
+            s.control_answer(key, client, true, "", "The agents view is paused.", true, mut cmds)
+            return
+        }
+        if ask.to == "resume" {
+            s.update(.Agents(.Moves(true)), mut cmds)
+            s.control_answer(key, client, true, "", "The agents view moves again.", true, mut cmds)
+            return
+        }
+        if s.control_agent(ask.to.clone()) is .Some(a) {
+            s.update(.Agents(.Show(a.key())), mut cmds)
+            s.control_answer(key, client, true, "", "Watching ${a.seat}.", true, mut cmds)
+            return
+        }
+        s.control_answer(key, client, false, "bad", "No agent at work is ${ask.to}. state lists them.", true, mut cmds)
+        return
+    }
+    if what == "join" {
+        if s.control_agent(ask.to.clone()) is .Some(a) {
+            if s.control_guard(key.clone(), client.clone(), .AddPane(a.folder.clone(), a.app.clone()), mut cmds) { return }
+            let agent = a.clone()
+            s.update(.Agents(.Join(agent.clone())), mut cmds)
+            s.control_answer(key, client, true, "", "Opened ${agent.app} beside ${agent.seat}.", true, mut cmds)
+            return
+        }
+        s.control_answer(key, client, false, "bad", "No agent at work is ${ask.to}. state lists them.", true, mut cmds)
+        return
+    }
+    if what == "run_on" {
+        s.control_run_on(key, ask, mut cmds)
+        return
+    }
+    if what == "dismiss" {
+        if ask.pane != "" {
+            let (seat, gone) = s.control_seat(ask.clone())
+            if gone != "" {
+                s.control_answer(key, client, false, "missing", gone, true, mut cmds)
+                return
+            }
+            s.update(.Dismiss, mut cmds)
+            s.update(.Stage(.ClearHint(seat)), mut cmds)
+            s.control_answer(key, client, true, "", "Dismissed.", true, mut cmds)
+            return
+        }
+        s.update(.Dismiss, mut cmds)
+        s.control_answer(key, client, true, "", "Dismissed.", true, mut cmds)
+        return
+    }
+    // Everything else is about one pane: the one named, or the focused one.
+    let (seat, gone) = s.control_seat(ask.clone())
+    if gone != "" {
+        s.control_answer(key, client, false, "missing", gone, true, mut cmds)
+        return
+    }
+    let i = s.pane_index_of(seat.clone()) ?? u64.MAX
+    if i == u64.MAX {
+        s.control_answer(key, client, false, "missing", s.control_gone(), true, mut cmds)
+        return
+    }
+    let p = s.stage.panes[i].clone()
+    if what == "focus" {
+        if s.control_guard(key.clone(), client.clone(), .FocusPane(seat.clone()), mut cmds) { return }
+        s.update(.Stage(.Focus(seat.clone())), mut cmds)
+        s.control_answer(key, client, true, "", "$seat is focused.", true, mut cmds)
+        return
+    }
+    if what == "away" {
+        if s.control_guard(key.clone(), client.clone(), .PutAway(seat.clone()), mut cmds) { return }
+        s.update(.Stage(.Away(seat.clone())), mut cmds)
+        s.control_answer(key, client, true, "", "$seat is put away.", true, mut cmds)
+        return
+    }
+    if what == "app" {
+        let target = if ask.to != "" { ask.to.clone() } else { ask.app.clone() }
+        let known: Vec<str> = [a.package.clone() for a in p.apps]
+        if !known.any({ x => x == target }) {
+            let words = if known.len() > 0 { "$target is not an app of $seat. Its apps: ${std.text.join(known, ", ")}." } else { "$target is not an app of $seat. No apps of it are known yet." }
+            s.control_answer(key, client, false, "bad", words, true, mut cmds)
+            return
+        }
+        s.swap(seat.clone(), target.clone(), mut cmds)
+        s.control_answer(key, client, true, "", "$seat now shows $target.", true, mut cmds)
+        return
+    }
+    if what == "size" {
+        let preset = std.text.ascii_lower_str(ask.to.clone().trim())
+        if !presets().any({ x => x == preset }) {
+            s.control_answer(key, client, false, "bad", "Size is fit, iphone, android, ipad or desktop.", true, mut cmds)
+            return
+        }
+        if s.control_guard(key.clone(), client.clone(), .Size(seat.clone()), mut cmds) { return }
+        s.set_size(seat.clone(), preset.clone())
+        s.control_answer(key, client, true, "", "$seat is laid out as $preset.", true, mut cmds)
+        return
+    }
+    if what == "device" {
+        if s.control_guard(key.clone(), client.clone(), .DeviceMenu(seat.clone()), mut cmds) { return }
+        let target = if ask.to != "" { ask.to.clone() } else { ask.device.clone() }
+        let device_id = if target == "automatic" { "" } else { target.clone() }
+        s.set_device(seat.clone(), device_id.clone(), mut cmds)
+        s.control_answer(key, client, true, "", if device_id == "" { "$seat is on automatic." } else { "$seat is on $device_id." }, true, mut cmds)
+        return
+    }
+    if what == "start" {
+        if s.control_guard(key.clone(), client.clone(), .Start(seat.clone()), mut cmds) { return }
+        s.update(.Stage(.StartPane(seat.clone())), mut cmds)
+        s.control_answer(key, client, true, "", "Asked $seat to start ${p.app}.", true, mut cmds)
+        return
+    }
+    if what == "stop" {
+        if s.control_guard(key.clone(), client.clone(), .Stop(seat.clone()), mut cmds) { return }
+        s.update(.Stage(.StopPane(seat.clone())), mut cmds)
+        s.control_answer(key, client, true, "", "Asked $seat to stop ${p.app}.", true, mut cmds)
+        return
+    }
+    if what == "restart" {
+        if s.control_guard(key.clone(), client.clone(), .Restart(seat.clone()), mut cmds) { return }
+        s.update(.Stage(.RestartPane(seat.clone())), mut cmds)
+        s.control_answer(key, client, true, "", "Asked $seat to restart ${p.app}.", true, mut cmds)
+        return
+    }
+    if what == "offers" {
+        if s.control_guard(key.clone(), client.clone(), .Offers(seat.clone()), mut cmds) { return }
+        if ask.to != "" && ask.to != "open" && ask.to != "closed" {
+            s.control_answer(key, client, false, "bad", "Offers is open or closed: to=open or to=closed.", true, mut cmds)
+            return
+        }
+        let want_open = ask.to != "closed"
+        let is_open = s.stage.side && s.stage.at == i
+        if is_open != want_open { s.update(.Stage(.Side(seat.clone())), mut cmds) }
+        if p.offers.len() == 0 {
+            s.control_answer(key, client, true, "", "${p.app} at $seat offers nothing yet (${p.no_offers}).", true, mut cmds)
+            return
+        }
+        let list: Vec<str> = []
+        for o in p.offers {
+            if o.group != "" { list.push("${o.name} ${o.address} (${o.group})") } else { list.push("${o.name} ${o.address}") }
+        }
+        s.control_answer(key, client, true, "", "$seat offers: ${std.text.join(list, "; ")}.", true, mut cmds)
+        return
+    }
+    if what == "go" {
+        if s.control_guard(key.clone(), client.clone(), .Offers(seat.clone()), mut cmds) { return }
+        if ask.to == "" {
+            s.control_answer(key, client, false, "bad", "Say the address in to=... .", true, mut cmds)
+            return
+        }
+        s.update(.Stage(.Go(seat.clone(), ask.to.clone())), mut cmds)
+        s.control_answer(key, client, true, "", "$seat went to ${ask.to}.", true, mut cmds)
+        return
+    }
+    if what == "visit" {
+        if s.control_guard(key.clone(), client.clone(), .Offers(seat.clone()), mut cmds) { return }
+        let name = if ask.to == "me" { "" } else { ask.to.clone() }
+        s.update(.Stage(.Visit(seat.clone(), name.clone())), mut cmds)
+        s.control_answer(key, client, true, "", if name == "" { "$seat is back to my view." } else { "$seat shows what $name sees." }, true, mut cmds)
+        return
+    }
+    if what == "page" {
+        s.control_page(key, ask, seat, p, mut cmds)
+        return
+    }
+    if what == "output" {
+        if s.control_guard(key.clone(), client.clone(), .ShowOutput(seat.clone()), mut cmds) { return }
+        if ask.to != "" && ask.to != "open" && ask.to != "closed" {
+            s.control_answer(key, client, false, "bad", "Output is open or closed: to=open or to=closed.", true, mut cmds)
+            return
+        }
+        let want_open = ask.to != "closed"
+        if p.output_open != want_open { s.update(.Stage(.ShowOutput(seat.clone())), mut cmds) }
+        s.control_answer(key, client, true, "", "$seat output is ${if want_open { "open" } else { "closed" }}.", true, mut cmds)
+        return
+    }
+    s.control_answer(key, client, false, "bad", "Unknown action $what.", true, mut cmds)
+}
+
+/// `add`: one pane up for a project and app, at a place, started or asked for there — the menu's own doing.
+/// A project that is not running is refused in the window's words; the asker adds how to start one.
+fn App.control_add(mut s: App, key: str, ask: ControlAsk, mut cmds: ui.Cmds<Msg>) {
+    let client = ask.id.clone()
+    let kind = kind_of(ask.on.clone())
+    let folder = ask.project.clone()
+    if folder == "" && ask.app != "" {
+        let folders: Vec<str> = []
+        for r in s.runs {
+            if r.app != ask.app || !(r.pid is .Some(_)) { continue }
+            if ask.on != "" && r.place != kind { continue }
+            if !folders.any({ f => f == r.project }) { folders.push(r.project.clone()) }
+        }
+        if folders.len() == 1 { folder = folders[0].clone() }
+        else if folders.len() > 1 {
+            s.control_answer(key, client, false, "ambiguous", "Several projects run ${ask.app}. Say which in project=...: ${std.text.join(folders, ", ")}.", true, mut cmds)
+            return
+        }
+    }
+    if folder == "" {
+        s.control_answer(key, client, false, "bad", "Say the project in project=... .", true, mut cmds)
+        return
+    }
+    let app = ask.app.clone()
+    if app == "" {
+        for r in s.runs {
+            if r.project == folder && r.pid is .Some(_) && (kind == "mac" || r.place == kind) && app == "" { app = r.app.clone() }
+        }
+    }
+    if app == "" {
+        s.control_answer(key, client, false, "bad", "Run a project first.", true, mut cmds)
+        return
+    }
+    if s.control_guard(key.clone(), client.clone(), .AddPane(folder.clone(), app.clone()), mut cmds) { return }
+    let seat = s.add_pane(folder.clone(), app.clone(), kind.clone(), ask.device.clone(), true, mut cmds)
+    if seat == "" {
+        let words = s.cannot(.AddPane(folder.clone(), app.clone()))
+        s.control_answer(key, client, false, "refused", if words != "" { words } else { "Run a project first." }, true, mut cmds)
+        return
+    }
+    s.control_answer(key, client, true, "", "$app at $seat is on the stage.", true, mut cmds)
+}
+
+/// `show`: what the window shows — the stage, the agents, one project's page, the devices, or the window itself.
+fn App.control_show(mut s: App, key: str, ask: ControlAsk, mut cmds: ui.Cmds<Msg>) {
+    let client = ask.id.clone()
+    if ask.to == "stage" {
+        s.update(.Agents(.Leave), mut cmds)
+        s.update(.Leave, mut cmds)
+        s.control_answer(key, client, true, "", "The stage is shown.", true, mut cmds)
+        return
+    }
+    if ask.to == "agents" {
+        s.update(.Agents(.Show("")), mut cmds)
+        s.control_answer(key, client, true, "", "Agents at work are shown.", true, mut cmds)
+        return
+    }
+    if ask.to == "project" {
+        if ask.project == "" {
+            s.control_answer(key, client, false, "bad", "Say the project in project=... .", true, mut cmds)
+            return
+        }
+        s.update(.Enter(ask.project.clone()), mut cmds)
+        s.control_answer(key, client, true, "", "The project ${ask.project} is shown.", true, mut cmds)
+        return
+    }
+    if ask.to == "devices" {
+        let open = s.devices_open || (s.stage.panes.len() == 0 && !s.devices_closed)
+        if !open { s.update(.Devices, mut cmds) }
+        s.control_answer(key, client, true, "", "Devices are shown.", true, mut cmds)
+        return
+    }
+    if ask.to == "front" {
+        let _ = native.send(mut cmds, desk.Call.Show)
+        s.control_answer(key, client, true, "", "Vein Desktop is in front.", true, mut cmds)
+        return
+    }
+    s.control_answer(key, client, false, "bad", "Show is stage, agents, project, devices or front: to=stage, to=agents, to=project, to=devices or to=front.", true, mut cmds)
+}
+
+/// `run_on`: where `Run` goes, by a device's key_of, its id, or a name only one device has.
+fn App.control_run_on(mut s: App, key: str, ask: ControlAsk, mut cmds: ui.Cmds<Msg>) {
+    let client = ask.id.clone()
+    if ask.to == "automatic" || ask.to == "" {
+        s.update(.Choose(""), mut cmds)
+        s.control_answer(key, client, true, "", "Run goes to automatic.", true, mut cmds)
+        return
+    }
+    let named: Vec<Device> = []
+    let all = s.devices.clone()
+    for d in all {
+        if key_of(d.clone()) == ask.to || d.id == ask.to {
+            s.update(.Choose(key_of(d.clone())), mut cmds)
+            s.control_answer(key, client, true, "", "Run goes to ${d.name}.", true, mut cmds)
+            return
+        }
+        if d.name == ask.to { named.push(d.clone()) }
+    }
+    if named.len() == 1 {
+        let d0 = named[0].clone()
+        s.update(.Choose(key_of(d0.clone())), mut cmds)
+        s.control_answer(key, client, true, "", "Run goes to ${d0.name}.", true, mut cmds)
+        return
+    }
+    if named.len() > 1 {
+        let ids: Vec<str> = [if d.id != "" { d.id.clone() } else { key_of(d.clone()) } for d in named]
+        s.control_answer(key, client, false, "ambiguous", "Several devices are ${ask.to}. Say which by its id: ${std.text.join(ids, ", ")}.", true, mut cmds)
+        return
+    }
+    s.control_answer(key, client, false, "bad", "No device is ${ask.to}.", true, mut cmds)
+}
+
+/// `page`: back, forward, reload or stop a web pane's page, or open it in the browser. Back and forward with
+/// nowhere to go say so and send nothing.
+fn App.control_page(mut s: App, key: str, ask: ControlAsk, seat: str, p: Pane, mut cmds: ui.Cmds<Msg>) {
+    let client = ask.id.clone()
+    if p.kind != "web" {
+        s.control_answer(key, client, false, "bad", "$seat is not a web pane.", true, mut cmds)
+        return
+    }
+    if ask.to == "back" {
+        if s.control_guard(key.clone(), client.clone(), .WebBack(seat.clone()), mut cmds) { return }
+        if !p.web_back {
+            s.control_answer(key, client, true, "", "There is no page to go to.", true, mut cmds)
+            return
+        }
+        s.update(.Stage(.WebNav(seat.clone(), "back")), mut cmds)
+        s.control_answer(key, client, true, "", "$seat went back a page.", true, mut cmds)
+        return
+    }
+    if ask.to == "forward" {
+        if s.control_guard(key.clone(), client.clone(), .WebForward(seat.clone()), mut cmds) { return }
+        if !p.web_forward {
+            s.control_answer(key, client, true, "", "There is no page to go to.", true, mut cmds)
+            return
+        }
+        s.update(.Stage(.WebNav(seat.clone(), "forward")), mut cmds)
+        s.control_answer(key, client, true, "", "$seat went forward a page.", true, mut cmds)
+        return
+    }
+    if ask.to == "reload" {
+        if s.control_guard(key.clone(), client.clone(), .ReloadWeb(seat.clone()), mut cmds) { return }
+        s.update(.Stage(.WebNav(seat.clone(), "reload")), mut cmds)
+        s.control_answer(key, client, true, "", "The page at $seat reloaded.", true, mut cmds)
+        return
+    }
+    if ask.to == "stop" {
+        if s.control_guard(key.clone(), client.clone(), .ReloadWeb(seat.clone()), mut cmds) { return }
+        s.update(.Stage(.WebNav(seat.clone(), "stop")), mut cmds)
+        s.control_answer(key, client, true, "", "The page at $seat stopped loading.", true, mut cmds)
+        return
+    }
+    if ask.to == "browser" {
+        if s.control_guard(key.clone(), client.clone(), .OpenBrowser(seat.clone()), mut cmds) { return }
+        s.update(.Stage(.OpenBrowser(seat.clone())), mut cmds)
+        s.control_answer(key, client, true, "", "The page at $seat opened in the browser.", true, mut cmds)
+        return
+    }
+    s.control_answer(key, client, false, "bad", "Page is back, forward, reload, stop or browser: to=back, to=forward, to=reload, to=stop or to=browser.", true, mut cmds)
+}
+
+/// `run`, the internal verb `session start` sends here: this app asks for or starts the app at its place, as a pane
+/// with no seat does, and says how it came out. One start has one owner, so no second `vein dev` is begun.
+fn App.control_start(mut s: App, key: str, ask: ControlAsk, mut cmds: ui.Cmds<Msg>) {
+    let client = ask.id.clone()
+    if ask.project == "" {
+        s.control_answer(key, client, false, "bad", "Say the project in project=... .", true, mut cmds)
+        return
+    }
+    let app = ask.app.clone()
+    if app == "" {
+        for r in s.runs {
+            if r.project == ask.project && r.pid is .Some(_) && app == "" { app = r.app.clone() }
+        }
+    }
+    if app == "" {
+        s.control_answer(key, client, false, "bad", "Run a project first.", true, mut cmds)
+        return
+    }
+    let kind = kind_of(ask.on.clone())
+    let outcome = s.begin_place(ask.project.clone(), app.clone(), kind.clone(), ask.device.clone(), "", ask.unseen, mut cmds)
+    if kind != "mac" { s.poll_on(mut cmds) }
+    let words = if outcome == "live" { "$app is live on ${kind_words_of(kind.clone())}." }
+        else if outcome == "starting" || outcome == "building" { "$app is starting on ${kind_words_of(kind.clone())}." }
+        else if outcome == "spawned" { "Starting $app on ${kind_words_of(kind.clone())}." }
+        else { "$app is being checked against what runs." }
+    s.control_answer(key, client, true, "", words, true, mut cmds)
+}

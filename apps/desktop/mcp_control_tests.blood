@@ -1,0 +1,387 @@
+/// Askings over the control channel, as `vein`'s other tools send them (`desk.Event.Asked`): each action's
+/// effect, each refusal in the window's own words, and the waiting for a fresh `ps` behind another app.
+namespace desktop.mcp_control_tests
+
+fn ran(tag: str, out: str, code: i64 = 0) -> desk.Event { .Ran { tag: tag.clone(), code, out: out.clone() } }
+
+const OFFERS: str = "[{\"group\":\"Maps\",\"name\":\"The valley\",\"address\":\"/?map=valley\"},{\"group\":\"Hours\",\"name\":\"Dusk\",\"address\":\"/?hour=dusk\"}]"
+
+/// Two copies of one project running on this Mac, and one where nothing runs.
+fn runs2() -> str {
+    "[{\"app\":\"game\",\"place\":\"mac\",\"what\":\"this Mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"mac\",\"what\":\"this Mac\",\"pid\":8,\"project\":\"/code/bob/game\"},{\"app\":\"\",\"place\":\"\",\"what\":\"\",\"pid\":null,\"project\":\"/code/notes\"}]"
+}
+
+/// The stage at 1280x820, `vein` found, these runs and devices in, as in control_tests.
+fn open_stage(mut p: testing.Phone<desktop.Msg>, mut app: desktop.App) {
+    p.mouse()
+    p.fake("desk.find", desk.Event.Found("/v/vein"))
+    p.fake("desk.run", ran("ps", runs2()), "--all")
+    p.fake("desk.run", ran("devices", "[]"), "devices")
+    p.fake("beside.go", beside.Event.Went)
+    p.says(mut app, native.Life.Started)
+    p.wait(mut app, 0.5)
+}
+
+fn state_of(folder: str, seat: str, why: str) -> beside.Event { .Says(beside.State { file: "$folder/.vein/drive/game-mac.json", seat: seat.clone(), why: why.clone() }) }
+
+fn work_of(folder: str, move seats: Vec<beside.Seat>) -> beside.Event { .Says(beside.State { file: "/code/$folder/game/.vein/drive/game-mac.json", seat: "", why: "", seats }) }
+
+/// One Mac pane for ann's game, answering, with its offers in.
+fn ann_pane(mut p: testing.Phone<desktop.Msg>, mut app: desktop.App) {
+    assert p.tap(mut app, testing.words("Show game").nth(0))
+    p.fake("desk.run", ran("offers:studio|/code/ann/game", OFFERS), "offers")
+    p.fake("desk.run", ran("has:/code/ann/game", "{\"apps\":[{\"package\":\"game\",\"folder\":\".\",\"app_json\":{\"name\":\"The game\"}},{\"package\":\"game.bench\",\"folder\":\"bench\",\"app_json\":{\"name\":\"Bench\"}}]}"), "config")
+    p.says(mut app, state_of("/code/ann/game", "studio", ""))
+    p.wait(mut app, 0.2)
+}
+
+/// One asking, as it comes over the wire.
+fn ask_json(act: str, id: str = "c1", pane: str = "", to: str = "", app: str = "", on: str = "", device: str = "", project: str = "", unseen: bool = false) -> str {
+    let u = if unseen { "true" } else { "false" }
+    "{\"v\":1,\"id\":\"$id\",\"do\":\"$act\",\"pane\":\"$pane\",\"to\":\"$to\",\"app\":\"$app\",\"on\":\"$on\",\"device\":\"$device\",\"project\":\"$project\",\"unseen\":$u}"
+}
+
+/// Says one asking the way the plugin would, keyed by the plugin, and lets it land.
+fn ask(mut p: testing.Phone<desktop.Msg>, mut app: desktop.App, json: str, key: str = "k1") {
+    p.says(mut app, desk.Event.Asked { id: key.clone(), text: json.clone() })
+    p.wait(mut app, 0.2)
+}
+
+/// How many answers held `part` of their text.
+fn answered(p: testing.Phone<desktop.Msg>, part: str = "") -> u64 { p.asked("desk.answer", part) }
+
+test "state: what is on the stage, with refusals that match the screen in every state" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    assert p.asked("desk.listen") == 1
+    ann_pane(mut p, mut app)
+    ask(mut p, mut app, ask_json("state", "s1"))
+    assert answered(p, "\"id\":\"s1\"") == 1 && answered(p, "\"ok\":true") == 1
+    assert answered(p, "\"seat\":\"studio\"") == 1 && answered(p, "\"state\":\"Running\"") == 1 && answered(p, "\"offers\":[]") == 0
+    let st = app.control_state()
+    assert st.version == 1 && st.listed && st.front && st.focused == "studio" && st.layout == "side"
+    assert st.panes.len() == 1 && st.panes[0].refuses.stop == "" && st.panes[0].refuses.offers == "" && st.panes[0].refuses.input == ""
+    assert st.panes[0].reach.seat == "studio" && st.panes[0].focused && st.panes[0].visible
+    // Starting (opening): tools rest, reason shown, Stop still on — as on screen.
+    app.stage.panes[0].opening = 4990
+    let st = app.control_state()
+    assert st.panes[0].state == "Starting" && st.panes[0].refuses.offers == "Available when game has started." && st.panes[0].refuses.stop == ""
+    app.stage.panes[0].opening = 0
+    // Stopping: even Stop rests.
+    app.stopping = [desktop.stop_key("/code/ann/game", "game")]
+    let st = app.control_state()
+    assert st.panes[0].state == "Stopping" && st.panes[0].refuses.stop == "game is stopping."
+    app.stopping = []
+    // Failed but live: Restart on, tools rest with the restart reason.
+    app.stage.panes[0].why = "boom"
+    let st = app.control_state()
+    assert st.panes[0].state == "Failed" && st.panes[0].refuses.offers == "game is not answering. Restart it to use these." && st.panes[0].refuses.restart == ""
+    app.stage.panes[0].why = ""
+    // Stopped: Start on, tools rest with the stopped reason.
+    app.runs = [desktop.Run { app: "game", place: "mac", pid: .Some(8), project: "/code/bob/game" }]
+    app.stage.panes[0].why = "It does not run."
+    let st = app.control_state()
+    assert st.panes[0].state == "Stopped" && st.panes[0].refuses.offers == "game is stopped. Start it to use these." && st.panes[0].refuses.start == ""
+    app.runs = [desktop.Run { app: "game", place: "mac", pid: .Some(7), project: "/code/ann/game" }, desktop.Run { app: "game", place: "mac", pid: .Some(8), project: "/code/bob/game" }]
+    app.stage.panes[0].why = ""
+    // Checking: nothing answers yet.
+    app.listed = false
+    app.stage.panes[0].why = "Starting..."
+    let st = app.control_state()
+    assert st.panes[0].state == "Checking" && st.panes[0].refuses.offers == "Checking what is running…"
+    app.listed = true
+    app.stage.panes[0].why = ""
+    // An unknown pane, and an unknown action.
+    ask(mut p, mut app, ask_json("focus", "s2", "nope-9"), "k2")
+    assert answered(p, "\"code\":\"missing\"") == 1 && answered(p, "That pane is gone. Panes: studio.") == 1
+    ask(mut p, mut app, ask_json("frobnicate", "s3"), "k3")
+    assert answered(p, "\"code\":\"bad\"") == 1 && answered(p, "Unknown action frobnicate.") == 1
+}
+
+test "focus, away, layout, size and app: each does what the press does, twice over" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    ann_pane(mut p, mut app)
+    // One pane: layout refuses in the window's words.
+    ask(mut p, mut app, ask_json("layout", "a1", "", "side"), "k1")
+    assert answered(p, "Add another pane to see them side by side.") == 1 && answered(p, "\"code\":\"refused\"") == 1
+    assert p.tap(mut app, testing.containing("not on the stage")) && app.stage.panes.len() == 2 && app.stage.at == 1
+    // Focus the first pane by its seat.
+    ask(mut p, mut app, ask_json("focus", "a2", "studio"), "k2")
+    assert app.stage.at == 0 && answered(p, "studio is focused.") == 1
+    // Layout twice does not toggle back.
+    ask(mut p, mut app, ask_json("layout", "a3", "", "side"), "k3")
+    assert !app.stage.large
+    ask(mut p, mut app, ask_json("layout", "a4", "", "side"), "k4")
+    assert !app.stage.large
+    ask(mut p, mut app, ask_json("layout", "a5", "", "one"), "k5")
+    assert app.stage.large
+    ask(mut p, mut app, ask_json("layout", "a6", "", "one"), "k6")
+    assert app.stage.large
+    // Size by preset; an unknown one is bad, never fit.
+    ask(mut p, mut app, ask_json("size", "a7", "studio", "ipad"), "k7")
+    assert app.stage.panes[0].size_preset == "ipad" && answered(p, "studio is laid out as ipad.") == 1
+    ask(mut p, mut app, ask_json("size", "a8", "studio", "huge"), "k8")
+    assert app.stage.panes[0].size_preset == "ipad" && answered(p, "\"code\":\"bad\"") == 1
+    // Another app of the project, and one that is not its.
+    ask(mut p, mut app, ask_json("app", "a9", "studio", "nope"), "k9")
+    assert answered(p, "\"code\":\"bad\"") == 2 && app.stage.panes[0].app == "game"
+    ask(mut p, mut app, ask_json("app", "b1", "studio", "game.bench"), "k10")
+    assert app.stage.panes[0].app == "game.bench" && answered(p, "studio now shows game.bench.") == 1
+    // Away by seat, and away for a pane already gone is missing.
+    ask(mut p, mut app, ask_json("away", "b2", "studio-2"), "k11")
+    assert app.stage.panes.len() == 1 && app.stage.panes[0].seat == "studio"
+    ask(mut p, mut app, ask_json("away", "b3", "studio-2"), "k12")
+    assert answered(p, "\"code\":\"missing\"") == 1
+}
+
+test "start, stop and restart: refused where the screen refuses, asked where it asks" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    ann_pane(mut p, mut app)
+    // Running: restart is asked of its live session.
+    ask(mut p, mut app, ask_json("restart", "c1", "studio"), "k1")
+    assert p.asked("desk.run", "restartpane:") == 1 && answered(p, "\"ok\":true") >= 1
+    // Stopped: stop refuses with the stopped reason, start asks for a dev.
+    app.runs = [desktop.Run { app: "game", place: "mac", pid: .Some(8), project: "/code/bob/game" }]
+    app.stage.panes[0].why = "It does not run."
+    ask(mut p, mut app, ask_json("stop", "c2", "studio"), "k2")
+    assert answered(p, "game is stopped. Start it to use these.") == 1 && answered(p, "\"code\":\"refused\"") >= 1
+    let starts = p.asked("desk.start")
+    ask(mut p, mut app, ask_json("start", "c3", "studio"), "k3")
+    assert p.asked("desk.start") == starts + 1 && answered(p, "Asked studio to start game.") == 1
+    // Back to running, a stop stands the app Stopping; a second stop refuses while it stops.
+    app.runs = [desktop.Run { app: "game", place: "mac", pid: .Some(7), project: "/code/ann/game" }, desktop.Run { app: "game", place: "mac", pid: .Some(8), project: "/code/bob/game" }]
+    app.stage.panes[0].why = ""
+    app.started = []
+    p.fake("desk.run", ran("stopapp:/code/ann/game\tgame", "game stopped."), "stopapp:")
+    ask(mut p, mut app, ask_json("stop", "c4", "studio"), "k4")
+    assert p.asked("desk.run", "stopapp:/code/ann/game") == 1 && app.stopping.any({ k => k == desktop.stop_key("/code/ann/game", "game") })
+    ask(mut p, mut app, ask_json("stop", "c5", "studio"), "k5")
+    // Twice in the answers: once in the state the first stop returned, once in the refusal's words.
+    assert answered(p, "game is stopping.") == 2 && p.asked("desk.run", "stopapp:/code/ann/game") == 1
+}
+
+test "offers, go, visit and output: open is open, twice over" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    ann_pane(mut p, mut app)
+    ask(mut p, mut app, ask_json("offers", "d1", "studio", "open"), "k1")
+    assert app.stage.side && answered(p, "The valley") == 1 && answered(p, "/?map=valley") == 1
+    ask(mut p, mut app, ask_json("offers", "d2", "studio", "open"), "k2")
+    assert app.stage.side
+    ask(mut p, mut app, ask_json("offers", "d3", "studio", "closed"), "k3")
+    assert !app.stage.side
+    ask(mut p, mut app, ask_json("offers", "d4", "studio", "closed"), "k4")
+    assert !app.stage.side
+    ask(mut p, mut app, ask_json("go", "d5", "studio", "/?hour=dusk"), "k5")
+    assert app.stage.panes[0].at == "/?hour=dusk" && p.asked("beside.go") >= 1
+    ask(mut p, mut app, ask_json("visit", "d6", "studio", "eve"), "k6")
+    assert app.stage.panes[0].visit == "eve"
+    ask(mut p, mut app, ask_json("visit", "d7", "studio", "me"), "k7")
+    assert app.stage.panes[0].visit == ""
+    ask(mut p, mut app, ask_json("output", "d8", "studio", "open"), "k8")
+    assert app.stage.panes[0].output_open
+    ask(mut p, mut app, ask_json("output", "d9", "studio", "open"), "k9")
+    assert app.stage.panes[0].output_open
+    ask(mut p, mut app, ask_json("output", "e1", "studio", "closed"), "k10")
+    assert !app.stage.panes[0].output_open
+    // Stopped, offers rest with the stopped reason, as on screen.
+    app.runs = [desktop.Run { app: "game", place: "mac", pid: .Some(8), project: "/code/bob/game" }]
+    app.stage.panes[0].why = "It does not run."
+    ask(mut p, mut app, ask_json("offers", "e2", "studio", "open"), "k11")
+    assert answered(p, "game is stopped. Start it to use these.") == 1 && answered(p, "\"code\":\"refused\"") >= 1 && !app.stage.side
+}
+
+test "show, watch, join, run_on, dismiss and refresh: the window goes where it is told" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    p.fake("application.now", application.Event.Now(5000))
+    p.fake("beside.look", beside.Event.Went)
+    open_stage(mut p, mut app)
+    p.says(mut app, work_of("ann", [beside.Seat { name: "knight-maker", at: "/?model=knight:cut", worked: 4990 }]))
+    p.wait(mut app, 0.2)
+    let key = "/code/ann/game|game|knight-maker"
+    ask(mut p, mut app, ask_json("watch", "f1", "", key), "k1")
+    assert app.agents.shown && app.agents.large == key && answered(p, "Watching knight-maker.") == 1
+    ask(mut p, mut app, ask_json("watch", "f2", "", "pause"), "k2")
+    assert !app.agents.moves
+    ask(mut p, mut app, ask_json("watch", "f3", "", "resume"), "k3")
+    assert app.agents.moves
+    ask(mut p, mut app, ask_json("show", "f4", "", "agents"), "k4")
+    assert app.agents.shown
+    ask(mut p, mut app, ask_json("join", "f5", "", key), "k5")
+    assert app.stage.panes.len() == 1 && app.stage.panes[0].folder == "/code/ann/game" && !app.agents.shown
+    ask(mut p, mut app, ask_json("show", "f6", "", "project", "", "", "", "/code/notes"), "k6")
+    assert app.inside.folder == "/code/notes"
+    ask(mut p, mut app, ask_json("show", "f7", "", "stage"), "k7")
+    assert app.inside.folder == "" && !app.agents.shown
+    ask(mut p, mut app, ask_json("show", "f8", "", "devices"), "k8")
+    assert app.devices_open
+    ask(mut p, mut app, ask_json("show", "f9", "", "devices"), "k9")
+    assert app.devices_open
+    let shown = p.asked("desk.show")
+    ask(mut p, mut app, ask_json("show", "g1", "", "front"), "k10")
+    assert p.asked("desk.show") == shown + 1
+    app.devices = [desktop.Device { place: "sim", name: "One", id: "UDID-1", state: "on" }, desktop.Device { place: "sim", name: "Two", id: "UDID-2", state: "on" }]
+    ask(mut p, mut app, ask_json("run_on", "g2", "", "UDID-2"), "k11")
+    assert app.chosen == "sim|UDID-2"
+    ask(mut p, mut app, ask_json("run_on", "g3", "", "automatic"), "k12")
+    assert app.chosen == ""
+    ask(mut p, mut app, ask_json("run_on", "g4", "", "nope"), "k13")
+    assert answered(p, "\"code\":\"bad\"") >= 1
+    app.note = .Some(desktop.Note { good: false, title: "Nope", words: "it broke" })
+    app.stage.panes[0].hint = "careful"
+    ask(mut p, mut app, ask_json("dismiss", "g5"), "k14")
+    assert app.note is .None && app.stage.panes[0].hint == "careful"
+    app.note = .Some(desktop.Note { good: false, title: "Nope", words: "it broke" })
+    ask(mut p, mut app, ask_json("dismiss", "g6", "studio"), "k15")
+    assert app.note is .None && app.stage.panes[0].hint == ""
+    let (ps, devs) = (p.asked("desk.run", "--all"), p.asked("desk.run", "devices"))
+    ask(mut p, mut app, ask_json("refresh", "g7"), "k16")
+    assert p.asked("desk.run", "--all") == ps + 1 && p.asked("desk.run", "devices") == devs + 1
+}
+
+test "page: back and forward walk the web page, nowhere to go says so, a Mac pane is bad" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"web\",\"pid\":7,\"project\":\"/code/ann/game\"}]"))
+    p.fake("desk.run", ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"web\",\"pid\":7,\"project\":\"/code/ann/game\"}]"), "--all")
+    p.fake("desk.read", desk.Event.Read { tag: "webfile:studio", text: "{\"app\":\"game\",\"place\":\"web\",\"port\":5123,\"token\":\"abc\"}" })
+    assert p.tap(mut app, "Show game on the web")
+    p.wait(mut app, 0.6)
+    assert app.stage.panes.len() == 1 && app.stage.panes[0].kind == "web" && app.stage.panes[0].url == "http://localhost:5123/#vein=abc"
+    // Nowhere to go: said, and nothing sent to the page.
+    let told = p.asked("webview.tell")
+    ask(mut p, mut app, ask_json("page", "h1", "studio", "back"), "k1")
+    assert answered(p, "There is no page to go to.") == 1 && p.asked("webview.tell") == told
+    p.says(mut app, webview.Event.Changed(webview.Page { url: "http://localhost:5123/recipes/5", title: "The route", back: true, forward: true }))
+    p.wait(mut app, 0.2)
+    ask(mut p, mut app, ask_json("page", "h2", "studio", "back"), "k2")
+    assert p.asked("webview.tell") == told + 1
+    ask(mut p, mut app, ask_json("page", "h3", "studio", "forward"), "k3")
+    assert p.asked("webview.tell") == told + 2
+    ask(mut p, mut app, ask_json("page", "h4", "studio", "reload"), "k4")
+    assert p.asked("webview.tell") == told + 3
+    ask(mut p, mut app, ask_json("page", "h5", "studio", "browser"), "k5")
+    assert p.asked("desk.run", "webopen:") == 1
+    // A Mac pane has no page: bad, in so many words.
+    assert p.tap(mut app, testing.words("Put away").inside("game, Web pane"))
+    assert p.tap(mut app, testing.words("Show game").nth(0))
+    p.wait(mut app, 0.2)
+    ask(mut p, mut app, ask_json("page", "h6", "studio", "back"), "k6")
+    assert answered(p, "\"code\":\"bad\"") == 1 && answered(p, "studio is not a web pane.") == 1
+}
+
+test "add refuses what is not running and puts up what is; device picks the pane's device" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    ask(mut p, mut app, ask_json("add", "i1", "", "", "notes", "mac", "", "/code/notes"), "k1")
+    assert answered(p, "Run a project first.") == 1 && answered(p, "\"code\":\"refused\"") == 1 && app.stage.panes.len() == 0
+    ask(mut p, mut app, ask_json("add", "i2", "", "", "game", "", "", "/code/ann/game"), "k2")
+    assert app.stage.panes.len() == 1 && app.stage.panes[0].kind == "mac" && app.stage.at == 0
+    assert answered(p, "game at studio is on the stage.") == 1
+    // A simulator pane, and its device picked over the channel as the menu picks it.
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"sim\",\"pid\":7,\"project\":\"/code/ann/game\",\"device\":\"UDID-1\"}]"))
+    p.fake("desk.run", ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"sim\",\"pid\":7,\"project\":\"/code/ann/game\",\"device\":\"UDID-1\"}]"), "--all")
+    p.fake("desk.run", ran("dsee:studio-2", "{\"width\":402,\"height\":874,\"dark\":false,\"moving\":false,\"elements\":[]}"), "see")
+    p.fake("desk.run", ran("dpic:studio-2", "{}"), "picture")
+    ask(mut p, mut app, ask_json("add", "i3", "", "", "game", "sim", "UDID-1", "/code/ann/game"), "k2b")
+    p.wait(mut app, 0.6)
+    assert app.stage.panes.len() == 2 && app.stage.panes[1].kind == "sim" && app.stage.panes[1].device == "UDID-1"
+    app.devices = [desktop.Device { place: "sim", name: "One", id: "UDID-1", state: "on" }, desktop.Device { place: "sim", name: "Two", id: "UDID-2", state: "on" }]
+    ask(mut p, mut app, ask_json("device", "i3", "studio-2", "UDID-2"), "k3")
+    assert app.stage.panes[1].device == "UDID-2" && answered(p, "studio-2 is on UDID-2.") == 1
+    app.stage.panes[1].opening = 0
+    ask(mut p, mut app, ask_json("device", "i4", "studio-2", "automatic"), "k4")
+    assert app.stage.panes[1].device == "" && answered(p, "studio-2 is on automatic.") == 1
+}
+
+test "before the first ps an asking waits, and runs when it answers" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { tool: .Ready }
+    p.says(mut app, desk.Event.Asked { id: "k1", text: ask_json("state", "w1") })
+    assert answered(p) == 0 && p.asked("desk.run", "--all") == 1 && app.control_waits.len() == 1
+    p.says(mut app, ran("ps:1", runs2()))
+    p.wait(mut app, 0.3)
+    assert app.listed && answered(p, "\"id\":\"w1\"") == 1 && answered(p, "\"ok\":true") == 1 && app.control_waits.len() == 0
+}
+
+test "an asking that is over never runs, though its ps answers after" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { tool: .Ready }
+    p.says(mut app, desk.Event.Asked { id: "k1", text: ask_json("layout", "w2", "", "one") })
+    assert app.control_waits.len() == 1
+    p.says(mut app, desk.Event.AskedOver("k1"))
+    assert app.control_waits.len() == 0
+    p.says(mut app, ran("ps:1", runs2()))
+    p.wait(mut app, 0.3)
+    assert answered(p) == 0 && !app.stage.large
+    // And a failed ps answers what waited with its words, not_ready.
+    let q = testing.phone_of<desktop.Msg>(1280, 820)
+    let other = desktop.App { tool: .Ready }
+    q.says(mut other, desk.Event.Asked { id: "k9", text: ask_json("state", "w9") })
+    q.says(mut other, ran("ps:1", "vein broke badly", 1))
+    q.wait(mut other, 0.3)
+    assert q.asked("desk.answer", "\"code\":\"not_ready\"") == 1 && q.asked("desk.answer", "vein broke badly") == 1
+}
+
+test "behind another app a state ask causes exactly one ps, and idle asks none" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    p.fake("desk.run", ran("ps:1", runs2()), "--all")
+    p.says(mut app, desk.Event.Front(false))
+    let before = p.asked("desk.run", "--all")
+    ask(mut p, mut app, ask_json("state", "x1"), "k1")
+    assert p.asked("desk.run", "--all") == before + 1 && answered(p, "\"id\":\"x1\"") == 1
+    p.wait(mut app, 30.0)
+    assert p.asked("desk.run", "--all") == before + 1 && answered(p) == 1
+}
+
+test "a wrong version changes nothing and answers version; no vein answers not_ready" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    ann_pane(mut p, mut app)
+    let (panes, at, starts) = (app.stage.panes.len(), app.stage.at, p.asked("desk.start"))
+    p.says(mut app, desk.Event.Asked { id: "k1", text: "{\"v\":2,\"id\":\"v1\",\"do\":\"away\",\"pane\":\"studio\"}" })
+    p.wait(mut app, 0.2)
+    assert answered(p, "\"code\":\"version\"") == 1 && answered(p, "\"panes\"") == 0
+    assert app.stage.panes.len() == panes && app.stage.at == at && p.asked("desk.start") == starts
+    // Nothing to run vein with: state is not_ready in the window's words, refresh looks again.
+    let q = testing.phone_of<desktop.Msg>(1280, 820)
+    let none = desktop.App { system: q.system }
+    q.fake("desk.find", desk.Event.Missing("/Users/a/bin/vein"))
+    q.says(mut none, native.Life.Started)
+    q.wait(mut none, 0.3)
+    assert q.wait_for(mut none, "vein was not found")
+    q.says(mut none, desk.Event.Asked { id: "k1", text: ask_json("state", "m1") })
+    q.wait(mut none, 0.2)
+    assert q.asked("desk.answer", "\"code\":\"not_ready\"") == 1 && q.asked("desk.answer", "vein has not been found") == 1
+    let finds = q.asked("desk.find")
+    q.says(mut none, desk.Event.Asked { id: "k2", text: ask_json("refresh", "m2") })
+    q.wait(mut none, 0.2)
+    assert q.asked("desk.find") == finds + 1 && q.asked("desk.answer", "\"ok\":true") == 1
+}
+
+test "run starts the app at its place through this app, and joins a start already going" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open_stage(mut p, mut app)
+    let starts = p.asked("desk.start")
+    ask(mut p, mut app, ask_json("run", "r1", "", "", "notes", "mac", "", "/code/notes", true), "k1")
+    assert p.asked("desk.start") == starts + 1 && p.asked("desk.start", "notes") == starts + 1
+    assert answered(p, "Starting notes on this Mac.") == 1
+    ask(mut p, mut app, ask_json("run", "r2", "", "", "notes", "mac", "", "/code/notes", true), "k2")
+    assert p.asked("desk.start") == starts + 1 && answered(p, "notes is starting on this Mac.") == 1
+    // An app already live at its place is asked, not started again.
+    ask(mut p, mut app, ask_json("run", "r3", "", "", "game", "mac", "", "/code/ann/game", true), "k3")
+    assert answered(p, "game is live on this Mac.") == 1 && p.asked("desk.start") == starts + 1 && p.asked("desk.run", "session") >= 1
+}

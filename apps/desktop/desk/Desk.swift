@@ -1,4 +1,6 @@
 import Darwin
+import Network
+import Security
 import UIKit
 import UniformTypeIdentifiers
 
@@ -13,6 +15,16 @@ final class DeskPlugin: Plugin, DeskCalls {
     /// What `Start` began, by its tag: the pid, which is also its group, so `End` can stop it. An entry goes when
     /// its `Ended` is sent.
     private var started: [String: pid_t] = [:]
+    /// The control channel's listener, its discovery file, and what is being asked over it, by the plugin's own key
+    /// for the asking (never the asker's id, which another asker could reuse).
+    private var listener: NWListener?
+    private var listenerPath = ""
+    private var terminateSeen = false
+    private var askedCount = 0
+    private var pending: [String: NWConnection] = [:]
+    private var pendingClient: [String: String] = [:]
+    private var pendingHeld: [String: Int] = [:]
+    private var pendingTimers: [String: DispatchWorkItem] = [:]
 
     /// The pictures of running apps that `vein do picture` wrote: the key is which taking it was, then the file. Nothing
     /// else is read.
@@ -194,6 +206,217 @@ final class DeskPlugin: Plugin, DeskCalls {
         return .done
     }
 
+    /// Listens on this Mac's loopback only, on a port nobody chose, for the control channel: one asking per
+    /// connection, a token and then a line of JSON, answered with one line. Anything that cannot listen leaves
+    /// the app running with no channel, and says nothing.
+    func listen(answers: Answers<DeskEvent>) async throws {
+        guard listener == nil else { return }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { return }
+        let token = bytes.map { String(format: "%02x", $0) }.joined()
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: 0)
+        let listener: NWListener
+        do {
+            listener = try NWListener(using: params)
+        } catch {
+            return
+        }
+        self.listener = listener
+        if !terminateSeen {
+            terminateSeen = true
+            NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.removeDiscovery() }
+            }
+        }
+        listener.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            MainActor.assumeIsolated {
+                switch state {
+                case .ready:
+                    if let port = listener.port { self.writeDiscovery(port: port.rawValue, token: token) }
+                case .failed:
+                    self.removeDiscovery()
+                default:
+                    break
+                }
+            }
+        }
+        listener.newConnectionHandler = { [weak self] conn in
+            guard let self else { conn.cancel(); return }
+            MainActor.assumeIsolated {
+                if self.pending.count >= 8 {
+                    conn.cancel()
+                } else {
+                    self.take(conn, token: token, answers: answers)
+                }
+            }
+        }
+        listener.start(queue: .main)
+    }
+
+    /// Sends the app's answer to one asking, one line, and lets the asking go.
+    func answer(id: String, text: String) async throws -> DeskEvent {
+        guard let conn = pending[id] else { return .done }
+        send(Self.patched(text) + "\n", on: conn) { [weak self] in self?.finishAsking(id) }
+        return .done
+    }
+
+    /// Takes one asking off a connection: a line of at most 16 KB, whose first word is the token. What looks
+    /// like HTTP, or carries no token of ours, is closed without an answer.
+    private func take(_ conn: NWConnection, token: String, answers: Answers<DeskEvent>) {
+        conn.start(queue: .main)
+        receive(into: LineBox(), on: conn, token: token, answers: answers)
+    }
+
+    private func receive(into box: LineBox, on conn: NWConnection, token: String, answers: Answers<DeskEvent>) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { [weak self, weak conn] chunk, _, complete, error in
+            guard let self, let conn else { return }
+            if let chunk, !chunk.isEmpty {
+                box.data.append(chunk)
+                if box.data.count > 16_384 {
+                    MainActor.assumeIsolated { conn.cancel() }
+                    return
+                }
+                if let end = box.data.firstIndex(of: 10) {
+                    let line = Data(box.data[box.data.startIndex..<end])
+                    MainActor.assumeIsolated { self.heard(line, on: conn, token: token, answers: answers) }
+                    return
+                }
+            }
+            if error != nil || complete {
+                MainActor.assumeIsolated { conn.cancel() }
+                return
+            }
+            MainActor.assumeIsolated { self.receive(into: box, on: conn, token: token, answers: answers) }
+        }
+    }
+
+    /// One line heard: the token compared in constant time, the asking keyed by our own counter and held so a
+    /// hidden window is served, and 8 s to answer before it is over.
+    private func heard(_ line: Data, on conn: NWConnection, token: String, answers: Answers<DeskEvent>) {
+        guard let text = String(data: line, encoding: .utf8) else { conn.cancel(); return }
+        for prefix in ["GET ", "POST", "HEAD", "OPTI", "PUT "] where text.hasPrefix(prefix) { conn.cancel(); return }
+        guard let space = text.firstIndex(of: " ") else { conn.cancel(); return }
+        let given = String(text[text.startIndex..<space])
+        let json = String(text[text.index(after: space)...])
+        guard Self.same(given, token) else { conn.cancel(); return }
+        askedCount += 1
+        let key = "\(askedCount)"
+        pending[key] = conn
+        pendingClient[key] = Self.clientID(in: json)
+        pendingHeld[key] = hold()
+        conn.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            MainActor.assumeIsolated {
+                guard self.pending[key] != nil else { return }
+                if case .cancelled = state { self.over(key, answers: answers) }
+                if case .failed = state { self.over(key, answers: answers) }
+            }
+        }
+        answers.send(.asked(id: key, text: json))
+        let timer = DispatchWorkItem { [weak self] in self?.over(key, answers: answers) }
+        pendingTimers[key] = timer
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: timer)
+    }
+
+    /// The asking is over with no answer from the app (the time ran out, or the asker went away): the app is told
+    /// so it can drop the asking and it never runs late, and the asker, if still there, is answered `not_ready`.
+    private func over(_ key: String, answers: Answers<DeskEvent>) {
+        guard let conn = pending[key] else { return }
+        answers.send(.askedOver(key))
+        let client = pendingClient[key] ?? ""
+        send("{\"v\":1,\"id\":\"\(client)\",\"ok\":false,\"code\":\"not_ready\",\"words\":\"Vein Desktop did not answer in time.\"}\n", on: conn) { [weak self] in
+            self?.finishAsking(key)
+        }
+    }
+
+    /// Lets one asking go: its timer, its hold, and its connection.
+    private func finishAsking(_ key: String) {
+        pendingTimers[key]?.cancel()
+        pendingTimers.removeValue(forKey: key)
+        if let held = pendingHeld.removeValue(forKey: key) { finish(held) }
+        pendingClient.removeValue(forKey: key)
+        if let conn = pending.removeValue(forKey: key) { conn.cancel() }
+    }
+
+    private func send(_ text: String, on conn: NWConnection, then after: @escaping () -> Void) {
+        conn.send(content: Data(text.utf8), completion: .contentProcessed { _ in after() })
+    }
+
+    /// The asker's own id inside its JSON, "" when there is none to read.
+    private static func clientID(in json: String) -> String {
+        guard let data = json.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let id = object["id"] as? String else { return "" }
+        return id
+    }
+
+    /// Whether two tokens are the same, compared without regard to where they first differ.
+    private static func same(_ a: String, _ b: String) -> Bool {
+        let x = Array(a.utf8)
+        let y = Array(b.utf8)
+        var diff = x.count ^ y.count
+        for i in 0..<max(x.count, y.count) {
+            diff |= Int(i < x.count ? x[i] : 0) ^ Int(i < y.count ? y[i] : 0)
+        }
+        return diff == 0
+    }
+
+    /// The app's answer with this process's pid written where the state says whose it is: the app cannot know it.
+    private static func patched(_ text: String) -> String {
+        guard let data = text.data(using: .utf8),
+              var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var state = object["state"] as? [String: Any] else { return text }
+        state["pid"] = ProcessInfo.processInfo.processIdentifier
+        object["state"] = state
+        guard let out = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]),
+              let text = String(data: out, encoding: .utf8) else { return text }
+        return text
+    }
+
+    /// Writes who is listening where `vein` looks for it: a folder of this user's alone, and a file to match,
+    /// written beside its name and renamed over it so a reader never sees half of it.
+    private func writeDiscovery(port: UInt16, token: String) {
+        let dir = "\(NSHomeDirectory())/.vein/desktop/control"
+        let files = FileManager.default
+        do {
+            try files.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        } catch {
+            return
+        }
+        try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir)
+        let info: [String: Any] = [
+            "protocol": 1,
+            "version": (Bundle.main.object(forInfoDictionaryKey: "VeinVersion") as? String)
+                ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "",
+            "pid": ProcessInfo.processInfo.processIdentifier,
+            "port": Int(port),
+            "token": token,
+            "started_at": Int(Date().timeIntervalSince1970),
+            "app": Bundle.main.bundlePath,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: info, options: [.sortedKeys]) else { return }
+        let file = "\(dir)/\(ProcessInfo.processInfo.processIdentifier).json"
+        let tmp = file + ".new"
+        try? files.removeItem(atPath: tmp)
+        guard files.createFile(atPath: tmp, contents: data, attributes: [.posixPermissions: 0o600]),
+              rename(tmp, file) == 0 else {
+            try? files.removeItem(atPath: tmp)
+            return
+        }
+        listenerPath = file
+    }
+
+    private func removeDiscovery() {
+        if !listenerPath.isEmpty {
+            try? FileManager.default.removeItem(atPath: listenerPath)
+            listenerPath = ""
+        }
+        listener?.cancel()
+        listener = nil
+    }
+
     /// Reads one small JSON file that `vein` wrote in a project's .vein/drive, and nothing else. The size is
     /// asked of the file itself before it is read, and the suffix is checked on the path with symlinks
     /// resolved, so a link out of .vein/drive is not read through.
@@ -258,6 +481,11 @@ final class DeskPlugin: Plugin, DeskCalls {
     /// The number a program ended with, or 128 and the signal that ended it.
     nonisolated static func code(_ status: Int32) -> Int { Int(status & 0x7f == 0 ? status >> 8 : 128 + (status & 0x7f)) }
 
+}
+
+/// One asking being read off a connection, until its line is whole.
+private final class LineBox {
+    var data = Data()
 }
 
 /// Waits for one program, on the main queue: an exit from a process source, a short poll beside it for an exit

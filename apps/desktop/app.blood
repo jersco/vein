@@ -153,6 +153,8 @@ pub struct App {
     ps_wait: u64 = 0
     /// The menu of the menu bar is open and has not been told what runs now.
     menu_waits: bool = false
+    /// Askings over the control channel that wait for a fresh `ps`, by the plugin's key and their JSON.
+    control_waits: Vec<(str, str)> = []
     system: vein.System = vein.System {}
     dirty: bool = false
 }
@@ -442,10 +444,11 @@ fn App.ran(mut s: App, tag: str, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
         s.asking_runs = false
         s.ps_wait = 0
         // `ps` of an older vein does not know `--all`, and says so as a wrong word: code 2.
-        if code == 2 { s.tool = .Old; s.release_starts(true, mut cmds); return }
+        if code == 2 { s.tool = .Old; s.release_starts(true, mut cmds); s.release_controls(mut cmds); return }
         if code != 0 {
             s.note = .Some(Note { good: false, title: NO_RUNS, words: last_lines(out) })
             s.release_starts(true, mut cmds)
+            s.release_controls(mut cmds)
             return
         }
         s.mended(NO_RUNS)
@@ -469,6 +472,7 @@ fn App.ran(mut s: App, tag: str, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
         s.stopping.retain { k => s.runs.any({ r => r.project == k.split("\t")[0] && r.app == k.split("\t")[1].clone() && r.pid is .Some(_) }) }
         s.listed = true
         s.release_starts(false, mut cmds)
+        s.release_controls(mut cmds)
         s.put_wanted()
         s.name_panes()
         s.offers_anew(mut cmds)
@@ -632,6 +636,7 @@ fn App.failed(mut s: App, e: native.Error, mut cmds: ui.Cmds<Msg>) {
             s.pump_input_at(i, mut cmds)
         }
         s.note = .Some(Note { good: false, title: "That did not work", words: e.words.clone() })
+        s.release_controls(mut cmds)
         return
     }
     // A failure laid on a pane, a hint or a row is not also a notice; the notice is for failures with
@@ -753,6 +758,10 @@ fn App.failed(mut s: App, e: native.Error, mut cmds: ui.Cmds<Msg>) {
         }
     }
     if note_it { s.note = .Some(Note { good: false, title: "That did not work", words: e.words.clone() }) }
+    // What waited for this `ps` over the control channel is answered now, after the notice it reads.
+    if tag == "ps" || tag.starts_with("ps:") {
+        if s.ps_current(tag.clone()) { s.release_controls(mut cmds) }
+    }
 }
 
 /// Whether started entry `x` is one a parsed `dev:` tag ends or lines: the tag's fields, with ""
@@ -818,6 +827,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let _ = native.send(mut cmds, desk.Call.Drops)
             let _ = native.send(mut cmds, desk.Call.Front)
             let _ = native.send(mut cmds, desk.Call.Bar)
+            let _ = native.send(mut cmds, desk.Call.Listen)
             let _ = beside.watch(mut cmds)
             if s.stage.panes.len() > 0 { s.stage.split.show(1, 0) }
             s.poll_on(mut cmds)
@@ -884,6 +894,8 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Desk(.Dropped(path)) => { if s.tool is .Ready { s.dropped(path, mut cmds) } }
         .Desk(.MenuOpened) => { s.menu_opened(mut cmds); if s.tool is .Ready { s.ask_devices(mut cmds) } }
         .Desk(.Chose(tag)) => s.chose(tag, mut cmds)
+        .Desk(.Asked { id, text }) => s.control(id.clone(), text.clone(), mut cmds)
+        .Desk(.AskedOver(id)) => s.control_over(id.clone())
         .Desk(.Done) => ()
         .Desk(.Failed(e)) => s.failed(e.clone(), mut cmds)
         .Beside(.Says(x)) => { s.agents.hears(x); if x.seat != "" { s.pane_says(x, mut cmds) } else { s.others_at(x) } }
@@ -940,16 +952,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     return
                 }
             }
-            if s.cannot(.AddPane(folder.clone(), app.clone())) != "" { return }
-            s.put(folder.clone(), app.clone(), kind_of(place.clone()))
-            let last = s.stage.panes.len() - 1
-            if s.stage.panes[last].device == "" && device != "" { s.stage.panes[last].device = device.clone(); s.keep_panes() }
-            let seat = s.stage.panes[last].seat.clone()
-            let outcome = s.begin_place(folder.clone(), app.clone(), kind_of(place.clone()), s.stage.panes[last].device.clone(), seat, kind_of(place.clone()) == "mac", mut cmds)
-            if outcome == "live" && kind_of(place.clone()) != "mac" { s.stage.panes[last].why = "Opening $app on ${kind_words_of(kind_of(place.clone()))}…" }
-            else if outcome == "starting" || outcome == "building" { s.stage.panes[last].why = "$app is starting ${kind_words_of(kind_of(place.clone()))}; this pane shows it when it is up." }
-            else if outcome == "spawned" { s.stage.panes[last].why = "Starting..." }
-            if kind_of(place.clone()) != "mac" { s.poll_on(mut cmds) }
+            let _ = s.add_pane(folder.clone(), app.clone(), kind_of(place.clone()), device.clone(), true, mut cmds)
         }
         .TurnOn(key) => {
             if s.turning.any({ k => k == key }) { return }

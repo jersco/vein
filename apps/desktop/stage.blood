@@ -825,6 +825,73 @@ fn App.keep_panes(mut s: App) {
     s.dirty = true
 }
 
+/// Puts one pane up for `app` of `folder` at `kind`, on `device` ("" for automatic), and gets it live there when
+/// `start` says so: the picking of a place in the add-a-pane menu, a project's own view and this pane opened from
+/// there all do exactly this. A pane opened from a project's view on this Mac is not started by `start` false: it
+/// only stands there, as it did. The new pane's seat, or "" when the stage refuses it.
+fn App.add_pane(mut s: App, folder: str, app: str, kind: str, device: str, start: bool, mut cmds: ui.Cmds<Msg>) -> str {
+    let kind = kind_of(kind)
+    // A full stage refuses the pane before anything is started for it.
+    if s.cannot(.AddPane(folder.clone(), app.clone())) != "" { return "" }
+    s.put(folder.clone(), app.clone(), kind.clone())
+    if s.stage.panes.len() == 0 { return "" }
+    let last = s.stage.panes.len() - 1
+    if device != "" { s.stage.panes[last].device = device.clone(); s.keep_panes() }
+    let seat = s.stage.panes[last].seat.clone()
+    if start {
+        let outcome = s.begin_place(folder.clone(), app.clone(), kind.clone(), s.stage.panes[last].device.clone(), seat.clone(), kind == "mac", mut cmds)
+        if outcome == "live" && kind != "mac" {
+            // Its session is already up: this pane is opening there, not starting — say so plainly.
+            s.stage.panes[last].why = "Opening $app on ${kind_words_of(kind.clone())}…"
+        } else if outcome == "starting" || outcome == "building" {
+            // A start for exactly this folder, app, place and device is already on its way, or
+            // its build is still going in `ps`: say so on this pane rather than leave it in silence.
+            s.stage.panes[last].why = "$app is starting ${kind_words_of(kind.clone())}; this pane shows it when it is up."
+        } else if outcome == "spawned" {
+            s.stage.panes[last].why = "Starting..."
+        }
+        if kind != "mac" { s.poll_on(mut cmds) }
+    }
+    seat
+}
+
+/// The one device the pane with `seat` shows, by its identifier ("" for automatic), as the device menu picks it:
+/// a live one is asked for there, a Stopped pane only remembers the choice for its Start.
+fn App.set_device(mut s: App, seat: str, id: str, mut cmds: ui.Cmds<Msg>) {
+    let i = s.pane_index_of(seat.clone()) ?? u64.MAX
+    if i == u64.MAX { return }
+    let kind = s.stage.panes[i].kind.clone()
+    let folder = s.stage.panes[i].folder.clone()
+    let app = s.stage.panes[i].app.clone()
+    let st = s.pane_state(s.stage.panes[i].clone())
+    s.stage.panes[i].device = id.clone()
+    s.stage.panes[i].see_sig = ""
+    s.stage.panes[i].see_wide = 0
+    s.stage.panes[i].see_high = 0
+    s.stage.panes[i].still = 0
+    s.stage.panes[i].touch = .None
+    // Choosing a device on a Stopped pane only selects it; Start then uses it.
+    if id != "" && !(st.kind is .Stopped) {
+        let words = device_words_of(s.stage.panes[i].clone(), s.devices.clone())
+        let outcome = s.begin_place(folder, app.clone(), kind.clone(), id, seat.clone(), false, mut cmds)
+        if outcome == "live" { s.stage.panes[i].why = "Opening $app on $words…" }
+        else if outcome == "starting" || outcome == "building" { s.stage.panes[i].why = "No $app running on $words yet. Start it there, and this pane will picture it." }
+        else if outcome == "spawned" { s.stage.panes[i].why = "Starting $app on $words…" }
+        if kind != "mac" { s.poll_on(mut cmds) }
+    } else if id == "" && (s.stage.panes[i].why.starts_with("No $app running on") || s.stage.panes[i].why.starts_with("Starting $app on") || s.stage.panes[i].why.starts_with("Opening $app on")) {
+        s.stage.panes[i].why = ""
+    }
+    s.keep_panes()
+}
+
+/// The size the pane with `seat` is laid out at, as the size menu picks it.
+fn App.set_size(mut s: App, seat: str, preset: str) {
+    let i = s.pane_index_of(seat.clone()) ?? u64.MAX
+    if i == u64.MAX { return }
+    s.stage.panes[i].size_preset = preset_of(preset)
+    s.keep_panes()
+}
+
 /// What stood there when the app was left stands there again. What does not run says so, and is not started by itself.
 fn stage_of(kept: Vec<KeptPane>, at: u64, several: bool) -> Stage {
     let out = Stage { at: if at < kept.len() && at < MOST { at } else { 0 }, large: if kept.len() == 0 { false } else { !several } }
@@ -1188,16 +1255,7 @@ fn App.on_stage(mut s: App, msg: StageMsg, mut cmds: ui.Cmds<Msg>) {
                     return
                 }
             }
-            if s.cannot(.AddPane(folder.clone(), app.clone())) != "" { return }
-            s.put(folder.clone(), app.clone(), kind.clone())
-            let last = s.stage.panes.len() - 1
-            if device != "" { s.stage.panes[last].device = device.clone(); s.keep_panes() }
-            let seat = s.stage.panes[last].seat.clone()
-            let outcome = s.begin_place(folder.clone(), app.clone(), kind.clone(), s.stage.panes[last].device.clone(), seat, kind == "mac", mut cmds)
-            if outcome == "live" && kind != "mac" { s.stage.panes[last].why = "Opening $app on ${kind_words_of(kind.clone())}…" }
-            else if outcome == "starting" || outcome == "building" { s.stage.panes[last].why = "$app is starting ${kind_words_of(kind.clone())}; this pane shows it when it is up." }
-            else if outcome == "spawned" { s.stage.panes[last].why = "Starting..." }
-            if kind != "mac" { s.poll_on(mut cmds) }
+            let _ = s.add_pane(folder.clone(), app.clone(), kind.clone(), device.clone(), true, mut cmds)
         }
         .MoreMenu(seat, bucket) => {
             let i = s.pane_index_of(seat.clone()) ?? u64.MAX
@@ -1240,28 +1298,7 @@ fn App.on_stage(mut s: App, msg: StageMsg, mut cmds: ui.Cmds<Msg>) {
             if i == u64.MAX { return }
             if s.cannot(.DeviceMenu(seat.clone())) != "" { return }
             let picked = if k == 0 { "" } else if k - 1 < s.stage.device_choices.len() { s.stage.device_choices[k - 1].clone() } else { return }
-            let kind = s.stage.panes[i].kind.clone()
-            let folder = s.stage.panes[i].folder.clone()
-            let app = s.stage.panes[i].app.clone()
-            let st = s.pane_state(s.stage.panes[i].clone())
-            s.stage.panes[i].device = picked.clone()
-            s.stage.panes[i].see_sig = ""
-            s.stage.panes[i].see_wide = 0
-            s.stage.panes[i].see_high = 0
-            s.stage.panes[i].still = 0
-            s.stage.panes[i].touch = .None
-            // Choosing a device on a Stopped pane only selects it; Start then uses it.
-            if picked != "" && !(st.kind is .Stopped) {
-                let words = device_words_of(s.stage.panes[i].clone(), s.devices.clone())
-                let outcome = s.begin_place(folder, app.clone(), kind.clone(), picked, seat.clone(), false, mut cmds)
-                if outcome == "live" { s.stage.panes[i].why = "Opening $app on $words…" }
-                else if outcome == "starting" || outcome == "building" { s.stage.panes[i].why = "No $app running on $words yet. Start it there, and this pane will picture it." }
-                else if outcome == "spawned" { s.stage.panes[i].why = "Starting $app on $words…" }
-                if kind != "mac" { s.poll_on(mut cmds) }
-            } else if picked == "" && (s.stage.panes[i].why.starts_with("No $app running on") || s.stage.panes[i].why.starts_with("Starting $app on") || s.stage.panes[i].why.starts_with("Opening $app on")) {
-                s.stage.panes[i].why = ""
-            }
-            s.keep_panes()
+            s.set_device(seat.clone(), picked, mut cmds)
         }
         .Find(typed) => s.stage.find = typed.clone()
         .Fold(group) => { if s.stage.turned.any({ x => x == group }) { s.stage.turned.retain { x => x != group } } else { s.stage.turned.push(group.clone()) } }
@@ -1279,26 +1316,8 @@ fn App.on_stage(mut s: App, msg: StageMsg, mut cmds: ui.Cmds<Msg>) {
                 found
             }
             if app == "" { s.note = .Some(Note { good: false, title: "Nothing runs there yet", words: "Start the app at ${kind_words_of(kind)} first, or open its project and press Run." }); return }
-            // A full stage refuses the pane before anything is started for it.
-            if s.cannot(.AddPane(folder.clone(), app.clone())) != "" { return }
-            s.put(folder.clone(), app.clone(), kind.clone())
-            if kind != "mac" {
-                let last = s.stage.panes.len() - 1
-                let dev = s.stage.panes[last].device.clone()
-                let seat = s.stage.panes[last].seat.clone()
-                let outcome = s.begin_place(folder.clone(), app.clone(), kind.clone(), dev, seat, false, mut cmds)
-                if outcome == "live" {
-                    // Its session is already up: this pane is opening there, not starting — say so plainly.
-                    s.stage.panes[last].why = "Opening $app on ${kind_words_of(kind.clone())}…"
-                } else if outcome == "starting" || outcome == "building" {
-                    // A start for exactly this folder, app, place and device is already on its way, or
-                    // its build is still going in `ps`: say so on this pane rather than leave it in silence.
-                    s.stage.panes[last].why = "$app is starting ${kind_words_of(kind.clone())}; this pane shows it when it is up."
-                } else if outcome == "spawned" {
-                    s.stage.panes[last].why = "Starting..."
-                }
-                s.poll_on(mut cmds)
-            }
+            // A pane opened here is started at every place but this Mac: there it only stands, as it did.
+            let _ = s.add_pane(folder.clone(), app.clone(), kind.clone(), "", kind != "mac", mut cmds)
         }
         .SizePick(seat) => {
             let i = s.pane_index_of(seat.clone()) ?? u64.MAX
@@ -1308,7 +1327,7 @@ fn App.on_stage(mut s: App, msg: StageMsg, mut cmds: ui.Cmds<Msg>) {
         .Sized(which) => {
             s.stage.sizing = .None
             let i = s.stage.at
-            if which is .Some(k) && i < s.stage.panes.len() && k < PRESET_NAMES.len() { s.stage.panes[i].size_preset = PRESET_NAMES[k].clone(); s.keep_panes() }
+            if which is .Some(k) && i < s.stage.panes.len() && k < PRESET_NAMES.len() { let seat = s.stage.panes[i].seat.clone(); s.set_size(seat, PRESET_NAMES[k].clone()) }
         }
         .PollPanes => { s.stage.polling = false; s.poll_once(mut cmds); s.poll_on(mut cmds) }
         .DownDevice(seat, x, y, clicks, at) => {
