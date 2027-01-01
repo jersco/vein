@@ -1,0 +1,219 @@
+/// Who is at work: everybody with a seat of their own in an app that `vein dev` runs on this Mac, in any project and any copy of
+/// one. They are seen side by side, each picture what that one sees, live. Who starts comes by themselves, and who has done
+/// nothing for a while goes.
+namespace desktop
+
+/// Somebody at work: `seat` in `app` of `folder`, with the address they opened last.
+pub struct Agent { pub folder: str, pub app: str, pub seat: str, pub at: str, pub worked: i64 }
+
+/// Who works in one app, as the plugin said it last.
+pub struct Work { pub file: str, pub seats: Vec<beside.Seat> }
+
+pub struct Agents {
+    pub work: Vec<Work> = []
+    /// The apps that are looked at for it.
+    pub files: Vec<str> = []
+    /// They are on the stage, in place of the apps.
+    pub shown: bool = false
+    /// Which of them is large, by `Agent.key`, "" for none.
+    pub large: str = ""
+    /// What they see moves. Without this it stands as they left it.
+    pub moves: bool = true
+    pub now: i64 = 0
+}
+
+pub enum AgentsMsg {
+    /// All of them side by side, or this one large.
+    Show(str)
+    /// The stage comes back.
+    Leave
+    Moves(bool)
+    /// An app of one's own beside this one's, at the same place in it.
+    Join(Agent)
+}
+
+/// Seconds after which somebody who asks nothing is not at work any more.
+const QUIET: i64 = 900
+const AGENTS_MOST: u64 = 6
+
+pub fn Agent.key(a: Agent) -> str { "${a.folder}|${a.app}|${a.seat}" }
+fn mac_file(folder: str, app: str) -> str { "$folder/.vein/drive/$app-mac.json" }
+
+/// The seats of this stage are nobody else's.
+fn others_of(all: Vec<beside.Seat>) -> Vec<beside.Seat> { [beside.Seat { name: o.name.clone(), at: o.at.clone(), worked: o.worked } for o in all if !is_ours(o.name)] }
+fn is_ours(seat: str) -> bool { seat == seat_name(1) || seat.starts_with("${seat_name(1)}-") }
+
+fn Agents.hears(mut a: Agents, x: beside.State) {
+    a.work.retain { w => w.file != x.file }
+    a.work.push(Work { file: x.file.clone(), seats: others_of(x.seats) })
+}
+
+/// Every app that runs on this Mac is asked who works there.
+fn App.look_for_agents(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    let files: Vec<str> = []
+    for r in s.runs { if r.place == "mac" && r.pid is .Some(_) { files.push(mac_file(r.project, r.app)) } }
+    let _ = application.now(mut cmds)
+    if files == s.agents.files { return }
+    s.agents.files = files.clone()
+    s.agents.work.retain { w => files.any({ f => f == w.file }) }
+    beside.look(mut cmds, files)
+}
+
+/// Those at work now, always in the same order, so that nobody's picture changes places with another's.
+pub fn App.at_work(s: App) -> Vec<Agent> {
+    let all: Vec<Agent> = []
+    for r in s.runs {
+        if r.place != "mac" { continue }
+        for w in s.agents.work {
+            if w.file != mac_file(r.project, r.app) { continue }
+            for x in w.seats { if x.worked > s.agents.now - QUIET { all.push(Agent { folder: r.project.clone(), app: r.app.clone(), seat: x.name.clone(), at: x.at.clone(), worked: x.worked }) } }
+        }
+    }
+    all.sort_by { a, b => b.worked.cmp(a.worked) }
+    while all.len() > AGENTS_MOST { all.truncate(AGENTS_MOST) }
+    all.sort_by { a, b => std.text.cmp(a.key(), b.key()) }
+    all
+}
+
+fn App.on_agents(mut s: App, msg: AgentsMsg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Show(key) => { s.agents.shown = true; s.agents.large = if s.agents.large == key { "" } else { key.clone() }; s.stage.split.show(1, 0) }
+        .Leave => { s.agents.shown = false; s.agents.large = "" }
+        .Moves(on) => s.agents.moves = on
+        .Join(a) => {
+            s.agents.shown = false
+            s.agents.large = ""
+            let had = s.stage.panes.len()
+            s.put(a.folder, a.app)
+            // It goes there as soon as it can be seen.
+            if s.stage.panes.len() > had { s.stage.panes[had].at = a.at.clone(); s.keep_panes() }
+        }
+    }
+    s.tick_on(mut cmds)
+}
+
+// How it looks
+
+fn a_name(seat: str) -> str {
+    let words = seat.replace("-", " ")
+    if words.len() == 0 { return words }
+    let first = words[0..1].clone()
+    let rest = words[1..].clone()
+    "${std.text.ascii_upper_str(first)}$rest"
+}
+
+/// What an address is about, as well as one can tell who does not know the app: "knight" of "/?model=knight:cut".
+pub fn about_of(at: str) -> str {
+    let parts = at.split("=")
+    let last = if parts.len() > 1 { parts[parts.len() - 1].clone() } else { name_of(at) }
+    for end in [";", ":", "&", "?", "#"] { last = last.split(end)[0].clone() }
+    last.replace("-", " ").replace("_", " ")
+}
+
+fn App.about(s: App, a: Agent) -> str {
+    for p in s.stage.panes { if p.folder == a.folder && p.app == a.app { for o in p.offers { if o.address == a.at && a.at != "" { return o.name.clone() } } } }
+    about_of(a.at)
+}
+
+pub fn ago(now: i64, at: i64) -> str {
+    let secs = now - at
+    if secs < 10 { "just now" } else if secs < 60 { "${secs / 10 * 10} s ago" } else if secs < 3600 { "${secs / 60} min ago" } else { "${secs / 3600} h ago" }
+}
+
+/// What was saved last where this one works, "" when nothing was lately.
+fn App.saved_words(s: App, a: Agent) -> str {
+    for r in s.runs { if r.project == a.folder && r.app == a.app && r.saved != "" && s.agents.now - r.saved_at < QUIET { return "saved ${r.saved} ${ago(s.agents.now, r.saved_at)}" } }
+    ""
+}
+fn App.wrong_at(s: App, a: Agent) -> str {
+    for r in s.runs { if r.project == a.folder && r.app == a.app && r.wrong != "" { return r.wrong.clone() } }
+    ""
+}
+
+/// Their names beside the stage.
+fn App.agents_list(s: App, mut v: ui.View<Msg>, e: vein.Env) {
+    let all = s.at_work()
+    if all.len() == 0 && !s.agents.shown { return }
+    vein.section(mut v, e, "agents", "Agents at work", "") { mut v =>
+        if s.agents.shown { vein.row(mut v, e, "all", vein.Row { title: "Back to the stage", picture: .Symbol("rectangle"), tap: .Some(.Agents(.Leave)) }) }
+        else { vein.row(mut v, e, "all", vein.Row { title: "Watch them side by side", picture: .Symbol("square.grid.2x2"), tap: .Some(.Agents(.Show(""))) }) }
+        for a in all {
+            let saved = s.saved_words(a)
+            let about = s.about(a)
+            let caption = if saved == "" { s.copy_words(a.folder) } else { "${s.copy_words(a.folder)}\n$saved" }
+            vein.row(mut v, e, "a:${a.key()}", vein.Row { title: if about == "" { a_name(a.seat) } else { "${a_name(a.seat)}: $about" }, caption, tap: .Some(.Agents(.Show(a.key()))) })
+        }
+    }
+}
+
+fn App.agents_view(s: App, mut v: ui.View<Msg>, e: vein.Env, room: ui.Size) {
+    let all = s.at_work()
+    v.col("agents", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("bar", ui.Box { w: .Fill, h: .Fixed(HEAD), align: .Center, gap: e.space(.Near), pad: ui.Insets { left: 14.0, top: 4.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+            vein.span(mut v, e, "t", if all.len() == 1 { "1 agent at work" } else { "${all.len()} agents at work" }, .Subheadline, .Primary)
+            v.spacer("room", .Fill, .Fixed(0.0))
+            vein.button(mut v, e, "moves", if s.agents.moves { "Hold still" } else { "Let it move" }, .Agents(.Moves(!s.agents.moves)), vein.ButtonSpec { style: .Bordered, size: .Small })
+            vein.button(mut v, e, "leave", "Back to the stage", .Agents(.Leave), vein.ButtonSpec { style: .Bordered, size: .Small })
+        }
+        if all.len() == 0 {
+            v.col("none", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: e.space(.Near) }) { mut v =>
+                vein.span(mut v, e, "t", "Nobody is at work", .Headline, .Primary)
+                vein.span(mut v, e, "how", "Who starts comes here by themselves.", .Subheadline, .Secondary)
+            }
+            return
+        }
+        let room = ui.Size { w: room.w, h: room.h - HEAD }
+        let large: Option<u64> = .None
+        for i in 0..all.len() { if all[i].key() == s.agents.large { large = .Some(i) } }
+        if large is .Some(at) {
+            let low = if all.len() > 1 { std.num.clamp<f32>(room.h * 0.25, 130.0, 220.0) } else { 0.0 }
+            v.col("one", ui.Box { w: .Fixed(room.w), h: .Fill, gap: GAP, pad: ui.Insets.all(GAP) }) { mut v =>
+                s.agent(mut v, e, all[at], ui.Size { w: room.w - GAP * 2.0, h: room.h - low - GAP * (if low > 0.0 { 3.0 } else { 2.0 }) }, true)
+                if low == 0.0 { return }
+                let w = std.num.min<f32>((low * 1.5).floor(), ((room.w - GAP * all.len().to_f32()) / (all.len() - 1).to_f32()).floor())
+                v.row("small", ui.Box { w: .Fill, h: .Fixed(low), gap: GAP }) { mut v => for i in 0..all.len() { if i != at { s.agent(mut v, e, all[i], ui.Size { w, h: low }, false) } } }
+            }
+            return
+        }
+        let n = all.len()
+        let across = columns_of(n, room.w)
+        let down = (n + across - 1) / across
+        let h = ((room.h - GAP * (down + 1).to_f32()) / down.to_f32()).floor()
+        v.col("all", ui.Box { w: .Fixed(room.w), h: .Fill, gap: GAP, pad: ui.Insets.all(GAP) }) { mut v =>
+            for y in 0..down {
+                let here = std.num.min<u64>(n - y * across, across)
+                let w = ((room.w - GAP * (here + 1).to_f32()) / here.to_f32()).floor()
+                v.row("line$y", ui.Box { w: .Fill, h: .Fixed(h), gap: GAP }) { mut v => for x in 0..here { s.agent(mut v, e, all[y * across + x], ui.Size { w, h }, false) } }
+            }
+        }
+    }
+}
+
+/// One of them: who, on what, what they saved last, and under it what they see. Pressed, it is the large one, or one of all again.
+fn App.agent(s: App, mut v: ui.View<Msg>, e: vein.Env, a: Agent, size: ui.Size, large: bool) {
+    let name = a_name(a.seat)
+    let about = s.about(a)
+    let edge = v.style(ui.Style { border_w: 1.0, border: .Some(e.of(e.theme.colors.line)), radius: 8.0, clip_children: true, pad: ui.Insets.zero() })
+    v.col("agent:${a.key()}", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: edge }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(HEAD), align: .Center, gap: e.space(.Near), pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+            vein.span(mut v, e, "who", name, .Subheadline, .Primary)
+            if about != "" { vein.span(mut v, e, "about", about, .Subheadline, .Secondary, 0.8) }
+            let saved = s.saved_words(a)
+            if size.w > 360.0 { vein.span(mut v, e, "saved", if saved != "" { saved } else { s.copy_words(a.folder) }, .Footnote, .Tertiary, 0.8) }
+            v.spacer("room", .Fill, .Fixed(0.0))
+            if size.w > 240.0 { vein.icon_button(mut v, e, "join", "Open it beside $name's", "plus.rectangle.on.rectangle", .Agents(.Join(Agent { ..a.clone() })), vein.IconSpec { points: .Some(13.0), color: .Some(e.color(.Secondary)) }) }
+        }
+        let seen = ui.Size { w: size.w - 2.0, h: size.h - HEAD - 2.0 }
+        vein.pressable(mut v, e, "body", if large { "Show all side by side" } else { "Make what $name sees large" }, ui.Box.fixed(seen.w, seen.h), .Agents(.Show(a.key()))) { mut v, _press =>
+            v.stack("in", ui.Box.fixed(seen.w, seen.h)) { mut v =>
+                beside.live(mut v, "live", seen, beside.App { file: mac_file(a.folder, a.app), seat: a.seat.clone() }, beside.Live { runs: s.agents.moves, visits: true })
+                let wrong = s.wrong_at(a)
+                if wrong != "" {
+                    v.col("old", ui.Box { w: .Fill, pad: ui.Insets.all(10.0) }) { mut v =>
+                        vein.callout(mut v, e, "wrong", wrong, vein.CalloutSpec { kind: .Error, title: "Does not build. You see the last one that did." }) { mut _v => }
+                    }
+                }
+            }
+        }
+    }
+}

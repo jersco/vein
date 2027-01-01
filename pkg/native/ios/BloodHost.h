@@ -64,6 +64,8 @@ void blood_seat_give(NSString *_Nonnull name);
 // `why` it cannot be seen, "" once it can.
 id _Nonnull blood_beside_watch(NSString *_Nonnull file, NSString *_Nonnull seat, CGSize size, bool small, bool runs, void (^_Nonnull frame)(CVPixelBufferRef _Nonnull));
 void blood_beside_unwatch(id _Nonnull watching);
+// Who works in these apps is told too, with "" for `seat`, while nothing of them is shown. The last call counts.
+void blood_beside_look(NSArray<NSString *> *_Nonnull files);
 NSArray<NSDictionary<NSString *, NSString *> *> *_Nonnull blood_besides(void);
 bool blood_beside_go(NSString *_Nonnull file, NSString *_Nonnull seat, NSString *_Nonnull address);
 UIView *_Nullable blood_beside_take(NSString *_Nonnull file, NSString *_Nonnull seat);

@@ -8,7 +8,7 @@ pub struct Device { pub place: str = "", pub name: str = "", pub id: str = "", p
 
 /// A line of `vein ps --all --json`: one app at one place, or with no process, a project where nothing runs.
 @derive(std.Json)
-pub struct Run { pub app: str = "", pub place: str = "", pub what: str = "", pub pid: Option<u64> = .None, pub project: str = "", pub wrong: str = "", pub name: str = "", pub title: str = "", pub branch: str = "" }
+pub struct Run { pub app: str = "", pub place: str = "", pub what: str = "", pub pid: Option<u64> = .None, pub project: str = "", pub wrong: str = "", pub name: str = "", pub title: str = "", pub branch: str = "", pub saved: str = "", pub saved_at: i64 = 0 }
 
 /// A `vein dev` this app started, until it ends: the folder and the last lines it said.
 pub struct Started { pub folder: str, pub said: Vec<str> = [] }
@@ -35,6 +35,9 @@ pub enum Msg {
     Desk(desk.Event)
     Beside(beside.Event)
     Stage(StageMsg)
+    Agents(AgentsMsg)
+    /// The moment, in seconds since 1970.
+    Now(i64)
     /// `Run` on this Mac without a window of its own: it is on the stage.
     Unseen(str)
     /// The app opened.
@@ -111,6 +114,7 @@ pub struct App {
     copies_open: Vec<str> = []
     inside: Inside = Inside {}
     stage: Stage = Stage {}
+    agents: Agents = Agents {}
     /// The menu of the menu bar is open and has not been told what runs now.
     menu_waits: bool = false
     system: vein.System = vein.System {}
@@ -140,6 +144,7 @@ impl ui.App<Msg> for App {
 pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
     if desk.heard(mut r) is .Some(e) { return .Some(.Desk(e)) }
     if beside.heard(mut r) is .Some(e) { return .Some(.Beside(e)) }
+    if application.heard(mut r) is .Some(.Now(at)) { return .Some(.Now(at)) }
     if native.life(mut r) is .Some(.Started) { return .Some(.Booted) }
     .None
 }
@@ -259,6 +264,7 @@ fn App.ran(mut s: App, tag: str, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
         s.listed = true
         s.put_wanted()
         s.name_panes()
+        s.look_for_agents(mut cmds)
         if s.inside.folder != "" && s.front { s.match_shots(); s.take_shots(mut cmds) }
         if s.menu_waits { s.menu_waits = false; s.tell_menu(mut cmds) }
     } else if tag == "devices" {
@@ -371,7 +377,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.ticking = false
             // Nobody looks, and nothing is awaited: it stops asking until it is in front again. What is on the stage is looked at
             // also beside another window, such as an editor.
-            if !s.front && !s.starting() && s.stage.panes.len() == 0 { return }
+            if !s.front && !s.starting() && s.stage.panes.len() == 0 && !s.agents.shown { return }
             s.ticks += 1
             if s.tool is .Ready {
                 s.ask_runs(mut cmds)
@@ -397,7 +403,9 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             for i in 0..s.inside.shots.len() { s.inside.shots[i].asking = false }
             s.note = .Some(Note { good: false, title: "That did not work", words: e.words.clone() })
         }
-        .Beside(.Says(x)) => s.pane_says(x, mut cmds)
+        .Beside(.Says(x)) => { s.agents.hears(x); if x.seat != "" { s.pane_says(x, mut cmds) } else { s.others_at(x) } }
+        .Agents(x) => s.on_agents(x, mut cmds)
+        .Now(at) => s.agents.now = at
         .Beside(.Pressed(x)) => s.pane_pressed(x, mut cmds)
         .Beside(_) => ()
         .Stage(x) => s.on_stage(x, mut cmds)

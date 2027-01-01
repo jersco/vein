@@ -21,7 +21,8 @@ extern kern_return_t bootstrap_check_in(mach_port_t, const char *, mach_port_t *
 // Raised when a message changes. Two that differ do not talk, and say so.
 enum { BesideVersion = 1 };
 enum { BesideOpen = 1, BesideEvent, BesideClose, BesideFrame, BesideRefused, BesideSeats };
-enum { BesideSmall = 1, BesideRuns = 2, BesideHeld = 4 };
+// With BesideLooks no seat is shown: only who is at work there is told.
+enum { BesideSmall = 1, BesideRuns = 2, BesideHeld = 4, BesideLooks = 8 };
 enum { BesideText = 4096 };
 
 // One message, either way. `port` is where to answer with an open, and the picture with a frame.
@@ -144,7 +145,9 @@ static void beside_leaves(BesideGuest *g) {
     if (g.watching) blood_seat_unwatch(g.watching);
     if (g.held && !beside_hands(g.seat)) beside_hand(g.seat, NO);
     if (g.end) dispatch_source_cancel(g.end);
-    if (!guests.count && beside_awake) { [NSProcessInfo.processInfo endActivity:beside_awake]; beside_awake = nil; }
+    BOOL shown = NO;
+    for (BesideGuest *other in guests.allValues) shown = shown || other.watching;
+    if (!shown && beside_awake) { [NSProcessInfo.processInfo endActivity:beside_awake]; beside_awake = nil; }
 }
 static void beside_refuse(mach_port_t to, uint64_t who, NSString *why) {
     BesideWords m = { .verb = BesideRefused, .who = who };
@@ -154,11 +157,12 @@ static void beside_refuse(mach_port_t to, uint64_t who, NSString *why) {
     beside_send(to, &m, MACH_PORT_NULL, 0);
 }
 
-// Who is at work in this app: a line for each seat, its name and then the address it opened last.
+// Who is at work in this app: a line for each seat, its name and then the address it opened last, and behind a 0x1f when
+// somebody last asked something of it, which one built before that was there does not say.
 static void beside_seats(BesideGuest *g) {
     NSMutableData *all = [NSMutableData new];
     for (NSDictionary *s in blood_seats()) {
-        NSData *line = [[NSString stringWithFormat:@"%@ %@\n", s[@"name"], [s[@"at"] stringByReplacingOccurrencesOfString:@"\n" withString:@" "]] dataUsingEncoding:NSUTF8StringEncoding];
+        NSData *line = [[NSString stringWithFormat:@"%@ %@\x1f%@\n", s[@"name"], [s[@"at"] stringByReplacingOccurrencesOfString:@"\n" withString:@" "], s[@"worked"]] dataUsingEncoding:NSUTF8StringEncoding];
         if (all.length + line.length <= BesideText) [all appendData:line];
     }
     BesideWords m = { .verb = BesideSeats, .who = g.who, .size = (uint32_t)all.length };
@@ -180,9 +184,10 @@ static void beside_comes(BesideWords *m) {
         guests[@(g.who)] = g;
         __weak BesideGuest *weak = g;
         g.end = beside_until(g.to, ^{ beside_leaves(weak); });
-        // A program with no window in front is slowed down by the Mac, unless it says that somebody looks at it.
-        if (!beside_awake) beside_awake = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical reason:@"Shown in another app"];
     }
+    if (m->flags & BesideLooks) { beside_seats(g); return; }
+    // A program with no window in front is slowed down by the Mac, unless it says that somebody looks at it.
+    if (!beside_awake) beside_awake = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical reason:@"Shown in another app"];
     NSString *head = [[NSString alloc] initWithBytes:m->text length:m->size encoding:NSUTF8StringEncoding] ?: @"", *why = nil;
     NSString *name = [head componentsSeparatedByString:@" "].firstObject;
     const BOOL there = seats[name].handle && !seats[name].back;
@@ -360,6 +365,7 @@ static NSMutableDictionary<NSString *, NSArray<NSString *> *> *beside_went;
             NSString *now = [[NSString alloc] initWithBytes:m->text length:m->size encoding:NSUTF8StringEncoding];
             if (!now || [now isEqualToString:on.atWork]) return;
             on.atWork = now;
+            if (on.flags & BesideLooks) on.said = @"";
             if (on.said) [NSNotificationCenter.defaultCenter postNotificationName:@"BloodBeside" object:nil userInfo:on.state];
             return;
         }
@@ -484,6 +490,23 @@ id blood_beside_watch(NSString *file, NSString *seat, CGSize size, bool small, b
     return s;
 }
 void blood_beside_unwatch(id watching) { [(BesideShow *)watching ends]; }
+void blood_beside_look(NSArray<NSString *> *files) {
+    static NSMutableDictionary<NSString *, BesideShow *> *looked;
+    if (!looked) looked = [NSMutableDictionary new];
+    for (NSString *file in looked.allKeys) if (![files containsObject:file]) { [looked[file] ends]; [looked removeObjectForKey:file]; }
+    for (NSString *file in files) {
+        if (looked[file]) continue;
+        BesideShow *s = [BesideShow new];
+        s.file = file;
+        s.head = @"";
+        s.flags = BesideLooks;
+        s.frame = ^(CVPixelBufferRef _) {};
+        if (!besides) besides = [NSHashTable weakObjectsHashTable];
+        [besides addObject:s];
+        looked[file] = s;
+        [s starts];
+    }
+}
 // How each that is shown stands: what "BloodBeside" says of it.
 NSArray<NSDictionary<NSString *, NSString *> *> *blood_besides(void) {
     NSMutableArray *all = [NSMutableArray new];
@@ -492,7 +515,7 @@ NSArray<NSDictionary<NSString *, NSString *> *> *blood_besides(void) {
 }
 
 static BesideShow *beside_shown(NSString *file, NSString *seat) {
-    for (BesideShow *s in besides) if (!s.over && !(s.flags & BesideSmall) && [s.file isEqualToString:file] && [s.head hasPrefix:[seat stringByAppendingString:@" "]]) return s;
+    for (BesideShow *s in besides) if (!s.over && !(s.flags & (BesideSmall | BesideLooks)) && [s.file isEqualToString:file] && [s.head hasPrefix:[seat stringByAppendingString:@" "]]) return s;
     return nil;
 }
 bool blood_beside_go(NSString *file, NSString *seat, NSString *address) {
@@ -528,6 +551,7 @@ void blood_beside_give(UIView *view) {
 #else
 id blood_beside_watch(NSString *file, NSString *seat, CGSize size, bool small, bool runs, void (^frame)(CVPixelBufferRef)) { return frame; }
 void blood_beside_unwatch(id watching) {}
+void blood_beside_look(NSArray<NSString *> *files) {}
 NSArray<NSDictionary<NSString *, NSString *> *> *blood_besides(void) { return @[]; }
 bool blood_beside_go(NSString *file, NSString *seat, NSString *address) { return false; }
 UIView *blood_beside_take(NSString *file, NSString *seat) { return nil; }

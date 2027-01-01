@@ -48,6 +48,7 @@ static const double SeatStays = 30 * 60; // seconds after its last request; what
 @property(nonatomic) id last;        // the last small picture of it, for who comes to watch while it cannot be drawn
 @property(nonatomic) double made;    // when it was named first: what the list of them goes by
 @property(nonatomic) double used;    // when it was last asked something or watched, by the clock of the Mac
+@property(nonatomic) int64_t worked; // when somebody last asked something of it, in seconds since 1970
 @end
 
 static NSMutableDictionary<NSString *, BloodSeat *> *seats;
@@ -324,6 +325,7 @@ static void seats_news(void) {
 }
 - (BOOL)asked:(uint32_t)number line:(NSData *)line paced:(BOOL)paced {
     if (!_asks.count) seats_news();
+    _worked = (int64_t)NSDate.date.timeIntervalSince1970;
     [_asks addObject:@(number)];
     if (paced) [_paced addObject:@(number)];
     // On its way back it is not where whoever asks believes it to be.
@@ -394,6 +396,7 @@ static CVPixelBufferRef seat_buffer(size_t w, size_t h) CF_RETURNS_RETAINED {
 
 // Films `secs` of its clock, `fps` pictures to each of them, into a file of its own in the app's folder, and answers with its path.
 - (void)film:(double)secs fps:(int)fps answer:(void (^)(NSString *))answer {
+    _worked = (int64_t)NSDate.date.timeIntervalSince1970;
     NSURL *file = [seat_folder() URLByAppendingPathComponent:[NSString stringWithFormat:@"%@.%@.mp4", _name, NSUUID.UUID.UUIDString]];
     const size_t w = (size_t)self.size.width, h = (size_t)self.size.height;
     AVAssetWriter *writer = [AVAssetWriter assetWriterWithURL:file fileType:AVFileTypeMPEG4 error:nil];
@@ -531,7 +534,7 @@ static void seat_film(NSString *head, double secs, int fps, void (^answer)(NSStr
 NSArray<NSDictionary<NSString *, id> *> *blood_seats(void) {
     NSMutableArray *all = [NSMutableArray new];
     for (BloodSeat *s in [seats.allValues sortedArrayUsingComparator:^(BloodSeat *a, BloodSeat *b) { return [@(a.made) compare:@(b.made)]; }])
-        [all addObject:@{ @"name": s.name, @"at": s.at ?: @"", @"width": @((int)s.size.width), @"height": @((int)s.size.height), @"busy": @(s.asks.count > 0 || s.films) }];
+        [all addObject:@{ @"name": s.name, @"at": s.at ?: @"", @"width": @((int)s.size.width), @"height": @((int)s.size.height), @"busy": @(s.asks.count > 0 || s.films), @"worked": @(s.worked) }];
     return all;
 }
 

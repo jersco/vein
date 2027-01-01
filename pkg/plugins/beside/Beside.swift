@@ -14,10 +14,11 @@ final class BesidePlugin: Plugin, BesideCalls {
         guard blood_beside_go(file, seat, address) else { throw Failure(.failed, "That app is not shown here.") }
         return .went
     }
+    func look(files: [String]) async throws { blood_beside_look(files) }
     private nonisolated static func state(_ of: [String: String]) -> BesideState {
         let seats = (of["atWork"] ?? "").split(separator: "\n").map { line in
-            let parts = line.split(separator: " ", maxSplits: 1)
-            return BesideSeat(name: String(parts[0]), at: parts.count > 1 ? String(parts[1]) : "")
+            let halves = line.split(separator: "\u{1f}", maxSplits: 1), parts = halves[0].split(separator: " ", maxSplits: 1)
+            return BesideSeat(name: String(parts.first ?? ""), at: parts.count > 1 ? String(parts[1]) : "", worked: halves.count > 1 ? Int(halves[1]) ?? 0 : 0)
         }
         return BesideState(file: of["file"] ?? "", seat: of["seat"] ?? "", why: of["why"] ?? "", seats: seats)
     }

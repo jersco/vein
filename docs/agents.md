@@ -142,7 +142,7 @@ digits and `-`, 24 at most; any other is refused, and nothing is done in the win
 Pictures and films of a seat show their place empty, and to type into one is refused. A field of one line is drawn by the app,
 and takes what is typed.
 
-**The person can take your seat in hand.** Where an app shows it, they watch it as it goes on, and that changes nothing for you. When they
+**The person can take your seat in hand.** Where an app shows it, they watch it as it goes on, and that changes nothing of what you do. When they
 take control, their mouse and keys go to your seat. Until they give it back `see`, `find` and `picture` are answered as ever, and every other
 call waits. After three quarters of a minute it is refused and says why: ask again, or go on in a seat of another name.
 
@@ -192,6 +192,12 @@ git's list of them (`git worktree`) as soon as `vein dev` has run in one. When t
 its makers, that one's app.json says which: `"stage": "game.bench"`. An app of yours that is to show others after it is built, too, has `"shows_apps": true` in its app.json.
 
 Text typed there goes one key at a time: no paste, and no input methods for Chinese or Japanese yet.
+
+**Let the person see you work.** Vein Desktop lists who is at work in every app that `vein dev` runs on the Mac, and shows all of them side
+by side: what each sees, live, where they are, and the files saved there last. Whoever asked something of their seat in the last
+quarter of an hour is there, without doing anything for it. So name your seat after what you do (`--seat fire-shader`), have it
+open what you work on before you change it (`open_address`), and stay in that seat: each save then shows in front of the person. While they
+watch and let it move, your seat's clock goes on between your calls; a film still takes its own even steps.
 
 An app can list the seats and show what each sees, with the plugin `seats`: `seats.watch` and `seats.live`, with `held: true` while the person has it in hand. The app in a seat
 knows it by `system.look.seat`, and can leave out what only a person needs. It is not in the menu bar, but what it plays
