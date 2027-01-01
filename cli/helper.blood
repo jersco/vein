@@ -1,0 +1,145 @@
+/// The helper of an app: a program of the same project that runs beside it while `vein dev` does, such as one that writes
+/// into the source what a tool's window is used to change. app.json names where it begins: `"helper": "shop.desk.main"`.
+///
+/// It is built when the session begins, while the app does, and started again when it ends, later each time. Whoever
+/// started one by hand keeps it: where it cannot run beside that one it ends, and is tried again now and then.
+namespace tool
+
+/// Where its words, its program and its pid lie, in `.vein`.
+priv const AT: str = "helper"
+/// The longest time between two tries, in seconds.
+priv const LATEST: u64 = 30
+
+pub struct Helper {
+    entry: str
+    /// The name of its files.
+    name: str
+    /// The pids of its build and of itself while they run, or 0.
+    build: u64 = 0
+    runs: u64 = 0
+    /// Whether it was built, and when it may be started next, by the clock.
+    built: bool = false
+    next: u64 = 0
+    /// How often it ended soon after it began, and when it began last.
+    ends: u64 = 0
+    began: u64 = 0
+    /// Whether it was said that it runs, and that it does not stay.
+    told: bool = false
+    told_ends: bool = false
+}
+
+/// How many seconds to wait after it ended so often in a row: 1, 2, 4 and on to half a minute.
+pub fn helper_waits(ends: u64) -> u64 {
+    let secs: u64 = 1
+    for _ in 1..ends { secs = std.num.min<u64>(secs * 2, LATEST) }
+    secs
+}
+
+fn Project.helper_file(p: Project, name: str, kind: str) -> str { p.work("$AT/$name$kind") }
+
+/// Starts a program that goes on by itself, with what it says in the file `log`. Its pid, or 0.
+fn Project.goes_on(p: Project, args: Vec<str>, log: str) -> u64 needs { Mac } {
+    let root = std.sys.Fs.resolve(p.root) ?? p.root.clone()
+    let all: Vec<str> = ["sh", "-c", "log=$$1; shift; \"$$@\" >\"$$log\" 2>&1 </dev/null & echo $$!", "sh", log.clone()]
+    for a in args { all.push(a.clone()) }
+    let env = p.env(false)
+    env.push(("PWD", root.clone()))
+    env.push(("BLOOD", p.blood()))
+    std.num.parse_u64(run_command(command(all, root, env)).out.trim()) ?? 0u64
+}
+
+/// Whether a program is there.
+fn goes(pid: u64) -> bool needs { std.sys.Process } { pid != 0 && (try { std.sys.Process.kill(pid, 0)?; true } catch { std.os.Errno { .. } => false }) }
+
+/// Begins to build the helper `a` names, if it names one. The app is not waited for, nor does it wait.
+fn Project.helper(p: Project, a: App) -> Vec<Helper> needs { Mac } {
+    let entry = a.config.word("helper", "")
+    if entry == "" { return [] }
+    let h = Helper { entry, name: a.name.clone() }
+    try { make_dir(p.work(AT))? } catch { Stop { words } => { say(yellow("The helper does not start: $words")); return [] } }
+    p.end_left_helpers("")
+    h.builds(p)
+    [h]
+}
+
+fn Helper.builds(mut h: Helper, p: Project) needs { Mac } {
+    h.build = p.goes_on([p.blood(), "build", "--release", h.entry.clone(), "--db", ".vein/db/helper", "-o", h.fresh_file(p)], p.helper_file(h.name, ".log"))
+    write(h.pid_file(p), std.bytes.of_str("${h.build}")) ?? ()
+}
+
+/// Something was saved: one that did not build may now. One that runs stays as it is until the next session.
+fn Helper.saved(mut h: Helper, p: Project) needs { Mac } { if !h.built && h.build == 0 { h.builds(p) } }
+
+/// Where this session builds it. It is moved when it is whole: another session may run the one before.
+fn Helper.fresh_file(h: Helper, p: Project) -> str needs { Mac } { p.helper_file(h.name, "-${std.sys.Process.pid()}.new") }
+
+/// Whose session a file `shop.desk-4711.pid` is of, by its pid.
+pub fn helper_owner(file: str) -> Option<(str, str)> {
+    if !file.ends_with(".pid") { return .None }
+    let parts = file[0..file.len() - 4].clone().split("-")
+    if parts.len() != 2 { return .None }
+    .Some((parts[0].clone(), parts[1].clone()))
+}
+
+/// Ends what a session left behind when it was killed, as nothing else would: of the session `of`, or of each that is gone.
+/// The pid may be another program's by now, so it has to be the program that lies here, or its build.
+fn Project.end_left_helpers(p: Project, of: str) needs { Mac } {
+    for f in list(p.work(AT)) {
+        let Some((name, session)) = helper_owner(f.name) else { continue }
+        if if of != "" { session != of } else { run(["kill", "-0", session.clone()]).ok } { continue }
+        let file = p.work("$AT/${f.name}")
+        let pid = (try { read_text(file)? } catch { Stop { .. } => "" }).trim()
+        remove(file)
+        remove(p.helper_file(name, "-$session.new"))
+        if pid != "" && run(["ps", "-ww", "-o", "command=", "-p", pid.clone()]).out.contains(p.helper_file(name, "")) { let _ = run(["kill", pid]) }
+    }
+}
+
+/// The file this session writes its helper's pid to.
+fn Helper.pid_file(h: Helper, p: Project) -> str needs { Mac } { p.helper_file(h.name, "-${std.sys.Process.pid()}.pid") }
+
+/// Its turn: what was built starts, and what ended starts again.
+fn Helper.turn(mut h: Helper, p: Project) needs { Mac } {
+    let now = std.sys.Clock.now()
+    if h.build != 0 {
+        if goes(h.build) { return }
+        h.build = 0
+        h.built = run(["mv", h.fresh_file(p), p.helper_file(h.name, "")]).ok
+        if !h.built { say(yellow("The helper ${h.entry} does not build, so the app runs without it:\n${p.short(h.says(p))}")) }
+    }
+    if !h.built { return }
+    if h.runs != 0 {
+        if goes(h.runs) {
+            if !h.told && now > h.began + 2_000_000_000 { h.told = true; h.told_ends = false; say(dim("The helper runs. What it says is in .vein/$AT/${h.name}.log.")) }
+            return
+        }
+        h.runs = 0
+        remove(h.pid_file(p))
+        h.ends = if now > h.began + 60_000_000_000 { 1 } else { h.ends + 1 }
+        h.next = now + helper_waits(h.ends) * 1_000_000_000
+        h.told = false
+        // Said once: it is tried again and again.
+        if h.ends == 3 && !h.told_ends { h.told_ends = true; say(yellow("The helper does not stay, and is tried again now and then. The last it said: ${last_line(h.says(p))}")) }
+    }
+    if now < h.next { return }
+    h.began = now
+    h.runs = p.goes_on([p.helper_file(h.name, "")], p.helper_file(h.name, ".log"))
+    if h.runs == 0 { h.next = now + LATEST * 1_000_000_000; return }
+    write(h.pid_file(p), std.bytes.of_str("${h.runs}")) ?? ()
+}
+
+/// What it said, or its build.
+fn Helper.says(h: Helper, p: Project) -> str needs { Mac } { try { read_text(p.helper_file(h.name, ".log"))? } catch { Stop { .. } => "" } }
+
+fn last_line(words: str) -> str {
+    let last = "nothing"
+    for l in words.split("\n") { if l.trim() != "" { last = l.trim().clone() } }
+    last
+}
+
+/// The session ends, and it with it.
+fn Helper.close(mut h: Helper, p: Project) needs { Mac } {
+    for pid in [h.build, h.runs] { if goes(pid) { std.sys.Process.kill(pid, 15) ?? () } }
+    remove(h.fresh_file(p))
+    remove(h.pid_file(p))
+}

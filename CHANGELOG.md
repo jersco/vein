@@ -28,6 +28,8 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
   your own opened at the same place beside it.
 - `beside.look` tells who works in an app that is not shown, `beside.Seat.worked` when they last did something, and `vein ps --json`
   which files were saved last (`saved`, `saved_at`), and since when the version on screen is there (`shown_at`).
+- `"helper": "shop.desk.main"` in app.json: a program of the project that `vein dev` builds, runs beside the app, starts again when it
+  ends, and ends with the session ([agents.md](docs/agents.md#a-helper-beside-the-app)).
 - `vein do` acts on the version saved last: it waits until that is on screen. When a save did not build, every answer says so with the
   time of the version that still shows, and no picture or film is taken of it unless `--old` asks for one. `vein session settled` only
   waits. Vein Desktop says over such a picture how old it is. A package that is refused counts too, and no longer goes unsaid in `vein ps`.

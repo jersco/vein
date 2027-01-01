@@ -128,6 +128,15 @@ rely on it for what you log: a secret in the middle of a plain sentence (`passwo
 that nothing names, is not found. In a recording the rule is
 stricter: a field called by one of those six words is secret, and a link that was opened loses what is secret in it.
 
+## A helper beside the app
+
+Some tools need a program beside their window: one that writes into the source, keeps files or answers on a socket, which the app
+itself may not do. `"helper": "shop.desk.main"` in app.json names where it begins, in a package of the same project. `vein dev` then
+builds it while the app is built, runs it in the project's folder, starts it again when it ends and ends it with the session. `BLOOD`
+says there where the compiler is. What it says is in `.vein/helper/APP.log`. One that did not build is tried again at the next save;
+one that runs stays as it was built until `vein dev` starts again. Whoever started one by hand keeps it: where it cannot run beside
+that one, such as on the same port, it is tried again every half minute.
+
 ## A seat of your own
 
 Several can work in one Mac app at the same time. With `--seat NAME` every call goes to a view of its own in the app that
