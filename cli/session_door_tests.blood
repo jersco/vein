@@ -231,6 +231,49 @@ test "vein session asks one session, and says so when there is none or more than
     }
 }
 
+test "a session file says when it began, and an old one says 0" {
+    provide { std.sys.Host, std.os.Libc, std.os.KqueueSys, tool.Inotify } {
+        let at = temp("began")
+        let s = quiet_session(at)?
+        try { s.p.tell_session("notes", 1u16, "t0k", [], "", "", "", 0, 0, 1234567)? } catch { Stop { .. } => () }
+        let told = s.p.sessions()
+        assert told.len() == 1 && told[0].started_at == 1234567
+        let runs = s.p.running()
+        assert runs.len() == 1 && runs[0].started_at == 1234567 && runs[0].place == ""
+        assert running_data(runs, []).json().contains("\"started_at\":1234567")
+        // An old file, with none of it written in, reads 0.
+        let pid = std.sys.Process.pid()
+        let old = "$at/.vein/session/shop-$pid.json"
+        try { write(old, std.bytes.of_str("{\"app\":\"shop\",\"port\":1,\"token\":\"t0k\",\"pid\":$pid,\"places\":[]}"))? } catch { Stop { .. } => () }
+        let both = s.p.sessions()
+        assert both.len() == 2 && both.filter { t => t.app == "shop" }[0].started_at == 0 && both.filter { t => t.app == "notes" }[0].started_at == 1234567
+        s.close_own()
+        let _ = run(["rm", "-rf", at])
+    }
+}
+
+test "vein stop <app> asks only that app, and its sibling keeps running" {
+    provide { std.sys.Host, std.os.Libc, std.os.KqueueSys, tool.Inotify } {
+        let at = temp("stopone")
+        let s = quiet_session(at)?
+        // shop beside notes in the same folder, at a port nobody answers on, under this test's living pid.
+        let pid = std.sys.Process.pid()
+        let shop_file = "$at/.vein/session/shop-$pid.json"
+        try { s.p.tell_session("shop", 1u16, "t0k", [])? } catch { Stop { .. } => () }
+        assert s.p.sessions().len() == 2
+        // An app that does not run is said so, and nothing is asked of either.
+        assert s.p.stop_sessions("game") == 0u8 && exists(shop_file)
+        // notes is asked and, unturned while the ask waits, is busy: 1, and its word is queued at its door.
+        assert s.p.stop_sessions("notes") == 1u8
+        assert exists(shop_file) && s.p.sessions().any { t => t.app == "shop" }
+        // Turned now, notes takes the word it was sent; shop was never asked, and is still there.
+        for _ in 0..5 { let _ = s.watch.wait(30); s.asked_turn()?; if s.stopped { break } }
+        assert s.stopped && exists(shop_file) && s.p.sessions().any { t => t.app == "shop" }
+        s.close_own()
+        let _ = run(["rm", "-rf", at])
+    }
+}
+
 test "what did not build is said by its first line, and kept in the session's file" {
     assert tool.said_first("[load] rejected syntax_error: bad (app.blood) at app.blood:1:2\n  --> app.blood:1:2") == "syntax_error: bad (app.blood) at app.blood:1:2"
     provide { std.sys.Host, std.os.Libc, std.os.KqueueSys, tool.Inotify } {

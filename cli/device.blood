@@ -200,6 +200,21 @@ pub fn Project.said(p: Project, r: Ran) fails { Stop } {
     if !r.ok { fail Stop { words: p.short(what_went_wrong(r)) } }
 }
 
+/// One line of a build's phases, on standard error: what a command prints as `--json` on standard out stays
+/// clean, and Vein Desktop reads both together.
+fn phase(words: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(words) }
+
+/// Whether another command holds the lock at `path` right now, without waiting for it. To be told ahead, in
+/// `Project.xcode`, that this build will wait.
+pub fn lock_held(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let file = std.sys.Fs.open(path, .ReadWriteCreate)?
+        let held = try { std.sys.Fs.lock(file, .ExclusiveNonBlocking)?; false } catch { std.sys.IoError { kind, .. } => kind is .WouldBlock }
+        std.sys.Fs.close(file) ?? ()
+        held
+    } catch { std.sys.IoError { .. } => false }
+}
+
 /// Runs Xcode's build and keeps only what went wrong. Returns the app.
 pub fn Project.xcode(p: Project, a: App, d: Device, release: bool, out: str, more: Vec<str>) -> str needs { Mac } fails { Stop } {
     if release { p.release_or_stop(a)? }
@@ -211,7 +226,9 @@ pub fn Project.xcode(p: Project, a: App, d: Device, release: bool, out: str, mor
     args.push("build")
     // Xcode refuses a second build in the same folder, as of two apps of a project opened at once. That one waits here.
     make_dir(out)?
+    if lock_held("$out/vein.lock") { phase("Waiting for another build of this project…") }
     let turn = lock("$out/vein.lock")?
+    phase("Building with Xcode…")
     let wrong = try { p.said(p.signed_build(a, args)?)?; p.keep_resolved()?; Option<Stop>.None } catch { e => .Some(e) }
     unlock(turn)
     if wrong is .Some(e) { fail e }

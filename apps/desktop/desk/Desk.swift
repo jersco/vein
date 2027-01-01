@@ -10,6 +10,9 @@ final class DeskPlugin: Plugin, DeskCalls {
     private var watching: [NSObjectProtocol] = []
     private var item: MenuBarItem?
     private var held: Int?
+    /// What `Start` began, by its tag: the pid, which is also its group, so `End` can stop it. An entry goes when
+    /// its `Ended` is sent.
+    private var started: [String: pid_t] = [:]
 
     /// The pictures of running apps that `vein do picture` wrote: the key is which taking it was, then the file. Nothing
     /// else is read.
@@ -35,44 +38,64 @@ final class DeskPlugin: Plugin, DeskCalls {
         return .found(found)
     }
 
-    func run(tag: String, args: [String], folder: String) async throws -> DeskEvent {
+    func run(tag: String, args: [String], folder: String, secs: Int) async throws -> DeskEvent {
         do {
-            let file = try output("run-\(UUID().uuidString)")
-            defer { unlink(file) }
-            let pid = try spawn(args, in: folder, to: file)
-            let code = try await Self.wait(pid, tag: tag)
-            let said = (try? Data(contentsOf: URL(fileURLWithPath: file))) ?? Data()
-            return .ran(tag: tag, code: code, out: String(decoding: said.suffix(200_000), as: UTF8.self))
+            // Polling (`ps`, `do`, `devices`) runs the compiled `vein` the wrapper built, without the wrapper's
+            // stale check on every call; the wrapper stays for the first call and for `dev` and `session`. A
+            // compiled one that ends with 2 is asked again through the wrapper.
+            let compiled = Self.polls(args) ? compiledVein() : nil
+            var result = try await runOnce(compiled ?? vein, tag: tag, args: args, folder: folder, secs: Self.limit(secs, args))
+            if compiled != nil && result.code == 2 {
+                result = try await runOnce(vein, tag: tag, args: args, folder: folder, secs: Self.limit(secs, args))
+            }
+            return .ran(tag: tag, code: result.code, out: result.out)
         } catch let failure as Failure {
             // The failure says which call it was, by its tag, in `theirCode`.
             throw Failure(failure.code, failure.words, theirCode: tag)
         }
     }
 
-    /// Waits for a program that was run, but not forever: `vein` asks slow things of Xcode and the
-    /// simulator, so the wait is generous — a minute — and a program still running then is killed and
-    /// its call fails with its tag, rather than leaving every later ask queued behind it. The blocking
-    /// wait itself is unchanged; the timeout only stops waiting on it.
-    private static func wait(_ pid: pid_t, tag: String) async throws -> Int {
-        try await withThrowingTaskGroup(of: Int?.self) { group in
-            group.addTask { .some(waitBlocking(pid)) }
-            group.addTask {
-                try? await Task.sleep(for: .seconds(60))
-                return nil
-            }
-            guard let first = try await group.next() else { return 1 }
-            guard let code = first else {
-                kill(pid, SIGKILL)
-                throw Failure(.failed, "vein did not answer in time.", theirCode: tag)
-            }
-            return code
-        }
+    private func runOnce(_ program: String, tag: String, args: [String], folder: String, secs: Int) async throws -> (code: Int, out: String) {
+        let file = try output("run-\(UUID().uuidString)")
+        defer { unlink(file) }
+        let pid = try spawn(args, in: folder, to: file, program: program)
+        let code = try await Self.wait(pid, tag: tag, secs: secs)
+        let said = (try? Data(contentsOf: URL(fileURLWithPath: file))) ?? Data()
+        return (code, String(decoding: said.suffix(200_000), as: UTF8.self))
     }
 
-    private nonisolated static func waitBlocking(_ pid: pid_t) -> Int {
-        var status: Int32 = 0
-        while waitpid(pid, &status, 0) == -1 { if errno != EINTR { return 1 } }
-        return code(status)
+    /// The calls that ask again and again, and so ask the compiled binary (`vein` itself would do if it is one).
+    private static func polls(_ args: [String]) -> Bool {
+        ["ps", "do", "devices"].contains(args.first ?? "")
+    }
+
+    /// How long one `Run` may take. What the app asks for stands, except its 60, the default it leaves when it
+    /// does not say: a `session` that opens or builds again may take ten minutes, and a `do` and a device start
+    /// three, so the default never cuts a build that is still going.
+    private static func limit(_ secs: Int, _ args: [String]) -> Int {
+        if secs > 0 && secs != 60 { return secs }
+        if args.first == "session" { return 600 }
+        if args.first == "do" || (args.first == "devices" && args.count > 1 && args[1] == "start") { return 180 }
+        return 60
+    }
+
+    /// The compiled `vein` beside the wrapper that was found, where the wrapper keeps it (`.toolchain/bin/vein`
+    /// in a checkout, `bin/vein` in an install). Nothing when there is none: the wrapper is asked instead.
+    private func compiledVein() -> String? {
+        guard !vein.isEmpty else { return nil }
+        let dir = (vein as NSString).deletingLastPathComponent
+        return ["\(dir)/.toolchain/bin/vein", "\(dir)/bin/vein"]
+            .first { $0 != vein && FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// Waits for a program that was run, but not forever: `vein` asks slow things of Xcode and the simulator,
+    /// so the wait is the call's own `secs` — and a program still running then is killed and its call fails with
+    /// its tag, rather than leaving every later ask queued behind it. An exit is heard from a process source,
+    /// with a short poll beside it for an exit that beat the source, and no thread is blocked waiting.
+    private static func wait(_ pid: pid_t, tag: String, secs: Int) async throws -> Int {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Int, Error>) in
+            Waiter(pid: pid, tag: tag, secs: secs > 0 ? secs : 60, cont: cont).begin()
+        }
     }
 
     func start(tag: String, args: [String], folder: String, unseen: Bool, answers: Answers<DeskEvent>) async throws {
@@ -86,7 +109,8 @@ final class DeskPlugin: Plugin, DeskCalls {
             throw Failure(failure.code, failure.words, theirCode: tag)
         }
         guard let read = FileHandle(forReadingAtPath: file) else { throw Failure(.failed, "What vein says cannot be read.", theirCode: tag) }
-        Task { @MainActor in
+        started[tag] = pid
+        Task { @MainActor [weak self] in
             var rest = Data()
             var ended: Int?
             while ended == nil {
@@ -99,10 +123,21 @@ final class DeskPlugin: Plugin, DeskCalls {
                     rest.removeSubrange(rest.startIndex...end)
                 }
             }
+            self?.started.removeValue(forKey: tag)
             answers.send(.ended(tag: tag, code: ended ?? 1))
             answers.end()
             unlink(file)
         }
+    }
+
+    /// Stops what `Start` began under `tag`: SIGTERM to the program and its whole group, which is its own, so
+    /// what it started building is asked to stop with it. An unknown tag, or one that has ended, is `Done` all
+    /// the same.
+    func end(tag: String) async throws -> DeskEvent {
+        if let pid = started.removeValue(forKey: tag) {
+            kill(-pid, SIGTERM)
+        }
+        return .done
     }
 
     func drops(answers: Answers<DeskEvent>) async throws {
@@ -177,8 +212,9 @@ final class DeskPlugin: Plugin, DeskCalls {
 
     /// Starts `vein` in `folder`. Catalyst cannot say which folder a program starts in, so the app goes there itself just
     /// before: everything here is on the main thread, one program at a time.
-    private func spawn(_ args: [String], in folder: String, to file: String, unseen: Bool = false) throws -> pid_t {
-        guard !vein.isEmpty else { throw Failure(.missing, "vein has not been found.") }
+    private func spawn(_ args: [String], in folder: String, to file: String, unseen: Bool = false, program: String = "") throws -> pid_t {
+        let program = program.isEmpty ? vein : program
+        guard !program.isEmpty, FileManager.default.isExecutableFile(atPath: program) else { throw Failure(.missing, "vein has not been found.") }
         let at = folder.isEmpty ? NSHomeDirectory() : folder
         guard chdir(at) == 0 else { throw Failure(.failed, "There is no folder \(at).") }
         var actions: posix_spawn_file_actions_t?
@@ -193,20 +229,78 @@ final class DeskPlugin: Plugin, DeskCalls {
         // Nothing else the app has open reaches it, and it is in a group of its own.
         posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP))
         posix_spawnattr_setpgroup(&attributes, 0)
-        let words: [UnsafeMutablePointer<CChar>?] = ([vein] + args).map { strdup($0) } + [nil]
+        let words: [UnsafeMutablePointer<CChar>?] = ([program] + args).map { strdup($0) } + [nil]
         defer { words.forEach { free($0) } }
         // The program takes this app's own environment, and the app is on the main thread meanwhile.
         if unseen { setenv("VEIN_UNSEEN", "1", 1) }
         defer { if unseen { unsetenv("VEIN_UNSEEN") } }
         var pid: pid_t = 0
-        let code = posix_spawn(&pid, vein, &actions, &attributes, words, environ)
+        let code = posix_spawn(&pid, program, &actions, &attributes, words, environ)
         guard code == 0 else { throw Failure(.failed, "vein did not start: \(String(cString: strerror(code)))") }
         return pid
     }
 
     /// The number a program ended with, or 128 and the signal that ended it.
-    nonisolated private static func code(_ status: Int32) -> Int { Int(status & 0x7f == 0 ? status >> 8 : 128 + (status & 0x7f)) }
+    nonisolated static func code(_ status: Int32) -> Int { Int(status & 0x7f == 0 ? status >> 8 : 128 + (status & 0x7f)) }
 
+}
+
+/// Waits for one program, on the main queue: an exit from a process source, a short poll beside it for an exit
+/// that beat the source, and `secs` to give it before it is killed and the wait fails. It keeps itself alive
+/// through its sources until it has answered once, then lets them go.
+private final class Waiter {
+    private let pid: pid_t
+    private let tag: String
+    private let deadline: DispatchTime
+    private let cont: CheckedContinuation<Int, any Error>
+    private var source: DispatchSourceProcess?
+    private var timer: DispatchSourceTimer?
+    private var finished = false
+
+    init(pid: pid_t, tag: String, secs: Int, cont: CheckedContinuation<Int, any Error>) {
+        self.pid = pid
+        self.tag = tag
+        deadline = .now() + .seconds(secs)
+        self.cont = cont
+    }
+
+    func begin() {
+        let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+        source.setEventHandler { self.reap() }
+        self.source = source
+        source.resume()
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + .milliseconds(100), repeating: .milliseconds(100))
+        timer.setEventHandler { self.tick() }
+        self.timer = timer
+        timer.resume()
+        reap()
+    }
+
+    private func reap() {
+        guard !finished else { return }
+        var status: Int32 = 0
+        if waitpid(pid, &status, WNOHANG) == pid { finish(.success(DeskPlugin.code(status))) }
+    }
+
+    private func tick() {
+        reap()
+        guard !finished, DispatchTime.now() >= deadline else { return }
+        kill(pid, SIGKILL)
+        var status: Int32 = 0
+        while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
+        finish(.failure(Failure(.failed, "vein did not answer in time.", theirCode: tag)))
+    }
+
+    private func finish(_ result: Result<Int, any Error>) {
+        guard !finished else { return }
+        finished = true
+        source?.cancel()
+        timer?.cancel()
+        source = nil
+        timer = nil
+        cont.resume(with: result)
+    }
 }
 
 private final class Dropper: NSObject, UIDropInteractionDelegate {
