@@ -41,7 +41,14 @@ struct KeptSlide {
     grows: Option<f32> = .None
     /// What it goes along with, beside its own `track`: see `SpringBook.grow`.
     along: Option<ui.engine.Along> = .None
+    /// It is how far ground is turned whose middle stands high: see `View.ground_stands`.
+    about: Option<ui.engine.About> = .None
 }
+
+/// What ground that turns has to do so that a place `up` points over its level stays in the middle: where it lies goes along, by the
+/// difference between how it was turned in the last picture (`was`) and how it is in this one.
+@derive(Copy)
+struct About { x: ui.Id, y: ui.Id, scale: ui.Id, up: f32, lean: f32, was: f32 }
 
 /// A number that goes along with one that grows by `track` to `to`: `by` times as far as that one still is from there.
 @derive(Copy)
@@ -312,6 +319,22 @@ fn SpringBook.value(b: ui.engine.SpringBook, id: ui.Id, now_ns: u64) -> Option<f
     .None
 }
 
+/// Ground whose middle stands high has turned, by a hand, by keys, by itself or because the app sent it: it turns about what is in the
+/// middle, not about the level under it. Fingers that hold where it lies see to that themselves.
+@budget(max_heap_allocs: 0)
+priv fn SpringBook.turned_about(mut b: ui.engine.SpringBook, i: u64, t_ns: u64) {
+    let .Some(a) = b.slides[i].about else { return }
+    let now = b.slides[i].pose(t_ns).x
+    if now == a.was { return }
+    b.slides[i].about = .Some(About { was: now, ..a })
+    let high = a.up * (b.value(a.scale, t_ns) ?? 1.0)
+    for s in b.slides { if s.id == a.x && s.held { return } }
+    let (x0, y0) = ui.ground_back(0.0, high, a.was, a.lean)
+    let (x1, y1) = ui.ground_back(0.0, high, now, a.lean)
+    b.shift(a.x, x1 - x0, t_ns)
+    b.shift(a.y, y1 - y0, t_ns)
+}
+
 /// The frame about to be painted is shown at `t_ns`. A live number sent off since the last one starts so that this
 /// frame shows one frame of its way: counted from when it was asked for, the first step would be up to two frames long,
 /// or none at all.
@@ -325,6 +348,7 @@ fn SpringBook.frame_at(mut b: ui.engine.SpringBook, t_ns: u64) -> bool {
             if t_ns > b.period_ns { s.start_at(t_ns - b.period_ns) }
         }
     }
+    for i in 0..b.slides.len() { if b.slides[i].about is .Some(_) { b.turned_about(i, t_ns) } }
     // True when one that asked for it has arrived with this frame.
     let arrived = false
     for s in mut b.slides {
