@@ -31,7 +31,7 @@ pub fn is_size(words: str) -> bool {
 pub fn is_seat_name(name: str) -> bool { name.len() >= 1 && !name.starts_with("-") && name.len() <= 24 && std.bytes.of_str(name).all { c => (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' } }
 
 /// Whom a line of `vein do` is for, and the rest of the line.
-pub struct Whom { pub app: str = "", pub place: str = "", pub json: bool = false, pub old: bool = false, pub seat: Seat = Seat {}, pub rest: Vec<str> = [] }
+pub struct Whom { pub app: str = "", pub place: str = "", pub device: str = "", pub json: bool = false, pub old: bool = false, pub seat: Seat = Seat {}, pub rest: Vec<str> = [] }
 
 /// Reads that. What was meant for a seat never goes to the window: a seat that is not named rightly ends it.
 pub fn whom(args: Vec<str>) -> Whom fails { Stop } {
@@ -45,7 +45,7 @@ pub fn whom(args: Vec<str>) -> Whom fails { Stop } {
         if a == "--old" { out.old = true; continue }
         let given: Option<str> = if i < args.len() { .Some(args[i].clone()) } else { .None }
         match a {
-            "--app" | "--on" if given is .Some(_) => { if a == "--app" { out.app = given ?? "" } else { out.place = given ?? "" }; i += 1 },
+            "--app" | "--on" | "--device" if given is .Some(_) => { if a == "--app" { out.app = given ?? "" } else if a == "--on" { out.place = given ?? "" } else { out.device = given ?? "" }; i += 1 },
             "--seat" => { named = true; out.seat.name = given ?? ""; i += 1 },
             "--size" => { out.seat.size = given ?? "?"; i += 1 },
             _ => out.rest.push(a.clone()),
@@ -121,16 +121,24 @@ fn Project.links(p: Project) -> Vec<Link> needs { Mac } {
     out
 }
 
-/// The one app meant: the only one running, or the one `--app` and `--on` say.
-fn Project.link_for(p: Project, app: str, place: str, seat: Seat) -> Link needs { Mac } fails { Stop } {
-    let all = p.links().filter { l => (app == "" || l.app == app) && (place == "" || l.place == place) }
-    if all.len() == 0 { fail Stop { words: "No app is running to do that with. Start it in the app's folder with `vein dev web` (or `vein dev sim`, `vein dev mac`, `vein dev android`) and leave it running." } }
-    if all.len() > 1 { fail Stop { words: "Several apps run. Say which with --app and --on: ${std.text.join(all.map { l => "${l.app} on ${l.place}" }, ", ")}." } }
+/// The one app meant: the only one running, or the one `--app`, `--on` and `--device` say.
+/// `--device` is the device id `vein dev ... --device NAME` resolved to and `drive_open` stored
+/// (a simulator's UDID, an emulator's serial): that, not the place alone, tells two sims apart.
+fn Project.link_for_device(p: Project, app: str, place: str, device: str, seat: Seat) -> Link needs { Mac } fails { Stop } {
+    let all = p.links().filter { l => (app == "" || l.app == app) && (place == "" || l.place == place) && (device == "" || l.device == device) }
+    if all.len() == 0 {
+        if device != "" { fail Stop { words: "No app is running on device $device to do that with. Start it there in the app's folder with `vein dev sim --device $device` (or `vein dev android --device $device`) and leave it running." } }
+        fail Stop { words: "No app is running to do that with. Start it in the app's folder with `vein dev web` (or `vein dev sim`, `vein dev mac`, `vein dev android`) and leave it running." }
+    }
+    if all.len() > 1 { fail Stop { words: "Several apps run. Say which with --app, --on and --device: ${std.text.join(all.map { l => "${l.app} on ${l.place} (${l.device})" }, ", ")}." } }
     let one = all[0].duplicate()
     if seat.name != "" && one.place != "mac" { fail Stop { words: "Only a Mac app that `vein dev` runs has seats; this one is on ${one.place}.", code: 2 } }
     one.seat = seat.duplicate()
     one
 }
+
+/// The one app meant, with no device named: what the prompt and `vein mcp` ask for.
+fn Project.link_for(p: Project, app: str, place: str, seat: Seat) -> Link needs { Mac } fails { Stop } { p.link_for_device(app, place, "", seat)? }
 
 // Whether it shows what was saved
 
@@ -430,6 +438,7 @@ fn Link.act(l: Link, p: Project, action: drive.wire.Action) -> Answer needs { Ma
             // What `find` names may be anywhere on the page, so all of it is told.
             let everything = match action { .See { all: asked } => asked, _ => true }
             let shown = all.filter { e => everything || !e.off }.map { e => element_data(e) }
+            // `width`/`height` and each element's x/y/w/h are points, as `at` takes: the app surface's logical size on every host, not device pixels.
             let data = make([("width", .Number("${screen.wide}")), ("height", .Number("${screen.high}")), ("dark", .Flag(screen.dark)), ("moving", .Flag(screen.moving)), ("elements", .List(shown))])
             Answer { words: seen_words(View { screen: screen.clone(), all: all.clone() }, everything), data }
         },
@@ -461,7 +470,7 @@ fn DoStep.said(s: DoStep) -> str {
     for i in 0..s.given.len() {
         if s.given[i] == "" || i >= args.len() { continue }
         // What was typed into a field that keeps it is not repeated.
-        let given = if args[i].name == "text" && drive.wire.private_value(s.given[0], s.given[i]) { drive.wire.HIDDEN.clone() } else { s.given[i].clone() }
+        let given = if (args[i].name == "text" || s.tool == "write" || s.tool == "insert") && drive.wire.private_value(s.given[0], s.given[i]) { drive.wire.HIDDEN.clone() } else { s.given[i].clone() }
         if args[i].takes == .Flag { out.push(" --${args[i].name}") }
         else if args[i].bare { out.push(" ${quote(given)}") }
         else { out.push(" --${args[i].name} ${quote(given)}") }
@@ -548,7 +557,7 @@ fn steps_of(lines: Vec<str>) -> Vec<DoStep> fails { Stop } {
 
 /// `vein help do`, from the table.
 pub fn drive_help() -> str {
-    let out = "vein do TOOL [TARGET] [--name value]\nvein do            in a terminal: a prompt that lists the screen with numbers\n\nSees and uses the app that `vein dev` runs. Say which app and where with --app and --on web|sim|mac|android when\nseveral run. --json answers in JSON.\n\nWhat is asked is asked of the version saved last: it waits until that is on screen. When a save did not build, every answer\nsays so and no picture is taken; --old takes one of the version that still shows.\n\n--seat NAME asks a view of your own in a Mac app that `vein dev` runs, and never the window: every session that works in\nthe app has its page, state and clock to itself. It is there as soon as it is named; --size 1280x800 says how large it is.\n"
+    let out = "vein do TOOL [TARGET] [--name value] [--app APP] [--on web|sim|mac|android] [--device ID]\nvein do            in a terminal: a prompt that lists the screen with numbers\n\nSees and uses the app that `vein dev` runs. Say which app and where with --app and --on web|sim|mac|android when\nseveral run, and which device with --device ID (a simulator's UDID or an emulator's serial, as `vein dev` was\nstarted with it) when several run on one place. --json answers in JSON. Point tools (at, drag_at, pinch_at,\nswipe_at, fling_at) take points as `see` measures them, on every host.\n\nWhat is asked is asked of the version saved last: it waits until that is on screen. When a save did not build, every answer\nsays so and no picture is taken; --old takes one of the version that still shows.\n\n--seat NAME asks a view of your own in a Mac app that `vein dev` runs, and never the window: every session that works in\nthe app has its page, state and clock to itself. It is there as soon as it is named; --size 1280x800 says how large it is.\n"
     for t in drive.wire.tools() {
         out.push("\n  ${t.name}  ${t.about}")
         for a in t.args {
@@ -595,9 +604,22 @@ fn called(name: str, words: Vec<str>) -> (drive.wire.Tool, toolbox.Call) fails {
     (t, call)
 }
 
+/// One tool done on the one device named, as `doing` (in `cli/mcp.blood`) does with no device named:
+/// the command line's `--device` lands here, MCP's `app`/`on` extras keep their own door.
+fn doing_on_device(p: Project, call: toolbox.Call, app: str, place: str, device: str, picture_to: str, seat: Seat, old: bool) -> Answer needs { Mac, Wires } fails { Stop } {
+    refuse_old(call.tool.name.clone(), [], call.named.clone())?
+    let t = tool_named(call.tool.name.clone())?
+    let action = to_file(action_for(t.clone(), call.flat())?, picture_to.clone())
+    let l = p.link_for_device(app, place, device, seat)?
+    let stood = p.stood(l)?
+    let picture = takes_picture(action)
+    if picture { stood.for_picture(old)? }
+    l.act(p, action)?.aged(stood, picture)
+}
+
 /// `vein do`: finds the running app, asks it one thing and prints the answer.
 pub fn Project.drive_do(p: Project, args: Vec<str>) -> u8 needs { Mac, Wires } fails { Stop } {
-    let Whom { app, place, json, old, seat, rest } = whom(args)?
+    let Whom { app, place, device, json, old, seat, rest } = whom(args)?
     // Alone, a person gets a prompt, and anything else the list of tools.
     if rest.len() == 0 && !json && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) { return p.drive_prompt(app, place, seat)? }
     if rest.len() == 0 { say(drive_help()); return 0 }
@@ -608,17 +630,18 @@ pub fn Project.drive_do(p: Project, args: Vec<str>) -> u8 needs { Mac, Wires } f
     let answer = if name == "run" {
         let steps = steps_of(words)?
         for i in 0..steps.len() { steps[i].action = to_file(steps[i].action.clone(), "$picture-${i + 1}.png") }
-        p.does(p.link_for(app, place, seat)?, steps, old)?
+        p.does(p.link_for_device(app, place, device.clone(), seat)?, steps, old)?
     } else if name == "film" {
-        let l = p.link_for(app, place, seat)?
+        let l = p.link_for_device(app, place, device.clone(), seat)?
         let stood = p.stood(l)?
         stood.for_picture(old)?
         l.film(words)?.aged(stood, true)
     } else if name == "record" && words.len() == 1 && !(words[0] == "start" || words[0] == "check" || words[0] == "stop") {
-        p.link_for(app, place, seat)?.record_live(p, words[0].clone())?
+        p.link_for_device(app, place, device.clone(), seat)?.record_live(p, words[0].clone())?
     } else {
         let (_, call) = called(name, words)?
-        doing(p, call, app, place.clone(), "$picture${if seat.name == "" { "" } else { "-${seat.name}" }}.png", seat, old)?
+        let to = "$picture${if seat.name == "" { "" } else { "-${seat.name}" }}.png"
+        if device == "" || name == "kept" { doing(p, call, app, place.clone(), to, seat, old)? } else { doing_on_device(p, call, app, place.clone(), device.clone(), to, seat, old)? }
     }
     say(if json { answer.data.json() } else { answer.words.clone() })
     if answer.failed { 1 } else { 0 }

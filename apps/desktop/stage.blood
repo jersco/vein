@@ -24,11 +24,53 @@ pub struct Pane {
     pub apps: Vec<AppAt> = []
     /// Since when the version is there that said what it offers: another may offer something else.
     pub shown_at: i64 = 0
+    /// "mac", "web", "sim" or "android": where this pane shows its app.
+    pub kind: str = "mac"
+    /// fit, iphone, android, ipad or desktop: the size it is laid out at, letterboxed in its cell.
+    pub size_preset: str = "fit"
+    /// The web lane: the page's address, "" until its drive file has been read.
+    pub url: str = ""
+    pub web_asking: bool = false
+    /// The device lane: a picture is on its way, and how many have come.
+    pub shot_asking: bool = false
+    pub shot_taken: u64 = 0
+    /// The one simulator or emulator this pane shows, by its identifier (UDID/serial), "" for whichever
+    /// `vein dev` chose. Asked for with `--device` on every `vein do`, so two of a kind never collide.
+    pub device: str = ""
+    /// The app's true size in points, from the last `vein do see --json` (`width`/`height`), 0 until one
+    /// answers: the source a tap maps through, surviving rotation that a picture's shape cannot.
+    pub see_wide: u64 = 0
+    pub see_high: u64 = 0
+    pub see_asking: bool = false
+    /// The last `see` answer, as written: an unchanged screen asks no new picture, and rests longer each time.
+    pub see_sig: str = ""
+    pub still: u64 = 0
+    /// A press on its picture, from where it came down to where it has moved since, for tap/drag/hold.
+    pub touch: Option<Touch> = .None
+    /// Input asks for this pane: at most one `vein do` on its way at a time (`input_asking`), the rest
+    /// queued in the order they were made, typed text merged into one insert and wheel turns summed.
+    pub input_asking: bool = false
+    pub input_queue: Vec<InputAsk> = []
+    /// What its web page last said of itself (`webview.Event.Changed`): its title, shown in the header,
+    /// and whether back/forward are there to go to.
+    pub web_title: str = ""
+    pub web_loading: bool = false
+    pub web_back: bool = false
+    pub web_forward: bool = false
 }
+
+/// A press on a device pane's picture: where it came down, where it has moved to, when, in the app's points.
+pub struct Touch { pub x: f32, pub y: f32, pub x1: f32, pub y1: f32, pub at: u64, pub clicks: u32 }
+
+/// One `vein do` a device pane's input asks for: `tag` ("dtap"/"dges"/"dkey"/"dturn") and `verb`
+/// ("run"/"key"/"insert") as the ask is tagged and worded, `words` its step or key or text, and
+/// `also` a second `run` step (a double tap's two taps). A wheel turn is a `run` with no words and
+/// `dy` points instead, so turns queued behind one another sum into one scroll.
+pub struct InputAsk { pub tag: str = "", pub verb: str = "", pub words: str = "", pub also: str = "", pub dy: f32 = 0.0 }
 
 /// What is kept of one.
 @derive(std.Json)
-pub struct KeptPane { pub folder: str, pub app: str, pub seat: str, pub at: str = "", pub name: str = "" }
+pub struct KeptPane { pub folder: str, pub app: str, pub seat: str, pub at: str = "", pub name: str = "", pub kind: str = "mac", pub size: str = "fit", pub device: str = "" }
 
 pub enum StageMsg {
     /// This app of a folder is put on the stage. With "" for the app it is started first, without a window of its own.
@@ -50,6 +92,36 @@ pub enum StageMsg {
     Pick(u64)
     Picked(Option<u64>)
     Split(vein.SplitTap)
+    /// Puts an app on the stage at a kind of place: "web", "sim" or "android" ("" for "mac").
+    PutPane(str, str, str)
+    /// The size choice of a pane opens.
+    SizePick(u64)
+    Sized(Option<u64>)
+    /// Asks again, soon, for a web pane's address or a device pane's picture.
+    PollPanes
+    /// Opens a web pane's page in the system's browser.
+    OpenBrowser(u64)
+    /// A press came down on a device pane's picture, at the app's points, with its click count and time (ns).
+    DownDevice(u64, f32, f32, u32, u64)
+    /// The press moved over a device pane's picture, at the app's points.
+    MoveDevice(u64, f32, f32)
+    /// The press lifted over a device pane's picture: tap, double tap, hold or drag, by how it moved.
+    UpDevice(u64, f32, f32, u64)
+    /// The wheel turned over a device pane's picture: scroll there by that many points.
+    WheelDevice(u64, f32, f32, f32)
+    /// A key for a device pane that has the keys, as `vein do key` takes it ("enter", "cmd+n"...).
+    KeyDevice(u64, str)
+    /// Text typed for a device pane: inserted at the caret of its focused field.
+    TextDevice(u64, str)
+    /// Turns the phone of a device pane on its side, or back.
+    TurnDevice(u64)
+    /// Goes back in a device pane's app, as its own back does.
+    BackDevice(u64)
+    /// The next simulator or emulator of this pane's kind, or automatic again: with no device named, the
+    /// sole one running is meant, and several of a kind would collide.
+    NextDevicePane(u64)
+    /// A web pane's page is told to go back, forward, reload or stop.
+    WebNav(u64, str)
 }
 
 pub struct Stage {
@@ -64,6 +136,13 @@ pub struct Stage {
     pub turned: Vec<str> = []
     /// Where the choice of apps hangs while it is open, for the one that was pressed last.
     pub picking: Option<ui.Rect> = .None
+    /// Where the choice of a pane's size hangs while it is open.
+    pub sizing: Option<ui.Rect> = .None
+    /// A web/device poll is on its way.
+    pub polling: bool = false
+    /// How many polls have run: a still pane is asked every 2nd, 4th, 8th of them, and a web pane's drive
+    /// file is re-read every 6th while its page stands.
+    pub polls: u64 = 0
     /// Folders of which the first Mac app that runs goes on the stage.
     pub wants: Vec<str> = []
     /// The projects beside the stage, or under it in a narrow window.
@@ -75,6 +154,468 @@ const MOST: u64 = 6
 
 /// How many stand beside each other of `n`.
 pub fn columns_of(n: u64, wide: f32) -> u64 { if n <= 1 || wide < 560.0 { 1 } else if n <= 4 { 2 } else { 3 } }
+
+// Sizes, the web lane and device panes (POC)
+
+const PRESET_NAMES: [str; 5] = ["fit", "iphone", "android", "ipad", "desktop"]
+
+/// The size presets, in menu order.
+pub fn presets() -> Vec<str> { [p.clone() for p in PRESET_NAMES] }
+
+/// A preset as it may be written ("iPhone", "IPHONE"...), "fit" for anything else.
+pub fn preset_of(words: str) -> str {
+    let low = std.text.ascii_lower_str(words.trim())
+    for p in PRESET_NAMES { if p == low { return low.clone() } }
+    "fit"
+}
+
+/// A preset's size as written, "" for "fit".
+pub fn preset_dims(preset: str) -> str {
+    if preset_size(preset) is .Some(z) { "${z.w.round().to_i64()}x${z.h.round().to_i64()}" } else { "" }
+}
+
+/// A preset in its people's words.
+pub fn preset_words(preset: str) -> str {
+    match preset_of(preset) {
+        "iphone" => "iPhone",
+        "android" => "Android",
+        "ipad" => "iPad",
+        "desktop" => "Desktop",
+        _ => "Fit",
+    }
+}
+
+/// Where a preset stands in `presets()`.
+pub fn preset_index(preset: str) -> u64 {
+    let want = preset_of(preset)
+    for i in 0..PRESET_NAMES.len() { if PRESET_NAMES[i] == want { return i } }
+    0
+}
+
+/// The size a preset lays its app out at, .None for "fit" (the cell fills).
+pub fn preset_size(preset: str) -> Option<ui.Size> {
+    match preset_of(preset) {
+        "iphone" => .Some(ui.Size { w: 390.0, h: 844.0 }),
+        "android" => .Some(ui.Size { w: 412.0, h: 915.0 }),
+        "ipad" => .Some(ui.Size { w: 820.0, h: 1180.0 }),
+        "desktop" => .Some(ui.Size { w: 1280.0, h: 800.0 }),
+        _ => .None,
+    }
+}
+
+/// A pane kind as it may be written, "mac" for anything else.
+pub fn kind_of(words: str) -> str {
+    let low = std.text.ascii_lower_str(words.trim())
+    if low == "web" || low == "sim" || low == "android" { low } else { "mac" }
+}
+
+/// A kind in a person's words.
+pub fn kind_words_of(kind: str) -> str {
+    match kind_of(kind) {
+        "web" => "the web",
+        "sim" => "a simulator",
+        "android" => "Android",
+        _ => "this Mac",
+    }
+}
+
+/// The `vein do run` step that taps at points: "at 120 300".
+pub fn at_step(x: f32, y: f32) -> str { "at ${x.round().to_i64()} ${y.round().to_i64()}" }
+
+/// The step that drags from one point to another, holding first when `hold` (a list being put in order).
+pub fn drag_step(x1: f32, y1: f32, x2: f32, y2: f32, hold: bool) -> str {
+    "drag_at ${x1.round().to_i64()} ${y1.round().to_i64()} ${x2.round().to_i64()} ${y2.round().to_i64()}${if hold { " --hold" } else { "" }}"
+}
+
+/// The step that holds a press at one point: a drag that goes nowhere, held first, as the door's drag plays it.
+pub fn hold_step(x: f32, y: f32) -> str { drag_step(x, y, x, y, true) }
+
+/// The step that throws a press from one point to another, for a press that moved fast and far: no wait,
+/// no rest, so it lands as a flick, where a settled movement between the same points is `drag_at`.
+pub fn fling_step(x1: f32, y1: f32, x2: f32, y2: f32) -> str {
+    "fling_at ${x1.round().to_i64()} ${y1.round().to_i64()} ${x2.round().to_i64()} ${y2.round().to_i64()}"
+}
+
+/// The step that pinches at a point to `scale` times apart, turning `turn` degrees.
+pub fn pinch_step(x: f32, y: f32, scale: f32, turn: f32) -> str {
+    let scale = std.num.max<f32>(std.num.min<f32>(scale, 10.0), 0.1)
+    "pinch_at ${x.round().to_i64()} ${y.round().to_i64()} $scale --turn ${turn.round().to_i64()}"
+}
+
+/// The step that scrolls the screen on by `points` (below 0, back up).
+pub fn scroll_step(points: f32) -> str { "scroll ${points.round().to_i64()}" }
+
+/// How far a press must move, in the app's points, to be a drag and not a tap.
+pub const DRAG_MIN: f32 = 24.0
+
+/// How long a press must stay down, in nanoseconds, to be a hold or a held drag.
+pub const HOLD_NS: u64 = 500_000_000
+
+/// What a press that came down at `t` and lifted at `x, y` after `now` was: "tap", "double", "hold",
+/// "drag" (moved slowly), or "flick" (moved fast and far, so it is thrown as a swipe from where it began).
+/// `now` and `t.at` are the press's times in nanoseconds.
+pub fn gesture_of(t: Touch, x: f32, y: f32, now: u64) -> str {
+    let dx = x - t.x
+    let dy = y - t.y
+    let far = std.f32.sqrt(dx * dx + dy * dy)
+    let held = now >= t.at && now - t.at >= HOLD_NS
+    if far >= DRAG_MIN {
+        if !held && now >= t.at && now - t.at < 250_000_000 && far >= 60.0 { return "flick" }
+        return "drag"
+    }
+    // Held past the hold time is a hold even as a second click: a double tap is two quick presses.
+    if held { return "hold" }
+    if t.clicks >= 2 { return "double" }
+    "tap"
+}
+
+/// The key `vein do key` takes for a key press, "" for a key with no door word (its text still arrives as
+/// committed text, which is inserted instead).
+pub fn door_key(key: ui.KeyIn, mods: ui.Mods) -> str {
+    let named = match key {
+        .Tab => "tab", .Enter => "enter", .Escape => "escape", .Backspace => "backspace", .Space => "space",
+        .Delete => "delete", .Home => "home", .End => "end", .PageUp => "pageup", .PageDown => "pagedown",
+        .Left => "left", .Right => "right", .Up => "up", .Down => "down",
+        .F { n } => return modded("f$n", mods),
+        .Char { ch } => {
+            if ch >= 128u32 { return "" }
+            let c = std.text.from_utf8_lossy([ch.to_u8()].to_vec())
+            if c == " " { return modded("space", mods) }
+            return modded(c, mods)
+        },
+        .Insert => "insert", .Hotkey { .. } => return "", .Back => return "backspace",
+    }
+    modded(named, mods)
+}
+
+fn modded(word: str, mods: ui.Mods) -> str {
+    let out = ""
+    if mods.cmd { out.push("cmd+") }
+    if mods.ctrl { out.push("ctrl+") }
+    if mods.opt { out.push("opt+") }
+    if mods.shift { out.push("shift+") }
+    "$out$word"
+}
+
+/// The next device after `current` in `ids`, with "" (automatic) first: the cycle a pane's device button walks.
+pub fn next_device_of(current: str, ids: Vec<str>) -> str {
+    if ids.len() == 0 { return "" }
+    let at: Option<u64> = .None
+    for i in 0..ids.len() { if ids[i] == current { at = .Some(i) } }
+    if current == "" { return ids[0].clone() }
+    if at is .Some(i) { return if i + 1 < ids.len() { ids[i + 1].clone() } else { "" } }
+    ""
+}
+
+/// The identifiers of the devices of one kind, as `vein devices --json` listed them.
+pub fn device_ids_of(devices: Vec<Device>, kind: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in devices { if d.place == kind && d.id != "" && !out.any({ x => x == d.id }) { out.push(d.id.clone()) } }
+    out
+}
+
+/// What a device pane says of the device it shows: its name when known, else the start of its identifier.
+pub fn device_words_of(p: Pane, devices: Vec<Device>) -> str {
+    if p.device == "" { return "Automatic" }
+    for d in devices { if d.id == p.device && d.name != "" { return d.name.clone() } }
+    if p.device.len() > 8 { p.device[0..8].clone() } else { p.device.clone() }
+}
+
+/// Where `content` stands letterboxed inside `box`: as large as fits, centered.
+pub fn contain_fit(box: ui.Size, content: ui.Size) -> ui.Rect {
+    if box.w <= 0.0 || box.h <= 0.0 || content.w <= 0.0 || content.h <= 0.0 { return ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    let scale = std.num.min<f32>(box.w / content.w, box.h / content.h)
+    let w = content.w * scale
+    let h = content.h * scale
+    ui.Rect { x: (box.w - w) * 0.5, y: (box.h - h) * 0.5, w, h }
+}
+
+/// A point in `box` through `contain_fit` into `content`'s points, .None in the letterbox bars.
+pub fn map_contain(box: ui.Size, content: ui.Size, x: f32, y: f32) -> Option<(f32, f32)> {
+    let r = contain_fit(box, content)
+    if r.w <= 0.0 || x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h { return .None }
+    .Some(((x - r.x) * content.w / r.w, (y - r.y) * content.h / r.h))
+}
+
+/// A point in `box` through `contain_fit`, clamped to the picture's edge: where a drag or flick that
+/// began on the picture lifted in the letterbox bar lands, at the edge it crossed.
+pub fn clamp_contain(box: ui.Size, content: ui.Size, x: f32, y: f32) -> (f32, f32) {
+    let r = contain_fit(box, content)
+    if r.w <= 0.0 || r.h <= 0.0 { return (0.0, 0.0) }
+    let cx = std.num.clamp<f32>(x, r.x, r.x + r.w - 0.001)
+    let cy = std.num.clamp<f32>(y, r.y, r.y + r.h - 0.001)
+    map_contain(box, content, cx, cy) ?? (0.0, 0.0)
+}
+
+/// A device pane's true content size in points, by what is known, best first: what `vein do see` last
+/// said the screen is (`see_wide`/`see_high` — true on both platforms, and the only source that survives
+/// rotation); else the loaded picture's shape (a door picture is the app's surface in points on both
+/// platforms — 402x874 on the Vein lead iPhone simulator, 411x914 on its Android emulator, never device
+/// pixels); else this Mac's known devices' sizes. A device pane ignores its size preset throughout: a tap
+/// must land in the device's points, not in a preset doubled through a second letterbox.
+pub fn device_content_size(p: Pane, shape: Option<ui.Size>) -> ui.Size {
+    if p.kind != "sim" && p.kind != "android" { return pane_content_size(p) }
+    if p.see_wide > 0 && p.see_high > 0 { return ui.Size { w: p.see_wide.to_f32(), h: p.see_high.to_f32() } }
+    if shape is .Some(z) && z.w > 0.0 && z.h > 0.0 { return z }
+    if p.kind == "android" { return ui.Size { w: 411.0, h: 914.0 } }
+    ui.Size { w: 402.0, h: 874.0 }
+}
+
+/// A device screen's corner radius, in the device's own points: an iPhone's screen rounds about 55,
+/// an Android phone's about 34. A device pane draws its screen to that shape, round its bezel.
+pub fn device_corner_points(kind: str) -> f32 {
+    if kind == "android" { 34.0 } else { 55.0 }
+}
+
+/// Where a device pane's screen stands in its cell `seen`, with the frame round it: the screen's box
+/// contained in the cell with the bezel kept inside the cell too, the bezel's thickness, and the
+/// screen's corner radius at that size. The bezel grows with the screen — about 3% of its short side,
+/// never under 3 points nor over 10 — so a small pane keeps its picture and a large one gets a frame
+/// with something to it. The screen's box is the picture's box: the bezel changes nothing a tap means.
+pub fn device_fit(seen: ui.Size, content: ui.Size, kind: str) -> (ui.Size, f32, f32) {
+    let first = contain_fit(seen, content)
+    let b1 = std.num.clamp<f32>(std.num.min<f32>(first.w, first.h) * 0.03, 3.0, 10.0)
+    let inner = ui.Size { w: std.num.max<f32>(seen.w - b1 * 2.0, 1.0), h: std.num.max<f32>(seen.h - b1 * 2.0, 1.0) }
+    let fit = contain_fit(inner, content)
+    let bezel = std.num.clamp<f32>(std.num.min<f32>(fit.w, fit.h) * 0.03, 3.0, 10.0)
+    let corner = if content.w > 0.0 { device_corner_points(kind) * fit.w / content.w } else { 0.0 }
+    let corner = std.num.min<f32>(corner, std.num.min<f32>(fit.w, fit.h) * 0.5)
+    (ui.Size { w: fit.w, h: fit.h }, bezel, corner)
+}
+
+/// The size a pane's app is laid out at: for a device pane, `device_content_size` without a picture shape.
+pub fn pane_content_size(p: Pane) -> ui.Size {
+    if p.kind == "sim" || p.kind == "android" { return device_content_size(p, .None) }
+    if preset_size(p.size_preset) is .Some(z) { return z }
+    ui.Size { w: 1280.0, h: 800.0 }
+}
+
+/// The box a pane is drawn in, inside its cell `seen`: its content contained, or the cell for a Mac pane that fits it.
+pub fn display_size(p: Pane, seen: ui.Size) -> ui.Size {
+    if preset_size(p.size_preset) is .Some(_) || p.kind == "sim" || p.kind == "android" {
+        let r = contain_fit(seen, pane_content_size(p))
+        return ui.Size { w: r.w, h: r.h }
+    }
+    seen
+}
+
+/// What `cli/page.blood`'s drive file says, as a page address: port and token.
+@derive(std.Json)
+struct WebLink { port: u64 = 0, token: str = "" }
+
+/// The web address in the text of `<folder>/.vein/drive/<app>-web.json`, "" when there is none.
+pub fn web_url_of(text: str) -> str {
+    let link = std.json.decode<WebLink>(object_line(text)) ?? WebLink {}
+    if link.port == 0 || link.token == "" { "" } else { "http://localhost:${link.port}/#vein=${link.token}" }
+}
+
+/// The drive file that says how a web place is reached.
+pub fn web_file(folder: str, app: str) -> str { "$folder/.vein/drive/$app-web.json" }
+
+/// An address's origin: scheme and authority, without path or fragment. A web app navigates by
+/// pushState paths (`/recipes/5`), so the path is no part of which page an address is; a restarted
+/// `vein dev web` is a new port, hence a new origin.
+pub fn web_origin(url: str) -> str {
+    let parts = url.split("://")
+    if parts.len() < 2 || parts[0] == "" { return "" }
+    let authority = parts[1].split("/")[0].clone()
+    if authority == "" { "" } else { "${parts[0]}://$authority" }
+}
+
+/// Whether `url` is the page `pane_url` was opened at: same origin, so a restarted `vein dev web` breaking is
+/// laid at its own pane and no other, while an address-less trouble matches nothing and clears nothing.
+pub fn web_matches(pane_url: str, url: str) -> bool {
+    pane_url != "" && url != "" && web_origin(pane_url) != "" && web_origin(pane_url) == web_origin(url)
+}
+
+/// A web pane's page could not be shown: forget its address, so the poll reads the drive file anew — a
+/// `vein dev web` that restarted listens on a new port with a new token. Only the pane whose page broke is
+/// forgotten: the event names no pane, so it is matched by address, and an empty one matches none.
+fn App.web_broke(mut s: App, trouble: webview.Trouble) {
+    let cleared = false
+    for i in 0..s.stage.panes.len() {
+        let p = s.stage.panes[i]
+        if p.kind != "web" || !web_matches(p.url, trouble.url) { continue }
+        s.stage.panes[i].url = ""
+        s.stage.panes[i].web_title = ""
+        s.stage.panes[i].web_loading = false
+        s.stage.panes[i].web_back = false
+        s.stage.panes[i].web_forward = false
+        cleared = true
+    }
+    if cleared { s.note = .Some(Note { good: false, title: "The page did not load", words: if trouble.words == "" { trouble.url.clone() } else { trouble.words.clone() } }) }
+}
+
+/// What a web pane's page says of itself: where it is now, its title, and its back/forward. The event names
+/// no pane either: it is laid at the pane opened at that base, and an unmatched one is left alone.
+fn App.web_changed(mut s: App, page: webview.Page) {
+    for i in 0..s.stage.panes.len() {
+        let p = s.stage.panes[i]
+        if p.kind != "web" || !web_matches(p.url, page.url) { continue }
+        s.stage.panes[i].web_title = page.title.clone()
+        s.stage.panes[i].web_loading = page.loading
+        s.stage.panes[i].web_back = page.back
+        s.stage.panes[i].web_forward = page.forward
+    }
+}
+
+/// A link of a web pane's page went out to the system's browser, by its rules.
+fn App.web_left(mut s: App, url: str) {
+    if s.stage.panes.any({ p => p.kind == "web" && p.url != "" }) {
+        s.note = .Some(Note { good: true, title: "Opened in your browser", words: url.clone() })
+    }
+}
+
+/// The answer to reading a web pane's drive file.
+fn App.heard_web_file(mut s: App, tag: str, text: str) {
+    let seat = tag[8..].clone()
+    for i in 0..s.stage.panes.len() {
+        if s.stage.panes[i].seat != seat || s.stage.panes[i].kind != "web" { continue }
+        s.stage.panes[i].web_asking = false
+        let url = web_url_of(text)
+        if url != "" { s.stage.panes[i].url = url; s.stage.panes[i].why = "" }
+    }
+}
+
+/// Asks, soon and then again while a web or device pane stands, for its address or its picture. Nothing is
+/// asked before `vein` is found, and nothing while another app has the front: the 3s tick resumes both.
+fn App.poll_on(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if s.stage.polling { return }
+    if !(s.tool is .Ready) || !s.front { return }
+    if !s.stage.panes.any({ p => p.kind == "web" || p.kind == "sim" || p.kind == "android" }) { return }
+    s.stage.polling = true
+    cmds.after(std.time.millis(400), .Stage(.PollPanes))
+}
+
+/// The `--device` words naming this pane's own simulator or emulator, none while it is automatic.
+pub fn device_args_of(p: Pane) -> Vec<str> {
+    let out: Vec<str> = []
+    if p.device != "" { out.push("--device"); out.push(p.device.clone()) }
+    out
+}
+
+/// A `vein do` argument list for a device pane: its app, its place, and its own device when it has one.
+pub fn device_do_args(p: Pane, tool: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["do"]
+    for t in tool { out.push(t.clone()) }
+    out.push("--app"); out.push(p.app.clone())
+    out.push("--on"); out.push(p.kind.clone())
+    for d in device_args_of(p) { out.push(d.clone()) }
+    out.push("--json")
+    out
+}
+
+/// Whether pane `i` is on show: in large mode only the one that has the stage, in a grid every one stands.
+pub fn pane_visible(large: bool, panes: u64, at: u64, i: u64) -> bool { !(large && panes > 1 && at != i) }
+
+/// How often a pane on which nothing changed is asked again, in polls: still rests longer and longer.
+pub fn poll_stride_of(still: u64) -> u64 { if still >= 3 { 8 } else if still == 2 { 4 } else if still == 1 { 2 } else { 1 } }
+
+fn App.poll_once(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if !(s.tool is .Ready) || !s.front { return }
+    s.stage.polls += 1
+    let polls = s.stage.polls
+    for i in 0..s.stage.panes.len() {
+        let p = s.stage.panes[i].clone()
+        // A web pane's drive file is re-read while its page stands (every 6th poll): a `vein dev web` that
+        // restarted on a new port is found that way even before the old page breaks.
+        if p.kind == "web" && !p.web_asking && (p.url == "" || polls % 6 == 0) && s.runs.any({ r => r.project == p.folder && r.app == p.app && r.place == "web" && r.pid is .Some(_) }) {
+            s.stage.panes[i].web_asking = true
+            let _ = native.send(mut cmds, desk.Call.Read { tag: "webfile:${p.seat}", path: web_file(p.folder, p.app) })
+        }
+        if (p.kind == "sim" || p.kind == "android") && pane_visible(s.stage.large, s.stage.panes.len(), s.stage.at, i) && !p.see_asking && !p.shot_asking && polls % poll_stride_of(p.still) == 0 {
+            // The screen is asked first (small, and it says the true size and whether anything moved): a
+            // picture is taken only when its answer changed, so a still pane costs no PNG work.
+            s.stage.panes[i].see_asking = true
+            ask(mut cmds, "dsee:${p.seat}", device_do_args(p, ["see"]), p.folder)
+        }
+    }
+}
+
+/// The answer to `vein do see` for a device pane: its true size is kept, and a changed screen is pictured
+/// now (at most two pictures on their way at once; the rest are asked at the next poll).
+fn App.heard_see(mut s: App, seat: str, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
+    for i in 0..s.stage.panes.len() {
+        if s.stage.panes[i].seat != seat || (s.stage.panes[i].kind != "sim" && s.stage.panes[i].kind != "android") { continue }
+        s.stage.panes[i].see_asking = false
+        if code != 0 {
+            s.stage.panes[i].still += 1
+            if s.stage.panes[i].why == "" { s.stage.panes[i].why = if last_lines(out, 2) == "" { "No picture yet" } else { last_lines(out, 2) } }
+            return
+        }
+        let seen = std.json.decode<SeeScreen>(object_line(out)) ?? SeeScreen {}
+        if seen.width > 0 && seen.height > 0 { s.stage.panes[i].see_wide = seen.width; s.stage.panes[i].see_high = seen.height }
+        if out == s.stage.panes[i].see_sig && s.stage.panes[i].shot_taken > 0 { s.stage.panes[i].still += 1; return }
+        let picturing = s.stage.panes.filter({ x => x.shot_asking }).len()
+        if picturing >= 2 { return }
+        let p = s.stage.panes[i].clone()
+        s.stage.panes[i].see_sig = out.clone()
+        s.stage.panes[i].still = 0
+        s.stage.panes[i].shot_asking = true
+        ask(mut cmds, "dpic:${p.seat}", device_do_args(p, ["picture", "--out", picture_file(p.folder, p.app, p.kind)]), p.folder)
+    }
+}
+
+/// Something was done at a device pane: its next poll looks and pictures at once, not after a rest.
+fn App.device_ran(mut s: App, i: u64) {
+    if i < s.stage.panes.len() { s.stage.panes[i].still = 0; s.stage.panes[i].see_sig = "" }
+}
+
+/// A pane's waiting input asks with `e` at their tail: typed text merges into the insert already
+/// waiting, wheel turns sum into the scroll already waiting, and every other ask joins the queue
+/// in the order it was made — nothing is reordered, and nothing merges across another kind.
+pub fn queued_input(cue: Vec<InputAsk>, e: InputAsk) -> Vec<InputAsk> {
+    let out: Vec<InputAsk> = []
+    for q in cue { out.push(q.clone()) }
+    if out.len() > 0 {
+        let last = out.len() - 1
+        let tail = out[last].clone()
+        if tail.verb == "insert" && e.verb == "insert" && tail.tag == e.tag { out[last].words = "${tail.words}${e.words}"; return out }
+        if tail.verb == "run" && tail.words == "" && tail.also == "" && e.verb == "run" && e.words == "" && e.also == "" { out[last].dy = tail.dy + e.dy; return out }
+    }
+    out.push(e.clone())
+    out
+}
+
+/// Queues one input ask for pane `i` and sends it if the pane has none on its way: a pane's input
+/// is one `vein do` at a time, in the order made, so fast typing and trackpad turns cannot race.
+fn App.queue_input(mut s: App, i: u64, e: InputAsk, mut cmds: ui.Cmds<Msg>) {
+    if i >= s.stage.panes.len() { return }
+    s.stage.panes[i].input_queue = queued_input(s.stage.panes[i].input_queue.clone(), e)
+    s.pump_input_at(i, mut cmds)
+}
+
+/// Sends pane `i`'s next queued input ask, if it has none on its way.
+fn App.pump_input_at(mut s: App, i: u64, mut cmds: ui.Cmds<Msg>) {
+    if i >= s.stage.panes.len() || s.stage.panes[i].input_asking || s.stage.panes[i].input_queue.len() == 0 { return }
+    let e = s.stage.panes[i].input_queue[0].clone()
+    let _ = (try s.stage.panes[i].input_queue.remove(0)).ok()
+    s.stage.panes[i].input_asking = true
+    let p = s.stage.panes[i].clone()
+    let words = if e.verb == "run" && e.words == "" { scroll_step(e.dy) } else { e.words.clone() }
+    let tool: Vec<str> = if e.also == "" { [e.verb.clone(), words] } else { [e.verb.clone(), words, e.also.clone()] }
+    ask(mut cmds, "${e.tag}:${p.seat}", device_do_args(p, tool), p.folder)
+}
+
+/// An input ask of the pane with `seat` has answered (or could not run): the next one goes.
+fn App.pump_input(mut s: App, seat: str, mut cmds: ui.Cmds<Msg>) {
+    for i in 0..s.stage.panes.len() {
+        if s.stage.panes[i].seat != seat { continue }
+        s.stage.panes[i].input_asking = false
+        s.pump_input_at(i, mut cmds)
+        return
+    }
+}
+
+/// What `vein do see --json` says of the screen itself.
+@derive(std.Json)
+struct SeeScreen { width: u64 = 0, height: u64 = 0 }
+
+/// The first app that runs, by folder: for the empty stage's way to add a web or device pane.
+fn App.first_runnable(s: App) -> Option<(str, str)> {
+    for r in s.runs { if r.pid is .Some(_) && r.project != "" && r.app != "" { return .Some((r.project.clone(), r.app.clone())) } }
+    .None
+}
 
 fn Pane.file(p: Pane) -> str { "${p.folder}/.vein/drive/${p.app}-mac.json" }
 fn Pane.shown(p: Pane) -> beside.App { beside.App { file: p.file(), seat: if p.visit != "" { p.visit.clone() } else { p.seat.clone() } } }
@@ -98,10 +639,10 @@ fn App.free_seat(s: App) -> str {
 }
 fn seat_name(n: u64) -> str { if n == 1 { "studio" } else { "studio-$n" } }
 
-fn App.put(mut s: App, folder: str, app: str) {
+fn App.put(mut s: App, folder: str, app: str, kind: str = "mac") {
     if s.stage.panes.len() >= MOST { s.note = .Some(Note { good: false, title: "The stage is full", words: "Put one away first: it holds $MOST." }); return }
     let seat = s.free_seat()
-    s.stage.panes.push(Pane { folder: folder.clone(), app: app.clone(), seat })
+    s.stage.panes.push(Pane { folder: folder.clone(), app: app.clone(), seat, kind: kind_of(kind) })
     s.stage.at = s.stage.panes.len() - 1
     s.stage.find = ""
     s.stage.split.show(1, 0)
@@ -110,7 +651,7 @@ fn App.put(mut s: App, folder: str, app: str) {
 }
 
 fn App.keep_panes(mut s: App) {
-    s.kept.panes = [KeptPane { folder: p.folder.clone(), app: p.app.clone(), seat: p.seat.clone(), at: p.at.clone(), name: p.name.clone() } for p in s.stage.panes]
+    s.kept.panes = [KeptPane { folder: p.folder.clone(), app: p.app.clone(), seat: p.seat.clone(), at: p.at.clone(), name: p.name.clone(), kind: p.kind.clone(), size: p.size_preset.clone(), device: p.device.clone() } for p in s.stage.panes]
     s.kept.at = s.stage.at
     s.kept.beside = !s.stage.large
     s.dirty = true
@@ -119,7 +660,7 @@ fn App.keep_panes(mut s: App) {
 /// What stood there when the app was left stands there again. What does not run says so, and is not started by itself.
 fn stage_of(kept: Vec<KeptPane>, at: u64, several: bool) -> Stage {
     let out = Stage { at: if at < kept.len() && at < MOST { at } else { 0 }, large: !several }
-    for k in kept { if out.panes.len() < MOST { out.panes.push(Pane { folder: k.folder.clone(), app: k.app.clone(), seat: k.seat.clone(), at: k.at.clone(), name: k.name.clone() }) } }
+    for k in kept { if out.panes.len() < MOST { out.panes.push(Pane { folder: k.folder.clone(), app: k.app.clone(), seat: k.seat.clone(), at: k.at.clone(), name: k.name.clone(), kind: kind_of(k.kind), size_preset: preset_of(k.size), device: k.device.clone() }) } }
     out
 }
 
@@ -170,7 +711,7 @@ fn App.swap(mut s: App, i: u64, app: str, mut cmds: ui.Cmds<Msg>) {
     let was = s.stage.panes[i].clone()
     let name = ""
     for a in was.apps { if a.package == app { name = a.app_json.name.clone() } }
-    s.stage.panes[i] = Pane { folder: was.folder.clone(), app: app.clone(), seat: was.seat.clone(), name, apps: was.apps.clone() }
+    s.stage.panes[i] = Pane { folder: was.folder.clone(), app: app.clone(), seat: was.seat.clone(), name, apps: was.apps.clone(), kind: was.kind.clone(), size_preset: was.size_preset.clone() }
     s.stage.find = ""
     s.keep_panes()
     if s.runs.any({ r => r.project == was.folder && r.app == app && r.pid is .Some(_) }) { return }
@@ -182,6 +723,9 @@ fn App.swap(mut s: App, i: u64, app: str, mut cmds: ui.Cmds<Msg>) {
 fn App.ask_offers(s: App, i: u64, mut cmds: ui.Cmds<Msg>) {
     // Before there is a `vein` to ask: all are asked when it is found.
     if !(s.tool is .Ready) { return }
+    // Offers are a Mac app's own list (`App.offers` over the beside plugin): a web or device pane
+    // has no beside view to list them in, so it never asks.
+    if s.stage.panes[i].kind != "mac" { return }
     let p = s.stage.panes[i]
     ask(mut cmds, "offers:${p.seat}|${p.folder}", ["do", "offers", "--app", p.app.clone(), "--on", "mac", "--seat", p.seat.clone(), "--json"], p.folder)
     if p.apps.len() == 0 { ask(mut cmds, "has:${p.folder}", ["config", "--json"], p.folder) }
@@ -257,7 +801,154 @@ fn App.on_stage(mut s: App, msg: StageMsg, mut cmds: ui.Cmds<Msg>) {
         .Side(i) => { s.stage.side = !(s.stage.side && s.stage.at == i); s.choose(i) }
         .Find(typed) => s.stage.find = typed.clone()
         .Fold(group) => { if s.stage.turned.any({ x => x == group }) { s.stage.turned.retain { x => x != group } } else { s.stage.turned.push(group.clone()) } }
-        .Pick(i) => { s.choose(i); s.stage.picking = .Some(s.system.pressed) }
+        .Pick(i) => { s.choose(i); s.stage.sizing = .None; s.stage.picking = .Some(s.system.pressed) }
+        .PutPane(folder, app, kind) => {
+            let kind = kind_of(kind)
+            let app = if app != "" { app.clone() } else {
+                let found = ""
+                for r in s.runs { if r.project == folder && r.pid is .Some(_) && (kind == "mac" || r.place == kind) && found == "" { found = r.app.clone() } }
+                found
+            }
+            if app == "" { s.note = .Some(Note { good: false, title: "Nothing runs there yet", words: "Start the app at ${kind_words_of(kind)} first, or open its project and press Run." }); return }
+            // A full stage refuses the pane in `put`: nothing is started for a pane that is not there.
+            if s.stage.panes.len() >= MOST { s.note = .Some(Note { good: false, title: "The stage is full", words: "Put one away first: it holds $MOST." }); return }
+            s.put(folder.clone(), app.clone(), kind.clone())
+            if kind != "mac" {
+                let running = s.runs.any({ r => r.project == folder && r.app == app && r.place == kind && r.pid is .Some(_) })
+                if !running && !s.started.any({ x => x.folder == folder }) {
+                    s.started.push(Started { folder: folder.clone() })
+                    s.tick_on(mut cmds)
+                    let dev = s.stage.panes[s.stage.panes.len() - 1].device.clone()
+                    let args: Vec<str> = if dev == "" { ["dev", app.clone(), kind.clone()] } else { ["dev", app.clone(), kind.clone(), "--device", dev] }
+                    let _ = native.send(mut cmds, desk.Call.Start { tag: "dev:$folder", args, folder: folder.clone(), unseen: false })
+                } else if !running {
+                    // This folder is already starting (another pane asked first): say so on this pane
+                    // rather than leave it starting in silence.
+                    let last = s.stage.panes.len() - 1
+                    s.stage.panes[last].why = "$app is starting ${kind_words_of(kind)}; this pane pictures it when it is up."
+                }
+                s.poll_on(mut cmds)
+            }
+        }
+        .SizePick(i) => { s.choose(i); s.stage.picking = .None; s.stage.sizing = .Some(s.system.pressed) }
+        .Sized(which) => {
+            s.stage.sizing = .None
+            let i = s.stage.at
+            if which is .Some(k) && i < s.stage.panes.len() && k < PRESET_NAMES.len() { s.stage.panes[i].size_preset = PRESET_NAMES[k].clone(); s.keep_panes() }
+        }
+        .PollPanes => { s.stage.polling = false; s.poll_once(mut cmds); s.poll_on(mut cmds) }
+        .DownDevice(i, x, y, clicks, at) => {
+            if i < s.stage.panes.len() && (s.stage.panes[i].kind == "sim" || s.stage.panes[i].kind == "android") {
+                s.stage.panes[i].touch = .Some(Touch { x, y, x1: x, y1: y, at, clicks })
+            }
+        }
+        .MoveDevice(i, x, y) => {
+            if i < s.stage.panes.len() && s.stage.panes[i].touch is .Some(t) {
+                s.stage.panes[i].touch = .Some(Touch { x: t.x, y: t.y, x1: x, y1: y, at: t.at, clicks: t.clicks })
+            }
+        }
+        .UpDevice(i, x, y, now) => {
+            if i < s.stage.panes.len() {
+                let p = s.stage.panes[i].clone()
+                let t = s.stage.panes[i].touch.clone()
+                s.stage.panes[i].touch = .None
+                if p.kind != "sim" && p.kind != "android" { return }
+                s.device_ran(i)
+                match t {
+                    .Some(t) => {
+                        let what = gesture_of(t.clone(), x, y, now)
+                        let held = now >= t.at && now - t.at >= HOLD_NS
+                        if what == "drag" {
+                            s.queue_input(i, InputAsk { tag: "dges", verb: "run", words: drag_step(t.x, t.y, x, y, held) }, mut cmds)
+                        } else if what == "flick" {
+                            s.queue_input(i, InputAsk { tag: "dges", verb: "run", words: fling_step(t.x, t.y, x, y) }, mut cmds)
+                        } else if what == "double" {
+                            s.queue_input(i, InputAsk { tag: "dtap", verb: "run", words: at_step(t.x, t.y), also: at_step(t.x, t.y) }, mut cmds)
+                        } else if what == "hold" {
+                            s.queue_input(i, InputAsk { tag: "dges", verb: "run", words: hold_step(t.x, t.y) }, mut cmds)
+                        } else {
+                            s.queue_input(i, InputAsk { tag: "dtap", verb: "run", words: at_step(t.x, t.y) }, mut cmds)
+                        }
+                    },
+                    .None => s.queue_input(i, InputAsk { tag: "dtap", verb: "run", words: at_step(x, y) }, mut cmds),
+                }
+            }
+        }
+        .WheelDevice(i, _x, _y, dy) => {
+            // The wheel scrolls. A pinch cannot be told from it here: the host takes Cmd+wheel (and two
+            // fingers) into the zoom machinery, and `Input.Wheel` carries no modifiers, so no pinch
+            // reaches `on_input` — forwarding one waits on a pinch input kind in `pkg/ui`.
+            if i < s.stage.panes.len() && (s.stage.panes[i].kind == "sim" || s.stage.panes[i].kind == "android") && dy != 0.0 {
+                s.device_ran(i)
+                s.queue_input(i, InputAsk { tag: "dges", verb: "run", dy }, mut cmds)
+            }
+        }
+        .KeyDevice(i, keys) => {
+            if i < s.stage.panes.len() && keys != "" && (s.stage.panes[i].kind == "sim" || s.stage.panes[i].kind == "android") {
+                s.device_ran(i)
+                s.queue_input(i, InputAsk { tag: "dkey", verb: "key", words: keys.clone() }, mut cmds)
+            }
+        }
+        .TextDevice(i, text) => {
+            if i < s.stage.panes.len() && text != "" && (s.stage.panes[i].kind == "sim" || s.stage.panes[i].kind == "android") {
+                s.device_ran(i)
+                s.queue_input(i, InputAsk { tag: "dkey", verb: "insert", words: text.clone() }, mut cmds)
+            }
+        }
+        .TurnDevice(i) => {
+            if i < s.stage.panes.len() && (s.stage.panes[i].kind == "sim" || s.stage.panes[i].kind == "android") {
+                s.queue_input(i, InputAsk { tag: "dturn", verb: "run", words: "turn" }, mut cmds)
+            }
+        }
+        .BackDevice(i) => {
+            if i < s.stage.panes.len() && (s.stage.panes[i].kind == "sim" || s.stage.panes[i].kind == "android") {
+                s.device_ran(i)
+                s.queue_input(i, InputAsk { tag: "dges", verb: "run", words: "back" }, mut cmds)
+            }
+        }
+        .NextDevicePane(i) => {
+            if i < s.stage.panes.len() && (s.stage.panes[i].kind == "sim" || s.stage.panes[i].kind == "android") {
+                let kind = s.stage.panes[i].kind.clone()
+                let folder = s.stage.panes[i].folder.clone()
+                let app = s.stage.panes[i].app.clone()
+                let picked = next_device_of(s.stage.panes[i].device.clone(), device_ids_of(s.devices.clone(), kind))
+                s.stage.panes[i].device = picked.clone()
+                s.stage.panes[i].see_sig = ""
+                s.stage.panes[i].see_wide = 0
+                s.stage.panes[i].see_high = 0
+                s.stage.panes[i].still = 0
+                if picked != "" {
+                    // Picking a device the app is not running on says so on the pane, and starts it
+                    // there when nothing of this folder is starting already.
+                    let running = s.runs.any({ r => r.project == folder && r.app == app && r.place == kind && r.pid is .Some(_) })
+                    if !running {
+                        let words = device_words_of(s.stage.panes[i].clone(), s.devices.clone())
+                        s.stage.panes[i].why = if s.started.any({ x => x.folder == folder }) { "No $app running on $words yet. Start it there, and this pane will picture it." } else { "Starting $app on $words…" }
+                        if !s.started.any({ x => x.folder == folder }) {
+                            s.started.push(Started { folder: folder.clone() })
+                            s.tick_on(mut cmds)
+                            let _ = native.send(mut cmds, desk.Call.Start { tag: "dev:$folder", args: ["dev", app.clone(), kind.clone(), "--device", picked.clone()], folder: folder.clone(), unseen: false })
+                        }
+                    }
+                } else if s.stage.panes[i].why.starts_with("No $app running on") || s.stage.panes[i].why.starts_with("Starting $app on") {
+                    s.stage.panes[i].why = ""
+                }
+                s.keep_panes()
+            }
+        }
+        .WebNav(i, what) => {
+            if i < s.stage.panes.len() && s.stage.panes[i].kind == "web" && s.stage.panes[i].url != "" {
+                let p = s.stage.panes[i].clone()
+                let act: webview.Do = if what == "back" { .Back } else if what == "forward" { .Forward } else if what == "stop" { .Stop } else { .Reload }
+                webview.tell(mut cmds, "page:${p.seat}", act)
+            }
+        }
+        .OpenBrowser(i) => {
+            if i < s.stage.panes.len() {
+                let p = s.stage.panes[i].clone()
+                ask(mut cmds, "webopen:${p.seat}", ["session", "open", "web", "--app", p.app.clone(), "--json"], p.folder.clone())
+            }
+        }
         .Picked(which) => {
             s.stage.picking = .None
             let i = s.stage.at
@@ -352,6 +1043,13 @@ fn App.empty_stage(s: App, mut v: ui.View<Msg>, e: vein.Env) {
         } else {
             vein.span(mut v, e, "none", "Nothing on the stage", .Headline, .Primary)
             vein.span(mut v, e, "how", "Press the eye beside a project to see it here, live. Several stand side by side.", .Subheadline, .Secondary)
+            if s.first_runnable() is .Some((folder, app)) {
+                v.row("add", ui.Box { w: .Hug, gap: e.space(.Near) }) { mut v =>
+                    vein.button(mut v, e, "addweb", "Add a web pane", .Stage(.PutPane(folder.clone(), app.clone(), "web")), vein.ButtonSpec { style: .Bordered, size: .Small })
+                    vein.button(mut v, e, "addsim", "Add a simulator pane", .Stage(.PutPane(folder.clone(), app.clone(), "sim")), vein.ButtonSpec { style: .Bordered, size: .Small })
+                    vein.button(mut v, e, "addandroid", "Add an Android pane", .Stage(.PutPane(folder.clone(), app.clone(), "android")), vein.ButtonSpec { style: .Bordered, size: .Small })
+                }
+            }
         }
     }
 }
@@ -398,7 +1096,7 @@ fn App.pane(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, size: ui.Size) {
     let edge = v.style(ui.Style { border_w: 1.0, border: .Some(if several && s.stage.at == i { e.color(.Tint) } else { e.of(e.theme.colors.line) }), radius: 8.0, clip_children: true, pad: ui.Insets.zero() })
     v.col("pane:${p.seat}", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: edge }) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Fixed(HEAD), align: .Center, gap: e.space(.Near), pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
-            if p.visit == "" && p.apps.len() > 1 {
+            if p.visit == "" && p.kind == "mac" && p.apps.len() > 1 {
                 vein.pressable(mut v, e, "name", "$name, choose another app", ui.Box { w: .Hug, h: .Fixed(HEAD) }, .Stage(.Pick(i))) { mut v, _press =>
                     v.row("in", ui.Box { w: .Hug, h: .Fixed(HEAD), align: .Center, gap: 4.0 }) { mut v =>
                         vein.span(mut v, e, "t", name, .Subheadline, .Primary, 0.8)
@@ -413,9 +1111,36 @@ fn App.pane(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, size: ui.Size) {
                 }
             } else { vein.span(mut v, e, "name", if p.visit != "" { "What ${p.visit} sees" } else { name.clone() }, .Subheadline, .Primary) }
             if p.visit == "" { vein.span(mut v, e, "copy", s.copy_words(p.folder), .Footnote, .Secondary, 0.8) }
+            if p.kind == "web" && p.web_title != "" { vein.span(mut v, e, "webtitle", p.web_title.clone(), .Footnote, .Secondary, 0.8) }
+            // A device pane whose last picture ask failed says so in its header even while an older
+            // picture stands, so a dead app does not look frozen-healthy.
+            if (p.kind == "sim" || p.kind == "android") && p.shot_taken > 0 && p.why != "" { vein.span(mut v, e, "devwhy", p.why.clone(), .Footnote, .Red, 0.8) }
+            vein.pressable(mut v, e, "size", "$name, size ${preset_words(p.size_preset.clone())}, choose another size", ui.Box { w: .Hug, h: .Fixed(HEAD) }, .Stage(.SizePick(i))) { mut v, _press =>
+                v.row("in", ui.Box { w: .Hug, h: .Fixed(HEAD), align: .Center, gap: 4.0 }) { mut v =>
+                    vein.span(mut v, e, "t", preset_words(p.size_preset.clone()), .Footnote, .Secondary, 0.8)
+                    vein.image(mut v, e, "open", "chevron.down", 8.0, .Secondary)
+                }
+            }
+            if s.stage.at == i {
+                let actions: Vec<vein.Action> = [vein.Action { words: if preset_dims(one) == "" { preset_words(one) } else { "${preset_words(one)} ${preset_dims(one)}" } } for one in presets()]
+                vein.menu(mut v, e, "sizes", actions.view_of(), s.stage.sizing, { k => .Stage(.Sized(k)) }, vein.MenuSpec { checked: .Some(preset_index(p.size_preset.clone())) })
+            }
             v.spacer("room", .Fill, .Fixed(0.0))
             let quiet = vein.IconSpec { points: .Some(13.0), color: .Some(e.color(.Secondary)) }
             if p.visit != "" { vein.button(mut v, e, "back", "Back", .Stage(.Visit(i, "")), vein.ButtonSpec { style: .Bordered, size: .Small }) }
+            if p.kind == "web" && p.url != "" {
+                vein.button(mut v, e, "webback", "Back", .Stage(.WebNav(i, "back")), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: !p.web_back })
+                vein.button(mut v, e, "webfwd", "Forward", .Stage(.WebNav(i, "forward")), vein.ButtonSpec { style: .Bordered, size: .Small, disabled: !p.web_forward })
+                vein.button(mut v, e, if p.web_loading { "webstop" } else { "webreload" }, if p.web_loading { "Stop" } else { "Reload" }, .Stage(.WebNav(i, if p.web_loading { "stop" } else { "reload" })), vein.ButtonSpec { style: .Bordered, size: .Small })
+            }
+            if p.kind == "web" { vein.button(mut v, e, "openweb", "Open in browser", .Stage(.OpenBrowser(i)), vein.ButtonSpec { style: .Bordered, size: .Small }) }
+            if p.kind == "sim" || p.kind == "android" {
+                vein.button(mut v, e, "turndev", "Turn", .Stage(.TurnDevice(i)), vein.ButtonSpec { style: .Bordered, size: .Small })
+                vein.button(mut v, e, "backdev", "Back", .Stage(.BackDevice(i)), vein.ButtonSpec { style: .Bordered, size: .Small })
+                if device_ids_of(s.devices.clone(), p.kind.clone()).len() > 0 || p.device != "" {
+                    vein.button(mut v, e, "devpick", "Device: ${device_words_of(p.clone(), s.devices.clone())}", .Stage(.NextDevicePane(i)), vein.ButtonSpec { style: .Bordered, size: .Small })
+                }
+            }
             vein.icon_button(mut v, e, "side", "What $name offers", "list.bullet", .Stage(.Side(i)), quiet)
             if several {
                 if s.stage.large { vein.button(mut v, e, "beside", "Show all ${s.stage.panes.len()} side by side", .Stage(.Large(i)), vein.ButtonSpec { style: .Bordered, size: .Small }) }
@@ -425,8 +1150,14 @@ fn App.pane(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, size: ui.Size) {
         }
         let seen = ui.Size { w: size.w - 2.0, h: size.h - HEAD - 2.0 }
         v.stack("body", ui.Box.fixed(seen.w, seen.h)) { mut v =>
+            if p.kind == "web" { s.web_body(mut v, e, p, seen) }
+            else if p.kind == "sim" || p.kind == "android" { s.device_body(mut v, e, i, p, seen) }
+            else {
             let mine = p.visit == ""
-            beside.live(mut v, "live", seen, p.shown(), beside.Live { runs: mine, held: mine && p.why == "", visits: !mine })
+            let shown_size = display_size(p, seen)
+            v.col("macbox", ui.Box { w: .Fixed(seen.w), h: .Fixed(seen.h), align: .Center, justify: .Center }) { mut v =>
+                beside.live(mut v, "live", shown_size, p.shown(), beside.Live { runs: mine, held: mine && p.why == "", visits: !mine })
+            }
             let wrong = s.wrong_of(p)
             let coming = s.coming(p)
             if p.why != "" {
@@ -445,6 +1176,105 @@ fn App.pane(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, size: ui.Size) {
                     vein.callout(mut v, e, "wrong", wrong, vein.CalloutSpec { kind: .Error, title: s.old_words(p.folder, p.app) }) { mut _v => }
                 }
             }
+            }
+        }
+    }
+}
+
+/// A web pane's body: its page in a native web view at the pane's size, centered in its cell.
+fn App.web_body(s: App, mut v: ui.View<Msg>, e: vein.Env, p: Pane, seen: ui.Size) {
+    let box = display_size(p, seen)
+    v.col("webbox", ui.Box { w: .Fixed(seen.w), h: .Fixed(seen.h), align: .Center, justify: .Center }) { mut v =>
+        if p.url == "" {
+            let dim = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background)), pad: ui.Insets.zero() })
+            v.col("why", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: e.space(.Near), style: dim }) { mut v =>
+                vein.activity(mut v, e, "comes")
+                vein.span(mut v, e, "words", "Starting...", .Subheadline, .Secondary, 0.7)
+            }
+        } else {
+            // The direct form, not the `webview.page` helper: its rules cannot be localhost-only, and a link
+            // to another host must not wander off inside the pane (it opens in the system's browser instead).
+            let what: webview.View = .Page { name: "page:${p.seat}", url: p.url.clone(), rules: webview.Rules { hosts: ["localhost"] }, refused: native.never_opened_schemes() }
+            native.show(mut v, "page:${p.seat}", what, .Fixed(box.w), .Fixed(box.h), 0.0) { ev => .Some(.Web(ev)) }
+        }
+    }
+}
+
+/// A simulator or Android pane's body: the latest picture `vein do picture` took, tapped through to the app,
+/// in a frame with the device's own outline — a dark bezel round the screen, the screen's corners rounded as
+/// the device's are, so the pane reads as the phone it pictures. The frame stands while the app starts too:
+/// an unlit screen with the words of what is happening on it.
+fn App.device_body(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, p: Pane, seen: ui.Size) {
+    let source = "plugin:desk:${p.shot_taken}:${picture_file(p.folder, p.app, p.kind)}"
+    // The true size, best first: what `see` last said the screen is (points, either platform, any
+    // rotation), else the loaded picture's shape (a door picture is the app's surface in points on both
+    // platforms, never device pixels), else this Mac's known device.
+    let content: ui.Size = device_content_size(p.clone(), if p.shot_taken > 0 { v.picture_shape(source.clone()) } else { .None })
+    let (box, bezel, corner) = device_fit(seen, content, p.kind)
+    let frame = v.style(ui.Style { bg: .Some(e.of(vein.same(0x17181au32))), radius: corner + bezel, squircle: true, border_w: 1.0, border: .Some(e.of(e.theme.colors.line)), clip_children: true, pad: ui.Insets.zero() })
+    let screen = v.style(ui.Style { radius: corner, squircle: true, clip_children: true, pad: ui.Insets.zero() })
+    let dim = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background)), radius: corner, squircle: true, clip_children: true, pad: ui.Insets.zero() })
+    v.col("devbox", ui.Box { w: .Fixed(seen.w), h: .Fixed(seen.h), align: .Center, justify: .Center }) { mut v =>
+        v.col("frame", ui.Box { w: .Fixed(box.w + bezel * 2.0), h: .Fixed(box.h + bezel * 2.0), pad: ui.Insets.all(bezel), style: frame }) { mut v =>
+        if p.shot_taken > 0 {
+            v.col("tapbox", ui.Box { w: .Fixed(box.w), h: .Fixed(box.h), style: screen }) { mut v =>
+                v.takes_focus()
+                v.picture("shot", box, source.clone(), .Contain)
+                v.on_input({ move ev =>
+                    match ev.kind.clone() {
+                        .Down { clicks, .. } => {
+                            match map_contain(box, content, ev.x, ev.y) {
+                                .Some((ax, ay)) => .Send(.Stage(.DownDevice(i, ax, ay, clicks, ev.time_ns))),
+                                .None => .Take,
+                            }
+                        },
+                        .Move => {
+                            match map_contain(box, content, ev.x, ev.y) {
+                                .Some((ax, ay)) => .Send(.Stage(.MoveDevice(i, ax, ay))),
+                                // A drag that began on the picture continues at the edge it crossed into the bar.
+                                .None => {
+                                    if p.touch is .Some(_) {
+                                        let (ax, ay) = clamp_contain(box, content, ev.x, ev.y)
+                                        .Send(.Stage(.MoveDevice(i, ax, ay)))
+                                    } else { .Take }
+                                },
+                            }
+                        },
+                        .Up { .. } => {
+                            match map_contain(box, content, ev.x, ev.y) {
+                                .Some((ax, ay)) => .Send(.Stage(.UpDevice(i, ax, ay, ev.time_ns))),
+                                // Released in the bar: the drag lands clamped to the edge it crossed.
+                                .None => {
+                                    if p.touch is .Some(_) {
+                                        let (ax, ay) = clamp_contain(box, content, ev.x, ev.y)
+                                        .Send(.Stage(.UpDevice(i, ax, ay, ev.time_ns)))
+                                    } else { .Take }
+                                },
+                            }
+                        },
+                        .Wheel { dy, .. } => {
+                            match map_contain(box, content, ev.x, ev.y) {
+                                .Some((ax, ay)) => .Send(.Stage(.WheelDevice(i, ax, ay, dy * content.h / box.h))),
+                                .None => .Send(.Stage(.WheelDevice(i, content.w * 0.5, content.h * 0.5, dy * content.h / box.h))),
+                            }
+                        },
+                        .Key { key, .. } => {
+                            let words = door_key(key, ev.mods)
+                            if words == "" { .Take } else { .Send(.Stage(.KeyDevice(i, words))) }
+                        },
+                        .Text { text } => {
+                            if text == "" { .Take } else { .Send(.Stage(.TextDevice(i, text.clone()))) }
+                        },
+                        _ => .Pass,
+                    }
+                })
+            }
+        } else {
+            v.col("why", ui.Box { w: .Fixed(box.w), h: .Fixed(box.h), align: .Center, justify: .Center, gap: e.space(.Near), style: dim }) { mut v =>
+                vein.activity(mut v, e, "comes")
+                vein.span(mut v, e, "words", if p.why == "" { "Starting..." } else { p.why.clone() }, .Subheadline, .Secondary, 0.7)
+            }
+        }
         }
     }
 }

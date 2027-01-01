@@ -73,6 +73,9 @@ pub enum Action {
     Find { at: Aim }
     /// `times` is 2 for a double tap.
     Tap { at: Aim, times: u64 }
+    /// A tap at `x`, `y` points from the screen's top left: the same points `see` reports
+    /// and `picture` is drawn in, on every host (Android's door picture is 1 pixel per point;
+    /// a host screencap's device pixels are another lane and never this one's numbers).
     TapAt { x: f64, y: f64 }
     /// What a screen reader does: a press, or a step up or down a slider or a wheel.
     Press { at: Aim }
@@ -85,12 +88,20 @@ pub enum Action {
     /// Typed where the caret is, the rest of the field left as it is.
     Insert { text: str }
     Swipe { at: Option<Aim>, way: Way, far: f64 }
+    /// A swipe of `far` points `way` from the point `x`, `y` (points, as `TapAt`).
+    SwipeAt { x: f64, y: f64, way: Way, far: f64 }
+    /// A quick flick from (`x1`, `y1`) to (`x2`, `y2`), both in points.
+    FlingAt { x1: f64, y1: f64, x2: f64, y2: f64 }
     /// From one side of its row to the other.
     Across { at: Aim, way: Way }
     Fling { way: Way, far: f64 }
     Drag { from: Aim, to: Spot, hold: bool }
+    /// A drag between two points, in points as `TapAt`; `hold` lifts it first, as `Drag`.
+    DragAt { x1: f64, y1: f64, x2: f64, y2: f64, hold: bool }
     /// Two fingers, apart or together, and round by `turn` degrees.
     Pinch { at: Option<Aim>, scale: f64, turn: f64 }
+    /// A pinch round the point `x`, `y` (points, as `TapAt`).
+    PinchAt { x: f64, y: f64, scale: f64, turn: f64 }
     /// The phone itself, on its side or back.
     Turn
     /// Brings `at` into view, or moves the screen on.
@@ -122,8 +133,8 @@ pub enum Action {
 pub fn Action.name(a: Action) -> str {
     match a {
         .See { .. } => "see", .Find { .. } => "find", .Tap { .. } | .TapAt { .. } => "tap", .Press { .. } => "press", .Adjust { .. } => "adjust",
-        .Hold { .. } => "hold", .Type { .. } => "type", .Write { .. } => "write", .Insert { .. } => "insert", .Swipe { .. } | .Across { .. } => "swipe", .Fling { .. } => "fling",
-        .Drag { .. } => "drag", .Pinch { .. } => "pinch", .Turn => "turn", .Scroll { .. } | .Wheel { .. } => "scroll", .Back => "back",
+        .Hold { .. } => "hold", .Type { .. } => "type", .Write { .. } => "write", .Insert { .. } => "insert", .Swipe { .. } | .SwipeAt { .. } | .Across { .. } => "swipe", .Fling { .. } | .FlingAt { .. } => "fling",
+        .Drag { .. } | .DragAt { .. } => "drag", .Pinch { .. } | .PinchAt { .. } => "pinch", .Turn => "turn", .Scroll { .. } | .Wheel { .. } => "scroll", .Back => "back",
         .Key { .. } => "key", .Open { .. } => "open", .Wait { .. } => "wait", .Picture { .. } => "picture", .Why => "why", .Timings => "timings",
         .Logs { .. } => "logs", .Record { .. } => "record", .State { .. } => "state", .Requests { .. } => "requests",
         .Keep { .. } => "keep", .Restore { .. } => "restore", .Offers => "offers",
@@ -140,6 +151,10 @@ pub fn Action.told(a: Action) -> str {
         .Turn => "turn",
         .Tap { at, times } => "${if times == 2u64 { "tap2" } else { "tap" }} \"${at.words}\"",
         .TapAt { x, y } => "tap at ${x.to_i64()}, ${y.to_i64()}",
+        .SwipeAt { x, y, way, .. } => "swipe at ${x.to_i64()}, ${y.to_i64()} ${way.word()}",
+        .FlingAt { x1, y1, x2, y2 } => "fling at ${x1.to_i64()}, ${y1.to_i64()} to ${x2.to_i64()}, ${y2.to_i64()}",
+        .DragAt { x1, y1, x2, y2, .. } => "drag at ${x1.to_i64()}, ${y1.to_i64()} to ${x2.to_i64()}, ${y2.to_i64()}",
+        .PinchAt { x, y, .. } => "pinch at ${x.to_i64()}, ${y.to_i64()}",
         .Press { at } => "activate \"${at.words}\"",
         .Adjust { at, up } => "${if up { "more" } else { "less" }} \"${at.words}\"",
         .Hold { at, .. } => "hold \"${at.words}\"",
@@ -159,8 +174,8 @@ pub fn Action.told(a: Action) -> str {
 /// Whether it does something to the app, so that what changed can be said.
 pub fn Action.acts(a: Action) -> bool {
     match a {
-        .Tap { .. } | .TapAt { .. } | .Press { .. } | .Adjust { .. } | .Hold { .. } | .Type { .. } | .Write { .. } | .Insert { .. } | .Swipe { .. } | .Across { .. } | .Fling { .. } => true
-        .Drag { .. } | .Pinch { .. } | .Turn | .Scroll { .. } | .Wheel { .. } | .Back | .Key { .. } | .Open { .. } => true
+        .Tap { .. } | .TapAt { .. } | .Press { .. } | .Adjust { .. } | .Hold { .. } | .Type { .. } | .Write { .. } | .Insert { .. } | .Swipe { .. } | .SwipeAt { .. } | .Across { .. } | .Fling { .. } | .FlingAt { .. } => true
+        .Drag { .. } | .DragAt { .. } | .Pinch { .. } | .PinchAt { .. } | .Turn | .Scroll { .. } | .Wheel { .. } | .Back | .Key { .. } | .Open { .. } => true
         .See { .. } | .Find { .. } | .Wait { .. } | .Picture { .. } | .Why | .Timings | .Logs { .. } | .Record { .. } | .State { .. } | .Requests { .. } | .Offers => false
         // Another app stands there afterwards, so what came and went says nothing.
         .Keep { .. } | .Restore { .. } => false
@@ -178,7 +193,10 @@ pub enum Recorded {
     Note { words: str }
 }
 
-/// What the screen says about itself.
+/// What the screen says about itself. `wide` and `high` are the laid-out size in points (the app
+/// surface's logical size, the same space `TapAt` and the point tools take), on every host: not
+/// device pixels, however the host draws the surface. A door `picture` is 1 pixel per point, so
+/// its file is as many pixels wide as this says; a host screencap in device pixels is another lane.
 @derive(bind.Pack)
 pub struct Screen { pub wide: u64, pub high: u64, pub dark: bool = false, pub moving: bool = false }
 

@@ -35,6 +35,50 @@ test "each tool's request reads as one action, and a recorded line too" {
     assert replayed(["right_click", "Save", "0"]) is .Err(_)
 }
 
+test "at takes two points on a screen, and becomes a tap there" {
+    let .Some(at) = tool("at") else { assert false; return }
+    let .Ok(here) = action_of(at, ["120", "300"]) else { assert false; return }
+    assert here is .TapAt { x, y } && x == 120.0 && y == 300.0
+    assert action_of(at, ["-1", "300"]) is .Err(why) && why.contains("points on a screen")
+    assert action_of(at, ["120", "-300"]) is .Err(_)
+    assert action_of(at, ["200000", "300"]) is .Err(_)
+    assert action_of(at, ["sideways", "300"]) is .Err(_)
+    assert action_of(at, ["120"]) is .Err(_)
+}
+
+test "the point tools take points on a screen, and become gestures there" {
+    let .Some(drag) = tool("drag_at") else { assert false; return }
+    let .Ok(d) = action_of(drag, ["10", "20", "200", "400", ""]) else { assert false; return }
+    assert d is .DragAt { x1, y1, x2, y2, hold } && x1 == 10.0 && y1 == 20.0 && x2 == 200.0 && y2 == 400.0 && !hold
+    let .Ok(d2) = action_of(drag, ["10", "20", "200", "400", "1"]) else { assert false; return }
+    assert d2 is .DragAt { hold, .. } && hold
+    assert action_of(drag, ["10", "20", "200"]) is .Err(_)
+    assert action_of(drag, ["10", "-20", "200", "400", ""]) is .Err(why) && why.contains("points on a screen")
+    let .Some(pinch) = tool("pinch_at") else { assert false; return }
+    let .Ok(p) = action_of(pinch, ["200", "400", "2", "90"]) else { assert false; return }
+    assert p is .PinchAt { x, y, scale, turn } && x == 200.0 && y == 400.0 && scale == 2.0 && turn == 90.0
+    assert action_of(pinch, ["200", "400", "0", ""]) is .Err(why) && why.contains("--scale takes")
+    let .Some(swipe) = tool("swipe_at") else { assert false; return }
+    let .Ok(s) = action_of(swipe, ["200", "400", "left", ""]) else { assert false; return }
+    assert s is .SwipeAt { x, y, way, far } && x == 200.0 && y == 400.0 && way == .Left && far == 120.0
+    assert action_of(swipe, ["200", "400", "sideways", ""]) is .Err(why) && why.contains("left, right, up or down")
+    let .Some(fling) = tool("fling_at") else { assert false; return }
+    let .Ok(f) = action_of(fling, ["10", "20", "200", "400"]) else { assert false; return }
+    assert f is .FlingAt { x1, y1, x2, y2 } && x1 == 10.0 && y2 == 400.0
+    // The new actions travel the same packed line as every other.
+    let .Ok(back) = read_request(request(.DragAt { x1: 1.0, y1: 2.0, x2: 3.0, y2: 4.0, hold: true })) else { assert false; return }
+    assert back is .DragAt { x2, hold } && x2 == 3.0 && hold && back.acts() && back.name() == "drag"
+}
+
+test "write and insert take the words for the field that has the keyboard" {
+    let .Some(write) = tool("write") else { assert false; return }
+    let .Ok(w) = action_of(write, ["hello world"]) else { assert false; return }
+    assert w is .Write { text } && text == "hello world" && w.acts() && !write.reads
+    let .Some(insert) = tool("insert") else { assert false; return }
+    let .Ok(i) = action_of(insert, ["more"]) else { assert false; return }
+    assert i is .Insert { text } && text == "more" && i.acts() && !insert.reads
+}
+
 test "each tool has its own name, and at most one bare argument needs no name" {
     let all = tools()
     for i in 0..all.len() {
@@ -61,6 +105,7 @@ test "a value that cannot be read stops the step, and is named" {
     for row in [
         ["tap", "nth", "last"], ["tap", "nth", "1.5"], ["tap", "nth", "-1"], ["hold", "seconds", "3s"], ["hold", "seconds", "30"], ["wait", "seconds", "30s"],
         ["drag", "by", "0,12o"], ["pinch", "scale", "twice"], ["pinch", "turn", "ninety"], ["swipe", "far", "a lot"], ["logs", "n", "all"], ["requests", "n", "x"], ["scroll", "way", "sideways"],
+        ["drag_at", "x1", "sideways"], ["pinch_at", "scale", "twice"], ["swipe_at", "far", "a lot"], ["fling_at", "y2", "down-ish"],
     ] {
         let why = match given(row[0].clone(), row[1].clone(), row[2].clone()) { .Err(w) => w.clone(), .Ok(_) => "it ran" }
         std.test.assert_msg(why.contains("--${row[1]} takes") && why.contains(row[2].clone()), "${row[0]} --${row[1]} ${row[2]}: $why")

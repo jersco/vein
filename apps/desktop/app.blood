@@ -38,6 +38,8 @@ pub struct Kept {
 pub enum Msg {
     Desk(desk.Event)
     Beside(beside.Event)
+    /// What a web pane's page says.
+    Web(webview.Event)
     Stage(StageMsg)
     Agents(AgentsMsg)
     /// The moment, in seconds since 1970.
@@ -148,6 +150,7 @@ impl ui.App<Msg> for App {
 pub fn App.heard(_s: App, mut r: native.Reply) -> Option<Msg> {
     if desk.heard(mut r) is .Some(e) { return .Some(.Desk(e)) }
     if beside.heard(mut r) is .Some(e) { return .Some(.Beside(e)) }
+    if webview.heard(mut r) is .Some(e) { return .Some(.Web(e)) }
     if application.heard(mut r) is .Some(.Now(at)) { return .Some(.Now(at)) }
     if native.life(mut r) is .Some(.Started) { return .Some(.Booted) }
     .None
@@ -315,6 +318,43 @@ fn App.ran(mut s: App, tag: str, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
         s.heard_inside("place", tag[6..].clone(), code, out, mut cmds)
     } else if tag.starts_with("code:") {
         s.heard_inside("code", tag[5..].clone(), code, out, mut cmds)
+    } else if tag.starts_with("dpic:") {
+        let seat = tag[5..].clone()
+        for i in 0..s.stage.panes.len() {
+            if s.stage.panes[i].seat != seat { continue }
+            s.stage.panes[i].shot_asking = false
+            if code == 0 { s.stage.panes[i].shot_taken += 1; s.stage.panes[i].why = "" }
+            else {
+                // The `see` answer that asked for this picture is forgotten with it, so the next
+                // identical `see` asks again instead of resting on a picture that never came. And
+                // what `vein do picture` said is shown even over an older picture: it is the only
+                // word a device pane has, and a dead app must not look frozen-healthy.
+                s.stage.panes[i].see_sig = ""
+                let said = last_lines(out, 2)
+                s.stage.panes[i].why = if said == "" { "No picture yet" } else { said }
+            }
+        }
+    } else if tag.starts_with("dsee:") {
+        s.heard_see(tag[5..].clone(), code, out.clone(), mut cmds)
+    } else if tag.starts_with("dturn:") {
+        let seat = tag[6..].clone()
+        for i in 0..s.stage.panes.len() {
+            if s.stage.panes[i].seat != seat { continue }
+            if code == 0 { s.stage.panes[i].see_wide = 0; s.stage.panes[i].see_high = 0; s.stage.panes[i].see_sig = ""; s.stage.panes[i].still = 0 }
+            else { s.note = .Some(Note { good: false, title: "It did not turn", words: last_lines(out, 2) }) }
+        }
+        s.pump_input(seat, mut cmds)
+    } else if tag.starts_with("dtap:") {
+        if code != 0 { s.note = .Some(Note { good: false, title: "The tap did not arrive", words: last_lines(out, 2) }) }
+        s.pump_input(tag[5..], mut cmds)
+    } else if tag.starts_with("dges:") {
+        if code != 0 { s.note = .Some(Note { good: false, title: "That did not arrive", words: last_lines(out, 2) }) }
+        s.pump_input(tag[5..], mut cmds)
+    } else if tag.starts_with("dkey:") {
+        if code != 0 { s.note = .Some(Note { good: false, title: "The keys did not arrive", words: last_lines(out, 2) }) }
+        s.pump_input(tag[5..], mut cmds)
+    } else if tag.starts_with("webopen:") {
+        if code != 0 { s.note = .Some(Note { good: false, title: "The page did not open", words: last_lines(out, 2) }) }
     } else if tag.starts_with("config:") {
         let folder = tag[7..].clone()
         if code != 0 { s.note = .Some(Note { good: false, title: "Not a project", words: last_lines(out) }); return }
@@ -361,6 +401,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let _ = native.send(mut cmds, desk.Call.Bar)
             let _ = beside.watch(mut cmds)
             if s.stage.panes.len() > 0 { s.stage.split.show(1, 0) }
+            s.poll_on(mut cmds)
         }
         .Look => { s.tool = .Looking; let _ = native.send(mut cmds, desk.Call.Find) }
         .Desk(.Found(_)) => {
@@ -371,6 +412,7 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.ask_devices(mut cmds)
             s.tick_on(mut cmds)
             for i in 0..s.stage.panes.len() { if s.stage.panes[i].why == "" { s.ask_offers(i, mut cmds) } }
+            s.poll_on(mut cmds)
         }
         .Desk(.Missing(places)) => s.tool = .Missing(places.clone())
         .Desk(.Front(now)) => {
@@ -389,10 +431,16 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 // Xcode takes seconds to say what there is: less often.
                 if s.ticks % 6 == 0 { s.ask_devices(mut cmds) }
                 s.look_inside(mut cmds)
+                s.poll_on(mut cmds)
             }
             s.tick_on(mut cmds)
         }
         .Desk(.Ran { tag, code, out }) => s.ran(tag, code, out, mut cmds)
+        .Desk(.Read { tag, text }) => s.heard_web_file(tag.clone(), text.clone())
+        .Web(.Broke(trouble)) => s.web_broke(trouble.clone())
+        .Web(.Changed(page)) => s.web_changed(page.clone())
+        .Web(.Left(url)) => s.web_left(url.clone())
+        .Web(_) => ()
         .Desk(.Line { tag, words }) => { if tag.starts_with("dev:") { s.line(tag[4..].clone(), words) } }
         .Desk(.Ended { tag, code }) => { if tag.starts_with("dev:") { s.ended(tag[4..].clone(), code, mut cmds) } }
         .Desk(.Dropped(path)) => { if s.tool is .Ready { s.dropped(path, mut cmds) } }
@@ -406,6 +454,14 @@ pub fn App.update(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.inside.asking_log = false
             s.inside.busy = []
             for i in 0..s.inside.shots.len() { s.inside.shots[i].asking = false }
+            // A pane whose picture or drive file was being asked for asks again on the next poll.
+            // Input asks that never ran are simply no longer on their way: each pane's next queued
+            // input goes now, in its order.
+            for i in 0..s.stage.panes.len() {
+                s.stage.panes[i].shot_asking = false; s.stage.panes[i].web_asking = false; s.stage.panes[i].see_asking = false
+                s.stage.panes[i].input_asking = false
+                s.pump_input_at(i, mut cmds)
+            }
             s.note = .Some(Note { good: false, title: "That did not work", words: e.words.clone() })
         }
         .Beside(.Says(x)) => { s.agents.hears(x); if x.seat != "" { s.pane_says(x, mut cmds) } else { s.others_at(x) } }

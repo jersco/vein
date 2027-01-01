@@ -218,12 +218,255 @@ pub fn Project.xcode(p: Project, a: App, d: Device, release: bool, out: str, mor
     "$out/Build/Products/$kind-${d.platform()}/${a.target()}.app"
 }
 
-/// Starts a simulator and shows it.
+/// Starts a simulator and shows it. By default it boots slim, in Blood (`slim_boot` in simslim.blood: the
+/// daemons a simulator does not need stay off and no Simulator window opens), on every simulator start,
+/// unless VEIN_SIMSLIM=0 — the opt-out: with it set, this boots stock with the Simulator window shown, as
+/// before slim existed. On a failure before any change was written or applied, the plain `simctl boot`
+/// below is the fallback; a failure after that is said in simslim.blood as partly slimmed, not plain.
 fn Device.boot(d: Device) needs { Mac } {
+    if (std.sys.Env.var("VEIN_SIMSLIM") ?? "") != "0" && slim_boot(d.id.clone()) { return }
     let _ = run(["xcrun", "simctl", "boot", d.id.clone()])
     // Shown without taking the keyboard from whoever is at the Mac. Xcode 27 renamed the app.
     if !run(["open", "-g", "-a", "Simulator"]).ok { let _ = run(["open", "-g", "-a", "DeviceHub"]) }
     let _ = run(["xcrun", "simctl", "bootstatus", d.id.clone()])
+}
+
+// Host verbs: one spawn each against simctl/adb, for what a pane or a test needs from the device itself —
+// the whole screen (system chrome included, unlike the door's app-surface picture), a recording, a privacy
+// grant, a radio or setting. Semantic driving of a foreign app is not here and cannot be: these move no
+// element, they only operate the device. The argv builders are pure (and tested in devices_tests.blood);
+// the executors are thin. CLI wiring (`vein sim …`/`vein android …`) belongs to the command table.
+
+/// `simctl io <id> screenshot [--mask=black] <out>`: the whole simulator screen as a PNG file.
+pub fn sim_screenshot_args(id: str, out: str, mask_black: bool) -> Vec<str> {
+    let args: Vec<str> = ["xcrun", "simctl", "io", id.clone(), "screenshot"]
+    if mask_black { args.push("--mask=black") }
+    args.push(out.clone())
+    args
+}
+
+/// `simctl io <id> recordVideo [--mask=black] <file>`: runs until SIGINT, which finalizes the movie.
+pub fn sim_record_args(id: str, file: str, mask_black: bool) -> Vec<str> {
+    let args: Vec<str> = ["xcrun", "simctl", "io", id.clone(), "recordVideo"]
+    if mask_black { args.push("--mask=black") }
+    args.push(file.clone())
+    args
+}
+
+/// `simctl privacy <id> <action> <service> [<bundle>]`: grant/revoke need the bundle, reset may omit it.
+pub fn sim_privacy_args(id: str, action: str, service: str, bundle: str) -> Vec<str> {
+    let args: Vec<str> = ["xcrun", "simctl", "privacy", id.clone(), action.clone(), service.clone()]
+    if bundle != "" { args.push(bundle.clone()) }
+    args
+}
+
+/// `simctl pbcopy <id>` (stdin becomes the simulator pasteboard; no stdin-fed executor yet) and
+/// `simctl pbpaste <id>` (its stdout is the pasteboard).
+pub fn sim_pbcopy_args(id: str) -> Vec<str> { ["xcrun", "simctl", "pbcopy", id.clone()] }
+pub fn sim_pbpaste_args(id: str) -> Vec<str> { ["xcrun", "simctl", "pbpaste", id.clone()] }
+
+/// The whole screen of a simulator (a file the simctl writes) or an Android device (stdout redirected to the
+/// file, since a PNG cannot travel through captured text), `--mask=black` rendering non-rectangular screens
+/// on black. An iPhone or this Mac has no such host capture here: false, nothing spawned.
+pub fn Device.shot(d: Device, out: str, mask_black: bool) -> bool needs { Mac } {
+    match d.kind {
+        .Simulator => run(sim_screenshot_args(d.id.clone(), out.clone(), mask_black)).ok,
+        .Android => {
+            let c = command([d.signer.clone(), "-s", d.id.clone(), "exec-out", "screencap", "-p"], "", [])
+            c.stdout = .File { path: out.clone() }
+            run_command(c).ok
+        },
+        .Phone => false,
+        .Mac => false,
+    }
+}
+
+/// Starts a simulator recording detached (the emulator's `nohup … & echo $!` idiom) and returns the pid to
+/// hand `record_stop`; "" on a non-simulator. The caller keeps the pid: it decides when the movie ends.
+pub fn Device.record_start(d: Device, file: str, mask_black: bool) -> str needs { Mac } {
+    if d.kind != .Simulator { return "" }
+    let log = "$file.log"
+    let args: Vec<str> = ["sh", "-c", "log=$$1; shift; nohup \"$$@\" >\"$$log\" 2>&1 & echo $$!", "sh", log.clone()]
+    for a in sim_record_args(d.id.clone(), file.clone(), mask_black) { args.push(a.clone()) }
+    run(args).out.trim().clone()
+}
+
+/// Stops a `record_start` recording: SIGINT is simctl's own stop signal, and it exits once the in-flight
+/// frames are processed and the video file is finalized.
+pub fn record_stop(pid: str) -> bool needs { Mac } {
+    if pid == "" { return false }
+    run(["kill", "-INT", pid.clone()]).ok
+}
+
+// `adb shell …` rejoins its tail into one device-shell command line, so however safely a word travelled
+// across the host as an argv element, on the device it is a shell word again: a `;`, a space or a quote in
+// a package, permission, setting or path would run on the device, not fail on the host. The builders below
+// therefore validate every word before it is built and return no spawn (`[]`) for one that does not fit its
+// shape; the executors spawn nothing for `[]` (`Device.adb_ok`). Validating in the builders means a future
+// CLI caller cannot reach the device shell with a word these shapes refuse.
+
+/// A dotted name of letter-led segments (`com.example.app`, `android.permission.CAMERA`): at least two
+/// segments, each starting with a letter or underscore and otherwise letters, digits and underscores.
+fn android_dotted_ok(word: str) -> bool {
+    if word == "" || word.starts_with(".") || word.ends_with(".") || word.contains("..") { return false }
+    let parts = word.split(".")
+    if parts.len() < 2 { return false }
+    for p in parts {
+        let b = std.bytes.of_str(p)
+        if b.len() == 0 { return false }
+        let first = b[0]
+        let first_ok = (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '_'
+        if !first_ok || !b.all({ c => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }) { return false }
+    }
+    true
+}
+
+/// Whether `pkg` is a package name shape `pm grant|revoke` may be handed (`com.example.app`).
+pub fn android_package_ok(pkg: str) -> bool { android_dotted_ok(pkg) }
+
+/// Whether `perm` is a permission name shape `pm grant|revoke` may be handed (`android.permission.CAMERA`).
+pub fn android_permission_ok(perm: str) -> bool { android_dotted_ok(perm) }
+
+/// Whether `code` is a keyevent code worth sending: non-zero (0 is `KEYCODE_UNKNOWN`, which does nothing)
+/// and below a sanity ceiling far above every defined keycode. A `u64` carries no shell metachars; this
+/// bounds the shape, not characters.
+pub fn android_keyevent_ok(code: u64) -> bool { code > 0 && code <= 10000 }
+
+/// Whether `ns` is a `settings put` namespace: `system`, `secure` or `global`, the only three there are.
+pub fn android_setting_ns_ok(ns: str) -> bool { ["system", "secure", "global"].any({ n => n == ns }) }
+
+/// Whether `key` is a setting key shape: letter- or underscore-led, then letters, digits, `_`, `.` or `-`.
+pub fn android_setting_key_ok(key: str) -> bool {
+    if key == "" { return false }
+    let b = std.bytes.of_str(key)
+    let first = b[0]
+    let first_ok = (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '_'
+    first_ok && b.all({ c => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-' })
+}
+
+/// Whether `value` is a setting value shape: no spaces, quotes or shell metachars; letters, digits and
+/// `_ . , : + - /` (numbers, lists, and component values like `com.example.app/.Listener`). A leading `-`
+/// is allowed only before a digit (`-1`), never as a further option word.
+pub fn android_setting_value_ok(value: str) -> bool {
+    if value == "" { return false }
+    let b = std.bytes.of_str(value)
+    let charset_ok = b.all({ c => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == ',' || c == ':' || c == '+' || c == '-' || c == '/' })
+    let dash_ok = b[0] != '-' || (b.len() > 1 && b[1] >= '0' && b[1] <= '9')
+    charset_ok && dash_ok
+}
+
+/// Whether a `settings put <ns> <key> <value>` triple fits its shapes, all three together.
+pub fn android_setting_ok(ns: str, key: str, value: str) -> bool { android_setting_ns_ok(ns) && android_setting_key_ok(key) && android_setting_value_ok(value) }
+
+/// Whether `remote` is a recording path shape on the device: absolute, no `..`, and only path characters.
+pub fn android_remote_ok(remote: str) -> bool {
+    if remote == "" || !remote.starts_with("/") || remote.contains("..") { return false }
+    std.bytes.of_str(remote).all({ c => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '/' || c == '-' })
+}
+
+/// `adb shell screenrecord --time-limit <s> <remote>`, capped at the format's 180 seconds (say so by
+/// construction: a longer ask records 180). One blocking spawn for a fixed-length recording. A remote path
+/// that is not a plain absolute path builds no spawn (`[]`).
+pub fn android_record_args(remote: str, seconds: u64) -> Vec<str> {
+    if !android_remote_ok(remote) { return [] }
+    let capped = if seconds > 180 { 180 } else { seconds }
+    ["shell", "screenrecord", "--time-limit", "$capped", remote.clone()]
+}
+
+/// Records an Android device for `seconds` (at most 180), then pulls the movie to `local_file`. The spawn
+/// blocks for the recording; that is the verb, not a hang.
+pub fn Device.android_record(d: Device, seconds: u64, local_file: str) -> bool needs { Mac } {
+    if d.kind != .Android || seconds == 0 { return false }
+    let remote = "/sdcard/vein-record.mp4"
+    let tail = android_record_args(remote.clone(), seconds)
+    if tail.len() == 0 || !d.adb(tail).ok { return false }
+    let pulled = d.adb(["pull", remote.clone(), local_file.clone()]).ok
+    let _ = d.adb(["shell", "rm", "-f", remote.clone()])
+    pulled
+}
+
+/// `adb exec-out screencap -p`: the whole Android screen as a PNG on stdout (redirect it to a file).
+pub fn android_screencap_args() -> Vec<str> { ["exec-out", "screencap", "-p"] }
+
+/// Whether `svc` knows this radio: wifi, bluetooth, mobile data, nfc.
+pub fn android_svc_ok(what: str) -> bool { ["wifi", "bluetooth", "data", "nfc"].any({ w => w == what }) }
+
+/// `adb shell svc <what> enable|disable`. A radio `svc` does not know builds no spawn (`[]`).
+pub fn android_svc_args(what: str, on: bool) -> Vec<str> {
+    if !android_svc_ok(what) { return [] }
+    ["shell", "svc", what.clone(), if on { "enable" } else { "disable" }]
+}
+
+/// `adb shell pm grant|revoke <package> <permission>`: the permission an app was refused, granted from the
+/// host. A package or permission outside its dotted shape builds no spawn (`[]`).
+pub fn android_grant_args(pkg: str, perm: str, grant: bool) -> Vec<str> {
+    if !android_package_ok(pkg) || !android_permission_ok(perm) { return [] }
+    ["shell", "pm", if grant { "grant" } else { "revoke" }, pkg.clone(), perm.clone()]
+}
+
+/// `adb shell input keyevent <code>`. A code outside `android_keyevent_ok` builds no spawn (`[]`).
+pub fn android_keyevent_args(code: u64) -> Vec<str> {
+    if !android_keyevent_ok(code) { return [] }
+    ["shell", "input", "keyevent", "$code"]
+}
+
+/// Home (keyevent 3) and lock/power (keyevent 26) as the same one-spawn verbs.
+pub fn android_home_args() -> Vec<str> { android_keyevent_args(3) }
+pub fn android_lock_args() -> Vec<str> { android_keyevent_args(26) }
+
+/// `adb shell settings put <namespace> <key> <value>`: animations, appearance and other system settings.
+/// A namespace, key or value outside its shape (`android_setting_ok`) builds no spawn (`[]`).
+pub fn android_put_args(ns: str, key: str, value: str) -> Vec<str> {
+    if !android_setting_ok(ns, key, value) { return [] }
+    ["shell", "settings", "put", ns.clone(), key.clone(), value.clone()]
+}
+
+/// Runs one adb tail on an Android device and says whether it succeeded; false, spawning nothing, elsewhere
+/// or for an empty tail — the no-spawn a refused builder (`[]`) produces.
+pub fn Device.adb_ok(d: Device, tail: Vec<str>) -> bool needs { Mac } {
+    if d.kind != .Android || tail.len() == 0 { return false }
+    d.adb(tail.clone()).ok
+}
+
+/// `svc wifi|bluetooth|data|nfc on|off` on an Android device. An unknown radio spawns nothing.
+pub fn Device.svc(d: Device, what: str, on: bool) -> bool needs { Mac } {
+    if !android_svc_ok(what.clone()) { return false }
+    d.adb_ok(android_svc_args(what.clone(), on))
+}
+
+/// Grants or revokes one permission of one package on an Android device. A package or permission outside
+/// its shape spawns nothing.
+pub fn Device.grant_perm(d: Device, pkg: str, perm: str, grant: bool) -> bool needs { Mac } {
+    if !android_package_ok(pkg) || !android_permission_ok(perm) { return false }
+    d.adb_ok(android_grant_args(pkg.clone(), perm.clone(), grant))
+}
+
+/// One hardware keyevent on an Android device (3 home, 4 back, 26 power/lock, 66 enter, 111 escape …).
+pub fn Device.key_event(d: Device, code: u64) -> bool needs { Mac } {
+    if !android_keyevent_ok(code) { return false }
+    d.adb_ok(android_keyevent_args(code))
+}
+
+/// Puts one system setting on an Android device. A namespace, key or value outside its shape spawns nothing.
+pub fn Device.put_setting(d: Device, ns: str, key: str, value: str) -> bool needs { Mac } {
+    if !android_setting_ok(ns, key, value) { return false }
+    d.adb_ok(android_put_args(ns.clone(), key.clone(), value.clone()))
+}
+
+/// Grants, revokes or resets one privacy service for one bundle on a simulator (`simctl privacy`). Grant and
+/// revoke name the bundle; reset may omit it. An unknown action or service spawns nothing.
+pub fn Device.privacy(d: Device, action: str, service: str, bundle: str) -> bool needs { Mac } {
+    if d.kind != .Simulator { return false }
+    let known = action == "grant" || action == "revoke" || action == "reset"
+    if !known || service == "" || (action != "reset" && bundle == "") { return false }
+    run(sim_privacy_args(d.id.clone(), action.clone(), service.clone(), bundle.clone())).ok
+}
+
+/// What is on a simulator's pasteboard, or none where it cannot be read.
+pub fn Device.pasteboard(d: Device) -> Option<str> needs { Mac } {
+    if d.kind != .Simulator { return .None }
+    let r = run(sim_pbpaste_args(d.id.clone()))
+    if r.ok { .Some(r.out.clone()) } else { .None }
 }
 
 /// What tells macOS of an app that changed.

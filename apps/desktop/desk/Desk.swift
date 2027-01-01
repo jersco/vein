@@ -114,6 +114,19 @@ final class DeskPlugin: Plugin, DeskCalls {
         return .done
     }
 
+    /// Reads one small JSON file that `vein` wrote in a project's .vein/drive, and nothing else. The size is
+    /// asked of the file itself before it is read, and the suffix is checked on the path with symlinks
+    /// resolved, so a link out of .vein/drive is not read through.
+    func read(tag: String, path: String) async throws -> DeskEvent {
+        let file = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+        guard file.pathExtension == "json",
+              file.deletingLastPathComponent().path.hasSuffix("/.vein/drive"),
+              let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true, let size = values.fileSize, size <= 65_536,
+              let data = try? Data(contentsOf: file), data.count == size else { return .read(tag: tag, text: "") }
+        return .read(tag: tag, text: String(decoding: data, as: UTF8.self))
+    }
+
     /// A file of this user's alone for what a program prints.
     private func output(_ name: String) throws -> String {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("vein-desktop")

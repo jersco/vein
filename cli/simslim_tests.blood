@@ -1,0 +1,185 @@
+/// The slim simulator boot's pure parts: which daemons, which are left on, how live and stored state are
+/// read back, and how the transitions are built. The spawning paths are proved by the readback they end in.
+namespace tool
+
+test "every category is there, with its daemons, and none twice in the pick" {
+    let profiles = slim_profiles()
+    assert profiles.len() == 16
+    let all = slim_labels([])
+    assert all.len() == 173 && all[0] == "com.apple.PosterBoard" && all.any({ l => l == "com.apple.parsec-fbf" })
+    // The always-on daemons simslim never disables are not in any list, but are in the managed set (176).
+    assert !all.any({ l => l == "com.apple.assistantd" }) && !all.any({ l => l == "com.apple.gamed" }) && !all.any({ l => l == "com.apple.sharingd" })
+    let managed = slim_managed()
+    assert managed.len() == 176 && managed.any({ l => l == "com.apple.assistantd" }) && managed.any({ l => l == "com.apple.sharingd" })
+    // navd stands in two categories and is picked once.
+    assert all.filter({ l => l == "com.apple.navd" }).len() == 1
+    // The counts simslim's profiles list: parsec-fbf stands with siri, not search.
+    for p in profiles {
+        if p.category == "siri" { assert p.labels.len() == 28 && p.labels.any({ l => l == "com.apple.parsec-fbf" }) }
+        if p.category == "search" { assert p.labels.len() == 5 && !p.labels.any({ l => l == "com.apple.parsec-fbf" }) }
+        if p.category == "health" { assert p.labels.len() == 14 && p.labels.any({ l => l == "com.apple.fitcore" }) && p.labels.any({ l => l == "com.apple.fitcore.session" }) }
+    }
+}
+
+test "excepting a category keeps every label it lists, shared ones included" {
+    // Desired() semantics: excepted labels are deleted from the whole pick, not merely not added.
+    let icloud = slim_labels(["icloud"])
+    assert icloud.len() == 152 && !icloud.any({ l => l == "com.apple.amsaccountsd" }) && !icloud.any({ l => l == "com.apple.cloudd" })
+    let widgets = slim_labels(["widgets"])
+    assert widgets.len() == 168 && !widgets.any({ l => l == "com.apple.navd" }) && !widgets.any({ l => l == "com.apple.linkd" })
+    assert slim_labels(["icloud", "store"]).len() == 141
+    assert slim_labels(["siri"]).len() == 145
+    // A keep label leaves the pick whatever its category; an unknown keep changes nothing here (refused loudly
+    // at boot time by slim_selection_problems, never silently treated as a category).
+    assert !slim_pick([], ["com.apple.PosterBoard"]).any({ l => l == "com.apple.PosterBoard" })
+    assert slim_pick([], []).len() == 173
+    assert slim_pick(["icloud"], ["com.apple.chronod"]).len() == 151
+}
+
+test "unknown selection words are problems with their names, never dropped" {
+    let except = slim_except_of("siri, icloud, nonsense,")
+    assert except.len() == 3 && except[0] == "siri" && except[2] == "nonsense"
+    assert slim_split(" a , ,b,a ") == ["a", "b"]
+    let problems = slim_selection_problems(except.clone(), ["com.apple.chronod", "com.apple.nope", "com.apple.assistantd"])
+    // nonsense and com.apple.nope are named; chronod and the always-on assistantd are known (managed).
+    assert problems.len() == 2 && problems[0].contains("nonsense") && problems[1].contains("com.apple.nope")
+    assert slim_selection_problems(["siri"], ["com.apple.chronod", "com.apple.gamed"]).len() == 0
+}
+
+test "only plain labels pass the allowlist check" {
+    assert slim_label_ok("com.apple.chronod") && !slim_label_ok("a;b") && !slim_label_ok("") && !slim_label_ok("a b")
+    assert slim_label_ok("com.apple.assistant_cdmd") && slim_label_ok("com.apple.ids_simd")
+    assert slim_pick([], []).all({ l => slim_label_ok(l) })
+}
+
+test "a booted simulator is recognised by its udid in the list" {
+    let listed = "-- iOS 27.2 --\n    Vein lead iPhone (9F17BB06-C35A-4101-8FC5-CDD45DB0E425) (Booted)\n"
+    assert slim_is_booted("9F17BB06-C35A-4101-8FC5-CDD45DB0E425", listed) && !slim_is_booted("OTHER", listed) && !slim_is_booted("", listed)
+}
+
+test "print-disabled output reads back disabled, not enabled, labels" {
+    let text = "\n\tdisabled services = {\n\t\t\"com.apple.chronod\" => disabled\n\t\t\"com.apple.nanonewscd\" => enabled\n\t\t\"com.apple.bird\" => true\n\t\t\"com.apple.apsd\" => disabled\nnot a row\n\t\t\"com.apple.noarrow\"\n}\n"
+    let got = slim_parse_disabled(text)
+    assert got == ["com.apple.chronod", "com.apple.bird", "com.apple.apsd"]
+    assert slim_parse_disabled("").len() == 0
+}
+
+test "launchctl list output reads back loaded labels, header skipped" {
+    let text = "PID\tStatus\tLabel\n-\t0\tcom.apple.chronod\n1234\t0\tcom.apple.apsd\n- \t0\tcom.apple.bird\n"
+    assert slim_parse_loaded(text) == ["com.apple.chronod", "com.apple.apsd", "com.apple.bird"]
+}
+
+test "the delta moves only managed labels, toward the desired set" {
+    let managed: Vec<str> = ["com.apple.chronod", "com.apple.bird", "com.apple.assistantd"]
+    let desired: Vec<str> = ["com.apple.chronod", "com.apple.bird"]
+    let current: Vec<str> = ["com.apple.chronod", "com.apple.assistantd", "com.apple.outside"]
+    let delta = slim_delta(current.clone(), desired.clone(), managed.clone())
+    assert delta.disable == ["com.apple.bird"] && delta.enable == ["com.apple.assistantd"]
+    let verdict = slim_verify_of(desired.clone(), current.clone())
+    assert !verdict.ok && verdict.missing == ["com.apple.bird"] && verdict.extra == ["com.apple.assistantd"]
+    assert slim_verify_of(desired.clone(), ["com.apple.chronod", "com.apple.bird", "com.apple.outside"]).ok
+    let off = slim_delta(current.clone(), [], managed.clone())
+    assert off.disable.len() == 0 && off.enable == ["com.apple.chronod", "com.apple.assistantd"]
+}
+
+test "the offline store merges transitions and preserves everything else" {
+    let text = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n\t<key>com.apple.NPKCompanionAgent</key>\n\t<false/>\n\t<key>com.apple.apsd</key>\n\t<true/>\n\t<key>com.apple.chronod</key>\n\t<true/>\n</dict>\n</plist>\n"
+    let store = slim_parse_store(text)
+    assert slim_disabled_in(store.clone()) == ["com.apple.apsd", "com.apple.chronod"]
+    let merged = slim_store_apply(store.clone(), ["com.apple.bird"], ["com.apple.chronod"])
+    let written = merged.plist()
+    let reread = slim_store_apply(slim_parse_store(written), [], [])
+    assert slim_disabled_in(reread.clone()) == ["com.apple.apsd", "com.apple.bird"]
+    // The unmanaged explicit false survives the round trip: merge, never replace with managed labels only.
+    assert !slim_disabled_in(reread.clone()).any({ l => l == "com.apple.NPKCompanionAgent" })
+    assert written.contains("<key>com.apple.NPKCompanionAgent</key>\n\t<false/>")
+    assert slim_store_path("UDID-1") == "/private/var/tmp/com.apple.CoreSimulator.SimDevice.UDID-1/disabled.plist"
+    assert slim_disabled_in(slim_parse_store("")).len() == 0
+}
+
+test "the persistence gate is the upstream floor per platform" {
+    assert slim_persists("iOS", "18.5") && slim_persists("iOS", "26.5") && !slim_persists("iOS", "18.4") && !slim_persists("iOS", "17.0")
+    assert slim_persists("tvOS", "18.5") && !slim_persists("tvOS", "18.3")
+    assert slim_persists("watchOS", "11.5") && slim_persists("watchOS", "12.0") && !slim_persists("watchOS", "11.4")
+    assert slim_persists("visionOS", "2.5") && !slim_persists("visionOS", "2.4") && !slim_persists("visionOS", "1.9")
+    assert !slim_persists("iOS", "18") && !slim_persists("iOS", "eighteen.five") && !slim_persists("macOS", "26.5") && !slim_persists("", "")
+    assert slim_gate_words("iOS", "18.3").contains("18.5")
+}
+
+test "runtime keys and device lists name platform, version and state" {
+    let run = slim_runtime_of("com.apple.CoreSimulator.SimRuntime.iOS-26-5")
+    assert run.platform == "iOS" && run.version == "26.5" && slim_persists(run.platform.clone(), run.version.clone())
+    let xr = slim_runtime_of("com.apple.CoreSimulator.SimRuntime.xrOS-2-5")
+    assert xr.platform == "visionOS" && xr.version == "2.5"
+    assert slim_runtime_of("nonsense").platform == ""
+    let data = parse("{\"devices\":{\"com.apple.CoreSimulator.SimRuntime.iOS-26-5\":[{\"udid\":\"U1\",\"state\":\"Booted\"},{\"udid\":\"U2\",\"state\":\"Shutdown\"}]}}", "simctl") ?? .Null
+    if slim_find_in(data.clone(), "U1") is .Some(one) {
+        assert one.udid == "U1" && one.state == "Booted" && one.platform == "iOS" && one.version == "26.5"
+    } else { assert false }
+    if slim_find_in(data.clone(), "U2") is .Some(two) { assert two.state == "Shutdown" } else { assert false }
+    assert slim_find_in(data.clone(), "U3") is .None && slim_find_in(data.clone(), "") is .None
+}
+
+test "transitions are argv spawns in the system domain, and a missing bootout counts as done" {
+    assert slim_spawn_args("UDID-1", "disable", "com.apple.chronod") == ["xcrun", "simctl", "spawn", "UDID-1", "launchctl", "disable", "system/com.apple.chronod"]
+    assert slim_spawn_args("UDID-1", "bootout", "com.apple.bird")[6] == "system/com.apple.bird"
+    assert slim_bootout_ok(Ran { ok: false, out: "", err: "Boot-out failed: 3: No such process" })
+    assert slim_bootout_ok(Ran { ok: true, out: "", err: "" })
+    assert !slim_bootout_ok(Ran { ok: false, out: "", err: "permission denied" })
+}
+
+test "only boot-time refusals are retried" {
+    assert slim_transient(Ran { ok: false, out: "", err: "launchctl: Domain is tearing down" })
+    assert slim_transient(Ran { ok: false, out: "", err: "simctl spawn failed (code=124)" })
+    assert slim_transient(Ran { ok: false, out: "", err: "TimedOut" })
+    assert !slim_transient(Ran { ok: false, out: "", err: "permission denied" })
+    assert !slim_transient(Ran { ok: true, out: "", err: "" })
+}
+
+test "only an XML plist store may be merged into; garbage is refused, never read as empty" {
+    let valid = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n\t<key>com.apple.apsd</key>\n\t<true/>\n\t<key>com.apple.chronod</key>\n\t<false/>\n</dict>\n</plist>\n"
+    assert slim_store_shape_ok(valid) && slim_disabled_in(slim_parse_store(valid)) == ["com.apple.apsd"]
+    // An empty store is empty: no file yet reads as "", and what plist() writes (merged or empty) re-reads.
+    assert slim_store_shape_ok("") && slim_store_shape_ok("  \n\t\n")
+    assert slim_store_shape_ok(slim_store_apply(slim_parse_store(valid), ["com.apple.bird"], []).plist())
+    assert slim_store_shape_ok(dict().plist())
+    // Binary, garbage, a one-line collapse and a truncated store are all refused: merging from any of them
+    // as if empty would drop the unmanaged entries the real store holds.
+    assert !slim_store_shape_ok("bplist00 binary garbage, not xml at all")
+    assert !slim_store_shape_ok("not a plist at all")
+    assert !slim_store_shape_ok("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>com.apple.apsd</key><true/></dict></plist>")
+    assert !slim_store_shape_ok("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n\t<key>com.apple.apsd</key>\n\t<true/>\n</dict>\n")
+    assert !slim_store_shape_ok("<dict>\n<key>com.apple.apsd</key>\n<true/>\n</dict>")
+}
+
+test "android host verbs refuse shell-shaped words before adb shell ever sees them" {
+    // adb shell rejoins its tail into a device-shell line, so a metacharacter in a word would run on the
+    // device. Builders return no spawn ([]) for a refused shape; valid shapes build exactly as before.
+    assert android_package_ok("com.example.app") && android_permission_ok("android.permission.CAMERA")
+    assert !android_package_ok("") && !android_package_ok("nodots") && !android_package_ok("1com.example") && !android_package_ok("com..example") && !android_package_ok(".com.example")
+    assert !android_package_ok("com.example;reboot") && !android_package_ok("com.example.app|id") && !android_package_ok("com.example.app `id`")
+    assert !android_permission_ok("android.permission.CAMERA;id") && !android_permission_ok("android.permission.CAMERA reboot")
+    assert android_grant_args("com.example.app", "android.permission.CAMERA", true) == ["shell", "pm", "grant", "com.example.app", "android.permission.CAMERA"]
+    assert android_grant_args("com.example;reboot", "android.permission.CAMERA", true).len() == 0
+    assert android_grant_args("com.example.app", "android.permission.CAMERA;id", true).len() == 0
+    assert android_keyevent_ok(3) && android_keyevent_ok(66) && !android_keyevent_ok(0) && !android_keyevent_ok(99999)
+    assert android_keyevent_args(66) == ["shell", "input", "keyevent", "66"] && android_keyevent_args(0).len() == 0
+    assert android_svc_args("wifi", true) == ["shell", "svc", "wifi", "enable"] && android_svc_args("wifi;reboot", true).len() == 0
+    assert android_setting_ok("system", "animator_duration_scale", "0") && android_setting_ok("secure", "enabled_notification_listeners", "com.example.app/.Listener") && android_setting_ok("global", "window_animation_scale", "-1")
+    assert !android_setting_ok("bogus", "animator_duration_scale", "0") && !android_setting_ok("system", "-rf", "0") && !android_setting_ok("system", "", "0")
+    assert !android_setting_ok("system", "animator_duration_scale", "") && !android_setting_ok("system", "animator_duration_scale", "0;reboot") && !android_setting_ok("system", "animator_duration_scale", "0 extra") && !android_setting_ok("system", "animator_duration_scale", "--force")
+    assert android_put_args("system", "animator_duration_scale", "0") == ["shell", "settings", "put", "system", "animator_duration_scale", "0"]
+    assert android_put_args("system", "animator_duration_scale", "0;reboot").len() == 0
+    assert android_remote_ok("/sdcard/vein-record.mp4") && !android_remote_ok("relative.mp4") && !android_remote_ok("/sdcard/../etc/x.mp4") && !android_remote_ok("/sdcard/r;rm.mp4")
+    assert android_record_args("/sdcard/r.mp4", 5) == ["shell", "screenrecord", "--time-limit", "5", "/sdcard/r.mp4"] && android_record_args("/sdcard/r;rm.mp4", 5).len() == 0
+}
+
+test "measure parses host figures and sums only the simulator's own tree" {
+    assert slim_parse_bytes("2048") == 2048 && slim_parse_bytes("512K") == 512 * 1024 && slim_parse_bytes("88M") == 88 * 1024 * 1024
+    assert slim_parse_bytes("1G") == 1024 * 1024 * 1024 && slim_parse_bytes("20M+") == 20 * 1024 * 1024 && slim_parse_bytes("junk") == 0
+    assert slim_cpu_tenths("12.3") == 123 && slim_cpu_tenths("0") == 0 && slim_cpu_tenths("1.25") == 12
+    let ps = "  PID  PPID  %CPU COMM\n    1     0   0.1 launchd\n  100     1  10.0 launchd_sim\n  101   100   2.5 SpringBoard\n  102   101   0.5 chronod\n  200     1   9.9 otherd\n"
+    let top = "PID MEM\n100 100M\n101 50M\n102 10M\n200 999M\n1 5M\n"
+    let total = slim_tree_total(ps, top, 100)
+    assert total.processes == 3 && total.bytes == 160 * 1024 * 1024 && total.cpu_tenths == 130
+}

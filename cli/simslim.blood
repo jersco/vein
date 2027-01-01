@@ -1,0 +1,688 @@
+/// Booting a simulator slim, in Blood: the equivalent of the `simslim` tool (MIT-licensed; its daemon category
+/// lists below were taken from simslim's profiles, the "always on" daemons simslim never disables left out of the
+/// disable lists but kept in `slim_managed` so a legacy disable of one can be repaired), done with `simctl` alone.
+/// No `simslim` binary is run from here.
+///
+/// The mechanism is upstream's `ensure`, adapted to Vein's hook (`Device.boot` must not reboot a simulator out
+/// from under its apps, so an already-booted simulator is slimmed live, upstream's `--no-reboot` procedure):
+/// - Desired set: every slimmable label, minus every label of every excepted category (a label shared with a
+///   non-excepted category stays enabled), minus `keep` labels. See `slim_desired`.
+/// - Booted: read the live overrides (`launchctl print-disabled system`), disable+bootout what should be off
+///   (disable alone never stops a running job; bootout does, and disable-first means it cannot respawn), enable
+///   what should be on, then read back and verify. No reboot. On a runtime that cannot persist overrides this
+///   still slims this boot session (upstream's only route there) and says so.
+/// - Shutdown, runtime persists overrides (iOS/tvOS 18.5+, watchOS 11.5+, visionOS 2.5+): merge the transitions
+///   into the per-UDID host store at `/private/var/tmp/com.apple.CoreSimulator.SimDevice.<UDID>/disabled.plist`
+///   (launchd_sim reads it at boot and rewrites it on every live transition, so the merge must preserve entries
+///   outside the managed set, including explicit `false`s), boot once, read back. If a transition did not take,
+///   fall back to the supported path: apply live, shutdown and wait, boot again, read back. An already-slim
+///   simulator is one boot and no reconfiguration.
+/// - Shutdown, runtime cannot persist: loud refusal before any boot; `slim_boot` returns false and the caller
+///   falls back to a plain boot with the Simulator window shown. The same loud fallback answers every other
+///   failure before a change was written or applied (unknown UDID, unknown except/keep words, a garbled
+///   store): slimming never fails silently into a simulator believed slim that is stock. A failure after
+///   changes took cannot honestly be called plain — nothing is rolled back — so those exits say the
+///   simulator is partly slimmed and what was left in place.
+///
+/// Transitions are argv spawns (`simctl spawn <udid> launchctl disable|enable|bootout system/<label>`), never a
+/// shell, in chunks of 8 with a per-spawn timeout (`VEIN_SIMSLIM_SPAWN_TIMEOUT` seconds, default 120), retried
+/// over 3 passes. `VEIN_SIMSLIM=0` opts out in `Device.boot`; `VEIN_SIMSLIM_EXCEPT=siri,icloud` leaves those
+/// categories enabled; `VEIN_SIMSLIM_KEEP=com.apple.chronod` leaves individual labels enabled. Unknown words in
+/// either are named and slimming is refused, never silently dropped. `slim_ensure` is the engine;
+/// `slim_off` is it with an empty desired set (clearing overrides, repairing always-on labels too), and
+/// `slim_verify` reports missing/extra against a profile on a booted simulator.
+///
+/// Deliberately not ported: `auto` (on-demand gated daemons, needs a C library injected into sim daemons),
+/// `watch`, `clone` profile carry (a raw `simctl clone` is a stock clone — its overrides live per original
+/// UDID), the batch `launchctl unload -w` pre-pass (an optimisation; the per-label disable+bootout path is
+/// correct without it), profile files and `doctor` features. CLI wiring for `verify`/`off`/`measure` belongs
+/// to the command table, not here.
+namespace tool
+
+/// One category of daemons a slim boot leaves off, by the name `VEIN_SIMSLIM_EXCEPT` takes.
+pub struct SlimProfile { pub category: str, pub labels: Vec<str> }
+
+/// What `slim_delta` moves: labels to disable, labels to (re-)enable.
+pub struct SlimDelta { pub disable: Vec<str>, pub enable: Vec<str> }
+
+/// `slim_verify_of`: desired-but-enabled (`missing`) and managed-but-disabled-beyond-desired (`extra`).
+pub struct SlimVerdict { pub ok: bool, pub missing: Vec<str>, pub extra: Vec<str> }
+
+/// One simulator as simslim's boot paths need it: state from `simctl list devices`, platform and OS version
+/// parsed from its runtime key (`com.apple.CoreSimulator.SimRuntime.iOS-26-5`).
+pub struct SlimDevice { pub udid: str, pub state: str, pub platform: str, pub version: str }
+
+/// A runtime key parsed: platform ("iOS", "tvOS", "watchOS", "visionOS") and version ("26.5"). Both "" when
+/// the key names neither.
+pub struct SlimRuntime { pub platform: str, pub version: str }
+
+/// `slim_measure`: the launchd process tree of a booted simulator, host-side. `cpu_tenths` is percent x10.
+pub struct SlimMeasure { pub processes: u64, pub bytes: u64, pub cpu_tenths: u64 }
+
+/// Every category, with its daemons.
+pub fn slim_profiles() -> Vec<SlimProfile> {
+    [
+        SlimProfile { category: "widgets", labels: ["com.apple.PosterBoard", "com.apple.chronod", "com.apple.liveactivitiesd", "com.apple.navd", "com.apple.linkd"] },
+        SlimProfile { category: "siri", labels: ["com.apple.assistant_cdmd", "com.apple.assistant_service", "com.apple.siriactionsd", "com.apple.siriinferenced", "com.apple.siriknowledged", "com.apple.sirittsd", "com.apple.siri.context.service", "com.apple.siri.acousticsignature", "com.apple.corespeechd", "com.apple.voiced", "com.apple.voicebankingd", "com.apple.speechmodeltrainingd", "com.apple.intelligenceplatformd", "com.apple.intelligencecontextd", "com.apple.intelligenceflowd", "com.apple.intelligencetasksd", "com.apple.generativeexperiencesd", "com.apple.knowledgeconstructiond", "com.apple.naturallanguaged", "com.apple.textunderstandingd", "com.apple.modelcatalogd", "com.apple.modelmanagerd", "com.apple.mlhostd", "com.apple.mlruntimed", "com.apple.suggestd", "com.apple.parsecd", "com.apple.proactiveeventtrackerd", "com.apple.parsec-fbf"] },
+        SlimProfile { category: "search", labels: ["com.apple.searchd", "com.apple.searchtoold", "com.apple.spotlightknowledged", "com.apple.spotlightknowledged.updater", "com.apple.corespotlightservice"] },
+        SlimProfile { category: "icloud", labels: ["com.apple.appleaccountd", "com.apple.appleaccounttransparencyd", "com.apple.appleidsetupd", "com.apple.akd", "com.apple.amsaccountsd", "com.apple.amsengagementd", "com.apple.amsondevicestoraged", "com.apple.cloudd", "com.apple.cloudphotod", "com.apple.ckdiscretionaryd", "com.apple.cloudsettingssyncagent", "com.apple.bird", "com.apple.syncdefaultsd", "com.apple.cdpd", "com.apple.sosd", "com.apple.SecureBackupDaemon", "com.apple.TrustedPeersHelper", "com.apple.protectedcloudstorage.protectedcloudkeysyncing", "com.apple.icloudmailagent", "com.apple.icloudsubscriptionoptimizerd", "com.apple.communicationtrustd"] },
+        SlimProfile { category: "store", labels: ["com.apple.appstored", "com.apple.appstorecomponentsd", "com.apple.apsd", "com.apple.itunescloudd", "com.apple.itunesstored", "com.apple.storekitd", "com.apple.amsaccountsd", "com.apple.amsengagementd", "com.apple.amsondevicestoraged", "com.apple.passd", "com.apple.financed", "com.apple.videosubscriptionsd", "com.apple.assetsubscriptiond", "com.apple.musicd"] },
+        SlimProfile { category: "pim", labels: ["com.apple.email.maild", "com.apple.exchangesyncd", "com.apple.dataaccess.dataaccessd", "com.apple.calaccessd", "com.apple.remindd", "com.apple.contactsd", "com.apple.contacts.postersyncd", "com.apple.peopled"] },
+        SlimProfile { category: "web", labels: ["com.apple.SafariBookmarksSyncAgent", "com.apple.Safari.History", "com.apple.Safari.passwordbreachd", "com.apple.Safari.SafeBrowsing.Service", "com.apple.safarifetcherd", "com.apple.WebBookmarks.webbookmarksd", "com.apple.webkit.adattributiond", "com.apple.webkit.webpushd", "com.apple.webprivacyd", "com.apple.swcd"] },
+        SlimProfile { category: "family", labels: ["com.apple.familycircled", "com.apple.FamilyControlsAgent", "com.apple.familynotification", "com.apple.askpermissiond", "com.apple.asktod", "com.apple.ScreenTimeAgent", "com.apple.ScreenTimeSettingsAgent", "com.apple.UsageTrackingAgent"] },
+        SlimProfile { category: "health", labels: ["com.apple.healthd", "com.apple.healthappd", "com.apple.healthcontentd", "com.apple.healtheventsd", "com.apple.healthrecordsd", "com.apple.finhealthd", "com.apple.homed", "com.apple.homeeventsd", "com.apple.fitcore", "com.apple.fitcore.session", "com.apple.fitnesscoachingd", "com.apple.fitnessintelligenced", "com.apple.activityawardsd", "com.apple.activitysharingd"] },
+        SlimProfile { category: "photos", labels: ["com.apple.photoanalysisd", "com.apple.photosface", "com.apple.mediaanalysisd", "com.apple.mediaanalysisd.service", "com.apple.mediastream.mstreamd", "com.apple.medialibraryd", "com.apple.assetsd", "com.apple.assetsd.nebulad"] },
+        SlimProfile { category: "apps", labels: ["com.apple.newsd", "com.apple.weatherd", "com.apple.Maps.mapssyncd", "com.apple.Maps.mapspushd", "com.apple.Maps.geocorrectiond", "com.apple.maps.destinationd", "com.apple.MapKit.SnapshotService", "com.apple.jetpackassetd", "com.apple.tipsd", "com.apple.gamesaved", "com.apple.GameController.gamecontrollerd"] },
+        SlimProfile { category: "messaging", labels: ["com.apple.identityservicesd", "com.apple.ids_simd", "com.apple.imautomatichistorydeletionagent", "com.apple.imcore.imtransferagent", "com.apple.imdpersistence.IMDPersistenceAgent", "com.apple.facetimemessagestored", "com.apple.telephonyutilities.callservicesd"] },
+        SlimProfile { category: "connectivity", labels: ["com.apple.rapportd", "com.apple.companiond", "com.apple.carkitd", "com.apple.wcd", "com.apple.tvremoted", "com.apple.avatarsd", "com.apple.stickersd", "com.apple.sociallayerd", "com.apple.announced", "com.apple.navd", "com.apple.findmy.findmylocated"] },
+        SlimProfile { category: "telemetry", labels: ["com.apple.ap.adprivacyd", "com.apple.ap.promotedcontentd", "com.apple.diagnosticextensionsd", "com.apple.feedbackd", "com.apple.rtcreportingd", "com.apple.securityuploadd", "com.apple.geoanalyticsd", "com.apple.triald", "com.apple.followupd", "com.apple.purplebuddy.budd", "com.apple.devicecheckd"] },
+        SlimProfile { category: "mdm", labels: ["com.apple.remotemanagementd", "com.apple.RemoteManagementAgent", "com.apple.managedassetsd"] },
+        SlimProfile { category: "other", labels: ["com.apple.financed", "com.apple.passd", "com.apple.merchantd", "com.apple.coreidvd", "com.apple.businessservicesd", "com.apple.deviceaccessd", "com.apple.replicatord", "com.apple.linkd", "com.apple.ind", "com.apple.storagedatad", "com.apple.StatusKitAgent", "com.apple.countryd", "com.apple.mobileassetd", "com.apple.managedconfiguration.passcodenagd", "com.apple.accessibility.axassetsd", "com.apple.ClipServices.clipserviced"] },
+    ]
+}
+
+/// The daemons simslim never disables: dictation (`assistantd`, without it Spotlight leaks memory), timely
+/// XCUITest launches (`gamed`) and system share sheets (`sharingd`). Never in a desired set; in the managed
+/// set so a legacy disable of one is repaired and counted as drift.
+pub fn slim_always_on() -> Vec<str> { ["com.apple.assistantd", "com.apple.gamed", "com.apple.sharingd"] }
+
+/// Every label a slim profile may touch: the union of the category lists (173) plus the always-on three (176).
+/// Labels outside this set are never disabled or enabled by slimming.
+pub fn slim_managed() -> Vec<str> {
+    let out: Vec<str> = []
+    for p in slim_profiles() { for l in p.labels { if !out.any({ x => x == l }) { out.push(l.clone()) } } }
+    for l in slim_always_on() { if !out.any({ x => x == l }) { out.push(l.clone()) } }
+    out
+}
+
+/// The labels a profile disables: start from every slimmable label (deduped, in profile order), delete every
+/// label of every excepted category — a label listed by an excepted category stays enabled even when another,
+/// non-excepted category lists it too (`--except icloud` therefore keeps the three AMS daemons it shares with
+/// `store`) — then delete each `keep` label.
+pub fn slim_desired(except: Vec<str>, keep: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in slim_profiles() { for l in p.labels { if !out.any({ x => x == l }) { out.push(l.clone()) } } }
+    let kept_out: Vec<str> = []
+    for l in out.clone() {
+        let excepted = slim_profiles().any({ p => except.any({ x => x == p.category }) && p.labels.any({ y => y == l }) })
+        if !excepted && !keep.any({ k => k == l }) { kept_out.push(l.clone()) }
+    }
+    kept_out
+}
+
+/// The labels to disable with whole categories left on.
+pub fn slim_labels(except: Vec<str>) -> Vec<str> { slim_desired(except, []) }
+
+/// The labels to disable, with `keep` labels left on whatever their category.
+pub fn slim_pick(except: Vec<str>, keep: Vec<str>) -> Vec<str> { slim_desired(except, keep) }
+
+/// A comma-separated word list as written ("siri, icloud,"), trimmed, blanks dropped, each word once, in order.
+/// Splitting only: whether the words are known is `slim_selection_problems`' question, answered loudly there.
+pub fn slim_split(words: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in words.split(",") {
+        let w = w.trim().clone()
+        if w != "" && !out.any({ x => x == w }) { out.push(w.clone()) }
+    }
+    out
+}
+
+/// The categories a `VEIN_SIMSLIM_EXCEPT` value names, known or not (validation is separate and loud).
+pub fn slim_except_of(words: str) -> Vec<str> { slim_split(words) }
+
+/// The labels a `VEIN_SIMSLIM_KEEP` value names, known or not.
+pub fn slim_keep_of(words: str) -> Vec<str> { slim_split(words) }
+
+/// What is wrong with a selection, one sentence per problem: an unknown excepted category, or a kept label the
+/// managed set does not know. Empty when the selection is usable. A kept always-on label is known (managed),
+/// it just changes nothing.
+pub fn slim_selection_problems(except: Vec<str>, keep: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in except {
+        if !slim_profiles().any({ p => p.category == x }) { out.push("unknown VEIN_SIMSLIM_EXCEPT category \"$x\" (see: simslim profiles)") }
+    }
+    let managed = slim_managed()
+    for k in keep {
+        if !managed.any({ l => l == k }) { out.push("unknown VEIN_SIMSLIM_KEEP daemon \"$k\" (not a managed daemon)") }
+    }
+    out
+}
+
+/// Whether a label is a plain daemon label: letters, digits, dots, dashes and underscores (a few daemons have
+/// one: assistant_cdmd, ids_simd). Transitions are argv spawns, so this guards the allowlist check, not a shell.
+pub fn slim_label_ok(label: str) -> bool {
+    label.len() > 0 && std.bytes.of_str(label).all({ c => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_' })
+}
+
+/// The per-device persistent override store launchd_sim reads at boot. A literal path, not `$TMPDIR`.
+pub fn slim_store_path(udid: str) -> str { "/private/var/tmp/com.apple.CoreSimulator.SimDevice.$udid/disabled.plist" }
+
+/// A store file as a dict of label to disabled-flag. Tolerant, like upstream's parser: `<key>` lines paired
+/// with the next `<true/>`/`<false/>` line; anything else is ignored. A missing/unreadable store is "" = empty.
+pub fn slim_parse_store(text: str) -> Data {
+    let out = dict()
+    let pending = ""
+    for raw in text.lines() {
+        let l = raw.trim().clone()
+        if l.starts_with("<key>") && l.ends_with("</key>") && l.len() > 11 { pending = l[5..l.len() - 6].clone() }
+        else if pending != "" && (l == "<true/>" || l == "<false/>") { out.set(pending.clone(), .Flag(l == "<true/>")); pending = "" }
+    }
+    out
+}
+
+/// Whether `text` has the shape of the XML plist store slimming may merge into and rewrite: an XML header
+/// line, then `<plist …>`, `<dict>` (or `<dict/>`) and `</plist>` each on a line of their own — the shape
+/// launchd_sim writes and `Data.plist()` writes, and the only shape `slim_parse_store` reads line by line.
+/// Empty or all-whitespace text is an empty store and passes. Anything else — a binary plist, garbage, a
+/// store truncated or collapsed to one line — does not: `read_text` decodes such bytes lossily, so without
+/// this check they would parse as an empty store and a merge would silently drop every entry outside the
+/// managed set. Refusing is the only safe answer to a store that cannot be read.
+pub fn slim_store_shape_ok(text: str) -> bool {
+    let first = ""
+    let saw_plist = false
+    let saw_dict = false
+    let saw_close = false
+    for raw in text.lines() {
+        let l = raw.trim().clone()
+        if l == "" { continue }
+        if first == "" { first = l.clone() }
+        if l.starts_with("<plist") { saw_plist = true }
+        if l == "<dict>" || l == "<dict/>" { saw_dict = true }
+        if l == "</plist>" { saw_close = true }
+    }
+    if first == "" { return true }
+    let header_ok = first.starts_with("<?xml") || first.starts_with("<!DOCTYPE") || first.starts_with("<plist")
+    header_ok && saw_plist && saw_dict && saw_close
+}
+
+/// `store` with `disable` labels set disabled and `enable` labels set enabled. Everything else — explicit
+/// `false`s and labels outside the managed set — is preserved: the file is merged, never replaced outright.
+pub fn slim_store_apply(store: Data, disable: Vec<str>, enable: Vec<str>) -> Data {
+    let out = store.clone()
+    for l in disable { out.set(l.clone(), .Flag(true)) }
+    for l in enable { out.set(l.clone(), .Flag(false)) }
+    out
+}
+
+/// The labels a store (or any label-to-flag dict) currently disables.
+pub fn slim_disabled_in(store: Data) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in store.fields() { if f.value is .Flag(true) { out.push(f.key.clone()) } }
+    out
+}
+
+/// The disabled labels in `launchctl print-disabled system` output: per line the first quoted label, disabled
+/// when the value after `=>` starts with `disabled` (new) or `true` (old). Absent labels are enabled.
+pub fn slim_parse_disabled(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in text.lines() {
+        let at = raw.find("=>") ?? continue
+        let head = raw[0..at].clone()
+        let q = head.find("\"") ?? continue
+        let rest = head[q + 1..].clone()
+        let end = rest.find("\"") ?? continue
+        let after = raw[at + 2..].trim().clone()
+        if (after.starts_with("disabled") || after.starts_with("true")) && !out.any({ x => x == rest[0..end].clone() }) { out.push(rest[0..end].clone()) }
+    }
+    out
+}
+
+/// The loaded labels in `launchctl list` output: three-field rows (PID, status, label; `-` PID is loaded, not
+/// running), the `Label` header skipped.
+pub fn slim_parse_loaded(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in text.lines() {
+        let fields = raw.split("\t")
+        if fields.len() != 3 { fields = [w.trim().clone() for w in raw.split(" ") if w.trim() != ""] }
+        if fields.len() == 3 && fields[0] != "PID" && fields[0].trim() != "PID" { out.push(fields[2].trim().clone()) }
+    }
+    out
+}
+
+/// What must change to move `current` (currently disabled) to `desired`, touching managed labels only:
+/// disable = desired, managed, not yet disabled; enable = managed, disabled, not desired (this is where
+/// always-on legacy disables get repaired). Both in profile/input order, both sorted by callers that print.
+pub fn slim_delta(current: Vec<str>, desired: Vec<str>, managed: Vec<str>) -> SlimDelta {
+    let disable: Vec<str> = []
+    for l in desired.clone() { if managed.any({ m => m == l }) && !current.any({ c => c == l }) { disable.push(l.clone()) } }
+    let enable: Vec<str> = []
+    for l in managed.clone() { if current.any({ c => c == l }) && !desired.any({ d => d == l }) { enable.push(l.clone()) } }
+    SlimDelta { disable, enable }
+}
+
+/// How a booted simulator differs from `desired`: `missing` should be disabled but is enabled; `extra` is a
+/// managed label disabled beyond the profile (always-on labels included — the legacy-repair detector).
+pub fn slim_verify_of(desired: Vec<str>, current: Vec<str>) -> SlimVerdict {
+    let missing: Vec<str> = []
+    for l in desired.clone() { if !current.any({ c => c == l }) { missing.push(l.clone()) } }
+    let extra: Vec<str> = []
+    for l in slim_managed() { if current.any({ c => c == l }) && !desired.any({ d => d == l }) { extra.push(l.clone()) } }
+    extra.sort()
+    SlimVerdict { ok: missing.len() == 0 && extra.len() == 0, missing, extra }
+}
+
+/// One launchctl transition inside a simulator, as an argv spawn (no shell):
+/// `xcrun simctl spawn <udid> launchctl <verb> system/<label>`. The `system/` domain is explicit upstream-wide.
+pub fn slim_spawn_args(udid: str, verb: str, label: str) -> Vec<str> {
+    ["xcrun", "simctl", "spawn", udid.clone(), "launchctl", verb.clone(), "system/$label"]
+}
+
+/// A `bootout` that failed with "No such process" (exit 3) already did its work: the job was not loaded.
+/// `Ran` carries no exit code, so the words are the evidence; the readback after the pass is the proof either way.
+pub fn slim_bootout_ok(r: Ran) -> bool {
+    if r.ok { return true }
+    let words = std.text.ascii_lower_str(r.words())
+    words.contains("no such process") || words.contains("could not find service")
+}
+
+/// A failed spawn worth retrying: launchd_sim refusing spawns while booting or tearing down (exit 124), or a
+/// spawn our own timeout killed. Anything else fails now, with its words shown by the caller.
+pub fn slim_transient(r: Ran) -> bool {
+    if r.killed != 0 { return true }
+    let words = std.text.ascii_lower_str(r.words())
+    words.contains("tearing down") || words.contains("code 124") || words.contains("code=124") || words.contains("exit 124") || words.contains("timedout") || words.contains("timed out")
+}
+
+/// Whether `platform` at `version` ("26.5") persists disable overrides: iOS/tvOS from 18.5, watchOS from
+/// 11.5, visionOS from 2.5 — major above the floor major, or equal with minor at least 5. Fewer than two
+/// numeric parts, or an unknown platform, does not persist. This gate is a heuristic; every boot path also
+/// proves persistence by readback.
+pub fn slim_persists(platform: str, version: str) -> bool {
+    let floor_major: u64 = if platform == "iOS" || platform == "tvOS" { 18 } else if platform == "watchOS" { 11 } else if platform == "visionOS" { 2 } else { return false }
+    let parts = version.split(".")
+    if parts.len() < 2 { return false }
+    let major = std.num.parse_u64(parts[0]) ?? 0
+    let minor = std.num.parse_u64(parts[1]) ?? 0
+    major > floor_major || (major == floor_major && minor >= 5)
+}
+
+/// The firmware floor sentence for the version gate's refusal, naming what is required.
+pub fn slim_gate_words(platform: str, version: str) -> str {
+    let need = if platform == "watchOS" { "11.5" } else if platform == "visionOS" { "2.5" } else { "18.5" }
+    "the $platform $version runtime cannot persist launchd disable overrides across reboot; slimming requires $platform $need or newer (or slimming the already-booted simulator live, which lasts for this boot only)"
+}
+
+/// A `simctl list devices` runtime key parsed: `...SimRuntime.iOS-26-5` is iOS at 26.5 (`xrOS` is visionOS).
+pub fn slim_runtime_of(key: str) -> SlimRuntime {
+    let at = key.find("SimRuntime.") ?? return SlimRuntime { platform: "", version: "" }
+    let tail = key[at + 11..].clone()
+    let parts = tail.split("-")
+    if parts.len() < 2 { return SlimRuntime { platform: "", version: "" } }
+    let platform = if parts[0] == "xrOS" { "visionOS" } else { parts[0].clone() }
+    if platform != "iOS" && platform != "tvOS" && platform != "watchOS" && platform != "visionOS" { return SlimRuntime { platform: "", version: "" } }
+    let nums: Vec<str> = []
+    for i in 1..parts.len() { nums.push(parts[i].clone()) }
+    SlimRuntime { platform: platform.clone(), version: std.text.join(nums, ".") }
+}
+
+/// The one device named `udid` in `simctl list devices available -j` data, or none. Resolving first means a
+/// simctl alias can never fan a slimming out over every simulator.
+pub fn slim_find_in(data: Data, udid: str) -> Option<SlimDevice> {
+    if udid == "" { return .None }
+    for rt in data.at("devices").fields() {
+        let run = slim_runtime_of(rt.key.clone())
+        for d in rt.value.items() {
+            if d.word("udid", "") == udid {
+                return .Some(SlimDevice { udid: udid.clone(), state: d.word("state", ""), platform: run.platform.clone(), version: run.version.clone() })
+            }
+        }
+    }
+    .None
+}
+
+/// Whether `simctl list devices booted` names this simulator.
+pub fn slim_is_booted(udid: str, listed: str) -> bool { udid != "" && listed.contains(udid) }
+
+/// A `top` memory figure ("88M", "1.5G", "512K", "2048", a trailing "+" trimmed) in bytes. 0 when unreadable.
+pub fn slim_parse_bytes(words: str) -> u64 {
+    let t = words.trim().clone()
+    let t = if t.ends_with("+") { t[0..t.len() - 1].clone() } else { t }
+    if t == "" { return 0 }
+    let last = t.byte(t.len() - 1)
+    let (num, mult): (str, u64) = if last == 'K' { (t[0..t.len() - 1].clone(), 1024) } else if last == 'M' { (t[0..t.len() - 1].clone(), 1024 * 1024) } else if last == 'G' { (t[0..t.len() - 1].clone(), 1024 * 1024 * 1024) } else if last == 'B' { (t[0..t.len() - 1].clone(), 1) } else { (t.clone(), 1) }
+    let parts = num.split(".")
+    let whole = std.num.parse_u64(parts[0]) ?? 0
+    let frac: u64 = 0
+    if parts.len() > 1 && parts[1] != "" { frac = std.num.parse_u64(parts[1][0..1].clone()) ?? 0 }
+    (whole * 10 + frac) * mult / 10
+}
+
+/// A percent figure ("12.3") in tenths of a percent. 0 when unreadable.
+pub fn slim_cpu_tenths(words: str) -> u64 {
+    let parts = words.trim().split(".")
+    let whole = std.num.parse_u64(parts[0]) ?? 0
+    let frac: u64 = 0
+    if parts.len() > 1 && parts[1] != "" { frac = std.num.parse_u64(parts[1][0..1].clone()) ?? 0 }
+    whole * 10 + frac
+}
+
+/// `slim_measure`'s arithmetic on canned host output: `ps -axo pid,ppid,%cpu,comm` and `top -l 1 -stats
+/// pid,mem` text, summed over the process tree rooted at `root` (the simulator's launchd). phys_footprint
+/// from `top` is the number that caps how many simulators fit; RSS would read low under pressure.
+pub fn slim_tree_total(ps_text: str, top_text: str, root: u64) -> SlimMeasure {
+    let pids: Vec<u64> = []
+    let ppids: Vec<u64> = []
+    let cpus: Vec<u64> = []
+    for raw in ps_text.lines() {
+        let fields: Vec<str> = [w.trim().clone() for w in raw.split(" ") if w.trim() != ""]
+        if fields.len() < 3 || fields[0] == "PID" { continue }
+        let pid = std.num.parse_u64(fields[0].clone()) ?? 0
+        if pid == 0 { continue }
+        let ppid = std.num.parse_u64(fields[1].clone()) ?? 0
+        pids.push(pid); ppids.push(ppid); cpus.push(slim_cpu_tenths(fields[2].clone()))
+    }
+    let mem_pids: Vec<u64> = []
+    let mem_bytes: Vec<u64> = []
+    for raw in top_text.lines() {
+        let fields: Vec<str> = [w.trim().clone() for w in raw.split(" ") if w.trim() != ""]
+        if fields.len() < 2 { continue }
+        let pid = std.num.parse_u64(fields[0].clone()) ?? 0
+        if pid == 0 { continue }
+        mem_pids.push(pid); mem_bytes.push(slim_parse_bytes(fields[1].clone()))
+    }
+    let tree: Vec<u64> = []
+    let stack: Vec<u64> = [root]
+    while stack.len() > 0 {
+        let cur = stack.pop() ?? 0
+        if tree.any({ p => p == cur }) { continue }
+        tree.push(cur)
+        for i in 0..pids.len() { if ppids[i] == cur && pids[i] != cur { stack.push(pids[i]) } }
+    }
+    let bytes: u64 = 0
+    for i in 0..mem_pids.len() { if tree.any({ p => p == mem_pids[i] }) { bytes += mem_bytes[i] } }
+    let cpu: u64 = 0
+    for i in 0..pids.len() { if tree.any({ p => p == pids[i] }) { cpu += cpus[i] } }
+    SlimMeasure { processes: tree.len(), bytes, cpu_tenths: cpu }
+}
+
+// Spawned execution. Every spawn is bounded: `run` alone has no timeout, and a hung spawn must not hang `vein`.
+
+/// Seconds from `name` in the environment, or `fallback` when unset, unreadable or 0.
+fn slim_env_seconds(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
+    let v = std.num.parse_u64(std.sys.Env.var(name.clone()) ?? "") ?? 0
+    if v == 0 { fallback } else { v }
+}
+
+fn slim_spawn_seconds() -> u64 needs { std.sys.Env } { slim_env_seconds("VEIN_SIMSLIM_SPAWN_TIMEOUT", 120) }
+fn slim_boot_seconds() -> u64 needs { std.sys.Env } { slim_env_seconds("VEIN_SIMSLIM_BOOT_TIMEOUT", 600) }
+
+/// Runs a program with a budget of `seconds` (0 = the unbounded `run`): a child still running past it is killed.
+fn slim_run(args: Vec<str>, seconds: u64) -> Ran needs { Mac } {
+    let c = command(args, "", [])
+    if seconds > 0 { std.sys.timeout(mut c, seconds * 1_000_000_000) }
+    run_command(c)
+}
+
+/// The simulator named `udid` right now (one `simctl` spawn), or none: caller says so loudly.
+fn slim_find(udid: str) -> Option<SlimDevice> needs { Mac } {
+    let r = slim_run(["xcrun", "simctl", "list", "devices", "available", "-j"], slim_boot_seconds())
+    slim_find_in(parse(r.out.clone(), "simctl") ?? .Null, udid.clone())
+}
+
+/// Boots `udid` (tolerating already-booted) and waits until its services are ready (`bootstatus -b`).
+fn slim_boot_and_wait(udid: str) -> bool needs { Mac } {
+    let r = slim_run(["xcrun", "simctl", "boot", udid.clone()], slim_boot_seconds())
+    if !r.ok && !r.words().contains("already booted") && !r.words().contains("Booted") {
+        say(yellow("vein: could not boot ${udid}: ${before(r.words().trim().clone(), "\n")}"))
+        return false
+    }
+    slim_run(["xcrun", "simctl", "bootstatus", udid.clone(), "-b"], slim_boot_seconds()).ok
+}
+
+/// Shuts `udid` down (tolerating already-shutdown) and waits until `simctl` agrees it is off: `shutdown`
+/// returning does not mean the device is off, and booting a maybe-shutdown simulator races.
+fn slim_shutdown_and_wait(udid: str) -> bool needs { Mac } {
+    let _ = slim_run(["xcrun", "simctl", "shutdown", udid.clone()], slim_boot_seconds())
+    for _i in 0..60 {
+        let listed = slim_run(["xcrun", "simctl", "list", "devices", "booted"], 30).out
+        if !slim_is_booted(udid, listed) { return true }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    !slim_is_booted(udid, slim_run(["xcrun", "simctl", "list", "devices", "booted"], 30).out)
+}
+
+/// Reads a launchd answer (`print-disabled`, `list`) from inside `udid`, retrying the transient refusals of a
+/// just-booted or tearing-down launchd_sim (1s, 2s, 4s, 8s between attempts, each spawn bounded). None when
+/// it does not settle; anything else is a real failure, returned at once.
+fn slim_spawn_read(udid: str, tail: Vec<str>) -> Option<str> needs { Mac } {
+    let delays: Vec<u64> = [1, 2, 4, 8]
+    let args: Vec<str> = ["xcrun", "simctl", "spawn", udid.clone(), "launchctl"]
+    for t in tail.clone() { args.push(t.clone()) }
+    let attempt: u64 = 0
+    while attempt < 5 {
+        let r = slim_run(args, slim_spawn_seconds())
+        if r.ok { return .Some(r.out.clone()) }
+        if !slim_transient(r) { return .None }
+        if attempt < 4 { std.sys.Clock.sleep(std.time.seconds(delays[attempt].to_i64())) }
+        attempt += 1
+    }
+    .None
+}
+
+/// The labels currently overridden disabled inside the booted `udid`, or none when unreadable.
+fn slim_read_disabled(udid: str) -> Option<Vec<str>> needs { Mac } {
+    slim_spawn_read(udid, ["print-disabled", "system"]).map { move text => slim_parse_disabled(text) }
+}
+
+/// The labels currently loaded inside the booted `udid`, or none when unreadable.
+fn slim_read_loaded(udid: str) -> Option<Vec<str>> needs { Mac } {
+    slim_spawn_read(udid, ["list"]).map { move text => slim_parse_loaded(text) }
+}
+
+/// The persistent store of `udid` as it stands (empty when there is no store yet: absent means enabled).
+/// None, said loudly, when a store that is there cannot be read or is not an XML plist (`slim_store_shape_ok`):
+/// lossy decoding would read binary or garbled bytes as an empty store, and merging from an empty read would
+/// drop the entries outside the managed set, so the offline path must not write at all in that case.
+fn slim_read_store_opt(udid: str) -> Option<Data> needs { Mac } {
+    let path = slim_store_path(udid)
+    if !exists(path.clone()) { return .Some(dict()) }
+    let text = try { read_text(path.clone())? } catch { Stop { words } => { say(yellow("vein: could not read the slim overrides of $udid ($words); booting it plainly instead")); return .None } }
+    if !slim_store_shape_ok(text) {
+        say(yellow("vein: the slim overrides store of $udid is not a readable XML plist; refusing to merge into it, booting it plainly instead"))
+        return .None
+    }
+    .Some(slim_parse_store(text))
+}
+
+/// Merges transitions into the store of a shutdown `udid` (atomic write; an unchanged file is left alone).
+/// False, said loudly, when the store cannot be written.
+fn slim_write_store(udid: str, disable: Vec<str>, enable: Vec<str>) -> bool needs { Mac } {
+    let path = slim_store_path(udid.clone())
+    let .Some(store) = slim_read_store_opt(udid) else { return false }
+    let merged = slim_store_apply(store, disable.clone(), enable.clone())
+    try { write(path.clone(), merged.plist())?; true } catch { Stop { words } => { say(yellow("vein: could not write the slim overrides for $udid: $words")); false } }
+}
+
+/// One pass of one verb over `labels`, eight spawns at a time (spawn latency overlaps; sequential was minutes).
+/// The labels whose spawn failed, for the next pass. A label that is not a plain daemon label never spawns.
+fn slim_apply_chunk(udid: str, labels: Vec<str>, verb: str) -> Vec<str> needs { Mac } {
+    let failed: Vec<str> = []
+    let todo: Vec<str> = []
+    for l in labels.clone() { if slim_label_ok(l.clone()) { todo.push(l.clone()) } else { failed.push(l.clone()) } }
+    let i: u64 = 0
+    while i < todo.len() {
+        let end = if i + 8 < todo.len() { i + 8 } else { todo.len() }
+        let cmds: Vec<std.sys.Command> = []
+        for j in i..end {
+            let c = command(slim_spawn_args(udid, verb, todo[j]), "", [])
+            std.sys.timeout(mut c, slim_spawn_seconds() * 1_000_000_000)
+            cmds.push(c)
+        }
+        let rs = run_together(cmds)
+        for k in 0..rs.len() {
+            let done = if verb == "bootout" { slim_bootout_ok(rs[k].clone()) } else { rs[k].ok }
+            if !done { failed.push(todo[i + k].clone()) }
+        }
+        i = end
+    }
+    failed
+}
+
+/// Applies `disable` (with `bootout` after each live disable, so a running job stops now and cannot respawn)
+/// and `enable` transitions: three passes, failures retried against a warmer launchd, 1s/2s between passes.
+/// Returns the labels that never took.
+fn slim_apply(udid: str, disable: Vec<str>, enable: Vec<str>, live: bool) -> Vec<str> needs { Mac } {
+    let pending_disable = disable.clone()
+    let pending_enable = enable.clone()
+    let delays: Vec<u64> = [1, 2, 4]
+    let pass: u64 = 0
+    while pass < 3 {
+        if pending_disable.len() == 0 && pending_enable.len() == 0 { break }
+        let failed_disable: Vec<str> = []
+        if live {
+            let refused: Vec<str> = slim_apply_chunk(udid, pending_disable, "disable")
+            let accepted: Vec<str> = [l.clone() for l in pending_disable.clone() if !refused.any({ f => f == l })]
+            for l in slim_apply_chunk(udid, accepted, "bootout") { failed_disable.push(l.clone()) }
+            for l in refused.clone() { failed_disable.push(l.clone()) }
+        } else {
+            for l in slim_apply_chunk(udid, pending_disable, "disable") { failed_disable.push(l.clone()) }
+        }
+        let failed_enable: Vec<str> = slim_apply_chunk(udid, pending_enable, "enable")
+        pending_disable = failed_disable
+        pending_enable = failed_enable
+        pass += 1
+        if pass < 3 && (pending_disable.len() > 0 || pending_enable.len() > 0) { std.sys.Clock.sleep(std.time.seconds(delays[pass - 1].to_i64())) }
+    }
+    let failed = pending_disable.clone()
+    for l in pending_enable.clone() { failed.push(l.clone()) }
+    failed
+}
+
+/// Says a slimming that did not take, plainly: `/bin/sh`'s last-exit-only reporting is gone for good. The
+/// changes that did take are left applied (rolling a live pass back would re-enable daemons just stopped),
+/// so this never claims a plain, stock boot: the simulator is partly slimmed.
+fn slim_say_failed(udid: str, failed: Vec<str>) needs { std.sys.Stdio } {
+    say(yellow("vein: ${failed.len()} of the slimming changes for $udid did not take (${std.text.join(failed.clone(), ", ")}); the changes that took are left applied, so $udid is partly slimmed, not stock"))
+}
+
+/// The engine: bring `udid` to exactly `desired` disabled. True only when read back from launchd itself.
+/// Booted: live disable+bootout/enable, no reboot. Shutdown: gated on persistence, offline store merge, one
+/// boot, readback; a lost transition falls through to the supported path (apply live, shutdown+wait, boot,
+/// read back) — never a silent stock simulator believed slim. A failure after changes took says the
+/// simulator is partly slimmed instead of plain, and rolls nothing back.
+pub fn slim_ensure(udid: str, desired: Vec<str>) -> bool needs { Mac } {
+    if udid == "" { return false }
+    let .Some(dev) = slim_find(udid.clone()) else {
+        say(yellow("vein: no simulator with udid $udid; booting it plainly instead"))
+        return false
+    }
+    let managed = slim_managed()
+    if dev.state == "Booted" {
+        let .Some(current) = slim_read_disabled(udid.clone()) else {
+            say(yellow("vein: could not read the disabled daemons of $udid; booting it plainly instead"))
+            return false
+        }
+        let loaded = slim_read_loaded(udid.clone()) ?? []
+        let delta = slim_delta(current.clone(), desired.clone(), managed.clone())
+        // A label can carry its override yet still be loaded (an earlier run disabled then failed to boot
+        // out); only disabled *and* unloaded labels are already done.
+        let to_stop = delta.disable.clone()
+        for l in desired.clone() {
+            if current.any({ c => c == l }) && loaded.any({ c => c == l }) && !to_stop.any({ c => c == l }) { to_stop.push(l.clone()) }
+        }
+        let failed = slim_apply(udid.clone(), to_stop.clone(), delta.enable.clone(), true)
+        if failed.len() > 0 { slim_say_failed(udid.clone(), failed.clone()); return false }
+        let .Some(after) = slim_read_disabled(udid.clone()) else {
+            say(yellow("vein: could not verify the slimming of $udid; the applied changes are left in place, so $udid may be partly slimmed, not stock"))
+            return false
+        }
+        let verdict = slim_verify_of(desired.clone(), after.clone())
+        if !verdict.ok {
+            say(yellow("vein: $udid is not slim as asked (${verdict.missing.len()} missing, ${verdict.extra.len()} extra); the changes that took are left applied, so it is partly slimmed, not stock"))
+            return false
+        }
+        if !slim_persists(dev.platform.clone(), dev.version.clone()) {
+            say(yellow("vein: $udid is slim for this boot only: ${slim_gate_words(dev.platform.clone(), dev.version.clone())}"))
+        }
+        return true
+    }
+    if desired.len() > 0 && !slim_persists(dev.platform.clone(), dev.version.clone()) {
+        say(yellow("vein: not slimming $udid: ${slim_gate_words(dev.platform.clone(), dev.version.clone())}; booting it plainly instead"))
+        return false
+    }
+    let .Some(store_now) = slim_read_store_opt(udid) else { return false }
+    let store_disabled = slim_disabled_in(store_now)
+    let delta = slim_delta(store_disabled.clone(), desired.clone(), managed.clone())
+    if delta.disable.len() > 0 || delta.enable.len() > 0 {
+        if !slim_write_store(udid.clone(), delta.disable.clone(), delta.enable.clone()) { return false }
+    }
+    if !slim_boot_and_wait(udid.clone()) {
+        say(yellow("vein: $udid did not boot with its slim overrides; they are already written to its store and kept, so a plain boot from here is still partly slimmed, not stock"))
+        return false
+    }
+    let .Some(current) = slim_read_disabled(udid.clone()) else {
+        say(yellow("vein: could not read the disabled daemons of $udid after booting it; the slim overrides already written to its store are kept, so $udid may be partly slimmed, not stock"))
+        return false
+    }
+    let verdict = slim_verify_of(desired.clone(), current.clone())
+    if verdict.ok { return true }
+    // The offline store did not take on this runtime. Nothing is booted-and-believed: one supported attempt,
+    // proved by the readback after a shutdown and reboot.
+    let delta2 = slim_delta(current.clone(), desired.clone(), managed.clone())
+    let failed = slim_apply(udid.clone(), delta2.disable.clone(), delta2.enable.clone(), true)
+    if failed.len() > 0 { slim_say_failed(udid.clone(), failed.clone()); return false }
+    if !slim_shutdown_and_wait(udid.clone()) {
+        say(yellow("vein: $udid did not shut down; the applied changes are left in place and its store kept, so it is partly slimmed, not stock"))
+        return false
+    }
+    if !slim_boot_and_wait(udid.clone()) {
+        say(yellow("vein: $udid did not boot again after the live slimming; its store holds the applied overrides, so it is partly slimmed, not stock"))
+        return false
+    }
+    let .Some(after) = slim_read_disabled(udid.clone()) else {
+        say(yellow("vein: could not verify the slimming of $udid; the applied changes are left in place, so $udid may be partly slimmed, not stock"))
+        return false
+    }
+    let verdict2 = slim_verify_of(desired.clone(), after.clone())
+    if verdict2.ok { return true }
+    say(yellow("vein: the disable overrides for $udid did not survive the reboot (${verdict2.missing.len()} of ${desired.len()} changes lost); the overrides kept in its store and applied live are left in place, so $udid is partly slimmed, not stock"))
+    false
+}
+
+/// Restores stock: every managed override cleared (`slim_ensure` with nothing desired), always-on repairs
+/// included. `VEIN_SIMSLIM=0` alone only skips slimming next boot; this is what un-slims a simulator.
+pub fn slim_off(udid: str) -> bool needs { Mac } { slim_ensure(udid.clone(), []) }
+
+/// How a booted `udid` stands against `desired`, read live: none when the simulator is not booted (state is
+/// read from the device, not guessed) or its overrides cannot be read. Exit-code-shaped verdicts for a CLI
+/// caller: `ok` iff nothing missing and nothing extra.
+pub fn slim_verify(udid: str, desired: Vec<str>) -> Option<SlimVerdict> needs { Mac } {
+    let .Some(dev) = slim_find(udid.clone()) else { return .None }
+    if dev.state != "Booted" { return .None }
+    slim_read_disabled(udid.clone()).map { move current => slim_verify_of(desired.clone(), current) }
+}
+
+/// Brings `udid` up slim under the environment's selection (`VEIN_SIMSLIM_EXCEPT`, `VEIN_SIMSLIM_KEEP`).
+/// False — always said, with the reason — when the selection is unknown or the slimming does not verify;
+/// the caller then boots without slimming further, with the Simulator window: plainly only when nothing was
+/// written or applied yet, and partly slimmed (said so) when it was. Opting out (`VEIN_SIMSLIM=0`) is the caller's.
+pub fn slim_boot(udid: str) -> bool needs { Mac } {
+    if udid == "" { return false }
+    let except = slim_except_of(std.sys.Env.var("VEIN_SIMSLIM_EXCEPT") ?? "")
+    let keep = slim_keep_of(std.sys.Env.var("VEIN_SIMSLIM_KEEP") ?? "")
+    let problems = slim_selection_problems(except.clone(), keep.clone())
+    if problems.len() > 0 {
+        for p in problems.clone() { say(yellow("vein: not slimming $udid: $p; booting it plainly instead")) }
+        return false
+    }
+    slim_ensure(udid.clone(), slim_desired(except.clone(), keep.clone()))
+}
+
+/// The footprint of a booted simulator's process tree (upstream `measure`): one `pgrep` for launchd, one
+/// `ps` sweep, one `top` sweep, summed over the tree. None when it does not appear booted or unreadable.
+pub fn slim_measure(udid: str) -> Option<SlimMeasure> needs { Mac } {
+    let found = slim_run(["pgrep", "-f", "$udid/data/var/run/launchd_bootstrap"], 30)
+    let root: u64 = 0
+    for line in found.out.clone().lines() {
+        let pid = std.num.parse_u64(line.trim().clone()) ?? 0
+        if pid == 0 { continue }
+        root = pid
+        break
+    }
+    if root == 0 { return .None }
+    let ps = slim_run(["ps", "-axo", "pid,ppid,%cpu,comm"], 30)
+    if !ps.ok { return .None }
+    let top = slim_run(["top", "-l", "1", "-stats", "pid,mem"], 30)
+    if !top.ok { return .None }
+    .Some(slim_tree_total(ps.out.clone(), top.out.clone(), root))
+}

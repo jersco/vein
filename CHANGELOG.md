@@ -14,6 +14,10 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
 
 **New**
 
+- Vein Desktop's panes come in sizes (Fit, iPhone, Android, iPad, Desktop), and a project can put its app on the stage as a
+  web page, on a simulator or on Android. A device pane shows the latest picture `vein do picture` takes through the drive
+  door, in a frame with the device's outline, and a tap, drag, scroll or key typed into it reaches the app as the door's own
+  words at the device's true points. Booting a simulator slims it first, in Blood (`VEIN_SIMSLIM=0` opts out).
 - Several can work in one Mac app that `vein dev` runs, each with a view of their own that nothing in the window shows:
   `vein do ... --seat NAME`, with `--size 1280x800`. `vein do film --seat NAME --out FILE.mp4 --secs 5` films one, in even steps
   of its own clock. The system's own views, such as maps, web pages and long text fields, are not in its pictures. The plugin `seats` lets an app list them and show what each sees ([agents.md](docs/agents.md#a-seat-of-your-own)).

@@ -181,6 +181,414 @@ test "a project says which of its apps is worked on here" {
     assert desktop.main_app(said) == "game.bench" && desktop.main_app(said.replace("stage", "stge")) == "game" && desktop.main_app("{}") == ""
 }
 
+fn nearly(a: f32, b: f32) -> bool { a >= b - 0.01 && a <= b + 0.01 }
+
+test "a size preset is written any way, and has its size" {
+    assert desktop.preset_of("iPhone") == "iphone" && desktop.preset_of("  IPAD ") == "ipad" && desktop.preset_of("nonsense") == "fit" && desktop.preset_of("") == "fit"
+    assert desktop.preset_size("fit") is .None
+    let phone = desktop.preset_size("iphone") ?? ui.Size { w: 0.0, h: 0.0 }
+    assert phone.w == 390.0 && phone.h == 844.0
+    let pad = desktop.preset_size("ipad") ?? ui.Size { w: 0.0, h: 0.0 }
+    assert pad.w == 820.0 && pad.h == 1180.0
+    assert desktop.preset_dims("android") == "412x915" && desktop.preset_dims("desktop") == "1280x800" && desktop.preset_dims("fit") == ""
+    assert desktop.preset_index("desktop") == 4 && desktop.presets().len() == 5
+}
+
+test "a point in a letterboxed box maps to the app's points, and the bars do not" {
+    let box = ui.Size { w: 800.0, h: 600.0 }
+    let content = ui.Size { w: 400.0, h: 400.0 }
+    let r = desktop.contain_fit(box, content)
+    assert nearly(r.x, 100.0) && nearly(r.y, 0.0) && nearly(r.w, 600.0) && nearly(r.h, 600.0)
+    let mapped = desktop.map_contain(box, content, 400.0, 300.0) ?? (0.0, 0.0)
+    assert nearly(mapped.0, 200.0) && nearly(mapped.1, 200.0)
+    assert desktop.map_contain(box, content, 50.0, 300.0) is .None
+    assert desktop.map_contain(box, content, 750.0, 300.0) is .None
+    // A phone in a wide cell: centered, and its middle is the app's middle.
+    let wide = ui.Size { w: 1280.0, h: 800.0 }
+    let ph = ui.Size { w: 390.0, h: 844.0 }
+    let pr = desktop.contain_fit(wide, ph)
+    assert pr.x > 0.0 && nearly(pr.w / pr.h, 390.0 / 844.0)
+    let mid = desktop.map_contain(wide, ph, pr.x + pr.w * 0.5, pr.y + pr.h * 0.5) ?? (0.0, 0.0)
+    assert nearly(mid.0, 195.0) && nearly(mid.1, 422.0)
+    let step = desktop.at_step(mid.0, mid.1)
+    assert step == "at 195 422"
+}
+
+test "the web page's address comes from what vein dev wrote" {
+    assert desktop.web_url_of("{\"app\":\"game\",\"place\":\"web\",\"port\":5123,\"token\":\"abc-1\",\"device\":\"\"}") == "http://localhost:5123/#vein=abc-1"
+    assert desktop.web_url_of("noise first\n{\"port\":80,\"token\":\"t\"}") == "http://localhost:80/#vein=t"
+    assert desktop.web_url_of("{\"port\":0,\"token\":\"t\"}") == "" && desktop.web_url_of("{\"port\":5123}") == "" && desktop.web_url_of("nothing") == ""
+    assert desktop.web_file("/code/game", "game") == "/code/game/.vein/drive/game-web.json"
+}
+
+test "a device pane's content is the device's size, whatever its preset, and off-centre taps land off-centre" {
+    // A preset on a device pane must not shrink or stretch the tap mapping.
+    let sim = desktop.Pane { folder: "/f", app: "a", seat: "studio", kind: "sim", size_preset: "desktop" }
+    let android = desktop.Pane { folder: "/f", app: "a", seat: "studio-2", kind: "android", size_preset: "iphone" }
+    assert desktop.pane_content_size(sim).w == 402.0 && desktop.pane_content_size(sim).h == 874.0
+    // The Android emulator's door picture and `see` both measure 411x914 points (1080x2400 at density
+    // 420), not the preset's round 412x915.
+    assert desktop.pane_content_size(android).w == 411.0 && desktop.pane_content_size(android).h == 914.0
+    // What `see` last said wins over the defaults, either way round (rotation), and a loaded picture's
+    // shape — points on both platforms, never device pixels — wins over the defaults too.
+    let turned = desktop.Pane { folder: "/f", app: "a", seat: "studio", kind: "sim", see_wide: 874, see_high: 402 }
+    assert desktop.pane_content_size(turned).w == 874.0 && desktop.pane_content_size(turned).h == 402.0
+    let shaped = desktop.device_content_size(android.clone(), .Some(ui.Size { w: 411.0, h: 914.0 }))
+    assert shaped.w == 411.0 && shaped.h == 914.0
+    let seen_first = desktop.device_content_size(turned.clone(), .Some(ui.Size { w: 402.0, h: 874.0 }))
+    assert seen_first.w == 874.0 && seen_first.h == 402.0
+    // Off-centre in a wide cell: a quarter across the fitted picture is a quarter across the phone.
+    let cell = ui.Size { w: 918.0, h: 784.0 }
+    let fitted = desktop.contain_fit(cell, desktop.pane_content_size(sim))
+    let quarter = desktop.map_contain(cell, desktop.pane_content_size(sim), fitted.x + fitted.w * 0.25, fitted.y + fitted.h * 0.75) ?? (0.0, 0.0)
+    assert nearly(quarter.0, 402.0 * 0.25) && nearly(quarter.1, 874.0 * 0.75)
+    // The letterbox bars beside the fitted picture take no tap.
+    assert desktop.map_contain(cell, desktop.pane_content_size(sim), 4.0, 400.0) is .None
+    // But a drag released in the bar lands clamped to the edge it crossed, not dropped.
+    let clamped = desktop.clamp_contain(cell, desktop.pane_content_size(sim), cell.w - 1.0, fitted.y + fitted.h * 0.5)
+    assert clamped.0 > 400.0 && clamped.0 <= 402.0 && nearly(clamped.1, 437.0)
+    let clamped_top = desktop.clamp_contain(cell, desktop.pane_content_size(sim), fitted.x + fitted.w * 0.25, -1.0)
+    assert clamped_top.1 >= 0.0 && clamped_top.1 < 1.0 && nearly(clamped_top.0, 402.0 * 0.25)
+    // Android: tablet-wide cell, a point a tenth from the top of the picture.
+    let afit = desktop.contain_fit(cell, desktop.pane_content_size(android))
+    let at = desktop.map_contain(cell, desktop.pane_content_size(android), afit.x + afit.w * 0.5, afit.y + afit.h * 0.1) ?? (0.0, 0.0)
+    assert nearly(at.0, 411.0 * 0.5) && nearly(at.1, 914.0 * 0.1)
+}
+
+test "a device pane's frame keeps its screen and its bezel inside the cell, corners as the device's" {
+    // A large cell: the whole frame — screen plus bezel — stands inside it, the screen keeps the
+    // phone's shape, the bezel is 3% of the screen's short side, and the corners round as an iPhone's.
+    let cell = ui.Size { w: 918.0, h: 784.0 }
+    let phone = ui.Size { w: 402.0, h: 874.0 }
+    let (box, bezel, corner) = desktop.device_fit(cell, phone, "sim")
+    assert box.w + bezel * 2.0 <= cell.w && box.h + bezel * 2.0 <= cell.h
+    assert bezel >= 3.0 && bezel <= 10.0 && nearly(bezel, std.num.clamp<f32>(std.num.min<f32>(box.w, box.h) * 0.03, 3.0, 10.0))
+    assert nearly(box.w / box.h, 402.0 / 874.0) && nearly(corner, 55.0 * box.w / 402.0)
+    // Turned: the bezel follows the short side, the corner the drawn width.
+    let (lbox, lbezel, lcorner) = desktop.device_fit(cell, ui.Size { w: 874.0, h: 402.0 }, "sim")
+    assert lbox.w + lbezel * 2.0 <= cell.w && lbox.h + lbezel * 2.0 <= cell.h
+    assert nearly(lcorner, 55.0 * lbox.w / 874.0)
+    // Android rounds less than an iPhone.
+    assert desktop.device_corner_points("android") == 34.0 && desktop.device_corner_points("sim") == 55.0
+    let (_, _, acorner) = desktop.device_fit(cell, ui.Size { w: 411.0, h: 914.0 }, "android")
+    assert acorner > 0.0 && acorner < corner
+    // A cell too small for a frame still gets a screen, the bezel at its floor.
+    let (sbox, sbezel, _) = desktop.device_fit(ui.Size { w: 40.0, h: 30.0 }, phone, "sim")
+    assert sbox.w > 0.0 && sbox.h > 0.0 && sbezel == 3.0
+}
+
+test "a press is a tap, a double, a hold, a drag or a flick by how it moved and how long it stayed" {
+    let t = desktop.Touch { x: 100.0, y: 200.0, x1: 100.0, y1: 200.0, at: 1_000_000_000, clicks: 1 }
+    assert desktop.gesture_of(t.clone(), 100.0, 200.0, 1_100_000_000) == "tap"
+    assert desktop.gesture_of(desktop.Touch { clicks: 2, ..t }, 100.0, 200.0, 1_100_000_000) == "double"
+    // ...but a second click held down is a hold, not a double tap.
+    assert desktop.gesture_of(desktop.Touch { clicks: 2, ..t }, 100.0, 200.0, 1_700_000_000) == "hold"
+    assert desktop.gesture_of(t.clone(), 100.0, 200.0, 1_700_000_000) == "hold"
+    // Moved slowly: a drag, held first when it stayed past half a second.
+    assert desktop.gesture_of(t.clone(), 200.0, 300.0, 1_400_000_000) == "drag"
+    // Moved fast and far: a flick, thrown from where it began.
+    assert desktop.gesture_of(t.clone(), 200.0, 200.0, 1_100_000_000) == "flick"
+    // Inside the drag threshold it is still a tap, however long the press wandered.
+    assert desktop.gesture_of(t.clone(), 110.0, 210.0, 1_600_000_000) == "hold"
+    assert desktop.drag_step(100.0, 200.0, 200.0, 300.0, false) == "drag_at 100 200 200 300"
+    assert desktop.drag_step(100.0, 200.0, 200.0, 300.0, true) == "drag_at 100 200 200 300 --hold"
+    assert desktop.hold_step(100.0, 200.0) == "drag_at 100 200 100 200 --hold"
+    assert desktop.fling_step(100.0, 200.0, 220.0, 200.0) == "fling_at 100 200 220 200"
+    assert desktop.scroll_step(120.0) == "scroll 120"
+    assert desktop.pinch_step(201.0, 437.0, 2.0, 0.0).starts_with("pinch_at 201 437 2")
+    assert desktop.pinch_step(201.0, 437.0, 99.0, 0.0).starts_with("pinch_at 201 437 10")
+}
+
+test "keys for a device pane are named as the door takes them" {
+    let none = ui.Mods {}
+    assert desktop.door_key(.Enter, none) == "enter"
+    assert desktop.door_key(.Escape, none) == "escape"
+    assert desktop.door_key(.Tab, none) == "tab"
+    assert desktop.door_key(.Backspace, none) == "backspace"
+    assert desktop.door_key(.Space, none) == "space"
+    assert desktop.door_key(.Left, none) == "left"
+    assert desktop.door_key(.PageDown, none) == "pagedown"
+    assert desktop.door_key(.F { n: 5 }, none) == "f5"
+    assert desktop.door_key(.Char { ch: 97u32 }, none) == "a"
+    assert desktop.door_key(.Char { ch: 110u32 }, ui.Mods { cmd: true }) == "cmd+n"
+    assert desktop.door_key(.Char { ch: 0x1F600u32 }, none) == ""
+    // Shift rides along on named keys too, as the door's key words take it ("shift+tab").
+    let shift = ui.Mods { shift: true }
+    assert desktop.door_key(.Tab, shift) == "shift+tab"
+    assert desktop.door_key(.Enter, shift) == "shift+enter"
+}
+
+test "input asks queue in order, merging typed text and wheel turns" {
+    // Text typed while an insert waits joins it, so "hello" is one ask, not five racing ones.
+    let cue: Vec<desktop.InputAsk> = []
+    let cue = desktop.queued_input(cue, desktop.InputAsk { tag: "dkey", verb: "insert", words: "he" })
+    let cue = desktop.queued_input(cue, desktop.InputAsk { tag: "dkey", verb: "insert", words: "llo" })
+    assert cue.len() == 1 && cue[0].words == "hello"
+    // Another kind between two inserts keeps them apart, in the order they were made.
+    let cue = desktop.queued_input(cue, desktop.InputAsk { tag: "dkey", verb: "key", words: "enter" })
+    let cue = desktop.queued_input(cue, desktop.InputAsk { tag: "dkey", verb: "insert", words: "!" })
+    assert cue.len() == 3 && cue[0].words == "hello" && cue[1].words == "enter" && cue[2].words == "!"
+    // Wheel turns behind one another sum into the one scroll waiting.
+    let cue = desktop.queued_input(cue, desktop.InputAsk { tag: "dges", verb: "run", dy: 30.0 })
+    let cue = desktop.queued_input(cue, desktop.InputAsk { tag: "dges", verb: "run", dy: 12.0 })
+    assert cue.len() == 4 && cue[3].dy == 42.0 && cue[3].words == ""
+    // A tap behind a scroll does not merge into it, and keeps its place.
+    let cue = desktop.queued_input(cue, desktop.InputAsk { tag: "dtap", verb: "run", words: "at 1 2" })
+    assert cue.len() == 5 && cue[4].words == "at 1 2"
+}
+
+test "the next device cycles through automatic and each of its kind, and a web match is by origin" {
+    assert desktop.next_device_of("", ["A", "B"]) == "A"
+    assert desktop.next_device_of("A", ["A", "B"]) == "B"
+    assert desktop.next_device_of("B", ["A", "B"]) == ""
+    assert desktop.next_device_of("gone", ["A"]) == ""
+    assert desktop.next_device_of("", []) == ""
+    // The origin is scheme and authority: the path a pushState navigation changes, and the fragment
+    // the page strips on load, are no part of which page an address is.
+    assert desktop.web_origin("http://localhost:5123/#vein=abc") == "http://localhost:5123"
+    assert desktop.web_origin("http://localhost:5123/recipes/5") == "http://localhost:5123"
+    assert desktop.web_origin("/recipes/5") == ""
+    assert desktop.web_matches("http://localhost:5123/#vein=abc", "http://localhost:5123/recipes/5")
+    assert desktop.web_matches("http://localhost:5123/#vein=abc", "http://localhost:5123/#vein=abc")
+    assert !desktop.web_matches("http://localhost:5123/#vein=abc", "http://localhost:9999/recipes/5")
+    assert !desktop.web_matches("http://localhost:5123/#vein=abc", "")
+    assert !desktop.web_matches("", "http://localhost:5123/recipes/5")
+    assert desktop.poll_stride_of(0) == 1 && desktop.poll_stride_of(1) == 2 && desktop.poll_stride_of(2) == 4 && desktop.poll_stride_of(9) == 8
+    // In large mode only the pane that has the stage is polled; beside each other, all of them are.
+    assert desktop.pane_visible(true, 3, 1, 1) && !desktop.pane_visible(true, 3, 1, 0) && desktop.pane_visible(false, 3, 1, 0) && desktop.pane_visible(true, 1, 0, 0)
+}
+
+test "a kept pane keeps its kind and its size" {
+    let app = desktop.App.load("{\"panes\":[{\"folder\":\"/code/ann/game\",\"app\":\"game\",\"seat\":\"studio\",\"kind\":\"web\",\"size\":\"iphone\"},{\"folder\":\"/code/bob/game\",\"app\":\"game\",\"seat\":\"studio-2\",\"kind\":\"sim\",\"size\":\"bogus\",\"device\":\"UDID-9\"}]}")
+    assert app.stage.panes[0].kind == "web" && app.stage.panes[0].size_preset == "iphone"
+    // An unknown size is "fit".
+    assert app.stage.panes[1].kind == "sim" && app.stage.panes[1].size_preset == "fit"
+    // The device a pane shows is kept with it.
+    assert app.stage.panes[1].device == "UDID-9" && app.stage.panes[0].device == ""
+    let again = desktop.App.load(app.save())
+    assert again.stage.panes[0].kind == "web" && again.stage.panes[0].size_preset == "iphone" && again.stage.panes[1].kind == "sim" && again.stage.panes[1].device == "UDID-9"
+    // A pane kept before kinds were kept is a Mac pane that fits.
+    let old = desktop.App.load("{\"panes\":[{\"folder\":\"/f\",\"app\":\"a\",\"seat\":\"studio\"}]}")
+    assert old.stage.panes[0].kind == "mac" && old.stage.panes[0].size_preset == "fit"
+}
+
+test "a web pane reads its drive file and shows its page" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"web\",\"pid\":7,\"project\":\"/code/ann/game\"}]"))
+    p.fake("desk.read", desk.Event.Read { tag: "webfile:studio", text: "{\"app\":\"game\",\"place\":\"web\",\"port\":5123,\"token\":\"abc\"}" })
+    assert p.tap(mut app, "Add a web pane")
+    p.wait(mut app, 0.6)
+    assert app.stage.panes.len() == 1 && app.stage.panes[0].kind == "web" && p.asked("desk.read") == 1
+    assert app.stage.panes[0].url == "http://localhost:5123/#vein=abc"
+    assert p.sees("Open in browser")
+    // The page breaks (a restarted `vein dev web` listens elsewhere): the address is forgotten, said, and
+    // read anew from the drive file by the poll.
+    p.says(mut app, webview.Event.Broke(webview.Trouble { cause: .Offline, words: "refused", url: "http://localhost:5123/#vein=abc" }))
+    p.wait(mut app, 0.2)
+    // The note is the proof the address was forgotten (the poll may already have read it anew by now).
+    assert p.sees("The page did not load")
+    p.wait(mut app, 1.0)
+    assert app.stage.panes[0].url == "http://localhost:5123/#vein=abc"
+    // What the page says of itself is kept, matched by origin: after pushState navigation the page is
+    // at a real path (`/recipes/5`), its title stands in the header, and its back enables Back.
+    p.says(mut app, webview.Event.Changed(webview.Page { url: "http://localhost:5123/recipes/5", title: "The route", back: true }))
+    assert app.stage.panes[0].web_title == "The route" && app.stage.panes[0].web_back && p.sees("The route")
+    // Another origin breaking clears nothing here.
+    p.says(mut app, webview.Event.Broke(webview.Trouble { cause: .Offline, words: "refused", url: "http://localhost:9999/recipes/5" }))
+    p.wait(mut app, 0.2)
+    assert app.stage.panes[0].url == "http://localhost:5123/#vein=abc"
+    // Its own breaks, matched by origin even after in-app navigation to a deeper path.
+    p.says(mut app, webview.Event.Broke(webview.Trouble { cause: .Offline, words: "refused", url: "http://localhost:5123/recipes/5/edit" }))
+    p.wait(mut app, 0.2)
+    assert app.stage.panes[0].url == "" && app.stage.panes[0].web_title == ""
+    // The navigation buttons stand once the page is back (Back enabled, the page having said so).
+    p.wait(mut app, 1.0)
+    assert app.stage.panes[0].url == "http://localhost:5123/#vein=abc"
+    assert p.tap(mut app, "Reload")
+}
+
+test "a simulator pane is pictured, and a tap in its middle taps its middle" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"sim\",\"pid\":7,\"project\":\"/code/ann/game\"}]"))
+    p.fake("desk.run", ran("dsee:studio", "{\"width\":402,\"height\":874,\"dark\":false,\"moving\":false,\"elements\":[]}"), "see")
+    p.fake("desk.run", ran("dpic:studio", "{}"), "picture")
+    assert p.tap(mut app, "Add a simulator pane")
+    p.wait(mut app, 1.0)
+    assert app.stage.panes.len() == 1 && app.stage.panes[0].kind == "sim" && app.stage.panes[0].shot_taken == 1
+    // The screen `see` described is the size taps map through.
+    assert app.stage.panes[0].see_wide == 402 && app.stage.panes[0].see_high == 874
+    // The middle of the large pane is the middle of the picture: the simulator's middle, 201x437 of 402x874
+    // (not the 390x844 iPhone preset, which the device pane ignores).
+    p.tap_at(mut app, 819.0, 426.0)
+    p.wait(mut app, 0.2)
+    assert p.asked("desk.run", "at 201 437") == 1
+}
+
+test "a simulator pane drags, flicks, holds, scrolls, is typed and keyed into, turns, and changes device" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"sim\",\"pid\":7,\"project\":\"/code/ann/game\"}]"))
+    p.fake("desk.run", ran("dsee:studio", "{\"width\":402,\"height\":874,\"dark\":false,\"moving\":false,\"elements\":[]}"), "see")
+    p.fake("desk.run", ran("dpic:studio", "{}"), "picture")
+    // Every input ask is answered: a pane asks one at a time, so the next goes only when its answer came.
+    p.fake("desk.run", ran("dtap:studio", "{}"), "at ")
+    p.fake("desk.run", ran("dges:studio", "{}"), "drag_at")
+    p.fake("desk.run", ran("dges:studio", "{}"), "fling_at")
+    p.fake("desk.run", ran("dges:studio", "{}"), "scroll")
+    p.fake("desk.run", ran("dkey:studio", "{}"), "key")
+    p.fake("desk.run", ran("dges:studio", "{}"), "back")
+    assert p.tap(mut app, "Add a simulator pane")
+    p.wait(mut app, 1.0)
+    assert app.stage.panes[0].shot_taken == 1
+    // The middle of the picture in the window is 819,426 (as the tap test above): the app's 201,437.
+    // A slow press that moves away from there: a drag from the middle.
+    p.finger_down(mut app, 819.0, 426.0)
+    p.move_to(mut app, 919.0, 426.0, 0.4)
+    p.lift(mut app)
+    p.wait(mut app, 0.2)
+    assert p.asked("desk.run", "drag_at 201 437") == 1
+    // A fast press that moves far, lifting inside the picture: a flick thrown from where it began.
+    // (Lifting in the bar after a drag began lands clamped to the edge; a tap there asks nothing.)
+    p.finger_down(mut app, 819.0, 426.0)
+    p.move_to(mut app, 949.0, 426.0, 0.05)
+    p.lift(mut app)
+    p.wait(mut app, 0.2)
+    assert p.asked("desk.run", "fling_at 201 437") == 1
+    // A press that stays down where it landed: a hold.
+    p.finger_down(mut app, 819.0, 426.0)
+    p.wait(mut app, 0.7)
+    p.lift(mut app)
+    p.wait(mut app, 0.2)
+    assert p.asked("desk.run", "drag_at 201 437 201 437 --hold") == 1
+    // The wheel scrolls the app. (Cmd+wheel never reaches the picture as a pinch: the host takes it
+    // into the zoom machinery, and wheel input carries no modifiers — see POC.md.)
+    p.wheel(mut app, 819.0, 426.0, 120.0)
+    p.wait(mut app, 0.2)
+    assert p.asked("desk.run", "scroll") >= 1
+    // The picture has the keys after its tap: characters are pressed as keys, then Return.
+    // (Committed text, forwarded as `insert`, is what an IME commit gives a focused view on a
+    // real host; the phone's commits belong to fields, so it types character keys here.)
+    p.finger_down(mut app, 819.0, 426.0)
+    p.lift(mut app)
+    assert p.key(mut app, "h") && p.key(mut app, "i") && p.key(mut app, "enter")
+    p.wait(mut app, 0.2)
+    assert p.asked("desk.run", "key") >= 3
+    // Back goes back in the app.
+    assert p.tap(mut app, "Back")
+    p.wait(mut app, 0.2)
+    assert p.asked("desk.run", "back") >= 1
+    // Turning forgets the size `see` said, until the next `see` answers in the new orientation.
+    assert p.tap(mut app, "Turn")
+    p.says(mut app, ran("dturn:studio", "{}"))
+    // Asserted before any wait: the next poll's `see` may legitimately answer in the new orientation.
+    assert app.stage.panes[0].see_wide == 0 && app.stage.panes[0].see_high == 0
+    // The device button cycles automatic, then each simulator there is, by identifier, named on every ask.
+    app.devices = [desktop.Device { place: "sim", name: "One", id: "UDID-1", state: "on" }, desktop.Device { place: "sim", name: "Two", id: "UDID-2", state: "on" }, desktop.Device { place: "android", name: "Emu", id: "emulator-1", state: "on" }]
+    assert p.tap(mut app, "Device: Automatic") && app.stage.panes[0].device == "UDID-1"
+    assert p.tap(mut app, "Device: One") && app.stage.panes[0].device == "UDID-2"
+    assert p.tap(mut app, "Device: Two") && app.stage.panes[0].device == ""
+    assert p.tap(mut app, "Device: Automatic")
+    p.wait(mut app, 1.0)
+    assert p.asked("desk.run", "--device") >= 1 && p.asked("desk.run", "UDID-1") >= 1
+}
+
+test "a device pane asks one input at a time in order, with wheel turns merged behind it" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"sim\",\"pid\":7,\"project\":\"/code/ann/game\"}]"))
+    p.fake("desk.run", ran("dsee:studio", "{\"width\":402,\"height\":874,\"dark\":false,\"moving\":false,\"elements\":[]}"), "see")
+    p.fake("desk.run", ran("dpic:studio", "{}"), "picture")
+    // Input answers take a second: while one is on its way, the rest must wait their turn.
+    p.fake("desk.run", ran("dtap:studio", "{}"), "at ", 1.0)
+    p.fake("desk.run", ran("dkey:studio", "{}"), "key", 1.0)
+    p.fake("desk.run", ran("dges:studio", "{}"), "scroll", 1.0)
+    assert p.tap(mut app, "Add a simulator pane")
+    p.wait(mut app, 1.0)
+    assert app.stage.panes[0].shot_taken == 1
+    // A tap goes out at once; the key and three wheel turns made behind it wait for its answer.
+    p.tap_at(mut app, 819.0, 426.0)
+    assert p.key(mut app, "enter")
+    p.wheel(mut app, 819.0, 426.0, 120.0)
+    p.wheel(mut app, 819.0, 426.0, 60.0)
+    p.wheel(mut app, 819.0, 426.0, 30.0)
+    assert p.asked("desk.run", "at 201") == 1 && p.asked("desk.run", "key") == 0 && p.asked("desk.run", "scroll") == 0
+    // The tap's answer sends the key; the scroll still waits behind it.
+    p.wait(mut app, 1.2)
+    assert p.asked("desk.run", "key") == 1 && p.asked("desk.run", "scroll") == 0
+    // The key's answer sends one scroll for all three turns, made while the tap was out.
+    p.wait(mut app, 1.2)
+    assert p.asked("desk.run", "scroll") == 1
+    p.wait(mut app, 1.2)
+    assert p.asked("desk.run", "scroll") == 1 && app.stage.panes[0].input_queue.len() == 0 && !app.stage.panes[0].input_asking
+}
+
+test "a failed picture is retried on the next unchanged see, and its reason shows over the old picture" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"sim\",\"pid\":7,\"project\":\"/code/ann/game\"}]"))
+    p.fake("desk.run", ran("dsee:studio", "{\"width\":402,\"height\":874,\"dark\":false,\"moving\":false,\"elements\":[]}"), "see")
+    p.fake("desk.run", ran("dpic:studio", "no app there", 1), "picture")
+    assert p.tap(mut app, "Add a simulator pane")
+    // One poll only: the next poll would already be retrying the picture.
+    p.wait(mut app, 0.6)
+    assert app.stage.panes[0].shot_taken == 0 && app.stage.panes[0].why == "no app there" && p.sees("no app there")
+    // The screen itself answers the same `see` again: because the failed picture forgot that
+    // answer, a new picture is asked for instead of resting, and this one lands.
+    p.fake("desk.run", ran("dpic:studio", "{}"), "picture")
+    p.wait(mut app, 1.0)
+    assert app.stage.panes[0].shot_taken == 1 && app.stage.panes[0].why == "" && p.asked("desk.run", "picture") == 2
+    // The app dies under a changed screen: the old picture stands, but its reason stands with it.
+    p.fake("desk.run", ran("dsee:studio", "{\"width\":402,\"height\":874,\"dark\":false,\"moving\":true,\"elements\":[]}"), "see")
+    p.fake("desk.run", ran("dpic:studio", "app died", 1), "picture")
+    p.tap_at(mut app, 819.0, 426.0)
+    p.wait(mut app, 1.0)
+    assert app.stage.panes[0].shot_taken == 1 && app.stage.panes[0].why == "app died" && p.sees("app died")
+}
+
+test "picking a device the app is not running on says so, and starts it there when nothing is starting" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"},{\"app\":\"game\",\"place\":\"sim\",\"pid\":7,\"project\":\"/code/ann/game\"}]"))
+    p.fake("desk.run", ran("dsee:studio", "{\"width\":402,\"height\":874,\"dark\":false,\"moving\":false,\"elements\":[]}"), "see")
+    p.fake("desk.run", ran("dpic:studio", "{}"), "picture")
+    assert p.tap(mut app, "Add a simulator pane")
+    p.wait(mut app, 1.0)
+    assert app.stage.panes[0].shot_taken == 1 && p.asked("desk.start") == 0
+    // The app stops running there (nothing of this folder is starting): picking the one simulator
+    // starts the app on it by its identifier, and says so on the pane.
+    app.runs = []
+    app.devices = [desktop.Device { place: "sim", name: "One", id: "UDID-1", state: "on" }]
+    assert p.tap(mut app, "Device: Automatic") && app.stage.panes[0].device == "UDID-1"
+    assert app.stage.panes[0].why.starts_with("Starting game on One") && p.asked("desk.start", "--device") == 1 && p.asked("desk.start", "UDID-1") == 1
+    // Back to automatic, the plain words go with the pick.
+    assert p.tap(mut app, "Device: One") && app.stage.panes[0].device == "" && app.stage.panes[0].why == ""
+}
+
+test "picking a device while its app is already starting says plainly that it is not running there yet" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    p.says(mut app, ran("ps", "[{\"app\":\"game\",\"place\":\"mac\",\"pid\":7,\"project\":\"/code/ann/game\"}]"))
+    p.fake("desk.run", ran("dsee:studio", "{\"width\":402,\"height\":874,\"dark\":false,\"moving\":false,\"elements\":[]}"), "see")
+    p.fake("desk.run", ran("dpic:studio", "{}"), "picture")
+    assert p.tap(mut app, "Add a simulator pane")
+    p.wait(mut app, 0.2)
+    // Adding the pane started `vein dev ... sim` (automatic device) for this folder already.
+    assert p.asked("desk.start") == 1
+    app.devices = [desktop.Device { place: "sim", name: "One", id: "UDID-1", state: "on" }]
+    assert p.tap(mut app, "Device: Automatic") && app.stage.panes[0].device == "UDID-1"
+    assert app.stage.panes[0].why == "No game running on One yet. Start it there, and this pane will picture it."
+    assert p.asked("desk.start", "--device") == 0
+}
+
 test "how many stand in a row, and what is found among the offers" {
     assert desktop.columns_of(1, 900.0) == 1 && desktop.columns_of(2, 900.0) == 2 && desktop.columns_of(4, 900.0) == 2 && desktop.columns_of(5, 900.0) == 3 && desktop.columns_of(2, 400.0) == 1
     let all: Vec<vein.Offer> = [vein.Offer { group: "Maps", name: "The valley", address: "/a" }, vein.Offer { group: "Hours", name: "Dusk", address: "/b" }, vein.Offer { group: "Maps", name: "The coast", address: "/c" }]
