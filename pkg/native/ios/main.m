@@ -236,17 +236,26 @@ static void BloodBarLetsThrough(BloodBar *bar, int tries) {
 }
 
 // An unseen copy's window never stands on screen: Catalyst orders the scene's AppKit window in when the scene
-// connects, made key or not, so skipping `makeKeyAndVisible` alone left a blank window over the desktop. Order
-// it out, asking again shortly while it is not there yet, as with the clear bar below.
-static void BloodUnseenWindow(UIWindowScene *pane, int tries) {
+// connects, made key or not, so skipping `makeKeyAndVisible` alone left a blank window over the desktop. The
+// UIKit window is hidden and its AppKit window ordered out — asked by name first, then as the clear bar below
+// asks, by the window that says it holds ours — asking again shortly while it is not there yet.
+static void BloodUnseenWindow(UIWindow *ours, UIWindowScene *pane, int tries) {
     id kite = nil;
     @try { kite = [pane valueForKey:@"nsWindow"]; } @catch (NSException *e) { kite = nil; }
+    if (!kite || kite == pane) {
+        kite = nil;
+        @try {
+            for (id one in [[NSClassFromString(@"NSApplication") valueForKey:@"sharedApplication"] valueForKey:@"windows"]) {
+                if ([one respondsToSelector:NSSelectorFromString(@"uiWindows")] && [[one valueForKey:@"uiWindows"] containsObject:ours]) { kite = one; break; }
+            }
+        } @catch (NSException *e) { kite = nil; }
+    }
     if (kite && [kite respondsToSelector:@selector(orderOut:)]) {
         BOOL shown = YES;
         @try { shown = [[kite valueForKey:@"isVisible"] boolValue]; } @catch (NSException *e) { shown = YES; }
         if (shown) [kite performSelector:@selector(orderOut:) withObject:nil];
     }
-    if (tries > 0) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ BloodUnseenWindow(pane, tries - 1); });
+    if (tries > 0) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ BloodUnseenWindow(ours, pane, tries - 1); });
 }
 
 // The clear bar itself, on the scene that is about to show. AppKit's window is asked by name, and every ask that
@@ -312,8 +321,9 @@ static void BloodClearBar(UIWindowScene *pane, UIViewController *host) {
     if (blood_unseen()) {
         // Its code runs from here, and no window stands on screen. It is in neither the Dock nor the list of apps.
         [self.window.rootViewController loadViewIfNeeded];
+        [self.window setHidden:YES];
         [[NSClassFromString(@"NSApplication") valueForKey:@"sharedApplication"] setValue:@2 forKey:@"activationPolicy"];
-        BloodUnseenWindow(pane, 100);
+        BloodUnseenWindow(self.window, pane, 100);
         return;
     }
 #endif
