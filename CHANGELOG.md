@@ -21,7 +21,11 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
   program of its own, so one that crashes leaves the others standing, and several copies or different apps stand side by side.
   `VEIN_UNSEEN=1 vein dev APP mac` runs an app without a window for that ([agents.md](docs/agents.md#a-seat-of-your-own)).
 - Vein Desktop has a stage: up to six apps that `vein dev` runs, live beside each other in one window, with the mouse and the keys, also
-  several checkouts of one project. One that crashes leaves the others standing and is started again with a button.
+  several checkouts of one project. One that crashes leaves the others standing and is started again with a button. One can be made
+  large. Who else works in an app with `vein do --seat` is listed beside it, and what they see can be looked at.
+- `vein ps --all` finds the other git checkouts of a project by itself, and with `--json` says each project's `title` and `branch` and
+  each app's `name`.
+- `vein do` without `--seat` says that it needs one when the app runs without a window, where it said only that it takes no request.
 - `pub fn App.offers` says what an app can show by itself, each with its address. `vein do offers` lists it, and Vein Desktop beside the app.
 - A fresh checkout whose plugins or other packages fetch from git builds at once. Only what an app itself asked for was asked for, and
   the fetch was refused.

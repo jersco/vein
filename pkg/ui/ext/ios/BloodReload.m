@@ -1,5 +1,8 @@
 #import "BloodReload.h"
 #if BLOOD_RELOAD
+#if !BLOOD_GUEST
+extern bool blood_unseen(void); // BloodHost.h
+#endif
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <netinet/tcp.h>
@@ -221,7 +224,7 @@ static BOOL put(int fd, NSString *words) {
     dispatch_sync(dispatch_get_main_queue(), ^{
         number = @(++self->_asked);
         self->_waiting[number] = ^(NSString *words) { said = words; dispatch_semaphore_signal(done); };
-        NSString *why = head ? self.seat(head, number.unsignedIntValue, line, kind) : self.drive && self.drive(number.unsignedIntValue, line) ? nil : @"The app cannot take a request now. Is it in front?";
+        NSString *why = head ? self.seat(head, number.unsignedIntValue, line, kind) : self.drive && self.drive(number.unsignedIntValue, line) ? nil : blood_unseen() ? @"The app runs without a window. Say in which seat of it, with a name of your own: --seat NAME." : @"The app cannot take a request now. Is it in front?";
         if (why) {
             [self->_waiting removeObjectForKey:number];
             said = [@"no|" stringByAppendingString:why];

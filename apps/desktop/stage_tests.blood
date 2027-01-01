@@ -31,7 +31,7 @@ test "two copies stand beside each other, each with what it offers" {
     assert app.stage.panes.len() == 2 && app.stage.panes[0].seat != app.stage.panes[1].seat && app.dirty
     p.wait(mut app, 0.1)
     // Which copy it is, by the folder it is in.
-    assert p.sees("ann") && p.sees("bob")
+    assert p.sees("ann/game") && p.sees("bob/game")
     p.fake("desk.run", ran("offers:studio-2|/code/bob/game", OFFERS), "offers")
     p.says(mut app, state("/code/bob/game", "studio-2", ""))
     p.wait(mut app, 0.2)
@@ -46,6 +46,55 @@ test "two copies stand beside each other, each with what it offers" {
     p.says(mut app, state("/code/bob/game", "studio-2", ""))
     p.wait(mut app, 0.2)
     assert p.asked("beside.go") == 1 && p.asked("desk.run", "offers") == asked + 1
+}
+
+test "a press over one gives it the list, one can be large, and somebody else's view is looked at" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    assert p.tap(mut app, "Show game in ann on the stage") && p.tap(mut app, "Show game in bob on the stage") && app.stage.at == 1
+    let file = "/code/ann/game/.vein/drive/game-mac.json"
+    let there: beside.State = beside.State { file, seat: "studio", why: "", seats: [beside.Seat { name: "studio" }, beside.Seat { name: "studio-2" }, beside.Seat { name: "eve", at: "/?hour=dusk" }] }
+    p.fake("desk.run", ran("offers:studio|/code/ann/game", OFFERS), "offers")
+    p.says(mut app, beside.Event.Says(there.clone()))
+    p.says(mut app, beside.Event.Pressed(there.clone()))
+    p.wait(mut app, 0.2)
+    // The seats of the stage itself are not told of, and where Eve is has the app's own words.
+    assert app.stage.at == 0 && app.stage.panes[0].others.len() == 1 && p.sees("eve, Dusk")
+    assert p.tap(mut app, "eve, Dusk") && p.sees("What eve sees")
+    // Going somewhere is one's own view again first.
+    assert p.tap(mut app, "The valley") && app.stage.panes[0].visit == ""
+    p.wait(mut app, 0.5)
+    assert p.asked("beside.go") == 1 && app.stage.panes[0].at == "/?map=valley"
+    assert p.tap(mut app, "Make game large") && app.stage.large
+    p.wait(mut app, 0.3)
+    assert p.tap(mut app, "Make game in ann/game large") && app.stage.at == 0 && app.stage.large
+    p.wait(mut app, 0.3)
+    assert p.tap(mut app, "Show all side by side") && !app.stage.large
+}
+
+test "a save that does not build is said over the picture" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    open(mut p, mut app)
+    assert p.tap(mut app, "Show game in ann on the stage")
+    p.says(mut app, state("/code/ann/game", "studio", ""))
+    p.says(mut app, ran("ps", runs().replace("\"project\":\"/code/ann/game\"", "\"project\":\"/code/ann/game\",\"wrong\":\"no such thing\",\"name\":\"The game\",\"branch\":\"walls\"")))
+    p.wait(mut app, 0.2)
+    assert p.sees("no such thing") && p.sees("The game") && p.sees("walls, in ann/game")
+}
+
+test "many copies of one project are one line until they are wanted" {
+    let p = testing.phone_of<desktop.Msg>(1280, 820)
+    let app = desktop.App { system: p.system }
+    p.fake("desk.run", ran("ps", "[{\"project\":\"/code/ann/game\",\"title\":\"The game\",\"branch\":\"0123abc\"},{\"project\":\"/code/bob/game\",\"title\":\"The game\",\"branch\":\"main\"}]"), "--all")
+    p.fake("desk.find", desk.Event.Found("/v/vein"))
+    p.says(mut app, native.Life.Started)
+    p.wait(mut app, 0.5)
+    assert p.sees("The game, 2 copies") && !p.sees("The game in bob")
+    assert p.tap(mut app, "The game, 2 copies")
+    p.wait(mut app, 0.5)
+    assert p.sees("main, in bob/game") && p.sees("ann/game") && p.sees("Show The game in bob on the stage")
 }
 
 test "what stood on the stage stands there again" {

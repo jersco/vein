@@ -1,0 +1,62 @@
+/// The checkouts of one project: which branch each is on, and where the others are. Read from git's own files, as they are
+/// asked for every few seconds and a program for each would be felt.
+namespace tool
+
+/// How far above a project its `.git` is looked for.
+const ABOVE: u64 = 6
+
+/// What a small file says, "" when it cannot be read.
+fn said_in(file: str) -> str needs { Mac } { try { read_text(file)?.trim().clone() } catch { Stop { .. } => "" } }
+
+/// The folder with `.git` that `root` is in, and the folder in which git keeps this checkout: two times "" when there is none.
+fn git_of(root: str) -> (str, str) needs { Mac } {
+    let at: str = root.clone()
+    for _ in 0..ABOVE {
+        let file = "$at/.git"
+        if is_dir(file) { return (at, file) }
+        if exists(file) {
+            // A checkout that `git worktree add` made.
+            let to = said_in(file)
+            if !to.starts_with("gitdir:") { return ("", "") }
+            let way = to[7..].trim().clone()
+            return (at.clone(), if way.starts_with("/") { way } else { "$at/$way" })
+        }
+        let parts = at.split("/")
+        if parts.len() < 3 { break }
+        at = at[0..at.len() - parts[parts.len() - 1].len() - 1].clone()
+    }
+    ("", "")
+}
+
+/// The branch `root` is on, or the first letters of the commit when it is on none. "" where there is no git.
+pub fn branch_of(root: str) -> str needs { Mac } {
+    let (_, kept) = git_of(root)
+    if kept == "" { return "" }
+    let head = said_in("$kept/HEAD")
+    if head.starts_with("ref: refs/heads/") { return head[16..].clone() }
+    if head.len() >= 40 { head[0..7].clone() } else { "" }
+}
+
+/// The same project in the other checkouts of its repository that are there.
+pub fn copies_of(root: str) -> Vec<str> needs { Mac } {
+    let (top, kept) = git_of(root)
+    if kept == "" { return [] }
+    let sub = root[top.len()..].clone()
+    let common = said_in("$kept/commondir")
+    // git writes the way from there, as ../.. from .git/worktrees/NAME.
+    let all = if common == "" { kept.clone() } else if common.starts_with("/") { common } else if common == "../.." && kept.contains("/worktrees/") { kept.split("/worktrees/")[0].clone() } else { "$kept/$common" }
+    let tops: Vec<str> = []
+    if all.ends_with("/.git") { tops.push(all[0..all.len() - 5].clone()) }
+    for f in list("$all/worktrees") {
+        let to = said_in("$all/worktrees/${f.name}/gitdir")
+        if to.ends_with("/.git") { tops.push(to[0..to.len() - 5].clone()) }
+    }
+    let out: Vec<str> = []
+    for t in tops { if "$t$sub" != root && (exists("$t$sub/app.json") || exists("$t$sub/workspace.blood")) { out.push("$t$sub") } }
+    out
+}
+
+/// What people call the app in a project's own folder, "" when it does not say.
+fn project_name(root: str) -> str needs { Mac } {
+    try { parse(read_text("$root/app.json")?, "app.json")?.word("name", "") } catch { Stop { .. } => "" }
+}

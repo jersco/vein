@@ -20,7 +20,7 @@ extern kern_return_t bootstrap_check_in(mach_port_t, const char *, mach_port_t *
 
 // Raised when a message changes. Two that differ do not talk, and say so.
 enum { BesideVersion = 1 };
-enum { BesideOpen = 1, BesideEvent, BesideClose, BesideFrame, BesideRefused };
+enum { BesideOpen = 1, BesideEvent, BesideClose, BesideFrame, BesideRefused, BesideSeats };
 enum { BesideSmall = 1, BesideRuns = 2, BesideHeld = 4 };
 enum { BesideText = 4096 };
 
@@ -154,6 +154,18 @@ static void beside_refuse(mach_port_t to, uint64_t who, NSString *why) {
     beside_send(to, &m, MACH_PORT_NULL, 0);
 }
 
+// Who is at work in this app: a line for each seat, its name and then the address it opened last.
+static void beside_seats(BesideGuest *g) {
+    NSMutableData *all = [NSMutableData new];
+    for (NSDictionary *s in blood_seats()) {
+        NSData *line = [[NSString stringWithFormat:@"%@ %@\n", s[@"name"], [s[@"at"] stringByReplacingOccurrencesOfString:@"\n" withString:@" "]] dataUsingEncoding:NSUTF8StringEncoding];
+        if (all.length + line.length <= BesideText) [all appendData:line];
+    }
+    BesideWords m = { .verb = BesideSeats, .who = g.who, .size = (uint32_t)all.length };
+    memcpy(m.text, all.bytes, all.length);
+    beside_send(g.to, &m, MACH_PORT_NULL, 0);
+}
+
 static void beside_comes(BesideWords *m) {
     BesideGuest *g = guests[@(m->who)];
     if (!g) {
@@ -196,6 +208,7 @@ static void beside_comes(BesideWords *m) {
         [on.sent addObject:(__bridge id)frame];
         if (on.sent.count > 2) [on.sent removeObjectAtIndex:0];
     });
+    beside_seats(g);
 }
 
 // Opens the door of this run. Once, and for as long as the program runs.
@@ -209,6 +222,7 @@ static void beside_open(void) {
     // Keys that come up must not get lost while the app is busy with a long picture.
     mach_port_limits_t most = { .mpl_qlimit = MACH_PORT_QLIMIT_LARGE };
     mach_port_set_attributes(mach_task_self(), port, MACH_PORT_LIMITS_INFO, (mach_port_info_t)&most, MACH_PORT_LIMITS_INFO_COUNT);
+    [NSNotificationCenter.defaultCenter addObserverForName:@"BloodSeats" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *_) { for (BesideGuest *g in guests.allValues) beside_seats(g); }];
     door = beside_hear(port, ^(BesideWords *m) {
         const mach_port_t to = m->port.name;
         if (m->version != BesideVersion) {
@@ -235,7 +249,8 @@ static void beside_open(void) {
 
 @class BesideView;
 @interface BesideShow : NSObject
-@property(nonatomic, copy) NSString *file, *head, *token, *said, *asked; // `asked`: the address in what was asked last
+// `asked`: the address in what was asked last. `atWork`: who is at work there, as `beside_seats` writes it.
+@property(nonatomic, copy) NSString *file, *head, *token, *said, *asked, *atWork;
 @property(nonatomic) uint32_t flags;
 @property(nonatomic) uint64_t who;
 @property(nonatomic) mach_port_t to;
@@ -257,7 +272,10 @@ static NSMutableDictionary<NSString *, NSArray<NSString *> *> *beside_went;
 - (void)says:(NSString *)words {
     if ([_said isEqualToString:words]) return;
     _said = words;
-    [NSNotificationCenter.defaultCenter postNotificationName:@"BloodBeside" object:nil userInfo:@{ @"file": _file, @"seat": [_head componentsSeparatedByString:@" "].firstObject, @"why": words }];
+    [NSNotificationCenter.defaultCenter postNotificationName:@"BloodBeside" object:nil userInfo:self.state];
+}
+- (NSDictionary<NSString *, NSString *> *)state {
+    return @{ @"file": _file, @"seat": [_head componentsSeparatedByString:@" "].firstObject, @"why": _said ?: @"", @"atWork": _atWork ?: @"" };
 }
 - (BOOL)send:(BesideWords *)m port:(mach_port_t)port how:(mach_msg_type_name_t)how {
     if (!_to || !_token) return NO;
@@ -315,6 +333,7 @@ static NSMutableDictionary<NSString *, NSArray<NSString *> *> *beside_went;
     dispatch_source_cancel(_end);
     _end = nil;
     _to = MACH_PORT_NULL;
+    _atWork = nil;
     // What comes next is a new run, also when `vein dev` gives it the same token.
     NSArray<NSString *> *went = beside_went[self.place];
     if (went) beside_went[self.place] = @[went[0], @""];
@@ -335,6 +354,13 @@ static NSMutableDictionary<NSString *, NSArray<NSString *> *> *beside_went;
             [on says:[[NSString alloc] initWithBytes:m->text length:m->size encoding:NSUTF8StringEncoding] ?: @"It cannot be shown."];
             // Its window may be about to open.
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ if (weak.to && !weak.over) [weak asks:weak.asked]; });
+            return;
+        }
+        if (m->verb == BesideSeats) {
+            NSString *now = [[NSString alloc] initWithBytes:m->text length:m->size encoding:NSUTF8StringEncoding];
+            if (!now || [now isEqualToString:on.atWork]) return;
+            on.atWork = now;
+            if (on.said) [NSNotificationCenter.defaultCenter postNotificationName:@"BloodBeside" object:nil userInfo:on.state];
             return;
         }
         IOSurfaceRef of = m->verb == BesideFrame && m->port.name ? IOSurfaceLookupFromMachPort(m->port.name) : NULL;
@@ -382,13 +408,39 @@ static NSMutableDictionary<NSString *, NSArray<NSString *> *> *beside_went;
 }
 @end
 
-// The mouse and the keys over the picture: as the window's own view hears them, and then said to the other app.
+// The mouse and the keys over the picture: as the window's own view hears them, and then said to the other app. Several may be
+// there at once. The mouse is heard by the one it is over, and the keys go to one: the one pressed last, or the one the mouse
+// came over last while nothing is typed in the window itself.
 @interface BesideView : BloodSurface
 @property(nonatomic, weak) BesideShow *show;
 @end
+static __weak BesideView *keyed;
 @implementation BesideView
 - (BOOL)apart { return YES; }
-- (void)didMoveToWindow { if (self.window) [self listen]; }
+- (void)didMoveToWindow {}
+- (void)takesKeys {
+    BesideView *before = keyed;
+    if (before != self) {
+        [before letsGo];
+        [before leaveModifiers];
+        keyed = self;
+        [self hearModifiers];
+    }
+    [self listen];
+}
+- (void)hover:(UIHoverGestureRecognizer *)recognizer {
+    if (recognizer.state == UIGestureRecognizerStateBegan && !shown.input.isFirstResponder) [self takesKeys];
+    [super hover:recognizer];
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [self takesKeys];
+    if (_show) {
+        NSMutableDictionary *pressed = [_show.state mutableCopy];
+        pressed[@"pressed"] = @"1";
+        [NSNotificationCenter.defaultCenter postNotificationName:@"BloodBeside" object:nil userInfo:pressed];
+    }
+    [super touchesBegan:touches withEvent:event];
+}
 - (void)layoutSubviews {}
 - (void)safeAreaInsetsDidChange {}
 - (UIEdgeInsets)safeAreaInsets { return UIEdgeInsetsZero; }
@@ -435,7 +487,7 @@ void blood_beside_unwatch(id watching) { [(BesideShow *)watching ends]; }
 // How each that is shown stands: what "BloodBeside" says of it.
 NSArray<NSDictionary<NSString *, NSString *> *> *blood_besides(void) {
     NSMutableArray *all = [NSMutableArray new];
-    for (BesideShow *s in besides) if (!s.over && s.said) [all addObject:@{ @"file": s.file, @"seat": [s.head componentsSeparatedByString:@" "].firstObject, @"why": s.said }];
+    for (BesideShow *s in besides) if (!s.over && s.said) [all addObject:s.state];
     return all;
 }
 
@@ -457,7 +509,6 @@ UIView *blood_beside_take(NSString *file, NSString *seat) {
     BesideView *v = [[BesideView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
     v.show = s;
     [v hears];
-    [v hearModifiers];
     [NSNotificationCenter.defaultCenter addObserver:v selector:@selector(letsGo) name:@"BloodLeft" object:nil];
     [s holds:YES];
     return v;
@@ -466,11 +517,13 @@ void blood_beside_give(UIView *view) {
     BesideView *v = (BesideView *)view;
     if (v.finger) [v touchesCancelled:[NSSet setWithObject:v.finger] withEvent:nil];
     [v letsGo];
+    const BOOL had = keyed == v;
     [v leaveModifiers];
+    if (had) keyed = nil;
     [NSNotificationCenter.defaultCenter removeObserver:v];
     [v removeFromSuperview];
     [v.show holds:NO];
-    [shown listen];
+    if (had) [shown listen];
 }
 #else
 id blood_beside_watch(NSString *file, NSString *seat, CGSize size, bool small, bool runs, void (^frame)(CVPixelBufferRef)) { return frame; }

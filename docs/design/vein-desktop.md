@@ -35,7 +35,8 @@ I read "the picture and QR code of Vein Go" as the last two rows.
 `.vein/session/<app>-<pid>.json` with a loopback port and a random token, and answers `places`, `open|PLACE|DEVICE`,
 `again`, `again|restart`, `code` and `stop`. A key in the terminal and a word at the door call the same function.
 `code` answers the link, the six digits and the QR code as rows of `0` and `1`, so that the app draws it with ordinary
-parts. `vein ps --json` gives each place's `project` and `wrong`, why the latest save did not build; `--all` reads the projects listed in this copy of vein.
+parts. `vein ps --json` gives each place's `project` and `wrong`, why the latest save did not build; `--all` reads the projects listed in this copy of vein and their
+other git checkouts, and says what people call each (`title`) and its `branch`.
 
 A session that is building hears nothing until the build is done, as with its keys.
 

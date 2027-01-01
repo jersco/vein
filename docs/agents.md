@@ -179,10 +179,16 @@ it runs again. The app that shows it only needs the file `.vein/drive/APP-mac.js
 beside.live(mut v, "notes", ui.Size { w: 900.0, h: 600.0 }, beside.App { file: s.file.clone(), seat: "left" }, beside.Live { held: true })
 ```
 
-`beside.go(mut cmds, app, "/list/7")` sends it to an address of its own. Vein Desktop is such an app (`vein desktop`): in a wide
-window it has a stage beside the list of projects, with up to six apps live on it and what each offers. The eye beside a project
-starts it without a window and puts it there. Each checkout an agent works in is a project of its own, listed as soon as
-`vein dev` has run in it. When the app it should open is not the one in the project's own folder, such as a game with an app beside it for
+`beside.go(mut cmds, app, "/list/7")` sends it to an address of its own. Several may be `held` at once: the keys go to the one that was
+pressed last. `beside.watch` also says who else works in that app, each by the name of their seat, and `visits: true` shows what one of
+them sees, at the size they gave it and without doing anything there.
+
+Vein Desktop is such an app (`vein desktop`): in a wide
+window it has a stage beside the list of projects, with up to six apps live on it and what each offers. The mouse works in all of them,
+and one can be made large with the others small under it. The eye beside a project
+starts it without a window and puts it there. A save that does not build is said over the picture of the version before, and who works in
+an app with `--seat` is listed beside it, to be looked at. Each checkout an agent works in is a project of its own, found through
+git's list of them (`git worktree`) as soon as `vein dev` has run in one. When the app it should open is not the one in the project's own folder, such as a game with an app beside it for
 its makers, that one's app.json says which: `"stage": "game.bench"`. An app of yours that is to show others after it is built, too, has `"shows_apps": true` in its app.json.
 
 Text typed there goes one key at a time: no paste, and no input methods for Chinese or Japanese yet.

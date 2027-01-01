@@ -15,33 +15,40 @@ pub struct Pane {
     pub offers: Vec<vein.Offer> = []
     /// What stands in place of its offers, when there are none.
     pub no_offers: str = "Reading..."
+    /// Who else works in this app, each in a seat of their own, and whose of them is looked at here, "" for none.
+    pub others: Vec<beside.Seat> = []
+    pub visit: str = ""
+    /// What people call it, as it was known last.
+    pub name: str = ""
 }
 
 /// What is kept of one.
 @derive(std.Json)
-pub struct KeptPane { pub folder: str, pub app: str, pub seat: str, pub at: str = "" }
+pub struct KeptPane { pub folder: str, pub app: str, pub seat: str, pub at: str = "", pub name: str = "" }
 
 pub enum StageMsg {
     /// This app of a folder is put on the stage. With "" for the app it is started first, without a window of its own.
     Put(str, str)
     Away(u64)
-    /// The mouse and the keys go to this one.
-    Hold(u64)
-    LetGo
+    /// This one fills the stage, with the others small under it. The one that does goes back among them.
+    Large(u64)
+    /// What somebody else sees in this app, by the name of their seat. With "" its own view comes back.
+    Visit(u64, str)
     /// One that stopped while its `vein dev` goes on is opened again.
     Again(u64)
     Go(u64, str)
-    /// The list of what it offers opens, or is put away.
-    Side
+    /// The list of what this one offers opens, or is put away.
+    Side(u64)
     Find(str)
     Split(vein.SplitTap)
 }
 
 pub struct Stage {
     pub panes: Vec<Pane> = []
-    /// Which of them was taken in hand last, and whether it still is.
+    /// Which of them was pressed last: it has the keys, and what it offers is listed.
     pub at: u64 = 0
-    pub held: bool = false
+    /// That one is large.
+    pub large: bool = false
     pub side: bool = true
     pub find: str = ""
     /// Folders of which the first Mac app that runs goes on the stage.
@@ -56,7 +63,8 @@ const MOST: u64 = 6
 /// How many stand beside each other of `n`.
 pub fn columns_of(n: u64, wide: f32) -> u64 { if n <= 1 || wide < 560.0 { 1 } else if n <= 4 { 2 } else { 3 } }
 
-fn Pane.shown(p: Pane) -> beside.App { beside.App { file: "${p.folder}/.vein/drive/${p.app}-mac.json", seat: p.seat.clone() } }
+fn Pane.file(p: Pane) -> str { "${p.folder}/.vein/drive/${p.app}-mac.json" }
+fn Pane.shown(p: Pane) -> beside.App { beside.App { file: p.file(), seat: if p.visit != "" { p.visit.clone() } else { p.seat.clone() } } }
 
 /// The app of a folder that runs on this Mac and is not on the stage yet, or else the first.
 fn App.mac_app(s: App, folder: str) -> Option<str> {
@@ -82,20 +90,21 @@ fn App.put(mut s: App, folder: str, app: str) {
     let seat = s.free_seat()
     s.stage.panes.push(Pane { folder: folder.clone(), app: app.clone(), seat })
     s.stage.at = s.stage.panes.len() - 1
-    s.stage.held = false
+    s.stage.find = ""
     s.stage.split.show(1, 0)
     s.keep_panes()
+    s.name_panes()
 }
 
 fn App.keep_panes(mut s: App) {
-    s.kept.panes = [KeptPane { folder: p.folder.clone(), app: p.app.clone(), seat: p.seat.clone(), at: p.at.clone() } for p in s.stage.panes]
+    s.kept.panes = [KeptPane { folder: p.folder.clone(), app: p.app.clone(), seat: p.seat.clone(), at: p.at.clone(), name: p.name.clone() } for p in s.stage.panes]
     s.dirty = true
 }
 
 /// What stood there when the app was left stands there again. What does not run says so, and is not started by itself.
 fn stage_of(kept: Vec<KeptPane>) -> Stage {
     let out = Stage {}
-    for k in kept { if out.panes.len() < MOST { out.panes.push(Pane { folder: k.folder.clone(), app: k.app.clone(), seat: k.seat.clone(), at: k.at.clone() }) } }
+    for k in kept { if out.panes.len() < MOST { out.panes.push(Pane { folder: k.folder.clone(), app: k.app.clone(), seat: k.seat.clone(), at: k.at.clone(), name: k.name.clone() }) } }
     out
 }
 
@@ -117,15 +126,23 @@ struct Asks { stage: str = "" }
 
 /// The app a project puts on the stage: the one that its own app names there ("stage" in app.json), that one itself, or the first.
 pub fn main_app(config: str) -> str {
+    for a in (std.json.decode<Apps>(config) ?? Apps {}).apps { if a.folder == "." && a.app_json.stage != "" { return a.app_json.stage.clone() } }
+    own_app(config)
+}
+
+/// The app people get: the one in the project's own folder, or the first.
+pub fn own_app(config: str) -> str {
     let all = (std.json.decode<Apps>(config) ?? Apps {}).apps
-    for a in all { if a.folder == "." { return if a.app_json.stage != "" { a.app_json.stage.clone() } else { a.package.clone() } } }
+    for a in all { if a.folder == "." { return a.package.clone() } }
     if all.len() > 0 { all[0].package.clone() } else { "" }
 }
 
-fn App.start_unseen(mut s: App, folder: str, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
-    let app = if code == 0 { main_app(object_line(out)) } else { "" }
+/// Starts what a project's `vein config` said, on the stage, or for real where `Run` goes.
+fn App.start_app(mut s: App, folder: str, unseen: bool, code: i64, out: str, mut cmds: ui.Cmds<Msg>) {
+    let app = if code != 0 { "" } else if unseen { main_app(object_line(out)) } else { own_app(object_line(out)) }
     if app == "" { s.ended(folder, 1, mut cmds); s.note = .Some(Note { good: false, title: "It does not start", words: last_lines(out) }); return }
-    let _ = native.send(mut cmds, desk.Call.Start { tag: "dev:$folder", args: ["dev", app, "mac"], folder: folder.clone(), unseen: true })
+    let args: Vec<str> = if unseen { ["dev", app, "mac"] } else { dev_words(s.takes(), app) }
+    let _ = native.send(mut cmds, desk.Call.Start { tag: "dev:$folder", args, folder: folder.clone(), unseen })
 }
 
 fn App.ask_offers(s: App, i: u64, mut cmds: ui.Cmds<Msg>) {
@@ -147,12 +164,19 @@ fn App.heard_offers(mut s: App, rest: str, code: i64, out: str) {
 /// How one of them stands now, from the plugin.
 fn App.pane_says(mut s: App, x: beside.State, mut cmds: ui.Cmds<Msg>) {
     for i in 0..s.stage.panes.len() {
-        let p = s.stage.panes[i]
-        if p.shown() != (beside.App { file: x.file.clone(), seat: x.seat.clone() }) || p.why == x.why { continue }
+        if s.stage.panes[i].file() != x.file { continue }
+        // Who works there is the same for every pane of that app, and the seats of this stage are nobody else's.
+        s.stage.panes[i].others = [beside.Seat { name: o.name.clone(), at: o.at.clone() } for o in x.seats if !o.name.starts_with(seat_name(1))]
+        if s.stage.panes[i].shown().seat != x.seat || s.stage.panes[i].why == x.why { continue }
         s.stage.panes[i].why = x.why.clone()
-        if x.why == "" {
-            // It has only just come, or again with other code: it says what it has. The plugin sends it back to where it was.
+        // What somebody looked at there went with it.
+        if x.why != "" { s.stage.panes[i].visit = "" }
+        else {
+            // It has only just come, or again with other code: it says what it has. The plugin sends it back to where it was, but
+            // knows that only of what was asked since this app was opened.
             s.ask_offers(i, mut cmds)
+            let p = s.stage.panes[i]
+            if p.at != "" && x.seats.any({ o => o.name == p.seat && o.at == "" }) { beside.go(mut cmds, p.shown(), p.at) }
         }
     }
 }
@@ -173,29 +197,49 @@ fn App.on_stage(mut s: App, msg: StageMsg, mut cmds: ui.Cmds<Msg>) {
         .Away(i) => {
             if i >= s.stage.panes.len() { return }
             let _ = (try s.stage.panes.remove(i)).ok()
-            s.stage.held = s.stage.held && s.stage.at != i
             if s.stage.at > 0 && s.stage.at >= i { s.stage.at -= 1 }
+            if s.stage.panes.len() < 2 { s.stage.large = false }
             s.keep_panes()
         }
-        .Hold(i) => { s.stage.at = i; s.stage.held = true; s.stage.find = "" }
+        .Large(i) => { s.stage.large = !(s.stage.large && s.stage.at == i); s.choose(i) }
+        .Visit(i, name) => { if i < s.stage.panes.len() { s.stage.panes[i].visit = name.clone() } }
         .Again(i) => { let p = s.stage.panes[i]; ask(mut cmds, "stage:${p.folder}", ["session", "again", "restart", "--app", p.app.clone(), "--json"], p.folder) }
-        .LetGo => s.stage.held = false
         .Go(i, address) => {
             if i >= s.stage.panes.len() { return }
+            if s.stage.panes[i].visit != "" {
+                // Its own view has to be there again before it can go anywhere.
+                s.stage.panes[i].visit = ""
+                cmds.after(std.time.millis(300), .Stage(.Go(i, address.clone())))
+                return
+            }
             s.stage.panes[i].at = address.clone()
             beside.go(mut cmds, s.stage.panes[i].shown(), address)
             s.keep_panes()
         }
-        .Side => s.stage.side = !s.stage.side
+        .Side(i) => { s.stage.side = !(s.stage.side && s.stage.at == i); s.choose(i) }
         .Find(typed) => s.stage.find = typed.clone()
         .Split(t) => s.stage.split.follow(t)
     }
+}
+
+/// Another is the one that was pressed last.
+fn App.choose(mut s: App, i: u64) {
+    if s.stage.at == i || i >= s.stage.panes.len() { return }
+    s.stage.at = i
+    s.stage.find = ""
+}
+
+/// The mouse was pressed over one of them: the plugin gave it the keys.
+fn App.pane_pressed(mut s: App, x: beside.State, mut cmds: ui.Cmds<Msg>) {
+    for i in 0..s.stage.panes.len() { if s.stage.panes[i].file() == x.file && s.stage.panes[i].seat == x.seat { s.choose(i) } }
+    cmds.focus(ui.Id.none())
 }
 
 // How it looks
 
 const SIDE: f32 = 250.0
 const HEAD: f32 = 34.0
+const GAP: f32 = 6.0
 
 /// The name of the folder around a project's.
 pub fn near_of(folder: str) -> str {
@@ -203,11 +247,29 @@ pub fn near_of(folder: str) -> str {
     if parts.len() > 1 { parts[parts.len() - 2].clone() } else { "" }
 }
 
-/// Under what a copy goes: two folders of one name are told apart by where they are.
-fn copy_words(p: Pane) -> str {
-    let near = near_of(p.folder)
-    let name = name_of(p.folder)
-    if std.text.ascii_lower_str(name) == std.text.ascii_lower_str(p.app) { near } else { "$near/$name" }
+/// Under what a copy goes: the branch it is on, or its folder, where two of one name are told apart by where they are.
+fn App.copy_words(s: App, folder: str) -> str {
+    let branch = s.branch_of(folder)
+    let at = "${near_of(folder)}/${name_of(folder)}"
+    if branch == "" { at } else { "$branch, in $at" }
+}
+
+/// What people call an app on the stage.
+fn App.pane_name(_s: App, p: Pane) -> str { if p.name != "" { p.name.clone() } else { p.app.clone() } }
+
+/// What runs says what it is called.
+fn App.name_panes(mut s: App) {
+    for i in 0..s.stage.panes.len() {
+        let now = ""
+        for r in s.runs { if r.project == s.stage.panes[i].folder && r.app == s.stage.panes[i].app && r.name != "" { now = r.name.clone() } }
+        if now != "" && now != s.stage.panes[i].name { s.stage.panes[i].name = now; s.keep_panes() }
+    }
+}
+
+/// Where somebody is in it, by what the app itself calls that place.
+fn seat_words(p: Pane, at: str) -> str {
+    for o in p.offers { if o.address == at { return o.name.clone() } }
+    if at == "" { "" } else { at.clone() }
 }
 
 fn App.stage_view(s: App, mut v: ui.View<Msg>, e: vein.Env) {
@@ -230,16 +292,17 @@ fn App.empty_stage(s: App, mut v: ui.View<Msg>, e: vein.Env) {
             vein.span(mut v, e, "starting", "Starting ${name_of(s.stage.wants[0])}...", .Subheadline, .Secondary)
         } else {
             vein.span(mut v, e, "none", "Nothing on the stage", .Headline, .Primary)
-            vein.span(mut v, e, "how", "Press the eye beside a project to see it here, live.", .Subheadline, .Secondary)
+            vein.span(mut v, e, "how", "Press the eye beside a project to see it here, live. Several stand side by side.", .Subheadline, .Secondary)
         }
     }
 }
 
 fn App.panes(s: App, mut v: ui.View<Msg>, e: vein.Env, room: ui.Size) {
     let n = s.stage.panes.len()
+    let gap = GAP
+    if s.stage.large && n > 1 { s.one_large(mut v, e, room); return }
     let across = columns_of(n, room.w)
     let down = (n + across - 1) / across
-    let gap = 6f32
     let h = ((room.h - gap * (down + 1).to_f32()) / down.to_f32()).floor()
     v.col("panes", ui.Box { w: .Fixed(room.w), h: .Fill, gap, pad: ui.Insets.all(gap) }) { mut v =>
         for y in 0..down {
@@ -253,32 +316,90 @@ fn App.panes(s: App, mut v: ui.View<Msg>, e: vein.Env, room: ui.Size) {
     }
 }
 
+/// The one that was pressed last as large as can be, and the others in a line under it. Those keep the size they had for
+/// themselves, so that none is laid out anew for the size of a stamp.
+fn App.one_large(s: App, mut v: ui.View<Msg>, e: vein.Env, room: ui.Size) {
+    let n = s.stage.panes.len()
+    let low = std.num.clamp<f32>(room.h * 0.2, 110.0, 180.0)
+    let w = std.num.min<f32>((low * 1.5).floor(), ((room.w - GAP * n.to_f32()) / (n - 1).to_f32()).floor())
+    v.col("panes", ui.Box { w: .Fixed(room.w), h: .Fill, gap: GAP, pad: ui.Insets.all(GAP) }) { mut v =>
+        s.pane(mut v, e, s.stage.at, ui.Size { w: room.w - GAP * 2.0, h: room.h - low - GAP * 3.0 })
+        v.row("small", ui.Box { w: .Fill, h: .Fixed(low), gap: GAP }) { mut v =>
+            for i in 0..n { if i != s.stage.at { s.small(mut v, e, i, ui.Size { w, h: low }) } }
+        }
+    }
+}
+
+/// A small one: pressed, it is the large one.
+fn App.small(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, size: ui.Size) {
+    let p = s.stage.panes[i]
+    let name = s.pane_name(p)
+    let edge = v.style(ui.Style { border_w: 1.0, border: .Some(e.of(e.theme.colors.line)), radius: 8.0, clip_children: true, pad: ui.Insets.zero() })
+    vein.pressable(mut v, e, "small:${p.seat}", "Make $name in ${s.copy_words(p.folder)} large", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: edge }, .Stage(.Large(i))) { mut v, _press =>
+        v.col("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("head", ui.Box { w: .Fill, h: .Fixed(24.0), align: .Center, gap: 6.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+                if s.wrong_of(p) != "" { vein.image(mut v, e, "wrong", "exclamationmark.triangle.fill", 11.0, .Red) }
+                vein.span(mut v, e, "copy", s.copy_words(p.folder), .Footnote, .Secondary, 0.8)
+            }
+            if p.why == "" { beside.live(mut v, "live", ui.Size { w: size.w - 2.0, h: size.h - 26.0 }, p.shown(), beside.Live { runs: p.visit == "", visits: true }) }
+            else { v.row("why", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => vein.span(mut v, e, "words", p.why, .Footnote, .Secondary) } }
+        }
+    }
+}
+
+/// Why the latest save of it did not build, "" when it did.
+fn App.wrong_of(s: App, p: Pane) -> str {
+    for r in s.runs { if r.project == p.folder && r.app == p.app && r.wrong != "" { return r.wrong.clone() } }
+    ""
+}
+
+/// What is being done about one that cannot be seen, "" when nothing is.
+fn App.coming(s: App, p: Pane) -> str {
+    for x in s.started { if x.folder == p.folder { return if x.said.len() > 0 { x.said[x.said.len() - 1].clone() } else { "Starting..." } } }
+    for r in s.runs { if r.project == p.folder && r.app == p.app && r.place == "" && r.pid is .Some(_) { return "Building..." } }
+    if p.why == "Starting..." && !s.listed { "Starting..." } else { "" }
+}
+
 fn App.pane(s: App, mut v: ui.View<Msg>, e: vein.Env, i: u64, size: ui.Size) {
     let p = s.stage.panes[i]
-    let held = s.stage.held && s.stage.at == i
-    let edge = v.style(ui.Style { border_w: 1.0, border: .Some(if held { e.color(.Tint) } else { e.of(e.theme.colors.line) }), radius: 8.0, clip_children: true, pad: ui.Insets.zero() })
+    let several = s.stage.panes.len() > 1
+    let name = s.pane_name(p)
+    let edge = v.style(ui.Style { border_w: 1.0, border: .Some(if several && s.stage.at == i { e.color(.Tint) } else { e.of(e.theme.colors.line) }), radius: 8.0, clip_children: true, pad: ui.Insets.zero() })
     v.col("pane:${p.seat}", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: edge }) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Fixed(HEAD), align: .Center, gap: e.space(.Near), pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
-            vein.span(mut v, e, "name", p.app, .Subheadline, .Primary)
-            vein.span(mut v, e, "copy", copy_words(p), .Footnote, .Secondary)
+            vein.span(mut v, e, "name", if p.visit != "" { "What ${p.visit} sees" } else { name.clone() }, .Subheadline, .Primary)
+            if p.visit == "" { vein.span(mut v, e, "copy", s.copy_words(p.folder), .Footnote, .Secondary, 0.8) }
             v.spacer("room", .Fill, .Fixed(0.0))
-            let quiet = vein.IconSpec { color: .Some(e.color(.Secondary)) }
-            if held { vein.button(mut v, e, "hand", "Let go", .Stage(.LetGo), vein.ButtonSpec { style: .Bordered, size: .Small }) }
-            vein.icon_button(mut v, e, "side", "What ${p.app} offers", "list.bullet", .Stage(.Side), quiet)
-            vein.icon_button(mut v, e, "away", "Put ${p.app} away", "xmark", .Stage(.Away(i)), quiet)
+            let quiet = vein.IconSpec { points: .Some(13.0), color: .Some(e.color(.Secondary)) }
+            if p.visit != "" { vein.button(mut v, e, "back", "Back", .Stage(.Visit(i, "")), vein.ButtonSpec { style: .Bordered, size: .Small }) }
+            vein.icon_button(mut v, e, "side", "What $name offers", "list.bullet", .Stage(.Side(i)), quiet)
+            if several {
+                if s.stage.large { vein.icon_button(mut v, e, "large", "Show all side by side", "square.grid.2x2", .Stage(.Large(i)), quiet) }
+                else { vein.icon_button(mut v, e, "large", "Make $name large", "arrow.up.left.and.arrow.down.right", .Stage(.Large(i)), quiet) }
+            }
+            vein.icon_button(mut v, e, "away", "Put $name away", "xmark", .Stage(.Away(i)), quiet)
         }
         let seen = ui.Size { w: size.w - 2.0, h: size.h - HEAD - 2.0 }
         v.stack("body", ui.Box.fixed(seen.w, seen.h)) { mut v =>
-            beside.live(mut v, "live", seen, p.shown(), beside.Live { held })
+            let mine = p.visit == ""
+            beside.live(mut v, "live", seen, p.shown(), beside.Live { runs: mine, held: mine && p.why == "", visits: !mine })
+            let wrong = s.wrong_of(p)
+            let coming = s.coming(p)
             if p.why != "" {
                 let dim = v.style(ui.Style { bg: .Some(e.of(e.theme.colors.background)), pad: ui.Insets.zero() })
                 v.col("why", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: e.space(.Near), style: dim }) { mut v =>
-                    vein.span(mut v, e, "words", p.why, .Subheadline, .Secondary)
-                    if s.runs_in(p.folder) == "" && !s.started.any({ x => x.folder == p.folder }) { vein.button(mut v, e, "start", "Start it", .Unseen(p.folder.clone()), vein.ButtonSpec { style: .Bordered, size: .Small }) }
+                    if wrong != "" { vein.text(mut v, e, "wrong", wrong, .Footnote, .Red, 6) }
+                    if coming != "" { vein.activity(mut v, e, "comes") }
+                    vein.span(mut v, e, "words", if coming != "" { coming.clone() } else { p.why.clone() }, .Subheadline, .Secondary, 0.7)
+                    if coming != "" { return }
+                    if s.runs_in(p.folder) == "" { vein.button(mut v, e, "start", "Start it", .Unseen(p.folder.clone()), vein.ButtonSpec { style: .Bordered, size: .Small }) }
                     else if s.places_of(p.folder, p.app).any({ r => r.place == "mac" }) && p.why != "Starting..." { vein.button(mut v, e, "again", "Start it again", .Stage(.Again(i)), vein.ButtonSpec { style: .Bordered, size: .Small }) }
                 }
-            } else if !held {
-                vein.pressable(mut v, e, "take", "Take ${p.app} in hand", ui.Box { w: .Fill, h: .Fill, style: v.style(e.unseen()) }, .Stage(.Hold(i))) { mut _v, _press => }
+            } else if wrong != "" {
+                // The picture goes on, and is of the code before.
+                v.col("old", ui.Box { w: .Fill, pad: ui.Insets.all(10.0) }) { mut v =>
+                    vein.callout(mut v, e, "wrong", wrong, vein.CalloutSpec { kind: .Error, title: "Does not build. You see the last one that did." }) { mut _v => }
+                }
             }
         }
     }
@@ -297,28 +418,41 @@ pub fn grouped(all: Vec<vein.Offer>, typed: str) -> Vec<(str, Vec<vein.Offer>)> 
     out
 }
 
-/// What the app that was taken in hand last can show.
+/// A line of the list beside the stage, over its whole width.
+fn side_row(mut v: ui.View<Msg>, e: vein.Env, key: str, words: str, more: str, on: bool, move msg: Msg) {
+    let look = v.style(ui.Style { bg: if on { .Some(e.of(e.theme.colors.pressed)) } else { .None }, radius: 6.0, pad: ui.Insets.zero() })
+    vein.pressable(mut v, e, key, if more == "" { words.clone() } else { "$words, $more" }, ui.Box { w: .Fill, style: look }, move msg) { mut v, _press =>
+        v.row("in", ui.Box { w: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { left: 8.0, top: 5.0, right: 8.0, bottom: 5.0 } }) { mut v =>
+            vein.span(mut v, e, "t", words, .Subheadline, .Primary)
+            if more != "" { vein.span(mut v, e, "more", more, .Footnote, .Secondary, 0.8) }
+        }
+    }
+}
+fn side_head(mut v: ui.View<Msg>, e: vein.Env, words: str) {
+    v.row("g:$words", ui.Box { w: .Fill, pad: ui.Insets { left: 8.0, top: 12.0, right: 8.0, bottom: 4.0 } }) { mut v => vein.span(mut v, e, "t", words, .Footnote, .Secondary) }
+}
+
+/// Who else works in the app that was pressed last, and what it can show.
 fn App.offers_side(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     let i = s.stage.at
     let p = s.stage.panes[i]
     let side = v.style(ui.Style { pad: ui.Insets.zero() })
     v.col("offers:${p.seat}", ui.Box { w: .Fixed(SIDE), h: .Fill, gap: e.space(.Near), style: side, pad: ui.Insets { left: 6.0, top: 6.0, right: 10.0, bottom: 0.0 } }) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Fixed(HEAD), align: .Center, gap: e.space(.Near) }) { mut v =>
-            vein.span(mut v, e, "name", "${p.app} offers", .Subheadline, .Primary)
-            vein.span(mut v, e, "copy", copy_words(p), .Footnote, .Secondary, 0.7)
+            vein.span(mut v, e, "name", s.pane_name(p), .Subheadline, .Primary)
+            vein.span(mut v, e, "copy", s.copy_words(p.folder), .Footnote, .Secondary, 0.7)
         }
-        if p.offers.len() == 0 { vein.text(mut v, e, "none", p.no_offers, .Footnote, .Secondary); return }
-        vein.find_field(mut v, e, "find", "Find", s.stage.find, 0, { move x => .Stage(.Find(x)) })
+        if p.offers.len() > 0 { vein.find_field(mut v, e, "find", "Find", s.stage.find, 0, { move x => .Stage(.Find(x)) }) }
         v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 1.0 }) { mut v =>
+            if p.others.len() > 0 && s.stage.find == "" {
+                side_head(mut v, e, "At work here")
+                side_row(mut v, e, "me", "You", seat_words(p, p.at), p.visit == "", .Stage(.Visit(i, "")))
+                for o in p.others { side_row(mut v, e, "who:${o.name}", o.name, seat_words(p, o.at), p.visit == o.name, .Stage(.Visit(i, o.name.clone()))) }
+            }
+            if p.offers.len() == 0 { vein.text(mut v, e, "none", if p.why != "" { "What it can show is listed here once it runs." } else { p.no_offers.clone() }, .Footnote, .Secondary) }
             for (group, those) in grouped(p.offers, s.stage.find) {
-                v.row("g:$group", ui.Box { w: .Fill, pad: ui.Insets { left: 8.0, top: 12.0, right: 8.0, bottom: 4.0 } }) { mut v => vein.span(mut v, e, "t", group, .Footnote, .Secondary) }
-                for o in those {
-                    let on = o.address == p.at
-                    let look = v.style(ui.Style { bg: if on { .Some(e.of(e.theme.colors.pressed)) } else { .None }, radius: 6.0, pad: ui.Insets.zero() })
-                    vein.pressable(mut v, e, "o:$group:${o.name}", o.name, ui.Box { w: .Fill, style: look }, .Stage(.Go(i, o.address.clone()))) { mut v, _press =>
-                        v.row("in", ui.Box { w: .Fill, pad: ui.Insets { left: 8.0, top: 5.0, right: 8.0, bottom: 5.0 } }) { mut v => vein.span(mut v, e, "t", o.name, .Subheadline, .Primary) }
-                    }
-                }
+                side_head(mut v, e, group)
+                for o in those { side_row(mut v, e, "o:$group:${o.name}", o.name, "", p.visit == "" && o.address == p.at, .Stage(.Go(i, o.address.clone()))) }
             }
         }
     }

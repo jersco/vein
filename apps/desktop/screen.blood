@@ -25,8 +25,25 @@ pub fn App.folders(s: App) -> Vec<str> {
     for r in s.runs { if r.project != "" && !all.any({ f => f == r.project }) { all.push(r.project.clone()) } }
     for f in s.kept.folders { if !all.any({ x => x == f }) { all.push(f.clone()) } }
     for x in s.started { if !all.any({ f => f == x.folder }) { all.push(x.folder.clone()) } }
-    all.sort_by { a, b => std.text.cmp(name_of(a), name_of(b)) }
+    all.sort_by { a, b => std.text.cmp("${s.called(a)}\n$a", "${s.called(b)}\n$b") }
     all
+}
+
+/// What people call a project: what its own app.json says, or its folder's name.
+fn App.called(s: App, folder: str) -> str {
+    for r in s.runs { if r.project == folder && r.title != "" { return r.title.clone() } }
+    name_of(folder)
+}
+
+/// The branch a folder is on, "" on none: a commit's letters tell nobody anything.
+fn App.branch_of(s: App, folder: str) -> str {
+    for r in s.runs { if r.project == folder { return if is_commit(r.branch) { "" } else { r.branch.clone() } } }
+    ""
+}
+fn is_commit(branch: str) -> bool {
+    if branch.len() != 7 { return false }
+    for b in std.bytes.of_str(branch) { if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false } }
+    true
 }
 
 /// Where an app runs, in a person's words.
@@ -53,7 +70,9 @@ pub fn App.runs_in(s: App, folder: str) -> str {
         let places: Vec<str> = []
         for r in s.runs { if r.project == folder && r.pid is .Some(_) && r.app == app { places.push(place_words(r)) } }
         let said = std.text.join(places, ", ")
-        lines.push(if apps.len() == 1 && std.text.ascii_lower_str(app) == own { said } else { "$app: $said" })
+        let name: str = app.clone()
+        for r in s.runs { if r.project == folder && r.app == app && r.name != "" { name = r.name.clone() } }
+        lines.push(if apps.len() == 1 && (std.text.ascii_lower_str(app) == own || name == s.called(folder)) { said } else { "$name: $said" })
     }
     std.text.join(lines, "\n")
 }
@@ -135,11 +154,26 @@ fn App.where_run_goes(s: App, mut v: ui.View<Msg>, e: vein.Env) {
 }
 
 fn App.projects(s: App, mut v: ui.View<Msg>, e: vein.Env) {
-    let folders = s.folders()
+    let busy: Vec<str> = []
+    let idle: Vec<str> = []
+    for f in s.folders() { if s.runs_in(f) != "" || s.started.any({ x => x.folder == f }) { busy.push(f.clone()) } else { idle.push(f.clone()) } }
+    if busy.len() > 0 { vein.section(mut v, e, "running", "Running", "") { mut v => for f in busy { s.project(mut v, e, "p:$f", f) } } }
+    if busy.len() > 0 && idle.len() == 0 { return }
     vein.section(mut v, e, "projects", "Projects", "") { mut v =>
         if !s.listed { vein.row(mut v, e, "reading", vein.Row { title: "Reading..." }) }
-        else if folders.len() == 0 { vein.row(mut v, e, "none", vein.Row { title: "No projects yet", caption: "Run vein dev in one once, or drop its folder here." }) }
-        for i in 0..folders.len() { s.project(mut v, e, "p$i", folders[i].clone()) }
+        else if idle.len() == 0 { vein.row(mut v, e, "none", vein.Row { title: "No projects yet", caption: "Run vein dev in one once, or drop its folder here." }) }
+        let done: Vec<str> = []
+        for f in idle {
+            let name = s.called(f)
+            if done.any({ x => x == name }) { continue }
+            done.push(name.clone())
+            let those: Vec<str> = [x.clone() for x in idle if s.called(x) == name]
+            if those.len() == 1 { s.project(mut v, e, "p:$f", f); continue }
+            // Many copies of one project are one line until somebody wants to know.
+            let open = s.copies_open.any({ x => x == name })
+            vein.row(mut v, e, "c:$name", vein.Row { title: name.clone(), caption: "${those.len()} copies", picture: .Symbol("square.stack"), tap: .Some(.Copies(name.clone())), ends: .Open(open) })
+            vein.unfold(mut v, e, "u:$name", open) { mut v => for x in those { s.project(mut v, e, "p:$x", x) } }
+        }
     }
 }
 
@@ -150,9 +184,17 @@ fn App.project(s: App, mut v: ui.View<Msg>, e: vein.Env, key: str, folder: str) 
     for x in s.started { if x.folder == folder { said = .Some(if x.said.len() > 0 { x.said[x.said.len() - 1].clone() } else { "Starting..." }) } }
     // Started here and not listed yet: it says what it is doing.
     let caption = if runs != "" { runs.clone() } else if said is .Some(words) { words.clone() } else { where_of(folder) }
-    let name = name_of(folder)
-    // Copies of one project have one name: then the folder around them says which it is.
-    if s.folders().any({ f => f != folder && name_of(f) == name }) { name = "$name in ${near_of(folder)}" }
+    let name = s.called(folder)
+    let shown: str = name.clone()
+    // Copies of one project have one name: then the folder says which it is.
+    if s.folders().any({ f => f != folder && s.called(f) == name }) {
+        let own = name_of(folder)
+        let near = near_of(folder)
+        let alone = !s.folders().any({ f => f != folder && near_of(f) == near && s.called(f) == name })
+        name = if alone { "$name in $near" } else { "$name in $near/$own" }
+        // Those that run stand among others, and the rest under their name already.
+        if runs == "" && said is .None { shown = s.copy_words(folder); caption = "" } else { caption = "${s.copy_words(folder)}\n$caption" }
+    }
     vein.cell(mut v, e, key, vein.Cell { tap: .Some(.Enter(folder.clone())), ends: .Button, hint: "Opens the project" }) { mut v =>
         v.row("row", ui.Box { w: .Fill, align: .Center, gap: e.space(.Item) }) { mut v =>
             let over = v.slide("over", 0.0)
@@ -165,8 +207,8 @@ fn App.project(s: App, mut v: ui.View<Msg>, e: vein.Env, key: str, folder: str) 
                 if runs != "" { live_mark(mut v, e) } else { vein.image(mut v, e, "folder", "folder", 16.0, .Secondary) }
             }
             v.col("words", ui.Box { w: .Fill, gap: e.space(.Lines) }) { mut v =>
-                vein.span(mut v, e, "name", name, .Body, .Primary, 0.8)
-                vein.text(mut v, e, "caption", caption, .Footnote, .Secondary, 2)
+                vein.span(mut v, e, "name", shown, .Body, .Primary, 0.8)
+                if caption != "" { vein.text(mut v, e, "caption", caption, .Footnote, .Secondary, 3) }
             }
             if s.stage.wants.any({ x => x == folder }) { vein.activity(mut v, e, "comes") }
             else if !s.stage.panes.any({ p => p.folder == folder }) { vein.icon_button(mut v, e, "see", "Show $name on the stage", "eye", .Stage(.Put(folder.clone(), "")), vein.IconSpec { color: .Some(e.color(.Secondary)) }) }
@@ -201,6 +243,10 @@ fn App.places(s: App, mut v: ui.View<Msg>, e: vein.Env) {
     for i in 0..s.devices.len() {
         let d = s.devices[i]
         if !is_off(d) || s.turning.any({ k => k == key_of(d) }) { near.push(i) } else { off.push(i) }
+    }
+    if s.stage.panes.len() > 0 && !s.devices_open {
+        vein.section(mut v, e, "devices", "", "") { mut v => vein.row(mut v, e, "open", vein.Row { title: "Devices", tap: .Some(.Devices), ends: .Open(false) }) }
+        return
     }
     vein.section(mut v, e, "devices", "Devices", "Drop an .apk, .app or .ipa to install it, or a project's folder to add it.") { mut v =>
         if !s.looked { vein.row(mut v, e, "reading", vein.Row { title: "Reading..." }) }

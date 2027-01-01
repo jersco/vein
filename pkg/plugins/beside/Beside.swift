@@ -3,8 +3,9 @@ import UIKit
 final class BesidePlugin: Plugin, BesideCalls {
     func watch(answers: Answers<BesideEvent>) async throws {
         let news = NotificationCenter.default.addObserver(forName: Notification.Name("BloodBeside"), object: nil, queue: .main) { note in
-            let state = Self.state(note.userInfo as? [String: String] ?? [:])
-            MainActor.assumeIsolated { answers.send(.says(state)) }
+            let of = note.userInfo as? [String: String] ?? [:]
+            let state = Self.state(of), pressed = of["pressed"] != nil
+            MainActor.assumeIsolated { answers.send(pressed ? .pressed(state) : .says(state)) }
         }
         answers.onStop { NotificationCenter.default.removeObserver(news) }
         for one in blood_besides() { answers.send(.says(Self.state(one))) }
@@ -13,7 +14,13 @@ final class BesidePlugin: Plugin, BesideCalls {
         guard blood_beside_go(file, seat, address) else { throw Failure(.failed, "That app is not shown here.") }
         return .went
     }
-    private nonisolated static func state(_ of: [String: String]) -> BesideState { BesideState(file: of["file"] ?? "", seat: of["seat"] ?? "", why: of["why"] ?? "") }
+    private nonisolated static func state(_ of: [String: String]) -> BesideState {
+        let seats = (of["atWork"] ?? "").split(separator: "\n").map { line in
+            let parts = line.split(separator: " ", maxSplits: 1)
+            return BesideSeat(name: String(parts[0]), at: parts.count > 1 ? String(parts[1]) : "")
+        }
+        return BesideState(file: of["file"] ?? "", seat: of["seat"] ?? "", why: of["why"] ?? "", seats: seats)
+    }
     override func live() -> LivePicture? { BesidePicture() }
     override func view(_ kind: String) -> NativeView? { kind == "hand" ? BesideHand() : nil }
 }

@@ -10,7 +10,7 @@ What each plugin offers. Every one also has `heard`, which turns a reply into it
 - [attest](#attest): `Event`, `here`, `new_key`, `prove`, `sign`, `check`
 - [background](#background): `Schedule`, `Event`, `here`, `schedule`, `unschedule`, `hold`, `finish`, `due`
 - [barcodes](#barcodes): `Event`, `read`
-- [beside](#beside): `App`, `State`, `Event`, `watch`, `unwatch`, `go`, `Live`, `live`
+- [beside](#beside): `App`, `Seat`, `State`, `Event`, `watch`, `unwatch`, `go`, `Live`, `live`
 - [betterauth](#betterauth): `Auth.heard`, `Auth.take`, `User`, `Factor`, `Event`, `Step`, `Auth`, `client`, `Auth.user`, `Auth.loading`, `Auth.start`, `Auth.refresh`, `Auth.sign_up`, `Auth.sign_in`, `Auth.sign_out`, `Auth.social`, `Auth.id_token`, `Auth.magic_link`, `Auth.send_email_otp`, `Auth.email_otp`, `Auth.request_password_reset`, `Auth.reset_password`, `Auth.verify_two_factor`, `Auth.send_two_factor_otp`, `Auth.passkey_options`, `Auth.passkey`, `Auth.fetch`, `Auth.post`, `Auth.send_to_server`, `user`, `signed_in`, `session`, `ended`, `two_factor`, `error`, `done`, `signed_out`, `kept`
 - [biometrics](#biometrics): `Prompt`, `Event`, `confirm`, `confirm_with`, `here`, `kind`
 - [ble](#ble): `Device`, `Characteristic`, `Event`, `here`, `access`, `ask`, `scan`, `connect`, `disconnect`, `read`, `write`, `watch`, `uuid`, `unwatch`
@@ -676,12 +676,20 @@ Which seat of it is looked at is by name; small letters, digits and -.
 pub struct App { pub file: str, pub seat: str = "beside" }
 ```
 
-### State
+### Seat
 
-Whether it can be seen: `why` not, or "".
+Somebody at work in that app: the seat, and the address it opened last, or "".
 
 ```blood
-pub struct State { pub file: str, pub seat: str, pub why: str = "" }
+pub struct Seat { pub name: str, pub at: str = "" }
+```
+
+### State
+
+Whether it can be seen: `why` not, or "". `seats` are all that app has, this one too: who else works there.
+
+```blood
+pub struct State { pub file: str, pub seat: str, pub why: str = "", pub seats: Vec<beside.Seat> = [] }
 ```
 
 ### Event
@@ -689,6 +697,9 @@ pub struct State { pub file: str, pub seat: str, pub why: str = "" }
 ```blood
 pub enum Event {
     Says(beside.State)
+    /// The mouse was pressed over this one, and the keys are its own now. Something of yours that is typed in gives them up
+    /// with `cmds.focus(ui.Id.none())`.
+    Pressed(beside.State)
     /// `go` was passed on.
     Went
     Failed(native.Error)
@@ -697,7 +708,8 @@ pub enum Event {
 
 ### beside.watch
 
-Sends `Says` for each app that is shown, and again whenever one comes or goes, until `unwatch`.
+Until `unwatch`, sends `Says` for each app that is shown, and again whenever one comes or goes or has other seats, and
+`Pressed`.
 
 ```blood
 pub fn watch<Msg>(mut c: ui.Cmds<Msg>) -> u64
@@ -725,8 +737,11 @@ pub fn go<Msg>(mut c: ui.Cmds<Msg>, app: beside.App, address: str)
 pub struct Live {
     /// Its time goes on. Without this it stands still between what is done there.
     pub runs: bool = true
-    /// The mouse, the wheel and the keys over the picture go to it.
+    /// The mouse, the wheel and the keys over the picture go to it. Several may be held at once: the keys go to the one that was
+    /// pressed last, or that the mouse came over last while nothing is typed in your own app.
     pub held: bool = false
+    /// Somebody else has that seat, and it is only looked at: it keeps its own size, and the picture is fitted into yours.
+    pub visits: bool = false
 }
 ```
 
