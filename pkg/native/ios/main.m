@@ -19,7 +19,10 @@ NSURL *BloodResources(void) {
 }
 
 bool blood_unseen(void) {
-#if BLOOD_RELOAD && TARGET_OS_MACCATALYST && !BLOOD_SHARE
+    // Any Catalyst build: `vein dev` alone passes `-BLOOD_UNSEEN`, for the copies that stand on Vein Desktop's
+    // stage with no window. The Debug configuration such a build uses defines no BLOOD_RELOAD, and gating on it
+    // compiled this to `false` there — the copy opened its window anyway, beside the pane that showed it.
+#if TARGET_OS_MACCATALYST && !BLOOD_SHARE
     static bool is;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ is = [NSUserDefaults.standardUserDefaults stringForKey:@"BLOOD_UNSEEN"].length > 0; });
