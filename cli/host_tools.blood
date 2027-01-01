@@ -1,0 +1,286 @@
+/// The MCP-only host tools of `vein mcp`: `ps`, `session`, `devices` and `desktop`. They are added to
+/// the table only by `mcp_command`, so `vein do` and its help do not change. Their doings live in
+/// `host_session.blood`, `host_devices.blood` and here (`ps` and the `desktop` tool).
+namespace tool
+
+/// A `Text` argument, with its about left out of the schema where `once` is set.
+fn host_text(name: str, about: str = "", once: bool = false) -> toolbox.Arg {
+    toolbox.Arg { name: name.clone(), about: about.clone(), takes: .Text, say_once: once }
+}
+
+/// A `Choice` argument.
+fn host_choice(name: str, choices: Vec<str>) -> toolbox.Arg {
+    toolbox.Arg { name: name.clone(), about: "", takes: .Choice, needed: true, choices: choices.clone() }
+}
+
+/// The four host tools, exactly as a client is told them. All are called by themselves only.
+pub fn host_tools() -> Vec<toolbox.Tool> {
+    [
+        toolbox.Tool {
+            name: "ps"
+            title: "What runs"
+            about: "everything there is: projects, running apps, starts, devices, agents at work and Vein Desktop's panes"
+            reads: true
+            alone: true
+        },
+        toolbox.Tool {
+            name: "session"
+            title: "Run an app"
+            about: "starts an app's vein dev and controls it. wait returns when it runs or failed; stop ends one app everywhere it runs"
+            args: [
+                host_choice("do", ["start", "stop", "restart", "reload", "open", "code", "wait", "tail"]),
+                host_text("app", "", true),
+                host_text("on", "", true),
+                host_text("device", "", true),
+                host_text("project", "", true),
+                toolbox.Arg { name: "seen", about: "start: on mac, with a window", takes: .Flag },
+                toolbox.Arg { name: "seconds", about: "wait: at most", takes: .Whole, default: "45" },
+            ]
+            reads: false
+            destroys: true
+            alone: true
+        },
+        toolbox.Tool {
+            name: "devices"
+            title: "Devices"
+            about: "simulators, emulators and phones, and their own screens outside any app"
+            args: [
+                host_choice("do", ["list", "boot", "shutdown", "install", "picture", "home"]),
+                host_text("device", "id or name"),
+                host_text("path", "install: an .app, .ipa or .apk"),
+            ]
+            reads: false
+            destroys: true
+            alone: true
+        },
+        toolbox.Tool {
+            name: "desktop"
+            title: "Vein Desktop"
+            about: "controls the Vein Desktop window. state lists its panes, what each refuses and why, and how to reach each app with the other tools"
+            args: [
+                host_choice("do", ["open", "state", "add", "focus", "away", "layout", "app", "size", "device", "start", "stop", "restart", "offers", "go", "visit", "page", "output", "show", "watch", "join", "run_on", "dismiss", "refresh"]),
+                host_text("pane", "its seat, such as studio-2"),
+                host_text("to", "layout: one, side. size: fit, iphone, android, ipad, desktop. page: back, forward, reload, stop, browser. offers, output: open, closed. show: stage, agents, project, devices, front. go: an address. app, device, visit, watch, join, run_on: a name or id from state"),
+                host_text("app", "", true),
+                host_text("on", "", true),
+                host_text("device", "", true),
+                host_text("project", "", true),
+            ]
+            reads: false
+            destroys: true
+            alone: true
+        },
+    ]
+}
+
+/// Whether `name` is one of the host tools.
+pub fn is_host_tool(name: str) -> bool { host_tools().any { t => t.name == name } }
+
+/// An argument's value, or the extra of the same name where the argument itself was not given.
+fn arg_or_extra(call: toolbox.Call, name: str) -> str {
+    let given = call.text(name.clone())
+    if given != "" { given } else { call.extra_text(name.clone()) }
+}
+
+/// How to reach one app: its project, app, place, device and seat, "" where one does not apply.
+fn reach_data(project: str, app: str, on: str, device: str, seat: str = "") -> Data {
+    make([("project", text(project)), ("app", text(app)), ("on", text(on)), ("device", text(device)), ("seat", text(seat))])
+}
+
+/// A host answer from words and structured data.
+fn host_answer(words: str, data: Data, failed: bool = false) -> toolbox.Answer {
+    toolbox.Answer { words: words.clone(), structured: if data is .Null { "" } else { data.json() }, failed }
+}
+
+/// A failed host answer: its words, and structured `code` with `candidates`.
+fn host_fail(words: str, code: str = "failed", candidates: Vec<Data> = []) -> toolbox.Answer {
+    host_answer(words, make([("code", text(code)), ("candidates", .List(candidates.clone()))]), true)
+}
+
+/// The compiled `vein`, to run as a child: a child's printing must never reach this process's stdout,
+/// which is the MCP stream.
+fn vein_child() -> str needs { std.sys.Process } { std.sys.Process.self_path() ?? "vein" }
+
+/// Runs a program to its end in `cwd` (the inherited environment kept), giving up after `seconds`.
+fn run_child(args: Vec<str>, cwd: str, seconds: u64) -> Ran needs { Mac } {
+    let c = command(args, cwd.clone(), [])
+    if seconds > 0 { std.sys.timeout(mut c, seconds * 1_000_000_000) }
+    run_command(c)
+}
+
+/// The words a child said, trimmed of the ends.
+fn child_words(r: Ran) -> str { r.words().trim().clone() }
+
+/// The project a host or door call means: `wanted` where one is given (it must be a folder `open_at`
+/// accepts, and either the server's own project or one `vein ps` lists), else the server's project.
+fn host_project(server_folder: str, wanted: str) -> Result<Project, str> needs { Mac } {
+    if wanted != "" {
+        if !wanted.starts_with("/") { return .Err("$wanted is not a project vein knows. ps lists them.") }
+        let root = std.sys.Fs.resolve(wanted.clone()) ?? wanted.clone()
+        let server = if server_folder == "" { try { open_project()?.root.clone() } catch { Stop { .. } => "" } } else { std.sys.Fs.resolve(server_folder.clone()) ?? server_folder.clone() }
+        let known = try { every_running(home()?).any { r => r.project == root } } catch { Stop { .. } => false }
+        if root != server && !known { return .Err("$wanted is not a project vein knows. ps lists them.") }
+        return match (try open_at(root.clone())) {
+            .Ok(p) => .Ok(p.clone()),
+            .Err(_) => .Err("$wanted is not a project vein knows. ps lists them."),
+        }
+    }
+    match (try { if server_folder == "" { open_project()? } else { open_at(server_folder.clone())? } }) {
+        .Ok(p) => .Ok(p.clone()),
+        .Err(e) => .Err(e.words.clone()),
+    }
+}
+
+// `ps`
+
+/// One device as `ps` tells it.
+fn spot_data(d: Spot) -> Data {
+    make([("on", text(d.place)), ("name", text(d.name)), ("id", text(d.id)), ("state", text(d.state)), ("automatic", .Flag(d.automatic))])
+}
+
+/// One running app as `ps` tells it.
+fn run_data(r: Running) -> Data {
+    make([
+        ("reach", reach_data(r.project.clone(), r.app.clone(), r.place.clone(), r.device.clone())),
+        ("name", text(r.name)),
+        ("title", text(r.title)),
+        ("branch", text(r.branch)),
+        ("pid", if r.pid == "" { .Null } else { .Number(r.pid.clone()) }),
+        ("building", .Flag(r.place == "" && r.pid != "")),
+        ("wrong", text(r.wrong)),
+        ("started_at", .Number("${r.started_at}")),
+        ("saved", text(r.saved)),
+        ("saved_at", .Number("${r.saved_at}")),
+        ("shown_at", .Number("${r.shown_at}")),
+    ])
+}
+
+/// `ps` with no Desktop and no apps still answers: what every project lists, what runs there, the
+/// starts being kept, the devices, and Desktop's state where it can be asked.
+fn host_ps() -> toolbox.Answer needs { Mac, Wires } {
+    let home = match (try home()) {
+        .Ok(h) => h.clone(),
+        .Err(e) => return host_fail(e.words.clone()),
+    }
+    let runs = every_running(home.clone())
+    let projects: Vec<Data> = []
+    let seen_projects: Vec<str> = []
+    for r in runs.clone() {
+        if r.project == "" || has(seen_projects, r.project.clone()) { continue }
+        seen_projects.push(r.project.clone())
+        projects.push(make([("project", text(r.project)), ("title", text(r.title)), ("branch", text(r.branch))]))
+    }
+    let running: Vec<Data> = []
+    for r in runs.clone() { if r.pid != "" { running.push(run_data(r.clone())) } }
+    let starts: Vec<Data> = []
+    for root in seen_projects.clone() {
+        let p = Project { home: home.clone(), root: root.clone(), pkg: ".vein/pkg", apps: [], packs: [] }
+        for s in starts_in(p) { starts.push(start_data(s.clone())) }
+    }
+    let spots = devices(home.clone())
+    let said = desktop_ask(DesktopAsk { action: "state" })
+    let (dopen, dwords, dstate): (bool, str, Data) = if said.ok {
+        (true, if said.words == "" { "Vein Desktop is open." } else { said.words.clone() }, said.state.clone())
+    } else {
+        let words = if said.code == "none" { match desktop_too_old() { .Some(w) => w.clone(), .None => said.words.clone() } } else { said.words.clone() }
+        (false, words, .Null)
+    }
+    let data = make([
+        ("projects", .List(projects)),
+        ("running", .List(running)),
+        ("starts", .List(starts)),
+        ("devices", .List(spots.map { d => spot_data(d.clone()) })),
+        ("desktop", make([("open", .Flag(dopen)), ("words", text(dwords)), ("state", dstate)])),
+    ])
+    host_answer(ps_words(runs, spots.len(), dopen, dwords.clone()), data)
+}
+
+/// `ps` in words: what runs where, what is starting, what devices are on, and Desktop's word.
+fn ps_words(runs: Vec<Running>, device_count: u64, dopen: bool, dwords: str) -> str {
+    let out: Vec<str> = []
+    let running: Vec<Running> = []
+    for r in runs.clone() { if r.pid != "" { running.push(r.clone()) } }
+    if running.len() == 0 { out.push("Nothing runs under vein dev.") }
+    else {
+        for r in running { out.push(r.said().clone()) }
+    }
+    out.push("Desktop: $dwords")
+    out.push("$device_count devices known.")
+    std.text.join(out, "\n")
+}
+
+// `desktop`
+
+/// The reaches of the panes in a Desktop `state`, for a failure's candidates.
+fn candidates_from_state(state: Data) -> Vec<Data> {
+    let out: Vec<Data> = []
+    for pane in state.at("panes").items() {
+        let reach = pane.at("reach")
+        if reach is .Dict(_) { out.push(reach.clone()) }
+    }
+    out
+}
+
+/// `desktop do=open`: already controllable, it answers with its state; else this vein's Desktop is
+/// opened behind other windows and waited for, up to 20 s, to write its control file.
+fn host_desktop_open() -> toolbox.Answer needs { Mac, Wires } {
+    let controllable = desktops().any { d => d.protocol == CONTROL_PROTOCOL }
+    if controllable {
+        let said = desktop_ask(DesktopAsk { action: "state" })
+        if said.ok { return host_answer(if said.words == "" { "Vein Desktop is already open." } else { said.words.clone() }, said.state.clone()) }
+    }
+    let last = desktop_ask(DesktopAsk { action: "state" })
+    let r = run_child([vein_child(), "desktop", "--behind"], "", 600)
+    if !r.ok && child_words(r.clone()) != "" {
+        // The build or the opening itself failed: still give the poll its chance below only where the
+        // child said nothing, else its words are the answer.
+        return host_fail("Desktop did not become controllable in 20 s. ${child_words(r.clone())}", "not_ready")
+    }
+    let start = std.sys.Clock.now()
+    while ms_since(start) < 20000 {
+        if (desktops().any { d => d.protocol == CONTROL_PROTOCOL }) {
+            let said = desktop_ask(DesktopAsk { action: "state" })
+            if said.ok { return host_answer(if said.words == "" { "Vein Desktop is open." } else { said.words.clone() }, said.state.clone()) }
+        }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    host_fail("Desktop did not become controllable in 20 s. ${last.words}", "not_ready")
+}
+
+/// The `desktop` tool: `open` is the only action that launches Desktop; the rest ask it over its
+/// control channel and pass its state, or its refusal with the panes' reaches as candidates.
+fn host_desktop(call: toolbox.Call) -> toolbox.Answer needs { Mac, Wires } {
+    let action = call.text("do")
+    if action == "open" { return host_desktop_open() }
+    if desktops().len() == 0 {
+        if desktop_too_old() is .Some(w) { return host_fail(w.clone(), "version") }
+    }
+    let ask = DesktopAsk {
+        action: action.clone(),
+        pane: call.text("pane"),
+        to: arg_or_extra(call.clone(), "to"),
+        app: arg_or_extra(call.clone(), "app"),
+        on: arg_or_extra(call.clone(), "on"),
+        device: arg_or_extra(call.clone(), "device"),
+        project: arg_or_extra(call.clone(), "project"),
+    }
+    let said = desktop_ask(ask)
+    if said.ok {
+        let words = if said.words == "" { "Vein Desktop: ${said.state.at("panes").items().len()} panes.".clone() } else { said.words.clone() }
+        let data = if said.state is .Null { make([("code", text("")), ("candidates", .List([]))]) } else { said.state.clone() }
+        return host_answer(words, data)
+    }
+    let candidates = if said.code == "missing" || said.code == "ambiguous" { candidates_from_state(said.state.clone()) } else { [] }
+    host_fail(said.words.clone(), if said.code == "" { "failed" } else { said.code.clone() }, candidates)
+}
+
+/// One host call, by name.
+fn host_doing(server_folder: str, mut call: toolbox.Call) -> toolbox.Answer needs { Mac, Wires } {
+    match call.tool.name.clone() {
+        "ps" => host_ps(),
+        "session" => host_session(server_folder.clone(), mut call),
+        "devices" => host_devices(server_folder.clone(), call.clone()),
+        "desktop" => host_desktop(call.clone()),
+        _ => host_fail("There is no host tool \"${call.tool.name}\"."),
+    }
+}

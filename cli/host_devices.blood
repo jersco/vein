@@ -1,0 +1,215 @@
+/// The `devices` host tool: simulators, emulators and phones, and their own screens outside any app.
+/// The deciding is pure (`choose_device`, `device_plan`); the executing is thin.
+namespace tool
+
+/// What a `devices` action is to do.
+pub enum DevicePlan {
+    /// Answer from the list in-process.
+    List
+    /// Run a child `vein` by this argv (without the `vein` itself).
+    Child(Vec<str>)
+    /// Shut a simulator down here and wait for it to be off.
+    ShutdownSim
+    /// Shut an Android device down here (`adb emu kill`) and wait for it to leave the list.
+    ShutdownAndroid
+    /// Take the device's own screen.
+    Picture
+    /// Android home, in-process.
+    HomeAndroid
+    /// Run this argv (not a child `vein`) for simulator home.
+    HomeSim(Vec<str>)
+    /// Refused, with these words.
+    Fail(str)
+}
+
+/// The device meant: an exact id first, then a unique name, else the only one that is on.
+pub fn choose_device(all: Vec<Spot>, wanted: str) -> Result<Spot, str> {
+    if wanted != "" {
+        for d in all.clone() {
+            if d.id != "" && d.id == wanted { return .Ok(d.clone()) }
+        }
+        let named: Vec<Spot> = []
+        for d in all.clone() { if d.name == wanted { named.push(d.clone()) } }
+        if named.len() == 1u64 { return .Ok(named[0].clone()) }
+        if named.len() > 1u64 {
+            let ids: Vec<str> = []
+            for d in named.clone() { ids.push(d.id.clone()) }
+            return .Err("Several devices are called \"$wanted\": ${std.text.join(ids, ", ")}. Say which with its id (device=).")
+        }
+        return .Err("There is no device \"$wanted\". devices do=list lists them.")
+    }
+    let on: Vec<Spot> = []
+    for d in all.clone() {
+        if d.state == "on" && (d.place == "sim" || d.place == "android" || d.place == "phone") { on.push(d.clone()) }
+    }
+    if on.len() == 1u64 { return .Ok(on[0].clone()) }
+    if on.len() == 0 { return .Err("No simulator, emulator or phone is on. Turn one on with devices do=boot device=NAME.") }
+    let names: Vec<str> = []
+    for d in on.clone() { names.push("${d.name} (${d.id})") }
+    .Err("Several devices are on: ${std.text.join(names, ", ")}. Say which with device=.")
+}
+
+/// Whether `path` is a full path to an `.app`, `.ipa` or `.apk`.
+fn install_path_ok(path: str) -> bool {
+    path.starts_with("/") && (path.ends_with(".app") || path.ends_with(".ipa") || path.ends_with(".apk"))
+}
+
+/// The place `vein open` takes for one spot, "" where it takes none here.
+fn open_place(spot: Spot) -> str {
+    match spot.place.clone() {
+        "sim" => "sim",
+        "android" => "android",
+        "phone" => "phone",
+        "mac" => "mac",
+        _ => "",
+    }
+}
+
+/// Decides a `devices` action for one spot, a path and what runs where.
+pub fn device_plan(action: str, spot: Spot, path: str, runs: Vec<Running>) -> DevicePlan {
+    match action {
+        "list" => .List,
+        "boot" => {
+            let what = if spot.id != "" { spot.id.clone() } else { spot.name.clone() }
+            .Child(["devices", "start", what])
+        },
+        "shutdown" => {
+            if spot.place == "phone" { return .Fail("A phone is turned off by hand.") }
+            if spot.place != "sim" && spot.place != "android" { return .Fail("${spot.name} needs no turning off.".clone()) }
+            for r in runs.clone() {
+                if r.pid != "" && spot.id != "" && r.device == spot.id {
+                    return .Fail("${r.app} runs on ${spot.name}. Stop it first with session do=stop.".clone())
+                }
+            }
+            if spot.state == "off" { return .Child([]) }
+            if spot.place == "sim" { .ShutdownSim } else { .ShutdownAndroid }
+        },
+        "install" => {
+            if !install_path_ok(path.clone()) { return .Fail("path must be a full path to an .app, .ipa or .apk.") }
+            let place = open_place(spot.clone())
+            if place == "" { return .Fail("${spot.name} takes no app to install.".clone()) }
+            let args: Vec<str> = ["open", path.clone(), "--on", place]
+            if spot.id != "" { args.push("--device"); args.push(spot.id.clone()) }
+            .Child(args)
+        },
+        "picture" => {
+            if spot.place == "sim" || spot.place == "android" { .Picture }
+            else { .Fail("Only a simulator or an Android device gives its screen here. For an app that vein dev runs, use picture.") }
+        },
+        "home" => {
+            if spot.place == "android" { .HomeAndroid }
+            else if spot.place == "sim" { .HomeSim(["xcrun", "simctl", "launch", spot.id.clone(), "com.apple.springboard"]) }
+            else if spot.place == "phone" { .Fail("A phone's home screen cannot be reached from here.") }
+            else { .Fail("Home is for a simulator or an Android device.") }
+        },
+        _ => .Fail("devices do takes list, boot, shutdown, install, picture or home."),
+    }
+}
+
+/// The `Device` of one spot, where the host knows it.
+fn spot_device(home: str, spot: Spot) -> Option<Device> needs { Mac } {
+    if spot.place == "sim" {
+        for d in simulators() { if d.id == spot.id { return .Some(d.clone()) } }
+    } else if spot.place == "android" {
+        for d in androids(home.clone()) { if d.id == spot.id { return .Some(d.clone()) } }
+    } else if spot.place == "phone" {
+        for d in phones() { if d.id == spot.id { return .Some(d.clone()) } }
+    }
+    .None
+}
+
+/// The `devices` tool.
+fn host_devices(server_folder: str, call: toolbox.Call) -> toolbox.Answer needs { Mac, Wires } {
+    let action = call.text("do")
+    let wanted = arg_or_extra(call.clone(), "device")
+    let path = call.text("path")
+    let home = match (try home()) {
+        .Ok(h) => h.clone(),
+        .Err(e) => return host_fail(e.words.clone()),
+    }
+    let spots = devices(home.clone())
+    if action == "list" {
+        return host_answer(device_lines(spots.clone()), .List(spots.map { d => spot_data(d.clone()) }))
+    }
+    let spot = match choose_device(spots.clone(), wanted.clone()) {
+        .Ok(s) => s.clone(),
+        .Err(why) => return host_fail(why.clone()),
+    }
+    // The path is judged before anything is started.
+    if action == "install" && !install_path_ok(path.clone()) {
+        return host_fail("path must be a full path to an .app, .ipa or .apk.")
+    }
+    if action == "install" && !exists(path.clone()) {
+        return host_fail("path must be a full path to an .app, .ipa or .apk.")
+    }
+    let runs = every_running(home.clone())
+    let cwd = match host_project(server_folder.clone(), arg_or_extra(call.clone(), "project")) {
+        .Ok(p) => p.root.clone(),
+        .Err(_) => "",
+    }
+    match device_plan(action.clone(), spot.clone(), path.clone(), runs.clone()) {
+        .List => host_answer(device_lines(spots.clone()), .List(spots.map { d => spot_data(d.clone()) })),
+        .Fail(words) => host_fail(words.clone()),
+        .Child(args) => {
+            if args.len() == 0 { return host_answer("${spot.name} is already off.".clone(), make([("device", spot_data(spot.clone()))])) }
+            if action == "boot" && spot.state == "on" {
+                return host_answer("${spot.name} is already on.".clone(), make([("device", spot_data(spot.clone()))]))
+            }
+            let all: Vec<str> = [vein_child()]
+            for a in args.clone() { all.push(a.clone()) }
+            let limit = if action == "boot" { 240 } else if action == "install" { 180 } else { 120 }
+            let r = run_child(all, cwd.clone(), limit)
+            let words = child_words(r.clone())
+            if !r.ok { return host_fail(if words == "" { "${spot.name} did not answer.".clone() } else { words.clone() }) }
+            host_answer(if words == "" { "${spot.name} done.".clone() } else { words.clone() }, make([("device", spot_data(spot.clone()))]))
+        },
+        .ShutdownSim => {
+            if slim_shutdown_and_wait(spot.id.clone()) {
+                host_answer("${spot.name} is off.".clone(), make([("device", spot_data(spot.clone()))]))
+            } else {
+                host_fail("${spot.name} would not turn off.".clone())
+            }
+        },
+        .ShutdownAndroid => {
+            let found = spot_device(home.clone(), spot.clone())
+            if found is .None { return host_fail("There is no Android device \"${spot.name}\" here any more.".clone()) }
+            let d = found ?? Device { kind: .Android, id: "", name: "" }
+            let _ = d.adb(["emu", "kill"])
+            let start = std.sys.Clock.now()
+            let gone = false
+            while ms_since(start) < 30000 {
+                if (!devices(home).any { s => s.id == spot.id && s.state == "on" }) { gone = true; break }
+                std.sys.Clock.sleep(std.time.millis(500))
+            }
+            if gone { host_answer("${spot.name} is off.".clone(), make([("device", spot_data(spot.clone()))])) }
+            else { host_fail("${spot.name} would not turn off.".clone()) }
+        },
+        .Picture => {
+            let found = spot_device(home.clone(), spot.clone())
+            if found is .None { return host_fail("There is no device \"${spot.name}\" here any more.".clone()) }
+            let d = found ?? Device { kind: .Simulator, id: "", name: "" }
+            let tmp = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/vein-device-${std.sys.Process.pid()}.png"
+            if !d.shot(tmp.clone(), false) { return host_fail("The screen of ${spot.name} could not be taken.".clone()) }
+            let bytes = try { read(tmp.clone())? } catch { Stop { .. } => return host_fail("The screen of ${spot.name} could not be read.".clone()) }
+            remove(tmp.clone())
+            toolbox.Answer {
+                words: "The screen of ${spot.name}.".clone(),
+                pictures: [bytes],
+                structured: make([("device", spot_data(spot.clone())), ("on", text(spot.place.clone())), ("id", text(spot.id.clone()))]).json(),
+                failed: false,
+            }
+        },
+        .HomeAndroid => {
+            let found = spot_device(home.clone(), spot.clone())
+            if found is .None { return host_fail("There is no Android device \"${spot.name}\" here any more.".clone()) }
+            let d = found ?? Device { kind: .Android, id: "", name: "" }
+            if d.key_event(3) { host_answer("${spot.name} is at home.".clone(), make([("device", spot_data(spot.clone()))])) }
+            else { host_fail("Home did not work on ${spot.name}.".clone()) }
+        },
+        .HomeSim(args) => {
+            let r = run_child(args.clone(), "", 15)
+            if r.ok { host_answer("${spot.name} is at home.".clone(), make([("device", spot_data(spot.clone()))])) }
+            else { host_fail("Home does not work on a simulator yet.") }
+        },
+    }
+}

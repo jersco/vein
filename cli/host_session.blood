@@ -1,0 +1,446 @@
+/// The `session` host tool: starts an app's `vein dev` and controls it. Every action that runs code
+/// runs the compiled `vein` as a child, by argv, in the project — the printing functions write to
+/// stdout, which is the MCP stream. The deciding is pure (`session_args`, `start_plan`, `choose_app`),
+/// so tests need no processes.
+namespace tool
+
+/// One start this vein's MCP server began: `$project/.vein/starts/<key>.json` with its log beside it.
+pub struct StartRecord {
+    pub pid: u64 = 0
+    pub app: str = ""
+    pub on: str = ""
+    pub device: str = ""
+    pub since: i64 = 0
+    pub file: str = ""
+}
+
+/// What a `session do=start` means.
+pub struct SessionWant {
+    pub app: str
+    pub on: str
+    pub device: str = ""
+    pub project: str = ""
+    pub seen: bool = false
+    pub vein: str = "vein"
+}
+
+/// What a start is to do, in the order it is decided.
+pub enum StartPlan {
+    /// Served at that place already.
+    Already
+    /// Building there already: join it.
+    Join
+    /// Starting already, by a record in `.vein/starts`.
+    AlreadyStarting
+    /// Live elsewhere: open that place in its session. The child's argv, without the `vein` itself.
+    Open(Vec<str>)
+    /// Desktop is to start it.
+    Desktop(DesktopAsk)
+    /// Start it here. The argv, without a shell: `goes_on` wraps it with positional arguments.
+    Spawn(Vec<str>)
+}
+
+/// The child's argv for a `session` action on `app` (no `vein` itself). `start`, `wait` and `tail`
+/// are not child's work: they return none.
+pub fn session_args(action: str, app: str, on: str, device: str) -> Vec<str> {
+    let place = if on == "" { "web" } else { on.clone() }
+    match action {
+        "stop" => ["stop", app.clone()],
+        "restart" => ["session", "again", "restart", "--app", app.clone(), "--json"],
+        "reload" => ["session", "again", "--app", app.clone(), "--json"],
+        "open" => {
+            let args: Vec<str> = ["session", "open", place.clone()]
+            if device != "" { args.push(device.clone()) }
+            args.push("--app")
+            args.push(app.clone())
+            args.push("--json")
+            args
+        },
+        "code" => ["session", "code", "--app", app.clone(), "--json"],
+        _ => [],
+    }
+}
+
+/// The argv a spawn runs: `vein dev APP PLACE`, `--quiet` on the web, the device where one is named,
+/// and `VEIN_UNSEEN=1` only on mac unseen.
+fn spawn_args(want: SessionWant) -> Vec<str> {
+    let args: Vec<str> = []
+    if want.on == "mac" && !want.seen { args.push("env"); args.push("VEIN_UNSEEN=1") }
+    args.push(want.vein.clone())
+    args.push("dev")
+    args.push(want.app.clone())
+    args.push(want.on.clone())
+    if want.device != "" { args.push("--device"); args.push(want.device.clone()) }
+    if want.on == "web" { args.push("--quiet") }
+    args
+}
+
+/// Decides a start from what runs, what starts are kept, and whether Desktop answers.
+pub fn start_plan(runs: Vec<Running>, starts: Vec<StartRecord>, desktop: Option<DesktopSaid>, want: SessionWant) -> StartPlan {
+    let served = false
+    let building = false
+    let elsewhere = false
+    for r in runs.clone() {
+        if r.app != want.app || r.pid == "" { continue }
+        if r.place == "" { building = true; continue }
+        if r.place == want.on && (want.device == "" || r.device == want.device) { served = true }
+        else { elsewhere = true }
+    }
+    if served { return .Already }
+    if building { return .Join }
+    if elsewhere { return .Open(session_args("open", want.app.clone(), want.on.clone(), want.device.clone())) }
+    for s in starts.clone() {
+        if s.app == want.app && s.on == want.on && (want.device == "" || s.device == want.device) { return .AlreadyStarting }
+    }
+    if desktop is .Some(_) {
+        return .Desktop(DesktopAsk {
+            action: "run",
+            app: want.app.clone(),
+            on: want.on.clone(),
+            device: want.device.clone(),
+            project: want.project.clone(),
+            unseen: want.on == "mac" && !want.seen,
+        })
+    }
+    .Spawn(spawn_args(want.clone()))
+}
+
+/// The app meant: `wanted` where given, else the one candidate, else why not.
+pub fn choose_app(wanted: str, candidates: Vec<str>) -> Result<str, str> {
+    if wanted != "" { return .Ok(wanted.clone()) }
+    let uniq: Vec<str> = []
+    for c in candidates.clone() { if c != "" && !has(uniq, c.clone()) { uniq.push(c.clone()) } }
+    if uniq.len() == 1u64 { return .Ok(uniq[0].clone()) }
+    if uniq.len() == 0 { return .Err("No app runs or is kept here. Start one with session do=start, or say app=.") }
+    .Err("Several apps could be meant: ${std.text.join(uniq, ", ")}. Say which with app=.")
+}
+
+/// The names in `words`, each once, in order.
+fn uniq_names(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in words.clone() { if w != "" && !has(out, w.clone()) { out.push(w.clone()) } }
+    out
+}
+
+// Start records in `.vein/starts`
+
+/// The file name of one start: the first 16 hex of sha256(`app|place|device`).
+fn start_key(app: str, on: str, device: str) -> str { sha256(std.bytes.of_str("$app|$on|$device").view_of())[0..16].clone() }
+
+/// The folder a project's starts are kept in.
+fn starts_folder(p: Project) -> str { p.path(".vein/starts") }
+
+/// The last `most` lines of `words`, each trimmed at the end.
+fn tail_lines(words: str, most: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    for line in words.split("\n") { if line.trim() != "" { lines.push(line.trim_end().clone()) } }
+    if lines.len() > most { lines.slice(lines.len() - most, lines.len()) } else { lines }
+}
+
+/// Deletes records older than 7 days whose process is gone.
+fn prune_starts(p: Project) needs { Mac } {
+    let now = seconds_now()
+    for s in starts_in(p.clone()) {
+        if s.since > 0 && now - s.since > 7 * 86400 && !goes(s.pid) { remove(s.file.clone()); remove("${s.file[0..s.file.len() - 5]}.log") }
+    }
+}
+
+/// Every start record kept in this project whose process still runs.
+fn starts_in(p: Project) -> Vec<StartRecord> needs { Mac } {
+    let out: Vec<StartRecord> = []
+    let folder = starts_folder(p)
+    for f in list(folder.clone()) {
+        if !f.name.ends_with(".json") { continue }
+        let file = "$folder/${f.name}"
+        let d = try { parse(read_text(file)?, f.name)? } catch { Stop { .. } => continue }
+        let pid = std.num.parse_u64(d.word("pid", "0")) ?? 0u64
+        if pid == 0 || !goes(pid) { continue }
+        out.push(StartRecord { pid, app: d.word("app", ""), on: d.word("on", ""), device: d.word("device", ""), since: seconds_of(d.word("since", "0")), file: file.clone() })
+    }
+    out
+}
+
+/// One start as `ps` and a `tail` tell it.
+fn start_data(s: StartRecord) -> Data needs { std.sys.Fs } {
+    let log = "${s.file[0..s.file.len() - 5]}.log"
+    let tail = try { tail_lines(read_text(log)?, 20) } catch { Stop { .. } => [] }
+    let project = if s.file == "" { "" } else { folder_of(folder_of(folder_of(s.file.clone()))) }
+    make([
+        ("project", text(project)),
+        ("app", text(s.app)),
+        ("on", text(s.on)),
+        ("device", text(s.device)),
+        ("pid", .Number("${s.pid}")),
+        ("since", .Number("${s.since}")),
+        ("by", text("mcp")),
+        ("tail", texts(tail)),
+    ])
+}
+
+/// Writes one start's record (pruning the old dead first) and keeps an empty log beside it.
+fn write_start(p: Project, app: str, on: str, device: str, pid: u64) needs { Mac } {
+    prune_starts(p.clone())
+    let folder = starts_folder(p.clone())
+    try { make_dir(folder.clone())? } catch { Stop { .. } => () }
+    let key = start_key(app.clone(), on.clone(), device.clone())
+    let file = "$folder/$key.json"
+    let said = make([("pid", .Number("$pid")), ("app", text(app)), ("on", text(on)), ("device", text(device)), ("since", .Number("${seconds_now()}"))]).json()
+    try { write(file.clone(), std.bytes.of_str(said))? } catch { Stop { .. } => () }
+    let log = "$folder/$key.log"
+    if !exists(log.clone()) { try { write(log.clone(), std.bytes.of_str(""))? } catch { Stop { .. } => () } }
+}
+
+/// The record of one start, live or not, where one is kept.
+fn start_record(p: Project, app: str, on: str, device: str) -> Option<StartRecord> needs { Mac } {
+    let file = "${starts_folder(p.clone())}/${start_key(app.clone(), on.clone(), device.clone())}.json"
+    let d = try { parse(read_text(file)?, file.clone())? } catch { Stop { .. } => return .None }
+    .Some(StartRecord {
+        pid: std.num.parse_u64(d.word("pid", "0")) ?? 0u64,
+        app: d.word("app", ""),
+        on: d.word("on", ""),
+        device: d.word("device", ""),
+        since: seconds_of(d.word("since", "0")),
+        file: file.clone(),
+    })
+}
+
+/// The last 60 lines a kept start said.
+fn start_tail(p: Project, s: StartRecord) -> Vec<str> needs { Mac } {
+    let log = "${s.file[0..s.file.len() - 5]}.log"
+    try { tail_lines(read_text(log)?, 60) } catch { Stop { .. } => [] }
+}
+
+/// Runs a child `vein` action in the project and answers with its words (and its JSON where it speaks JSON).
+fn session_child(p: Project, args: Vec<str>, seconds: u64, done_words: str) -> toolbox.Answer needs { Mac } {
+    let all: Vec<str> = [vein_child()]
+    for a in args.clone() { all.push(a.clone()) }
+    let r = run_child(all, p.root.clone(), seconds)
+    let out = child_words(r.clone())
+    if !r.ok { return host_fail(if out == "" { "${std.text.join(args.clone(), " ")} did not finish." } else { out.clone() }) }
+    let data = try { parse(out.clone(), "vein")? } catch { Stop { .. } => .Null }
+    host_answer(if data is .Null { if out == "" { done_words.clone() } else { out.clone() } } else { done_words.clone() }, data)
+}
+
+/// What a served run says of its last save.
+fn wrong_of(runs: Vec<Running>, app: str) -> str {
+    for r in runs.clone() { if r.app == app && r.wrong != "" { return r.wrong.clone() } }
+    ""
+}
+
+/// The `session` tool.
+fn host_session(server_folder: str, mut call: toolbox.Call) -> toolbox.Answer needs { Mac, Wires } {
+    let action = call.text("do")
+    let app_given = arg_or_extra(call.clone(), "app")
+    let on = arg_or_extra(call.clone(), "on")
+    let device_given = arg_or_extra(call.clone(), "device")
+    let project_given = arg_or_extra(call.clone(), "project")
+    let seen = call.flag("seen")
+    let seconds_given = call.whole("seconds", 45)
+    let p = match host_project(server_folder.clone(), project_given.clone()) {
+        .Ok(p) => p.clone(),
+        .Err(why) => return host_fail(why.clone()),
+    }
+    if action == "start" { return session_start(p.clone(), app_given.clone(), on.clone(), device_given.clone(), project_given.clone(), seen) }
+    if action == "wait" { return session_wait(p.clone(), mut call, app_given.clone(), on.clone(), device_given.clone(), seconds_given) }
+    if action == "tail" { return session_tail(p.clone(), app_given.clone(), on.clone(), device_given.clone()) }
+    // stop, restart, reload, open, code: all are a child's work on one app.
+    let runs = p.running()
+    let candidates: Vec<str> = []
+    for r in runs.clone() { candidates.push(r.app.clone()) }
+    let app = match choose_app(app_given.clone(), candidates.clone()) {
+        .Ok(a) => a.clone(),
+        .Err(why) => return host_fail(why.clone()),
+    }
+    if action == "restart" || action == "reload" || action == "open" {
+        if (!runs.any { r => r.app == app && r.pid != "" }) {
+            return host_fail("$app does not run. Start it with session do=start.".clone())
+        }
+    }
+    let device_id = match device_id_or(p.clone(), device_given.clone()) {
+        .Ok(id) => id.clone(),
+        .Err(why) => return host_fail(why.clone()),
+    }
+    let args = session_args(action.clone(), app.clone(), on.clone(), device_id.clone())
+    let (limit, done): (u64, str) = match action.clone() {
+        "stop" => (60, "$app stopped."),
+        "restart" => (600, "$app restarted."),
+        "reload" => (600, "$app rebuilt."),
+        "open" => (600, "$app opened."),
+        "code" => (15, "Vein Go is open."),
+        _ => (600, "Done."),
+    }
+    let said = session_child(p.clone(), args.clone(), limit, done.clone())
+    if action == "code" && !said.failed && said.structured != "" {
+        // The child's JSON is the answer ({link, mark, qr}); say it in words too.
+        let d = try { parse(said.structured.clone(), "code")? } catch { Stop { .. } => .Null }
+        if d is .Dict(_) {
+            return host_answer("Scan it with Vein Go, or type this into it: ${d.word("mark", "")} (${d.word("link", "")}).", d)
+        }
+    }
+    said
+}
+
+/// `device_given` as the id stored for it, or why not where a name is several devices'.
+fn device_id_or(p: Project, device_given: str) -> Result<str, str> needs { Mac } {
+    if device_given == "" { return .Ok("") }
+    device_id_for(devices(p.home.clone()), device_given.clone())
+}
+
+/// `session do=start`, under the starts lock, in the order `start_plan` decides.
+fn session_start(p: Project, app_given: str, on: str, device_given: str, project_given: str, seen: bool) -> toolbox.Answer needs { Mac, Wires } {
+    let places: Vec<str> = ["web", "sim", "mac", "android"]
+    if on == "" || !has(places, on.clone()) {
+        return host_fail("Say the place: on=web, sim, mac or android.")
+    }
+    let device = match device_id_or(p.clone(), device_given.clone()) {
+        .Ok(id) => id.clone(),
+        .Err(why) => return host_fail(why.clone()),
+    }
+    let folder = starts_folder(p.clone())
+    match (try { make_dir(folder.clone())?; lock("$folder/lock")? }) {
+        .Ok(fd) => {
+            let answer = session_start_locked(p.clone(), app_given.clone(), on.clone(), device.clone(), project_given.clone(), seen)
+            unlock(fd)
+            answer
+        },
+        .Err(e) => host_fail(e.words.clone()),
+    }
+}
+
+fn session_start_locked(p: Project, app_given: str, on: str, device: str, project_given: str, seen: bool) -> toolbox.Answer needs { Mac, Wires } {
+    let runs = p.running()
+    let starts = starts_in(p.clone())
+    let candidates: Vec<str> = []
+    for r in runs.clone() { candidates.push(r.app.clone()) }
+    for s in starts.clone() { candidates.push(s.app.clone()) }
+    for a in p.apps.clone() { candidates.push(a.name.clone()) }
+    let app = match choose_app(app_given.clone(), candidates.clone()) {
+        .Ok(a) => a.clone(),
+        .Err(why) => return host_fail(why.clone()),
+    }
+    let want = SessionWant { app: app.clone(), on: on.clone(), device: device.clone(), project: if project_given == "" { p.root.clone() } else { project_given.clone() }, seen, vein: vein_child() }
+    let probe = desktop_ask_ms(DesktopAsk { action: "state" }, 3000)
+    let desktop: Option<DesktopSaid> = if probe.ok { .Some(probe.clone()) } else { .None }
+    let reach = reach_data(p.root.clone(), app.clone(), on.clone(), device.clone())
+    match start_plan(runs.clone(), starts.clone(), desktop, want.clone()) {
+        .Already => host_answer("$app is already running on $on.", make([("status", text("already_running")), ("reach", reach.clone())])),
+        .Join => host_answer("$app is building on $on; joined.".clone(), make([("status", text("building")), ("reach", reach.clone())])),
+        .AlreadyStarting => host_answer("$app is already starting on $on. session do=wait says when it runs.", make([("status", text("starting")), ("reach", reach.clone())])),
+        .Open(args) => session_child(p.clone(), args.clone(), 600, "$app opened on $on."),
+        .Desktop(ask) => {
+            let said = desktop_ask(ask.clone())
+            if said.ok {
+                host_answer(if said.words == "" { "$app is starting on $on through Vein Desktop.".clone() } else { said.words.clone() }, make([("status", text("starting")), ("reach", reach.clone()), ("state", said.state.clone())]))
+            } else {
+                host_fail(said.words.clone(), if said.code == "" { "failed" } else { said.code.clone() })
+            }
+        },
+        .Spawn(args) => {
+            let key = start_key(app.clone(), on.clone(), device.clone())
+            let log = "${starts_folder(p.clone())}/$key.log"
+            let pid = p.goes_on(args.clone(), log.clone())
+            if pid == 0 { return host_fail("The start of $app on $on did not begin. Its output is kept in .vein/starts/$key.log.".clone()) }
+            write_start(p.clone(), app.clone(), on.clone(), device.clone(), pid)
+            host_answer("$app is starting on $on.", make([("status", text("starting")), ("reach", reach.clone()), ("pid", .Number("$pid"))]))
+        },
+    }
+}
+
+/// `session do=wait`: polls what runs every 500 ms up to `seconds` (1–600), says progress where the
+/// client asked for it, and the last of the output beside the verdict.
+fn session_wait(p: Project, mut call: toolbox.Call, app_given: str, on: str, device_given: str, seconds_given: i64) -> toolbox.Answer needs { Mac, Wires } {
+    let seconds: u64 = if seconds_given < 1 { 1 } else if seconds_given > 600 { 600 } else { seconds_given.to_u64() }
+    let runs0 = p.running()
+    let candidates: Vec<str> = []
+    for r in runs0.clone() { candidates.push(r.app.clone()) }
+    for s in starts_in(p.clone()) { candidates.push(s.app.clone()) }
+    let app = match choose_app(app_given.clone(), uniq_names(candidates.clone())) {
+        .Ok(a) => a.clone(),
+        .Err(why) => return host_fail(why.clone()),
+    }
+    let device = match device_id_or(p.clone(), device_given.clone()) {
+        .Ok(id) => id.clone(),
+        .Err(why) => return host_fail(why.clone()),
+    }
+    let record = start_record(p.clone(), app.clone(), on.clone(), device.clone())
+    let start_pid = match record.clone() { .Some(s) => s.pid, .None => 0u64 }
+    let start = std.sys.Clock.now()
+    let last_desktop: u64 = 0
+    let last_progress: u64 = 0
+    while true {
+        let runs = p.running()
+        let served_place = ""
+        for r in runs.clone() {
+            if r.app == app && r.place != "" && (on == "" || r.place == on) && (device == "" || r.device == device) { served_place = r.place.clone() }
+        }
+        if served_place != "" {
+            let wrong = wrong_of(runs.clone(), app.clone())
+            let words = if wrong == "" { "$app is running on $served_place.".clone() } else { "$app is running on $served_place, but the last save does not build.".clone() }
+            return host_answer(words, make([("status", text("running")), ("reach", reach_data(p.root.clone(), app.clone(), served_place.clone(), device.clone())), ("wrong", text(wrong))]))
+        }
+        if start_pid != 0 && !goes(start_pid) {
+            let tail = match record.clone() { .Some(s) => start_tail(p.clone(), s.clone()), .None => [] }
+            return host_answer("$app did not start. It ended before it served anywhere.".clone(), make([("status", text("failed")), ("reach", reach_data(p.root.clone(), app.clone(), on.clone(), device.clone())), ("wrong", text(wrong_of(runs.clone(), app.clone()))), ("tail", texts(tail))]), true)
+        }
+        let elapsed = ms_since(start)
+        if elapsed >= last_desktop + 2000 {
+            last_desktop = elapsed
+            let said = desktop_ask_ms(DesktopAsk { action: "state" }, 2000)
+            if said.ok {
+                for fault in said.state.at("faults").items() {
+                    if fault.word("for", "") == app || fault.word("words", "").contains(app) {
+                        return host_answer(fault.word("words", "$app did not start.".clone()), make([("status", text("failed")), ("reach", reach_data(p.root.clone(), app.clone(), on.clone(), device.clone())), ("tail", texts([]))]), true)
+                    }
+                }
+            }
+        }
+        if elapsed >= seconds * 1000 { break }
+        if elapsed >= last_progress + 2000 {
+            last_progress = elapsed
+            let _ = call.progress(elapsed.to_f64() / (seconds * 1000).to_f64(), .Some(seconds.to_f64()), "still building")
+        }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    let tail: Vec<str> = match record.clone() { .Some(s) => start_tail(p.clone(), s.clone()), .None => [] }
+    host_answer("Still building after $seconds s. Call wait again.".clone(), make([("status", text("waiting")), ("reach", reach_data(p.root.clone(), app.clone(), on.clone(), device.clone())), ("wrong", text(wrong_of(p.running(), app.clone()))), ("tail", texts(tail))]))
+}
+
+/// `session do=tail`: the last lines a kept start said, Desktop's kept starts beside them, and what
+/// the latest save did not build.
+fn session_tail(p: Project, app_given: str, on: str, device_given: str) -> toolbox.Answer needs { Mac, Wires } {
+    let runs = p.running()
+    let starts = starts_in(p.clone())
+    let candidates: Vec<str> = []
+    for r in runs.clone() { candidates.push(r.app.clone()) }
+    for s in starts.clone() { candidates.push(s.app.clone()) }
+    let app = match choose_app(app_given.clone(), candidates.clone()) {
+        .Ok(a) => a.clone(),
+        .Err(why) => return host_fail(why.clone()),
+    }
+    let device = match device_id_or(p.clone(), device_given.clone()) {
+        .Ok(id) => id.clone(),
+        .Err(why) => return host_fail(why.clone()),
+    }
+    let lines: Vec<str> = []
+    let rec = start_record(p.clone(), app.clone(), on.clone(), device.clone())
+    if rec is .Some(s) {
+        for line in start_tail(p.clone(), s.clone()) { lines.push(line.clone()) }
+    }
+    let said = desktop_ask_ms(DesktopAsk { action: "state" }, 3000)
+    if said.ok {
+        for s in said.state.at("starts").items() {
+            if s.word("app", "") == app && (on == "" || s.word("on", "") == on) {
+                for line in s.words("tail") { if !has(lines, line.clone()) { lines.push(line.clone()) } }
+            }
+        }
+    }
+    let wrong = wrong_of(runs.clone(), app.clone())
+    if wrong != "" { lines.push("Not built: ${before(wrong.clone(), "\n")}".clone()) }
+    if lines.len() == 0 {
+        if (runs.any { r => r.app == app }) {
+            return host_answer("That session was started in a terminal, which has its output. logs has what the app says.", make([("status", text("terminal")), ("reach", reach_data(p.root.clone(), app.clone(), on.clone(), device.clone())), ("tail", texts([])), ("wrong", text(wrong))]))
+        }
+        return host_answer("Nothing is being kept for $app yet. Start it with session do=start.".clone(), make([("status", text("none")), ("reach", reach_data(p.root.clone(), app.clone(), on.clone(), device.clone())), ("tail", texts([])), ("wrong", text(wrong))]))
+    }
+    host_answer(std.text.join(lines.clone(), "\n"), make([("reach", reach_data(p.root.clone(), app.clone(), on.clone(), device.clone())), ("tail", texts(lines.clone())), ("wrong", text(wrong))]))
+}

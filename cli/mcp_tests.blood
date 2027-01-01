@@ -1,9 +1,11 @@
 /// `vein mcp`: what a client is told, and the steps of `vein do run`, read before any of them runs.
 namespace tool
 
-/// A server for vein's tools, as `vein mcp` runs it.
+/// A server for vein's tools, as `vein mcp` runs it: the door tools, and the host tools only here.
 priv fn vein_server() -> toolbox.Server fails { toolbox.Error } {
-    toolbox.Server.new(mcp_config(), toolbox_tools())?
+    let table: Vec<toolbox.Tool> = [t.clone() for t in toolbox_tools()]
+    for t in host_tools() { table.push(t.clone()) }
+    toolbox.Server.new(mcp_config(), table)?
 }
 
 /// The greeting line, drained, and the session made ready.
@@ -29,8 +31,18 @@ test "a client is greeted, told the tools and nothing else" {
     }
     // About 3,000 tokens: a client pays for the list in every conversation. The `at` tool (tap at x, y, for
     // device panes) took it past 9,300; the point tools (drag_at, pinch_at, swipe_at, fling_at) and
-    // write/insert take it to 11,961 measured. A further tool means shortening a description first.
-    std.test.assert_msg(list.len() < 12_000u64, "the list of tools is ${list.len()} characters")
+    // write/insert take it to 11,961 measured. The four host tools bring it to 14,207 measured (the
+    // spec's arithmetic — ps 194, session 594, devices 421, desktop 955 over 11,959 — said 14,123 with
+    // a 14,200 cap, but the real schema writer also writes each title, the `seconds` default and the
+    // required lists): cap 14,250. A further tool means shortening a description first.
+    std.test.assert_msg(list.len() < 14_250u64, "the list of tools is ${list.len()} characters")
+    for name in ["ps", "session", "devices", "desktop"] {
+        assert list.contains("\"name\":\"$name\"")
+    }
+    assert ABOUT.len() == 482u64
+    let extras: Vec<str> = []
+    for e in mcp_config().extras.clone() { extras.push(e.name.clone()) }
+    assert extras == ["app", "on", "device", "seat", "project"]
     let bad = server.feed("{")
     assert bad is .None
     assert std.text.join(server.take_lines(), "\n").contains("-32700")
@@ -42,9 +54,9 @@ test "a client is greeted, told the tools and nothing else" {
 test "arguments go by name into the table's order" {
     let server = vein_server()?
     let _hello = ready(mut server)
-    let .Some(.ToolCall(call)) = server.feed("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"tap\",\"arguments\":{\"target\":\"Save\",\"nth\":1,\"on\":\"web\"}}}") else { assert false; return }
+    let .Some(.ToolCall(call)) = server.feed("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"tap\",\"arguments\":{\"target\":\"Save\",\"nth\":1,\"on\":\"web\",\"device\":\"UDID\",\"seat\":\"ann\",\"project\":\"/tmp/p\"}}}") else { assert false; return }
     assert call.flat()[0] == "Save" && call.flat()[4] == "1" && call.flat()[1] == ""
-    assert call.extra_text("on") == "web" && call.extra_text("app") == ""
+    assert call.extra_text("on") == "web" && call.extra_text("app") == "" && call.extra_text("device") == "UDID" && call.extra_text("seat") == "ann" && call.extra_text("project") == "/tmp/p"
     let refused = server.feed("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"tap\",\"arguments\":{\"target\":\"Save\",\"force\":true}}}")
     assert refused is .None
     let said = std.text.join(server.take_lines(), "\n")
@@ -88,4 +100,29 @@ test "a tool asked the old way says what to write, and nothing is done" {
     assert std.text.join(server.take_lines(), "\n").contains("-32602")
     try { refuse_old("turn", [], [("degrees", "45"), ("target", "Map")])?; assert false } catch { Stop { words } => assert words.contains("is now `pinch Map 1 --turn 45`") }
     try { refuse_old("wait", [], [("seconds", "2")])?; refuse_old("scroll", [], [("way", "down")])?; refuse_old("swipe", [], [("target", "Inbox"), ("way", "left")])? } catch { Stop { words } => std.test.assert_msg(false, words.clone()) }
+}
+
+test "a host call parses whole, and its plan names the child's argv" {
+    // The server hands parsed calls to the doing; the child's argv is asserted at the plan, where
+    // `host_session` and `host_devices` build it (no child runs in a test).
+    let server = vein_server()?
+    let _hello = ready(mut server)
+    let .Some(.ToolCall(ps)) = server.feed("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"ps\",\"arguments\":{}}}") else { assert false; return }
+    assert ps.tool.name == "ps" && ps.tool.args.len() == 0 && ps.tool.alone
+    let .Some(.ToolCall(session)) = server.feed("{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{\"name\":\"session\",\"arguments\":{\"do\":\"stop\",\"app\":\"game\"}}}") else { assert false; return }
+    assert session.tool.name == "session" && session.text("do") == "stop" && session.text("app") == "game"
+    assert session_args(session.text("do"), session.text("app"), session.text("on"), session.text("device")) == ["stop", "game"]
+    let .Some(.ToolCall(devices)) = server.feed("{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{\"name\":\"devices\",\"arguments\":{\"do\":\"boot\",\"device\":\"UDID1\"}}}") else { assert false; return }
+    assert devices.tool.name == "devices" && devices.text("do") == "boot" && devices.text("device") == "UDID1"
+    match device_plan(devices.text("do"), Spot { place: "sim", name: "iPhone 17", id: "UDID1", state: "off" }, "", []) {
+        .Child(args) => assert args == ["devices", "start", "UDID1"],
+        _ => assert false,
+    }
+    let .Some(.ToolCall(desktop)) = server.feed("{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\",\"params\":{\"name\":\"desktop\",\"arguments\":{\"do\":\"state\"}}}") else { assert false; return }
+    assert desktop.tool.name == "desktop" && desktop.text("do") == "state" && desktop.tool.alone
+    // A host tool is refused as a step of run.
+    let refused = server.feed("{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"tools/call\",\"params\":{\"name\":\"run\",\"arguments\":{\"steps\":[{\"tool\":\"session\",\"arguments\":{\"do\":\"stop\"}}]}}}")
+    assert refused is .None
+    let said = std.text.join(server.take_lines(), "\n")
+    assert said.contains("cannot be a step") && said.contains("\"isError\":true")
 }

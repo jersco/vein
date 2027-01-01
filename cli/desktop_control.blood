@@ -1,0 +1,145 @@
+/// Vein Desktop's control channel, from the client's side: Desktop listens on loopback TCP with a token
+/// (`~/.vein/desktop/control/<pid>.json` says how to reach it, protocol 1), and one JSON line asks, one
+/// JSON line answers. What the client says when Desktop is missing, too old, of another protocol, several
+/// at once, or silent is in `desktop_ask`.
+namespace tool
+
+/// The wire version this vein speaks.
+pub const CONTROL_PROTOCOL: u64 = 1
+/// The longest answer kept, in bytes.
+const CONTROL_MOST: u64 = 262144
+/// How long a caller waits for Desktop to answer, in ms.
+const CONTROL_MS: u64 = 10000
+
+/// One Desktop that says where its control door is.
+pub struct DesktopFile {
+    pub protocol: u64
+    pub version: str
+    pub pid: u64
+    pub port: u16
+    pub token: str
+    pub started_at: u64 = 0
+    pub app: str = ""
+    pub file: str = ""
+}
+
+/// What one ask of Desktop carries. `action` is the wire's `do`.
+pub struct DesktopAsk {
+    pub action: str
+    pub pane: str = ""
+    pub to: str = ""
+    pub app: str = ""
+    pub on: str = ""
+    pub device: str = ""
+    pub project: str = ""
+    pub unseen: bool = false
+}
+
+/// What Desktop answered, or why it could not be asked: `code` is the answer's, or `none`, `version`
+/// (the file's protocol differs, or the answer says so), `quiet` (no answer in time) or `bad`.
+pub struct DesktopSaid {
+    pub ok: bool = false
+    pub code: str = ""
+    pub words: str = ""
+    pub state: Data = .Null
+}
+
+/// Where Desktop writes how to reach it.
+pub fn desktop_control_dir() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/.vein/desktop/control" }
+
+fn said_none() -> DesktopSaid { DesktopSaid { ok: false, code: "none", words: "Vein Desktop is not open. Open it with desktop do=open." } }
+
+fn said_quiet(ms: u64) -> DesktopSaid {
+    let how = if ms % 1000 == 0 { "${ms / 1000} s" } else { "$ms ms" }
+    DesktopSaid { ok: false, code: "quiet", words: "Vein Desktop did not answer in $how. It may have done it: ask desktop do=state.".clone() }
+}
+
+/// The words for a Desktop that is open but wrote no control file, and none where `pgrep` finds none.
+pub fn desktop_too_old() -> Option<str> needs { Mac } {
+    for line in run(["pgrep", "-f", "Vein Desktop.app/Contents/MacOS/"]).out.lines() {
+        let pid = (std.num.parse_u64(line.trim()) ?? 0u64)
+        if pid != 0 { return .Some("Vein Desktop is open (pid $pid) but is too old to be controlled. Quit it, then desktop do=open.".clone()) }
+    }
+    .None
+}
+
+/// The Desktops in `dir`, by pid: files that parse as control files. A file whose process is gone is removed.
+fn desktops_in(dir: str) -> Vec<DesktopFile> needs { Mac } {
+    let out: Vec<DesktopFile> = []
+    for f in list(dir.clone()) {
+        if !f.name.ends_with(".json") { continue }
+        let file = "$dir/${f.name}"
+        let d = try { parse(read_text(file)?, f.name)? } catch { Stop { .. } => continue }
+        let pid = std.num.parse_u64(d.word("pid", "0")) ?? 0u64
+        if pid == 0 || !goes(pid) { remove(file.clone()); continue }
+        out.push(DesktopFile {
+            protocol: std.num.parse_u64(d.word("protocol", "0")) ?? 0u64,
+            version: d.word("version", ""),
+            pid,
+            port: (std.num.parse_u64(d.word("port", "0")) ?? 0u64).to_u16(),
+            token: d.word("token", ""),
+            started_at: std.num.parse_u64(d.word("started_at", "0")) ?? 0u64,
+            app: d.word("app", ""),
+            file: file.clone(),
+        })
+    }
+    out.sort_by { a, b => a.pid.cmp(b.pid) }
+    out
+}
+
+/// Every Vein Desktop that is open and controllable, by pid.
+pub fn desktops() -> Vec<DesktopFile> needs { Mac } { desktops_in(desktop_control_dir()) }
+
+/// The one JSON line an ask sends, apart from the token that goes before it.
+fn control_line(ask: DesktopAsk, id: str) -> str {
+    make([
+        ("v", .Number("$CONTROL_PROTOCOL")),
+        ("id", text(id)),
+        ("do", text(ask.action)),
+        ("pane", text(ask.pane)),
+        ("to", text(ask.to)),
+        ("app", text(ask.app)),
+        ("on", text(ask.on)),
+        ("device", text(ask.device)),
+        ("project", text(ask.project)),
+        ("unseen", .Flag(ask.unseen)),
+    ]).json()
+}
+
+/// Asks Desktop in `dir` one thing, waiting up to `ms` for its answer. No automatic retry: after silence
+/// the words say the action may have happened.
+fn desktop_ask_in(ask: DesktopAsk, dir: str, ms: u64) -> DesktopSaid needs { Mac, Wires } {
+    let all = desktops_in(dir.clone())
+    if all.len() > 1u64 {
+        let parts: Vec<str> = []
+        for d in all { parts.push("pid ${d.pid} (${d.version})") }
+        return DesktopSaid { ok: false, code: "several", words: "Several Vein Desktops are open: ${std.text.join(parts, ", ")}. Quit all but one.".clone() }
+    }
+    if all.len() == 0 { return said_none() }
+    let d = all[0].clone()
+    if d.protocol != CONTROL_PROTOCOL {
+        return DesktopSaid { ok: false, code: "version", words: "Vein Desktop ${d.protocol} speaks control 1 and this vein $CONTROL_PROTOCOL speaks control 2. Quit Vein Desktop, then desktop do=open.".clone() }
+    }
+    let id = try { std.text.to_hex(std.sys.Random.bytes(8)?) } catch { std.os.Errno { .. } => "0000000000000000" }
+    let line = "${d.token} ${control_line(ask.clone(), id.clone())}"
+    match ask_line(d.port, line, CONTROL_MOST, ms) {
+        .Gone => { remove(d.file.clone()); said_none() },
+        .Quiet => said_quiet(ms),
+        .Said(answer) => {
+            let said = try { parse(answer.clone(), "Vein Desktop")? } catch { Stop { .. } => return DesktopSaid { ok: false, code: "bad", words: answer.clone() } }
+            let code = said.word("code", "")
+            let words = said.word("words", "")
+            let v = std.num.parse_u64(said.word("v", "")) ?? 0u64
+            if v != CONTROL_PROTOCOL || code == "version" {
+                return DesktopSaid { ok: false, code: "version", words: if words == "" { "Vein Desktop speaks another control version. Quit it, then desktop do=open." } else { words.clone() } }
+            }
+            DesktopSaid { ok: said.flag("ok"), code: code.clone(), words, state: said.at("state") }
+        },
+    }
+}
+
+/// Asks Vein Desktop one thing, waiting up to `ms` for its answer.
+pub fn desktop_ask_ms(ask: DesktopAsk, ms: u64) -> DesktopSaid needs { Mac, Wires } { desktop_ask_in(ask, desktop_control_dir(), ms) }
+
+/// Asks Vein Desktop one thing, waiting up to 10 s for its answer.
+pub fn desktop_ask(ask: DesktopAsk) -> DesktopSaid needs { Mac, Wires } { desktop_ask_ms(ask, CONTROL_MS) }

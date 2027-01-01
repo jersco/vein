@@ -128,17 +128,16 @@ pub enum Reply {
     Said(str)
 }
 
-/// Says `words` at the door of a session and waits up to `ms` for the line it answers.
-pub fn ask_session(port: u16, token: str, words: Vec<str>, ms: u64) -> Reply needs { Mac, Wires } {
+/// Sends the one line `line` to a loopback door at `port` and waits up to `ms` for the one line it answers,
+/// with an answer of at most `most` bytes. `.Gone` where nothing listens there.
+pub fn ask_line(port: u16, line: str, most: u64, ms: u64) -> Reply needs { Mac, Wires } {
     let fd = try {
         let c = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
         std.os.into_raw(move c)
     } catch { std.sys.IoError { .. } => -1 }
     if fd < 0 { return .Gone }
-    let fields: Vec<str> = [token.clone()]
-    for w in words { fields.push(w.clone()) }
     let out = std.bytes.Bytes.new()
-    out.push_str(drive.wire.pack(fields))
+    out.push_str(line)
     out.push_byte('\n')
     let _ = send_within(fd, out.view_of())
     let got = std.bytes.Bytes.new()
@@ -146,12 +145,20 @@ pub fn ask_session(port: u16, token: str, words: Vec<str>, ms: u64) -> Reply nee
     let answer: Reply = .Quiet
     while ms_since(start) < ms {
         let read: i64 = try { std.sys.read_fd_within(fd, "vein dev", mut got, 200_000_000u64, false)?.to_i64() } catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { -1i64 } else { 0i64 } }
-        let line = std.text.from_utf8_lossy(got.view_of())
-        if line.contains("\n") { answer = .Said(line.split("\n")[0].clone()); break }
+        let words = std.text.from_utf8_lossy(got.view_of())
+        if words.contains("\n") { answer = .Said(words.split("\n")[0].clone()); break }
+        if got.len() > most { break }
         if read == 0i64 { break }
     }
     shut(fd)
     answer
+}
+
+/// Says `words` at the door of a session and waits up to `ms` for the line it answers.
+pub fn ask_session(port: u16, token: str, words: Vec<str>, ms: u64) -> Reply needs { Mac, Wires } {
+    let fields: Vec<str> = [token.clone()]
+    for w in words { fields.push(w.clone()) }
+    ask_line(port, drive.wire.pack(fields), 1_000_000, ms)
 }
 
 // What a session writes down of itself

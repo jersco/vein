@@ -1,0 +1,299 @@
+/// The MCP host tools: their pure plans (`session_args`, `start_plan`, `device_plan`,
+/// `choose_device`, `choose_app`), the table's shape, and Desktop's control client over a fake
+/// loopback Desktop. No child `vein` is run here, and no real Desktop is launched.
+namespace tool
+
+fn run_at(app: str, place: str, device: str) -> Running {
+    Running { app: app.clone(), place: place.clone(), what: "", pid: "123", project: "/p", device: device.clone() }
+}
+
+fn spot_of(place: str, name: str, id: str, state: str) -> Spot {
+    Spot { place: place.clone(), name: name.clone(), id: id.clone(), state: state.clone() }
+}
+
+test "the host tools are alone, titled as told, and absent from vein do and its help" {
+    let hosts = host_tools()
+    assert hosts.len() == 4u64
+    assert hosts[0].name == "ps" && hosts[0].title == "What runs" && hosts[0].reads && !hosts[0].destroys && hosts[0].args.len() == 0
+    assert hosts[1].name == "session" && hosts[1].title == "Run an app" && hosts[1].destroys
+    assert hosts[2].name == "devices" && hosts[2].title == "Devices" && hosts[2].destroys
+    assert hosts[3].name == "desktop" && hosts[3].title == "Vein Desktop" && hosts[3].destroys
+    for t in hosts.clone() {
+        assert t.alone
+        assert !toolbox_tools().any { x => x.name == t.name }
+        assert is_host_tool(t.name.clone())
+    }
+    assert !is_host_tool("tap")
+    let help = drive_help()
+    for name in ["ps", "session", "devices", "desktop"] {
+        assert !help.contains("\n  $name  ")
+    }
+    // The `device` of `devices` carries its about; `app`/`on`/`device`/`project` on the other two are said once.
+    assert hosts[2].args[1].name == "device" && hosts[2].args[1].about == "id or name" && !hosts[2].args[1].say_once
+    for t in [hosts[1].clone(), hosts[3].clone()] {
+        for extra in ["app", "on", "device", "project"] {
+            let found = false
+            for k in 0..t.args.len() { let a = t.args[k].clone(); if a.name == extra { found = true; assert a.takes is .Text && a.say_once } }
+            assert found
+        }
+    }
+    assert hosts[1].args[5].name == "seen" && hosts[1].args[5].takes is .Flag && hosts[1].args[5].about == "start: on mac, with a window"
+    assert hosts[1].args[6].name == "seconds" && hosts[1].args[6].takes is .Whole && hosts[1].args[6].default == "45"
+    assert hosts[3].args[0].choices.len() == 23u64
+    assert hosts[1].args[0].choices == ["start", "stop", "restart", "reload", "open", "code", "wait", "tail"]
+    assert hosts[2].args[0].choices == ["list", "boot", "shutdown", "install", "picture", "home"]
+}
+
+test "session_args names the child's argv exactly, and stop never goes bare" {
+    assert session_args("stop", "game", "", "") == ["stop", "game"]
+    assert session_args("restart", "game", "", "") == ["session", "again", "restart", "--app", "game", "--json"]
+    assert session_args("reload", "game", "", "") == ["session", "again", "--app", "game", "--json"]
+    assert session_args("open", "game", "", "") == ["session", "open", "web", "--app", "game", "--json"]
+    assert session_args("open", "game", "sim", "UDID1") == ["session", "open", "sim", "UDID1", "--app", "game", "--json"]
+    assert session_args("code", "game", "", "") == ["session", "code", "--app", "game", "--json"]
+    assert session_args("wait", "game", "", "").len() == 0
+    assert session_args("tail", "game", "", "").len() == 0
+    assert session_args("start", "game", "web", "").len() == 0
+}
+
+test "choose_app takes the explicit one, the only one, and refuses several by name" {
+    assert (choose_app("game", ["notes"]).ok() ?? "") == "game"
+    assert (choose_app("", ["game", "game"]).ok() ?? "") == "game"
+    assert (choose_app("", ["game", "notes"]).err() ?? "").contains("game")
+    assert (choose_app("", []).err() ?? "").contains("session do=start")
+}
+
+test "every start_plan branch, in the order it is decided" {
+    let want = SessionWant { app: "game", on: "sim", vein: "vein" }
+    let said = DesktopSaid { ok: true, words: "ok" }
+    // Already served there.
+    match start_plan([run_at("game", "sim", "UDID1")], [], .None, want.clone()) { .Already => (), _ => assert false }
+    // Building there: a pid and no place yet.
+    match start_plan([run_at("game", "", "")], [], .None, want.clone()) { .Join => (), _ => assert false }
+    // Live elsewhere: open the wanted place in its session.
+    match start_plan([run_at("game", "web", "")], [], .None, want.clone()) {
+        .Open(args) => assert args == ["session", "open", "sim", "--app", "game", "--json"],
+        _ => assert false,
+    }
+    // A live start record of its own.
+    match start_plan([], [StartRecord { pid: 55, app: "game", on: "sim" }], .None, want.clone()) { .AlreadyStarting => (), _ => assert false }
+    // Desktop answers: it starts the app, unseen only on mac unseen.
+    match start_plan([], [], .Some(said.clone()), want.clone()) {
+        .Desktop(ask) => assert ask.action == "run" && ask.app == "game" && ask.on == "sim" && !ask.unseen,
+        _ => assert false,
+    }
+    let mac_want = SessionWant { app: "game", on: "mac", vein: "vein" }
+    match start_plan([], [], .Some(said.clone()), mac_want.clone()) {
+        .Desktop(ask) => assert ask.unseen,
+        _ => assert false,
+    }
+    // Otherwise spawn it here, by argv.
+    match start_plan([], [], .None, SessionWant { app: "game", on: "web", vein: "vein" }) {
+        .Spawn(args) => assert args == ["vein", "dev", "game", "web", "--quiet"],
+        _ => assert false,
+    }
+    match start_plan([], [], .None, mac_want.clone()) {
+        .Spawn(args) => assert args == ["env", "VEIN_UNSEEN=1", "vein", "dev", "game", "mac"],
+        _ => assert false,
+    }
+    match start_plan([], [], .None, SessionWant { app: "game", on: "mac", seen: true, vein: "vein" }) {
+        .Spawn(args) => assert args == ["vein", "dev", "game", "mac"],
+        _ => assert false,
+    }
+    match start_plan([], [], .None, SessionWant { app: "game", on: "sim", device: "UDID1", vein: "vein" }) {
+        .Spawn(args) => assert args == ["vein", "dev", "game", "sim", "--device", "UDID1"],
+        _ => assert false,
+    }
+}
+
+test "choose_device: exact id, unique name, duplicate name, and the only one on" {
+    let all: Vec<Spot> = [
+        spot_of("sim", "iPhone 17", "UDID1", "on"),
+        spot_of("sim", "iPhone 17", "UDID2", "off"),
+        spot_of("web", "A browser on this computer", "", "ready"),
+    ]
+    match choose_device(all.clone(), "UDID2") { .Ok(d) => assert d.id == "UDID2", .Err(_) => assert false }
+    let dup = choose_device(all.clone(), "iPhone 17")
+    assert dup.clone().is_err() && (dup.clone().err() ?? "").contains("UDID1") && (dup.err() ?? "").contains("UDID2")
+    match choose_device(all.clone(), "") { .Ok(d) => assert d.id == "UDID1", .Err(_) => assert false }
+    let none_on: Vec<Spot> = [spot_of("sim", "iPhone 17", "UDID1", "off")]
+    assert choose_device(none_on, "").is_err()
+    assert choose_device(all.clone(), "nope").is_err()
+}
+
+test "every device_plan branch" {
+    let sim = spot_of("sim", "iPhone 17", "UDID1", "on")
+    let sim_off = spot_of("sim", "iPhone 17", "UDID1", "off")
+    let android = spot_of("android", "Pixel", "SERIAL1", "on")
+    let phone = spot_of("phone", "My Phone", "PHONE1", "on")
+    match device_plan("list", sim.clone(), "", []) { .List => (), _ => assert false }
+    match device_plan("boot", sim_off.clone(), "", []) {
+        .Child(args) => assert args == ["devices", "start", "UDID1"],
+        _ => assert false,
+    }
+    match device_plan("shutdown", phone.clone(), "", []) {
+        .Fail(w) => assert w == "A phone is turned off by hand.",
+        _ => assert false,
+    }
+    match device_plan("shutdown", sim.clone(), "", [run_at("game", "sim", "UDID1")]) {
+        .Fail(w) => assert w == "game runs on iPhone 17. Stop it first with session do=stop.",
+        _ => assert false,
+    }
+    match device_plan("shutdown", sim.clone(), "", []) { .ShutdownSim => (), _ => assert false }
+    match device_plan("shutdown", android.clone(), "", []) { .ShutdownAndroid => (), _ => assert false }
+    match device_plan("shutdown", sim_off.clone(), "", []) {
+        .Child(args) => assert args.len() == 0,
+        _ => assert false,
+    }
+    match device_plan("install", sim.clone(), "rel/Game.app", []) {
+        .Fail(w) => assert w == "path must be a full path to an .app, .ipa or .apk.",
+        _ => assert false,
+    }
+    match device_plan("install", sim.clone(), "/tmp/Game.zip", []) { .Fail(_) => (), _ => assert false }
+    match device_plan("install", sim.clone(), "/tmp/Game.app", []) {
+        .Child(args) => assert args == ["open", "/tmp/Game.app", "--on", "sim", "--device", "UDID1"],
+        _ => assert false,
+    }
+    match device_plan("picture", sim.clone(), "", []) { .Picture => (), _ => assert false }
+    match device_plan("picture", phone.clone(), "", []) {
+        .Fail(w) => assert w.contains("Only a simulator or an Android device"),
+        _ => assert false,
+    }
+    match device_plan("home", android.clone(), "", []) { .HomeAndroid => (), _ => assert false }
+    match device_plan("home", sim.clone(), "", []) {
+        .HomeSim(args) => assert args == ["xcrun", "simctl", "launch", "UDID1", "com.apple.springboard"],
+        _ => assert false,
+    }
+    match device_plan("home", phone.clone(), "", []) {
+        .Fail(w) => assert w == "A phone's home screen cannot be reached from here.",
+        _ => assert false,
+    }
+}
+
+// A fake Vein Desktop over loopback TCP
+
+/// Answers one caller (or hangs, saying nothing, where `hang`), then closes.
+priv fn fake_desktop(listener: i32, reply: str, hang: bool) -> u64 needs { std.sys.Net, std.sys.Clock } {
+    let l = std.os.from_raw(listener)
+    let called: u64 = 0
+    for _ in 0..400 {
+        let got = try {
+            let c = std.sys.Net.accept_nonblocking(l)?
+            std.sys.Net.set_nonblocking(c, false) ?? ()
+            let asked = std.bytes.Bytes.new()
+            let _ = std.sys.Net.recv_upto(c, mut asked, 8192) ?? 0
+            if hang { std.sys.Clock.sleep(std.time.millis(1200)) }
+            else { std.sys.Net.send(c, std.bytes.of_str("$reply\n").view_of()) ?? () }
+            std.sys.Net.close(move c) ?? ()
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if got { called = 1; break }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    std.sys.Net.close(move l) ?? ()
+    called
+}
+
+/// A free loopback port with a listener on it, as a raw fd.
+priv fn fake_listener() -> (i32, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?
+    std.sys.Net.set_nonblocking(l, true) ?? ()
+    let port = std.sys.Net.local_port(l) ?? 0u16
+    (std.os.into_raw(move l), port)
+}
+
+fn control_temp(name: str) -> str needs { Mac } {
+    let at = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/vein-desktop-$name-${std.sys.Process.pid()}"
+    let _ = run(["rm", "-rf", at.clone()])
+    try { make_dir(at.clone())? } catch { Stop { .. } => () }
+    at
+}
+
+fn write_control(dir: str, pid: u64, protocol: u64, port: u16, version: str) needs { Mac } {
+    let said = "{\"protocol\":$protocol,\"version\":\"$version\",\"pid\":$pid,\"port\":$port,\"token\":\"t0k\",\"started_at\":1,\"app\":\"/x/Vein Desktop.app\"}"
+    try { write("$dir/$pid.json", std.bytes.of_str(said))? } catch { Stop { .. } => () }
+}
+
+/// Asks the fake Desktop listening on `fd` in `dir`, which answers with `reply` (or hangs), waiting up to `ms`.
+priv fn asked_fake(dir: str, fd: i32, reply: str, hang: bool, ms: u64) -> DesktopSaid needs { Mac, Wires, std.tasks.Tasks } {
+    scope {
+        let asked = fork { fake_desktop(fd, reply.clone(), hang) }
+        let said = desktop_ask_in(DesktopAsk { action: "state" }, dir.clone(), ms)
+        let _calls = std.tasks.Task.join_ok(move asked)
+        said
+    }
+}
+
+test "a fake Desktop answers through desktop_ask, and its refusal passes through" {
+    provide { std.sys.Host, std.os.Libc, std.os.KqueueSys, tool.Inotify } {
+        provide { std.tasks.PoolTasks } {
+            let dir = control_temp("ok")
+            let me = std.sys.Process.pid().to_u64()
+            let (fd, port) = fake_listener()?
+            write_control(dir.clone(), me, 1, port, "0.5.23")
+            let said = asked_fake(dir.clone(), fd, "{\"v\":1,\"id\":\"x\",\"ok\":true,\"code\":\"\",\"words\":\"2 panes.\",\"state\":{\"port\":1}}", false, 3000)
+            assert said.ok && said.code == "" && said.words == "2 panes." && said.state.word("port", "") == "1"
+            let _ = run(["rm", "-rf", dir.clone()])
+            let dir2 = control_temp("refused")
+            let (fd2, port2) = fake_listener()?
+            write_control(dir2.clone(), me, 1, port2, "0.5.23")
+            let refused = asked_fake(dir2.clone(), fd2, "{\"v\":1,\"id\":\"x\",\"ok\":false,\"code\":\"refused\",\"words\":\"Nope.\",\"state\":{}}", false, 3000)
+            assert !refused.ok && refused.code == "refused" && refused.words == "Nope."
+            let _ = run(["rm", "-rf", dir2])
+        }
+    }
+}
+
+test "a Desktop of another protocol in its file is refused with both numbers, and silence says it may have done it" {
+    provide { std.sys.Host, std.os.Libc, std.os.KqueueSys, tool.Inotify } {
+        provide { std.tasks.PoolTasks } {
+            let dir = control_temp("protocol")
+            let me = std.sys.Process.pid().to_u64()
+            write_control(dir.clone(), me, 2, 9, "0.5.24")
+            let said = desktop_ask_in(DesktopAsk { action: "state" }, dir.clone(), 3000)
+            assert said.code == "version"
+            assert said.words == "Vein Desktop 2 speaks control 1 and this vein 1 speaks control 2. Quit Vein Desktop, then desktop do=open."
+            let _ = run(["rm", "-rf", dir.clone()])
+            let dir2 = control_temp("silence")
+            let (_fd, port) = fake_listener()?
+            write_control(dir2.clone(), me, 1, port, "0.5.23")
+            let quiet = asked_fake(dir2.clone(), _fd, "", true, 300)
+            assert quiet.code == "quiet" && quiet.words.contains("did not answer") && quiet.words.contains("may have done it")
+            let _ = run(["rm", "-rf", dir2])
+        }
+    }
+}
+
+test "a dead Desktop's file goes, a refused port is treated as none, and two Desktops are named by pid" {
+    provide { std.sys.Host, std.os.Libc, std.os.KqueueSys, tool.Inotify } {
+        provide { std.tasks.PoolTasks } {
+            let dir = control_temp("stale")
+            // A process that was, and now is not.
+            let other = std.sys.spawn_io(command(["sleep", "30"], "", []), std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
+            let dead = other.pid().to_u64()
+            std.sys.Process.kill(dead, 9) ?? ()
+            let _ = std.sys.IoChild.close(move other)?
+            write_control(dir.clone(), dead, 1, 9, "0.5.23")
+            let said = desktop_ask_in(DesktopAsk { action: "state" }, dir.clone(), 500)
+            assert said.code == "none" && !exists("$dir/$dead.json")
+            // A live pid at a port where nothing listens any more: the file goes, and it is none.
+            let me = std.sys.Process.pid().to_u64()
+            let (fd, port) = fake_listener()?
+            let l = std.os.from_raw(fd)
+            std.sys.Net.close(move l) ?? ()
+            write_control(dir.clone(), me, 1, port, "0.5.23")
+            let gone = desktop_ask_in(DesktopAsk { action: "state" }, dir.clone(), 500)
+            assert gone.code == "none" && !exists("$dir/$me.json")
+            // Two live Desktops.
+            let second = std.sys.spawn_io(command(["sleep", "30"], "", []), std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
+            let pid2 = second.pid().to_u64()
+            write_control(dir.clone(), me, 1, 9, "0.5.23")
+            write_control(dir.clone(), pid2, 1, 9, "0.5.24")
+            let two = desktop_ask_in(DesktopAsk { action: "state" }, dir.clone(), 500)
+            assert two.code == "several" && two.words.contains("Several Vein Desktops are open:") && two.words.contains("(0.5.23)") && two.words.contains("(0.5.24)") && two.words.contains("Quit all but one.")
+            std.sys.Process.kill(pid2, 9) ?? ()
+            let _ = std.sys.IoChild.close(move second)?
+            let _ = run(["rm", "-rf", dir])
+        }
+    }
+}
