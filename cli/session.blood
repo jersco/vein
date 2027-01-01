@@ -49,6 +49,13 @@ pub struct Session {
     noted: str = ""
     /// The first line of why the latest save did not build, "" when it did.
     wrong: str = ""
+    /// All of those words, and since when the version that is on screen is there, in seconds since 1970.
+    wrong_words: str = ""
+    shown_at: i64 = 0
+    /// Who asked to be told when nothing saved is left to show (`settled`), by the connection they wait on, and what else
+    /// was asked while a build ran.
+    waiting: Vec<i32> = []
+    asks: Vec<(i32, Vec<str>)> = []
     /// The files saved last, as `names_of` says them, and when, in seconds since 1970.
     saved: str = ""
     saved_at: i64 = 0
@@ -126,7 +133,7 @@ fn Session.open(mut s: Session, place: str, name: str) needs { Mac, Wires } fail
         let w = s.p.web_place(s.a, s.lan, s.quiet, mut s.watch)?
         s.web.push(w)
         let now = s.snapshot()
-        if s.web[0].page.wrong == "" { s.has_now(.Web, now) }
+        if s.web[0].page.wrong == "" { s.has_now(.Web, now) } else { s.judged(s.web[0].page.wrong.clone()) }
         s.check()
     } else {
         let d = device(place, name, true)?
@@ -144,6 +151,7 @@ fn Session.open(mut s: Session, place: str, name: str) needs { Mac, Wires } fail
         s.natives.push(dev)
         s.prime(.Native(s.natives.len() - 1))?
     }
+    if s.shown_at == 0 { s.shown_at = seconds_now() }
     s.several()
 }
 
@@ -305,6 +313,7 @@ fn Session.watched(mut s: Session, c: std.sys.Command, fast: bool, copy: bool) -
             if (job.try_wait() ?? .Some(.Unknown)) is .Some(_) { break }
             for f in s.watch.wait(if fast { 2 } else { 20 }) { if !has(s.pending, f) { s.pending.push(f.clone()) }; heard = true }
             for i in 0..s.web.len() { s.web[i].turn(mut s.watch) }
+            if s.asked_meanwhile(fast) { heard = true }
             s.watch.ready = []
             if heard {
                 heard = false
@@ -344,7 +353,7 @@ pub fn Session.run(mut s: Session) needs { Mac, Wires } fails { Stop } {
     loop {
         let left = s.settle()
         if s.pending.len() == 0 || left > 0 {
-            let ms = if left > 0 { std.num.min(left, s.patience()) } else { s.patience() }
+            let ms = if left > 0 { std.num.min(left, s.patience()) } else if s.waiting.len() > 0 { 0 } else { s.patience() }
             for f in s.watch.wait(ms) { if !has(s.pending, f) { s.pending.push(f.clone()) }; s.held.last = std.sys.Clock.now() }
         }
         let key = s.watch.key()
@@ -358,6 +367,7 @@ pub fn Session.run(mut s: Session) needs { Mac, Wires } fails { Stop } {
         s.watch.ready = []
         if key != 0 { if s.pressed(key)? { continue } }
         if s.pending.len() == 0 {
+            s.say_settled()
             for i in 0..s.natives.len() { if s.natives[i].idle(mut s.watch)? { s.retell(.Native(i)) } }
             s.optimize()?
             continue
@@ -418,7 +428,7 @@ fn Session.saved(mut s: Session, files: Vec<str>) needs { Mac, Wires } fails { S
     if files.len() == 0 { return }
     // What is written out of a saved file is nobody's save.
     s.saved = names_of(files.filter { f => !f.ends_with(".gen.blood") || files.len() == 1 }, s.p.root)
-    s.saved_at = std.sys.Clock.wall().ns / 1_000_000_000
+    s.saved_at = seconds_now()
     s.note()
     let places = s.places()
     let told = s.ahead(places, files, start, seen)
@@ -482,8 +492,22 @@ fn Session.saved(mut s: Session, files: Vec<str>) needs { Mac, Wires } fails { S
             if plan.build { if places[i] is .Native(n) { s.natives[n].again(plan.names, start, mut s.watch)?; s.prime(places[i])? } }
         }
     }
-    if costs.len() > 0 { s.wrong = said_first(wrong); s.note() }
+    if plans.any({ p => p is .Some(_) }) || s.natives.any({ d => d.refused != "" }) { s.judged(wrong); s.note() }
 }
+
+/// Keeps what came of the newest save: the compiler's words in `wrong`, or those of an app that could not be built whole.
+/// With neither, what is on screen is of now.
+fn Session.judged(mut s: Session, wrong: str) needs { std.sys.Clock } {
+    let words = wrong.clone()
+    if words == "" { for d in s.natives { if d.refused != "" { words = d.refused.clone(); break } } }
+    // The code went through, with the shaders as they were before the mistake in one.
+    if words == "" && s.shader_wrong { return }
+    s.wrong = said_first(words)
+    s.wrong_words = words.clone()
+    if words == "" { s.shown_at = seconds_now() }
+}
+
+pub fn seconds_now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
 
 /// The first line of the compiler's words, which `vein ps` gives for a save that did not build.
 pub fn said_first(words: str) -> str {
@@ -578,6 +602,7 @@ fn Session.rebuild_all(mut s: Session) -> bool needs { Mac, Wires } fails { Stop
     let had = false
     for at in s.places() { if s.rebuild(at)? { had = true } }
     if had { s.pending = []; s.held = Held {} }
+    s.judged(if s.web.len() > 0 { s.web[0].page.wrong.clone() } else { "" })
     had
 }
 

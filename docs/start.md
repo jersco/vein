@@ -56,7 +56,7 @@ When more than one page or device has the app open, the line of a save names the
 
 `vein session` says to a running `vein dev` what its keys say, for a script, an agent or a second terminal: `vein session
 places` lists where it serves, `vein session open sim` adds a place, `again` builds again (`again restart` starts the
-apps afresh) and `code` prints what Vein Go scans. Where more than one app runs, `--app NAME` says which; `--json` is for
+apps afresh), `settled` waits until all that is saved is on screen, and fails when it did not build, and `code` prints what Vein Go scans. Where more than one app runs, `--app NAME` says which; `--json` is for
 a program.
 
 `dbg(x)` writes `x` with its file and line, and gives `x` back. On Android, in the iPhone simulator and on a Mac the line is

@@ -112,6 +112,41 @@ test "a caller that asked and left is still heard, and one that says nothing hol
     }
 }
 
+test "who waits for what was saved is told when nothing is left to show, and why it did not build" {
+    provide { std.sys.Host, std.os.Libc, std.os.KqueueSys, tool.Inotify } {
+        let at = temp("settled")
+        let s = quiet_session(at)?
+        s.judged("")
+        let good = s.shown_at
+        assert good > 0 && s.wrong == ""
+        s.judged("[load] rejected no such thing\n  --> app.blood:1:2")
+        assert s.wrong == "no such thing" && s.shown_at == good
+        let waits = said_to(mut s, "${s.own[0].token}|settled\n")?
+        assert s.waiting.len() == 1
+        s.say_settled()
+        let back = got_back(waits)
+        let f = drive.wire.unpack(back.0.trim())
+        assert back.1 && f[0] == "ok" && f[2].contains("app.blood:1:2") && f[3] == "$good"
+        // A shader that is still wrong is not forgiven by code that builds.
+        s.shader_wrong = true
+        s.judged("")
+        assert s.wrong == "no such thing"
+        s.close_own()
+        let _ = run(["rm", "-rf", at])
+    }
+}
+
+test "an answer says that it is of the version before, and a picture is refused unless the old one is asked for" {
+    provide { std.sys.Host } {
+        let bad = Stood { wrong: "[load] rejected x is not bound", at: 1 }
+        assert (try bad.for_picture(false)).ok() is .None && (try bad.for_picture(true)).ok() is .Some(_) && (try Stood {}.for_picture(false)).ok() is .Some(_)
+        let seen = Answer { words: "a button", data: make([("done", text("x"))]) }.aged(bad, false)
+        assert seen.words.starts_with("NOT BUILT: x is not bound") && seen.words.ends_with("a button") && seen.data.json().contains("not_built")
+        assert Answer { words: "file.png" }.aged(bad, true).words.starts_with("file.png\n")
+        assert Answer { words: "a button" }.aged(Stood {}, false).words == "a button"
+    }
+}
+
 test "vein stop takes a session's file that nobody answers for, and kills no process" {
     provide { std.sys.Host, std.os.Libc, std.os.KqueueSys, tool.Inotify } {
         let at = temp("stale")

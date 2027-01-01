@@ -32,20 +32,51 @@ fn Session.served(s: Session) -> Vec<Served> {
 fn Session.note(mut s: Session) needs { Mac } {
     if s.own.len() == 0 { return }
     let served = s.served()
-    let now = "=${std.text.join(served.map { x => "${x.place}|${x.what}" }, "\n")}|${s.wrong}|${s.saved}|${s.saved_at}"
+    let now = "=${std.text.join(served.map { x => "${x.place}|${x.what}" }, "\n")}|${s.wrong}|${s.saved}|${s.saved_at}|${s.shown_at}"
     if now == s.noted { return }
     s.noted = now
-    try { s.p.tell_session(s.a.name, s.own[0].port, s.own[0].token, served, s.wrong, s.a.config.word("name", ""), s.saved, s.saved_at)? } catch { Stop { words } => say(yellow(words)) }
+    try { s.p.tell_session(s.a.name, s.own[0].port, s.own[0].token, served, s.wrong, s.a.config.word("name", ""), s.saved, s.saved_at, s.shown_at)? } catch { Stop { words } => say(yellow(words)) }
 }
 
 /// Hears the computer's door and does what is asked. An answer is sent when the thing is done.
 fn Session.asked_turn(mut s: Session) needs { Mac, Wires } fails { Stop } {
     if s.own.len() == 0 { return }
-    let asked = s.own[0].turn(mut s.watch)
+    let asked = s.asks.clone()
+    s.asks = []
+    for a in s.own[0].turn(mut s.watch) { asked.push(a.clone()) }
     for a in asked {
+        if a.1 == ["settled"] { let _ = s.to_settle(a.0); continue }
         let said = try { s.answer(a.1)? } catch { Stop { words } => { say(red(words)); drive.wire.no(words) } }
         say_back(a.0, said)
     }
+}
+
+/// Somebody wants to know when all that is saved by now has been dealt with. The files are looked at here and now: the
+/// system may not have told of the newest yet. Whether something was saved.
+fn Session.to_settle(mut s: Session, fd: i32) -> bool needs { Mac, Wires } {
+    s.waiting.push(fd)
+    let new = s.watch.look()
+    for f in new { if !has(s.pending, f) { s.pending.push(f.clone()) } }
+    new.len() > 0
+}
+
+/// Hears the door while a build runs. One that only makes the code on screen faster keeps nobody waiting; the other words
+/// have their turn when the build is done. Whether something was saved.
+fn Session.asked_meanwhile(mut s: Session, fast: bool) -> bool needs { Mac, Wires } {
+    if s.own.len() == 0 { return false }
+    let saved = false
+    for a in s.own[0].turn(mut s.watch) {
+        if a.1 == ["settled"] { if s.to_settle(a.0) { saved = true } } else { s.asks.push(a.clone()) }
+    }
+    if !fast && s.pending.len() == 0 { s.say_settled() }
+    saved
+}
+
+/// Nothing that was saved is left to show: who waits for that is told what became of it: `ok`, the number of the code, why
+/// the newest save did not build ("" when it did), and since when what is on screen is there.
+fn Session.say_settled(mut s: Session) needs { Mac, Wires } {
+    for fd in s.waiting { say_back(fd, drive.wire.pack(["ok", "${s.number}", s.wrong_words.clone(), "${s.shown_at}"])) }
+    s.waiting = []
 }
 
 /// The line a word is answered with.
@@ -75,7 +106,7 @@ fn Session.answer(mut s: Session, words: Vec<str>) -> str needs { Mac, Wires } f
         return code_answer(code.0, code.1)
     }
     if word == "stop" && more.len() == 0 { s.stopped = true; return drive.wire.pack(["ok"]) }
-    drive.wire.no("vein dev takes no such words here. It takes: places, open PLACE [DEVICE], again [restart], code, stop.")
+    drive.wire.no("vein dev takes no such words here. It takes: places, open PLACE [DEVICE], again [restart], settled, code, stop.")
 }
 
 /// `ok`, the link, the six digits, and the QR code as one field of 0 and 1 for each of its rows.
@@ -87,6 +118,10 @@ pub fn code_answer(link: str, mark: str) -> str {
 
 fn Session.close_own(mut s: Session) needs { Mac, Wires } {
     if s.own.len() == 0 { return }
+    for fd in s.waiting { shut(fd) }
+    for a in s.asks { shut(a.0) }
+    s.waiting = []
+    s.asks = []
     s.own[0].close(mut s.watch)
     s.own = []
     s.p.forget_session("${std.sys.Process.pid()}")

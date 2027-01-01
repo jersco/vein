@@ -6,8 +6,9 @@ namespace tool
 /// One app at one place. `what` is the address of a page, or the name of a device; `project` the folder it is run in;
 /// `wrong` why the latest save did not build, "" when it did. `name` is what people call the app. `title` is what they call
 /// the project, by the app in its own folder, and `branch` what is checked out there (`copies.blood`): both for `--all` alone.
-/// `saved` are the files saved last while it ran, and `saved_at` when, in seconds since 1970.
-pub struct Running { app: str, place: str, what: str, pid: str, project: str = "", wrong: str = "", name: str = "", title: str = "", branch: str = "", saved: str = "", saved_at: i64 = 0 }
+/// `saved` are the files saved last while it ran, and `saved_at` when, in seconds since 1970. `shown_at` is since
+/// when the version on screen is there, which is older than the save when that did not build.
+pub struct Running { app: str, place: str, what: str, pid: str, project: str = "", wrong: str = "", name: str = "", title: str = "", branch: str = "", saved: str = "", saved_at: i64 = 0, shown_at: i64 = 0 }
 
 /// How long `vein stop` waits for a session to answer, and then to be gone. One that is building answers when it is done.
 const STOP_MS: u64 = 5000
@@ -20,7 +21,7 @@ pub fn Project.running(p: Project) -> Vec<Running> needs { Mac } {
         told.push(t.pid.clone())
         // One that has opened nothing yet is still a session, and can be stopped.
         if t.places.len() == 0 { out.push(Running { app: t.app.clone(), place: "", what: "", pid: t.pid.clone(), project: p.root.clone(), name: t.name.clone() }) }
-        for x in t.places { out.push(Running { app: t.app.clone(), place: x.place.clone(), what: x.what.clone(), pid: t.pid.clone(), project: p.root.clone(), wrong: t.wrong.clone(), name: t.name.clone(), saved: t.saved.clone(), saved_at: t.saved_at }) }
+        for x in t.places { out.push(Running { app: t.app.clone(), place: x.place.clone(), what: x.what.clone(), pid: t.pid.clone(), project: p.root.clone(), wrong: t.wrong.clone(), name: t.name.clone(), saved: t.saved.clone(), saved_at: t.saved_at, shown_at: t.shown_at }) }
     }
     let sims: Vec<Device> = []
     for l in p.links() {
@@ -116,7 +117,7 @@ pub fn kept_words(kept: Vec<(str, u64)>) -> str {
 /// `vein ps --json`. A session that has no place yet has "" for its place; a project of `--all` where nothing runs has
 /// "" for its app too, and no pid.
 pub fn running_data(all: Vec<Running>, kept: Vec<(str, u64)>) -> Data {
-    let out = all.map { r => make([("app", text(r.app)), ("place", text(r.place)), ("what", text(r.what)), ("pid", if r.pid == "" { .Null } else { .Number(r.pid.clone()) }), ("project", text(r.project)), ("wrong", text(r.wrong)), ("name", text(r.name)), ("title", text(r.title)), ("branch", text(r.branch)), ("saved", text(r.saved)), ("saved_at", .Number("${r.saved_at}"))]) }
+    let out = all.map { r => make([("app", text(r.app)), ("place", text(r.place)), ("what", text(r.what)), ("pid", if r.pid == "" { .Null } else { .Number(r.pid.clone()) }), ("project", text(r.project)), ("wrong", text(r.wrong)), ("name", text(r.name)), ("title", text(r.title)), ("branch", text(r.branch)), ("saved", text(r.saved)), ("saved_at", .Number("${r.saved_at}")), ("shown_at", .Number("${r.shown_at}"))]) }
     for k in kept { out.push(make([("app", text("")), ("place", text("compiler")), ("what", text("${k.1} MB")), ("pid", .Number(k.0.clone()))])) }
     .List(out)
 }
@@ -172,13 +173,17 @@ pub fn answer_words(word: str, fields: Vec<str>, json: bool, tty: bool) -> str n
         if json { return make([("link", text(fields[1])), ("mark", text(fields[2])), ("qr", texts(rows))]).json() }
         return code_words(fields[1], fields[2], tty)
     }
+    if word == "settled" && fields.len() >= 4 {
+        if json { return make([("version", .Number(fields[1].clone())), ("shown_at", .Number(fields[3].clone()))]).json() }
+        return "Everything saved is on screen: version ${fields[1]}."
+    }
     if json { "{\"ok\":true}" } else { "Done." }
 }
 
 /// `vein session WORD…`: says one of the door's words (`asked.blood`) to the `vein dev` of this project, or of one app
 /// of it, and prints what it answers.
 pub fn Project.ask_dev(p: Project, words: Vec<str>, app: str, json: bool) needs { Mac, Wires } fails { Stop } {
-    if words.len() == 0 { fail Stop { words: "Say what? For example: vein session places, open sim, again, again restart or code.", code: 2 } }
+    if words.len() == 0 { fail Stop { words: "Say what? For example: vein session places, open sim, again, again restart, settled or code.", code: 2 } }
     let all: Vec<Told> = []
     for t in p.sessions() { if app == "" || t.app == app { all.push(t.clone()) } }
     if all.len() == 0 { fail Stop { words: if app == "" { "Nothing of this project runs under vein dev." } else { "$app does not run under vein dev." } } }
@@ -195,6 +200,7 @@ pub fn Project.ask_dev(p: Project, words: Vec<str>, app: str, json: bool) needs 
         .Said(line) => {
             let fields = drive.wire.unpack(line)
             if fields[0] != "ok" { fail Stop { words: if fields.len() > 1 { fields[1].clone() } else { "${t.app} did not take the word." } } }
+            if words[0] == "settled" && fields.len() >= 4 && fields[2] != "" { fail Stop { words: not_built(Stood { wrong: fields[2].clone(), at: seconds_of(fields[3]) }) } }
             say(answer_words(words[0].clone(), fields, json, std.sys.Stdio.is_tty(1)))
         },
     }

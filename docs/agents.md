@@ -12,6 +12,12 @@ vein mcp --install      # the same tools for Claude Code, Codex and Cursor
 A Vein app draws itself and runs one app loop everywhere, so it answers from inside: each thing with its kind, words
 and state, when it is still, and why a tap would miss. Nobody guesses coordinates from a screenshot.
 
+**What you ask is asked of the version you saved last.** `vein do` waits until everything that is saved by then is on screen, so a
+picture right after a save is of that save, without a pause in between. When the save did not build, the app goes on with the version
+before: every answer then begins with `NOT BUILT`, the compiler's words and the time of the version that shows (`not_built` with
+`--json`), and no picture or film is taken. `vein do --old picture` takes one of the old version all the same. `vein session settled`
+only waits, says the version's number, and fails when the last save did not build.
+
 ## By hand
 
 `vein do` alone in a terminal is a prompt. It lists the screen with a number for each thing, and takes one tool to a

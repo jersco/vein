@@ -31,7 +31,7 @@ pub fn is_size(words: str) -> bool {
 pub fn is_seat_name(name: str) -> bool { name.len() >= 1 && !name.starts_with("-") && name.len() <= 24 && std.bytes.of_str(name).all { c => (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' } }
 
 /// Whom a line of `vein do` is for, and the rest of the line.
-pub struct Whom { pub app: str = "", pub place: str = "", pub json: bool = false, pub seat: Seat = Seat {}, pub rest: Vec<str> = [] }
+pub struct Whom { pub app: str = "", pub place: str = "", pub json: bool = false, pub old: bool = false, pub seat: Seat = Seat {}, pub rest: Vec<str> = [] }
 
 /// Reads that. What was meant for a seat never goes to the window: a seat that is not named rightly ends it.
 pub fn whom(args: Vec<str>) -> Whom fails { Stop } {
@@ -42,6 +42,7 @@ pub fn whom(args: Vec<str>) -> Whom fails { Stop } {
         let a = args[i].clone()
         i += 1
         if a == "--json" { out.json = true; continue }
+        if a == "--old" { out.old = true; continue }
         let given: Option<str> = if i < args.len() { .Some(args[i].clone()) } else { .None }
         match a {
             "--app" | "--on" if given is .Some(_) => { if a == "--app" { out.app = given ?? "" } else { out.place = given ?? "" }; i += 1 },
@@ -130,6 +131,57 @@ fn Project.link_for(p: Project, app: str, place: str, seat: Seat) -> Link needs 
     one.seat = seat.duplicate()
     one
 }
+
+// Whether it shows what was saved
+
+/// What a session says of the newest save: why it did not build, "" when it is on screen, and since when what is there is.
+pub struct Stood { pub wrong: str = "", pub at: i64 = 0 }
+
+/// The longest `vein do` waits for the session to have shown what was saved.
+const SETTLE_MS: u64 = 100_000
+
+/// Waits until the session of this app has dealt with everything that is saved by now, and says what came of it.
+fn Project.stood(p: Project, l: Link) -> Stood needs { Mac, Wires } fails { Stop } {
+    for t in p.sessions() {
+        if t.pid != l.pid { continue }
+        match ask_session(t.port, t.token, ["settled"], SETTLE_MS) {
+            .Said(line) => {
+                // A session of an older vein does not know the word.
+                let f = drive.wire.unpack(line)
+                if f[0] == "ok" && f.len() >= 4 { return Stood { wrong: f[2].clone(), at: seconds_of(f[3]) } }
+            },
+            .Quiet => fail Stop { words: "${l.app} is still building what was saved. Nothing was done: ask again in a moment." },
+            .Gone => (),
+        }
+    }
+    Stood {}
+}
+
+/// The loud words about a save that did not build: the first lines of why, and how old the version on screen is.
+pub fn not_built(s: Stood) -> str needs { Mac } {
+    let lines = s.wrong.replace("[load] rejected ", "").replace("[check] rejected ", "").split("\n")
+    let first = [lines[i].clone() for i in 0..std.num.min<u64>(lines.len(), 12)]
+    let now = run(["date", "+%H:%M:%S"]).out.trim().clone()
+    let at = if s.at <= 0 { "" } else if std.os.target() is .MacOs { run(["date", "-r", "${s.at}", "+%H:%M:%S"]).out.trim().clone() } else { run(["date", "-d", "@${s.at}", "+%H:%M:%S"]).out.trim().clone() }
+    "NOT BUILT: ${std.text.join(first, "\n")}\nThe app still shows ${if at == "" { "the version before" } else { "the version of $at" }}${if now == "" { "" } else { ", and it is $now now" }}."
+}
+
+/// Says with an answer that it is of an older version.
+fn Answer.aged(move a: Answer, s: Stood, pictures: bool) -> Answer needs { Mac } {
+    if s.wrong == "" { return a }
+    let words = not_built(s)
+    let data = a.data.clone()
+    if data is .Dict(_) { data.set("not_built", text(words)) }
+    // The file of a picture stays on the first line.
+    Answer { words: if pictures { "${a.words}\n$words" } else { "$words\n${a.words}" }, data, pictures: a.pictures.clone(), failed: a.failed }
+}
+
+/// A picture of a version that was saved over would be believed: there is none, unless the old one was asked for.
+fn Stood.for_picture(s: Stood, old: bool) needs { Mac } fails { Stop } {
+    if s.wrong != "" && !old { fail Stop { words: "${not_built(s)} No picture was taken. To have one of that old version: vein do --old ..." } }
+}
+
+fn takes_picture(a: drive.wire.Action) -> bool { match a { .Picture { .. } => true, _ => false } }
 
 // The line there and back
 
@@ -440,6 +492,13 @@ fn Link.steps(l: Link, p: Project, steps: Vec<DoStep>) -> Answer needs { Mac, Wi
     Answer { words: std.text.join(lines, "\n"), data: make([("steps", .List(done)), ("failed", .Flag(failed))]), pictures, failed }
 }
 
+/// Runs steps on the version saved last.
+fn Project.does(p: Project, l: Link, steps: Vec<DoStep>, old: bool) -> Answer needs { Mac, Wires } fails { Stop } {
+    let stood = p.stood(l)?
+    if steps.any({ x => takes_picture(x.action) }) { stood.for_picture(old)? }
+    l.steps(p, steps).aged(stood, false)
+}
+
 /// The words of a step written as on a command line: spaces part them, quotes keep them together.
 pub fn split_words(line: str) -> Vec<str> fails { Stop } {
     let out: Vec<str> = []
@@ -489,7 +548,7 @@ fn steps_of(lines: Vec<str>) -> Vec<DoStep> fails { Stop } {
 
 /// `vein help do`, from the table.
 pub fn drive_help() -> str {
-    let out = "vein do TOOL [TARGET] [--name value]\nvein do            in a terminal: a prompt that lists the screen with numbers\n\nSees and uses the app that `vein dev` runs. Say which app and where with --app and --on web|sim|mac|android when\nseveral run. --json answers in JSON.\n\n--seat NAME asks a view of your own in a Mac app that `vein dev` runs, and never the window: every session that works in\nthe app has its page, state and clock to itself. It is there as soon as it is named; --size 1280x800 says how large it is.\n"
+    let out = "vein do TOOL [TARGET] [--name value]\nvein do            in a terminal: a prompt that lists the screen with numbers\n\nSees and uses the app that `vein dev` runs. Say which app and where with --app and --on web|sim|mac|android when\nseveral run. --json answers in JSON.\n\nWhat is asked is asked of the version saved last: it waits until that is on screen. When a save did not build, every answer\nsays so and no picture is taken; --old takes one of the version that still shows.\n\n--seat NAME asks a view of your own in a Mac app that `vein dev` runs, and never the window: every session that works in\nthe app has its page, state and clock to itself. It is there as soon as it is named; --size 1280x800 says how large it is.\n"
     for t in drive.wire.tools() {
         out.push("\n  ${t.name}  ${t.about}")
         for a in t.args {
@@ -538,7 +597,7 @@ fn called(name: str, words: Vec<str>) -> (drive.wire.Tool, toolbox.Call) fails {
 
 /// `vein do`: finds the running app, asks it one thing and prints the answer.
 pub fn Project.drive_do(p: Project, args: Vec<str>) -> u8 needs { Mac, Wires } fails { Stop } {
-    let Whom { app, place, json, seat, rest } = whom(args)?
+    let Whom { app, place, json, old, seat, rest } = whom(args)?
     // Alone, a person gets a prompt, and anything else the list of tools.
     if rest.len() == 0 && !json && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) { return p.drive_prompt(app, place, seat)? }
     if rest.len() == 0 { say(drive_help()); return 0 }
@@ -549,14 +608,17 @@ pub fn Project.drive_do(p: Project, args: Vec<str>) -> u8 needs { Mac, Wires } f
     let answer = if name == "run" {
         let steps = steps_of(words)?
         for i in 0..steps.len() { steps[i].action = to_file(steps[i].action.clone(), "$picture-${i + 1}.png") }
-        p.link_for(app, place, seat)?.steps(p, steps)
+        p.does(p.link_for(app, place, seat)?, steps, old)?
     } else if name == "film" {
-        p.link_for(app, place, seat)?.film(words)?
+        let l = p.link_for(app, place, seat)?
+        let stood = p.stood(l)?
+        stood.for_picture(old)?
+        l.film(words)?.aged(stood, true)
     } else if name == "record" && words.len() == 1 && !(words[0] == "start" || words[0] == "check" || words[0] == "stop") {
         p.link_for(app, place, seat)?.record_live(p, words[0].clone())?
     } else {
         let (_, call) = called(name, words)?
-        doing(p, call, app, place.clone(), "$picture${if seat.name == "" { "" } else { "-${seat.name}" }}.png", seat)?
+        doing(p, call, app, place.clone(), "$picture${if seat.name == "" { "" } else { "-${seat.name}" }}.png", seat, old)?
     }
     say(if json { answer.data.json() } else { answer.words.clone() })
     if answer.failed { 1 } else { 0 }

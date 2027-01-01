@@ -27,7 +27,10 @@ The newest first. Until 1.0 any release may ask for changes in your app: where o
   with what they look at and what was saved there last. They come and go by themselves. One can be made large, or an app of
   your own opened at the same place beside it.
 - `beside.look` tells who works in an app that is not shown, `beside.Seat.worked` when they last did something, and `vein ps --json`
-  which files were saved last (`saved`, `saved_at`).
+  which files were saved last (`saved`, `saved_at`), and since when the version on screen is there (`shown_at`).
+- `vein do` acts on the version saved last: it waits until that is on screen. When a save did not build, every answer says so with the
+  time of the version that still shows, and no picture or film is taken of it unless `--old` asks for one. `vein session settled` only
+  waits. Vein Desktop says over such a picture how old it is. A package that is refused counts too, and no longer goes unsaid in `vein ps`.
 - `application.About.project` is the folder that `vein dev` opened a Mac app from, so that each checkout finds its own helper.
 - Two apps of one project can be opened at the same moment: the second waits for the first one's build, where Xcode refused it with
   "database is locked".
